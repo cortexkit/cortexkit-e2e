@@ -1,0 +1,20 @@
+{
+  "name": "cortexkit-e2e",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cross-module E2E: consumer -> real subc daemon -> real AFT module -> LLM",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@cortexkit/subc-client": "file:../subconscious/clients/subc-client"
+  },
+  "devDependencies": {
+    "@copilotkit/aimock": "^1.32.0",
+    "@types/bun": "latest",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  }
+}

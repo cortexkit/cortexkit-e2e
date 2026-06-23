@@ -1,17 +1,3 @@
-# Rust
-/target
-**/target
-Cargo.lock
-
-# Node (aimock + any JS harness pieces)
-node_modules
-package-lock.json
-
-# Agent tooling (not part of the repo)
-.alfonso
-_bmad-output
-.bmad
-
-# OS / editor
-.DS_Store
-*.swp
+node_modules/
+bun.lock
+*.log

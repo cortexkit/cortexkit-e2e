@@ -1,0 +1,123 @@
+// Daemon rig: boot the real subc-core daemon supervising one configured module
+// (the fake-aft-stub for harness-mechanics tests, or the real `aft` binary for
+// the contract tests), in an isolated per-rig XDG home. The module is spawned
+// and supervised BY the daemon from subc.jsonc — the daemon appends `--subc
+// <connection-file>` and injects SUBC_MODULE_ID, exactly as production does.
+//
+// Binary paths come from env (SUBC_CORE_BIN / the module's *_BIN), else the
+// sibling checkouts' target/debug. Missing binaries fail loud with the build
+// command, never a silent skip.
+
+import { type ChildProcess, spawn } from "node:child_process";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+
+const SUBCONSCIOUS = join(homedir(), "Work/Projects/CortexKit/subconscious");
+
+export function subcCoreBin(): string {
+  return process.env.SUBC_CORE_BIN ?? join(SUBCONSCIOUS, "target/debug/subc-core");
+}
+
+/** A module to be supervised by the daemon, as one subc.jsonc entry. */
+export interface ModuleSpec {
+  /** The module_id key (also what it registers under via SUBC_MODULE_ID). */
+  moduleId: string;
+  /** Absolute path to the module binary the daemon spawns. */
+  program: string;
+  /** Extra args before the daemon-appended `--subc <file>`. */
+  args?: string[];
+  /** Env injected into the spawned module process. */
+  env?: Record<string, string>;
+}
+
+export interface RigOptions {
+  tag: string;
+  modules: ModuleSpec[];
+  /** Fixed port, or 0 to let the OS pick (default 0 for test isolation). */
+  port?: number;
+}
+
+export class Rig {
+  private constructor(
+    private readonly child: ChildProcess,
+    readonly dir: string,
+    readonly connectionFile: string,
+  ) {}
+
+  static async start(opts: RigOptions): Promise<Rig> {
+    const subcCore = subcCoreBin();
+    if (!existsSync(subcCore)) {
+      throw new Error(
+        `subc-core binary missing: ${subcCore}\n` +
+          `Build it: (cd ${SUBCONSCIOUS} && cargo build -p subc-core --bins)`,
+      );
+    }
+    for (const m of opts.modules) {
+      if (!existsSync(m.program)) {
+        throw new Error(`module '${m.moduleId}' binary missing: ${m.program}`);
+      }
+    }
+
+    const dir = join(tmpdir(), `cke2e-${process.pid}-${opts.tag}`);
+    rmSync(dir, { recursive: true, force: true });
+    const configHome = join(dir, "config");
+    const runtimeDir = join(dir, "runtime");
+    const configPath = join(configHome, "cortexkit", "subc.jsonc");
+    mkdirSync(join(configHome, "cortexkit"), { recursive: true });
+    mkdirSync(runtimeDir, { recursive: true });
+
+    const modules: Record<string, unknown> = {};
+    for (const m of opts.modules) {
+      modules[m.moduleId] = {
+        program: m.program,
+        args: m.args ?? [],
+        env: m.env ?? {},
+        enabled: true,
+      };
+    }
+    writeFileSync(configPath, JSON.stringify({ version: 1, modules }, null, 2));
+
+    const connectionFile = join(runtimeDir, "subc-connection.json");
+    const child = spawn(subcCore, [], {
+      env: {
+        ...process.env,
+        XDG_CONFIG_HOME: configHome,
+        XDG_RUNTIME_DIR: runtimeDir,
+        SUBC_PORT: String(opts.port ?? 0),
+        RUST_LOG: process.env.RUST_LOG ?? "info",
+      },
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    let stderr = "";
+    child.stderr?.on("data", (c: Buffer) => {
+      stderr += c.toString();
+    });
+
+    const rig = new Rig(child, dir, connectionFile);
+    try {
+      await rig.waitForConnectionFile(10_000);
+    } catch (err) {
+      rig.stop();
+      throw new Error(`${(err as Error).message}\n--- daemon stderr ---\n${stderr}`);
+    }
+    return rig;
+  }
+
+  private async waitForConnectionFile(timeoutMs: number): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (existsSync(this.connectionFile)) return;
+      if (this.child.exitCode !== null) {
+        throw new Error(`daemon exited (code ${this.child.exitCode}) before publishing connection file`);
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    throw new Error("daemon never published its connection file within timeout");
+  }
+
+  stop(): void {
+    this.child.kill("SIGKILL");
+    rmSync(this.dir, { recursive: true, force: true });
+  }
+}
