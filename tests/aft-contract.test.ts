@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { SubcClient } from "@cortexkit/subc-client";
 
 import { Rig } from "../src/rig.js";
+import { routeOpenWithRetry } from "../src/route.js";
 
 const AFT_BIN = process.env.AFT_BIN ?? join(homedir(), "Work/Projects/CortexKit/aft/target/debug/aft");
 const available = existsSync(AFT_BIN);
@@ -53,11 +54,22 @@ describe.if(available)("real AFT #294 contract through subc", () => {
   let projectRoot: string;
   let tools: ManifestTool[];
 
+  let routeChannel: number;
+
   beforeAll(async () => {
     projectRoot = mkdtempSync(join(tmpdir(), "cke2e-proj-"));
     rig = await Rig.start({ tag: "aft-contract", modules: [{ moduleId: "aft", program: AFT_BIN }] });
     client = await SubcClient.connect({ connectionFile: rig.connectionFile });
     tools = await waitForAft(client, 10_000);
+    // One bind per session, reused across tool calls — how a real consumer works
+    // (bind once, issue many tool calls on the channel), and it avoids repeatedly
+    // re-triggering AFT's configure on the same root, which can exceed subc's
+    // route.bind relay timeout under load.
+    routeChannel = await routeOpenWithRetry(
+      client,
+      { kind: "tool_provider", module_id: "aft" },
+      { project_root: projectRoot, harness: "runner", session: "contract" },
+    );
   });
 
   afterAll(() => {
@@ -88,10 +100,6 @@ describe.if(available)("real AFT #294 contract through subc", () => {
     const content = "the quick brown fox\njumps over the lazy dog\n";
     writeFileSync(file, content);
 
-    const routeChannel = await client.routeOpen(
-      { kind: "tool_provider", module_id: "aft" },
-      { project_root: projectRoot, harness: "runner", session: "contract-read" },
-    );
     const result = await client.request(routeChannel, {
       name: "read",
       arguments: { filePath: file },
@@ -105,10 +113,6 @@ describe.if(available)("real AFT #294 contract through subc", () => {
     const file = join(projectRoot, "edit-me.txt");
     writeFileSync(file, "alpha BEFORE omega\n");
 
-    const routeChannel = await client.routeOpen(
-      { kind: "tool_provider", module_id: "aft" },
-      { project_root: projectRoot, harness: "runner", session: "contract-edit" },
-    );
     const result = await client.request(routeChannel, {
       name: "edit",
       arguments: { filePath: file, oldString: "BEFORE", newString: "AFTER" },

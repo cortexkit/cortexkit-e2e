@@ -26,6 +26,7 @@ import { join } from "node:path";
 import { type ConfigTier, SubcClient } from "@cortexkit/subc-client";
 
 import { Rig } from "../src/rig.js";
+import { routeOpenWithRetry } from "../src/route.js";
 
 const AFT_BIN = process.env.AFT_BIN ?? join(homedir(), "Work/Projects/CortexKit/aft/target/debug/aft");
 const available = existsSync(AFT_BIN);
@@ -77,7 +78,8 @@ describe.if(available)("W5 config trust-cap through real AFT", () => {
     // Fresh root per scenario so neither inherits the other's resolved config.
     const projectRoot = mkdtempSync(join(tmpdir(), "cke2e-proj-"));
     roots.push(projectRoot);
-    const routeChannel = await client.routeOpen(
+    const routeChannel = await routeOpenWithRetry(
+      client,
       { kind: "tool_provider", module_id: "aft" },
       { project_root: projectRoot, harness, session: `cap-${harness}` },
       [userTier()],

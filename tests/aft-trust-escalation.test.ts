@@ -26,6 +26,7 @@ import { join } from "node:path";
 import { type ConfigTier, SubcClient } from "@cortexkit/subc-client";
 
 import { Rig } from "../src/rig.js";
+import { routeOpenWithRetry } from "../src/route.js";
 
 const AFT_BIN = process.env.AFT_BIN ?? join(homedir(), "Work/Projects/CortexKit/aft/target/debug/aft");
 const available = existsSync(AFT_BIN);
@@ -82,7 +83,8 @@ describe.if(available)("W5 inverse trust: mcp:* must not inherit a first-party c
   }
 
   async function outlinesReachPrivate(harness: string, root: string, withTier: boolean): Promise<boolean> {
-    const ch = await client.routeOpen(
+    const ch = await routeOpenWithRetry(
+      client,
       { kind: "tool_provider", module_id: "aft" },
       { project_root: root, harness, session: `${harness}-${root.slice(-5)}` },
       withTier ? [allowPrivateTier()] : [],

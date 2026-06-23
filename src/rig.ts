@@ -63,9 +63,13 @@ export class Rig {
     rmSync(dir, { recursive: true, force: true });
     const configHome = join(dir, "config");
     const runtimeDir = join(dir, "runtime");
+    const dataHome = join(dir, "data");
+    const cacheHome = join(dir, "cache");
     const configPath = join(configHome, "cortexkit", "subc.jsonc");
     mkdirSync(join(configHome, "cortexkit"), { recursive: true });
     mkdirSync(runtimeDir, { recursive: true });
+    mkdirSync(dataHome, { recursive: true });
+    mkdirSync(cacheHome, { recursive: true });
 
     const modules: Record<string, unknown> = {};
     for (const m of opts.modules) {
@@ -84,6 +88,17 @@ export class Rig {
         ...process.env,
         XDG_CONFIG_HOME: configHome,
         XDG_RUNTIME_DIR: runtimeDir,
+        // Isolate the data dir too: a supervised module (AFT) opens its storage/
+        // index under XDG_DATA_HOME. Without this, every rig shares the user's
+        // real ~/.local/share/cortexkit/aft (a large WAL-mode SQLite + index) —
+        // which both pollutes real data and contends, making route.bind latency
+        // spike past the client's bind timeout under repeated/parallel runs.
+        XDG_DATA_HOME: dataHome,
+        // Isolate the cache dir too: AFT takes a filesystem build-lock under
+        // XDG_CACHE_HOME (~/.cache/aft/.../callgraph) during configure. Parallel
+        // test files each boot their own cold AFT, and a shared cache dir serializes
+        // them on that lock — pushing the loser's route.bind past the 2s timeout.
+        XDG_CACHE_HOME: cacheHome,
         SUBC_PORT: String(opts.port ?? 0),
         RUST_LOG: process.env.RUST_LOG ?? "info",
       },
