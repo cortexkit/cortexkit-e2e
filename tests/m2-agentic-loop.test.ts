@@ -1,0 +1,141 @@
+// Milestone 2: the AGENTIC LOOP through the real spine.
+//
+// Boots the real subc-core daemon + real aft module + an in-process aimock LLM,
+// then spawns the real llm-runner consumer binary (llmr-run --json-events) and
+// drives a multi-turn tool-calling loop:
+//
+//   aimock (LLM) -> llmr-run (run_loop) -> SubcToolPlane -> real subc -> real aft
+//
+// Unlike M1 (which drives the #294 CONTRACT with subc-client directly), this
+// proves the real LOOP: the binary discovers the 8-tool manifest from subc's
+// catalog, the model picks `read`, the loop dispatches it through real AFT, feeds
+// the result back, and the model produces a final answer carrying the rig's
+// nonce — the full model->AFT->model round-trip.
+//
+// Assertions key on the binary's structured --json-events AND cross-check the
+// per-turn step count against aimock's Journal served-count, so a hung loop that
+// merely times out can never read as completed (anti-false-green).
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { Rig } from "../src/rig.js";
+import { startReadToolMock, type AimockHandle } from "../src/aimock-server.js";
+
+const AFT_BIN = process.env.AFT_BIN ?? join(homedir(), "Work/Projects/CortexKit/aft/target/debug/aft");
+const LLMR_RUN = process.env.LLMR_RUN_BIN ?? join(homedir(), "Work/Projects/CortexKit/llm-runner/target/debug/llmr-run");
+const available = existsSync(AFT_BIN) && existsSync(LLMR_RUN);
+if (!available) {
+  // eslint-disable-next-line no-console
+  console.warn(`[m2] skipping: need aft (${existsSync(AFT_BIN)}) + llmr-run (${existsSync(LLMR_RUN)}) built`);
+}
+
+interface JsonEvent {
+  event: string;
+  [k: string]: unknown;
+}
+
+/** Run llmr-run to completion, returning its parsed JSON event lines + exit code. */
+function runLlmrRun(args: string[]): Promise<{ events: JsonEvent[]; exitCode: number; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(LLMR_RUN, args, { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (c: Buffer) => (out += c.toString()));
+    child.stderr.on("data", (c: Buffer) => (err += c.toString()));
+    child.on("close", (code) => {
+      const events: JsonEvent[] = [];
+      for (const line of out.split("\n")) {
+        const t = line.trim();
+        if (!t.startsWith("{")) continue;
+        try {
+          events.push(JSON.parse(t) as JsonEvent);
+        } catch {
+          // non-JSON line; ignore (human markers can be interleaved if any)
+        }
+      }
+      resolve({ events, exitCode: code ?? -1, stderr: err });
+    });
+  });
+}
+
+describe.if(available)("M2: agentic loop through real subc + real AFT", () => {
+  let rig: Rig;
+  let mock: AimockHandle;
+  let projectRoot: string;
+  let nonce: string;
+  let result: { events: JsonEvent[]; exitCode: number; stderr: string };
+
+  beforeAll(async () => {
+    // Rig writes <project_root>/hello.txt with a unique nonce; aimock asks the
+    // model to read the RELATIVE "hello.txt", AFT resolves it against the root.
+    projectRoot = mkdtempSync(join(tmpdir(), "cke2e-m2-"));
+    nonce = `M2-LOOP-${process.pid}-${Date.now()}`;
+    writeFileSync(join(projectRoot, "hello.txt"), `${nonce}\n`);
+
+    rig = await Rig.start({ tag: "m2", modules: [{ moduleId: "aft", program: AFT_BIN }] });
+    mock = await startReadToolMock({ filePath: "hello.txt" });
+
+    result = await runLlmrRun([
+      "--subc", rig.connectionFile,
+      "--base-url", mock.baseUrl,
+      "--model", "mock-model",
+      "--module-id", "aft",
+      "--harness", "runner",
+      "--project-root", projectRoot,
+      "--prompt", "Read the file hello.txt and report its contents.",
+      "--bind-timeout-ms", "30000",
+      "--json-events",
+    ]);
+  }, 60_000);
+
+  afterAll(async () => {
+    await mock?.stop();
+    rig?.stop();
+    if (projectRoot) rmSync(projectRoot, { recursive: true, force: true });
+  });
+
+  test("binary ran the loop to completion (exit 0, run_finished Completed)", () => {
+    if (result.exitCode !== 0) {
+      // Surface the loop's own error lines for diagnosis.
+      const errs = result.events.filter((e) => e.event === "error" || e.event === "loop_error");
+      throw new Error(`llmr-run exited ${result.exitCode}. errors=${JSON.stringify(errs)}\nstderr:\n${result.stderr}`);
+    }
+    const finished = result.events.find((e) => e.event === "run_finished");
+    expect(finished?.reason).toBe("Completed");
+    expect(finished?.steps).toBe(2);
+  });
+
+  test("tools were discovered live from subc's catalog (the real 8-tool manifest)", () => {
+    const tools = result.events.find((e) => e.event === "tools");
+    expect(tools?.count).toBe(8);
+    expect((tools?.names as string[]).sort()).toEqual(
+      ["edit", "grep", "inspect", "outline", "read", "search", "status", "write"].sort(),
+    );
+  });
+
+  test("model called read; AFT returned the nonce THROUGH the real route", () => {
+    const call = result.events.find((e) => e.event === "tool_call");
+    expect(call?.name).toBe("read");
+    const toolResult = result.events.find((e) => e.event === "tool_result");
+    expect(toolResult?.is_error).toBe(false);
+    // The tool result content came from real AFT reading the rig's file.
+    expect(String(toolResult?.text)).toContain(nonce);
+  });
+
+  test("full round-trip: the nonce reached the model's final answer", () => {
+    const finalText = result.events.find((e) => e.event === "final_text");
+    expect(String(finalText?.text)).toContain(nonce);
+  });
+
+  test("per-turn markers match aimock's served-count (anti-false-green)", () => {
+    const stepFinishes = result.events.filter((e) => e.event === "step_finished");
+    // The loop ran 2 steps; aimock served exactly 2 chat turns. A hung loop that
+    // timed out could never produce 2 served turns + a Completed run.
+    expect(stepFinishes.length).toBe(2);
+    expect(mock.servedChatTurns()).toBe(2);
+  });
+});
