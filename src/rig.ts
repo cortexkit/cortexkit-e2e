@@ -43,7 +43,18 @@ export class Rig {
     private readonly child: ChildProcess,
     readonly dir: string,
     readonly connectionFile: string,
+    /** Isolated XDG_CONFIG_HOME — AFT reads its user CortexKit config from here. */
+    readonly configHome: string,
   ) {}
+
+  /**
+   * Path to the user-tier CortexKit AFT config AFT actually reads
+   * ($XDG_CONFIG_HOME/cortexkit/aft.jsonc, isolated per rig). Write here to set
+   * USER-tier (trusted) config; write <root>/.cortexkit/aft.jsonc for PROJECT-tier.
+   */
+  get userAftConfigPath(): string {
+    return join(this.configHome, "cortexkit", "aft.jsonc");
+  }
 
   static async start(opts: RigOptions): Promise<Rig> {
     const subcCore = subcCoreBin();
@@ -109,7 +120,7 @@ export class Rig {
       stderr += c.toString();
     });
 
-    const rig = new Rig(child, dir, connectionFile);
+    const rig = new Rig(child, dir, connectionFile, configHome);
     try {
       await rig.waitForConnectionFile(10_000);
     } catch (err) {
