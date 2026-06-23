@@ -24,10 +24,11 @@ import { join } from "node:path";
 
 import { Rig } from "../src/rig.js";
 import { startReadToolMock, type AimockHandle } from "../src/aimock-server.js";
+import { aftBin, binExists, llmrRunBin } from "../src/bin.js";
 
-const AFT_BIN = process.env.AFT_BIN ?? join(homedir(), "Work/Projects/CortexKit/aft/target/debug/aft");
-const LLMR_RUN = process.env.LLMR_RUN_BIN ?? join(homedir(), "Work/Projects/CortexKit/llm-runner/target/debug/llmr-run");
-const available = existsSync(AFT_BIN) && existsSync(LLMR_RUN);
+const AFT_BIN = aftBin();
+const LLMR_RUN = llmrRunBin();
+const available = binExists(AFT_BIN) && binExists(LLMR_RUN);
 if (!available) {
   // eslint-disable-next-line no-console
   console.warn(`[m2] skipping: need aft (${existsSync(AFT_BIN)}) + llmr-run (${existsSync(LLMR_RUN)}) built`);

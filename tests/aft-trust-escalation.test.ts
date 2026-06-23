@@ -27,9 +27,10 @@ import { type ConfigTier, SubcClient } from "@cortexkit/subc-client";
 
 import { Rig } from "../src/rig.js";
 import { routeOpenWithRetry } from "../src/route.js";
+import { aftBin, binExists } from "../src/bin.js";
 
-const AFT_BIN = process.env.AFT_BIN ?? join(homedir(), "Work/Projects/CortexKit/aft/target/debug/aft");
-const available = existsSync(AFT_BIN);
+const AFT_BIN = aftBin();
+const available = binExists(AFT_BIN);
 if (!available) {
   // eslint-disable-next-line no-console
   console.warn(`[aft-trust-escalation] skipping: ${AFT_BIN} not built`);
@@ -103,12 +104,13 @@ describe.if(available)("W5 inverse trust: mcp:* must not inherit a first-party c
     expect(await outlinesReachPrivate("mcp:generic", root, false)).toBe(false);
   });
 
-  // KNOWN-FAILING regression lock: AFT's config resolution currently uses overlay
-  // semantics, so mcp:generic inherits runner's url_fetch_allow_private on a shared
-  // root (confirmed leak, AFT fixing it with reset semantics). Marked `failing` so
-  // the suite stays green while the leak exists AND auto-alerts the moment the fix
-  // lands (the test starts passing -> `failing` flips red -> remove this marker).
-  test.failing("mcp:generic must NOT inherit runner's capability on a shared root", async () => {
+  // Regression lock for the cross-bind capability-escalation: AFT switched config
+  // resolution from overlay to reset semantics (resets every core field to default
+  // each configure + always-resolves even with no tiers), so a low-trust bind on a
+  // root a high-trust bind already configured no longer inherits its capabilities.
+  // This started as a known-failing lock while the leak existed; it became a real
+  // passing test once AFT committed the reset fix (cortexkit/aft @ bd7e81b2).
+  test("mcp:generic must NOT inherit runner's capability on a shared root", async () => {
     const shared = freshRoot();
     // runner legitimately enables the capability on this root.
     expect(await outlinesReachPrivate("runner", shared, true)).toBe(true);

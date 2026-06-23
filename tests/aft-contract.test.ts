@@ -18,9 +18,10 @@ import { SubcClient } from "@cortexkit/subc-client";
 
 import { Rig } from "../src/rig.js";
 import { routeOpenWithRetry } from "../src/route.js";
+import { aftBin, binExists } from "../src/bin.js";
 
-const AFT_BIN = process.env.AFT_BIN ?? join(homedir(), "Work/Projects/CortexKit/aft/target/debug/aft");
-const available = existsSync(AFT_BIN);
+const AFT_BIN = aftBin();
+const available = binExists(AFT_BIN);
 if (!available) {
   // eslint-disable-next-line no-console
   console.warn(`[aft-contract] skipping: ${AFT_BIN} not built (cargo build --bin aft)`);
