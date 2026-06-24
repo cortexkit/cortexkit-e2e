@@ -7,13 +7,12 @@
 // warm_bind) retries rather than treating the first timeout as fatal; the e2e
 // does the same so cold-configure latency never reads as a test failure.
 
-import { type BindIdentity, type ConfigTier, type RouteTarget, SubcClient, SubcError } from "@cortexkit/subc-client";
+import { type BindIdentity, type RouteTarget, SubcClient, SubcError } from "@cortexkit/subc-client";
 
 export async function routeOpenWithRetry(
   client: SubcClient,
   target: RouteTarget,
   identity: BindIdentity,
-  config: ConfigTier[] = [],
   opts: { attempts?: number; delayMs?: number } = {},
 ): Promise<number> {
   const attempts = opts.attempts ?? 8;
@@ -21,7 +20,7 @@ export async function routeOpenWithRetry(
   let lastErr: unknown;
   for (let i = 0; i < attempts; i++) {
     try {
-      return await client.routeOpen(target, identity, config);
+      return await client.routeOpen(target, identity);
     } catch (err) {
       // Only a bind-relay timeout is retryable; any other rejection is real.
       if (err instanceof SubcError && err.code === "module_timeout") {
