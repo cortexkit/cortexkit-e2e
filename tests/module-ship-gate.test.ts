@@ -22,18 +22,41 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { Rig } from "../src/rig.js";
+import { Rig, subcCoreBin } from "../src/rig.js";
 import { startMultiTurnReadMock, type ModuleMockHandle } from "../src/aimock-module.js";
 import { aftBin, binExists, llmrModuleServeBin, llmrSessionBin } from "../src/bin.js";
 
 const AFT_BIN = aftBin();
 const MODULE_SERVE = llmrModuleServeBin();
 const LLMR_SESSION = llmrSessionBin();
-const available = binExists(AFT_BIN) && binExists(MODULE_SERVE) && binExists(LLMR_SESSION);
+const SUBC_CORE = subcCoreBin();
+// Every binary the real spine needs. The suite skip-cleans locally if any is unbuilt (the
+// laptop-without-bins case), but ANTI-MASKING: when CKE2E_REQUIRE_BINS (or CI) is set, a
+// missing binary FAILS LOUD instead of skipping — a CI that skip-greens on an unbuilt bin
+// proves nothing while reporting success (the same false-green class LLMR_REQUIRE_SUBC kills
+// in the spine tests). CI sets it; local dev leaves it unset.
+const REQUIRED_BINS: Array<[string, string]> = [
+  ["aft", AFT_BIN],
+  ["llmr-module-serve", MODULE_SERVE],
+  ["llmr-session", LLMR_SESSION],
+  ["subc-core", SUBC_CORE],
+];
+const missing = REQUIRED_BINS.filter(([, path]) => !binExists(path));
+const requireBins =
+  !!process.env.CKE2E_REQUIRE_BINS || process.env.CI === "true" || process.env.CI === "1";
+if (missing.length > 0 && requireBins) {
+  throw new Error(
+    `[ship-gate] REQUIRED binaries missing (CKE2E_REQUIRE_BINS/CI set, fail-loud not skip): ` +
+      missing.map(([name, path]) => `${name} @ ${path}`).join(", ") +
+      `. Build the llm-runner bins: (cd llm-runner && cargo build -p llmr-module-serve --bins); ` +
+      `subc-core: (cd subconscious && cargo build -p subc-core --bins).`,
+  );
+}
+const available = missing.length === 0;
 if (!available) {
   // eslint-disable-next-line no-console
   console.warn(
-    `[ship-gate] skipping: need aft(${existsSync(AFT_BIN)}) + llmr-module-serve(${existsSync(MODULE_SERVE)}) + llmr-session(${existsSync(LLMR_SESSION)}) built`,
+    `[ship-gate] skipping (local, CKE2E_REQUIRE_BINS unset): missing ${missing.map(([n]) => n).join(", ")}`,
   );
 }
 
