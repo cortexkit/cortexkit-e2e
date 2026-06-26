@@ -13,6 +13,8 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { SubcClient } from "@cortexkit/subc-client";
+
 const SUBCONSCIOUS = join(homedir(), "Work/Projects/CortexKit/subconscious");
 
 export function subcCoreBin(): string {
@@ -123,6 +125,17 @@ export class Rig {
     const rig = new Rig(child, dir, connectionFile, configHome);
     try {
       await rig.waitForConnectionFile(10_000);
+      // A supervised module HELLO-registers ASYNCHRONOUSLY after the daemon spawns
+      // it, so the connection file existing does NOT mean the modules are routable
+      // yet. Wait until every configured module appears in subc's catalog before
+      // returning, so a consumer driven right after start() (e.g. llmr-run doing its
+      // own catalog.list, which does not retry) can't lose the registration race —
+      // a race CI's parallel load makes near-certain. This makes the rig's contract
+      // "configured modules are catalog-live when start() resolves".
+      await rig.waitForModulesLive(
+        opts.modules.map((m) => m.moduleId),
+        20_000,
+      );
     } catch (err) {
       rig.stop();
       throw new Error(`${(err as Error).message}\n--- daemon stderr ---\n${stderr}`);
@@ -140,6 +153,36 @@ export class Rig {
       await new Promise((r) => setTimeout(r, 25));
     }
     throw new Error("daemon never published its connection file within timeout");
+  }
+
+  /**
+   * Wait until every configured module has HELLO-registered into subc's catalog.
+   * Presence in catalog.list is the registration signal (a supervised module only
+   * appears once it sends its HELLO manifest). The route.bind LATENCY of a cold
+   * module (e.g. AFT's configure) is a separate concern handled by the per-call
+   * bind retry; this only gates on the module being known to subc at all.
+   */
+  private async waitForModulesLive(moduleIds: string[], timeoutMs: number): Promise<void> {
+    const client = await SubcClient.connect({ connectionFile: this.connectionFile });
+    try {
+      const deadline = Date.now() + timeoutMs;
+      const pending = new Set(moduleIds);
+      while (Date.now() < deadline) {
+        if (this.child.exitCode !== null) {
+          throw new Error(`daemon exited (code ${this.child.exitCode}) while waiting for modules to register`);
+        }
+        const catalog = await client.catalogList();
+        const present = new Set(catalog.map((e) => e.module_id));
+        for (const id of [...pending]) {
+          if (present.has(id)) pending.delete(id);
+        }
+        if (pending.size === 0) return;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error(`modules never registered within ${timeoutMs}ms: [${[...pending].join(", ")}]`);
+    } finally {
+      client.close();
+    }
   }
 
   stop(): void {
