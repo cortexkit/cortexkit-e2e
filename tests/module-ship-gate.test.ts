@@ -397,14 +397,24 @@ describe.if(available)("Phase-4 ship gate: the llm-runner module over the real s
     // by re-reading; polling-to-converge models that. (Coupling the projection to the actor
     // state would reintroduce the double-publish the decoupling exists to prevent.)
     let rs: JsonEvent | undefined;
+    let converged = false;
     const pollDeadline = Date.now() + 5000;
     while (Date.now() < pollDeadline) {
       const probe = await spawnClient(rig, projectRoot, session, ["status", "--run-id", runId]);
       expect(probe.exitCode).toBe(0);
       rs = probe.events.find((e) => e.event === "run_status");
-      if (String(rs?.status) !== "Active") break;
+      if (String(rs?.status) !== "Active") {
+        converged = true;
+        break;
+      }
       await new Promise((r) => setTimeout(r, 100));
     }
+    // BOUNDED CONVERGENCE: the window must close via a real transition (break), not by the
+    // poll loop exhausting its deadline. A regression that left run.status stuck Active forever
+    // would hit the deadline here and fail LOUDLY — instead of silently falling through to
+    // assert Completed once. The contract's "eventually consistent within ~one command-loop
+    // iteration" is what this asserts.
+    expect(converged, "run.status{run_id} converged off Active within the deadline (bounded)").toBe(true);
     expect(rs?.run_id).toBe(runId);
     expect(String(rs?.status), "a finished run resolves Completed via the durable index over the wire").toContain("Completed");
 
