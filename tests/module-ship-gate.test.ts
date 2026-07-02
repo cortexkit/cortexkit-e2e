@@ -253,7 +253,8 @@ describe.if(available)("Phase-4 ship gate: the llm-runner module over the real s
   // A subscriber parked on a QUIET lineage (the long-lived observer this surface exists for)
   // between one turn's RunFinished and the next turn's RunStarted must NOT error on the idle
   // gap. Drive EP0, let the lineage go IDLE with the observer parked PAST 10s (the old
-  // per-event timeout), then send EP1 (append-episode) and assert the parked observer still
+  // per-event timeout), then send EP1 (the module auto-appends a new episode on an idle
+  // lineage with a fresh run identity) and assert the parked observer still
   // delivers EP1's events. Before the idle-timeout fix this spuriously errored after 10s.
   test("a parked subscriber survives a >10s idle gap between turns", async () => {
     const session = "idle-gap";
@@ -274,7 +275,7 @@ describe.if(available)("Phase-4 ship gate: the llm-runner module over the real s
 
     // Episode 1: append a new turn to the idle lineage. The parked observer must deliver it.
     const ep1 = await spawnClient(rig, projectRoot, session, [
-      "send", "--prompt", "EP1 read hello.txt and report it", "--model", "mock/mock-model", "--tools", READ_TOOL, "--append-episode",
+      "send", "--prompt", "EP1 read hello.txt and report it", "--model", "mock/mock-model", "--tools", READ_TOOL,
     ]);
     expect(ep1.events.find((e) => e.event === "send")?.state).toBe("active");
 
@@ -338,12 +339,12 @@ describe.if(available)("Phase-4 ship gate: the llm-runner module over the real s
       expect(String(idleProbe.events.find((e) => e.event === "status")?.status)).toContain("Idle");
 
       // Episode 1: a NEW send REOPENS the lineage (fresh actor + lease acquire) and APPENDS a
-      // 2nd episode (append-episode, since the lineage's last episode is finished — a new turn
+      // 2nd episode (auto-append: the lineage's last episode is finished — a new turn
       // on an idle lineage is an append). The send returns Active; a separate cursor-resubscribe
       // drains it. (We resubscribe from EP0's cursor BEFORE EP1 runs, so the replay captures
       // EP1 live-after-reopen, proving the cursor survives the actor boundary.)
       const send1 = await spawnClient(ttlRig, ttlRoot, session, [
-        "send", "--append-episode", "--prompt", "EP1 read hello.txt and report it", "--model", "mock/mock-model", "--tools", READ_TOOL,
+        "send", "--prompt", "EP1 read hello.txt and report it", "--model", "mock/mock-model", "--tools", READ_TOOL,
       ]);
       expect(send1.events.find((e) => e.event === "send")?.state, "EP1 reopened the lineage + started").toBe("active");
 

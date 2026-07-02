@@ -93,7 +93,15 @@ export class Rig {
         enabled: true,
       };
     }
-    writeFileSync(configPath, JSON.stringify({ version: 1, modules }, null, 2));
+    // Central storage policy: modules that consume a managed store (mc-module,
+    // future consumers) receive a sqlite descriptor in HELLO_ACK, resolved under
+    // the rig-isolated XDG_DATA_HOME (data_home defaults to the platform data
+    // home, which the spawn env below pins inside the rig dir). Harmless for
+    // modules that ignore storage.
+    writeFileSync(
+      configPath,
+      JSON.stringify({ version: 1, storage: { backend: "sqlite" }, modules }, null, 2),
+    );
 
     const connectionFile = join(runtimeDir, "subc-connection.json");
     const child = spawn(subcCore, [], {

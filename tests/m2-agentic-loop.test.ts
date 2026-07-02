@@ -110,12 +110,15 @@ describe.if(available)("M2: agentic loop through real subc + real AFT", () => {
     expect(finished?.steps).toBe(2);
   });
 
-  test("tools were discovered live from subc's catalog (the real 8-tool manifest)", () => {
+  test("tools were discovered live from subc's catalog (the real manifest)", () => {
     const tools = result.events.find((e) => e.event === "tools");
-    expect(tools?.count).toBe(8);
-    expect((tools?.names as string[]).sort()).toEqual(
-      ["edit", "grep", "inspect", "outline", "read", "search", "status", "write"].sort(),
-    );
+    // Floating-release gate: the aft tool surface grows (8 → 21+); assert the
+    // core tools were discovered rather than pinning the exact count.
+    const names = (tools?.names as string[]) ?? [];
+    expect(names.length).toBeGreaterThanOrEqual(8);
+    for (const name of ["edit", "grep", "inspect", "outline", "read", "search", "status", "write"]) {
+      expect(names, `core tool '${name}' discovered`).toContain(name);
+    }
   });
 
   test("model called read; AFT returned the nonce THROUGH the real route", () => {

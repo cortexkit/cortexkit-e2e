@@ -79,11 +79,15 @@ describe.if(available)("real AFT #294 contract through subc", () => {
     if (projectRoot) rmSync(projectRoot, { recursive: true, force: true });
   });
 
-  test("manifest: 8 tools with real schemas and execution_mode", () => {
+  test("manifest: core tools present with real schemas and execution_mode", () => {
     const byName = new Map(tools.map((t) => [t.name, t]));
-    expect([...byName.keys()].sort()).toEqual(
-      ["edit", "grep", "inspect", "outline", "read", "search", "status", "write"].sort(),
-    );
+    // The gate floats to the latest aft release, whose tool surface GROWS over
+    // time (8 → 21 with the full-manifest expansion). Growth is not a contract
+    // break, so assert the core set is PRESENT rather than pinning the exact
+    // list; the per-tool schema/execution_mode checks below are the contract.
+    for (const name of ["edit", "grep", "inspect", "outline", "read", "search", "status", "write"]) {
+      expect(byName.has(name), `core tool '${name}' in manifest`).toBe(true);
+    }
     // execution_mode per AFT's mapping: 6 readers pure, edit/write mutating.
     for (const name of ["status", "read", "grep", "search", "outline", "inspect"]) {
       expect(byName.get(name)!.execution_mode).toBe("pure");
