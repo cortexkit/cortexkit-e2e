@@ -25,6 +25,14 @@ function template(): EvidenceTemplateSpec {
         selectPath: "identity",
       },
     ],
+    orderings: [
+      {
+        id: "death-before-terminal",
+        beforeAssertionId: "exact-death",
+        afterAssertionId: "settled-once",
+        checkerId: "SET",
+      },
+    ],
     assertions: [
       {
         id: "action-classification",
@@ -140,6 +148,25 @@ describe("compiled chaos evidence", () => {
     expect(manifest.fileCoverage).toContainEqual(
       expect.objectContaining({ path: "scenario-states.jsonl", category: "evidence-internal" }),
     );
+    specimen.close();
+  });
+
+  test("rejects a reversed ordering even when both source records exist", () => {
+    const reversed = template();
+    reversed.orderings = [
+      {
+        id: "terminal-before-death",
+        beforeAssertionId: "settled-once",
+        afterAssertionId: "exact-death",
+        checkerId: "SET",
+      },
+    ];
+    const root = mkdtempSync(join(tmpdir(), "cke2e-chaos-evidence-order-"));
+    roots.push(root);
+    const specimen = new ChaosEvidence(root, reversed);
+    writeCompleteSources(specimen);
+    closeScenario(specimen);
+    expect(() => specimen.finalize()).toThrow("ordering terminal-before-death was not proven");
     specimen.close();
   });
 

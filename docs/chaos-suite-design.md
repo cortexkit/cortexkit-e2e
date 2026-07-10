@@ -666,7 +666,7 @@ Whenever selected, the evidence template predeclares a daemon-identity slot and 
 
 ### 12.4 `HH`, health honesty
 
-For a running health-capable module, each observed cadence must contain a current probe result or the shipped non-ok transition at the configured threshold. For terminal `Failed`, `Stopped`, or `Disabled`, the oracle is the lifecycle state plus public `live=false` and agent-attested process absence; the last cached health value is recorded but never treated as a current probe. Thus shipped stale `ok` on terminal exit neither blocks activation nor passes a liveness assertion. Capability entries name the supervision transport, task/runtime dependencies, locks touched by the probe, and whether the exposed value is current or cached.
+For a running health-capable module, each observed cadence must contain a current probe result or the shipped non-ok transition at the configured threshold. A running module without a configured health probe must instead remain explicitly `unknown`; the checker never relabels that value as healthy and requires lifecycle `running` plus `live=true` and a successful module-specific admission request before and after the fault. For terminal `Failed`, `Stopped`, or `Disabled`, the oracle is the lifecycle state plus public `live=false` and agent-attested process absence; the last cached health value is recorded but never treated as a current probe. Thus shipped stale `ok` on terminal exit neither blocks activation nor passes a liveness assertion. Capability entries name the supervision transport, task/runtime dependencies, locks touched by the probe, and whether the exposed value is current or cached.
 
 ### 12.5 `SET`, settlement
 

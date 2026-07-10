@@ -45,6 +45,13 @@ export interface EvidenceAssertionSpec {
   reusable?: boolean;
 }
 
+export interface EvidenceOrderingSpec {
+  id: string;
+  beforeAssertionId: string;
+  afterAssertionId: string;
+  checkerId?: string;
+}
+
 export interface ArtifactResolverSpec {
   id: string;
   sourceId: string;
@@ -74,6 +81,7 @@ export interface EvidenceTemplateSpec {
   boundaries?: EvidenceBoundarySpec[];
   bindings: BindingResolverSpec[];
   assertions: EvidenceAssertionSpec[];
+  orderings?: EvidenceOrderingSpec[];
   artifacts?: ArtifactResolverSpec[];
   retainedFiles?: RetainedFileSpec[];
 }
@@ -84,6 +92,12 @@ interface SourceBoundary {
   sha256: string;
   size: number;
   recordCount: number;
+}
+
+interface AssertionRecordMatch {
+  sourceId: string;
+  ordinal: number;
+  record: unknown;
 }
 
 interface ClosedSource {
@@ -379,6 +393,7 @@ export class ChaosEvidence {
     }
 
     const matchedByAssertion = new Map<string, number>();
+    const recordsMatchedByAssertion = new Map<string, AssertionRecordMatch[]>();
     const matchedCheckers = new Set<string>();
     for (const source of this.template.sources) {
       const records = recordsBySource.get(source.id)!;
@@ -395,6 +410,9 @@ export class ChaosEvidence {
         }
         for (const assertion of matches) {
           matchedByAssertion.set(assertion.id, (matchedByAssertion.get(assertion.id) ?? 0) + 1);
+          const assertionMatches = recordsMatchedByAssertion.get(assertion.id) ?? [];
+          assertionMatches.push({ sourceId: source.id, ordinal: index + 1, record });
+          recordsMatchedByAssertion.set(assertion.id, assertionMatches);
           if (assertion.checkerId) matchedCheckers.add(assertion.checkerId);
           this.assertions.append("RecordConsumed", {
             assertionId: assertion.id,
@@ -413,6 +431,9 @@ export class ChaosEvidence {
       records.forEach((record, index) => {
         if (!matchesPredicate(record, assertion.predicate, resolvedBindings)) return;
         matchedByAssertion.set(assertion.id, (matchedByAssertion.get(assertion.id) ?? 0) + 1);
+        const assertionMatches = recordsMatchedByAssertion.get(assertion.id) ?? [];
+        assertionMatches.push({ sourceId: assertion.sourceId, ordinal: index + 1, record });
+        recordsMatchedByAssertion.set(assertion.id, assertionMatches);
         if (assertion.checkerId) matchedCheckers.add(assertion.checkerId);
         this.assertions.append("BoundaryRecordConsumed", {
           assertionId: assertion.id,
@@ -431,6 +452,45 @@ export class ChaosEvidence {
       if (count < range.min || count > range.max) {
         throw new Error(`assertion ${assertion.id} matched ${count}, expected ${range.min}..${range.max}`);
       }
+    }
+    for (const ordering of this.template.orderings ?? []) {
+      const beforeMatches = recordsMatchedByAssertion.get(ordering.beforeAssertionId) ?? [];
+      const afterMatches = recordsMatchedByAssertion.get(ordering.afterAssertionId) ?? [];
+      if (beforeMatches.length !== 1 || afterMatches.length !== 1) {
+        throw new Error(
+          `ordering ${ordering.id} requires one record per assertion, got ${beforeMatches.length} and ${afterMatches.length}`,
+        );
+      }
+      const before = beforeMatches[0]!;
+      const after = afterMatches[0]!;
+      const beforeAt = getPath(before.record, "at");
+      const afterAt = getPath(after.record, "at");
+      const sameSourceOrdered = before.sourceId === after.sourceId && before.ordinal < after.ordinal;
+      const crossSourceOrdered =
+        before.sourceId !== after.sourceId &&
+        typeof beforeAt === "string" &&
+        typeof afterAt === "string" &&
+        Number.isFinite(Date.parse(beforeAt)) &&
+        Number.isFinite(Date.parse(afterAt)) &&
+        Date.parse(beforeAt) < Date.parse(afterAt);
+      if (!sameSourceOrdered && !crossSourceOrdered) {
+        throw new Error(
+          `ordering ${ordering.id} was not proven: ${before.sourceId}#${before.ordinal} !< ${after.sourceId}#${after.ordinal}`,
+        );
+      }
+      if (ordering.checkerId) matchedCheckers.add(ordering.checkerId);
+      this.assertions.append("OrderingProven", {
+        orderingId: ordering.id,
+        checkerId: ordering.checkerId ?? "ORDER",
+        beforeAssertionId: ordering.beforeAssertionId,
+        beforeSourceId: before.sourceId,
+        beforeOrdinal: before.ordinal,
+        beforeDigest: sha256(canonicalJson(before.record)),
+        afterAssertionId: ordering.afterAssertionId,
+        afterSourceId: after.sourceId,
+        afterOrdinal: after.ordinal,
+        afterDigest: sha256(canonicalJson(after.record)),
+      });
     }
     for (const checkerId of this.template.requiredCheckerIds) {
       if (!matchedCheckers.has(checkerId)) throw new Error(`required checker has no consumed record: ${checkerId}`);
@@ -586,6 +646,7 @@ export class ChaosEvidence {
     unique((template.boundaries ?? []).map((boundary) => boundary.id), "boundary ID");
     unique(template.bindings.map((binding) => binding.id), "binding ID");
     unique(template.assertions.map((assertion) => assertion.id), "assertion ID");
+    unique((template.orderings ?? []).map((ordering) => ordering.id), "ordering ID");
     unique(template.requiredCheckerIds, "checker ID");
     unique((template.artifacts ?? []).map((artifact) => artifact.id), "artifact ID");
     unique((template.retainedFiles ?? []).map((retained) => retained.id), "retained file ID");
@@ -617,12 +678,23 @@ export class ChaosEvidence {
       const range = bounds(assertion);
       if (range.min < 0 || range.max < range.min) throw new Error(`invalid assertion cardinality: ${assertion.id}`);
     }
+    const assertionIds = new Set(template.assertions.map((assertion) => assertion.id));
+    for (const ordering of template.orderings ?? []) {
+      if (!assertionIds.has(ordering.beforeAssertionId) || !assertionIds.has(ordering.afterAssertionId)) {
+        throw new Error(`ordering ${ordering.id} references an unknown assertion`);
+      }
+      if (ordering.beforeAssertionId === ordering.afterAssertionId) {
+        throw new Error(`ordering ${ordering.id} must reference two different assertions`);
+      }
+    }
     for (const artifact of template.artifacts ?? []) {
       if (!sourceIds.has(artifact.sourceId)) throw new Error(`artifact ${artifact.id} uses unknown source ${artifact.sourceId}`);
     }
     for (const checkerId of template.requiredCheckerIds) {
-      if (!template.assertions.some((assertion) => assertion.checkerId === checkerId)) {
-        throw new Error(`required checker has no compiled assertion: ${checkerId}`);
+      const hasAssertion = template.assertions.some((assertion) => assertion.checkerId === checkerId);
+      const hasOrdering = (template.orderings ?? []).some((ordering) => ordering.checkerId === checkerId);
+      if (!hasAssertion && !hasOrdering) {
+        throw new Error(`required checker has no compiled assertion or ordering: ${checkerId}`);
       }
     }
   }

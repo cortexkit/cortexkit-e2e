@@ -138,7 +138,14 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       eq("op", "send"),
       eq("result.state", "active"),
       eq("result.run_id", { binding: "runId" }),
-    ], { checkerId: "REC" }),
+    ], { checkerId: "REC", reusable: true }),
+    assertion("same-send-redrive-hh", "workload", [
+      eq("kind", "CommandResult"),
+      eq("commandId", 3),
+      eq("op", "send"),
+      eq("result.state", "active"),
+      eq("result.run_id", { binding: "runId" }),
+    ], { checkerId: "HH", reusable: true }),
     assertion("run-terminal-set", "workload", [
       eq("kind", "CommandResult"),
       eq("commandId", 4),
@@ -362,6 +369,26 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       { id: "runId", sourceId: "workload", predicate: predicate(eq("kind", "CommandResult"), eq("commandId", 1)), selectPath: "result.run_id" },
     ],
     assertions,
+    orderings: [
+      {
+        id: "replacement-before-supervisor-post",
+        beforeAssertionId: "target-replacement-rec",
+        afterAssertionId: "supervisor-post-lifecycle-honest",
+        checkerId: "HH",
+      },
+      {
+        id: "supervisor-post-before-redrive",
+        beforeAssertionId: "supervisor-post-lifecycle-honest",
+        afterAssertionId: "same-send-redrive-hh",
+        checkerId: "HH",
+      },
+      {
+        id: "redrive-before-target-post",
+        beforeAssertionId: "same-send-redrive-hh",
+        afterAssertionId: "target-post",
+        checkerId: "HH",
+      },
+    ],
     artifacts,
     retainedFiles: [{ id: "project-input-original", path: "project/chaos-input.txt" }],
   };

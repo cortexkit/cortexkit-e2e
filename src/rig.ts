@@ -44,6 +44,33 @@ export interface RigOptions {
   isolatedProcessGroup?: boolean;
 }
 
+interface RigStartupLease {
+  release(): void;
+}
+
+type LeaseProcess = NodeJS.Process & {
+  __cortexkitE2eRigUniverseTail?: Promise<void>;
+};
+
+async function acquireRigStartupLease(): Promise<RigStartupLease> {
+  const sharedProcess = process as LeaseProcess;
+  const previous = sharedProcess.__cortexkitE2eRigUniverseTail ?? Promise.resolve();
+  let releaseCurrent!: () => void;
+  const current = new Promise<void>((resolve) => {
+    releaseCurrent = resolve;
+  });
+  sharedProcess.__cortexkitE2eRigUniverseTail = previous.then(() => current);
+  await previous;
+  let released = false;
+  return {
+    release(): void {
+      if (released) return;
+      released = true;
+      releaseCurrent();
+    },
+  };
+}
+
 export class RigStartError extends Error {
   constructor(
     message: string,
@@ -151,7 +178,10 @@ export class Rig {
     );
 
     const connectionFile = join(runtimeDir, "subc-connection.json");
-    const child = spawn(subcCore, [], {
+    const startupLease = await acquireRigStartupLease();
+    let child: ChildProcess;
+    try {
+      child = spawn(subcCore, [], {
       env: {
         ...process.env,
         XDG_CONFIG_HOME: configHome,
@@ -171,8 +201,12 @@ export class Rig {
         RUST_LOG: process.env.RUST_LOG ?? "info",
       },
       stdio: ["ignore", "ignore", "pipe"],
-      detached: opts.isolatedProcessGroup === true,
-    });
+        detached: opts.isolatedProcessGroup === true,
+      });
+    } catch (error) {
+      startupLease.release();
+      throw error;
+    }
     const stderrRef = { value: "" };
     child.stderr?.on("data", (c: Buffer) => {
       stderrRef.value += c.toString();
@@ -207,11 +241,14 @@ export class Rig {
       const message = `${(err as Error).message}\n--- daemon stderr ---\n${stderrRef.value}`;
       if (opts.preserveOnFailure) {
         rig.stop({ removeFiles: false });
+        startupLease.release();
         throw new RigStartError(`${message}\nrig preserved at ${rig.dir}`, rig);
       }
       rig.stop();
+      startupLease.release();
       throw new Error(message);
     }
+    startupLease.release();
     return rig;
   }
 

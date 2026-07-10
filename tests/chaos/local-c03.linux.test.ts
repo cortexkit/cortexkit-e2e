@@ -38,7 +38,7 @@ import {
 } from "../../src/chaos/linux-process.js";
 import { localC03EvidenceTemplate } from "../../src/chaos/local-c03-template.js";
 import { buildRunnerSendParams, type RunnerTool } from "../../src/chaos/runner-wire.js";
-import { waitForHealthySupervisor } from "../../src/chaos/supervisor.js";
+import { waitForSupervisorLifecycle } from "../../src/chaos/supervisor.js";
 import { ChaosWorkloadDriver } from "../../src/chaos/workload.js";
 import { Rig, RigStartError } from "../../src/rig.js";
 
@@ -523,7 +523,15 @@ describe.if(available)("local Linux chaos spike C03", () => {
       });
       registerKnownProcess(knownProcesses, allHandles, "workload", workload.handle);
       recordProcess(processJournal, "workload-baseline", workload.handle.identity);
-      await waitForHealthySupervisor(supervisorJournal, ckBin(), rig.connectionFile, runner.moduleId, "baseline", 10_000);
+      await waitForSupervisorLifecycle(
+        supervisorJournal,
+        ckBin(),
+        rig.connectionFile,
+        runner.moduleId,
+        "baseline",
+        "unknown",
+        10_000,
+      );
       evidence.transition("PreflightPassed");
       evidence.transition("BaselineProven");
 
@@ -635,7 +643,15 @@ describe.if(available)("local Linux chaos spike C03", () => {
       replacement = await waitForDirectChildHandle(rig.daemonPid, target.identity.executableSha256, 10_000, target.identity);
       registerKnownProcess(knownProcesses, allHandles, "target-replacement", replacement);
       recordProcess(processJournal, "target-replacement", replacement.identity);
-      await waitForHealthySupervisor(supervisorJournal, ckBin(), rig.connectionFile, runner.moduleId, "post-heal", 15_000);
+      await waitForSupervisorLifecycle(
+        supervisorJournal,
+        ckBin(),
+        rig.connectionFile,
+        runner.moduleId,
+        "post-heal",
+        "unknown",
+        15_000,
+      );
       evidence.transition("HealProven");
       evidence.transition("Reconciling");
 

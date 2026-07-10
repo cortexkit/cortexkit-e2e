@@ -36,12 +36,13 @@ function readModuleStatus(ckPath: string, connectionFile: string, moduleId: stri
   return JSON.parse(result.stdout) as ModuleStatus;
 }
 
-export async function waitForHealthySupervisor(
+export async function waitForSupervisorLifecycle(
   journal: DurableJournal,
   ckPath: string,
   connectionFile: string,
   moduleId: string,
   phase: "baseline" | "post-heal",
+  expectedHealthStatus: "ok" | "unknown",
   timeoutMs: number,
 ): Promise<ModuleStatus> {
   const deadline = Date.now() + timeoutMs;
@@ -56,7 +57,7 @@ export async function waitForHealthySupervisor(
         status.module.enabled &&
         status.module.live &&
         status.health?.module_id === moduleId &&
-        status.health.status === "ok"
+        status.health.status === expectedHealthStatus
       ) {
         return status;
       }
@@ -67,5 +68,7 @@ export async function waitForHealthySupervisor(
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  throw new Error(`supervisor ${moduleId} did not become healthy within ${timeoutMs}ms: ${lastError}`);
+  throw new Error(
+    `supervisor ${moduleId} did not reach running/live with health=${expectedHealthStatus} within ${timeoutMs}ms: ${lastError}`,
+  );
 }
