@@ -293,6 +293,9 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       eq("event.reason", "Completed"),
     ], { reusable: true }),
 
+    ...["started", "isolated", "killed", "reaped"].map((phase) =>
+      assertion(`containment-phase-${phase}`, "containment", [eq("kind", "ContainmentPhase"), eq("phase", phase)]),
+    ),
     assertion("containment-processes", "containment", [eq("kind", "ProcessContained")], {
       exact: undefined,
       min: 4,
