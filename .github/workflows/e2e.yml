@@ -47,10 +47,10 @@ jobs:
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$CHAOS_SPECIMEN_DIR/workflow-started.json"
 
       # The harness builds binaries from sibling checkouts and downloads the aft release.
-      # subconscious, Broca's repository, and Magic Context are private, so the default
-      # GITHUB_TOKEN cannot read them. Mint a short-lived token from the org-installed
-      # cortexkit-ci GitHub App (Contents: read). AFT is included for release download;
-      # commons is public but uses the same checkout token.
+      # subconscious and Broca's repository are private, so the default GITHUB_TOKEN cannot
+      # read them. Mint a short-lived token from the org-installed cortexkit-ci GitHub App
+      # (Contents: read). AFT is included for release download; commons is public but uses the
+      # same checkout token. Magic Context is public and must stay outside this installation scope.
       - name: Mint cross-repo read token
         id: app-token
         uses: actions/create-github-app-token@v1
@@ -58,7 +58,7 @@ jobs:
           app-id: ${{ secrets.CK_CI_APP_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
           owner: cortexkit
-          repositories: subconscious,commons,llm-runner,aft,magic-context
+          repositories: subconscious,commons,llm-runner,aft
 
       # The sibling repos are checked out at the workspace root because the cargo
       # path-deps resolve that way: Broca's subc path-deps ../../../subconscious
@@ -92,7 +92,6 @@ jobs:
         with:
           repository: cortexkit/magic-context
           path: magic-context
-          token: ${{ steps.app-token.outputs.token }}
 
       - uses: dtolnay/rust-toolchain@stable
 
