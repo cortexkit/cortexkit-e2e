@@ -138,8 +138,23 @@ export class ChaosWorkloadDriver {
   async close(): Promise<ProcessDeathProof> {
     if (!this.exited) {
       const exited = new Promise<void>((resolve) => this.child.once("exit", () => resolve()));
-      await this.sendClose();
-      if (!this.exited) await exited;
+      try {
+        await this.sendClose();
+      } finally {
+        this.child.stdin.end();
+      }
+      if (!this.exited) {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(
+            () => reject(new Error("chaos workload did not exit within 2s after close")),
+            2_000,
+          );
+          void exited.then(() => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+      }
     }
     return waitForDead(this.handle, 2_000);
   }

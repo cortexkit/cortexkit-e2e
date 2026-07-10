@@ -73,6 +73,8 @@ try {
     }
   }
 } finally {
+  input.close();
+  process.stdin.destroy();
   client.close();
   journal.append("DriverClosed", { pid: process.pid });
   journal.close();
