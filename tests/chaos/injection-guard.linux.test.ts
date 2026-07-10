@@ -8,6 +8,7 @@ import { writeDurableJson } from "../../src/chaos/durable.js";
 import { ChaosEvidence, type EvidenceTemplateSpec } from "../../src/chaos/evidence.js";
 import { AmbiguousInjectionError, InjectionGuard } from "../../src/chaos/injection-guard.js";
 import {
+  isTerminalProcessState,
   openProcessHandle,
   readProcessState,
   signalHandle,
@@ -69,7 +70,7 @@ afterAll(() => {
   if (!specimenRoot) return;
   writeDurableJson(join(specimenRoot, "injection-guard-conformance.json"), {
     status: "Passed",
-    cases: ["abort-order", "syscall-error-reconciliation", "ambiguous-freeze"],
+    cases: ["abort-order", "syscall-error-reconciliation", "unexpected-participant-death", "ambiguous-freeze"],
   });
 });
 
@@ -149,8 +150,35 @@ describe.if(process.platform === "linux")("Linux InjectionGuard", () => {
     expect(activation).toMatchObject({ identity: target.identity });
     await guard.resumeParticipants();
     expect(readProcessState(participant.identity.pid)?.state).not.toBe("T");
+    const targetState = readProcessState(target.identity.pid);
+    expect(targetState === null || isTerminalProcessState(targetState)).toBe(true);
+    expect(
+      evidence.actions.records().filter((record) => record.kind === "ParticipantResumed" && record.role === "target"),
+    ).toHaveLength(0);
     expect(evidence.actions.records().filter((record) => record.kind === "InjectionSyscallRequested")).toHaveLength(1);
     expect(evidence.actions.records().filter((record) => record.kind === "InjectionActivated")).toHaveLength(1);
+    evidence.close();
+  });
+
+  test("fails closed when a non-target participant dies before thaw", async () => {
+    const { evidence, target, participant } = await fixture("participant-death");
+    const guard = new InjectionGuard(
+      evidence,
+      "action-participant-death",
+      { role: "target", handle: target },
+      [{ role: "workload", handle: participant }],
+    );
+    await guard.stopAndValidate(async () => ({ stable: true }), async () => ({ responseClosed: true }));
+    await guard.inject(
+      () => signalHandle(target, "SIGKILL"),
+      async () => {
+        const proof = await waitForDead(target, 2_000);
+        return { outcome: "activated", proof: { identity: proof.identity, outcome: proof.outcome } };
+      },
+    );
+    signalHandle(participant, "SIGKILL");
+    await waitForDead(participant, 2_000);
+    await expect(guard.resumeParticipants()).rejects.toThrow("workload");
     evidence.close();
   });
 

@@ -1,5 +1,6 @@
 import { type ChaosEvidence } from "./evidence.js";
 import {
+  isTerminalProcessState,
   type ProcessHandle,
   readProcessState,
   signalHandle,
@@ -179,7 +180,18 @@ export class InjectionGuard {
     for (const participant of [...this.stopped].reverse()) {
       const identity = participant.handle.identity;
       const current = readProcessState(identity.pid);
-      if (!current || current.startTicks !== identity.startTicks) continue;
+      const isActivatedTarget =
+        this.injected &&
+        identity.pid === this.target.handle.identity.pid &&
+        identity.startTicks === this.target.handle.identity.startTicks;
+      if (!current || current.startTicks !== identity.startTicks) {
+        if (!isActivatedTarget) failures.push(`${participant.role}: identity disappeared before resume`);
+        continue;
+      }
+      if (isTerminalProcessState(current)) {
+        if (!isActivatedTarget) failures.push(`${participant.role}: entered terminal state ${current.state} before resume`);
+        continue;
+      }
       try {
         signalHandle(participant.handle, "SIGCONT");
         this.evidence.actions.append("ParticipantResumed", {
