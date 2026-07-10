@@ -15,11 +15,11 @@ import { join } from "node:path";
 
 import { SubcClient } from "@cortexkit/subc-client";
 
-const SUBCONSCIOUS = join(homedir(), "Work/Projects/CortexKit/subconscious");
+import { subcCoreBin } from "./bin.js";
 
-export function subcCoreBin(): string {
-  return process.env.SUBC_CORE_BIN ?? join(SUBCONSCIOUS, "target/debug/subc-core");
-}
+export { subcCoreBin } from "./bin.js";
+
+const SUBCONSCIOUS = join(homedir(), "Work/Projects/CortexKit/subconscious");
 
 /** A module to be supervised by the daemon, as one subc.jsonc entry. */
 export interface ModuleSpec {
@@ -38,6 +38,28 @@ export interface RigOptions {
   modules: ModuleSpec[];
   /** Fixed port, or 0 to let the OS pick (default 0 for test isolation). */
   port?: number;
+  /** Keep the isolated rig directory when startup fails so a conformance specimen can capture it. */
+  preserveOnFailure?: boolean;
+  /** Put the daemon and supervised modules in a dedicated POSIX process group. */
+  isolatedProcessGroup?: boolean;
+}
+
+export class RigStartError extends Error {
+  constructor(
+    message: string,
+    readonly rig: Rig,
+  ) {
+    super(message);
+    this.name = "RigStartError";
+  }
+
+  get rigDir(): string {
+    return this.rig.dir;
+  }
+
+  get daemonStderr(): string {
+    return this.rig.daemonStderr;
+  }
 }
 
 export class Rig {
@@ -47,6 +69,9 @@ export class Rig {
     readonly connectionFile: string,
     /** Isolated XDG_CONFIG_HOME — AFT reads its user CortexKit config from here. */
     readonly configHome: string,
+    private readonly stderrRef: { value: string },
+    private readonly stderrClosed: Promise<void>,
+    readonly processGroupId?: number,
   ) {}
 
   /**
@@ -56,6 +81,28 @@ export class Rig {
    */
   get userAftConfigPath(): string {
     return join(this.configHome, "cortexkit", "aft.jsonc");
+  }
+
+  /** Complete daemon stderr captured from process start through the current instant. */
+  get daemonStderr(): string {
+    return this.stderrRef.value;
+  }
+
+  async finalDaemonStderr(timeoutMs = 5_000): Promise<string> {
+    await Promise.race([
+      this.stderrClosed,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`daemon stderr did not reach EOF within ${timeoutMs}ms`)), timeoutMs),
+      ),
+    ]);
+    return this.stderrRef.value;
+  }
+
+  /** Exact daemon PID for Linux process-identity and injection probes. */
+  get daemonPid(): number {
+    const pid = this.child.pid;
+    if (pid === undefined) throw new Error("subc-core has no process ID");
+    return pid;
   }
 
   static async start(opts: RigOptions): Promise<Rig> {
@@ -124,19 +171,31 @@ export class Rig {
         RUST_LOG: process.env.RUST_LOG ?? "info",
       },
       stdio: ["ignore", "ignore", "pipe"],
+      detached: opts.isolatedProcessGroup === true,
     });
-    let stderr = "";
+    const stderrRef = { value: "" };
     child.stderr?.on("data", (c: Buffer) => {
-      stderr += c.toString();
+      stderrRef.value += c.toString();
     });
+    const stderrClosed = child.stderr
+      ? new Promise<void>((resolve) => child.stderr!.once("close", () => resolve()))
+      : Promise.resolve();
 
-    const rig = new Rig(child, dir, connectionFile, configHome);
+    const rig = new Rig(
+      child,
+      dir,
+      connectionFile,
+      configHome,
+      stderrRef,
+      stderrClosed,
+      opts.isolatedProcessGroup ? child.pid : undefined,
+    );
     try {
       await rig.waitForConnectionFile(10_000);
       // A supervised module HELLO-registers ASYNCHRONOUSLY after the daemon spawns
       // it, so the connection file existing does NOT mean the modules are routable
       // yet. Wait until every configured module appears in subc's catalog before
-      // returning, so a consumer driven right after start() (e.g. llmr-run doing its
+      // returning, so a runner consumer driven right after start() while doing its
       // own catalog.list, which does not retry) can't lose the registration race —
       // a race CI's parallel load makes near-certain. This makes the rig's contract
       // "configured modules are catalog-live when start() resolves".
@@ -145,8 +204,13 @@ export class Rig {
         20_000,
       );
     } catch (err) {
+      const message = `${(err as Error).message}\n--- daemon stderr ---\n${stderrRef.value}`;
+      if (opts.preserveOnFailure) {
+        rig.stop({ removeFiles: false });
+        throw new RigStartError(`${message}\nrig preserved at ${rig.dir}`, rig);
+      }
       rig.stop();
-      throw new Error(`${(err as Error).message}\n--- daemon stderr ---\n${stderr}`);
+      throw new Error(message);
     }
     return rig;
   }
@@ -193,8 +257,12 @@ export class Rig {
     }
   }
 
-  stop(): void {
-    this.child.kill("SIGKILL");
+  removeFiles(): void {
     rmSync(this.dir, { recursive: true, force: true });
+  }
+
+  stop(options: { removeFiles?: boolean } = {}): void {
+    this.child.kill("SIGKILL");
+    if (options.removeFiles !== false) this.removeFiles();
   }
 }

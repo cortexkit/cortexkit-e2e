@@ -1,11 +1,11 @@
-// TRANSFORM SPINE: llm-runner + magic-context proven against the real wire.
+// TRANSFORM SPINE: the active runner and magic-context proven against the real wire.
 //
-//   llmr-session ──(session.send / subscribe)──► real subc-core daemon
+//   runner session client ──(session.send / subscribe)──► real subc-core daemon
 //                                                    │ supervises
 //                                     ┌──────────────┴──────────────┐
 //                                     ▼                             ▼
-//                        llm-runner MODULE                magic-context MODULE
-//                        (LLMR_TRANSFORM_MODULE=          (the prompt-reduction
+//                        active runner module             magic-context MODULE
+//                        (runner transform module =        (the prompt-reduction
 //                         magic-context: every run's       transform; per-session
 //                         prompt round-trips through ──►   route, CkMessage wire)
 //                         the transform before render)
@@ -32,13 +32,14 @@ import { join } from "node:path";
 
 import { Rig, subcCoreBin } from "../src/rig.js";
 import { startMultiTurnReadMock, type ModuleMockHandle } from "../src/aimock-module.js";
-import { aftBin, binExists, llmrModuleServeBin, llmrSessionBin } from "../src/bin.js";
+import { aftBin, binExists, brocaContract } from "../src/bin.js";
 
 const MC_MODULE =
   process.env.MC_MODULE_BIN ??
-  join(homedir(), "Work/Projects/CortexKit/magic-context/target/release/mc-module");
-const MODULE_SERVE = llmrModuleServeBin();
-const LLMR_SESSION = llmrSessionBin();
+  join(homedir(), "Work/Projects/CortexKit/magic-context/target/release/ck-mc");
+const RUNNER = brocaContract();
+const MODULE_SERVE = RUNNER.moduleBin;
+const RUNNER_SESSION = RUNNER.sessionBin;
 const SUBC_CORE = subcCoreBin();
 // The runner warm-binds its TOOL module before admitting any run, so the rig
 // needs a tool provider even though this suite's focus is the transform; use
@@ -46,10 +47,10 @@ const SUBC_CORE = subcCoreBin();
 const AFT_BIN = aftBin();
 
 const REQUIRED_BINS: Array<[string, string]> = [
-  ["mc-module", MC_MODULE],
+  ["ck-mc", MC_MODULE],
   ["aft", AFT_BIN],
-  ["llmr-module-serve", MODULE_SERVE],
-  ["llmr-session", LLMR_SESSION],
+  [RUNNER.moduleBinaryName, MODULE_SERVE],
+  [RUNNER.sessionBinaryName, RUNNER_SESSION],
   ["subc-core", SUBC_CORE],
 ];
 const missing = REQUIRED_BINS.filter(([, path]) => !binExists(path));
@@ -61,7 +62,7 @@ if (missing.length > 0 && requireTransform) {
   throw new Error(
     `[transform-spine] REQUIRED binaries missing (CKE2E_REQUIRE_TRANSFORM set): ` +
       missing.map(([name, path]) => `${name} @ ${path}`).join(", ") +
-      `. Build mc-module: (cd magic-context && cargo build --release -p mc-module).`,
+      `. Build ck-mc: (cd magic-context && cargo build --release -p mc-module --bin ck-mc).`,
   );
 }
 const available = missing.length === 0;
@@ -100,12 +101,13 @@ function spawnClient(
 ): Promise<ClientResult> {
   return new Promise((resolve) => {
     const child = spawn(
-      LLMR_SESSION,
+      RUNNER_SESSION,
       [
         "--subc", connectionFile,
         "--project-root", projectRoot,
         "--session", session,
         "--harness", "runner",
+        "--module-id", RUNNER.moduleId,
         "--json-events",
         "--bind-timeout-ms", "30000",
         ...args,
@@ -132,7 +134,7 @@ function spawnClient(
   });
 }
 
-describe.if(available)("transform spine: llm-runner + magic-context over real subc", () => {
+describe.if(available)(`transform spine: ${RUNNER.moduleId} + magic-context over real subc`, () => {
   let rig: Rig;
   let mock: ModuleMockHandle;
   let projectRoot: string;
@@ -146,19 +148,20 @@ describe.if(available)("transform spine: llm-runner + magic-context over real su
     });
     rig = await Rig.start({
       tag: "transform-spine",
+      preserveOnFailure: true,
       modules: [
         { moduleId: "aft", program: AFT_BIN },
         { moduleId: "magic-context", program: MC_MODULE },
         {
-          moduleId: "llm-runner",
+          moduleId: RUNNER.moduleId,
           program: MODULE_SERVE,
           env: {
-            LLMR_PROVIDER_BASE_URL: mock.baseUrl,
-            LLMR_TOOL_MODULE: "aft",
+            [RUNNER.providerBaseUrlEnv]: mock.baseUrl,
+            [RUNNER.toolModuleEnv]: "aft",
             // Route every run's prompt through the real mc-module transform.
             // The module's boot guard fails loud if magic-context never
             // registers, so this rig can never silently run transform-less.
-            LLMR_TRANSFORM_MODULE: "magic-context",
+            [RUNNER.transformModuleEnv]: "magic-context",
           },
         },
       ],
@@ -185,8 +188,12 @@ describe.if(available)("transform spine: llm-runner + magic-context over real su
       "--model", "mock/mock-model",
       "--tools", READ_TOOL,
     ]);
-    expect(turn1.exitCode).toBe(0);
-    expect(turn1.events.find((e) => e.event === "run_finished")?.reason).toBe("Completed");
+    const turn1Finished = turn1.events.find((event) => event.event === "run_finished");
+    if (turn1.exitCode !== 0 || turn1Finished?.reason !== "Completed") {
+      throw new Error(
+        `transform turn 1 failed: exit=${turn1.exitCode} events=${JSON.stringify(turn1.events)} stderr=${turn1.stderr} daemon=${rig.daemonStderr}`,
+      );
+    }
 
     // Turn 2, same lineage: auto-appends; the transform sees the grown tail as
     // a defer pass and replays its frozen prefix verbatim. The `run` client's
@@ -200,7 +207,11 @@ describe.if(available)("transform spine: llm-runner + magic-context over real su
       "--model", "mock/mock-model",
       "--tools", READ_TOOL,
     ]);
-    expect(turn2.exitCode).toBe(0);
+    if (turn2.exitCode !== 0) {
+      throw new Error(
+        `transform turn 2 failed: exit=${turn2.exitCode} events=${JSON.stringify(turn2.events)} stderr=${turn2.stderr} daemon=${rig.daemonStderr}`,
+      );
+    }
     const deadline = Date.now() + 60_000;
     while (mock.servedChatTurns() - servedBefore < 4 && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 250));

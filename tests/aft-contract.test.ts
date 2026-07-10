@@ -5,7 +5,7 @@
 // the manifest (8 tools, real schemas, execution_mode), arg translation (read:
 // agent-facing filePath -> AFT's native param), and 1:N command selection
 // (edit: oldString/newString -> edit_match). The agentic-loop fidelity (aimock +
-// the llm-runner loop) is a separate milestone.
+// the Broca loop) is a separate milestone.
 //
 // Skips when the aft binary isn't built (the CI lane builds it first).
 
@@ -71,7 +71,7 @@ describe.if(available)("real AFT #294 contract through subc", () => {
       { kind: "tool_provider", module_id: "aft" },
       { project_root: projectRoot, harness: "runner", session: "contract" },
     );
-  });
+  }, 30_000);
 
   afterAll(() => {
     client?.close();

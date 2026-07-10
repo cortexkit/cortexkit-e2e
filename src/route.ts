@@ -3,7 +3,7 @@
 // subc-core gives a supervised module ~2s to ack route.bind, and that ack waits
 // on AFT's configure (callgraph warm-build + index/model). On a cold or loaded
 // AFT that can exceed 2s, so the daemon returns a `module_timeout` even though
-// the bind would succeed moments later. A real consumer (e.g. llmr-run's
+// the bind would succeed moments later. A real runner consumer's
 // warm_bind) retries rather than treating the first timeout as fatal; the e2e
 // does the same so cold-configure latency never reads as a test failure.
 

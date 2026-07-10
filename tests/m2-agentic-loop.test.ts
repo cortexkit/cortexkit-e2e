@@ -1,10 +1,10 @@
 // Milestone 2: the AGENTIC LOOP through the real spine.
 //
 // Boots the real subc-core daemon + real aft module + an in-process aimock LLM,
-// then spawns the real llm-runner consumer binary (llmr-run --json-events) and
+// then spawns the active real runner consumer binary with --json-events and
 // drives a multi-turn tool-calling loop:
 //
-//   aimock (LLM) -> llmr-run (run_loop) -> SubcToolPlane -> real subc -> real aft
+//   aimock (LLM) -> runner (run_loop) -> SubcToolPlane -> real subc -> real aft
 //
 // Unlike M1 (which drives the #294 CONTRACT with subc-client directly), this
 // proves the real LOOP: the binary discovers the 8-tool manifest from subc's
@@ -24,14 +24,15 @@ import { join } from "node:path";
 
 import { Rig } from "../src/rig.js";
 import { startReadToolMock, type AimockHandle } from "../src/aimock-server.js";
-import { aftBin, binExists, llmrRunBin } from "../src/bin.js";
+import { aftBin, binExists, brocaContract } from "../src/bin.js";
 
 const AFT_BIN = aftBin();
-const LLMR_RUN = llmrRunBin();
-const available = binExists(AFT_BIN) && binExists(LLMR_RUN);
+const RUNNER = brocaContract();
+const RUNNER_BIN = RUNNER.runBin;
+const available = binExists(AFT_BIN) && binExists(RUNNER_BIN);
 if (!available) {
   // eslint-disable-next-line no-console
-  console.warn(`[m2] skipping: need aft (${existsSync(AFT_BIN)}) + llmr-run (${existsSync(LLMR_RUN)}) built`);
+  console.warn(`[m2] skipping: need aft (${existsSync(AFT_BIN)}) + Broca run binary (${existsSync(RUNNER_BIN)}) built`);
 }
 
 interface JsonEvent {
@@ -39,10 +40,10 @@ interface JsonEvent {
   [k: string]: unknown;
 }
 
-/** Run llmr-run to completion, returning its parsed JSON event lines + exit code. */
-function runLlmrRun(args: string[]): Promise<{ events: JsonEvent[]; exitCode: number; stderr: string }> {
+/** Run the active runner consumer to completion, returning parsed JSON events and its exit code. */
+function runRunner(args: string[]): Promise<{ events: JsonEvent[]; exitCode: number; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawn(LLMR_RUN, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(RUNNER_BIN, args, { stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     let err = "";
     child.stdout.on("data", (c: Buffer) => (out += c.toString()));
@@ -80,7 +81,7 @@ describe.if(available)("M2: agentic loop through real subc + real AFT", () => {
     rig = await Rig.start({ tag: "m2", modules: [{ moduleId: "aft", program: AFT_BIN }] });
     mock = await startReadToolMock({ filePath: "hello.txt" });
 
-    result = await runLlmrRun([
+    result = await runRunner([
       "--subc", rig.connectionFile,
       "--base-url", mock.baseUrl,
       "--model", "mock-model",
@@ -103,7 +104,7 @@ describe.if(available)("M2: agentic loop through real subc + real AFT", () => {
     if (result.exitCode !== 0) {
       // Surface the loop's own error lines for diagnosis.
       const errs = result.events.filter((e) => e.event === "error" || e.event === "loop_error");
-      throw new Error(`llmr-run exited ${result.exitCode}. errors=${JSON.stringify(errs)}\nstderr:\n${result.stderr}`);
+      throw new Error(`Broca runner exited ${result.exitCode}. errors=${JSON.stringify(errs)}\nstderr:\n${result.stderr}`);
     }
     const finished = result.events.find((e) => e.event === "run_finished");
     expect(finished?.reason).toBe("Completed");

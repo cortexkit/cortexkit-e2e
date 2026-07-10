@@ -1,6 +1,6 @@
 // aimock LLM driver for the M2 agentic-loop test. Scripts a deterministic
 // 2-step tool flow over the OpenAI Chat Completions shape, which the real
-// llm-runner loop consumes by pointing its OpenAiChat provider's base_url here.
+// Broca loop consumes by pointing its OpenAiChat provider's base_url here.
 //
 // The choreography (stateless, via hasToolResult — robust under any turn count):
 //   step 0 (no tool result in request yet) -> assistant emits tool_call read{filePath}

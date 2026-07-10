@@ -1,0 +1,629 @@
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { join, normalize, relative, resolve } from "node:path";
+
+import { canonicalJson, DurableJournal, fileSha256, sha256, writeDurableJson, type JsonRecord, type JournalRecord } from "./durable.js";
+
+export type PredicateOperator = "eq" | "neq" | "present" | "absent" | "contains" | "gte" | "lte" | "oneOf" | "matches";
+
+export interface BindingReference {
+  binding: string;
+}
+
+export interface PredicateClause {
+  path: string;
+  op: PredicateOperator;
+  value?: unknown | BindingReference;
+}
+
+export interface RecordPredicate {
+  all: PredicateClause[];
+}
+
+export interface EvidenceSourceSpec {
+  id: string;
+  path: string;
+  format: "jsonl" | "json";
+  allowEmpty?: boolean;
+}
+
+export interface BindingResolverSpec {
+  id: string;
+  sourceId: string;
+  predicate: RecordPredicate;
+  selectPath: string;
+}
+
+export interface EvidenceAssertionSpec {
+  id: string;
+  checkerId?: string;
+  sourceId: string;
+  boundaryId?: string;
+  predicate: RecordPredicate;
+  exact?: number;
+  min?: number;
+  max?: number;
+  reusable?: boolean;
+}
+
+export interface ArtifactResolverSpec {
+  id: string;
+  sourceId: string;
+  predicate: RecordPredicate;
+  pathField: string;
+  digestField: string;
+  sizeField: string;
+}
+
+export interface EvidenceBoundarySpec {
+  id: string;
+  sourceId: string;
+}
+
+export interface RetainedFileSpec {
+  id: string;
+  path: string;
+  required?: boolean;
+}
+
+export interface EvidenceTemplateSpec {
+  campaignId: string;
+  scenarioId: string;
+  artifactPins: Record<string, string>;
+  requiredCheckerIds: string[];
+  sources: EvidenceSourceSpec[];
+  boundaries?: EvidenceBoundarySpec[];
+  bindings: BindingResolverSpec[];
+  assertions: EvidenceAssertionSpec[];
+  artifacts?: ArtifactResolverSpec[];
+  retainedFiles?: RetainedFileSpec[];
+}
+
+interface SourceBoundary {
+  boundaryId: string;
+  sourceId: string;
+  sha256: string;
+  size: number;
+  recordCount: number;
+}
+
+interface ClosedSource {
+  sourceId: string;
+  relativePath: string;
+  format: "jsonl" | "json";
+  sha256: string;
+  size: number;
+  recordCount: number;
+}
+
+const SUCCESS_TRANSITIONS: Record<string, string[]> = {
+  Declared: ["PreflightPassed"],
+  PreflightPassed: ["BaselineProven"],
+  BaselineProven: ["FaultArmed"],
+  FaultArmed: ["GateObserved"],
+  GateObserved: ["PreFaultCaptured"],
+  PreFaultCaptured: ["DurabilityBarrierAcknowledged"],
+  DurabilityBarrierAcknowledged: ["InjectionGuardRequested"],
+  InjectionGuardRequested: ["InjectionGuardProven"],
+  InjectionGuardProven: ["InjectionRequested"],
+  InjectionRequested: ["InjectionProven"],
+  InjectionProven: ["InvariantsObserved"],
+  InvariantsObserved: ["HealRequested"],
+  HealRequested: ["HealProven"],
+  HealProven: ["Reconciling"],
+  Reconciling: ["PostHealProven"],
+  PostHealProven: ["SpecimenFinalized"],
+  SpecimenFinalized: ["Passed"],
+  ViolationObserved: ["IsolationRequested"],
+  IsolationRequested: ["IsolationProven", "QuarantineRequested"],
+  IsolationProven: ["FailureSnapshotCaptured", "FailureSnapshotUnavailable"],
+  FailureSnapshotCaptured: ["FailureHealRequested"],
+  FailureSnapshotUnavailable: ["FailureHealRequested"],
+  FailureHealRequested: ["FailureHealProven", "QuarantineRequested"],
+  FailureHealProven: ["FailureSpecimenFinalized", "FailureSpecimenDegraded"],
+  QuarantineRequested: ["QuarantineProven"],
+  QuarantineProven: ["FailureSpecimenFinalized", "FailureSpecimenDegraded"],
+  FailureSpecimenFinalized: ["Failed"],
+  FailureSpecimenDegraded: ["Failed"],
+  Passed: [],
+  Failed: [],
+};
+
+function getPath(value: unknown, path: string): unknown {
+  if (path === "$" || path.length === 0) return value;
+  let current = value;
+  for (const component of path.split(".")) {
+    if (current === null || typeof current !== "object" || !(component in current)) return undefined;
+    current = (current as Record<string, unknown>)[component];
+  }
+  return current;
+}
+
+function isBindingReference(value: unknown): value is BindingReference {
+  return value !== null && typeof value === "object" && Object.keys(value).length === 1 && typeof (value as BindingReference).binding === "string";
+}
+
+function equals(left: unknown, right: unknown): boolean {
+  try {
+    return canonicalJson(left) === canonicalJson(right);
+  } catch {
+    return false;
+  }
+}
+
+function matchesPredicate(record: unknown, predicate: RecordPredicate, bindings: Map<string, unknown>): boolean {
+  return predicate.all.every((clause) => {
+    const actual = getPath(record, clause.path);
+    const expected = isBindingReference(clause.value) ? getPath(bindings.get(clause.value.binding.split(".")[0]!), clause.value.binding.split(".").slice(1).join(".")) : clause.value;
+    switch (clause.op) {
+      case "eq":
+        return equals(actual, expected);
+      case "neq":
+        return !equals(actual, expected);
+      case "present":
+        return actual !== undefined;
+      case "absent":
+        return actual === undefined;
+      case "contains":
+        return typeof actual === "string"
+          ? typeof expected === "string" && actual.includes(expected)
+          : Array.isArray(actual) && actual.some((entry) => equals(entry, expected));
+      case "gte":
+        return typeof actual === "number" && typeof expected === "number" && actual >= expected;
+      case "lte":
+        return typeof actual === "number" && typeof expected === "number" && actual <= expected;
+      case "oneOf":
+        return Array.isArray(expected) && expected.some((entry) => equals(actual, entry));
+      case "matches":
+        return typeof actual === "string" && typeof expected === "string" && new RegExp(expected).test(actual);
+    }
+  });
+}
+
+function sourceRecords(root: string, source: EvidenceSourceSpec): unknown[] {
+  const path = join(root, source.path);
+  if (source.format === "jsonl") return DurableJournal.read(path);
+  return [JSON.parse(readFileSync(path, "utf8")) as unknown];
+}
+
+function bounds(assertion: EvidenceAssertionSpec): { min: number; max: number } {
+  if (assertion.exact !== undefined) return { min: assertion.exact, max: assertion.exact };
+  return { min: assertion.min ?? 1, max: assertion.max ?? Number.POSITIVE_INFINITY };
+}
+
+function listFiles(root: string, current = ""): string[] {
+  const directory = join(root, current);
+  const files: string[] = [];
+  for (const entry of readdirSync(directory, { withFileTypes: true }).sort((left, right) => left.name.localeCompare(right.name))) {
+    const relativePath = current ? join(current, entry.name) : entry.name;
+    if (entry.isSymbolicLink()) throw new Error(`specimen contains a symbolic link: ${relativePath}`);
+    if (entry.isDirectory()) files.push(...listFiles(root, relativePath));
+    else if (entry.isFile()) files.push(relativePath);
+    else throw new Error(`specimen contains a non-regular file: ${relativePath}`);
+  }
+  return files;
+}
+
+export class ChaosEvidence {
+  readonly root: string;
+  readonly templateDigest: string;
+  readonly scenario: DurableJournal;
+  readonly actions: DurableJournal;
+  readonly failure: DurableJournal;
+  readonly sourceIntervals: DurableJournal;
+  readonly bindings: DurableJournal;
+  readonly assertions: DurableJournal;
+
+  private readonly template: EvidenceTemplateSpec;
+  private readonly sourceSpecs: Map<string, EvidenceSourceSpec>;
+  private readonly closedSources = new Map<string, ClosedSource>();
+  private readonly capturedBoundaries = new Map<string, SourceBoundary>();
+  private state = "Declared";
+
+  constructor(root: string, template: EvidenceTemplateSpec) {
+    this.root = root;
+    this.validateTemplate(template);
+    this.template = template;
+    this.sourceSpecs = new Map(template.sources.map((source) => [source.id, source]));
+    mkdirSync(root, { recursive: true });
+    writeDurableJson(join(root, "expected-evidence.json"), template);
+    this.templateDigest = fileSha256(join(root, "expected-evidence.json"));
+
+    this.scenario = new DurableJournal(join(root, "scenario-states.jsonl"));
+    this.failure = new DurableJournal(join(root, "failure-events.jsonl"));
+    this.sourceIntervals = new DurableJournal(join(root, "source-intervals.jsonl"));
+    this.bindings = new DurableJournal(join(root, "evidence-bindings.jsonl"));
+    this.assertions = new DurableJournal(join(root, "assertion-consumption.jsonl"));
+    const actionSource = this.sourceSpecs.get("actions");
+    if (!actionSource || actionSource.format !== "jsonl") {
+      throw new Error("evidence template must declare JSONL source 'actions'");
+    }
+    this.actions = new DurableJournal(join(root, actionSource.path));
+    this.scenario.append("state", { state: "Declared", templateDigest: this.templateDigest });
+  }
+
+  get currentState(): string {
+    return this.state;
+  }
+
+  sourcePath(sourceId: string): string {
+    const source = this.sourceSpecs.get(sourceId);
+    if (!source) throw new Error(`unknown evidence source: ${sourceId}`);
+    return join(this.root, source.path);
+  }
+
+  openSourceJournal(sourceId: string): DurableJournal {
+    const source = this.sourceSpecs.get(sourceId);
+    if (!source) throw new Error(`unknown evidence source: ${sourceId}`);
+    if (source.format !== "jsonl") throw new Error(`source ${sourceId} is not JSONL`);
+    if (sourceId === "actions") throw new Error("use evidence.actions for the actions source");
+    return new DurableJournal(join(this.root, source.path));
+  }
+
+  transition(next: string, fields: JsonRecord = {}): void {
+    const allowed = SUCCESS_TRANSITIONS[this.state];
+    if (!allowed) throw new Error(`unknown scenario state: ${this.state}`);
+    const failureLatch = next === "ViolationObserved" && this.state !== "Passed" && this.state !== "Failed";
+    if (!failureLatch && !allowed.includes(next)) {
+      throw new Error(`illegal scenario transition: ${this.state} -> ${next}`);
+    }
+    this.scenario.append("state", { ...fields, previous: this.state, state: next });
+    this.state = next;
+  }
+
+  sealAvailableSources(): { sealed: string[]; unavailable: Array<{ sourceId: string; error: string }> } {
+    const sealed: string[] = [];
+    const unavailable: Array<{ sourceId: string; error: string }> = [];
+    for (const source of this.template.sources) {
+      if (this.closedSources.has(source.id)) {
+        sealed.push(source.id);
+        continue;
+      }
+      try {
+        const closed = this.sealSource(source.id);
+        if (closed.recordCount === 0 && source.allowEmpty !== true) {
+          throw new Error(`source ${source.id} has no records`);
+        }
+        sealed.push(source.id);
+      } catch (error) {
+        unavailable.push({ sourceId: source.id, error: (error as Error).message });
+      }
+    }
+    return { sealed, unavailable };
+  }
+
+  captureBoundary(boundaryId: string): SourceBoundary {
+    if (this.capturedBoundaries.has(boundaryId)) throw new Error(`evidence boundary already captured: ${boundaryId}`);
+    const boundarySpec = this.template.boundaries?.find((candidate) => candidate.id === boundaryId);
+    if (!boundarySpec) throw new Error(`unknown evidence boundary: ${boundaryId}`);
+    const source = this.sourceSpecs.get(boundarySpec.sourceId)!;
+    const path = join(this.root, source.path);
+    if (!existsSync(path)) throw new Error(`boundary source is missing: ${boundarySpec.sourceId}`);
+    const bytes = readFileSync(path);
+    const recordCount = sourceRecords(this.root, source).length;
+    const boundary: SourceBoundary = {
+      boundaryId,
+      sourceId: source.id,
+      sha256: sha256(bytes),
+      size: bytes.byteLength,
+      recordCount,
+    };
+    this.sourceIntervals.append("SourceBoundaryCaptured", { ...boundary });
+    this.capturedBoundaries.set(boundaryId, boundary);
+    return boundary;
+  }
+
+  sealSource(sourceId: string): ClosedSource {
+    if (this.closedSources.has(sourceId)) throw new Error(`evidence source already sealed: ${sourceId}`);
+    const source = this.sourceSpecs.get(sourceId);
+    if (!source) throw new Error(`unknown evidence source: ${sourceId}`);
+    const path = join(this.root, source.path);
+    if (!existsSync(path)) throw new Error(`evidence source is missing: ${sourceId} @ ${path}`);
+    const records = sourceRecords(this.root, source);
+    if (!source.allowEmpty && records.length === 0) throw new Error(`evidence source is empty: ${sourceId}`);
+    const stat = statSync(path);
+    const closed: ClosedSource = {
+      sourceId,
+      relativePath: source.path,
+      format: source.format,
+      sha256: fileSha256(path),
+      size: stat.size,
+      recordCount: records.length,
+    };
+    this.sourceIntervals.append("SourceClosed", { ...closed });
+    this.closedSources.set(sourceId, closed);
+    return closed;
+  }
+
+  finalize(): void {
+    if (this.state !== "PostHealProven") {
+      throw new Error(`cannot finalize evidence from scenario state ${this.state}`);
+    }
+    for (const source of this.template.sources) {
+      const closed = this.closedSources.get(source.id);
+      if (!closed) throw new Error(`unsealed evidence source: ${source.id}`);
+      const path = join(this.root, source.path);
+      if (fileSha256(path) !== closed.sha256 || statSync(path).size !== closed.size) {
+        throw new Error(`evidence source changed after closure: ${source.id}`);
+      }
+    }
+    for (const boundarySpec of this.template.boundaries ?? []) {
+      const boundary = this.capturedBoundaries.get(boundarySpec.id);
+      if (!boundary) throw new Error(`uncaptured evidence boundary: ${boundarySpec.id}`);
+      const source = this.sourceSpecs.get(boundary.sourceId)!;
+      const bytes = readFileSync(join(this.root, source.path));
+      if (bytes.byteLength < boundary.size || sha256(bytes.subarray(0, boundary.size)) !== boundary.sha256) {
+        throw new Error(`evidence source prefix changed after boundary ${boundary.boundaryId}`);
+      }
+    }
+
+    const recordsBySource = new Map(
+      this.template.sources.map((source) => [source.id, sourceRecords(this.root, source)]),
+    );
+    const resolvedBindings = new Map<string, unknown>();
+    for (const resolver of this.template.bindings) {
+      const records = recordsBySource.get(resolver.sourceId)!;
+      const matches = records.filter((record) => matchesPredicate(record, resolver.predicate, resolvedBindings));
+      if (matches.length !== 1) {
+        throw new Error(`binding resolver ${resolver.id} matched ${matches.length} records, expected 1`);
+      }
+      const value = getPath(matches[0], resolver.selectPath);
+      if (value === undefined) throw new Error(`binding resolver ${resolver.id} selected no value at ${resolver.selectPath}`);
+      this.bindings.append("BindingResolved", {
+        bindingId: resolver.id,
+        sourceId: resolver.sourceId,
+        selectPath: resolver.selectPath,
+        value,
+        valueDigest: sha256(canonicalJson(value)),
+      });
+      resolvedBindings.set(resolver.id, value);
+    }
+
+    const matchedByAssertion = new Map<string, number>();
+    const matchedCheckers = new Set<string>();
+    for (const source of this.template.sources) {
+      const records = recordsBySource.get(source.id)!;
+      const sourceAssertions = this.template.assertions.filter(
+        (assertion) => assertion.sourceId === source.id && assertion.boundaryId === undefined,
+      );
+      records.forEach((record, index) => {
+        const matches = sourceAssertions.filter((assertion) => matchesPredicate(record, assertion.predicate, resolvedBindings));
+        if (matches.length === 0) {
+          throw new Error(`unclassified evidence record ${source.id}#${index + 1}: ${canonicalJson(record)}`);
+        }
+        if (matches.length > 1 && !matches.every((assertion) => assertion.reusable === true)) {
+          throw new Error(`multiply classified evidence record ${source.id}#${index + 1}: ${matches.map((match) => match.id).join(", ")}`);
+        }
+        for (const assertion of matches) {
+          matchedByAssertion.set(assertion.id, (matchedByAssertion.get(assertion.id) ?? 0) + 1);
+          if (assertion.checkerId) matchedCheckers.add(assertion.checkerId);
+          this.assertions.append("RecordConsumed", {
+            assertionId: assertion.id,
+            checkerId: assertion.checkerId ?? "CLASSIFY",
+            sourceId: source.id,
+            recordOrdinal: index + 1,
+            recordDigest: sha256(canonicalJson(record)),
+          });
+        }
+      });
+    }
+
+    for (const assertion of this.template.assertions.filter((candidate) => candidate.boundaryId !== undefined)) {
+      const boundary = this.capturedBoundaries.get(assertion.boundaryId!)!;
+      const records = recordsBySource.get(assertion.sourceId)!.slice(0, boundary.recordCount);
+      records.forEach((record, index) => {
+        if (!matchesPredicate(record, assertion.predicate, resolvedBindings)) return;
+        matchedByAssertion.set(assertion.id, (matchedByAssertion.get(assertion.id) ?? 0) + 1);
+        if (assertion.checkerId) matchedCheckers.add(assertion.checkerId);
+        this.assertions.append("BoundaryRecordConsumed", {
+          assertionId: assertion.id,
+          checkerId: assertion.checkerId ?? "CLASSIFY",
+          sourceId: assertion.sourceId,
+          boundaryId: assertion.boundaryId,
+          recordOrdinal: index + 1,
+          recordDigest: sha256(canonicalJson(record)),
+        });
+      });
+    }
+
+    for (const assertion of this.template.assertions) {
+      const count = matchedByAssertion.get(assertion.id) ?? 0;
+      const range = bounds(assertion);
+      if (count < range.min || count > range.max) {
+        throw new Error(`assertion ${assertion.id} matched ${count}, expected ${range.min}..${range.max}`);
+      }
+    }
+    for (const checkerId of this.template.requiredCheckerIds) {
+      if (!matchedCheckers.has(checkerId)) throw new Error(`required checker has no consumed record: ${checkerId}`);
+    }
+
+    const artifactResults: JsonRecord[] = [];
+    for (const artifact of this.template.artifacts ?? []) {
+      const records = recordsBySource.get(artifact.sourceId)!;
+      const matches = records.filter((record) => matchesPredicate(record, artifact.predicate, resolvedBindings));
+      if (matches.length !== 1) throw new Error(`artifact resolver ${artifact.id} matched ${matches.length}, expected 1`);
+      const relativePath = getPath(matches[0], artifact.pathField);
+      const expectedDigest = getPath(matches[0], artifact.digestField);
+      const expectedSize = getPath(matches[0], artifact.sizeField);
+      if (typeof relativePath !== "string" || typeof expectedDigest !== "string" || typeof expectedSize !== "number") {
+        throw new Error(`artifact resolver ${artifact.id} selected invalid metadata`);
+      }
+      const normalized = normalize(relativePath);
+      const path = resolve(this.root, normalized);
+      const relativeFromRoot = relative(resolve(this.root), path);
+      if (relativeFromRoot.startsWith("..") || relativeFromRoot.startsWith("/")) {
+        throw new Error(`artifact resolver ${artifact.id} escaped specimen root`);
+      }
+      if (!existsSync(path) || fileSha256(path) !== expectedDigest || statSync(path).size !== expectedSize) {
+        throw new Error(`artifact ${artifact.id} does not match sealed metadata`);
+      }
+      artifactResults.push({ id: artifact.id, path: normalized, sha256: expectedDigest, size: expectedSize });
+    }
+
+    this.bindings.close();
+    this.assertions.close();
+    this.sourceIntervals.close();
+    const scenarioPrefix = this.scenario.records();
+    const preparedPath = join(this.root, "specimen-manifest.prepared.json");
+    const preparedManifest = {
+      templateDigest: this.templateDigest,
+      sourceIntervals: [...this.closedSources.values()],
+      sourceBoundaries: [...this.capturedBoundaries.values()],
+      bindingRoot: fileSha256(this.bindings.path),
+      assertionRoot: fileSha256(this.assertions.path),
+      scenarioPrefixRoot: sha256(canonicalJson(scenarioPrefix)),
+      scenarioPrefixSeq: (scenarioPrefix.at(-1) as JournalRecord | undefined)?.seq ?? 0,
+      checkers: [...matchedCheckers].sort(),
+      artifacts: artifactResults,
+    };
+    writeDurableJson(preparedPath, preparedManifest);
+    const preparedDigest = fileSha256(preparedPath);
+
+    const coverage = new Map<string, { category: string; id: string }>();
+    const claim = (path: string, category: string, id: string): void => {
+      const normalized = normalize(path);
+      const existing = coverage.get(normalized);
+      if (existing) throw new Error(`specimen file ${normalized} is claimed by both ${existing.id} and ${id}`);
+      coverage.set(normalized, { category, id });
+    };
+    for (const source of this.template.sources) claim(source.path, "source", source.id);
+    for (const artifact of artifactResults) claim(artifact.path as string, "artifact", artifact.id as string);
+    for (const retained of this.template.retainedFiles ?? []) {
+      const path = join(this.root, retained.path);
+      if (existsSync(path)) claim(retained.path, "retained", retained.id);
+      else if (retained.required !== false) throw new Error(`required retained file is missing: ${retained.id}`);
+    }
+    for (const path of [
+      "expected-evidence.json",
+      "scenario-states.jsonl",
+      "failure-events.jsonl",
+      "source-intervals.jsonl",
+      "evidence-bindings.jsonl",
+      "assertion-consumption.jsonl",
+      "specimen-manifest.prepared.json",
+    ]) {
+      claim(path, "evidence-internal", path);
+    }
+
+    const files = listFiles(this.root).filter((path) => path !== "specimen-manifest.json");
+    const unaccounted = files.filter((path) => !coverage.has(path));
+    if (unaccounted.length > 0) throw new Error(`unaccounted specimen files: ${unaccounted.join(", ")}`);
+    const missing = [...coverage.keys()].filter((path) => !files.includes(path));
+    if (missing.length > 0) throw new Error(`accounted specimen files are missing: ${missing.join(", ")}`);
+
+    this.failure.close();
+    this.transition("SpecimenFinalized", { preparedDigest });
+    this.transition("Passed", { preparedDigest });
+    this.scenario.close();
+    const fileCoverage = files.map((path) => {
+      const owner = coverage.get(path)!;
+      const absolute = join(this.root, path);
+      return { path, ...owner, sha256: fileSha256(absolute), size: statSync(absolute).size };
+    });
+    const finalScenario = this.scenario.records();
+    writeDurableJson(join(this.root, "specimen-manifest.json"), {
+      ...preparedManifest,
+      preparedDigest,
+      scenarioRoot: sha256(canonicalJson(finalScenario)),
+      scenarioClosedSeq: (finalScenario.at(-1) as JournalRecord | undefined)?.seq ?? 0,
+      terminalState: this.state,
+      fileCoverage,
+    });
+  }
+
+  finalizeFailure(error: unknown, degraded: boolean, details: JsonRecord): void {
+    if (this.state !== "FailureHealProven" && this.state !== "QuarantineProven") {
+      throw new Error(`cannot finalize failure from scenario state ${this.state}`);
+    }
+    this.failure.append("FailureSummary", {
+      error: error instanceof Error ? { name: error.name, message: error.message, stack: error.stack } : String(error),
+      lastState: this.state,
+      details,
+    });
+    this.failure.close();
+    const prepared = {
+      templateDigest: this.templateDigest,
+      failureRoot: fileSha256(this.failure.path),
+      availableSourceIntervals: [...this.closedSources.values()],
+      degraded,
+      details,
+    };
+    const preparedPath = join(this.root, "failure-specimen-prepared.json");
+    writeDurableJson(preparedPath, prepared);
+    const preparedDigest = fileSha256(preparedPath);
+    this.transition(degraded ? "FailureSpecimenDegraded" : "FailureSpecimenFinalized", { preparedDigest });
+    this.transition("Failed", { preparedDigest });
+    this.scenario.close();
+    this.sourceIntervals.close();
+    const finalScenario = DurableJournal.read(this.scenario.path);
+    writeDurableJson(join(this.root, degraded ? "failure-specimen-degraded.json" : "failure-specimen.json"), {
+      ...prepared,
+      preparedDigest,
+      scenarioRoot: sha256(canonicalJson(finalScenario)),
+      sourceIntervalRoot: fileSha256(this.sourceIntervals.path),
+      terminalState: this.state,
+    });
+  }
+
+  close(): void {
+    this.actions.close();
+    this.failure.close();
+    this.sourceIntervals.close();
+    this.bindings.close();
+    this.assertions.close();
+    this.scenario.close();
+  }
+
+  specimenManifest(): unknown {
+    return JSON.parse(readFileSync(join(this.root, "specimen-manifest.json"), "utf8"));
+  }
+
+  private validateTemplate(template: EvidenceTemplateSpec): void {
+    const unique = (values: string[], label: string): void => {
+      const duplicate = values.find((value, index) => values.indexOf(value) !== index);
+      if (duplicate) throw new Error(`duplicate ${label}: ${duplicate}`);
+    };
+    unique(template.sources.map((source) => source.id), "source ID");
+    unique((template.boundaries ?? []).map((boundary) => boundary.id), "boundary ID");
+    unique(template.bindings.map((binding) => binding.id), "binding ID");
+    unique(template.assertions.map((assertion) => assertion.id), "assertion ID");
+    unique(template.requiredCheckerIds, "checker ID");
+    unique((template.artifacts ?? []).map((artifact) => artifact.id), "artifact ID");
+    unique((template.retainedFiles ?? []).map((retained) => retained.id), "retained file ID");
+    unique((template.retainedFiles ?? []).map((retained) => retained.path), "retained file path");
+
+    const sourceIds = new Set(template.sources.map((source) => source.id));
+    for (const source of template.sources) {
+      if (source.path.startsWith("/") || normalize(source.path).startsWith("..")) {
+        throw new Error(`evidence source escapes specimen root: ${source.id}`);
+      }
+    }
+    for (const retained of template.retainedFiles ?? []) {
+      if (retained.path.startsWith("/") || normalize(retained.path).startsWith("..")) {
+        throw new Error(`retained file escapes specimen root: ${retained.id}`);
+      }
+    }
+    const boundaryById = new Map((template.boundaries ?? []).map((boundary) => [boundary.id, boundary]));
+    for (const boundary of template.boundaries ?? []) {
+      if (!sourceIds.has(boundary.sourceId)) throw new Error(`boundary ${boundary.id} uses unknown source ${boundary.sourceId}`);
+    }
+    for (const binding of template.bindings) {
+      if (!sourceIds.has(binding.sourceId)) throw new Error(`binding ${binding.id} uses unknown source ${binding.sourceId}`);
+    }
+    for (const assertion of template.assertions) {
+      if (!sourceIds.has(assertion.sourceId)) throw new Error(`assertion ${assertion.id} uses unknown source ${assertion.sourceId}`);
+      if (assertion.boundaryId && boundaryById.get(assertion.boundaryId)?.sourceId !== assertion.sourceId) {
+        throw new Error(`assertion ${assertion.id} uses an unknown or different-source boundary ${assertion.boundaryId}`);
+      }
+      const range = bounds(assertion);
+      if (range.min < 0 || range.max < range.min) throw new Error(`invalid assertion cardinality: ${assertion.id}`);
+    }
+    for (const artifact of template.artifacts ?? []) {
+      if (!sourceIds.has(artifact.sourceId)) throw new Error(`artifact ${artifact.id} uses unknown source ${artifact.sourceId}`);
+    }
+    for (const checkerId of template.requiredCheckerIds) {
+      if (!template.assertions.some((assertion) => assertion.checkerId === checkerId)) {
+        throw new Error(`required checker has no compiled assertion: ${checkerId}`);
+      }
+    }
+  }
+}

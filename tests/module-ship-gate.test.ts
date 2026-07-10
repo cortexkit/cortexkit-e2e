@@ -1,15 +1,15 @@
-// Phase-4 SHIP GATE: the llm-runner MODULE proven against the real spine.
+// Phase-4 SHIP GATE: the active runner module proven against the real spine.
 //
-//   >=2 llmr-session clients ──(session.send / session.subscribe over real wire)──┐
+//   >=2 runner-session clients ──(session.send / session.subscribe over real wire)─┐
 //                                                                                  ▼
-//   real subc-core daemon ── supervises ──► llm-runner MODULE (llmr-module-serve)
+//   real subc-core daemon ── supervises ──► active runner module
 //        │                                       │  the coordinator drives run_loop;
 //        │                                       ▼  SubcToolPlane (CONSUMER) ──► real subc
 //        └───────────────────────────────────────────────────────────────────► real AFT
 //                                                 the LLM (HTTP) ──────────────► aimock
 //
 // The ONLY mock is the LLM (deterministic spine, no creds). subc + aft + the module + the
-// clients are all REAL. This proves what the in-llm-runner single-turn test (fake-aft) can't:
+// clients are all REAL. This proves what the runner's single-turn test (fake-aft) cannot:
 // the module dispatching REAL tools through real aft, multi-client fan-out + multi-turn
 // lineage over the real wire.
 //
@@ -24,21 +24,22 @@ import { join } from "node:path";
 
 import { Rig, subcCoreBin } from "../src/rig.js";
 import { startMultiTurnReadMock, type ModuleMockHandle } from "../src/aimock-module.js";
-import { aftBin, binExists, llmrModuleServeBin, llmrSessionBin } from "../src/bin.js";
+import { aftBin, binExists, brocaContract } from "../src/bin.js";
 
 const AFT_BIN = aftBin();
-const MODULE_SERVE = llmrModuleServeBin();
-const LLMR_SESSION = llmrSessionBin();
+const RUNNER = brocaContract();
+const MODULE_SERVE = RUNNER.moduleBin;
+const RUNNER_SESSION = RUNNER.sessionBin;
 const SUBC_CORE = subcCoreBin();
 // Every binary the real spine needs. The suite skip-cleans locally if any is unbuilt (the
 // laptop-without-bins case), but ANTI-MASKING: when CKE2E_REQUIRE_BINS (or CI) is set, a
 // missing binary FAILS LOUD instead of skipping — a CI that skip-greens on an unbuilt bin
-// proves nothing while reporting success (the same false-green class LLMR_REQUIRE_SUBC kills
+  // proves nothing while reporting success (the same false-green class the require-subc gate kills
 // in the spine tests). CI sets it; local dev leaves it unset.
 const REQUIRED_BINS: Array<[string, string]> = [
   ["aft", AFT_BIN],
-  ["llmr-module-serve", MODULE_SERVE],
-  ["llmr-session", LLMR_SESSION],
+  [RUNNER.moduleBinaryName, MODULE_SERVE],
+  [RUNNER.sessionBinaryName, RUNNER_SESSION],
   ["subc-core", SUBC_CORE],
 ];
 const missing = REQUIRED_BINS.filter(([, path]) => !binExists(path));
@@ -48,7 +49,7 @@ if (missing.length > 0 && requireBins) {
   throw new Error(
     `[ship-gate] REQUIRED binaries missing (CKE2E_REQUIRE_BINS/CI set, fail-loud not skip): ` +
       missing.map(([name, path]) => `${name} @ ${path}`).join(", ") +
-      `. Build the llm-runner bins: (cd llm-runner && cargo build -p llmr-module-serve --bins); ` +
+      `. Build the runner bins: (cd llm-runner && cargo build -p ${RUNNER.cargoPackage} --bins); ` +
       `subc-core: (cd subconscious && cargo build -p subc-core --bins).`,
   );
 }
@@ -79,16 +80,17 @@ const READ_TOOL = JSON.stringify([
   },
 ]);
 
-/** Spawn an llmr-session client; resolve its parsed JSON events + exit code when it exits. */
+/** Spawn the active runner's session client; resolve parsed JSON events and its exit code. */
 function spawnClient(rig: Rig, projectRoot: string, session: string, args: string[]): Promise<ClientResult> {
   return new Promise((resolve) => {
     const child = spawn(
-      LLMR_SESSION,
+      RUNNER_SESSION,
       [
         "--subc", rig.connectionFile,
         "--project-root", projectRoot,
         "--session", session,
         "--harness", "runner",
+        "--module-id", RUNNER.moduleId,
         "--json-events",
         "--bind-timeout-ms", "30000",
         ...args,
@@ -120,7 +122,7 @@ function startClient(rig: Rig, projectRoot: string, session: string, args: strin
   return spawnClient(rig, projectRoot, session, args);
 }
 
-describe.if(available)("Phase-4 ship gate: the llm-runner module over the real spine", () => {
+describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over the real spine`, () => {
   let rig: Rig;
   let mock: ModuleMockHandle;
   let projectRoot: string;
@@ -137,7 +139,7 @@ describe.if(available)("Phase-4 ship gate: the llm-runner module over the real s
       markers: ["EP0", "EP1"],
     });
 
-    // The daemon supervises BOTH the real aft (tools) AND the llm-runner module (the
+    // The daemon supervises both real AFT (tools) and the active runner module (the
     // coordinator). The module drives its provider through aimock (no creds) + dispatches
     // tools to aft.
     rig = await Rig.start({
@@ -145,11 +147,11 @@ describe.if(available)("Phase-4 ship gate: the llm-runner module over the real s
       modules: [
         { moduleId: "aft", program: AFT_BIN },
         {
-          moduleId: "llm-runner",
+          moduleId: RUNNER.moduleId,
           program: MODULE_SERVE,
           env: {
-            LLMR_PROVIDER_BASE_URL: mock.baseUrl,
-            LLMR_TOOL_MODULE: "aft",
+            [RUNNER.providerBaseUrlEnv]: mock.baseUrl,
+            [RUNNER.toolModuleEnv]: "aft",
           },
         },
       ],
@@ -290,7 +292,7 @@ describe.if(available)("Phase-4 ship gate: the llm-runner module over the real s
   // released, actor + in-memory ring GONE), assert the close actually happened, then a NEW
   // send REOPENS (fresh actor + lease), and a resubscribe --from-cursor replays the 2nd
   // episode strictly AFTER the cursor — reconstructed from the DURABLE WAL, since the old ring
-  // is gone. A short LLMR_IDLE_TTL_MS forces the real close (its own rig so the aggressive
+  // is gone. A short runner idle TTL forces the real close (its own rig so the aggressive
   // close doesn't perturb the other proofs). The load-bearing part: the actor genuinely
   // closed (not "never closed → trivially passes"), and the cursor-replay crosses that real
   // actor boundary from durable storage.
@@ -298,16 +300,20 @@ describe.if(available)("Phase-4 ship gate: the llm-runner module over the real s
     const ttlRoot = mkdtempSync(join(tmpdir(), "cke2e-reopen-"));
     writeFileSync(join(ttlRoot, "hello.txt"), `${nonce}\n`);
     const ttlMock = await startMultiTurnReadMock({ filePath: "hello.txt", markers: ["EP0", "EP1"] });
-    // A dedicated daemon whose llm-runner module idle-closes after 800ms (aggressive close to
+    // A dedicated daemon whose runner module idle-closes after 800ms (aggressive close to
     // force the real reopen path), well under the test's waits.
     const ttlRig = await Rig.start({
       tag: "reopen",
       modules: [
         { moduleId: "aft", program: AFT_BIN },
         {
-          moduleId: "llm-runner",
+          moduleId: RUNNER.moduleId,
           program: MODULE_SERVE,
-          env: { LLMR_PROVIDER_BASE_URL: ttlMock.baseUrl, LLMR_TOOL_MODULE: "aft", LLMR_IDLE_TTL_MS: "800" },
+          env: {
+            [RUNNER.providerBaseUrlEnv]: ttlMock.baseUrl,
+            [RUNNER.toolModuleEnv]: "aft",
+            [RUNNER.idleTtlEnv]: "800",
+          },
         },
       ],
     });

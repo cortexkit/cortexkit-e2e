@@ -1,25 +1,31 @@
 // Resolve + PIN the external binaries the suite drives.
 //
-// The suite spawns the real `aft` and `llmr-run` binaries from sibling checkouts'
+// The suite spawns real AFT and runner binaries from sibling checkouts'
 // target/debug. Those checkouts are actively developed, so target/debug/aft can
 // be mid-rebuild (or a broken intermediate) while the suite runs. To stay
 // deterministic, snapshot each binary to a process-stable path ONCE at first use:
 // every rig in a run then spawns that frozen copy, immune to a concurrent rebuild.
 // A fresh run re-snapshots, so we still test the current build — just never a
-// half-written one. Override with AFT_BIN / LLMR_RUN_BIN (e.g. CI pins explicitly).
+// half-written one. Environment overrides let CI pin every binary explicitly.
 
 import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const DEFAULT_AFT = join(homedir(), "Work/Projects/CortexKit/aft/target/debug/aft");
-const LLM_RUNNER_TARGET = join(homedir(), "Work/Projects/CortexKit/llm-runner/target/debug");
-const DEFAULT_LLMR_RUN = join(LLM_RUNNER_TARGET, "llmr-run");
-// The llm-runner subc MODULE binary (the dual-subc-role coordinator subc supervises) and the
-// management-surface CLIENT driver. The Phase-4 ship gate supervises the module + drives it
-// with >=1 client, the same sibling-target/debug discovery as llmr-run.
-const DEFAULT_LLMR_MODULE_SERVE = join(LLM_RUNNER_TARGET, "llmr-module-serve");
-const DEFAULT_LLMR_SESSION = join(LLM_RUNNER_TARGET, "llmr-session");
+const SUBCONSCIOUS_TARGET = join(homedir(), "Work/Projects/CortexKit/subconscious/target/debug");
+const DEFAULT_SUBC_CORE = join(SUBCONSCIOUS_TARGET, "subc-core");
+const DEFAULT_CK = join(SUBCONSCIOUS_TARGET, "ck");
+const BROCA_TARGET = join(homedir(), "Work/Projects/CortexKit/llm-runner/target/debug");
+// The supervised Broca module and its management-surface clients all come from one target tree.
+const DEFAULT_BROCA_RUN = join(BROCA_TARGET, "broca-run");
+const DEFAULT_BROCA_MODULE = join(BROCA_TARGET, "ck-broca");
+const DEFAULT_BROCA_SESSION = join(BROCA_TARGET, "broca-session");
+const SYNAPSE_TARGET = join(homedir(), "Work/Projects/CortexKit/synapse/target/debug");
+// Fleet ck-* binary naming: the synapse module builds as ck-synapse, its llama
+// worker as ck-synapse-worker-llama (module_id stays "synapse").
+const DEFAULT_SYNAPSE = join(SYNAPSE_TARGET, "ck-synapse");
+const DEFAULT_SYNAPSE_WORKER_LLAMA = join(SYNAPSE_TARGET, "ck-synapse-worker-llama");
 
 const pinDir = join(tmpdir(), `cke2e-pinned-${process.pid}`);
 const pinned = new Map<string, string>();
@@ -36,6 +42,20 @@ function pin(src: string, name: string): string {
   return dest;
 }
 
+/** The subc-core daemon path, pinned (env SUBC_CORE_BIN wins). */
+export function subcCoreBin(): string {
+  const env = process.env.SUBC_CORE_BIN;
+  if (env) return env;
+  return pin(DEFAULT_SUBC_CORE, "subc-core");
+}
+
+/** The operator CLI path, pinned (env CK_BIN wins). */
+export function ckBin(): string {
+  const env = process.env.CK_BIN;
+  if (env) return env;
+  return pin(DEFAULT_CK, "ck");
+}
+
 /** The aft binary path, pinned (env AFT_BIN wins, taken as already-stable). */
 export function aftBin(): string {
   const env = process.env.AFT_BIN;
@@ -43,25 +63,55 @@ export function aftBin(): string {
   return pin(DEFAULT_AFT, "aft");
 }
 
-/** The llmr-run binary path, pinned (env LLMR_RUN_BIN wins). */
-export function llmrRunBin(): string {
-  const env = process.env.LLMR_RUN_BIN;
-  if (env) return env;
-  return pin(DEFAULT_LLMR_RUN, "llmr-run");
+export interface BrocaContract {
+  moduleId: "broca";
+  cargoPackage: "broca-module-serve";
+  runBinaryName: "broca-run";
+  moduleBinaryName: "ck-broca";
+  sessionBinaryName: "broca-session";
+  runBin: string;
+  moduleBin: string;
+  sessionBin: string;
+  providerBaseUrlEnv: "BROCA_PROVIDER_BASE_URL";
+  toolModuleEnv: "BROCA_TOOL_MODULE";
+  transformModuleEnv: "BROCA_TRANSFORM_MODULE";
+  idleTtlEnv: "BROCA_IDLE_TTL_MS";
+  stateDirName: "broca-state";
+  observeVerb: "subscribe";
 }
 
-/** The llm-runner module-serve binary path, pinned (env LLMR_MODULE_SERVE_BIN wins). */
-export function llmrModuleServeBin(): string {
-  const env = process.env.LLMR_MODULE_SERVE_BIN;
-  if (env) return env;
-  return pin(DEFAULT_LLMR_MODULE_SERVE, "llmr-module-serve");
+/** Resolve the active Broca contract after the coordinated clean cut. */
+export function brocaContract(): BrocaContract {
+  return {
+    moduleId: "broca",
+    cargoPackage: "broca-module-serve",
+    runBinaryName: "broca-run",
+    moduleBinaryName: "ck-broca",
+    sessionBinaryName: "broca-session",
+    runBin: process.env.BROCA_RUN_BIN ?? pin(DEFAULT_BROCA_RUN, "broca-run"),
+    moduleBin: process.env.BROCA_MODULE_BIN ?? pin(DEFAULT_BROCA_MODULE, "ck-broca"),
+    sessionBin: process.env.BROCA_SESSION_BIN ?? pin(DEFAULT_BROCA_SESSION, "broca-session"),
+    providerBaseUrlEnv: "BROCA_PROVIDER_BASE_URL",
+    toolModuleEnv: "BROCA_TOOL_MODULE",
+    transformModuleEnv: "BROCA_TRANSFORM_MODULE",
+    idleTtlEnv: "BROCA_IDLE_TTL_MS",
+    stateDirName: "broca-state",
+    observeVerb: "subscribe",
+  };
 }
 
-/** The llmr-session client driver path, pinned (env LLMR_SESSION_BIN wins). */
-export function llmrSessionBin(): string {
-  const env = process.env.LLMR_SESSION_BIN;
+/** The ck-synapse module binary path, pinned (env SYNAPSE_BIN wins). */
+export function synapseBin(): string {
+  const env = process.env.SYNAPSE_BIN;
   if (env) return env;
-  return pin(DEFAULT_LLMR_SESSION, "llmr-session");
+  return pin(DEFAULT_SYNAPSE, "ck-synapse");
+}
+
+/** The ck-synapse-worker-llama worker binary path, pinned (env SYNAPSE_LLAMA_WORKER_BIN_SRC wins). */
+export function synapseLlamaWorkerBin(): string {
+  const env = process.env.SYNAPSE_LLAMA_WORKER_BIN_SRC;
+  if (env) return env;
+  return pin(DEFAULT_SYNAPSE_WORKER_LLAMA, "ck-synapse-worker-llama");
 }
 
 /** Whether a resolved binary exists (for describe.if skip-gating). */

@@ -12,17 +12,18 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CHAOS_SPECIMEN_DIR: ${{ github.workspace }}/cortexkit-e2e/artifacts/chaos/${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
   # Cross-module ship gate: boots the REAL spine — real subc-core daemon supervising the
-  # real llm-runner module + the real aft module, driven by real llmr-session/llmr-run
+  # real Broca module + the real AFT module, driven by real broca-session/broca-run
   # clients, with aimock as the only mock (the LLM). Proves the modules interoperate over
-  # the wire, which is the one thing component-repo CIs (subconscious, llm-runner, aft)
-  # cannot prove in isolation.
+  # the wire, which is the one thing component-repo CIs (subconscious, Broca, AFT,
+  # Magic Context) cannot prove in isolation.
   #
   # Linux-only by design: the orchestration rig is POSIX-shaped (XDG homes, unix sockets,
   # path layout), and wire-level Windows behavior is already covered in the COMPONENT
-  # repos' CIs (subc-core + the llm-runner module/serve suites both run on Windows there).
+  # repos' CIs (subc-core and Broca's module/serve suites both run on Windows there).
   # A second Windows leg here would re-pay that cost for the harness, not the contract.
   #
   # Runners are Blacksmith, not GitHub-hosted: the cortexkit org is on the free plan, where
@@ -37,11 +38,19 @@ jobs:
         with:
           path: cortexkit-e2e
 
+      # Exists before dependency/build steps so an early gate failure still uploads a concrete
+      # campaign record instead of silently producing no chaos artifact.
+      - name: Prepare chaos specimen
+        run: |
+          mkdir -p "$CHAOS_SPECIMEN_DIR"
+          printf '{"status":"WorkflowStarted","run_id":"%s","run_attempt":"%s"}\n' \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$CHAOS_SPECIMEN_DIR/workflow-started.json"
+
       # The harness builds binaries from sibling checkouts and downloads the aft release.
-      # subconscious + llm-runner are PRIVATE, so the default GITHUB_TOKEN (scoped to this
-      # repo) cannot read them: mint a short-lived token from the org-installed cortexkit-ci
-      # GitHub App (Contents: read). aft is included so `gh release download` can pull the
-      # released binary. commons is public but listed for the checkout to use one token.
+      # subconscious, Broca's repository, and Magic Context are private, so the default
+      # GITHUB_TOKEN cannot read them. Mint a short-lived token from the org-installed
+      # cortexkit-ci GitHub App (Contents: read). AFT is included for release download;
+      # commons is public but uses the same checkout token.
       - name: Mint cross-repo read token
         id: app-token
         uses: actions/create-github-app-token@v1
@@ -49,13 +58,13 @@ jobs:
           app-id: ${{ secrets.CK_CI_APP_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
           owner: cortexkit
-          repositories: subconscious,commons,llm-runner,aft
+          repositories: subconscious,commons,llm-runner,aft,magic-context
 
-      # The four repos are checked out as SIBLINGS at the workspace root because the cargo
-      # path-deps resolve that way: llm-runner's llmr-subc path-deps ../../../subconscious
-      # and llmr-core path-deps ../../../commons, and cortexkit-e2e's package.json deps
+      # The sibling repos are checked out at the workspace root because the cargo
+      # path-deps resolve that way: Broca's subc path-deps ../../../subconscious
+      # and core path-deps ../../../commons, and cortexkit-e2e's package.json deps
       # `@cortexkit/subc-client` at file:../subconscious/clients/subc-client. Each checkout
-      # takes its default branch (master) — so the llm-runner push must land BEFORE this run
+      # takes its default branch (master), so the Broca push must land before this run
       # for the gate to validate the shipped commits.
       - name: Checkout subconscious
         uses: actions/checkout@v5
@@ -71,11 +80,18 @@ jobs:
           path: commons
           token: ${{ steps.app-token.outputs.token }}
 
-      - name: Checkout llm-runner
+      - name: Checkout Broca source
         uses: actions/checkout@v5
         with:
           repository: cortexkit/llm-runner
           path: llm-runner
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Checkout Magic Context
+        uses: actions/checkout@v5
+        with:
+          repository: cortexkit/magic-context
+          path: magic-context
           token: ${{ steps.app-token.outputs.token }}
 
       - uses: dtolnay/rust-toolchain@stable
@@ -85,12 +101,14 @@ jobs:
         working-directory: subconscious
         run: cargo build -p subc-core --bins
 
-      # llmr-run (the consumer CLI, for the m2 agentic-loop test) + llmr-module-serve and
-      # llmr-session (the ship-gate's served module + its client driver — both bins live in
-      # the llmr-module-serve crate). One -p per crate; `live` is baked in transitively.
-      - name: Build llm-runner binaries
+      # broca-run drives the M2 loop; broca-module-serve builds ck-broca and broca-session.
+      - name: Build Broca binaries
         working-directory: llm-runner
-        run: cargo build -p llmr-run -p llmr-module-serve --bins
+        run: cargo build -p broca-run -p broca-module-serve --bins
+
+      - name: Build Magic Context module
+        working-directory: magic-context
+        run: cargo build --release -p mc-module --bin ck-mc
 
       # The real aft module: download the latest released binary rather than build aft from
       # source (its build is the heaviest leg, and a RELEASED aft is the right thing to gate
@@ -110,6 +128,15 @@ jobs:
         with:
           bun-version: latest
 
+      # The file dependency exports dist/. Build it before Bun snapshots the package into
+      # node_modules, otherwise a fresh runner can install source-only files and fail before
+      # the real spine is exercised.
+      - name: Build subc TypeScript client
+        working-directory: subconscious/clients/subc-client
+        run: |
+          bun install
+          bun run build
+
       # Resolves @cortexkit/subc-client (file:../subconscious/clients/subc-client) + the
       # @copilotkit/aimock devDep (the mock LLM server the suite boots).
       - name: Install dependencies
@@ -118,15 +145,41 @@ jobs:
 
       # CKE2E_REQUIRE_BINS=1 turns a missing spine binary into a LOUD failure instead of a
       # clean skip — so a build-step misconfiguration can never silently green this gate
-      # (mirrors LLMR_REQUIRE_SUBC in the llm-runner spine suite). The *_BIN vars pin each
+      # (mirrors the runner's require-subc gate). The *_BIN vars pin each
       # binary to its built/downloaded absolute path.
       - name: Cross-module E2E suite
         working-directory: cortexkit-e2e
         env:
           CKE2E_REQUIRE_BINS: "1"
           SUBC_CORE_BIN: ${{ github.workspace }}/subconscious/target/debug/subc-core
-          LLMR_RUN_BIN: ${{ github.workspace }}/llm-runner/target/debug/llmr-run
-          LLMR_MODULE_SERVE_BIN: ${{ github.workspace }}/llm-runner/target/debug/llmr-module-serve
-          LLMR_SESSION_BIN: ${{ github.workspace }}/llm-runner/target/debug/llmr-session
+          CK_BIN: ${{ github.workspace }}/subconscious/target/debug/ck
+          BROCA_RUN_BIN: ${{ github.workspace }}/llm-runner/target/debug/broca-run
+          BROCA_MODULE_BIN: ${{ github.workspace }}/llm-runner/target/debug/ck-broca
+          BROCA_SESSION_BIN: ${{ github.workspace }}/llm-runner/target/debug/broca-session
+          MC_MODULE_BIN: ${{ github.workspace }}/magic-context/target/release/ck-mc
           AFT_BIN: ${{ github.workspace }}/cortexkit-e2e/aft-bin
-        run: bun test
+        run: bun run test
+
+      # First chaos slice: one real Linux universe, action-bound provider Held state, a
+      # stop-the-world InjectionGuard, exact runner SIGKILL activation, durable WAL/evidence,
+      # and original-client recovery. It is explicit rather than auto-discovered so non-Linux
+      # developer runs do not silently pretend to exercise Linux process semantics.
+      - name: Local C03 chaos conformance
+        id: local-c03
+        working-directory: cortexkit-e2e
+        env:
+          CKE2E_CHAOS_SPECIMEN_DIR: ${{ env.CHAOS_SPECIMEN_DIR }}
+          SUBC_CORE_BIN: ${{ github.workspace }}/subconscious/target/debug/subc-core
+          CK_BIN: ${{ github.workspace }}/subconscious/target/debug/ck
+          BROCA_MODULE_BIN: ${{ github.workspace }}/llm-runner/target/debug/ck-broca
+          BROCA_SESSION_BIN: ${{ github.workspace }}/llm-runner/target/debug/broca-session
+          AFT_BIN: ${{ github.workspace }}/cortexkit-e2e/aft-bin
+        run: bun run test:chaos:ci
+
+      - name: Upload chaos specimens
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-c03-chaos-specimens
+          path: ${{ env.CHAOS_SPECIMEN_DIR }}
+          if-no-files-found: error

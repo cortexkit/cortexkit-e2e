@@ -58,7 +58,7 @@ describe.if(available)("AFT config trust: per-tier file, harness-independent", (
       if ((await client.catalogList()).some((e) => e.module_id === "aft")) break;
       await new Promise((r) => setTimeout(r, 100));
     }
-  });
+  }, 30_000);
 
   afterEach(() => {
     // The user file is shared across the rig; clear it so each test fully

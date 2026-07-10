@@ -5,7 +5,9 @@
   "type": "module",
   "description": "Cross-module E2E: consumer -> real subc daemon -> real AFT module -> LLM",
   "scripts": {
-    "test": "bun test",
+    "test": "bun test --max-concurrency 1",
+    "test:chaos:unit": "bun test tests/chaos/evidence.test.ts tests/chaos/aimock.test.ts tests/chaos/preflight.test.ts tests/chaos/runner-wire.test.ts tests/chaos/runner-wal.test.ts",
+    "test:chaos:ci": "bun scripts/run-local-chaos-ci.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

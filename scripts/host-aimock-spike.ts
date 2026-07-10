@@ -1,10 +1,10 @@
-// Host a long-running aimock for LLMRUNNER's M2 spike. Scripts the relative-path
+// Host a long-running aimock for BROCA's M2 spike. Scripts the relative-path
 // read tool flow (turn0 -> read{filePath:"hello.txt"}, turn1 -> "DONE: <content>")
 // and prints the base URL + contract. Leave running; Ctrl-C to stop.
 //
 //   bun scripts/host-aimock-spike.ts [port]
 //
-// LLMRUNNER points its spike's provider base_url at the printed URL and writes
+// BROCA points its spike's provider base_url at the printed URL and writes
 // <project_root>/hello.txt with known nonce content; the final turn echoes it.
 
 import { LLMock } from "@copilotkit/aimock";

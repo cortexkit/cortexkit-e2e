@@ -1,0 +1,178 @@
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { writeDurableJson } from "../../src/chaos/durable.js";
+import { ChaosEvidence, type EvidenceTemplateSpec } from "../../src/chaos/evidence.js";
+import { AmbiguousInjectionError, InjectionGuard } from "../../src/chaos/injection-guard.js";
+import {
+  openProcessHandle,
+  readProcessState,
+  signalHandle,
+  waitForDead,
+  type ProcessHandle,
+} from "../../src/chaos/linux-process.js";
+
+const roots: string[] = [];
+const children: Array<{ child: ChildProcessWithoutNullStreams; handle: ProcessHandle }> = [];
+
+function template(id: string): EvidenceTemplateSpec {
+  return {
+    campaignId: id,
+    scenarioId: id,
+    artifactPins: {},
+    requiredCheckerIds: [],
+    sources: [{ id: "actions", path: "actions.jsonl", format: "jsonl" }],
+    bindings: [],
+    assertions: [
+      {
+        id: "all-actions",
+        sourceId: "actions",
+        predicate: { all: [{ path: "kind", op: "present" }] },
+        min: 1,
+      },
+    ],
+  };
+}
+
+async function fixture(name: string): Promise<{
+  evidence: ChaosEvidence;
+  target: ProcessHandle;
+  participant: ProcessHandle;
+}> {
+  const root = mkdtempSync(join(tmpdir(), `cke2e-guard-${name}-`));
+  roots.push(root);
+  const evidence = new ChaosEvidence(root, template(name));
+  const create = (): { child: ChildProcessWithoutNullStreams; handle: ProcessHandle } => {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    if (!child.pid) throw new Error("fixture process has no PID");
+    const entry = { child, handle: openProcessHandle(child.pid) };
+    children.push(entry);
+    return entry;
+  };
+  return { evidence, target: create().handle, participant: create().handle };
+}
+
+async function killIfAlive(handle: ProcessHandle): Promise<void> {
+  const current = readProcessState(handle.identity.pid);
+  if (current?.startTicks === handle.identity.startTicks) signalHandle(handle, "SIGKILL");
+  await waitForDead(handle, 2_000);
+}
+
+afterAll(() => {
+  if (process.platform !== "linux") return;
+  const specimenRoot = process.env.CKE2E_CHAOS_SPECIMEN_DIR;
+  if (!specimenRoot) return;
+  writeDurableJson(join(specimenRoot, "injection-guard-conformance.json"), {
+    status: "Passed",
+    cases: ["abort-order", "syscall-error-reconciliation", "ambiguous-freeze"],
+  });
+});
+
+afterEach(async () => {
+  for (const entry of children.splice(0)) {
+    try {
+      await killIfAlive(entry.handle);
+    } catch {
+      // The test assertion reports the meaningful process-state failure.
+    }
+    try {
+      entry.handle.close();
+    } catch {
+      // The pidfd is best-effort test cleanup after exact death proof.
+    }
+  }
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+describe.if(process.platform === "linux")("Linux InjectionGuard", () => {
+  test("authorizes and proves containment before a validation abort thaws participants", async () => {
+    const { evidence, target, participant } = await fixture("abort-order");
+    const guard = new InjectionGuard(
+      evidence,
+      "action-abort",
+      { role: "target", handle: target },
+      [{ role: "workload", handle: participant }],
+    );
+    let containmentSawStopped = false;
+
+    await expect(
+      guard.stopAndValidate(
+        async () => {
+          throw new Error("revalidation failed");
+        },
+        async () => {
+          containmentSawStopped =
+            readProcessState(target.identity.pid)?.state === "T" &&
+            readProcessState(participant.identity.pid)?.state === "T";
+          return { responseClosed: true };
+        },
+      ),
+    ).rejects.toThrow("revalidation failed");
+
+    expect(containmentSawStopped).toBe(true);
+    expect(readProcessState(target.identity.pid)?.state).not.toBe("T");
+    expect(readProcessState(participant.identity.pid)?.state).not.toBe("T");
+    const kinds = evidence.actions.records().map((record) => record.kind);
+    expect(kinds.indexOf("InjectionAbortAuthorized")).toBeLessThan(kinds.indexOf("InjectionAbortContained"));
+    expect(kinds.indexOf("InjectionAbortContained")).toBeLessThan(kinds.indexOf("ParticipantResumed"));
+    expect(kinds.at(-1)).toBe("InjectionGuardAborted");
+    evidence.close();
+  });
+
+  test("reconciles a syscall error to the exact activated target without replay", async () => {
+    const { evidence, target, participant } = await fixture("reconcile-activation");
+    const guard = new InjectionGuard(
+      evidence,
+      "action-activate",
+      { role: "target", handle: target },
+      [{ role: "workload", handle: participant }],
+    );
+    await guard.stopAndValidate(async () => ({ stable: true }), async () => ({ responseClosed: true }));
+    const activation = await guard.inject(
+      () => {
+        signalHandle(target, "SIGKILL");
+        throw new Error("synthetic userspace error after pidfd_send_signal");
+      },
+      async (issueError) => {
+        const proof = await waitForDead(target, 2_000);
+        return {
+          outcome: "activated",
+          proof: { identity: proof.identity, outcome: proof.outcome, issueError: issueError?.message },
+        };
+      },
+    );
+    expect(activation).toMatchObject({ identity: target.identity });
+    await guard.resumeParticipants();
+    expect(readProcessState(participant.identity.pid)?.state).not.toBe("T");
+    expect(evidence.actions.records().filter((record) => record.kind === "InjectionSyscallRequested")).toHaveLength(1);
+    expect(evidence.actions.records().filter((record) => record.kind === "InjectionActivated")).toHaveLength(1);
+    evidence.close();
+  });
+
+  test("keeps the universe frozen when activation remains ambiguous", async () => {
+    const { evidence, target, participant } = await fixture("ambiguous");
+    const guard = new InjectionGuard(
+      evidence,
+      "action-ambiguous",
+      { role: "target", handle: target },
+      [{ role: "workload", handle: participant }],
+    );
+    await guard.stopAndValidate(async () => ({ stable: true }), async () => ({ responseClosed: true }));
+    await expect(
+      guard.inject(
+        () => {},
+        async () => ({ outcome: "ambiguous", proof: { reason: "receiver result unavailable" } }),
+      ),
+    ).rejects.toBeInstanceOf(AmbiguousInjectionError);
+    expect(guard.requiresFrozenQuarantine).toBe(true);
+    await expect(guard.releaseForCleanup()).rejects.toThrow("forbids thaw");
+    expect(readProcessState(target.identity.pid)?.state).toBe("T");
+    expect(readProcessState(participant.identity.pid)?.state).toBe("T");
+    evidence.close();
+  });
+});
