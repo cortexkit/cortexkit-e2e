@@ -1,7 +1,7 @@
 // Resolve + PIN the external binaries the suite drives.
 //
-// The suite spawns real AFT and runner binaries from sibling checkouts'
-// target/debug. Those checkouts are actively developed, so target/debug/aft can
+// The suite spawns real module binaries from sibling checkouts' target trees
+// (debug for the regular spine, release for Synapse). Those checkouts are actively developed, so target/debug/aft can
 // be mid-rebuild (or a broken intermediate) while the suite runs. To stay
 // deterministic, snapshot each binary to a process-stable path ONCE at first use:
 // every rig in a run then spawns that frozen copy, immune to a concurrent rebuild.
@@ -21,7 +21,7 @@ const BROCA_TARGET = join(homedir(), "Work/Projects/CortexKit/llm-runner/target/
 const DEFAULT_BROCA_RUN = join(BROCA_TARGET, "broca-run");
 const DEFAULT_BROCA_MODULE = join(BROCA_TARGET, "ck-broca");
 const DEFAULT_BROCA_SESSION = join(BROCA_TARGET, "broca-session");
-const SYNAPSE_TARGET = join(homedir(), "Work/Projects/CortexKit/synapse/target/debug");
+const SYNAPSE_TARGET = join(homedir(), "Work/Projects/CortexKit/synapse/target/release");
 // Fleet ck-* binary naming: the synapse module builds as ck-synapse, its llama
 // worker as ck-synapse-worker-llama (module_id stays "synapse").
 const DEFAULT_SYNAPSE = join(SYNAPSE_TARGET, "ck-synapse");
