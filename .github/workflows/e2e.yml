@@ -12,6 +12,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CKE2E_ARTIFACT_CACHE: ${{ github.workspace }}/.cache/cortexkit-e2e/artifacts
   CHAOS_SPECIMEN_DIR: ${{ github.workspace }}/cortexkit-e2e/artifacts/chaos/${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
@@ -47,7 +48,7 @@ jobs:
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$CHAOS_SPECIMEN_DIR/workflow-started.json"
 
       # The harness builds binaries from sibling checkouts and downloads the aft release.
-      # subconscious and Broca are private, so the default GITHUB_TOKEN cannot read them.
+      # subconscious, Broca, and Synapse are private, so the default GITHUB_TOKEN cannot read them.
       # Mint a short-lived token from the org-installed cortexkit-ci GitHub App (Contents: read).
       # Public siblings and the AFT release stay outside this installation scope.
       - name: Mint cross-repo read token
@@ -57,7 +58,7 @@ jobs:
           app-id: ${{ secrets.CK_CI_APP_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
           owner: cortexkit
-          repositories: subconscious,broca
+          repositories: subconscious,broca,synapse
 
       # The sibling repos are checked out at the workspace root because the cargo
       # path-deps resolve that way: Broca's subc path-deps ../../../subconscious
@@ -91,6 +92,13 @@ jobs:
           repository: cortexkit/magic-context
           path: magic-context
 
+      - name: Checkout Synapse
+        uses: actions/checkout@v5
+        with:
+          repository: cortexkit/synapse
+          path: synapse
+          token: ${{ steps.app-token.outputs.token }}
+
       - uses: dtolnay/rust-toolchain@stable
 
       # subc-core (and fake-aft-stub, unused here) — the daemon the rig supervises.
@@ -103,9 +111,66 @@ jobs:
         working-directory: llm-runner
         run: cargo build -p broca-run -p broca-module-serve --bins
 
+      - name: Build Synapse binaries
+        working-directory: synapse
+        run: cargo build --release -p synapse-module -p synapse-worker-llama --bins
+
       - name: Build Magic Context module
         working-directory: magic-context
         run: cargo build --release -p mc-module --bin ck-mc
+
+      # Cache the immutable, digest-keyed layout consumed by the suite. Provisioning always
+      # verifies bytes, including cache hits, before publishing the sidecars Synapse ingests.
+      - name: Restore Synapse fixture cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CKE2E_ARTIFACT_CACHE }}/synapse
+          key: synapse-minilm-fixtures-v1-${{ runner.os }}-bbd7b466f6d58e646fdc2bd5fd67b2f5e93c0b687011bd4548c420f7bd46f0c5-da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0-797b70c4edf85907fe0a49eb85811256f65fa0f7bf52166b147fd16be2be4662
+
+      - name: Provision SHA-verified Synapse fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          model_sha="bbd7b466f6d58e646fdc2bd5fd67b2f5e93c0b687011bd4548c420f7bd46f0c5"
+          tokenizer_sha="da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0"
+          gguf_sha="797b70c4edf85907fe0a49eb85811256f65fa0f7bf52166b147fd16be2be4662"
+          onnx_revision="5f1b8cd78bc4fb444dd171e59b18f3a3af89a079"
+          gguf_revision="544f204f2eaa2d71361ffc74d6df7170285b286a"
+          onnx_dir="$CKE2E_ARTIFACT_CACHE/synapse/minilm-onnx/$model_sha"
+          gguf_dir="$CKE2E_ARTIFACT_CACHE/synapse/minilm-gguf/$gguf_sha"
+
+          provision() {
+            local url="$1"
+            local destination="$2"
+            local expected="$3"
+            local download="${destination}.download"
+            mkdir -p "$(dirname "$destination")"
+            if [ -f "$destination" ] && ! printf '%s  %s\n' "$expected" "$destination" | sha256sum --check --strict -; then
+              rm -f "$destination" "${destination}.sha256"
+            fi
+            if [ ! -f "$destination" ]; then
+              rm -f "$download"
+              curl --fail --location --retry 5 --retry-all-errors "$url" --output "$download"
+              mv "$download" "$destination"
+            fi
+            printf '%s  %s\n' "$expected" "$destination" | sha256sum --check --strict -
+            printf 'sha256:%s\n' "$expected" > "${destination}.sha256"
+            chmod 0444 "$destination" "${destination}.sha256"
+          }
+
+          provision \
+            "https://huggingface.co/Qdrant/all-MiniLM-L6-v2-onnx/resolve/$onnx_revision/model.onnx" \
+            "$onnx_dir/model.onnx" \
+            "$model_sha"
+          provision \
+            "https://huggingface.co/Qdrant/all-MiniLM-L6-v2-onnx/resolve/$onnx_revision/tokenizer.json" \
+            "$onnx_dir/tokenizer.json" \
+            "$tokenizer_sha"
+          provision \
+            "https://huggingface.co/second-state/All-MiniLM-L6-v2-Embedding-GGUF/resolve/$gguf_revision/all-MiniLM-L6-v2-ggml-model-f16.gguf" \
+            "$gguf_dir/all-MiniLM-L6-v2-ggml-model-f16.gguf" \
+            "$gguf_sha"
 
       # The real aft module: download the latest released binary rather than build aft from
       # source (its build is the heaviest leg, and a RELEASED aft is the right thing to gate
@@ -154,6 +219,8 @@ jobs:
           BROCA_MODULE_BIN: ${{ github.workspace }}/llm-runner/target/debug/ck-broca
           BROCA_SESSION_BIN: ${{ github.workspace }}/llm-runner/target/debug/broca-session
           MC_MODULE_BIN: ${{ github.workspace }}/magic-context/target/release/ck-mc
+          SYNAPSE_BIN: ${{ github.workspace }}/synapse/target/release/ck-synapse
+          SYNAPSE_LLAMA_WORKER_BIN: ${{ github.workspace }}/synapse/target/release/ck-synapse-worker-llama
           AFT_BIN: ${{ github.workspace }}/cortexkit-e2e/aft-bin
         run: bun run test
 

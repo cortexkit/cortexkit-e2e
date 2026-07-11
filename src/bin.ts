@@ -107,9 +107,9 @@ export function synapseBin(): string {
   return pin(DEFAULT_SYNAPSE, "ck-synapse");
 }
 
-/** The ck-synapse-worker-llama worker binary path, pinned (env SYNAPSE_LLAMA_WORKER_BIN_SRC wins). */
+/** The ck-synapse-worker-llama worker binary path, pinned (env SYNAPSE_LLAMA_WORKER_BIN wins). */
 export function synapseLlamaWorkerBin(): string {
-  const env = process.env.SYNAPSE_LLAMA_WORKER_BIN_SRC;
+  const env = process.env.SYNAPSE_LLAMA_WORKER_BIN;
   if (env) return env;
   return pin(DEFAULT_SYNAPSE_WORKER_LLAMA, "ck-synapse-worker-llama");
 }
