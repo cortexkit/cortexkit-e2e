@@ -2,6 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://cortexkit.dev/chaos/signed-control-envelope.v1.schema.json",
   "title": "Signed chaos control envelope v1",
+  "$comment": "Ed25519 signs UTF8('cortexkit-chaos-control-envelope') || NUL || UTF8(schemaVersion) || NUL || ASCII(protocolVersion) || NUL || UTF8(payloadType) || NUL || base64_decode(payloadBase64).",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "protocolVersion", "payloadType", "payloadBase64", "payloadSha256", "keyId", "signatureBase64"],

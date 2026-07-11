@@ -5,5 +5,5 @@
   "payloadBase64": "eyJhY3Rpb24iOiJmcmVlemUiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEifQ==",
   "payloadSha256": "f49dad377746d6f1a070c458a783e5e57d81b4b6b8403c10a3a377d383953f94",
   "keyId": "fixture-key-1",
-  "signatureBase64": "c2lnbmF0dXJl"
+  "signatureBase64": "ZPdSq5Se863YNy+pia9OgqImSldpFaY7QiaQwcTtJaCsMqrHfifgpunJcnhZE2RJLOXBQcFxQ2SOVMhTvljaCg=="
 }

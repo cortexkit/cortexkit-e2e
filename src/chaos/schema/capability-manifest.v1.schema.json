@@ -8,27 +8,77 @@
   "properties": {
     "schemaVersion": { "const": "chaos.capability-manifest/v1" },
     "checkers": {
-      "type": "array", "minItems": 1,
-      "items": { "type": "object", "additionalProperties": false, "required": ["id", "positiveEvidence", "rejects"], "properties": {
-        "id": { "enum": ["ACT", "DUR", "DS", "HH", "SET", "ISO", "BUD", "REC", "BYT", "FEN", "FED", "WDG"] },
-        "positiveEvidence": { "type": "string", "minLength": 1 },
-        "rejects": { "type": "string", "minLength": 1 }
-      }}
+      "type": "array",
+      "minItems": 12,
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "positiveEvidence", "rejects"],
+        "properties": {
+          "id": { "enum": ["ACT", "DUR", "DS", "HH", "SET", "ISO", "BUD", "REC", "BYT", "FEN", "FED", "WDG"] },
+          "positiveEvidence": { "type": "string", "minLength": 1 },
+          "rejects": { "type": "string", "minLength": 1 }
+        }
+      }
     },
     "capabilities": {
-      "type": "array", "minItems": 1,
-      "items": { "type": "object", "additionalProperties": false, "required": ["id", "requiredPlatformPrimitives"], "properties": {
-        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$" },
-        "requiredPlatformPrimitives": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
-      }}
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "requiredPlatformPrimitives"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$" },
+          "requiredPlatformPrimitives": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
     },
     "scenarios": {
-      "type": "array", "minItems": 12,
-      "items": { "type": "object", "additionalProperties": false, "required": ["id", "requiredCheckers", "requiredCapabilities"], "properties": {
-        "id": { "type": "string", "pattern": "^C(0[1-9]|1[0-2])$" },
-        "requiredCheckers": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["ACT", "DUR", "DS", "HH", "SET", "ISO", "BUD", "REC", "BYT", "FEN", "FED", "WDG"] } },
-        "requiredCapabilities": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$" } }
-      }}
+      "type": "array",
+      "minItems": 23,
+      "maxItems": 23,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "tiers", "capabilityGated", "requiredCheckers", "requiredCapabilities"],
+        "properties": {
+          "id": { "enum": ["C01", "C02I", "C02T", "C03", "C04", "C05", "C06", "C07", "C08D", "C08C", "C09", "C10", "C11", "C12", "C12F", "C13", "C14", "C15N", "C15R", "C15O", "C16", "C17", "C18"] },
+          "tiers": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2,
+            "uniqueItems": true,
+            "items": { "enum": ["D", "S", "O"] }
+          },
+          "capabilityGated": { "type": "boolean" },
+          "requiredCheckers": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "enum": ["ACT", "DUR", "DS", "HH", "SET", "ISO", "BUD", "REC", "BYT", "FEN", "FED", "WDG"] }
+          },
+          "checkerModes": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "required": ["BUD"],
+            "properties": { "BUD": { "enum": ["boundary", "reset", "shared"] } }
+          },
+          "requiredCapabilities": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$" }
+          }
+        }
+      }
     }
   }
 }

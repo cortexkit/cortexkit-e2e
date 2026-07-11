@@ -37,64 +37,168 @@ checkers:
     positiveEvidence: The first action-bound connection-file failure appears in the closed log interval.
     rejects: Wrong stage, path, PID, streak, or detection outside the deadline.
 capabilities:
-  - id: process-signals
-    requiredPlatformPrimitives: [pidfd-or-start-time-identity, signal-delivery, procfs]
-  - id: shared-pid-namespace
-    requiredPlatformPrimitives: [share-process-namespace, procfs]
-  - id: chaos-mesh-podchaos
-    requiredPlatformPrimitives: [chaos-mesh-podchaos-crd, containerd-runtime-socket]
-  - id: chaos-mesh-stresschaos
-    requiredPlatformPrimitives: [chaos-mesh-stresschaos-crd, cgroup-v2]
-  - id: chaos-mesh-networkchaos
-    requiredPlatformPrimitives: [chaos-mesh-networkchaos-crd, tc, nftables]
-  - id: ptrace-exit-tracing
-    requiredPlatformPrimitives: [ptrace, seccomp-profile, yama-policy]
-  - id: mount-namespace-storage-faults
-    requiredPlatformPrimitives: [nsenter, loop-device, device-mapper]
-  - id: generation-fencing
-    requiredPlatformPrimitives: [kubernetes-lease-identity, tokenreview, node-witness]
-  - id: federation-two-universe
-    requiredPlatformPrimitives: [two-universe-routing, network-partition-control]
-  - id: cgroup-v2
-    requiredPlatformPrimitives: [cgroup-v2, pressure-stall-information]
-  - id: watchdog-logs
-    requiredPlatformPrimitives: [durable-daemon-log, monotonic-clock]
+  - id: inherited-fd-limit
+    requiredPlatformPrimitives: [process-rlimit-control, structured-daemon-raise-log, proc-fd-measurement]
+  - id: multi-root-aft-load
+    requiredPlatformPrimitives: [multiple-aft-roots, concurrent-root-workload]
+  - id: separated-supervision-cpu-pressure
+    requiredPlatformPrimitives: [stresschaos-cpu-crd, cgroup-v2-cpu-pressure, independent-control-path, current-probe-cadence]
+  - id: guarded-process-signals
+    requiredPlatformPrimitives: [pid-start-time-identity, injection-guard, signal-delivery, procfs]
   - id: durable-provider-latch
-    requiredPlatformPrimitives: [durable-aimock-journal, held-http-response]
+    requiredPlatformPrimitives: [durable-aimock-journal, held-http-response, action-bound-request-identity]
+  - id: aft-read-magic-fifo
+    requiredPlatformPrimitives: [unique-action-fifo, exact-aft-pid-binding, response-task-observation]
+  - id: slow-configure-bind-evidence
+    requiredPlatformPrimitives: [pending-bind-breadcrumb, queued-running-request-identity, untruncated-health-record]
+  - id: thread-group-ptrace-exit
+    requiredPlatformPrimitives: [ptrace-thread-group-tracing, seccomp-profile, yama-policy, trace-disarm-proof]
+  - id: stack-container-generation-fencing
+    requiredPlatformPrimitives: [agent-container-kill-restart, container-cgroup-death-attestation, executor-generation-grant, tokenreview]
+  - id: port-squatter-attestation
+    requiredPlatformPrimitives: [agent-listener-inode, authenticated-baseline-cut, controlled-port-release]
+  - id: watchdog-connection-file
+    requiredPlatformPrimitives: [durable-daemon-log, monotonic-clock, fresh-auth-probe, exact-file-restore]
+  - id: mount-namespace-enospc
+    requiredPlatformPrimitives: [nsenter, loop-device, product-visible-mount, real-enospc]
+  - id: torn-wal-tail
+    requiredPlatformPrimitives: [advanced-durable-wal-head, controlled-tail-tear, prefix-replay-proof]
+  - id: whole-pod-generation-fencing
+    requiredPlatformPrimitives: [podchaos-zero-grace, node-witness-cri-death, executor-generation-grant, pvc-continuity]
+  - id: federation-store-persistence
+    requiredPlatformPrimitives: [fed-store-incarnation-snapshot, monotonic-counter-snapshot, pvc-remount-continuity]
+  - id: synapse-worker-identity
+    requiredPlatformPrimitives: [worker-process-identity, admitted-embed-operation, worker-recovery-observation]
+  - id: device-mapper-sync-delay
+    requiredPlatformPrimitives: [nsenter, device-mapper-delay, same-mount-sync-latency, mapper-io-counters]
+  - id: provider-network-chaos
+    requiredPlatformPrimitives: [networkchaos-crd, nonce-path-probe, live-control-path]
+  - id: scripted-provider-faults
+    requiredPlatformPrimitives: [durable-aimock-journal, typed-http-fault-script, reset-and-truncation-control]
+  - id: organic-provider-observation
+    requiredPlatformPrimitives: [free-provider-credential-secret, raw-provider-journal, observational-result-classification]
+  - id: two-universe-federation
+    requiredPlatformPrimitives: [two-universe-routing, keepalive-window-observation, full-federation-identity-ledgers]
+  - id: target-fd-exhaustion
+    requiredPlatformPrimitives: [target-rlimit-control, real-emfile, unaffected-neighbor-workload]
+  - id: bounded-memory-pressure
+    requiredPlatformPrimitives: [stresschaos-memory-crd, cgroup-v2-memory-pressure, memory-watermark-observation, oom-kill-counter]
 scenarios:
   - id: C01
-    requiredCheckers: [ACT, SET, REC, BYT, FEN]
-    requiredCapabilities: [chaos-mesh-podchaos, generation-fencing]
-  - id: C02
-    requiredCheckers: [ACT, SET, REC, BYT, DS, HH, ISO]
-    requiredCapabilities: [process-signals, shared-pid-namespace]
+    tiers: [D, S]
+    capabilityGated: false
+    requiredCheckers: [ACT, DS, HH, ISO, SET, REC, BYT]
+    requiredCapabilities: [inherited-fd-limit, multi-root-aft-load]
+  - id: C02I
+    tiers: [D, S]
+    capabilityGated: false
+    requiredCheckers: [ACT, DS, HH, ISO, SET, REC, BYT]
+    requiredCapabilities: [separated-supervision-cpu-pressure]
+  - id: C02T
+    tiers: [D, S]
+    capabilityGated: false
+    requiredCheckers: [ACT, DS, HH, ISO, SET, REC, BYT]
+    requiredCapabilities: [separated-supervision-cpu-pressure]
   - id: C03
-    requiredCheckers: [ACT, DUR, SET, REC, BYT, DS, HH, ISO, BUD]
-    requiredCapabilities: [process-signals, shared-pid-namespace, durable-provider-latch]
+    tiers: [D, S]
+    capabilityGated: false
+    requiredCheckers: [ACT, DUR, DS, HH, ISO, BUD, SET, REC, BYT]
+    checkerModes: { BUD: reset }
+    requiredCapabilities: [guarded-process-signals, durable-provider-latch]
   - id: C04
-    requiredCheckers: [ACT, SET, REC, BYT, DS, HH, ISO, BUD]
-    requiredCapabilities: [process-signals, shared-pid-namespace]
+    tiers: [D, S]
+    capabilityGated: false
+    requiredCheckers: [ACT, DUR, DS, HH, ISO, BUD, SET, REC, BYT]
+    checkerModes: { BUD: shared }
+    requiredCapabilities: [guarded-process-signals, aft-read-magic-fifo]
   - id: C05
-    requiredCheckers: [ACT, SET, REC, BYT, DS, HH, ISO]
-    requiredCapabilities: [process-signals, shared-pid-namespace]
+    tiers: [D, S]
+    capabilityGated: false
+    requiredCheckers: [ACT, DUR, DS, HH, ISO, SET, REC, BYT]
+    requiredCapabilities: [guarded-process-signals, slow-configure-bind-evidence]
   - id: C06
-    requiredCheckers: [ACT, SET, REC, BYT]
-    requiredCapabilities: [cgroup-v2, durable-provider-latch]
+    tiers: [D, S]
+    capabilityGated: false
+    requiredCheckers: [ACT, DUR, DS, HH, ISO, SET, REC, BYT]
+    requiredCapabilities: [thread-group-ptrace-exit, durable-provider-latch]
   - id: C07
-    requiredCheckers: [ACT, SET, REC, BYT]
-    requiredCapabilities: [mount-namespace-storage-faults]
-  - id: C08
-    requiredCheckers: [ACT, SET, REC, BYT, WDG]
-    requiredCapabilities: [watchdog-logs]
+    tiers: [D, S]
+    capabilityGated: false
+    requiredCheckers: [ACT, DUR, FEN, SET, REC, BYT]
+    requiredCapabilities: [port-squatter-attestation, stack-container-generation-fencing]
+  - id: C08D
+    tiers: [D, S]
+    capabilityGated: false
+    requiredCheckers: [ACT, WDG, SET, REC, BYT]
+    requiredCapabilities: [watchdog-connection-file]
+  - id: C08C
+    tiers: [D, S]
+    capabilityGated: false
+    requiredCheckers: [ACT, WDG, SET, REC, BYT]
+    requiredCapabilities: [watchdog-connection-file]
   - id: C09
-    requiredCheckers: [ACT, SET, REC, BYT]
-    requiredCapabilities: [chaos-mesh-networkchaos]
+    tiers: [D, S]
+    capabilityGated: false
+    requiredCheckers: [ACT, DS, HH, ISO, SET, REC, BYT]
+    requiredCapabilities: [mount-namespace-enospc]
   - id: C10
-    requiredCheckers: [ACT, SET, REC, BYT, BUD]
-    requiredCapabilities: [ptrace-exit-tracing, shared-pid-namespace]
+    tiers: [D, S]
+    capabilityGated: false
+    requiredCheckers: [ACT, DUR, DS, HH, ISO, BUD, SET, REC, BYT]
+    checkerModes: { BUD: boundary }
+    requiredCapabilities: [thread-group-ptrace-exit, torn-wal-tail, durable-provider-latch]
   - id: C11
-    requiredCheckers: [ACT, SET, REC, BYT]
-    requiredCapabilities: [chaos-mesh-stresschaos, cgroup-v2]
+    tiers: [D, S]
+    capabilityGated: false
+    requiredCheckers: [ACT, DUR, FEN, SET, REC, BYT]
+    requiredCapabilities: [stack-container-generation-fencing]
   - id: C12
-    requiredCheckers: [ACT, DUR, SET, REC, BYT, FEN]
-    requiredCapabilities: [chaos-mesh-podchaos, generation-fencing, durable-provider-latch]
+    tiers: [D, S]
+    capabilityGated: false
+    requiredCheckers: [ACT, DUR, FEN, SET, REC, BYT]
+    requiredCapabilities: [whole-pod-generation-fencing, durable-provider-latch]
+  - id: C12F
+    tiers: [D, S]
+    capabilityGated: true
+    requiredCheckers: [ACT, DUR, FEN, FED, SET, REC, BYT]
+    requiredCapabilities: [whole-pod-generation-fencing, durable-provider-latch, federation-store-persistence]
+  - id: C13
+    tiers: [D, S]
+    capabilityGated: false
+    requiredCheckers: [ACT, DUR, DS, HH, ISO, SET, REC, BYT]
+    requiredCapabilities: [guarded-process-signals, synapse-worker-identity]
+  - id: C14
+    tiers: [S]
+    capabilityGated: false
+    requiredCheckers: [ACT, DS, HH, ISO, SET, REC, BYT]
+    requiredCapabilities: [device-mapper-sync-delay]
+  - id: C15N
+    tiers: [D, S]
+    capabilityGated: false
+    requiredCheckers: [ACT, SET, REC, BYT]
+    requiredCapabilities: [provider-network-chaos]
+  - id: C15R
+    tiers: [D, S]
+    capabilityGated: false
+    requiredCheckers: [ACT, SET, REC, BYT]
+    requiredCapabilities: [scripted-provider-faults]
+  - id: C15O
+    tiers: [O]
+    capabilityGated: false
+    requiredCheckers: [SET, REC, BYT]
+    requiredCapabilities: [organic-provider-observation]
+  - id: C16
+    tiers: [D, S]
+    capabilityGated: true
+    requiredCheckers: [ACT, FED, SET, REC, BYT]
+    requiredCapabilities: [provider-network-chaos, two-universe-federation]
+  - id: C17
+    tiers: [S]
+    capabilityGated: false
+    requiredCheckers: [ACT, DS, HH, ISO, SET, REC, BYT]
+    requiredCapabilities: [target-fd-exhaustion]
+  - id: C18
+    tiers: [D, S]
+    capabilityGated: false
+    requiredCheckers: [ACT, DS, HH, SET, REC, BYT]
+    requiredCapabilities: [bounded-memory-pressure]
