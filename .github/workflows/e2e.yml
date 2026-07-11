@@ -35,9 +35,10 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
       - name: Checkout cortexkit-e2e
-        uses: actions/checkout@v5
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           path: cortexkit-e2e
+          persist-credentials: false
 
       # Exists before dependency/build steps so an early gate failure still uploads a concrete
       # campaign record instead of silently producing no chaos artifact.
@@ -53,7 +54,7 @@ jobs:
       # Public siblings and the AFT release stay outside this installation scope.
       - name: Mint cross-repo read token
         id: app-token
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
         with:
           app-id: ${{ secrets.CK_CI_APP_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
@@ -67,39 +68,46 @@ jobs:
       # takes its default branch (master), so the Broca push must land before this run
       # for the gate to validate the shipped commits.
       - name: Checkout subconscious
-        uses: actions/checkout@v5
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: cortexkit/subconscious
           path: subconscious
           token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
 
       - name: Checkout commons
-        uses: actions/checkout@v5
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: cortexkit/commons
           path: commons
+          persist-credentials: false
 
       - name: Checkout Broca source
-        uses: actions/checkout@v5
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: cortexkit/broca
           path: llm-runner
           token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
 
       - name: Checkout Magic Context
-        uses: actions/checkout@v5
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: cortexkit/magic-context
           path: magic-context
+          persist-credentials: false
 
       - name: Checkout Synapse
-        uses: actions/checkout@v5
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: cortexkit/synapse
           path: synapse
           token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # master; Rust 1.96.0
+        with:
+          toolchain: 1.96.0
 
       # ck-subc (from the subc-core package) is the daemon the rig supervises.
       - name: Build ck-subc
@@ -122,7 +130,7 @@ jobs:
       # Cache the immutable, digest-keyed layout consumed by the suite. Provisioning always
       # verifies bytes, including cache hits, before publishing the sidecars Synapse ingests.
       - name: Restore Synapse fixture cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ env.CKE2E_ARTIFACT_CACHE }}/synapse
           key: synapse-minilm-fixtures-v1-${{ runner.os }}-bbd7b466f6d58e646fdc2bd5fd67b2f5e93c0b687011bd4548c420f7bd46f0c5-da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0-797b70c4edf85907fe0a49eb85811256f65fa0f7bf52166b147fd16be2be4662
@@ -145,7 +153,7 @@ jobs:
           ls -l aft-bin
 
       - name: Set up Bun 1.4.0
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.0
 
@@ -201,7 +209,7 @@ jobs:
 
       - name: Upload chaos specimens
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: local-c03-chaos-specimens
           path: ${{ env.CHAOS_SPECIMEN_DIR }}
@@ -213,13 +221,14 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
       - name: Checkout cortexkit-e2e
-        uses: actions/checkout@v5
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           path: cortexkit-e2e
+          persist-credentials: false
 
       - name: Restore completed Synapse fixture cache
         id: synapse-fixtures
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ env.CKE2E_ARTIFACT_CACHE }}/synapse
           key: synapse-minilm-fixtures-v1-${{ runner.os }}-bbd7b466f6d58e646fdc2bd5fd67b2f5e93c0b687011bd4548c420f7bd46f0c5-da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0-797b70c4edf85907fe0a49eb85811256f65fa0f7bf52166b147fd16be2be4662

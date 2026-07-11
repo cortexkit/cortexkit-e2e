@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "scripts/compile-chaos-manifest.ts",
+    "scripts/record-checkout-provenance.ts",
+    "scripts/verify-chaos-manifest.ts",
+    "src/chaos/durable.ts",
+    "src/chaos/provenance.ts",
+    "src/chaos/schema.ts",
+    "tests/chaos/provenance.test.ts",
+    "tests/chaos/schema.test.ts"
+  ]
+}

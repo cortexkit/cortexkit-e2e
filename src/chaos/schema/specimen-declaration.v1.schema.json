@@ -19,7 +19,8 @@
         "id": { "type": "string", "minLength": 1 },
         "checker": { "enum": ["ACT", "DUR", "DS", "HH", "SET", "ISO", "BUD", "REC", "BYT", "FEN", "FED", "WDG"] },
         "positiveEvidence": { "type": "string", "minLength": 1 },
-        "rejects": { "type": "string", "minLength": 1 }
+        "rejects": { "type": "string", "minLength": 1 },
+        "mode": { "enum": ["boundary", "reset", "shared"] }
       }}
     }
   }

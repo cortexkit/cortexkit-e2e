@@ -7,17 +7,21 @@ import {
   validateSignedEnvelope,
   validateSpecimenDeclaration,
   validateVersionedDocument,
+  type SignerRole,
+  type TrustedEd25519Keyring,
 } from "../../src/chaos/schema.js";
 
 interface AdverseFixture {
   name: string;
   errorContains: string;
-  trustedKeyring?: Readonly<Record<string, string>>;
+  trustedKeyring?: TrustedEd25519Keyring;
+  expectedSignerRole?: SignerRole;
   envelope: unknown;
 }
 
 interface AdverseFixtureSet {
-  defaultTrustedKeyring: Readonly<Record<string, string>>;
+  defaultTrustedKeyring: TrustedEd25519Keyring;
+  defaultExpectedSignerRole: SignerRole;
   cases: AdverseFixture[];
 }
 
@@ -67,7 +71,17 @@ describe("versioned chaos schemas", () => {
     ]);
     expect(scenarioRows).toEqual(EXPECTED_SCENARIO_ROWS);
     expect(capabilities.checkers.map((checker) => checker.id)).toContain("WDG");
-    expect(() => loadVersionedFile("chaos/platform-versions.yaml", "chaos.platform-dependencies/v1")).not.toThrow();
+    const platform = loadVersionedFile("chaos/platform-versions.yaml", "chaos.platform-dependencies/v1");
+    const binary = (platform.k3s as { binary: { assetUrl: string; target: string; sha256: string; checksumUrl: string } }).binary;
+    expect(binary).toEqual({
+      assetUrl: "https://github.com/k3s-io/k3s/releases/download/v1.35.6%2Bk3s1/k3s",
+      target: "x86_64-unknown-linux-gnu",
+      sha256: "2b52a2c1ca6eb502e2a0ffa1a4cf79eef94875926577c1e43347ed292cc92432",
+      checksumUrl: "https://github.com/k3s-io/k3s/releases/download/v1.35.6%2Bk3s1/sha256sum-amd64.txt",
+    });
+    const missingDigest = clone(platform);
+    delete ((missingDigest.k3s as { binary: Record<string, unknown> }).binary).sha256;
+    expect(() => validateVersionedDocument(missingDigest, "chaos.platform-dependencies/v1")).toThrow("validation failed");
   });
 
   test("rejects unknown versions, duplicate IDs, and undeclared capabilities", () => {
@@ -85,13 +99,22 @@ describe("versioned chaos schemas", () => {
     reinterpreted.scenarios[0]!.requiredCheckers.splice(1, 1);
     expect(() => validateCapabilityManifest(reinterpreted)).toThrow("exact approved scenario rows");
 
+    const weakenedChecker = clone(capabilities);
+    weakenedChecker.checkers[0]!.rejects = "anything";
+    expect(() => validateCapabilityManifest(weakenedChecker)).toThrow("checker evidence and rejection contracts");
+
+    const weakenedCapability = clone(capabilities);
+    weakenedCapability.capabilities[0]!.requiredPlatformPrimitives.pop();
+    expect(() => validateCapabilityManifest(weakenedCapability)).toThrow("capability primitive sets");
+
     const unsupported: unknown = clone(capabilities);
     const unsupportedRecord = unsupported as { checkers: Array<{ id: string }> };
     unsupportedRecord.checkers[0]!.id = "VACUOUS";
     expect(() => validateCapabilityManifest(unsupported)).toThrow("validation failed");
   });
 
-  test("requires declared scenario capabilities, supported checkers, and unique assertions", () => {
+  test("requires every selected checker and BUD mode to consume a non-vacuous assertion", () => {
+    const selectedCheckers = ["ACT", "DUR", "DS", "HH", "ISO", "BUD", "SET", "REC", "BYT"] as const;
     const specimen = {
       schemaVersion: "chaos.specimen-declaration/v1",
       campaignId: "campaign-1",
@@ -99,12 +122,30 @@ describe("versioned chaos schemas", () => {
       universe: 0,
       seed: 7,
       requiredCapabilities: ["guarded-process-signals", "durable-provider-latch"],
-      selectedCheckers: ["ACT", "DUR", "SET", "REC", "BYT", "DS", "HH", "ISO", "BUD"],
-      assertions: [
-        { id: "activation", checker: "ACT", positiveEvidence: "target stopped", rejects: "target still running" },
-      ],
+      selectedCheckers: [...selectedCheckers],
+      assertions: selectedCheckers.map((checker) => ({
+        id: `assert-${checker.toLowerCase()}`,
+        checker,
+        positiveEvidence: `${checker} consumes an exact positive witness`,
+        rejects: `${checker} rejects its explicit adverse witness`,
+        ...(checker === "BUD" ? { mode: "reset" as const } : {}),
+      })),
     };
     expect(validateSpecimenDeclaration(specimen, capabilities).scenarioId).toBe("C03");
+
+    const formerlyVacuous = clone(specimen);
+    formerlyVacuous.assertions = [clone(specimen.assertions[0]!)];
+    expect(() => validateSpecimenDeclaration(formerlyVacuous, capabilities)).toThrow("selected checker DUR has no consuming assertion");
+
+    const selectedButUnconsumed = clone(specimen);
+    selectedButUnconsumed.assertions = selectedButUnconsumed.assertions.filter((assertion) => assertion.checker !== "HH");
+    expect(() => validateSpecimenDeclaration(selectedButUnconsumed, capabilities)).toThrow("selected checker HH has no consuming assertion");
+
+    const wrongBudgetMode = clone(specimen);
+    const budgetAssertion = wrongBudgetMode.assertions.find((assertion) => assertion.checker === "BUD");
+    if (budgetAssertion === undefined) throw new Error("fixture BUD assertion missing");
+    (budgetAssertion as { mode?: "boundary" | "reset" | "shared" }).mode = "shared";
+    expect(() => validateSpecimenDeclaration(wrongBudgetMode, capabilities)).toThrow("requires a consuming BUD assertion with mode reset");
 
     const missing = clone(specimen);
     missing.requiredCapabilities.pop();
@@ -114,22 +155,93 @@ describe("versioned chaos schemas", () => {
     duplicate.assertions.push(clone(duplicate.assertions[0]!));
     expect(() => validateSpecimenDeclaration(duplicate, capabilities)).toThrow("duplicate id");
   });
+
+  test("enforces complete fencing and anti-replay payload identities", () => {
+    const digest = "a".repeat(64);
+    const publicKey = Buffer.alloc(32, 1).toString("base64");
+    const bootNonce = Buffer.alloc(24, 2).toString("base64");
+    const request = {
+      schemaVersion: "chaos.generation-grant-request/v1",
+      campaignId: "campaign-1",
+      universe: 2,
+      podUid: "pod-uid",
+      containerName: "stackd",
+      ephemeralPublicKeyBase64: publicKey,
+      bootNonceBase64: bootNonce,
+      serviceAccountTokenAudience: "chaos.cortexkit.dev",
+      serviceAccountTokenSha256: digest,
+      requestId: "request-1",
+    };
+    expect(() => validateVersionedDocument(request, "chaos.generation-grant-request/v1")).not.toThrow();
+    expect(() => validateVersionedDocument({ ...request, containerId: "caller-asserted" }, "chaos.generation-grant-request/v1")).toThrow("validation failed");
+
+    const response = {
+      schemaVersion: "chaos.generation-grant-response/v1",
+      campaignId: "campaign-1",
+      universe: 2,
+      podUid: "pod-uid",
+      containerName: "stackd",
+      canonicalContainerId: `containerd://${"b".repeat(64)}`,
+      initPid: 42,
+      initStartTimeTicks: 12345,
+      bootNonceBase64: bootNonce,
+      ephemeralPublicKeyBase64: publicKey,
+      podResourceVersion: "871",
+      containerStartedAt: "2026-07-11T00:00:00Z",
+      generationEpoch: 9,
+      executorTerm: 3,
+      leaseHolderIncarnation: "executor-3",
+      leaseAcquisitionId: "lease-acquisition-9",
+      witnessSha256: digest,
+      witnessSignatureBase64: Buffer.alloc(64, 3).toString("base64"),
+      requestSha256: digest,
+      grantId: "grant-1",
+      state: "Prepared",
+    };
+    expect(() => validateVersionedDocument(response, "chaos.generation-grant-response/v1")).not.toThrow();
+    const missingLeaseIdentity = clone(response);
+    delete (missingLeaseIdentity as { leaseAcquisitionId?: string }).leaseAcquisitionId;
+    expect(() => validateVersionedDocument(missingLeaseIdentity, "chaos.generation-grant-response/v1")).toThrow("validation failed");
+
+    const attestation = {
+      schemaVersion: "chaos.receiver-attestation/v1",
+      campaignId: "campaign-1",
+      universe: 2,
+      actionId: "action-1",
+      episode: 4,
+      executorTerm: 3,
+      receiverId: "agent-1",
+      receiverIncarnation: "agent-1-boot-2",
+      effectSha256: digest,
+      requestSha256: digest,
+      resultSha256: digest,
+      journal: { fileId: "receiver.wal", sequence: 7, offset: 512, recordSha256: digest },
+      status: "Activated",
+      observedAtMonotonicNs: 9000,
+    };
+    expect(() => validateVersionedDocument(attestation, "chaos.receiver-attestation/v1")).not.toThrow();
+    const missingJournal = clone(attestation);
+    delete (missingJournal as { journal?: unknown }).journal;
+    expect(() => validateVersionedDocument(missingJournal, "chaos.receiver-attestation/v1")).toThrow("validation failed");
+  });
 });
 
 describe("signed control envelope golden fixtures", () => {
-  test("verifies the Ed25519 signature over the exact domain-separated payload bytes", () => {
+  test("verifies and dispatches the exact signed payload bytes to their strict schema", () => {
     const envelope = JSON.parse(readFileSync("fixtures/chaos-wire/signed-envelope.valid.json", "utf8")) as unknown;
-    const trustedKeyring = JSON.parse(readFileSync("fixtures/chaos-wire/trusted-keyring.valid.json", "utf8")) as Readonly<Record<string, string>>;
-    const { payloadBytes } = validateSignedEnvelope(envelope, trustedKeyring);
-    expect(Buffer.from(payloadBytes).toString("utf8")).toBe('{"action":"freeze","actionId":"action-001"}');
+    const trustedKeyring = JSON.parse(readFileSync("fixtures/chaos-wire/trusted-keyring.valid.json", "utf8")) as TrustedEd25519Keyring;
+    const { payloadBytes, payload } = validateSignedEnvelope(envelope, trustedKeyring, "controller");
+    expect(JSON.parse(Buffer.from(payloadBytes).toString("utf8"))).toEqual(payload);
+    expect(payload).toMatchObject({ schemaVersion: "chaos.action-identity/v1", actionId: "action-001", target: "broca-module" });
   });
 
-  test("rejects every shared signature, trust, and context substitution", () => {
+  test("rejects every shared signature, trust, context, and typed-payload substitution", () => {
     const fixtureSet = JSON.parse(readFileSync("fixtures/chaos-wire/signed-envelope.adverse.json", "utf8")) as AdverseFixtureSet;
     expect(fixtureSet.cases.length).toBeGreaterThan(0);
     for (const fixture of fixtureSet.cases) {
       const keyring = fixture.trustedKeyring ?? fixtureSet.defaultTrustedKeyring;
-      expect(() => validateSignedEnvelope(fixture.envelope, keyring), fixture.name).toThrow(fixture.errorContains);
+      const role = fixture.expectedSignerRole ?? fixtureSet.defaultExpectedSignerRole;
+      expect(() => validateSignedEnvelope(fixture.envelope, keyring, role), fixture.name).toThrow(fixture.errorContains);
     }
   });
 });

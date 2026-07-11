@@ -3,6 +3,7 @@ name: Chaos foundation
 on:
   pull_request:
     paths:
+      - ".github/chaos-foundation/**"
       - ".github/workflows/chaos-foundation.yml"
       - "Cargo.lock"
       - "Cargo.toml"
@@ -13,12 +14,32 @@ on:
       - "fixtures/chaos-wire/**"
       - "native/chaos-wire/**"
       - "scripts/compile-chaos-manifest.ts"
+      - "scripts/record-checkout-provenance.ts"
+      - "scripts/verify-chaos-manifest.ts"
       - "src/chaos/provenance.ts"
       - "src/chaos/schema.ts"
       - "src/chaos/schema/**"
       - "tests/chaos/provenance.test.ts"
       - "tests/chaos/schema.test.ts"
+      - "tsconfig.chaos-foundation.json"
   workflow_dispatch:
+    inputs:
+      subconscious_sha:
+        description: Full subconscious Git SHA
+        required: true
+        type: string
+      broca_sha:
+        description: Full broca Git SHA
+        required: true
+        type: string
+      synapse_sha:
+        description: Full synapse Git SHA
+        required: true
+        type: string
+      subc_federation_sha:
+        description: Full subc-federation Git SHA
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -28,79 +49,137 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  foundation:
-    name: Provenance, schema, and wire foundation
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository }}
+  validation:
+    name: Secret-free schema, provenance, and wire validation
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout cortexkit-e2e
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Bun 1.4.0
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.0
+
+      - name: Set up Rust 1.96.0
+        uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # master; Rust 1.96.0
+        with:
+          toolchain: 1.96.0
+          components: clippy,rustfmt
+
+      # Foundation tests have no private-repository dependency. Their isolated lock prevents
+      # a fork pull request from becoming a successful skipped gate when App secrets are absent.
+      - name: Install secret-free locked dependencies
+        working-directory: .github/chaos-foundation
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Expose foundation dependencies
+        run: ln -s .github/chaos-foundation/node_modules node_modules
+
+      - name: Type-check foundation
+        run: .github/chaos-foundation/node_modules/.bin/tsc --noEmit -p tsconfig.chaos-foundation.json
+
+      - name: Test TypeScript schemas and provenance
+        run: bun test tests/chaos/schema.test.ts tests/chaos/provenance.test.ts
+
+      - name: Verify locked Rust dependency graph
+        run: cargo metadata --locked --format-version 1 > /dev/null
+
+      - name: Check Rust formatting
+        run: cargo fmt --check
+
+      - name: Lint Rust wire crate
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Test Rust wire crate
+        run: cargo test --locked --workspace
+
+  private-source-access:
+    name: Privileged immutable private-source access
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    needs: validation
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout cortexkit-e2e
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           path: cortexkit-e2e
+          persist-credentials: false
 
-      # The installation is restricted to source repositories needed by campaign provenance.
-      # Fork pull requests cannot access the App secrets and therefore never enter this job.
       - name: Mint private source read token
         id: app-token
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
         with:
           app-id: ${{ secrets.CK_CI_APP_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
           owner: cortexkit
           repositories: subconscious,broca,synapse,subc-federation
 
-      - name: Prove private repository access
+      - name: Validate immutable checkout inputs
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          SUBCONSCIOUS_SHA: ${{ inputs.subconscious_sha }}
+          BROCA_SHA: ${{ inputs.broca_sha }}
+          SYNAPSE_SHA: ${{ inputs.synapse_sha }}
+          SUBC_FEDERATION_SHA: ${{ inputs.subc_federation_sha }}
         run: |
-          set -euo pipefail
-          for repository in subconscious broca synapse subc-federation; do
-            gh api "repos/cortexkit/${repository}" --jq '.full_name' >/dev/null
+          for sha in "$SUBCONSCIOUS_SHA" "$BROCA_SHA" "$SYNAPSE_SHA" "$SUBC_FEDERATION_SHA"; do
+            [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || { echo "Every source input must be a full lowercase Git SHA" >&2; exit 1; }
           done
 
-      - name: Checkout TypeScript client dependency
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+      - name: Checkout subconscious at reviewed SHA
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: cortexkit/subconscious
+          ref: ${{ inputs.subconscious_sha }}
           path: subconscious
           token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
 
-      - name: Set up Bun 1.4.0
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - name: Checkout broca at reviewed SHA
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
-          bun-version: 1.4.0
+          repository: cortexkit/broca
+          ref: ${{ inputs.broca_sha }}
+          path: broca
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
 
-      - name: Set up Rust 1.96.0
-        uses: dtolnay/rust-toolchain@c0e9df88980754dd93e5833b8dcb1b304c1fe173 # 1.96.0
+      - name: Checkout synapse at reviewed SHA
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
-          components: clippy,rustfmt
+          repository: cortexkit/synapse
+          ref: ${{ inputs.synapse_sha }}
+          path: synapse
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
 
-      - name: Build TypeScript client dependency
-        working-directory: subconscious/clients/subc-client
+      - name: Checkout subc-federation at reviewed SHA
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          repository: cortexkit/subc-federation
+          ref: ${{ inputs.subc_federation_sha }}
+          path: subc-federation
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
+
+      - name: Record and verify immutable checkout provenance
+        env:
+          SUBCONSCIOUS_SHA: ${{ inputs.subconscious_sha }}
+          BROCA_SHA: ${{ inputs.broca_sha }}
+          SYNAPSE_SHA: ${{ inputs.synapse_sha }}
+          SUBC_FEDERATION_SHA: ${{ inputs.subc_federation_sha }}
         run: |
-          bun install --frozen-lockfile
-          bun run build
+          bun cortexkit-e2e/scripts/record-checkout-provenance.ts checkout-provenance.json \
+            "https://github.com/cortexkit/subconscious,${SUBCONSCIOUS_SHA},subconscious" \
+            "https://github.com/cortexkit/broca,${BROCA_SHA},broca" \
+            "https://github.com/cortexkit/synapse,${SYNAPSE_SHA},synapse" \
+            "https://github.com/cortexkit/subc-federation,${SUBC_FEDERATION_SHA},subc-federation"
 
-      - name: Install locked dependencies
-        working-directory: cortexkit-e2e
-        run: bun install --frozen-lockfile --ignore-scripts
-
-      - name: Type-check foundation
-        working-directory: cortexkit-e2e
-        run: bun run typecheck
-
-      - name: Test TypeScript schemas and provenance
-        working-directory: cortexkit-e2e
-        run: bun test tests/chaos/schema.test.ts tests/chaos/provenance.test.ts
-
-      - name: Check Rust formatting
-        working-directory: cortexkit-e2e
-        run: cargo fmt --check
-
-      - name: Lint Rust wire crate
-        working-directory: cortexkit-e2e
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Test Rust wire crate
-        working-directory: cortexkit-e2e
-        run: cargo test --workspace
+      - name: Upload verified checkout provenance
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: chaos-private-checkout-provenance
+          path: checkout-provenance.json
+          if-no-files-found: error

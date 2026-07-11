@@ -2,8 +2,8 @@
   "schemaVersion": "chaos.signed-control-envelope/v1",
   "protocolVersion": 1,
   "payloadType": "action-identity",
-  "payloadBase64": "eyJhY3Rpb24iOiJmcmVlemUiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEifQ==",
-  "payloadSha256": "f49dad377746d6f1a070c458a783e5e57d81b4b6b8403c10a3a377d383953f94",
+  "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoiY2hhb3MuYWN0aW9uLWlkZW50aXR5L3YxIiwiY2FtcGFpZ25JZCI6ImNhbXBhaWduLTAwMSIsInNjZW5hcmlvSWQiOiJDMDMiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEiLCJleGVjdXRvclRlcm0iOjcsInVuaXZlcnNlIjowLCJ0YXJnZXQiOiJicm9jYS1tb2R1bGUiLCJldmlkZW5jZVRlbXBsYXRlU2hhMjU2IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsImJpbmRpbmdSb290U2hhMjU2IjoiMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RTaGEyNTYiOiIzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzIn0=",
+  "payloadSha256": "286f47c64625bce14c415d797d1c811ed977e473992fa27af8c38685283ec25b",
   "keyId": "fixture-key-1",
-  "signatureBase64": "ZPdSq5Se863YNy+pia9OgqImSldpFaY7QiaQwcTtJaCsMqrHfifgpunJcnhZE2RJLOXBQcFxQ2SOVMhTvljaCg=="
+  "signatureBase64": "F5tJzo1v/9s0PWBdgbgvOijYhaQMfgpLJQNmolye4p2FrmnRSwg0ljbgLhIPoRdZveLFd5W4i4kAyfH7I5/RBQ=="
 }

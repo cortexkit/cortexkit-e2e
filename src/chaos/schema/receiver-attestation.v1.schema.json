@@ -4,14 +4,30 @@
   "title": "Chaos receiver attestation v1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "actionId", "receiverId", "receiverIncarnation", "requestSha256", "resultSha256", "status", "observedAtMonotonicNs"],
+  "required": ["schemaVersion", "campaignId", "universe", "actionId", "episode", "executorTerm", "receiverId", "receiverIncarnation", "effectSha256", "requestSha256", "resultSha256", "journal", "status", "observedAtMonotonicNs"],
   "properties": {
     "schemaVersion": { "const": "chaos.receiver-attestation/v1" },
+    "campaignId": { "type": "string", "minLength": 1 },
+    "universe": { "type": "integer", "minimum": 0 },
     "actionId": { "type": "string", "minLength": 1 },
+    "episode": { "type": "integer", "minimum": 1 },
+    "executorTerm": { "type": "integer", "minimum": 1 },
     "receiverId": { "type": "string", "minLength": 1 },
     "receiverIncarnation": { "type": "string", "minLength": 1 },
+    "effectSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "requestSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "resultSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "journal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fileId", "sequence", "offset", "recordSha256"],
+      "properties": {
+        "fileId": { "type": "string", "minLength": 1 },
+        "sequence": { "type": "integer", "minimum": 1 },
+        "offset": { "type": "integer", "minimum": 0 },
+        "recordSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+      }
+    },
     "status": { "enum": ["Accepted", "Activated", "Healed", "Rejected"] },
     "observedAtMonotonicNs": { "type": "integer", "minimum": 0 }
   }

@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import Ajv, { type ErrorObject, type ValidateFunction } from "ajv";
 import { parse as parseYaml } from "yaml";
 
+import { canonicalJson } from "./durable.js";
+
 export const CHECKER_NAMES = ["ACT", "DUR", "DS", "HH", "SET", "ISO", "BUD", "REC", "BYT", "FEN", "FED", "WDG"] as const;
 export type CheckerName = (typeof CHECKER_NAMES)[number];
 export type ChaosTier = "D" | "S" | "O";
@@ -16,6 +18,8 @@ export const APPROVED_SCENARIO_IDS = [
 
 const SIGNING_DOMAIN = Buffer.from("cortexkit-chaos-control-envelope\0", "utf8");
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+const APPROVED_CHECKER_CONTRACT_SHA256 = "7fa87a9edb4b912215a3f8a1d20e63721d29c4680dc11338470050046e17498f";
+const APPROVED_CAPABILITY_CONTRACT_SHA256 = "526d698d2f8d7a50c9d236f2514fda6caeb8fd69a7d6c2f26143498e34f0de5f";
 
 const SCHEMA_FILES = {
   "chaos.action-identity/v1": "action-identity.v1.schema.json",
@@ -26,11 +30,82 @@ const SCHEMA_FILES = {
   "chaos.generation-grant-response/v1": "generation-grant-response.v1.schema.json",
   "chaos.receiver-attestation/v1": "receiver-attestation.v1.schema.json",
   "chaos.platform-dependencies/v1": "platform-dependencies.v1.schema.json",
+  "chaos.provenance-context/v1": "provenance-context.v1.schema.json",
   "chaos.signed-control-envelope/v1": "signed-control-envelope.v1.schema.json",
   "chaos.specimen-declaration/v1": "specimen-declaration.v1.schema.json",
 } as const;
 
 export type KnownSchemaVersion = keyof typeof SCHEMA_FILES;
+
+export interface ActionIdentityPayload {
+  schemaVersion: "chaos.action-identity/v1";
+  campaignId: string;
+  scenarioId: string;
+  actionId: string;
+  executorTerm: number;
+  universe: number;
+  target: string;
+  evidenceTemplateSha256: string;
+  bindingRootSha256: string;
+  requestSha256: string;
+}
+
+export interface GenerationGrantRequestPayload {
+  schemaVersion: "chaos.generation-grant-request/v1";
+  campaignId: string;
+  universe: number;
+  podUid: string;
+  containerName: string;
+  ephemeralPublicKeyBase64: string;
+  bootNonceBase64: string;
+  serviceAccountTokenAudience: string;
+  serviceAccountTokenSha256: string;
+  requestId: string;
+}
+
+export interface GenerationGrantResponsePayload {
+  schemaVersion: "chaos.generation-grant-response/v1";
+  campaignId: string;
+  universe: number;
+  podUid: string;
+  containerName: string;
+  canonicalContainerId: string;
+  initPid: number;
+  initStartTimeTicks: number;
+  bootNonceBase64: string;
+  ephemeralPublicKeyBase64: string;
+  podResourceVersion: string;
+  containerStartedAt: string;
+  generationEpoch: number;
+  executorTerm: number;
+  leaseHolderIncarnation: string;
+  leaseAcquisitionId: string;
+  witnessSha256: string;
+  witnessSignatureBase64: string;
+  requestSha256: string;
+  grantId: string;
+  state: "AwaitingSpawnRelease" | "Prepared" | "Delivered" | "Consumed";
+}
+
+export interface ReceiverAttestationPayload {
+  schemaVersion: "chaos.receiver-attestation/v1";
+  campaignId: string;
+  universe: number;
+  actionId: string;
+  episode: number;
+  executorTerm: number;
+  receiverId: string;
+  receiverIncarnation: string;
+  effectSha256: string;
+  requestSha256: string;
+  resultSha256: string;
+  journal: { fileId: string; sequence: number; offset: number; recordSha256: string };
+  status: "Accepted" | "Activated" | "Healed" | "Rejected";
+  observedAtMonotonicNs: number;
+}
+
+export type ValidatedControlPayload = ActionIdentityPayload | GenerationGrantRequestPayload | GenerationGrantResponsePayload | ReceiverAttestationPayload;
+export type SignerRole = "controller" | "effect-executor" | "stackd" | "node-witness" | "agent";
 
 export interface SignedControlEnvelope {
   schemaVersion: "chaos.signed-control-envelope/v1";
@@ -99,7 +174,7 @@ export interface SpecimenDeclaration {
   seed: number;
   requiredCapabilities: string[];
   selectedCheckers: CheckerName[];
-  assertions: Array<{ id: string; checker: CheckerName; positiveEvidence: string; rejects: string }>;
+  assertions: Array<{ id: string; checker: CheckerName; positiveEvidence: string; rejects: string; mode?: BudgetMode }>;
 }
 
 const ajv = new Ajv({ allErrors: true, strict: true });
@@ -120,15 +195,19 @@ function requireRecord(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function assertUniqueIds(values: readonly unknown[], label: string): void {
+function assertUniqueField(values: readonly unknown[], field: string, label: string): void {
   const seen = new Set<string>();
   for (const value of values) {
     const record = requireRecord(value);
-    const id = record.id;
-    if (typeof id !== "string") throw new Error(`${label} entry is missing an id`);
-    if (seen.has(id)) throw new Error(`${label} contains duplicate id ${id}`);
-    seen.add(id);
+    const identity = record[field];
+    if (typeof identity !== "string") throw new Error(`${label} entry is missing ${field}`);
+    if (seen.has(identity)) throw new Error(`${label} contains duplicate ${field} ${identity}`);
+    seen.add(identity);
   }
+}
+
+function assertUniqueIds(values: readonly unknown[], label: string): void {
+  assertUniqueField(values, "id", label);
 }
 
 export function validateVersionedDocument(value: unknown, expectedVersion?: KnownSchemaVersion): Record<string, unknown> {
@@ -144,7 +223,16 @@ export function validateVersionedDocument(value: unknown, expectedVersion?: Know
   if (validator === undefined || !validator(value)) throw new Error(`${version} validation failed: ${validationMessage(validator?.errors)}`);
 
   if (version === "chaos.artifact-manifest/v1" || version === "chaos.campaign-input/v1") {
-    assertUniqueIds(record.artifacts as unknown[], "artifacts");
+    const artifacts = record.artifacts as unknown[];
+    assertUniqueIds(artifacts, "artifacts");
+    if (version === "chaos.artifact-manifest/v1") {
+      const ids = artifacts.map((artifact) => String(requireRecord(artifact).id));
+      if (JSON.stringify(ids) !== JSON.stringify([...ids].sort())) throw new Error("artifact manifest entries must be canonically sorted by id");
+    }
+  } else if (version === "chaos.provenance-context/v1") {
+    assertUniqueField(record.sourceCheckouts as unknown[], "sourceRepository", "sourceCheckouts");
+    assertUniqueField(record.builds as unknown[], "artifactId", "builds");
+    assertUniqueField(record.artifactPaths as unknown[], "artifactId", "artifactPaths");
   } else if (version === "chaos.capability-manifest/v1") {
     assertUniqueIds(record.checkers as unknown[], "checkers");
     assertUniqueIds(record.capabilities as unknown[], "capabilities");
@@ -169,7 +257,12 @@ export function loadVersionedFile(path: string, expectedVersion?: KnownSchemaVer
   return parseVersionedText(readFileSync(path, "utf8"), expectedVersion);
 }
 
-export type TrustedEd25519Keyring = Readonly<Record<string, string>>;
+export interface TrustedEd25519Key {
+  role: SignerRole;
+  publicKeyBase64: string;
+}
+
+export type TrustedEd25519Keyring = Readonly<Record<string, TrustedEd25519Key>>;
 
 function decodeCanonicalBase64(value: string, field: string): Buffer {
   const bytes = Buffer.from(value, "base64");
@@ -190,10 +283,45 @@ export function signedEnvelopePreimage(envelope: SignedControlEnvelope, payloadB
   ]);
 }
 
+const PAYLOAD_SCHEMA_BY_TYPE = {
+  "action-identity": "chaos.action-identity/v1",
+  "generation-grant-request": "chaos.generation-grant-request/v1",
+  "generation-grant-response": "chaos.generation-grant-response/v1",
+  "receiver-attestation": "chaos.receiver-attestation/v1",
+} as const satisfies Record<SignedControlEnvelope["payloadType"], KnownSchemaVersion>;
+const ED25519_GROUP_ORDER = 2n ** 252n + 27742317777372353535851937790883648493n;
+
+function assertCanonicalEd25519Signature(signature: Buffer): void {
+  let scalar = 0n;
+  for (let index = 63; index >= 32; index -= 1) scalar = (scalar << 8n) | BigInt(signature[index]!);
+  if (scalar >= ED25519_GROUP_ORDER) throw new Error("Ed25519 signature scalar is non-canonical");
+}
+
+function parseSignedPayload(
+  payloadBytes: Uint8Array,
+  expectedVersion: KnownSchemaVersion,
+  payloadType: SignedControlEnvelope["payloadType"],
+): ValidatedControlPayload {
+  let payload: unknown;
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(payloadBytes);
+    payload = JSON.parse(text) as unknown;
+  } catch (error) {
+    throw new Error(`signed payload is not strict UTF-8 JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    validateVersionedDocument(payload, expectedVersion);
+  } catch (error) {
+    throw new Error(`${payloadType} payload validation failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return payload as ValidatedControlPayload;
+}
+
 export function validateSignedEnvelope(
   value: unknown,
   trustedKeyring: TrustedEd25519Keyring,
-): { envelope: SignedControlEnvelope; payloadBytes: Uint8Array } {
+  expectedSignerRole: SignerRole,
+): { envelope: SignedControlEnvelope; payloadBytes: Uint8Array; payload: ValidatedControlPayload } {
   validateVersionedDocument(value, "chaos.signed-control-envelope/v1");
   const envelope = value as SignedControlEnvelope;
   const payloadBytes = decodeCanonicalBase64(envelope.payloadBase64, "payloadBase64");
@@ -201,12 +329,16 @@ export function validateSignedEnvelope(
   if (actualDigest !== envelope.payloadSha256) throw new Error(`payload digest mismatch: expected ${envelope.payloadSha256}, got ${actualDigest}`);
 
   if (!Object.hasOwn(trustedKeyring, envelope.keyId)) throw new Error(`unknown keyId: ${envelope.keyId}`);
-  const encodedPublicKey = trustedKeyring[envelope.keyId];
-  if (encodedPublicKey === undefined) throw new Error(`unknown keyId: ${envelope.keyId}`);
-  const publicKeyBytes = decodeCanonicalBase64(encodedPublicKey, "trusted public key");
+  const trustedKey = trustedKeyring[envelope.keyId];
+  if (trustedKey === undefined) throw new Error(`unknown keyId: ${envelope.keyId}`);
+  if (trustedKey.role !== expectedSignerRole) {
+    throw new Error(`signer role mismatch for ${envelope.keyId}: expected ${expectedSignerRole}, got ${trustedKey.role}`);
+  }
+  const publicKeyBytes = decodeCanonicalBase64(trustedKey.publicKeyBase64, "trusted public key");
   if (publicKeyBytes.byteLength !== 32) throw new Error("trusted public key must contain exactly 32 bytes");
   const signatureBytes = decodeCanonicalBase64(envelope.signatureBase64, "signatureBase64");
   if (signatureBytes.byteLength !== 64) throw new Error("signatureBase64 must contain exactly 64 signature bytes");
+  assertCanonicalEd25519Signature(signatureBytes);
 
   let publicKey;
   try {
@@ -217,7 +349,8 @@ export function validateSignedEnvelope(
   if (!verifyEd25519(null, signedEnvelopePreimage(envelope, payloadBytes), publicKey, signatureBytes)) {
     throw new Error("Ed25519 signature verification failed");
   }
-  return { envelope, payloadBytes };
+  const payload = parseSignedPayload(payloadBytes, PAYLOAD_SCHEMA_BY_TYPE[envelope.payloadType], envelope.payloadType);
+  return { envelope, payloadBytes, payload };
 }
 
 export function validateCapabilityManifest(value: unknown): CapabilityManifest {
@@ -226,6 +359,15 @@ export function validateCapabilityManifest(value: unknown): CapabilityManifest {
   assertUniqueIds(manifest.checkers, "checkers");
   assertUniqueIds(manifest.capabilities, "capabilities");
   assertUniqueIds(manifest.scenarios, "scenarios");
+
+  const checkerContractDigest = createHash("sha256").update(canonicalJson(manifest.checkers)).digest("hex");
+  if (checkerContractDigest !== APPROVED_CHECKER_CONTRACT_SHA256) {
+    throw new Error("checker evidence and rejection contracts do not match the approved source-owned definitions");
+  }
+  const capabilityContractDigest = createHash("sha256").update(canonicalJson(manifest.capabilities)).digest("hex");
+  if (capabilityContractDigest !== APPROVED_CAPABILITY_CONTRACT_SHA256) {
+    throw new Error("capability primitive sets do not match the approved source-owned definitions");
+  }
 
   const capabilityIds = new Set(manifest.capabilities.map((capability) => capability.id));
   const checkerIds = new Set(manifest.checkers.map((checker) => checker.id));
@@ -265,8 +407,16 @@ export function validateSpecimenDeclaration(value: unknown, capabilities: Capabi
     if (!checkerIds.has(checker)) throw new Error(`specimen references undeclared checker ${checker}`);
   }
   const selected = new Set(specimen.selectedCheckers);
+  const assertionCounts = new Map<CheckerName, number>();
   for (const assertion of specimen.assertions) {
     if (!selected.has(assertion.checker)) throw new Error(`assertion ${assertion.id} uses unselected checker ${assertion.checker}`);
+    if (assertion.checker !== "BUD" && assertion.mode !== undefined) {
+      throw new Error(`assertion ${assertion.id} declares a budget mode for non-BUD checker ${assertion.checker}`);
+    }
+    assertionCounts.set(assertion.checker, (assertionCounts.get(assertion.checker) ?? 0) + 1);
+  }
+  for (const checker of selected) {
+    if ((assertionCounts.get(checker) ?? 0) === 0) throw new Error(`selected checker ${checker} has no consuming assertion`);
   }
 
   const scenario = capabilities.scenarios.find((entry) => entry.id === specimen.scenarioId);
@@ -276,6 +426,11 @@ export function validateSpecimenDeclaration(value: unknown, capabilities: Capabi
   }
   for (const required of scenario.requiredCheckers) {
     if (!selected.has(required)) throw new Error(`specimen omits scenario checker ${required}`);
+    if ((assertionCounts.get(required) ?? 0) === 0) throw new Error(`scenario checker ${required} has no consuming assertion`);
+  }
+  if (scenario.checkerModes !== undefined) {
+    const matchingMode = specimen.assertions.some((assertion) => assertion.checker === "BUD" && assertion.mode === scenario.checkerModes?.BUD);
+    if (!matchingMode) throw new Error(`scenario ${scenario.id} requires a consuming BUD assertion with mode ${scenario.checkerModes.BUD}`);
   }
   return specimen;
 }

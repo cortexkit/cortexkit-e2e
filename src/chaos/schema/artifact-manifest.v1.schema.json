@@ -35,10 +35,23 @@
           "size": { "type": "integer", "minimum": 1 },
           "buildProfile": { "type": "string", "minLength": 1 },
           "target": { "type": "string", "minLength": 1 },
-          "versionOutput": { "type": "string", "minLength": 1 }
+          "versionOutput": { "type": "string", "minLength": 1 },
+          "versionProbe": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["args", "timeoutMs"],
+            "properties": {
+              "args": { "type": "array", "items": { "type": "string" }, "maxItems": 16 },
+              "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 60000 }
+            }
+          }
         },
         "allOf": [
-          { "if": { "properties": { "kind": { "const": "binary" } } }, "then": { "properties": { "versionOutput": {} }, "required": ["versionOutput"] } }
+          {
+            "if": { "properties": { "kind": { "const": "binary" } } },
+            "then": { "properties": { "versionOutput": {}, "versionProbe": {} }, "required": ["versionOutput", "versionProbe"] },
+            "else": { "not": { "anyOf": [{ "required": ["versionOutput"] }, { "required": ["versionProbe"] }] } }
+          }
         ]
       }
     }

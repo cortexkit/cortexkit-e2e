@@ -1,0 +1,78 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cortexkit.dev/chaos/provenance-context.v1.schema.json",
+  "title": "Measured chaos provenance context v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "observedHarnessGitSha", "harnessAttestation", "observedImageDigest", "imageAttestation", "sourceCheckouts", "builds", "artifactPaths"],
+  "properties": {
+    "schemaVersion": { "const": "chaos.provenance-context/v1" },
+    "observedHarnessGitSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+    "harnessAttestation": {
+      "type": "object", "additionalProperties": false, "required": ["path", "sha256"],
+      "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
+    },
+    "observedImageDigest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+    "imageAttestation": {
+      "type": "object", "additionalProperties": false, "required": ["path", "sha256"],
+      "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
+    },
+    "sourceCheckouts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sourceRepository", "observedRevision", "checkoutAttestationPath", "checkoutAttestationSha256"],
+        "properties": {
+          "sourceRepository": { "type": "string", "pattern": "^https://" },
+          "observedRevision": {
+            "oneOf": [
+              { "type": "object", "additionalProperties": false, "required": ["kind", "value"], "properties": { "kind": { "const": "gitSha" }, "value": { "type": "string", "pattern": "^[a-f0-9]{40}$" } } },
+              { "type": "object", "additionalProperties": false, "required": ["kind", "value"], "properties": { "kind": { "const": "releaseTag" }, "value": { "type": "string", "minLength": 1 } } }
+            ]
+          },
+          "checkoutAttestationPath": { "type": "string", "minLength": 1 },
+          "checkoutAttestationSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+        }
+      }
+    },
+    "builds": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["artifactId", "sourceRepository", "sourceRevision", "buildProfile", "target", "artifactSha256", "buildAttestationPath", "buildAttestationSha256"],
+        "properties": {
+          "artifactId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$" },
+          "sourceRepository": { "type": "string", "pattern": "^https://" },
+          "sourceRevision": {
+            "oneOf": [
+              { "type": "object", "additionalProperties": false, "required": ["kind", "value"], "properties": { "kind": { "const": "gitSha" }, "value": { "type": "string", "pattern": "^[a-f0-9]{40}$" } } },
+              { "type": "object", "additionalProperties": false, "required": ["kind", "value"], "properties": { "kind": { "const": "releaseTag" }, "value": { "type": "string", "minLength": 1 } } }
+            ]
+          },
+          "buildProfile": { "type": "string", "minLength": 1 },
+          "target": { "type": "string", "minLength": 1 },
+          "artifactSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "buildAttestationPath": { "type": "string", "minLength": 1 },
+          "buildAttestationSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+        }
+      }
+    },
+    "artifactPaths": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["artifactId", "path"],
+        "properties": {
+          "artifactId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$" },
+          "path": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

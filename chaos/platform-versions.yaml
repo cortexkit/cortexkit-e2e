@@ -3,6 +3,11 @@ k3s:
   version: v1.35.6+k3s1
   kubernetesVersion: v1.35.6
   releaseUrl: https://github.com/k3s-io/k3s/releases/tag/v1.35.6%2Bk3s1
+  binary:
+    target: x86_64-unknown-linux-gnu
+    assetUrl: https://github.com/k3s-io/k3s/releases/download/v1.35.6%2Bk3s1/k3s
+    sha256: 2b52a2c1ca6eb502e2a0ffa1a4cf79eef94875926577c1e43347ed292cc92432
+    checksumUrl: https://github.com/k3s-io/k3s/releases/download/v1.35.6%2Bk3s1/sha256sum-amd64.txt
 chaosMesh:
   version: v2.8.3
   releaseUrl: https://github.com/chaos-mesh/chaos-mesh/releases/tag/v2.8.3

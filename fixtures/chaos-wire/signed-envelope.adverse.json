@@ -1,78 +1,264 @@
 {
   "defaultTrustedKeyring": {
-    "fixture-key-1": "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+    "fixture-key-1": {
+      "role": "controller",
+      "publicKeyBase64": "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+    }
   },
+  "defaultExpectedSignerRole": "controller",
   "cases": [
     {
       "name": "lower protocol version",
       "errorContains": "protocolVersion",
-      "envelope": { "schemaVersion": "chaos.signed-control-envelope/v1", "protocolVersion": 0, "payloadType": "action-identity", "payloadBase64": "eyJhY3Rpb24iOiJmcmVlemUiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEifQ==", "payloadSha256": "f49dad377746d6f1a070c458a783e5e57d81b4b6b8403c10a3a377d383953f94", "keyId": "fixture-key-1", "signatureBase64": "ZPdSq5Se863YNy+pia9OgqImSldpFaY7QiaQwcTtJaCsMqrHfifgpunJcnhZE2RJLOXBQcFxQ2SOVMhTvljaCg==" }
+      "envelope": {
+        "schemaVersion": "chaos.signed-control-envelope/v1",
+        "protocolVersion": 0,
+        "payloadType": "action-identity",
+        "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoiY2hhb3MuYWN0aW9uLWlkZW50aXR5L3YxIiwiY2FtcGFpZ25JZCI6ImNhbXBhaWduLTAwMSIsInNjZW5hcmlvSWQiOiJDMDMiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEiLCJleGVjdXRvclRlcm0iOjcsInVuaXZlcnNlIjowLCJ0YXJnZXQiOiJicm9jYS1tb2R1bGUiLCJldmlkZW5jZVRlbXBsYXRlU2hhMjU2IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsImJpbmRpbmdSb290U2hhMjU2IjoiMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RTaGEyNTYiOiIzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzIn0=",
+        "payloadSha256": "286f47c64625bce14c415d797d1c811ed977e473992fa27af8c38685283ec25b",
+        "keyId": "fixture-key-1",
+        "signatureBase64": "F5tJzo1v/9s0PWBdgbgvOijYhaQMfgpLJQNmolye4p2FrmnRSwg0ljbgLhIPoRdZveLFd5W4i4kAyfH7I5/RBQ=="
+      }
     },
     {
       "name": "unknown protocol version",
       "errorContains": "protocolVersion",
-      "envelope": { "schemaVersion": "chaos.signed-control-envelope/v1", "protocolVersion": 2, "payloadType": "action-identity", "payloadBase64": "eyJhY3Rpb24iOiJmcmVlemUiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEifQ==", "payloadSha256": "f49dad377746d6f1a070c458a783e5e57d81b4b6b8403c10a3a377d383953f94", "keyId": "fixture-key-1", "signatureBase64": "ZPdSq5Se863YNy+pia9OgqImSldpFaY7QiaQwcTtJaCsMqrHfifgpunJcnhZE2RJLOXBQcFxQ2SOVMhTvljaCg==" }
+      "envelope": {
+        "schemaVersion": "chaos.signed-control-envelope/v1",
+        "protocolVersion": 2,
+        "payloadType": "action-identity",
+        "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoiY2hhb3MuYWN0aW9uLWlkZW50aXR5L3YxIiwiY2FtcGFpZ25JZCI6ImNhbXBhaWduLTAwMSIsInNjZW5hcmlvSWQiOiJDMDMiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEiLCJleGVjdXRvclRlcm0iOjcsInVuaXZlcnNlIjowLCJ0YXJnZXQiOiJicm9jYS1tb2R1bGUiLCJldmlkZW5jZVRlbXBsYXRlU2hhMjU2IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsImJpbmRpbmdSb290U2hhMjU2IjoiMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RTaGEyNTYiOiIzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzIn0=",
+        "payloadSha256": "286f47c64625bce14c415d797d1c811ed977e473992fa27af8c38685283ec25b",
+        "keyId": "fixture-key-1",
+        "signatureBase64": "F5tJzo1v/9s0PWBdgbgvOijYhaQMfgpLJQNmolye4p2FrmnRSwg0ljbgLhIPoRdZveLFd5W4i4kAyfH7I5/RBQ=="
+      }
     },
     {
-      "name": "unknown schema version",
+      "name": "unknown envelope schema version",
       "errorContains": "schemaVersion",
-      "envelope": { "schemaVersion": "chaos.signed-control-envelope/v2", "protocolVersion": 1, "payloadType": "action-identity", "payloadBase64": "eyJhY3Rpb24iOiJmcmVlemUiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEifQ==", "payloadSha256": "f49dad377746d6f1a070c458a783e5e57d81b4b6b8403c10a3a377d383953f94", "keyId": "fixture-key-1", "signatureBase64": "ZPdSq5Se863YNy+pia9OgqImSldpFaY7QiaQwcTtJaCsMqrHfifgpunJcnhZE2RJLOXBQcFxQ2SOVMhTvljaCg==" }
+      "envelope": {
+        "schemaVersion": "chaos.signed-control-envelope/v2",
+        "protocolVersion": 1,
+        "payloadType": "action-identity",
+        "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoiY2hhb3MuYWN0aW9uLWlkZW50aXR5L3YxIiwiY2FtcGFpZ25JZCI6ImNhbXBhaWduLTAwMSIsInNjZW5hcmlvSWQiOiJDMDMiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEiLCJleGVjdXRvclRlcm0iOjcsInVuaXZlcnNlIjowLCJ0YXJnZXQiOiJicm9jYS1tb2R1bGUiLCJldmlkZW5jZVRlbXBsYXRlU2hhMjU2IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsImJpbmRpbmdSb290U2hhMjU2IjoiMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RTaGEyNTYiOiIzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzIn0=",
+        "payloadSha256": "286f47c64625bce14c415d797d1c811ed977e473992fa27af8c38685283ec25b",
+        "keyId": "fixture-key-1",
+        "signatureBase64": "F5tJzo1v/9s0PWBdgbgvOijYhaQMfgpLJQNmolye4p2FrmnRSwg0ljbgLhIPoRdZveLFd5W4i4kAyfH7I5/RBQ=="
+      }
     },
     {
       "name": "payload digest mismatch",
       "errorContains": "digest mismatch",
-      "envelope": { "schemaVersion": "chaos.signed-control-envelope/v1", "protocolVersion": 1, "payloadType": "action-identity", "payloadBase64": "eyJhY3Rpb24iOiJmcmVlemUiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEifQ==", "payloadSha256": "049dad377746d6f1a070c458a783e5e57d81b4b6b8403c10a3a377d383953f94", "keyId": "fixture-key-1", "signatureBase64": "ZPdSq5Se863YNy+pia9OgqImSldpFaY7QiaQwcTtJaCsMqrHfifgpunJcnhZE2RJLOXBQcFxQ2SOVMhTvljaCg==" }
+      "envelope": {
+        "schemaVersion": "chaos.signed-control-envelope/v1",
+        "protocolVersion": 1,
+        "payloadType": "action-identity",
+        "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoiY2hhb3MuYWN0aW9uLWlkZW50aXR5L3YxIiwiY2FtcGFpZ25JZCI6ImNhbXBhaWduLTAwMSIsInNjZW5hcmlvSWQiOiJDMDMiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEiLCJleGVjdXRvclRlcm0iOjcsInVuaXZlcnNlIjowLCJ0YXJnZXQiOiJicm9jYS1tb2R1bGUiLCJldmlkZW5jZVRlbXBsYXRlU2hhMjU2IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsImJpbmRpbmdSb290U2hhMjU2IjoiMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RTaGEyNTYiOiIzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzIn0=",
+        "payloadSha256": "086f47c64625bce14c415d797d1c811ed977e473992fa27af8c38685283ec25b",
+        "keyId": "fixture-key-1",
+        "signatureBase64": "F5tJzo1v/9s0PWBdgbgvOijYhaQMfgpLJQNmolye4p2FrmnRSwg0ljbgLhIPoRdZveLFd5W4i4kAyfH7I5/RBQ=="
+      }
     },
     {
       "name": "malformed payload base64",
       "errorContains": "payloadBase64",
-      "envelope": { "schemaVersion": "chaos.signed-control-envelope/v1", "protocolVersion": 1, "payloadType": "action-identity", "payloadBase64": "not-base64!", "payloadSha256": "f49dad377746d6f1a070c458a783e5e57d81b4b6b8403c10a3a377d383953f94", "keyId": "fixture-key-1", "signatureBase64": "ZPdSq5Se863YNy+pia9OgqImSldpFaY7QiaQwcTtJaCsMqrHfifgpunJcnhZE2RJLOXBQcFxQ2SOVMhTvljaCg==" }
+      "envelope": {
+        "schemaVersion": "chaos.signed-control-envelope/v1",
+        "protocolVersion": 1,
+        "payloadType": "action-identity",
+        "payloadBase64": "not-base64!",
+        "payloadSha256": "286f47c64625bce14c415d797d1c811ed977e473992fa27af8c38685283ec25b",
+        "keyId": "fixture-key-1",
+        "signatureBase64": "F5tJzo1v/9s0PWBdgbgvOijYhaQMfgpLJQNmolye4p2FrmnRSwg0ljbgLhIPoRdZveLFd5W4i4kAyfH7I5/RBQ=="
+      }
     },
     {
       "name": "malformed digest",
       "errorContains": "payloadSha256",
-      "envelope": { "schemaVersion": "chaos.signed-control-envelope/v1", "protocolVersion": 1, "payloadType": "action-identity", "payloadBase64": "eyJhY3Rpb24iOiJmcmVlemUiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEifQ==", "payloadSha256": "f49dad", "keyId": "fixture-key-1", "signatureBase64": "ZPdSq5Se863YNy+pia9OgqImSldpFaY7QiaQwcTtJaCsMqrHfifgpunJcnhZE2RJLOXBQcFxQ2SOVMhTvljaCg==" }
+      "envelope": {
+        "schemaVersion": "chaos.signed-control-envelope/v1",
+        "protocolVersion": 1,
+        "payloadType": "action-identity",
+        "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoiY2hhb3MuYWN0aW9uLWlkZW50aXR5L3YxIiwiY2FtcGFpZ25JZCI6ImNhbXBhaWduLTAwMSIsInNjZW5hcmlvSWQiOiJDMDMiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEiLCJleGVjdXRvclRlcm0iOjcsInVuaXZlcnNlIjowLCJ0YXJnZXQiOiJicm9jYS1tb2R1bGUiLCJldmlkZW5jZVRlbXBsYXRlU2hhMjU2IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsImJpbmRpbmdSb290U2hhMjU2IjoiMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RTaGEyNTYiOiIzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzIn0=",
+        "payloadSha256": "f49dad",
+        "keyId": "fixture-key-1",
+        "signatureBase64": "F5tJzo1v/9s0PWBdgbgvOijYhaQMfgpLJQNmolye4p2FrmnRSwg0ljbgLhIPoRdZveLFd5W4i4kAyfH7I5/RBQ=="
+      }
     },
     {
       "name": "missing exact payload bytes",
       "errorContains": "payloadBase64",
-      "envelope": { "schemaVersion": "chaos.signed-control-envelope/v1", "protocolVersion": 1, "payloadType": "action-identity", "payloadSha256": "f49dad377746d6f1a070c458a783e5e57d81b4b6b8403c10a3a377d383953f94", "keyId": "fixture-key-1", "signatureBase64": "ZPdSq5Se863YNy+pia9OgqImSldpFaY7QiaQwcTtJaCsMqrHfifgpunJcnhZE2RJLOXBQcFxQ2SOVMhTvljaCg==" }
+      "envelope": {
+        "schemaVersion": "chaos.signed-control-envelope/v1",
+        "protocolVersion": 1,
+        "payloadType": "action-identity",
+        "payloadSha256": "286f47c64625bce14c415d797d1c811ed977e473992fa27af8c38685283ec25b",
+        "keyId": "fixture-key-1",
+        "signatureBase64": "F5tJzo1v/9s0PWBdgbgvOijYhaQMfgpLJQNmolye4p2FrmnRSwg0ljbgLhIPoRdZveLFd5W4i4kAyfH7I5/RBQ=="
+      }
     },
     {
       "name": "unknown key id",
       "errorContains": "unknown keyId",
-      "envelope": { "schemaVersion": "chaos.signed-control-envelope/v1", "protocolVersion": 1, "payloadType": "action-identity", "payloadBase64": "eyJhY3Rpb24iOiJmcmVlemUiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEifQ==", "payloadSha256": "f49dad377746d6f1a070c458a783e5e57d81b4b6b8403c10a3a377d383953f94", "keyId": "missing-key", "signatureBase64": "ZPdSq5Se863YNy+pia9OgqImSldpFaY7QiaQwcTtJaCsMqrHfifgpunJcnhZE2RJLOXBQcFxQ2SOVMhTvljaCg==" }
+      "envelope": {
+        "schemaVersion": "chaos.signed-control-envelope/v1",
+        "protocolVersion": 1,
+        "payloadType": "action-identity",
+        "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoiY2hhb3MuYWN0aW9uLWlkZW50aXR5L3YxIiwiY2FtcGFpZ25JZCI6ImNhbXBhaWduLTAwMSIsInNjZW5hcmlvSWQiOiJDMDMiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEiLCJleGVjdXRvclRlcm0iOjcsInVuaXZlcnNlIjowLCJ0YXJnZXQiOiJicm9jYS1tb2R1bGUiLCJldmlkZW5jZVRlbXBsYXRlU2hhMjU2IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsImJpbmRpbmdSb290U2hhMjU2IjoiMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RTaGEyNTYiOiIzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzIn0=",
+        "payloadSha256": "286f47c64625bce14c415d797d1c811ed977e473992fa27af8c38685283ec25b",
+        "keyId": "missing-key",
+        "signatureBase64": "F5tJzo1v/9s0PWBdgbgvOijYhaQMfgpLJQNmolye4p2FrmnRSwg0ljbgLhIPoRdZveLFd5W4i4kAyfH7I5/RBQ=="
+      }
     },
     {
       "name": "invalid trusted key material",
       "errorContains": "trusted public key",
-      "trustedKeyring": { "fixture-key-1": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==" },
-      "envelope": { "schemaVersion": "chaos.signed-control-envelope/v1", "protocolVersion": 1, "payloadType": "action-identity", "payloadBase64": "eyJhY3Rpb24iOiJmcmVlemUiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEifQ==", "payloadSha256": "f49dad377746d6f1a070c458a783e5e57d81b4b6b8403c10a3a377d383953f94", "keyId": "fixture-key-1", "signatureBase64": "ZPdSq5Se863YNy+pia9OgqImSldpFaY7QiaQwcTtJaCsMqrHfifgpunJcnhZE2RJLOXBQcFxQ2SOVMhTvljaCg==" }
+      "trustedKeyring": {
+        "fixture-key-1": {
+          "role": "controller",
+          "publicKeyBase64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+        }
+      },
+      "envelope": {
+        "schemaVersion": "chaos.signed-control-envelope/v1",
+        "protocolVersion": 1,
+        "payloadType": "action-identity",
+        "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoiY2hhb3MuYWN0aW9uLWlkZW50aXR5L3YxIiwiY2FtcGFpZ25JZCI6ImNhbXBhaWduLTAwMSIsInNjZW5hcmlvSWQiOiJDMDMiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEiLCJleGVjdXRvclRlcm0iOjcsInVuaXZlcnNlIjowLCJ0YXJnZXQiOiJicm9jYS1tb2R1bGUiLCJldmlkZW5jZVRlbXBsYXRlU2hhMjU2IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsImJpbmRpbmdSb290U2hhMjU2IjoiMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RTaGEyNTYiOiIzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzIn0=",
+        "payloadSha256": "286f47c64625bce14c415d797d1c811ed977e473992fa27af8c38685283ec25b",
+        "keyId": "fixture-key-1",
+        "signatureBase64": "F5tJzo1v/9s0PWBdgbgvOijYhaQMfgpLJQNmolye4p2FrmnRSwg0ljbgLhIPoRdZveLFd5W4i4kAyfH7I5/RBQ=="
+      }
+    },
+    {
+      "name": "signer role mismatch",
+      "errorContains": "signer role mismatch",
+      "expectedSignerRole": "effect-executor",
+      "envelope": {
+        "schemaVersion": "chaos.signed-control-envelope/v1",
+        "protocolVersion": 1,
+        "payloadType": "action-identity",
+        "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoiY2hhb3MuYWN0aW9uLWlkZW50aXR5L3YxIiwiY2FtcGFpZ25JZCI6ImNhbXBhaWduLTAwMSIsInNjZW5hcmlvSWQiOiJDMDMiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEiLCJleGVjdXRvclRlcm0iOjcsInVuaXZlcnNlIjowLCJ0YXJnZXQiOiJicm9jYS1tb2R1bGUiLCJldmlkZW5jZVRlbXBsYXRlU2hhMjU2IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsImJpbmRpbmdSb290U2hhMjU2IjoiMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RTaGEyNTYiOiIzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzIn0=",
+        "payloadSha256": "286f47c64625bce14c415d797d1c811ed977e473992fa27af8c38685283ec25b",
+        "keyId": "fixture-key-1",
+        "signatureBase64": "F5tJzo1v/9s0PWBdgbgvOijYhaQMfgpLJQNmolye4p2FrmnRSwg0ljbgLhIPoRdZveLFd5W4i4kAyfH7I5/RBQ=="
+      }
     },
     {
       "name": "wrong signature length",
       "errorContains": "signatureBase64",
-      "envelope": { "schemaVersion": "chaos.signed-control-envelope/v1", "protocolVersion": 1, "payloadType": "action-identity", "payloadBase64": "eyJhY3Rpb24iOiJmcmVlemUiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEifQ==", "payloadSha256": "f49dad377746d6f1a070c458a783e5e57d81b4b6b8403c10a3a377d383953f94", "keyId": "fixture-key-1", "signatureBase64": "ZPdSq5Se863YNy+pia9OgqImSldpFaY7QiaQwcTtJaCsMqrHfifgpunJcnhZE2RJLOXBQcFxQ2SOVMhTvlja" }
+      "envelope": {
+        "schemaVersion": "chaos.signed-control-envelope/v1",
+        "protocolVersion": 1,
+        "payloadType": "action-identity",
+        "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoiY2hhb3MuYWN0aW9uLWlkZW50aXR5L3YxIiwiY2FtcGFpZ25JZCI6ImNhbXBhaWduLTAwMSIsInNjZW5hcmlvSWQiOiJDMDMiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEiLCJleGVjdXRvclRlcm0iOjcsInVuaXZlcnNlIjowLCJ0YXJnZXQiOiJicm9jYS1tb2R1bGUiLCJldmlkZW5jZVRlbXBsYXRlU2hhMjU2IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsImJpbmRpbmdSb290U2hhMjU2IjoiMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RTaGEyNTYiOiIzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzIn0=",
+        "payloadSha256": "286f47c64625bce14c415d797d1c811ed977e473992fa27af8c38685283ec25b",
+        "keyId": "fixture-key-1",
+        "signatureBase64": "F5tJzo1v/9s0PWBdgbgvOijYhaQMfgpLJQNmolye4p2FrmnRSwg0ljbgLhIPoRdZveLFd5W4i4kAyfH7I5/R"
+      }
     },
     {
       "name": "mutated exact payload bytes",
       "errorContains": "signature verification failed",
-      "envelope": { "schemaVersion": "chaos.signed-control-envelope/v1", "protocolVersion": 1, "payloadType": "action-identity", "payloadBase64": "eyJhY3Rpb24iOiJ0aGF3IiwiYWN0aW9uSWQiOiJhY3Rpb24tMDAxIn0=", "payloadSha256": "9e4431b3a8314d8c40bce339dc820fcb5f8c05ef244f0869af2d3354a5ba9e61", "keyId": "fixture-key-1", "signatureBase64": "ZPdSq5Se863YNy+pia9OgqImSldpFaY7QiaQwcTtJaCsMqrHfifgpunJcnhZE2RJLOXBQcFxQ2SOVMhTvljaCg==" }
+      "envelope": {
+        "schemaVersion": "chaos.signed-control-envelope/v1",
+        "protocolVersion": 1,
+        "payloadType": "action-identity",
+        "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoiY2hhb3MuYWN0aW9uLWlkZW50aXR5L3YxIiwiY2FtcGFpZ25JZCI6ImNhbXBhaWduLTAwMSIsInNjZW5hcmlvSWQiOiJDMDMiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEiLCJleGVjdXRvclRlcm0iOjcsInVuaXZlcnNlIjowLCJ0YXJnZXQiOiJhZnQtbW9kdWxlIiwiZXZpZGVuY2VUZW1wbGF0ZVNoYTI1NiI6IjExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJiaW5kaW5nUm9vdFNoYTI1NiI6IjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJyZXF1ZXN0U2hhMjU2IjoiMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMyJ9",
+        "payloadSha256": "518456407655f96fdeaf3fb829400f6a89016d0e04c25d9789674bce356373c6",
+        "keyId": "fixture-key-1",
+        "signatureBase64": "F5tJzo1v/9s0PWBdgbgvOijYhaQMfgpLJQNmolye4p2FrmnRSwg0ljbgLhIPoRdZveLFd5W4i4kAyfH7I5/RBQ=="
+      }
     },
     {
-      "name": "mutated payload type",
+      "name": "mutated payload type before resigning",
       "errorContains": "signature verification failed",
-      "envelope": { "schemaVersion": "chaos.signed-control-envelope/v1", "protocolVersion": 1, "payloadType": "receiver-attestation", "payloadBase64": "eyJhY3Rpb24iOiJmcmVlemUiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEifQ==", "payloadSha256": "f49dad377746d6f1a070c458a783e5e57d81b4b6b8403c10a3a377d383953f94", "keyId": "fixture-key-1", "signatureBase64": "ZPdSq5Se863YNy+pia9OgqImSldpFaY7QiaQwcTtJaCsMqrHfifgpunJcnhZE2RJLOXBQcFxQ2SOVMhTvljaCg==" }
+      "envelope": {
+        "schemaVersion": "chaos.signed-control-envelope/v1",
+        "protocolVersion": 1,
+        "payloadType": "receiver-attestation",
+        "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoiY2hhb3MuYWN0aW9uLWlkZW50aXR5L3YxIiwiY2FtcGFpZ25JZCI6ImNhbXBhaWduLTAwMSIsInNjZW5hcmlvSWQiOiJDMDMiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEiLCJleGVjdXRvclRlcm0iOjcsInVuaXZlcnNlIjowLCJ0YXJnZXQiOiJicm9jYS1tb2R1bGUiLCJldmlkZW5jZVRlbXBsYXRlU2hhMjU2IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsImJpbmRpbmdSb290U2hhMjU2IjoiMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RTaGEyNTYiOiIzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzIn0=",
+        "payloadSha256": "286f47c64625bce14c415d797d1c811ed977e473992fa27af8c38685283ec25b",
+        "keyId": "fixture-key-1",
+        "signatureBase64": "F5tJzo1v/9s0PWBdgbgvOijYhaQMfgpLJQNmolye4p2FrmnRSwg0ljbgLhIPoRdZveLFd5W4i4kAyfH7I5/RBQ=="
+      }
     },
     {
       "name": "mutated signature bytes",
       "errorContains": "signature verification failed",
-      "envelope": { "schemaVersion": "chaos.signed-control-envelope/v1", "protocolVersion": 1, "payloadType": "action-identity", "payloadBase64": "eyJhY3Rpb24iOiJmcmVlemUiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEifQ==", "payloadSha256": "f49dad377746d6f1a070c458a783e5e57d81b4b6b8403c10a3a377d383953f94", "keyId": "fixture-key-1", "signatureBase64": "ZfdSq5Se863YNy+pia9OgqImSldpFaY7QiaQwcTtJaCsMqrHfifgpunJcnhZE2RJLOXBQcFxQ2SOVMhTvljaCg==" }
+      "envelope": {
+        "schemaVersion": "chaos.signed-control-envelope/v1",
+        "protocolVersion": 1,
+        "payloadType": "action-identity",
+        "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoiY2hhb3MuYWN0aW9uLWlkZW50aXR5L3YxIiwiY2FtcGFpZ25JZCI6ImNhbXBhaWduLTAwMSIsInNjZW5hcmlvSWQiOiJDMDMiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEiLCJleGVjdXRvclRlcm0iOjcsInVuaXZlcnNlIjowLCJ0YXJnZXQiOiJicm9jYS1tb2R1bGUiLCJldmlkZW5jZVRlbXBsYXRlU2hhMjU2IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsImJpbmRpbmdSb290U2hhMjU2IjoiMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RTaGEyNTYiOiIzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzIn0=",
+        "payloadSha256": "286f47c64625bce14c415d797d1c811ed977e473992fa27af8c38685283ec25b",
+        "keyId": "fixture-key-1",
+        "signatureBase64": "FptJzo1v/9s0PWBdgbgvOijYhaQMfgpLJQNmolye4p2FrmnRSwg0ljbgLhIPoRdZveLFd5W4i4kAyfH7I5/RBQ=="
+      }
     },
     {
       "name": "valid signature from an untrusted key",
       "errorContains": "unknown keyId",
-      "envelope": { "schemaVersion": "chaos.signed-control-envelope/v1", "protocolVersion": 1, "payloadType": "action-identity", "payloadBase64": "eyJhY3Rpb24iOiJmcmVlemUiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEifQ==", "payloadSha256": "f49dad377746d6f1a070c458a783e5e57d81b4b6b8403c10a3a377d383953f94", "keyId": "untrusted-key", "signatureBase64": "FPoVaaRWDmTNC1ylEQA/Ir/ijCVl9mhp/y3GrsTXLHsZN4c48Ii6oRuzFTSQPFFtR4g2sL7zZTQnly/RnVPTBA==" }
+      "envelope": {
+        "schemaVersion": "chaos.signed-control-envelope/v1",
+        "protocolVersion": 1,
+        "payloadType": "action-identity",
+        "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoiY2hhb3MuYWN0aW9uLWlkZW50aXR5L3YxIiwiY2FtcGFpZ25JZCI6ImNhbXBhaWduLTAwMSIsInNjZW5hcmlvSWQiOiJDMDMiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEiLCJleGVjdXRvclRlcm0iOjcsInVuaXZlcnNlIjowLCJ0YXJnZXQiOiJicm9jYS1tb2R1bGUiLCJldmlkZW5jZVRlbXBsYXRlU2hhMjU2IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsImJpbmRpbmdSb290U2hhMjU2IjoiMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RTaGEyNTYiOiIzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzIn0=",
+        "payloadSha256": "286f47c64625bce14c415d797d1c811ed977e473992fa27af8c38685283ec25b",
+        "keyId": "untrusted-key",
+        "signatureBase64": "SKzza89szsaZUH7Gnr+zXWohop7NlmLhwkPAiEqmgWZx3Si91NUSsHAgKnegbYmh6SzQi4fKZvPtrc0xuT6cBg=="
+      }
+    },
+    {
+      "name": "non-canonical malleable signature scalar",
+      "errorContains": "non-canonical",
+      "envelope": {
+        "schemaVersion": "chaos.signed-control-envelope/v1",
+        "protocolVersion": 1,
+        "payloadType": "action-identity",
+        "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoiY2hhb3MuYWN0aW9uLWlkZW50aXR5L3YxIiwiY2FtcGFpZ25JZCI6ImNhbXBhaWduLTAwMSIsInNjZW5hcmlvSWQiOiJDMDMiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEiLCJleGVjdXRvclRlcm0iOjcsInVuaXZlcnNlIjowLCJ0YXJnZXQiOiJicm9jYS1tb2R1bGUiLCJldmlkZW5jZVRlbXBsYXRlU2hhMjU2IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsImJpbmRpbmdSb290U2hhMjU2IjoiMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RTaGEyNTYiOiIzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzIn0=",
+        "payloadSha256": "286f47c64625bce14c415d797d1c811ed977e473992fa27af8c38685283ec25b",
+        "keyId": "fixture-key-1",
+        "signatureBase64": "F5tJzo1v/9s0PWBdgbgvOijYhaQMfgpLJQNmolye4p1ygl8uZmtG7gx9JrXtmvZtveLFd5W4i4kAyfH7I5/RFQ=="
+      }
+    },
+    {
+      "name": "signed old payload schema",
+      "errorContains": "schemaVersion",
+      "envelope": {
+        "schemaVersion": "chaos.signed-control-envelope/v1",
+        "protocolVersion": 1,
+        "payloadType": "action-identity",
+        "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoiY2hhb3MuYWN0aW9uLWlkZW50aXR5L3YwIiwiY2FtcGFpZ25JZCI6ImNhbXBhaWduLTAwMSIsInNjZW5hcmlvSWQiOiJDMDMiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEiLCJleGVjdXRvclRlcm0iOjcsInVuaXZlcnNlIjowLCJ0YXJnZXQiOiJicm9jYS1tb2R1bGUiLCJldmlkZW5jZVRlbXBsYXRlU2hhMjU2IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsImJpbmRpbmdSb290U2hhMjU2IjoiMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RTaGEyNTYiOiIzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzIn0=",
+        "payloadSha256": "ccc8e97a80a5d2f962fa44648ad8a8252a394d89be814217d68cef2aee4a7805",
+        "keyId": "fixture-key-1",
+        "signatureBase64": "dLAgj6n9ou2eVEsiBdOXvd87SOrWbcK6U+d5dDBMtolwaZxHo6C+TXHa1QeR7TqOjARxq9Bnt1hrlvbpCLZSCA=="
+      }
+    },
+    {
+      "name": "signed structurally incomplete payload",
+      "errorContains": "validation failed",
+      "envelope": {
+        "schemaVersion": "chaos.signed-control-envelope/v1",
+        "protocolVersion": 1,
+        "payloadType": "action-identity",
+        "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoiY2hhb3MuYWN0aW9uLWlkZW50aXR5L3YxIiwiY2FtcGFpZ25JZCI6ImNhbXBhaWduLTAwMSJ9",
+        "payloadSha256": "f3a29f3f658f3ee7750bb31c7951a24a770c69d73f89f38ca315152d9616d502",
+        "keyId": "fixture-key-1",
+        "signatureBase64": "X3Rdmi3fs2ZQy+kfde2RevxqZOEifg9nuQ/CmK6aWQLDXB8m+bt6sAZQ+WdKqWWpddK71gPMnISvUy8JT22dCg=="
+      }
+    },
+    {
+      "name": "signed payload type substitution",
+      "errorContains": "validation failed",
+      "envelope": {
+        "schemaVersion": "chaos.signed-control-envelope/v1",
+        "protocolVersion": 1,
+        "payloadType": "receiver-attestation",
+        "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoiY2hhb3MuYWN0aW9uLWlkZW50aXR5L3YxIiwiY2FtcGFpZ25JZCI6ImNhbXBhaWduLTAwMSIsInNjZW5hcmlvSWQiOiJDMDMiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEiLCJleGVjdXRvclRlcm0iOjcsInVuaXZlcnNlIjowLCJ0YXJnZXQiOiJicm9jYS1tb2R1bGUiLCJldmlkZW5jZVRlbXBsYXRlU2hhMjU2IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsImJpbmRpbmdSb290U2hhMjU2IjoiMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RTaGEyNTYiOiIzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzIn0=",
+        "payloadSha256": "286f47c64625bce14c415d797d1c811ed977e473992fa27af8c38685283ec25b",
+        "keyId": "fixture-key-1",
+        "signatureBase64": "4jXCWDmE33MPRUGAsEQmze6sxZ+QFNnYyvumM0TaVW5SGgTor8CKOLkAINbimSPftSazCt+c6ZkrljD+WK20AA=="
+      }
     }
   ]
 }

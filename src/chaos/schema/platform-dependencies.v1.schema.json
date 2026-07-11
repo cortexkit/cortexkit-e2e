@@ -8,11 +8,20 @@
   "properties": {
     "schemaVersion": { "const": "chaos.platform-dependencies/v1" },
     "k3s": {
-      "type": "object", "additionalProperties": false, "required": ["version", "kubernetesVersion", "releaseUrl"],
+      "type": "object", "additionalProperties": false, "required": ["version", "kubernetesVersion", "releaseUrl", "binary"],
       "properties": {
         "version": { "type": "string", "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+\\+k3s[0-9]+$" },
         "kubernetesVersion": { "type": "string", "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$" },
-        "releaseUrl": { "type": "string", "pattern": "^https://" }
+        "releaseUrl": { "type": "string", "pattern": "^https://" },
+        "binary": {
+          "type": "object", "additionalProperties": false, "required": ["target", "assetUrl", "sha256", "checksumUrl"],
+          "properties": {
+            "target": { "const": "x86_64-unknown-linux-gnu" },
+            "assetUrl": { "type": "string", "pattern": "^https://github\\.com/k3s-io/k3s/releases/download/" },
+            "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "checksumUrl": { "type": "string", "pattern": "/sha256sum-amd64\\.txt$" }
+          }
+        }
       }
     },
     "chaosMesh": {
