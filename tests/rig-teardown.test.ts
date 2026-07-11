@@ -12,7 +12,7 @@ const AFT = aftBin();
 const available = binExists(SUBC_CORE) && binExists(AFT);
 
 if (!available && process.env.CKE2E_REQUIRE_BINS === "1") {
-  throw new Error(`rig teardown test requires subc-core (${SUBC_CORE}) and AFT (${AFT})`);
+  throw new Error(`rig teardown test requires ck-subc (${SUBC_CORE}) and AFT (${AFT})`);
 }
 
 function processExists(pid: number): boolean {

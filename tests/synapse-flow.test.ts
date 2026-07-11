@@ -13,6 +13,7 @@ import { SubcClient } from "@cortexkit/subc-client";
 import { binExists, synapseBin, synapseLlamaWorkerBin } from "../src/bin.js";
 import { Rig, subcCoreBin } from "../src/rig.js";
 import { routeOpenWithRetry } from "../src/route.js";
+import { settleCleanup } from './helpers/cleanup.js';
 
 const MODEL_SHA256 = "bbd7b466f6d58e646fdc2bd5fd67b2f5e93c0b687011bd4548c420f7bd46f0c5";
 const TOKENIZER_SHA256 = "da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0";
@@ -40,7 +41,7 @@ const ONNX_TOKENIZER_SOURCE = join(ONNX_SNAPSHOT, "tokenizer.json");
 const GGUF_SOURCE = join(GGUF_SNAPSHOT, "all-MiniLM-L6-v2-ggml-model-f16.gguf");
 const BASE_DEPENDENCIES: Dependency[] = [
   ["ck-synapse", SYNAPSE_BIN, binExists(SYNAPSE_BIN)],
-  ["subc-core", SUBC_CORE_BIN, binExists(SUBC_CORE_BIN)],
+  ["ck-subc", SUBC_CORE_BIN, binExists(SUBC_CORE_BIN)],
 ];
 const ONNX_DEPENDENCIES: Dependency[] = [
   ["MiniLM ONNX", `${STAGED_MODEL} or ${ONNX_MODEL_SOURCE}`, existsSync(STAGED_MODEL) || existsSync(ONNX_MODEL_SOURCE)],
@@ -142,8 +143,9 @@ async function startSynapse(tag: string, root: string, config: JsonObject): Prom
       },
     ],
   });
+  let client: SubcClient | undefined;
   try {
-    const client = await SubcClient.connect({
+    client = await SubcClient.connect({
       connectionFile: rig.connectionFile,
     });
     const routeChannel = await routeOpenWithRetry(
@@ -153,25 +155,31 @@ async function startSynapse(tag: string, root: string, config: JsonObject): Prom
     );
     return { rig, client, routeChannel };
   } catch (error) {
-    await rig.stop();
+    try {
+      await settleCleanup([() => client?.close(), () => rig.stop()]);
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], "Synapse startup and cleanup both failed", { cause: error });
+    }
     throw error;
   }
 }
 
 async function stopSynapse(started: StartedSynapse | undefined): Promise<void> {
   if (!started) return;
-  try {
-    started.client.close();
-  } finally {
-    await started.rig.stop();
-  }
+  await settleCleanup([() => started.client.close(), () => started.rig.stop()]);
 }
 
-async function rpc(started: StartedSynapse, method: string, params: JsonObject = {}): Promise<JsonObject> {
-  return (await started.client.request(started.routeChannel, {
-    method,
-    params,
-  })) as JsonObject;
+async function rpc(
+  started: StartedSynapse,
+  method: string,
+  params: JsonObject = {},
+  timeoutMs?: number,
+): Promise<JsonObject> {
+  return (await started.client.request(
+    started.routeChannel,
+    { method, params },
+    timeoutMs === undefined ? {} : { timeoutMs },
+  )) as JsonObject;
 }
 
 function resultOf(body: JsonObject): JsonObject {
@@ -182,33 +190,75 @@ function resultOf(body: JsonObject): JsonObject {
   return result;
 }
 
-function pollingError(started: StartedSynapse, message: string, lastResult: JsonObject | undefined): Error {
+function pollingError(
+  started: StartedSynapse,
+  message: string,
+  lastResult: JsonObject | undefined,
+  cause?: unknown,
+): Error {
   const stderr = started.rig.daemonStderr.trimEnd();
   const recentStderr = stderr.length > 8_000 ? stderr.slice(-8_000) : stderr;
   return new Error(
-    `${message}\nlast polled result: ${lastResult ? JSON.stringify(lastResult) : "<none>"}` + `\n--- recent daemon stderr ---\n${recentStderr || "<empty>"}`,
+    `${message}\nlast polled result: ${lastResult ? JSON.stringify(lastResult) : "<none>"}` +
+      `\n--- recent daemon stderr ---\n${recentStderr || "<empty>"}`,
+    { cause },
   );
 }
 
-async function waitForModelReady(started: StartedSynapse, jobId: string): Promise<JsonObject> {
-  const deadline = Date.now() + 180_000;
+interface PollOptions {
+  deadlineMs?: number;
+  requestTimeoutMs?: number;
+}
+
+// These framework guards exceed every sequential startup, request, poll, and teardown deadline in each scenario.
+// Inner deadlines therefore produce the evidence-rich error instead of Bun preempting the test with a generic timeout.
+const STARTUP_TEST_TIMEOUT_MS = 180_000;
+const SHORT_SCENARIO_TIMEOUT_MS = 180_000;
+const ONNX_SCENARIO_TIMEOUT_MS = 1_800_000;
+const LLAMA_SCENARIO_TIMEOUT_MS = 2_000_000;
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function waitForModelReady(
+  started: StartedSynapse,
+  jobId: string,
+  options: PollOptions = {},
+): Promise<JsonObject> {
+  const deadlineMs = options.deadlineMs ?? 180_000;
+  const deadline = Date.now() + deadlineMs;
   let lastResult: JsonObject | undefined;
   while (Date.now() < deadline) {
-    lastResult = resultOf(await rpc(started, "model.status", { job_id: jobId }));
+    try {
+      lastResult = resultOf(await rpc(started, "model.status", { job_id: jobId }, options.requestTimeoutMs));
+    } catch (error) {
+      throw pollingError(started, `model.status request failed: ${errorMessage(error)}`, lastResult, error);
+    }
     if (lastResult.state === "ready") return lastResult;
     if (lastResult.state === "failed") {
       throw pollingError(started, "model.load failed", lastResult);
     }
     await Bun.sleep(100);
   }
-  throw pollingError(started, `model.load ${jobId} did not reach ready within 180s`, lastResult);
+  throw pollingError(started, `model.load ${jobId} did not reach ready within ${deadlineMs}ms`, lastResult);
 }
 
-async function waitForProbe(started: StartedSynapse, jobId: string, returnFailure = false): Promise<JsonObject> {
-  const deadline = Date.now() + 180_000;
+async function waitForProbe(
+  started: StartedSynapse,
+  jobId: string,
+  returnFailure = false,
+  options: PollOptions = {},
+): Promise<JsonObject> {
+  const deadlineMs = options.deadlineMs ?? 180_000;
+  const deadline = Date.now() + deadlineMs;
   let lastResult: JsonObject | undefined;
   while (Date.now() < deadline) {
-    lastResult = resultOf(await rpc(started, "probe.status", { job_id: jobId }));
+    try {
+      lastResult = resultOf(await rpc(started, "probe.status", { job_id: jobId }, options.requestTimeoutMs));
+    } catch (error) {
+      throw pollingError(started, `probe.status request failed: ${errorMessage(error)}`, lastResult, error);
+    }
     if (lastResult.state === "done") return lastResult;
     if (lastResult.state === "failed_transient" || lastResult.state === "failed_permanent") {
       if (returnFailure) return lastResult;
@@ -216,7 +266,7 @@ async function waitForProbe(started: StartedSynapse, jobId: string, returnFailur
     }
     await Bun.sleep(100);
   }
-  throw pollingError(started, `probe ${jobId} did not finish within 180s`, lastResult);
+  throw pollingError(started, `probe ${jobId} did not finish within ${deadlineMs}ms`, lastResult);
 }
 
 async function probeModels(started: StartedSynapse, requestKey: string, models: string[], returnFailure = false): Promise<JsonObject> {
@@ -225,18 +275,28 @@ async function probeModels(started: StartedSynapse, requestKey: string, models: 
   return waitForProbe(started, accepted.job_id as string, returnFailure);
 }
 
-async function waitForEmbedPage(started: StartedSynapse, jobId: string, page = 0): Promise<JsonObject> {
-  const deadline = Date.now() + 30_000;
+async function waitForEmbedPage(
+  started: StartedSynapse,
+  jobId: string,
+  page = 0,
+  options: PollOptions = {},
+): Promise<JsonObject> {
+  const deadlineMs = options.deadlineMs ?? 30_000;
+  const deadline = Date.now() + deadlineMs;
   let lastResult: JsonObject | undefined;
   while (Date.now() < deadline) {
-    lastResult = resultOf(await rpc(started, "embed.result", { job_id: jobId, page }));
+    try {
+      lastResult = resultOf(await rpc(started, "embed.result", { job_id: jobId, page }, options.requestTimeoutMs));
+    } catch (error) {
+      throw pollingError(started, `embed.result request failed: ${errorMessage(error)}`, lastResult, error);
+    }
     if (lastResult.state === "done") return lastResult;
     if (lastResult.state === "failed_transient" || lastResult.state === "failed_permanent") {
       throw pollingError(started, "embed.batch failed", lastResult);
     }
     await Bun.sleep(100);
   }
-  throw pollingError(started, `embed.batch ${jobId} did not finish within 30s`, lastResult);
+  throw pollingError(started, `embed.batch ${jobId} did not finish within ${deadlineMs}ms`, lastResult);
 }
 
 async function completedEmbedPages(started: StartedSynapse, jobId: string): Promise<JsonObject[]> {
@@ -247,7 +307,11 @@ async function completedEmbedPages(started: StartedSynapse, jobId: string): Prom
   expect(firstPage.pages_available).toBe(firstPage.page_count);
   const pages = [firstPage];
   for (let page = 1; page < (firstPage.page_count as number); page++) {
-    pages.push(resultOf(await rpc(started, "embed.result", { job_id: jobId, page })));
+    try {
+      pages.push(resultOf(await rpc(started, "embed.result", { job_id: jobId, page })));
+    } catch (error) {
+      throw pollingError(started, `embed.result page ${page} request failed: ${errorMessage(error)}`, pages.at(-1), error);
+    }
   }
   return pages;
 }
@@ -310,6 +374,7 @@ gatedDescribe("Synapse ONNX flow through real subc", [...BASE_DEPENDENCIES, ...O
   let fixtures: OnnxFixtures;
   let mainRoot: string;
   let main: StartedSynapse;
+  let completed = false;
 
   beforeAll(async () => {
     fixtures = stageOnnxFixtures();
@@ -324,15 +389,18 @@ gatedDescribe("Synapse ONNX flow through real subc", [...BASE_DEPENDENCIES, ...O
         bulk_quantum_tokens: 16,
       },
     });
-  }, 60_000);
+  }, STARTUP_TEST_TIMEOUT_MS);
 
   afterAll(async () => {
+    let stopped = false;
     try {
       await stopSynapse(main);
+      stopped = true;
     } finally {
-      if (mainRoot) rmSync(mainRoot, { recursive: true, force: true });
+      if (completed && stopped) rmSync(mainRoot, { recursive: true, force: true });
+      else console.error(`Synapse ONNX failure specimen retained at ${mainRoot}`);
     }
-  });
+  }, SHORT_SCENARIO_TIMEOUT_MS);
 
   test("boots, loads, certifies, embeds inline and by idempotent job", async () => {
     const catalog = await main.client.catalogList();
@@ -488,7 +556,39 @@ gatedDescribe("Synapse ONNX flow through real subc", [...BASE_DEPENDENCIES, ...O
     });
 
     assertContentHashes(query, new Map([["query-0", queryText]]));
-  }, 240_000);
+    completed = true;
+  }, ONNX_SCENARIO_TIMEOUT_MS);
+});
+
+gatedDescribe("Synapse polling diagnostics through real subc", BASE_DEPENDENCIES, () => {
+  test("request timeout evidence survives teardown", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cke2e-synapse-timeout-"));
+    let started: StartedSynapse | undefined;
+    let failure: Error | undefined;
+    let stopped = false;
+    try {
+      started = await startSynapse("synapse-timeout", root, {});
+      try {
+        await waitForModelReady(started, "forced-timeout", { deadlineMs: 1_000, requestTimeoutMs: 0 });
+      } catch (error) {
+        failure = error as Error;
+      }
+    } finally {
+      try {
+        await stopSynapse(started);
+        stopped = true;
+      } finally {
+        if (failure && stopped) rmSync(root, { recursive: true, force: true });
+        else console.error(`Synapse timeout failure specimen retained at ${root}`);
+      }
+    }
+    expect(existsSync(root)).toBe(false);
+    expect(failure).toBeDefined();
+    expect(failure?.message).toContain("model.status request failed");
+    expect(failure?.message).toContain("last polled result: <none>");
+    expect(failure?.message).toContain("--- recent daemon stderr ---");
+    expect(errorMessage(failure?.cause)).toMatch(/deadline|timed out/i);
+  }, SHORT_SCENARIO_TIMEOUT_MS);
 });
 
 gatedDescribe("Synapse llama quarantine through real subc", [...BASE_DEPENDENCIES, ...ONNX_DEPENDENCIES, ...GGUF_DEPENDENCIES], () => {
@@ -502,6 +602,8 @@ gatedDescribe("Synapse llama quarantine through real subc", [...BASE_DEPENDENCIE
     writeFileSync(wrapper, `#!/bin/sh\n${workerEnvironment}exec ${shellQuote(LLAMA_WORKER_BIN)} "$@" --test-abort\n`);
     chmodSync(wrapper, 0o755);
     let started: StartedSynapse | undefined;
+    let completed = false;
+    let stopped = false;
     try {
       started = await startSynapse("synapse-crash", root, {
         preload_models: [
@@ -620,24 +722,29 @@ gatedDescribe("Synapse llama quarantine through real subc", [...BASE_DEPENDENCIE
       expect(sentinelAfter.vectors).toEqual(sentinelBefore.vectors);
       expect(sentinelAfter.fingerprint).toBe(sentinelBefore.fingerprint);
       expect(sentinelAfter.module_generation).toBe(sentinelBefore.module_generation);
+      completed = true;
     } finally {
       try {
         await stopSynapse(started);
+        stopped = true;
       } finally {
-        try {
+        if (completed && stopped) {
           rmSync(root, { recursive: true, force: true });
-        } finally {
           rmSync(workerRuntimeDir, { recursive: true, force: true });
+        } else {
+          console.error(`Synapse llama failure specimens retained at ${root} and ${workerRuntimeDir}`);
         }
       }
     }
-  }, 300_000);
+  }, LLAMA_SCENARIO_TIMEOUT_MS);
 });
 
 gatedDescribe("Synapse singleton lease through real subc", BASE_DEPENDENCIES, () => {
   test("a second module instance refuses the same singleton lease", async () => {
     const root = mkdtempSync(join(tmpdir(), "cke2e-synapse-singleton-"));
     let started: StartedSynapse | undefined;
+    let completed = false;
+    let stopped = false;
     try {
       started = await startSynapse("synapse-singleton", root, {});
       const second = Bun.spawn([SYNAPSE_BIN, "--subc", started.rig.connectionFile], {
@@ -656,12 +763,15 @@ gatedDescribe("Synapse singleton lease through real subc", BASE_DEPENDENCIES, ()
       expect(exitCode).toBe(1);
       expect(stderr).toContain("synapse singleton lease held");
       expect(stderr).toContain("module=synapse, scope=singleton");
+      completed = true;
     } finally {
       try {
         await stopSynapse(started);
+        stopped = true;
       } finally {
-        rmSync(root, { recursive: true, force: true });
+        if (completed && stopped) rmSync(root, { recursive: true, force: true });
+        else console.error(`Synapse singleton failure specimen retained at ${root}`);
       }
     }
-  }, 30_000);
+  }, SHORT_SCENARIO_TIMEOUT_MS);
 });

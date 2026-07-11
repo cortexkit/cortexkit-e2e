@@ -1,4 +1,4 @@
-// Daemon rig: boot the real subc-core daemon supervising one configured module
+// Daemon rig: boot the real ck-subc daemon supervising one configured module
 // (the fake-aft-stub for harness-mechanics tests, or the real `aft` binary for
 // the contract tests), in an isolated per-rig XDG home. The module is spawned
 // and supervised BY the daemon from subc.jsonc — the daemon appends `--subc
@@ -131,7 +131,7 @@ export class Rig {
   /** Exact daemon PID for Linux process-identity and injection probes. */
   get daemonPid(): number {
     const pid = this.child.pid;
-    if (pid === undefined) throw new Error("subc-core has no process ID");
+    if (pid === undefined) throw new Error("ck-subc has no process ID");
     return pid;
   }
 
@@ -142,7 +142,7 @@ export class Rig {
     const subcCore = subcCoreBin();
     if (!existsSync(subcCore)) {
       throw new Error(
-        `subc-core binary missing: ${subcCore}\n` +
+        `ck-subc binary missing: ${subcCore}\n` +
           `Build it: (cd ${SUBCONSCIOUS} && cargo build -p subc-core --bins)`,
       );
     }
@@ -331,8 +331,8 @@ export class Rig {
     const pid = this.child.pid;
     const deadline = Date.now() + timeoutMs;
     if (pid === undefined) {
-      await this.waitWithinDeadline(this.processClosed, deadline, "subc-core spawn failure did not close");
-      await this.waitWithinDeadline(this.stderrClosed, deadline, "subc-core spawn failure stderr did not close");
+      await this.waitWithinDeadline(this.processClosed, deadline, "ck-subc spawn failure did not close");
+      await this.waitWithinDeadline(this.stderrClosed, deadline, "ck-subc spawn failure stderr did not close");
       return;
     }
     if (this.processGroupId !== undefined) {
@@ -345,18 +345,18 @@ export class Rig {
       this.child.kill("SIGKILL");
     }
 
-    await this.waitWithinDeadline(this.processClosed, deadline, `subc-core ${pid} did not exit`);
+    await this.waitWithinDeadline(this.processClosed, deadline, `ck-subc ${pid} did not exit`);
     if (this.processGroupId !== undefined) {
       while (this.processGroupExists(this.processGroupId)) {
         if (Date.now() >= deadline) {
           throw new Error(
-            `subc-core process group ${this.processGroupId} remained alive after teardown; rig retained at ${this.dir}`,
+            `ck-subc process group ${this.processGroupId} remained alive after teardown; rig retained at ${this.dir}`,
           );
         }
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
     }
-    await this.waitWithinDeadline(this.stderrClosed, deadline, `subc-core ${pid} stderr did not close`);
+    await this.waitWithinDeadline(this.stderrClosed, deadline, `ck-subc ${pid} stderr did not close`);
   }
 
   private processGroupExists(processGroupId: number): boolean {

@@ -101,8 +101,8 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      # subc-core (and fake-aft-stub, unused here) — the daemon the rig supervises.
-      - name: Build subc-core
+      # ck-subc (from the subc-core package) is the daemon the rig supervises.
+      - name: Build ck-subc
         working-directory: subconscious
         run: cargo build -p subc-core --bins
 
@@ -128,49 +128,8 @@ jobs:
           key: synapse-minilm-fixtures-v1-${{ runner.os }}-bbd7b466f6d58e646fdc2bd5fd67b2f5e93c0b687011bd4548c420f7bd46f0c5-da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0-797b70c4edf85907fe0a49eb85811256f65fa0f7bf52166b147fd16be2be4662
 
       - name: Provision SHA-verified Synapse fixtures
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          model_sha="bbd7b466f6d58e646fdc2bd5fd67b2f5e93c0b687011bd4548c420f7bd46f0c5"
-          tokenizer_sha="da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0"
-          gguf_sha="797b70c4edf85907fe0a49eb85811256f65fa0f7bf52166b147fd16be2be4662"
-          onnx_revision="5f1b8cd78bc4fb444dd171e59b18f3a3af89a079"
-          gguf_revision="544f204f2eaa2d71361ffc74d6df7170285b286a"
-          onnx_dir="$CKE2E_ARTIFACT_CACHE/synapse/minilm-onnx/$model_sha"
-          gguf_dir="$CKE2E_ARTIFACT_CACHE/synapse/minilm-gguf/$gguf_sha"
-
-          provision() {
-            local url="$1"
-            local destination="$2"
-            local expected="$3"
-            local download="${destination}.download"
-            mkdir -p "$(dirname "$destination")"
-            if [ -f "$destination" ] && ! printf '%s  %s\n' "$expected" "$destination" | sha256sum --check --strict -; then
-              rm -f "$destination" "${destination}.sha256"
-            fi
-            if [ ! -f "$destination" ]; then
-              rm -f "$download"
-              curl --fail --location --retry 5 --retry-all-errors "$url" --output "$download"
-              mv "$download" "$destination"
-            fi
-            printf '%s  %s\n' "$expected" "$destination" | sha256sum --check --strict -
-            printf 'sha256:%s\n' "$expected" > "${destination}.sha256"
-            chmod 0444 "$destination" "${destination}.sha256"
-          }
-
-          provision \
-            "https://huggingface.co/Qdrant/all-MiniLM-L6-v2-onnx/resolve/$onnx_revision/model.onnx" \
-            "$onnx_dir/model.onnx" \
-            "$model_sha"
-          provision \
-            "https://huggingface.co/Qdrant/all-MiniLM-L6-v2-onnx/resolve/$onnx_revision/tokenizer.json" \
-            "$onnx_dir/tokenizer.json" \
-            "$tokenizer_sha"
-          provision \
-            "https://huggingface.co/second-state/All-MiniLM-L6-v2-Embedding-GGUF/resolve/$gguf_revision/all-MiniLM-L6-v2-ggml-model-f16.gguf" \
-            "$gguf_dir/all-MiniLM-L6-v2-ggml-model-f16.gguf" \
-            "$gguf_sha"
+        working-directory: cortexkit-e2e
+        run: bash scripts/provision-synapse-fixtures.sh
 
       # The real aft module: download the latest released binary rather than build aft from
       # source (its build is the heaviest leg, and a RELEASED aft is the right thing to gate
@@ -213,7 +172,7 @@ jobs:
         working-directory: cortexkit-e2e
         env:
           CKE2E_REQUIRE_BINS: "1"
-          SUBC_CORE_BIN: ${{ github.workspace }}/subconscious/target/debug/subc-core
+          SUBC_CORE_BIN: ${{ github.workspace }}/subconscious/target/debug/ck-subc
           CK_BIN: ${{ github.workspace }}/subconscious/target/debug/ck
           BROCA_RUN_BIN: ${{ github.workspace }}/llm-runner/target/debug/broca-run
           BROCA_MODULE_BIN: ${{ github.workspace }}/llm-runner/target/debug/ck-broca
@@ -233,7 +192,7 @@ jobs:
         working-directory: cortexkit-e2e
         env:
           CKE2E_CHAOS_SPECIMEN_DIR: ${{ env.CHAOS_SPECIMEN_DIR }}
-          SUBC_CORE_BIN: ${{ github.workspace }}/subconscious/target/debug/subc-core
+          SUBC_CORE_BIN: ${{ github.workspace }}/subconscious/target/debug/ck-subc
           CK_BIN: ${{ github.workspace }}/subconscious/target/debug/ck
           BROCA_MODULE_BIN: ${{ github.workspace }}/llm-runner/target/debug/ck-broca
           BROCA_SESSION_BIN: ${{ github.workspace }}/llm-runner/target/debug/broca-session
@@ -247,3 +206,43 @@ jobs:
           name: local-c03-chaos-specimens
           path: ${{ env.CHAOS_SPECIMEN_DIR }}
           if-no-files-found: error
+
+  synapse-fixture-cache-hit:
+    name: Synapse fixture cache-hit conformance
+    needs: ship-gate
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    steps:
+      - name: Checkout cortexkit-e2e
+        uses: actions/checkout@v5
+        with:
+          path: cortexkit-e2e
+
+      - name: Restore completed Synapse fixture cache
+        id: synapse-fixtures
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CKE2E_ARTIFACT_CACHE }}/synapse
+          key: synapse-minilm-fixtures-v1-${{ runner.os }}-bbd7b466f6d58e646fdc2bd5fd67b2f5e93c0b687011bd4548c420f7bd46f0c5-da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0-797b70c4edf85907fe0a49eb85811256f65fa0f7bf52166b147fd16be2be4662
+
+      - name: Re-provision restored read-only fixtures
+        working-directory: cortexkit-e2e
+        env:
+          CACHE_HIT: ${{ steps.synapse-fixtures.outputs.cache-hit }}
+        run: |
+          if [ "$CACHE_HIT" != "true" ]; then
+            echo "expected the ship-gate fixture cache to be restored" >&2
+            exit 1
+          fi
+          shopt -s globstar nullglob
+          sidecars=("$CKE2E_ARTIFACT_CACHE"/synapse/**/*.sha256)
+          if [ "${#sidecars[@]}" -ne 3 ]; then
+            echo "expected three restored checksum sidecars, found ${#sidecars[@]}" >&2
+            exit 1
+          fi
+          for sidecar in "${sidecars[@]}"; do
+            if [ "$(stat -c '%a' "$sidecar")" != "444" ]; then
+              echo "expected restored sidecar to be read-only: $sidecar" >&2
+              exit 1
+            fi
+          done
+          bash scripts/provision-synapse-fixtures.sh

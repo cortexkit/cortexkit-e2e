@@ -41,7 +41,7 @@ const REQUIRED_BINS: Array<[string, string]> = [
   ["aft", AFT_BIN],
   [RUNNER.moduleBinaryName, MODULE_SERVE],
   [RUNNER.sessionBinaryName, RUNNER_SESSION],
-  ["subc-core", SUBC_CORE],
+  ["ck-subc", SUBC_CORE],
 ];
 const missing = REQUIRED_BINS.filter(([, path]) => !binExists(path));
 const requireBins =
@@ -51,7 +51,7 @@ if (missing.length > 0 && requireBins) {
     `[ship-gate] REQUIRED binaries missing (CKE2E_REQUIRE_BINS/CI set, fail-loud not skip): ` +
       missing.map(([name, path]) => `${name} @ ${path}`).join(", ") +
       `. Build the runner bins: (cd llm-runner && cargo build -p ${RUNNER.cargoPackage} --bins); ` +
-      `subc-core: (cd subconscious && cargo build -p subc-core --bins).`,
+      `ck-subc: (cd subconscious && cargo build -p subc-core --bins).`,
   );
 }
 const available = missing.length === 0;

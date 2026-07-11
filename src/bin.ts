@@ -14,7 +14,7 @@ import { join } from "node:path";
 
 const DEFAULT_AFT = join(homedir(), "Work/Projects/CortexKit/aft/target/debug/aft");
 const SUBCONSCIOUS_TARGET = join(homedir(), "Work/Projects/CortexKit/subconscious/target/debug");
-const DEFAULT_SUBC_CORE = join(SUBCONSCIOUS_TARGET, "subc-core");
+const DEFAULT_SUBC_CORE = join(SUBCONSCIOUS_TARGET, "ck-subc");
 const DEFAULT_CK = join(SUBCONSCIOUS_TARGET, "ck");
 const BROCA_TARGET = join(homedir(), "Work/Projects/CortexKit/llm-runner/target/debug");
 // The supervised Broca module and its management-surface clients all come from one target tree.
@@ -42,11 +42,11 @@ function pin(src: string, name: string): string {
   return dest;
 }
 
-/** The subc-core daemon path, pinned (env SUBC_CORE_BIN wins). */
+/** The ck-subc daemon path, pinned (env SUBC_CORE_BIN wins). */
 export function subcCoreBin(): string {
   const env = process.env.SUBC_CORE_BIN;
   if (env) return env;
-  return pin(DEFAULT_SUBC_CORE, "subc-core");
+  return pin(DEFAULT_SUBC_CORE, "ck-subc");
 }
 
 /** The operator CLI path, pinned (env CK_BIN wins). */

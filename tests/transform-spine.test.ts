@@ -52,7 +52,7 @@ const REQUIRED_BINS: Array<[string, string]> = [
   ["aft", AFT_BIN],
   [RUNNER.moduleBinaryName, MODULE_SERVE],
   [RUNNER.sessionBinaryName, RUNNER_SESSION],
-  ["subc-core", SUBC_CORE],
+  ["ck-subc", SUBC_CORE],
 ];
 const missing = REQUIRED_BINS.filter(([, path]) => !binExists(path));
 // CKE2E_REQUIRE_TRANSFORM is this suite's own anti-masking gate, DELIBERATELY
