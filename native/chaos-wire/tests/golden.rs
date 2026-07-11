@@ -1,15 +1,20 @@
 use std::fs;
 use std::path::PathBuf;
 
-use chaos_wire::{SignerRole, TrustedKeyring, ValidatedPayload, parse_signed_envelope};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use chaos_wire::{
+    PayloadType, TrustedKeyring, ValidatedPayload, parse_signed_envelope, signing_preimage,
+};
+use ed25519_dalek::{Signer, SigningKey};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AdverseFixtureSet {
     default_trusted_keyring: TrustedKeyring,
-    default_expected_signer_role: SignerRole,
     cases: Vec<AdverseFixture>,
 }
 
@@ -19,8 +24,22 @@ struct AdverseFixture {
     name: String,
     error_contains: String,
     trusted_keyring: Option<TrustedKeyring>,
-    expected_signer_role: Option<SignerRole>,
     envelope: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IntegerBoundaryFixture {
+    trusted_keyring: TrustedKeyring,
+    max_accepted: Value,
+    rejected: Vec<AdverseFixture>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PayloadSizeBoundaries {
+    max_decoded_payload_bytes: usize,
+    first_rejected_decoded_payload_bytes: usize,
 }
 
 fn fixture(name: &str) -> PathBuf {
@@ -34,11 +53,62 @@ fn trusted_keyring() -> TrustedKeyring {
     serde_json::from_slice(&bytes).expect("parse trusted keyring")
 }
 
+fn signed_action_envelope_with_payload_size(payload_size: usize) -> Vec<u8> {
+    let digest = "a".repeat(64);
+    let mut payload = json!({
+        "schemaVersion": "chaos.action-identity/v1",
+        "campaignId": "campaign-size",
+        "scenarioId": "C03",
+        "actionId": "action-size",
+        "actionType": "process-signal",
+        "expectedReceiver": { "role": "agent", "id": "agent-1" },
+        "executorTerm": 1,
+        "universe": 0,
+        "target": "",
+        "leaseHolderIncarnation": "executor-1",
+        "leaseAcquisitionId": "lease-1",
+        "leaseAcquisitionTokenSha256": digest,
+        "evidenceTemplateSha256": digest,
+        "bindingRootSha256": digest,
+        "requestSha256": digest,
+    });
+    let empty = serde_json::to_vec(&payload).expect("encode empty target payload");
+    let padding = payload_size
+        .checked_sub(empty.len())
+        .filter(|length| *length > 0)
+        .expect("payload size can hold fixture");
+    payload["target"] = Value::String("x".repeat(padding));
+    let payload_bytes = serde_json::to_vec(&payload).expect("encode sized payload");
+    assert_eq!(payload_bytes.len(), payload_size);
+    let seed: [u8; 32] =
+        hex::decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+            .expect("decode signing seed")
+            .try_into()
+            .expect("seed length");
+    let signing_key = SigningKey::from_bytes(&seed);
+    let preimage = signing_preimage(
+        "chaos.signed-control-envelope/v1",
+        1,
+        PayloadType::ActionIdentity,
+        &payload_bytes,
+    );
+    let signature = signing_key.sign(&preimage);
+    serde_json::to_vec(&json!({
+        "schemaVersion": "chaos.signed-control-envelope/v1",
+        "protocolVersion": 1,
+        "payloadType": "action-identity",
+        "payloadBase64": BASE64.encode(&payload_bytes),
+        "payloadSha256": hex::encode(Sha256::digest(&payload_bytes)),
+        "keyId": "controller-rfc8032",
+        "signatureBase64": BASE64.encode(signature.to_bytes()),
+    }))
+    .expect("encode signed envelope")
+}
+
 #[test]
 fn verifies_and_dispatches_exact_payload_bytes_from_shared_golden_fixture() {
     let bytes = fs::read(fixture("signed-envelope.valid.json")).expect("read valid fixture");
-    let validated = parse_signed_envelope(&bytes, &trusted_keyring(), SignerRole::Controller)
-        .expect("validate envelope");
+    let validated = parse_signed_envelope(&bytes, &trusted_keyring()).expect("validate envelope");
     match validated.payload {
         ValidatedPayload::ActionIdentity(payload) => {
             assert_eq!(payload.schema_version, "chaos.action-identity/v1");
@@ -47,6 +117,77 @@ fn verifies_and_dispatches_exact_payload_bytes_from_shared_golden_fixture() {
         }
         payload => panic!("expected action identity payload, got {payload:?}"),
     }
+}
+
+#[test]
+fn derives_receiver_role_and_identity_from_signed_payload() {
+    let bytes = fs::read(fixture("signed-envelope.receiver-attestation.valid.json"))
+        .expect("read receiver fixture");
+    let validated =
+        parse_signed_envelope(&bytes, &trusted_keyring()).expect("verify receiver fixture");
+    match validated.payload {
+        ValidatedPayload::ReceiverAttestation(payload) => {
+            assert_eq!(payload.receiver_role, chaos_wire::SignerRole::Agent);
+            assert_eq!(payload.receiver_id, "agent-1");
+        }
+        payload => panic!("expected receiver attestation, got {payload:?}"),
+    }
+}
+
+#[test]
+fn verifies_nested_node_witness_under_disjoint_role() {
+    let bytes = fs::read(fixture(
+        "signed-envelope.generation-grant-response.valid.json",
+    ))
+    .expect("read generation response fixture");
+    let validated = parse_signed_envelope(&bytes, &trusted_keyring())
+        .expect("verify generation response and node witness");
+    let witness = validated.node_witness.expect("validated node witness");
+    assert_eq!(witness.schema_version, "chaos.node-witness/v1");
+    assert!(witness.canonical_container_id.starts_with("containerd://"));
+}
+
+#[test]
+fn accepts_safe_integer_maximum_and_rejects_unsafe_boundaries() {
+    let bytes = fs::read(fixture("signed-envelope.integer-boundaries.json"))
+        .expect("read integer fixtures");
+    let fixture: IntegerBoundaryFixture =
+        serde_json::from_slice(&bytes).expect("parse integer fixtures");
+    let max_bytes = serde_json::to_vec(&fixture.max_accepted).expect("encode max envelope");
+    parse_signed_envelope(&max_bytes, &fixture.trusted_keyring).expect("accept safe maximum");
+    for rejected in fixture.rejected {
+        let encoded = serde_json::to_vec(&rejected.envelope).expect("encode rejected envelope");
+        let error = parse_signed_envelope(&encoded, &fixture.trusted_keyring)
+            .expect_err(&format!("{} should fail", rejected.name))
+            .to_string();
+        assert!(
+            error.contains(&rejected.error_contains),
+            "{}: expected {error:?} to contain {:?}",
+            rejected.name,
+            rejected.error_contains
+        );
+    }
+}
+
+#[test]
+fn enforces_shared_decoded_payload_size_boundaries() {
+    let bytes =
+        fs::read(fixture("payload-size-boundaries.json")).expect("read payload size boundaries");
+    let limits: PayloadSizeBoundaries =
+        serde_json::from_slice(&bytes).expect("parse payload size boundaries");
+    let keyring = trusted_keyring();
+    parse_signed_envelope(
+        &signed_action_envelope_with_payload_size(limits.max_decoded_payload_bytes),
+        &keyring,
+    )
+    .expect("accept exactly 1 MiB");
+    let error = parse_signed_envelope(
+        &signed_action_envelope_with_payload_size(limits.first_rejected_decoded_payload_bytes),
+        &keyring,
+    )
+    .expect_err("reject first byte above 1 MiB")
+    .to_string();
+    assert!(error.contains("exceeds 1 MiB"), "unexpected error: {error}");
 }
 
 #[test]
@@ -61,10 +202,7 @@ fn rejects_every_shared_adverse_fixture() {
             .trusted_keyring
             .as_ref()
             .unwrap_or(&fixture_set.default_trusted_keyring);
-        let expected_role = fixture
-            .expected_signer_role
-            .unwrap_or(fixture_set.default_expected_signer_role);
-        let error = parse_signed_envelope(&encoded, keyring, expected_role)
+        let error = parse_signed_envelope(&encoded, keyring)
             .expect_err(&format!("{} should fail", fixture.name))
             .to_string();
         assert!(

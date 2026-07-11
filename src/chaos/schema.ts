@@ -29,6 +29,7 @@ const SCHEMA_FILES = {
   "chaos.capability-manifest/v1": "capability-manifest.v1.schema.json",
   "chaos.generation-grant-request/v1": "generation-grant-request.v1.schema.json",
   "chaos.generation-grant-response/v1": "generation-grant-response.v1.schema.json",
+  "chaos.node-witness/v1": "node-witness.v1.schema.json",
   "chaos.receiver-attestation/v1": "receiver-attestation.v1.schema.json",
   "chaos.platform-dependencies/v1": "platform-dependencies.v1.schema.json",
   "chaos.provenance-context/v1": "provenance-context.v1.schema.json",
@@ -43,9 +44,14 @@ export interface ActionIdentityPayload {
   campaignId: string;
   scenarioId: string;
   actionId: string;
+  actionType: ActionType;
+  expectedReceiver: ReceiverIdentity;
   executorTerm: number;
   universe: number;
   target: string;
+  leaseHolderIncarnation: string;
+  leaseAcquisitionId: string;
+  leaseAcquisitionTokenSha256: string;
   evidenceTemplateSha256: string;
   bindingRootSha256: string;
   requestSha256: string;
@@ -64,8 +70,15 @@ export interface GenerationGrantRequestPayload {
   requestId: string;
 }
 
-export interface GenerationGrantResponsePayload {
-  schemaVersion: "chaos.generation-grant-response/v1";
+export interface NestedNodeWitness {
+  payloadBase64: string;
+  payloadSha256: string;
+  keyId: string;
+  signatureBase64: string;
+}
+
+export interface NodeWitnessPayload {
+  schemaVersion: "chaos.node-witness/v1";
   campaignId: string;
   universe: number;
   podUid: string;
@@ -81,22 +94,44 @@ export interface GenerationGrantResponsePayload {
   executorTerm: number;
   leaseHolderIncarnation: string;
   leaseAcquisitionId: string;
-  witnessSha256: string;
-  witnessSignatureBase64: string;
+  leaseAcquisitionTokenSha256: string;
   requestSha256: string;
-  grantId: string;
-  state: "AwaitingSpawnRelease" | "Prepared" | "Delivered" | "Consumed";
+  witnessedAt: string;
 }
+
+export interface GenerationGrantResponsePayload {
+  schemaVersion: "chaos.generation-grant-response/v1";
+  campaignId: string;
+  universe: number;
+  grantId: string;
+  generationEpoch: number;
+  executorTerm: number;
+  leaseHolderIncarnation: string;
+  leaseAcquisitionId: string;
+  leaseAcquisitionTokenSha256: string;
+  requestSha256: string;
+  state: "AwaitingSpawnRelease" | "Prepared" | "Delivered" | "Consumed";
+  nodeWitness: NestedNodeWitness;
+}
+
+export type ActionType = "process-signal" | "container-restart" | "pod-kill" | "network-fault" | "storage-fault" | "provider-fault" | "resource-pressure";
+export interface ReceiverIdentity { role: "agent" | "effect-executor"; id: string }
 
 export interface ReceiverAttestationPayload {
   schemaVersion: "chaos.receiver-attestation/v1";
   campaignId: string;
   universe: number;
   actionId: string;
+  actionType: ActionType;
   episode: number;
   executorTerm: number;
+  expectedReceiver: ReceiverIdentity;
+  receiverRole: "agent" | "effect-executor";
   receiverId: string;
   receiverIncarnation: string;
+  leaseHolderIncarnation: string;
+  leaseAcquisitionId: string;
+  leaseAcquisitionTokenSha256: string;
   effectSha256: string;
   requestSha256: string;
   resultSha256: string;
@@ -274,7 +309,68 @@ export interface TrustedEd25519Key {
 
 export type TrustedEd25519Keyring = Readonly<Record<string, TrustedEd25519Key>>;
 
-function decodeCanonicalBase64(value: string, field: string): Buffer {
+const MAX_SIGNED_PAYLOAD_BYTES = 1024 * 1024;
+const MAX_PAYLOAD_BASE64_LENGTH = 1_398_104;
+const NODE_WITNESS_DOMAIN = Buffer.from("cortexkit-chaos-node-witness\0", "utf8");
+const ED25519_GROUP_ORDER = 2n ** 252n + 27742317777372353535851937790883648493n;
+const ED25519_FIELD = (1n << 255n) - 19n;
+
+function modulo(value: bigint): bigint {
+  const reduced = value % ED25519_FIELD;
+  return reduced < 0n ? reduced + ED25519_FIELD : reduced;
+}
+
+function modularPower(base: bigint, exponent: bigint): bigint {
+  let result = 1n;
+  let factor = modulo(base);
+  let remaining = exponent;
+  while (remaining > 0n) {
+    if ((remaining & 1n) === 1n) result = modulo(result * factor);
+    factor = modulo(factor * factor);
+    remaining >>= 1n;
+  }
+  return result;
+}
+
+function modularInverse(value: bigint): bigint {
+  return modularPower(value, ED25519_FIELD - 2n);
+}
+
+const ED25519_D = modulo(-121665n * modularInverse(121666n));
+const ED25519_SQRT_MINUS_ONE = modularPower(2n, (ED25519_FIELD - 1n) / 4n);
+
+function littleEndianInteger(bytes: Uint8Array): bigint {
+  let value = 0n;
+  for (let index = bytes.byteLength - 1; index >= 0; index -= 1) value = (value << 8n) + BigInt(bytes[index]!);
+  return value;
+}
+
+function isWeakEd25519PublicKey(bytes: Uint8Array): boolean {
+  const encoded = Uint8Array.from(bytes);
+  const sign = encoded[31]! >>> 7;
+  encoded[31] = encoded[31]! & 0x7f;
+  const y = littleEndianInteger(encoded);
+  if (y >= ED25519_FIELD) throw new Error("trusted Ed25519 public key has a non-canonical encoding");
+  const ySquared = modulo(y * y);
+  const xSquared = modulo((ySquared - 1n) * modularInverse(ED25519_D * ySquared + 1n));
+  let x = modularPower(xSquared, (ED25519_FIELD + 3n) / 8n);
+  if (modulo(x * x) !== xSquared) x = modulo(x * ED25519_SQRT_MINUS_ONE);
+  if (modulo(x * x) !== xSquared || (x === 0n && sign === 1)) throw new Error("trusted Ed25519 public key is not a valid curve point");
+  if (Number(x & 1n) !== sign) x = modulo(-x);
+  let pointX = x;
+  let pointY = y;
+  for (let doubling = 0; doubling < 3; doubling += 1) {
+    const xx = modulo(pointX * pointX);
+    const yy = modulo(pointY * pointY);
+    const product = modulo(ED25519_D * xx * yy);
+    pointX = modulo(2n * pointX * pointY * modularInverse(1n + product));
+    pointY = modulo((yy + xx) * modularInverse(1n - product));
+  }
+  return pointX === 0n && pointY === 1n;
+}
+
+function decodeCanonicalBase64(value: string, field: string, maximumEncodedLength = Number.MAX_SAFE_INTEGER): Buffer {
+  if (value.length > maximumEncodedLength) throw new Error(`${field} exceeds its encoded size limit`);
   const bytes = Buffer.from(value, "base64");
   if (bytes.toString("base64") !== value) throw new Error(`${field} is not canonical base64`);
   return bytes;
@@ -299,7 +395,6 @@ const PAYLOAD_SCHEMA_BY_TYPE = {
   "generation-grant-response": "chaos.generation-grant-response/v1",
   "receiver-attestation": "chaos.receiver-attestation/v1",
 } as const satisfies Record<SignedControlEnvelope["payloadType"], KnownSchemaVersion>;
-const ED25519_GROUP_ORDER = 2n ** 252n + 27742317777372353535851937790883648493n;
 
 function assertCanonicalEd25519Signature(signature: Buffer): void {
   let scalar = 0n;
@@ -307,60 +402,124 @@ function assertCanonicalEd25519Signature(signature: Buffer): void {
   if (scalar >= ED25519_GROUP_ORDER) throw new Error("Ed25519 signature scalar is non-canonical");
 }
 
-function parseSignedPayload(
-  payloadBytes: Uint8Array,
-  expectedVersion: KnownSchemaVersion,
-  payloadType: SignedControlEnvelope["payloadType"],
-): ValidatedControlPayload {
+function parseJsonPayload<T>(payloadBytes: Uint8Array, expectedVersion: KnownSchemaVersion, label: string): T {
   let payload: unknown;
   try {
     const text = new TextDecoder("utf-8", { fatal: true }).decode(payloadBytes);
     payload = JSON.parse(text) as unknown;
   } catch (error) {
-    throw new Error(`signed payload is not strict UTF-8 JSON: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`${label} is not strict UTF-8 JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
   try {
     validateVersionedDocument(payload, expectedVersion);
   } catch (error) {
-    throw new Error(`${payloadType} payload validation failed: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`${label} validation failed: ${error instanceof Error ? error.message : String(error)}`);
   }
-  return payload as ValidatedControlPayload;
+  return payload as T;
+}
+
+type PreparedKeyring = Map<string, { role: SignerRole; publicKey: ReturnType<typeof createPublicKey> }>;
+
+function prepareTrustedKeyring(trustedKeyring: TrustedEd25519Keyring): PreparedKeyring {
+  const prepared: PreparedKeyring = new Map();
+  const publicKeyOwners = new Map<string, string>();
+  for (const [keyId, entry] of Object.entries(trustedKeyring)) {
+    const keyBytes = decodeCanonicalBase64(entry.publicKeyBase64, `trusted public key ${keyId}`, 44);
+    if (keyBytes.byteLength !== 32) throw new Error(`trusted public key ${keyId} must contain exactly 32 bytes`);
+    const keyHex = keyBytes.toString("hex");
+    if (isWeakEd25519PublicKey(keyBytes)) throw new Error(`trusted public key ${keyId} is weak or small-order`);
+    const priorOwner = publicKeyOwners.get(keyHex);
+    if (priorOwner !== undefined) throw new Error(`trusted public key is duplicated by key IDs ${priorOwner} and ${keyId}`);
+    publicKeyOwners.set(keyHex, keyId);
+    try {
+      prepared.set(keyId, {
+        role: entry.role,
+        publicKey: createPublicKey({ key: Buffer.concat([ED25519_SPKI_PREFIX, keyBytes]), format: "der", type: "spki" }),
+      });
+    } catch (error) {
+      throw new Error(`trusted public key ${keyId} is invalid: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return prepared;
+}
+
+function verifySignature(
+  keyring: PreparedKeyring,
+  keyId: string,
+  requiredRole: SignerRole,
+  preimage: Uint8Array,
+  signatureBase64: string,
+): void {
+  const trustedKey = keyring.get(keyId);
+  if (trustedKey === undefined) throw new Error(`unknown keyId: ${keyId}`);
+  if (trustedKey.role !== requiredRole) {
+    throw new Error(`signer role mismatch for ${keyId}: expected ${requiredRole}, got ${trustedKey.role}`);
+  }
+  const signatureBytes = decodeCanonicalBase64(signatureBase64, "signatureBase64", 88);
+  if (signatureBytes.byteLength !== 64) throw new Error("signatureBase64 must contain exactly 64 signature bytes");
+  assertCanonicalEd25519Signature(signatureBytes);
+  if (!verifyEd25519(null, preimage, trustedKey.publicKey, signatureBytes)) throw new Error("Ed25519 signature verification failed");
+}
+
+function requiredSignerRole(payloadType: SignedControlEnvelope["payloadType"], payload: ValidatedControlPayload): SignerRole {
+  if (payloadType === "action-identity") return "controller";
+  if (payloadType === "generation-grant-request") return "stackd";
+  if (payloadType === "generation-grant-response") return "effect-executor";
+  const attestation = payload as ReceiverAttestationPayload;
+  if (attestation.expectedReceiver.id !== attestation.receiverId || attestation.expectedReceiver.role !== attestation.receiverRole) {
+    throw new Error("receiver attestation does not match its signed expected receiver identity");
+  }
+  return attestation.receiverRole;
+}
+
+function verifyNodeWitness(response: GenerationGrantResponsePayload, keyring: PreparedKeyring): NodeWitnessPayload {
+  const nested = response.nodeWitness;
+  const bytes = decodeCanonicalBase64(nested.payloadBase64, "nodeWitness.payloadBase64", MAX_PAYLOAD_BASE64_LENGTH);
+  if (bytes.byteLength > MAX_SIGNED_PAYLOAD_BYTES) throw new Error("node witness payload exceeds 1 MiB");
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  if (digest !== nested.payloadSha256) throw new Error("node witness payload digest mismatch");
+  verifySignature(keyring, nested.keyId, "node-witness", Buffer.concat([NODE_WITNESS_DOMAIN, bytes]), nested.signatureBase64);
+  const witness = parseJsonPayload<NodeWitnessPayload>(bytes, "chaos.node-witness/v1", "node-witness payload");
+  const bindings: Array<[unknown, unknown, string]> = [
+    [response.campaignId, witness.campaignId, "campaignId"],
+    [response.universe, witness.universe, "universe"],
+    [response.generationEpoch, witness.generationEpoch, "generationEpoch"],
+    [response.executorTerm, witness.executorTerm, "executorTerm"],
+    [response.leaseHolderIncarnation, witness.leaseHolderIncarnation, "leaseHolderIncarnation"],
+    [response.leaseAcquisitionId, witness.leaseAcquisitionId, "leaseAcquisitionId"],
+    [response.leaseAcquisitionTokenSha256, witness.leaseAcquisitionTokenSha256, "leaseAcquisitionTokenSha256"],
+    [response.requestSha256, witness.requestSha256, "requestSha256"],
+  ];
+  for (const [outer, observed, field] of bindings) {
+    if (outer !== observed) throw new Error(`node witness ${field} does not match generation grant response`);
+  }
+  return witness;
 }
 
 export function validateSignedEnvelope(
   value: unknown,
   trustedKeyring: TrustedEd25519Keyring,
-  expectedSignerRole: SignerRole,
-): { envelope: SignedControlEnvelope; payloadBytes: Uint8Array; payload: ValidatedControlPayload } {
+): { envelope: SignedControlEnvelope; payloadBytes: Uint8Array; payload: ValidatedControlPayload; nodeWitness?: NodeWitnessPayload } {
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    const encodedPayload = (value as Record<string, unknown>).payloadBase64;
+    if (typeof encodedPayload === "string" && encodedPayload.length > MAX_PAYLOAD_BASE64_LENGTH) {
+      throw new Error("payloadBase64 exceeds its encoded size limit");
+    }
+  }
   validateVersionedDocument(value, "chaos.signed-control-envelope/v1");
   const envelope = value as SignedControlEnvelope;
-  const payloadBytes = decodeCanonicalBase64(envelope.payloadBase64, "payloadBase64");
+  const payloadBytes = decodeCanonicalBase64(envelope.payloadBase64, "payloadBase64", MAX_PAYLOAD_BASE64_LENGTH);
+  if (payloadBytes.byteLength > MAX_SIGNED_PAYLOAD_BYTES) throw new Error("signed payload exceeds 1 MiB");
   const actualDigest = createHash("sha256").update(payloadBytes).digest("hex");
   if (actualDigest !== envelope.payloadSha256) throw new Error(`payload digest mismatch: expected ${envelope.payloadSha256}, got ${actualDigest}`);
-
-  if (!Object.hasOwn(trustedKeyring, envelope.keyId)) throw new Error(`unknown keyId: ${envelope.keyId}`);
-  const trustedKey = trustedKeyring[envelope.keyId];
-  if (trustedKey === undefined) throw new Error(`unknown keyId: ${envelope.keyId}`);
-  if (trustedKey.role !== expectedSignerRole) {
-    throw new Error(`signer role mismatch for ${envelope.keyId}: expected ${expectedSignerRole}, got ${trustedKey.role}`);
-  }
-  const publicKeyBytes = decodeCanonicalBase64(trustedKey.publicKeyBase64, "trusted public key");
-  if (publicKeyBytes.byteLength !== 32) throw new Error("trusted public key must contain exactly 32 bytes");
-  const signatureBytes = decodeCanonicalBase64(envelope.signatureBase64, "signatureBase64");
-  if (signatureBytes.byteLength !== 64) throw new Error("signatureBase64 must contain exactly 64 signature bytes");
-  assertCanonicalEd25519Signature(signatureBytes);
-
-  let publicKey;
-  try {
-    publicKey = createPublicKey({ key: Buffer.concat([ED25519_SPKI_PREFIX, publicKeyBytes]), format: "der", type: "spki" });
-  } catch (error) {
-    throw new Error(`trusted public key is invalid: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  if (!verifyEd25519(null, signedEnvelopePreimage(envelope, payloadBytes), publicKey, signatureBytes)) {
-    throw new Error("Ed25519 signature verification failed");
-  }
-  const payload = parseSignedPayload(payloadBytes, PAYLOAD_SCHEMA_BY_TYPE[envelope.payloadType], envelope.payloadType);
-  return { envelope, payloadBytes, payload };
+  const payload = parseJsonPayload<ValidatedControlPayload>(payloadBytes, PAYLOAD_SCHEMA_BY_TYPE[envelope.payloadType], `${envelope.payloadType} payload`);
+  const keyring = prepareTrustedKeyring(trustedKeyring);
+  const signerRole = requiredSignerRole(envelope.payloadType, payload);
+  verifySignature(keyring, envelope.keyId, signerRole, signedEnvelopePreimage(envelope, payloadBytes), envelope.signatureBase64);
+  const nodeWitness = envelope.payloadType === "generation-grant-response"
+    ? verifyNodeWitness(payload as GenerationGrantResponsePayload, keyring)
+    : undefined;
+  return { envelope, payloadBytes, payload, ...(nodeWitness === undefined ? {} : { nodeWitness }) };
 }
 
 export function validateCapabilityManifest(value: unknown): CapabilityManifest {

@@ -16,3 +16,6 @@ base64_decode(payloadBase64)
 ```
 
 The NUL-delimited schema and protocol context prevents a signature from being moved to another wire version or payload type. `payloadSha256` independently checks the same decoded payload bytes before signature verification.
+
+Generation grant responses carry a separately signed node witness. Its exact preimage is `UTF8("cortexkit-chaos-node-witness") || 0x00 || base64_decode(payloadBase64)`, and its key must have the `node-witness` trust role. The shared corpus also fixes the safe-integer and 1 MiB decoded-payload boundaries so TypeScript and Rust cannot drift.
+The adverse keyring corpus covers all 14 ZIP-215 encodings that `ed25519-dalek` maps to the eight small-order points. TypeScript performs equivalent cofactor-based point validation while rejecting non-canonical aliases more strictly.

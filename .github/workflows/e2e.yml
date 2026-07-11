@@ -112,20 +112,20 @@ jobs:
       # ck-subc (from the subc-core package) is the daemon the rig supervises.
       - name: Build ck-subc
         working-directory: subconscious
-        run: cargo build -p subc-core --bins
+        run: cargo build --locked -p subc-core --bins
 
       # broca-run drives the M2 loop; broca-module-serve builds ck-broca and broca-session.
       - name: Build Broca binaries
         working-directory: llm-runner
-        run: cargo build -p broca-run -p broca-module-serve --bins
+        run: cargo build --locked -p broca-run -p broca-module-serve --bins
 
       - name: Build Synapse binaries
         working-directory: synapse
-        run: cargo build --release -p synapse-module -p synapse-worker-llama --bins
+        run: cargo build --locked --release -p synapse-module -p synapse-worker-llama --bins
 
       - name: Build Magic Context module
         working-directory: magic-context
-        run: cargo build --release -p mc-module --bin ck-mc
+        run: cargo build --locked --release -p mc-module --bin ck-mc
 
       # Cache the immutable, digest-keyed layout consumed by the suite. Provisioning always
       # verifies bytes, including cache hits, before publishing the sidecars Synapse ingests.

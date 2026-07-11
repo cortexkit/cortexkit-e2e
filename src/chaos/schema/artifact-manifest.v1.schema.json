@@ -17,10 +17,11 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "kind", "product", "name", "sourceRepository", "sourceRevision", "sha256", "size", "buildProfile", "target"],
+        "required": ["id", "kind", "runtimeRelativePath", "product", "name", "sourceRepository", "sourceRevision", "sha256", "size", "buildProfile", "target"],
         "properties": {
           "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$" },
           "kind": { "enum": ["binary", "model"] },
+          "runtimeRelativePath": { "type": "string", "pattern": "^(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$", "minLength": 1 },
           "product": { "type": "string", "minLength": 1 },
           "name": { "type": "string", "minLength": 1 },
           "sourceRepository": { "type": "string", "pattern": "^https://" },
@@ -32,7 +33,7 @@
           },
           "sourceAssetUrl": { "type": "string", "pattern": "^https://" },
           "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-          "size": { "type": "integer", "minimum": 1 },
+          "size": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
           "buildProfile": { "type": "string", "minLength": 1 },
           "target": { "type": "string", "minLength": 1 },
           "versionOutput": { "type": "string", "minLength": 1 },
@@ -41,7 +42,7 @@
             "additionalProperties": false,
             "required": ["args", "timeoutMs"],
             "properties": {
-              "args": { "type": "array", "items": { "type": "string" }, "maxItems": 16 },
+              "args": { "const": ["--version"] },
               "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 60000 }
             }
           }

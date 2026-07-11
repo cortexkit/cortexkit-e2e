@@ -1,6 +1,18 @@
 {
-  "fixture-key-1": {
+  "controller-rfc8032": {
     "role": "controller",
     "publicKeyBase64": "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+  },
+  "effect-rfc8032": {
+    "role": "effect-executor",
+    "publicKeyBase64": "PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw="
+  },
+  "node-rfc8032": {
+    "role": "node-witness",
+    "publicKeyBase64": "/FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU="
+  },
+  "agent-fixture": {
+    "role": "agent",
+    "publicKeyBase64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
   }
 }

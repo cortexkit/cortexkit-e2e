@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -41,6 +41,7 @@ function campaign(path: string, expectedSha256: string): Record<string, unknown>
         id: "fixture-binary",
         kind: "binary",
         path,
+        runtimeRelativePath: "fixture",
         product: "fixture-product",
         name: "fixture",
         sourceRepository: REPOSITORY,
@@ -203,6 +204,7 @@ describe("artifact provenance compiler", () => {
       id: "aaa-model",
       kind: "model",
       path: modelPath,
+      runtimeRelativePath: "model.bin",
       product: "fixture-product",
       name: "model",
       sourceRepository: REPOSITORY,
@@ -255,6 +257,33 @@ describe("artifact provenance compiler", () => {
     chmodSync(binary.path, 0o700);
     writeFileSync(binary.versionPath, "fixture 9.9.9\n");
     expect(() => verifyArtifactManifest(manifest, measured, root)).toThrow("runtime version probe mismatch");
+  });
+
+  test("rejects unsafe runtime paths, probe drift, escaping symlinks, and non-regular files", () => {
+    const root = createRoot();
+    const binary = executable(root);
+    const measured = context(binary.path, digest(binary.bytes));
+    const input = campaign(binary.path, digest(binary.bytes));
+
+    for (const unsafe of ["/absolute/fixture", "../fixture", "nested/../fixture"]) {
+      const changed = structuredClone(input) as { artifacts: Array<{ runtimeRelativePath: string }> };
+      changed.artifacts[0]!.runtimeRelativePath = unsafe;
+      expect(() => compileArtifactManifest(changed, measured, root)).toThrow();
+    }
+    const probeDrift = structuredClone(input) as { artifacts: Array<{ versionProbe: { args: string[] } }> };
+    probeDrift.artifacts[0]!.versionProbe.args = ["version"];
+    expect(() => compileArtifactManifest(probeDrift, measured, root)).toThrow("validation failed");
+
+    const manifest = compileArtifactManifest(input, measured, root);
+    const outsideRoot = createRoot();
+    const outside = executable(outsideRoot);
+    unlinkSync(binary.path);
+    symlinkSync(outside.path, binary.path);
+    expect(() => verifyArtifactManifest(manifest, measured, root, root)).toThrow("escapes trusted root");
+
+    unlinkSync(binary.path);
+    mkdirSync(binary.path);
+    expect(() => verifyArtifactManifest(manifest, measured, root, root)).toThrow("not a regular file");
   });
 
   test("records only an observed full-SHA private checkout as provenance input", () => {
@@ -319,23 +348,37 @@ describe("artifact provenance compiler", () => {
     expect(collision.stderr.toString()).toContain("EEXIST");
   }, 40_000);
 
-  test("runs the production startup CLI against the recorded manifest", () => {
+  test("runs the compiler wrapper end to end and keeps startup verification rooted at /opt/cortexkit", () => {
     const root = createRoot();
     const binary = executable(root);
     const measured = context(binary.path, digest(binary.bytes));
-    const manifest = compileArtifactManifest(campaign(binary.path, digest(binary.bytes)), measured, root);
+    const campaignPath = join(root, "campaign.json");
     const manifestPath = join(root, "artifacts.json");
     const contextPath = join(root, "context.json");
-    writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`);
+    writeFileSync(campaignPath, `${JSON.stringify(campaign(binary.path, digest(binary.bytes)))}\n`);
     writeFileSync(contextPath, `${JSON.stringify(measured)}\n`);
 
-    const result = Bun.spawnSync(["bun", "scripts/verify-chaos-manifest.ts", manifestPath, contextPath], { cwd: process.cwd() });
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout.toString()).toContain("startup verification passed");
+    const compile = Bun.spawnSync([
+      "bun",
+      "scripts/compile-chaos-manifest.ts",
+      campaignPath,
+      contextPath,
+      manifestPath,
+    ], { cwd: process.cwd() });
+    expect(compile.exitCode).toBe(0);
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as unknown;
+    expect(verifyArtifactManifest(manifest, measured, root, root).schemaVersion).toBe("chaos.artifact-manifest/v1");
+
+    const overrideAttempt = Bun.spawnSync([
+      "bun",
+      "scripts/verify-chaos-manifest.ts",
+      manifestPath,
+      contextPath,
+    ], { cwd: process.cwd() });
+    expect(overrideAttempt.exitCode).not.toBe(0);
+    expect(overrideAttempt.stderr.toString()).toContain("usage:");
 
     writeFileSync(binary.versionPath, "fixture 9.9.9\n");
-    const adverse = Bun.spawnSync(["bun", "scripts/verify-chaos-manifest.ts", manifestPath, contextPath], { cwd: process.cwd() });
-    expect(adverse.exitCode).not.toBe(0);
-    expect(adverse.stderr.toString()).toContain("runtime version probe mismatch");
+    expect(() => verifyArtifactManifest(manifest, measured, root, root)).toThrow("runtime version probe mismatch");
   }, 20_000);
 });

@@ -4,28 +4,29 @@
   "title": "Generation grant response v1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "campaignId", "universe", "podUid", "containerName", "canonicalContainerId", "initPid", "initStartTimeTicks", "bootNonceBase64", "ephemeralPublicKeyBase64", "podResourceVersion", "containerStartedAt", "generationEpoch", "executorTerm", "leaseHolderIncarnation", "leaseAcquisitionId", "witnessSha256", "witnessSignatureBase64", "requestSha256", "grantId", "state"],
+  "required": ["schemaVersion", "campaignId", "universe", "grantId", "generationEpoch", "executorTerm", "leaseHolderIncarnation", "leaseAcquisitionId", "leaseAcquisitionTokenSha256", "requestSha256", "state", "nodeWitness"],
   "properties": {
     "schemaVersion": { "const": "chaos.generation-grant-response/v1" },
     "campaignId": { "type": "string", "minLength": 1 },
-    "universe": { "type": "integer", "minimum": 0 },
-    "podUid": { "type": "string", "minLength": 1 },
-    "containerName": { "type": "string", "minLength": 1 },
-    "canonicalContainerId": { "type": "string", "pattern": "^[a-z0-9.-]+://[a-f0-9]{32,}$" },
-    "initPid": { "type": "integer", "minimum": 1 },
-    "initStartTimeTicks": { "type": "integer", "minimum": 1 },
-    "bootNonceBase64": { "type": "string", "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$", "minLength": 24 },
-    "ephemeralPublicKeyBase64": { "type": "string", "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$", "minLength": 44, "maxLength": 44 },
-    "podResourceVersion": { "type": "string", "minLength": 1 },
-    "containerStartedAt": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T" },
-    "generationEpoch": { "type": "integer", "minimum": 1 },
-    "executorTerm": { "type": "integer", "minimum": 1 },
+    "universe": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "grantId": { "type": "string", "minLength": 1 },
+    "generationEpoch": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "executorTerm": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
     "leaseHolderIncarnation": { "type": "string", "minLength": 1 },
     "leaseAcquisitionId": { "type": "string", "minLength": 1 },
-    "witnessSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-    "witnessSignatureBase64": { "type": "string", "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$", "minLength": 4 },
+    "leaseAcquisitionTokenSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "requestSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-    "grantId": { "type": "string", "minLength": 1 },
-    "state": { "enum": ["AwaitingSpawnRelease", "Prepared", "Delivered", "Consumed"] }
+    "state": { "enum": ["AwaitingSpawnRelease", "Prepared", "Delivered", "Consumed"] },
+    "nodeWitness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["payloadBase64", "payloadSha256", "keyId", "signatureBase64"],
+      "properties": {
+        "payloadBase64": { "type": "string", "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$", "minLength": 4, "maxLength": 1398104 },
+        "payloadSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "keyId": { "type": "string", "minLength": 1 },
+        "signatureBase64": { "type": "string", "pattern": "^(?:[A-Za-z0-9+/]{4}){21}[A-Za-z0-9+/]{2}==$", "minLength": 88, "maxLength": 88 }
+      }
+    }
   }
 }

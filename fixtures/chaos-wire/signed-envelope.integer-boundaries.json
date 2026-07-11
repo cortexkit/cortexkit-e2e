@@ -1,0 +1,57 @@
+{
+  "trustedKeyring": {
+    "controller-rfc8032": {
+      "role": "controller",
+      "publicKeyBase64": "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+    },
+    "effect-rfc8032": {
+      "role": "effect-executor",
+      "publicKeyBase64": "PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw="
+    },
+    "node-rfc8032": {
+      "role": "node-witness",
+      "publicKeyBase64": "/FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU="
+    },
+    "agent-fixture": {
+      "role": "agent",
+      "publicKeyBase64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+    }
+  },
+  "maxAccepted": {
+    "schemaVersion": "chaos.signed-control-envelope/v1",
+    "protocolVersion": 1,
+    "payloadType": "action-identity",
+    "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoiY2hhb3MuYWN0aW9uLWlkZW50aXR5L3YxIiwiY2FtcGFpZ25JZCI6ImNhbXBhaWduLTAwMSIsInNjZW5hcmlvSWQiOiJDMDMiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEiLCJhY3Rpb25UeXBlIjoicHJvY2Vzcy1zaWduYWwiLCJleHBlY3RlZFJlY2VpdmVyIjp7InJvbGUiOiJhZ2VudCIsImlkIjoiYWdlbnQtMSJ9LCJleGVjdXRvclRlcm0iOjkwMDcxOTkyNTQ3NDA5OTEsInVuaXZlcnNlIjowLCJ0YXJnZXQiOiJicm9jYS1tb2R1bGUiLCJsZWFzZUhvbGRlckluY2FybmF0aW9uIjoiZXhlY3V0b3ItNyIsImxlYXNlQWNxdWlzaXRpb25JZCI6ImxlYXNlLTciLCJsZWFzZUFjcXVpc2l0aW9uVG9rZW5TaGEyNTYiOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiZXZpZGVuY2VUZW1wbGF0ZVNoYTI1NiI6ImJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmIiLCJiaW5kaW5nUm9vdFNoYTI1NiI6ImNjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2MiLCJyZXF1ZXN0U2hhMjU2IjoiZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZCJ9",
+    "payloadSha256": "b45776bb84b5cf07b84f0c5a308cd4012ea5bfd21b8e009bc5dbd4022a1b89f7",
+    "keyId": "controller-rfc8032",
+    "signatureBase64": "0hwMo7jXmQp6sf3YkHtR41d2AA5LPBoTDlJjBfC0kk/Pwccn219Df3c2Gy5lcpf31Ak3BDv1FBQRyi3/gARLBg=="
+  },
+  "rejected": [
+    {
+      "name": "2^53",
+      "errorContains": "executorTerm",
+      "envelope": {
+        "schemaVersion": "chaos.signed-control-envelope/v1",
+        "protocolVersion": 1,
+        "payloadType": "action-identity",
+        "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoiY2hhb3MuYWN0aW9uLWlkZW50aXR5L3YxIiwiY2FtcGFpZ25JZCI6ImNhbXBhaWduLTAwMSIsInNjZW5hcmlvSWQiOiJDMDMiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEiLCJhY3Rpb25UeXBlIjoicHJvY2Vzcy1zaWduYWwiLCJleHBlY3RlZFJlY2VpdmVyIjp7InJvbGUiOiJhZ2VudCIsImlkIjoiYWdlbnQtMSJ9LCJleGVjdXRvclRlcm0iOjkwMDcxOTkyNTQ3NDA5OTIsInVuaXZlcnNlIjowLCJ0YXJnZXQiOiJicm9jYS1tb2R1bGUiLCJsZWFzZUhvbGRlckluY2FybmF0aW9uIjoiZXhlY3V0b3ItNyIsImxlYXNlQWNxdWlzaXRpb25JZCI6ImxlYXNlLTciLCJsZWFzZUFjcXVpc2l0aW9uVG9rZW5TaGEyNTYiOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiZXZpZGVuY2VUZW1wbGF0ZVNoYTI1NiI6ImJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmIiLCJiaW5kaW5nUm9vdFNoYTI1NiI6ImNjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2MiLCJyZXF1ZXN0U2hhMjU2IjoiZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZCJ9",
+        "payloadSha256": "da7bddbc5618541e62f05fbcdb46d755949bee24f16a47d88222f504c53a09e9",
+        "keyId": "controller-rfc8032",
+        "signatureBase64": "W8V/K37mFeJ6m4Sgvhx4AANwTTqLDZuGXIo11eacryLnB7XcUl5NEQo85w570zYz1y0IrwqBuLambaEBt5hBDA=="
+      }
+    },
+    {
+      "name": "2^53+1",
+      "errorContains": "executorTerm",
+      "envelope": {
+        "schemaVersion": "chaos.signed-control-envelope/v1",
+        "protocolVersion": 1,
+        "payloadType": "action-identity",
+        "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoiY2hhb3MuYWN0aW9uLWlkZW50aXR5L3YxIiwiY2FtcGFpZ25JZCI6ImNhbXBhaWduLTAwMSIsInNjZW5hcmlvSWQiOiJDMDMiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEiLCJhY3Rpb25UeXBlIjoicHJvY2Vzcy1zaWduYWwiLCJleHBlY3RlZFJlY2VpdmVyIjp7InJvbGUiOiJhZ2VudCIsImlkIjoiYWdlbnQtMSJ9LCJleGVjdXRvclRlcm0iOjkwMDcxOTkyNTQ3NDA5OTMsInVuaXZlcnNlIjowLCJ0YXJnZXQiOiJicm9jYS1tb2R1bGUiLCJsZWFzZUhvbGRlckluY2FybmF0aW9uIjoiZXhlY3V0b3ItNyIsImxlYXNlQWNxdWlzaXRpb25JZCI6ImxlYXNlLTciLCJsZWFzZUFjcXVpc2l0aW9uVG9rZW5TaGEyNTYiOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiZXZpZGVuY2VUZW1wbGF0ZVNoYTI1NiI6ImJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmIiLCJiaW5kaW5nUm9vdFNoYTI1NiI6ImNjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2MiLCJyZXF1ZXN0U2hhMjU2IjoiZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZCJ9",
+        "payloadSha256": "019fe6c4e0463ca608608075ec8054b79f6e95735a770cc7e9aafe848745ed76",
+        "keyId": "controller-rfc8032",
+        "signatureBase64": "SuJLG+qjgSycx3VZLmSCDm6QwvqkahhQ0tl4qqqxHKH1yfKUcz2CqSD1rOpwDDdrC8FflFpy8iSQLSZ4rroNCQ=="
+      }
+    }
+  ]
+}

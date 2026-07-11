@@ -1,0 +1,4 @@
+{
+  "maxDecodedPayloadBytes": 1048576,
+  "firstRejectedDecodedPayloadBytes": 1048577
+}

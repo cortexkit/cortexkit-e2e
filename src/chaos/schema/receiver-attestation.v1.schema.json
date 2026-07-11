@@ -4,16 +4,30 @@
   "title": "Chaos receiver attestation v1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "campaignId", "universe", "actionId", "episode", "executorTerm", "receiverId", "receiverIncarnation", "effectSha256", "requestSha256", "resultSha256", "journal", "status", "observedAtMonotonicNs"],
+  "required": ["schemaVersion", "campaignId", "universe", "actionId", "actionType", "episode", "executorTerm", "expectedReceiver", "receiverRole", "receiverId", "receiverIncarnation", "leaseHolderIncarnation", "leaseAcquisitionId", "leaseAcquisitionTokenSha256", "effectSha256", "requestSha256", "resultSha256", "journal", "status", "observedAtMonotonicNs"],
   "properties": {
     "schemaVersion": { "const": "chaos.receiver-attestation/v1" },
     "campaignId": { "type": "string", "minLength": 1 },
-    "universe": { "type": "integer", "minimum": 0 },
+    "universe": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
     "actionId": { "type": "string", "minLength": 1 },
-    "episode": { "type": "integer", "minimum": 1 },
-    "executorTerm": { "type": "integer", "minimum": 1 },
+    "actionType": { "enum": ["process-signal", "container-restart", "pod-kill", "network-fault", "storage-fault", "provider-fault", "resource-pressure"] },
+    "episode": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "executorTerm": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "expectedReceiver": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "id"],
+      "properties": {
+        "role": { "enum": ["agent", "effect-executor"] },
+        "id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "receiverRole": { "enum": ["agent", "effect-executor"] },
     "receiverId": { "type": "string", "minLength": 1 },
     "receiverIncarnation": { "type": "string", "minLength": 1 },
+    "leaseHolderIncarnation": { "type": "string", "minLength": 1 },
+    "leaseAcquisitionId": { "type": "string", "minLength": 1 },
+    "leaseAcquisitionTokenSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "effectSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "requestSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "resultSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
@@ -23,12 +37,12 @@
       "required": ["fileId", "sequence", "offset", "recordSha256"],
       "properties": {
         "fileId": { "type": "string", "minLength": 1 },
-        "sequence": { "type": "integer", "minimum": 1 },
-        "offset": { "type": "integer", "minimum": 0 },
+        "sequence": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "offset": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
         "recordSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
       }
     },
     "status": { "enum": ["Accepted", "Activated", "Healed", "Rejected"] },
-    "observedAtMonotonicNs": { "type": "integer", "minimum": 0 }
+    "observedAtMonotonicNs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
   }
 }

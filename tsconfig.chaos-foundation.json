@@ -4,9 +4,12 @@
     "scripts/compile-chaos-manifest.ts",
     "scripts/record-checkout-provenance.ts",
     "scripts/verify-chaos-manifest.ts",
+    "scripts/verify-k3s-binary.ts",
     "src/chaos/durable.ts",
+    "src/chaos/k3s-acquisition.ts",
     "src/chaos/provenance.ts",
     "src/chaos/schema.ts",
+    "tests/chaos/k3s-acquisition.test.ts",
     "tests/chaos/provenance.test.ts",
     "tests/chaos/schema.test.ts"
   ]

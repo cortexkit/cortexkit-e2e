@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, posix, resolve, sep } from "node:path";
 
 import { canonicalJson, fileSha256 } from "./durable.js";
 import { parseVersionedText, validateVersionedDocument } from "./schema.js";
@@ -25,6 +25,7 @@ interface CampaignArtifactInput {
   id: string;
   kind: "binary" | "model";
   path: string;
+  runtimeRelativePath: string;
   product: string;
   name: string;
   sourceRepository: string;
@@ -82,6 +83,7 @@ export interface ProvenanceContext {
 export interface ArtifactManifestEntry {
   id: string;
   kind: "binary" | "model";
+  runtimeRelativePath: string;
   product: string;
   name: string;
   sourceRepository: string;
@@ -110,6 +112,34 @@ function normalizedProbeOutput(stdout: string): string {
 
 function resolveArtifactPath(path: string, baseDirectory: string): string {
   return isAbsolute(path) ? resolve(path) : resolve(baseDirectory, path);
+}
+
+function assertNormalizedRuntimeRelativePath(path: string, artifactId: string): void {
+  if (isAbsolute(path) || path.includes("\\") || path.split("/").some((segment) => segment === "." || segment === ".." || segment.length === 0) || posix.normalize(path) !== path) {
+    throw new Error(`artifact ${artifactId} runtimeRelativePath must be a normalized relative path`);
+  }
+}
+
+function resolveTrustedRuntimeArtifact(trustedRoot: string, relativePath: string, artifactId: string): string {
+  assertNormalizedRuntimeRelativePath(relativePath, artifactId);
+  const root = realpathSync(resolve(trustedRoot));
+  const candidate = resolve(root, relativePath);
+  let resolvedCandidate: string;
+  try {
+    resolvedCandidate = realpathSync(candidate);
+  } catch (error) {
+    throw new Error(`runtime artifact ${artifactId} is missing: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (resolvedCandidate !== root && !resolvedCandidate.startsWith(`${root}${sep}`)) {
+    throw new Error(`runtime artifact ${artifactId} escapes trusted root through a symlink`);
+  }
+  const direct = lstatSync(candidate);
+  if (direct.isSymbolicLink() && resolvedCandidate !== candidate) {
+    throw new Error(`runtime artifact ${artifactId} must not be a symlink`);
+  }
+  const stats = statSync(resolvedCandidate);
+  if (!stats.isFile()) throw new Error(`runtime artifact ${artifactId} is not a regular file`);
+  return resolvedCandidate;
 }
 
 function runVersionProbe(artifactPath: string, args: string[], timeoutMs: number, artifactId: string): string {
@@ -256,6 +286,7 @@ export function compileArtifactManifest(
   const artifacts: ArtifactManifestEntry[] = [];
 
   for (const artifact of [...input.artifacts].sort((left, right) => left.id.localeCompare(right.id))) {
+    assertNormalizedRuntimeRelativePath(artifact.runtimeRelativePath, artifact.id);
     const path = resolveArtifactPath(artifact.path, baseDirectory);
     let stats;
     try {
@@ -278,6 +309,9 @@ export function compileArtifactManifest(
     if (artifact.kind === "binary") {
       if ((stats.mode & 0o111) === 0) throw new Error(`binary artifact ${artifact.id} is not executable: ${path}`);
       if (artifact.versionProbe === undefined) throw new Error(`binary artifact ${artifact.id} is missing a version probe`);
+      if (canonicalJson(artifact.versionProbe.args) !== canonicalJson(["--version"])) {
+        throw new Error(`binary artifact ${artifact.id} version probe must be exactly --version`);
+      }
       const timeoutMs = artifact.versionProbe.timeoutMs ?? 10_000;
       versionOutput = runVersionProbe(path, artifact.versionProbe.args, timeoutMs, artifact.id);
       if (versionOutput !== artifact.versionProbe.expectedOutput) {
@@ -289,6 +323,7 @@ export function compileArtifactManifest(
     artifacts.push({
       id: artifact.id,
       kind: artifact.kind,
+      runtimeRelativePath: artifact.runtimeRelativePath,
       product: artifact.product,
       name: artifact.name,
       sourceRepository: artifact.sourceRepository,
@@ -318,11 +353,12 @@ export function compileArtifactManifest(
 export function verifyArtifactManifest(
   value: unknown,
   context: ProvenanceContext,
-  baseDirectory = process.cwd(),
+  trustedRoot: string,
+  contextBaseDirectory = process.cwd(),
 ): ArtifactManifest {
   validateVersionedDocument(value, "chaos.artifact-manifest/v1");
   const manifest = value as unknown as ArtifactManifest;
-  const maps = contextMaps(context, baseDirectory);
+  const maps = contextMaps(context, contextBaseDirectory);
   requireContextMatch(manifest, context);
   requireExactAttestationSets(
     manifest.artifacts.map((artifact) => artifact.id),
@@ -333,9 +369,8 @@ export function verifyArtifactManifest(
   for (const artifact of manifest.artifacts) {
     const pathAttestation = maps.paths.get(artifact.id);
     if (pathAttestation === undefined) throw new Error(`artifact ${artifact.id} has no path attestation`);
-    const path = resolveArtifactPath(pathAttestation.path, baseDirectory);
+    const path = resolveTrustedRuntimeArtifact(trustedRoot, artifact.runtimeRelativePath, artifact.id);
     const stats = statSync(path);
-    if (!stats.isFile()) throw new Error(`artifact ${artifact.id} is not a regular file: ${path}`);
     const digest = fileSha256(path);
     if (digest !== artifact.sha256 || stats.size !== artifact.size) throw new Error(`runtime artifact bytes mismatch for ${artifact.id}`);
     verifyAttestedClaims(artifact, digest, maps);
@@ -343,6 +378,9 @@ export function verifyArtifactManifest(
       if ((stats.mode & 0o111) === 0) throw new Error(`binary artifact ${artifact.id} is not executable: ${path}`);
       if (artifact.versionProbe === undefined || artifact.versionOutput === undefined) {
         throw new Error(`binary artifact ${artifact.id} is missing recorded probe data`);
+      }
+      if (canonicalJson(artifact.versionProbe.args) !== canonicalJson(["--version"])) {
+        throw new Error(`binary artifact ${artifact.id} version probe must be exactly --version`);
       }
       const output = runVersionProbe(path, artifact.versionProbe.args, artifact.versionProbe.timeoutMs, artifact.id);
       if (output !== artifact.versionOutput) {

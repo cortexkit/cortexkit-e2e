@@ -9,8 +9,8 @@
     "schemaVersion": { "const": "chaos.specimen-declaration/v1" },
     "campaignId": { "type": "string", "minLength": 1 },
     "scenarioId": { "type": "string", "minLength": 1 },
-    "universe": { "type": "integer", "minimum": 0 },
-    "seed": { "type": "integer", "minimum": 0 },
+    "universe": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "seed": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
     "requiredCapabilities": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
     "selectedCheckers": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["ACT", "DUR", "DS", "HH", "SET", "ISO", "BUD", "REC", "BYT", "FEN", "FED", "WDG"] } },
     "assertions": {

@@ -2,26 +2,6 @@ name: Chaos foundation
 
 on:
   pull_request:
-    paths:
-      - ".github/chaos-foundation/**"
-      - ".github/workflows/chaos-foundation.yml"
-      - "Cargo.lock"
-      - "Cargo.toml"
-      - "bun.lock"
-      - "package.json"
-      - "rust-toolchain.toml"
-      - "chaos/**"
-      - "fixtures/chaos-wire/**"
-      - "native/chaos-wire/**"
-      - "scripts/compile-chaos-manifest.ts"
-      - "scripts/record-checkout-provenance.ts"
-      - "scripts/verify-chaos-manifest.ts"
-      - "src/chaos/provenance.ts"
-      - "src/chaos/schema.ts"
-      - "src/chaos/schema/**"
-      - "tests/chaos/provenance.test.ts"
-      - "tests/chaos/schema.test.ts"
-      - "tsconfig.chaos-foundation.json"
   workflow_dispatch:
     inputs:
       subconscious_sha:
@@ -57,6 +37,7 @@ jobs:
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Set up Bun 1.4.0
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -75,14 +56,31 @@ jobs:
         working-directory: .github/chaos-foundation
         run: bun install --frozen-lockfile --ignore-scripts
 
-      - name: Expose foundation dependencies
-        run: ln -s .github/chaos-foundation/node_modules node_modules
+      - name: Expose only foundation dependencies
+        run: |
+          rm -rf node_modules
+          ln -s .github/chaos-foundation/node_modules node_modules
+          test "$(realpath node_modules)" = "$(realpath .github/chaos-foundation/node_modules)"
 
       - name: Type-check foundation
         run: .github/chaos-foundation/node_modules/.bin/tsc --noEmit -p tsconfig.chaos-foundation.json
 
-      - name: Test TypeScript schemas and provenance
-        run: bun test tests/chaos/schema.test.ts tests/chaos/provenance.test.ts
+      - name: Test TypeScript foundation security paths
+        run: bun test tests/chaos/schema.test.ts tests/chaos/provenance.test.ts tests/chaos/k3s-acquisition.test.ts
+
+      - name: Detect platform pin changes
+        id: platform-change
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if ! git diff --quiet "$BASE_SHA" HEAD -- chaos/platform-versions.yaml src/chaos/schema/platform-dependencies.v1.schema.json; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download and verify pinned k3s
+        if: ${{ github.event_name == 'workflow_dispatch' || steps.platform-change.outputs.changed == 'true' }}
+        run: bun scripts/verify-k3s-binary.ts --network --output /tmp/k3s-verified
 
       - name: Verify locked Rust dependency graph
         run: cargo metadata --locked --format-version 1 > /dev/null
