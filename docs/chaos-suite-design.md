@@ -35,7 +35,7 @@ Both tiers use the same authenticated external runner, runner-installed host-wit
 10. Anything needed after a step, process exit, or pod replacement lives below a persistent CortexKit data path. `/tmp` is not used for state, logs, schedules, or specimens.
 11. The authenticated external campaign runner is the sole provenance and campaign-admission authority. The in-cluster controller is only the scenario state machine: it cannot select or attest its image, source manifests, artifact paths, probes, build claims, or admission. Campaign YAML, tags, default branches, Pod status image fields, image-local attestations, and controller observations are never provenance authority.
 12. Only runner-installed and enrolled root host-witness processes may attest containerd identity, immutable roots, executable bytes, cgroup/process death, or clean-host state. In-cluster agents and product processes provide hints or activation evidence only.
-13. Container-epoch admission precedes every product spawn. Same-container module/worker replacements inherit that immutable epoch and receive evidence, not per-process admission; any container, mount, path, symlink, write, override, or undeclared-exec drift revokes the epoch.
+13. Phase-exact container admission and a current grant through `Consumed` precede every product spawn. Same-container replacements inherit executable-root admission; container or executable/root/path drift revokes it, while declared action-bound `noexec` state-store transformations advance a separate storage generation.
 14. Behavioral calibration is separate from provenance and must close with zero residuals before the runner enables scenarios.
 
 ## 3. Source-backed behavior the suite must preserve
@@ -114,20 +114,23 @@ The campaign topology contains:
 7. A controller PVC plus the runner-created host journal for executor terms, effects, fencing epochs, and post-pod-kill convergence state.
 8. Separate namespaced RBAC identities and NetworkPolicy.
 9. A pinned optional Chaos Mesh chart dependency for dedicated clusters. An existing cluster-wide installation can be selected instead.
-10. Digest-named immutable campaign, calibration, scenario-enablement, and container-epoch admission ConfigMaps created only by the external runner. Every in-cluster service account is denied create, update, patch, and delete for those objects.
+10. Digest-named immutable campaign-provenance, executor-key-binding, calibration, scenario-enablement, and container-epoch admission ConfigMaps created only by the external runner. Every in-cluster service account is denied create, update, patch, and delete for those objects.
 
-`host-witness` is deliberately not a DaemonSet or Kubernetes service account. On every owned node, the runner takes its exact binary from the authenticated release bundle, verifies the policy-declared hash, installs it at root-owned `/usr/local/libexec/cortexkit-chaos/host-witness`, and launches it through authenticated SSH or local root host control. That host-control channel and root access to the local containerd socket are trust anchors. The runner provisions a fresh per-campaign signing key and mTLS certificate and records a runner-authenticated enrollment binding campaign and release raw-byte digests, node UID and boot ID, binary hash, process PID/start time, key fingerprint, and monotonically increasing validity epoch. `host-witness` directly queries containerd, opens container rootfs files and host `/proc`/cgroups itself, hashes bytes, observes CRI identities and death, owns process/cgroup freeze cuts, and signs the raw observations. In-cluster agents may supply target hints or activation evidence but cannot sign provenance, CRI identity, death, or admission facts.
+`host-witness` is deliberately not a DaemonSet or Kubernetes service account. On SSH-controlled nodes the runner matches the presented host key to runner-owned inventory; local host control matches its inventory-bound machine identity directly. In both cases it reads root-owned machine ID/boot ID and matches them plus containerd's Kubernetes Node UID to the selected Node before enrollment. It then takes the exact binary from the authenticated release bundle, verifies the policy-declared hash, installs it at root-owned `/usr/local/libexec/cortexkit-chaos/host-witness`, and launches it through authenticated SSH or local root host control. That verified host identity, host-control channel, and root access to the local containerd socket are trust anchors. The runner provisions a fresh per-campaign signing key and mTLS certificate and records a runner-authenticated enrollment binding campaign and release raw-byte digests, SSH inventory identity, machine ID, Node UID, boot ID, binary hash, process PID/start time, key fingerprint, and monotonically increasing validity epoch. `host-witness` directly queries containerd, opens container rootfs files and host `/proc`/cgroups itself, hashes bytes, observes CRI identities and death, owns process/cgroup freeze cuts, and signs the raw observations. In-cluster agents may supply target hints or activation evidence but cannot sign provenance, CRI identity, death, or admission facts.
 
-A host-witness key expires at campaign end and cannot cross a boot ID. Rotation first writes a runner-authenticated revocation for the old fingerprint and validity epoch, invalidates every admission derived from it, and blocks effects, grants, and scenarios. The runner then proves the old process dead, verifies and starts a replacement through host control with a new key/certificate and higher validity epoch, records a new enrollment, and repeats all affected container admissions. Unexplained process replacement, key drift, revocation, or loss of the SSH/local-control or containerd-socket trust anchor fails and quarantines the campaign; no in-cluster component can reenroll a witness. A node is campaign-eligible only when the runner has authenticated root host control and direct local containerd access; a managed service that cannot provide both is unsupported rather than downgraded to in-cluster witnessing.
+A host-witness key expires at campaign end and cannot cross a boot ID. The runner owns an append-only, runner-signed monotonic `admission-head` ledger. Each scope records the highest `(campaign, witnessValidityEpoch, rootGeneration, revocationSequence)` plus exact witness, container, and admission identities. An independent long-lived mTLS freshness stream runs directly from the external runner to host-witness, the executor, and every in-cluster receiver; it is not relayed by a controller or request. Each consumer durably stores its highest head and accepts work only when the request and capability equal that head and it has an unexpired short lease received directly on the stream. Lease liveness uses only receiver-local monotonic elapsed time. Each in-cluster receiver isolates its mutation/action worker in the affected cgroup while a minimal non-mutation-capable freshness endpoint remains outside solely to persist and acknowledge heads; that endpoint has no fault, product, or delivery authority. Stream or heartbeat loss expires fail-closed; host-witness immediately freezes affected product/mutation cgroups and kills/quarantines if the freeze cannot be proved, while receivers reject work. Wall time is never freshness evidence.
+
+On key rotation or executable-root drift, host-witness first atomically freezes the affected product cgroup and every mutation-capable participant, excluding only the trusted fixed `stackd` launcher. It increments `rootGeneration`, signs the revocation at the next `revocationSequence`, and sends it to the runner. The runner durably advances and broadcasts `admission-head`; executor and every receiver persist and acknowledge the new head before revocation is acknowledged. If the cut, broadcast, or acknowledgements cannot be proved, host-witness kills the affected cgroup and the runner quarantines the campaign. Only then may the runner prove the old witness dead, start a byte-verified replacement with a new key/certificate and higher validity epoch, record enrollment, and repeat affected admissions. Stale capability replay, unexplained process replacement, key drift, or loss of host-control/containerd trust fails closed; no in-cluster component can reenroll a witness.
 
 ```text
 external runner -- authenticated SSH/local root control --> host-witness
 external runner -- authenticated Kubernetes API ----------> immutable admissions
+external runner -- direct mTLS freshness streams ----------> host-witness/executor/stackd/agent/workload/aimock
 host-witness ---- local root opens ------------------------> containerd/rootfs/proc/cgroups
 in-cluster agents -----------------------------------------> hints and activation evidence only
 ```
 
-A StatefulSet is required because `stack-0` must remount the same state and evidence claims after pod replacement. Pod identity is the universe identity, while pod UID and container start time identify a particular machine epoch. A replacement stack may mount its PVC, but `stackd` may not spawn products until host-witness attests prior death and the stopped replacement root, the runner creates its exact container-epoch admission, and the effect-executor completes the release-authorized grant CAS.
+A StatefulSet is required because `stack-0` must remount the same state and evidence claims after pod replacement. Pod identity is the universe identity, while pod UID and container start time identify a particular machine epoch. A replacement stack may mount its PVC, but `stackd` may not spawn products until host-witness attests prior death and the stopped replacement root, the runner creates its exact container-epoch admission, and the effect-executor completes `ReleaseAuthorized -> Prepared -> Delivered -> Consumed` under the current admission head.
 
 ### 5.2 Stack pod
 
@@ -157,19 +160,21 @@ The process and storage profiles set `shareProcessNamespace: true`; `platform-re
     └── chaos-agent
 ```
 
-`stackd` is test infrastructure, not a product module supervisor. It starts one daemon generation and records its PID, start time, and container epoch. In the storage profile it remains blocked while the agent prepares every faultable store inside the stack mount namespace; host-witness then measures the final mount table and root, and the runner admits that exact state. The agent's own attestation is only a hint. Any later mount change invalidates the epoch. Daemon restart scenarios kill and restart the entire `stack` container, so the runtime removes every old daemon/module process while the workload client survives. Module lifecycle inside a live admitted container remains exclusively owned by `subc-core`.
+`stackd` is test infrastructure, not a product module supervisor. It starts one daemon generation and records its PID, start time, and container epoch. Host-witness maintains a monotonic executable `rootGeneration` over the read-only image root, `/opt`, fixed executable/config paths, launcher identity, and mounts that can affect executable resolution. In the storage profile, declared faultable state stores and evidence volumes are separate `noexec` mounts: their action-bound setup/cleanup mount transformations advance a distinct `storageGeneration` and do not revoke executable admission; fault injection may alter only declared state devices, never evidence contents. The agent's storage report is only a hint; host-witness signs the storage generation, exact action, noexec flags, target, and cleanup state under the C09/C14 injection contract. Undeclared mounts or any mount that can alter executable/root/path resolution revoke the epoch. Daemon restart scenarios kill and restart the entire `stack` container, while module lifecycle inside an admitted container remains exclusively owned by `subc-core`.
 
 Before every daemon spawn, including first boot and stack-container restart, `stackd` obtains a generation grant from `https://effect-executor.<namespace>.svc`; it never accepts one from a controller replica. On container boot it generates one ephemeral signing key and boot nonce, writes the public key and nonce to `/run/chaos-stackd/incarnation.json` in that container's writable layer, and reuses them for every retry. The request carries campaign, universe, pod UID, container name, public key, nonce, and a projected audience-bound ServiceAccount token; `stackd` signs the request with the ephemeral key.
 
-The effect-executor validates the token with TokenReview and persists the request. The sole normative grant graph is `AwaitingIncarnationAttestation -> AwaitingSpawnRelease -> ReleaseAuthorized -> Prepared -> Delivered -> Consumed`. In `AwaitingIncarnationAttestation`, host-witness resolves the exact CRI container, init PID/start time, cgroup, and canonical container ID, reads the nonce/public key through that container root, and signs the binding. Pod `resourceVersion` and container `startedAt` are supplemental only. The executor independently reads the exact immutable campaign and container-epoch admission objects before entering `AwaitingSpawnRelease`; controller state is insufficient.
+The effect-executor validates the token with TokenReview and persists the request. The sole normative grant graph is `AwaitingIncarnationAttestation -> AwaitingSpawnRelease -> ReleaseAuthorized -> Prepared -> Delivered -> Consumed`. In `AwaitingIncarnationAttestation`, host-witness resolves the exact CRI container, init PID/start time, cgroup, and canonical container ID, reads the nonce/public key through that container root, and signs the binding. Pod `resourceVersion` and container `startedAt` are supplemental only. The executor independently reads the phase-specific immutable admissions and current admission head before entering `AwaitingSpawnRelease`; controller state is insufficient.
 
-Release authorization is a durable executor SQLite CAS requested by runner/controller policy and bound to the exact admitted container epoch, executor term, action, incarnation, and all prerequisites. Normal startup authorizes when admission, prior-death, storage, and policy predicates hold; C07 remains in `AwaitingSpawnRelease` until the squatter listener is proven. No signed grant exists before `ReleaseAuthorized`. A retry before authorization returns only the same non-deliverable pending record, so C07 retries cannot bypass the hold. The transition to `Prepared` atomically rechecks the release-authorization row, current executor acquisition and term, exact runner admission objects, exact host-witness incarnation, and prior-container death where required, then creates one signed grant. A duplicate at or after `Prepared` returns that exact stored grant only when every identity, term, admission digest, action, and prerequisite field matches; otherwise it fails closed.
+Release authorization is a durable executor SQLite CAS requested by runner/controller policy and bound to the exact admitted container epoch, executor term, action, incarnation, phase tuple, admission head, host-witness final executable-root lease, `rootGeneration`, and all prerequisites. The authenticated runner is the sole calibration release requester; the admitted controller may request serving/genesis/replacement release under its assigned term. Normal replacement authorizes when admission, prior death, storage generation, and policy predicates hold; genesis mode omits only prior-death proof. C07 remains in `AwaitingSpawnRelease` until the squatter listener is proven. No signed grant exists before `ReleaseAuthorized`, and a retry before authorization returns only the same non-deliverable pending record.
 
-Delivery records the exact grant before response. `stackd` verifies the runner-provisioned executor public-key fingerprint, its own key/nonce/pod UID, the embedded host-witness signature, and all admission fields, then fsyncs the grant digest and sends a signed consumed acknowledgement. Only after the executor durably records `Consumed` and acknowledges it may `stackd` spawn `subc-core`. An unconsumed grant is tombstoned only after host-witness proves that exact container dead. Stale, fake, mismatched, pre-authorized, phantom, or wrong-term grants fail closed.
+Immediately before authorization, host-witness freezes every executable/root mutation-capable participant except trusted `stackd`, verifies the immutable read-only executable root, fixed launcher/config, current root generation, current not-revoked admission head, and any declared independent storage generation, then directly sends a single-use final executable-root lease to the executor, which starts a short receiver-local monotonic deadline. `Prepared` atomically rechecks that lease, release authorization, current executor acquisition/term, phase-specific admissions, admission head, incarnation, and prior death where required. A duplicate at or after `Prepared`, every delivery attempt, and the consumed acknowledgement revalidate the same head, root generation, final lease, identity, term, phase, action, and prerequisites. Generation/head change or lease expiry invalidates the stored grant; no stale `Prepared` grant is returned.
 
-Container-epoch admission is deliberately complete before product spawn, not a cooperative service or NetworkPolicy gate. Host-witness directly measures the stackd-only container root; `/opt` is read-only, all product executable paths are fixed below `/opt`, state/evidence mounts are `noexec`, configuration cannot override executable paths, and trusted `stackd`/`subc-core` launch only premeasured manifest entries. `stackd` does not spawn `subc-core` or any product until an immutable runner-created container-epoch admission exactly matches its CRI identity and the grant reaches `Consumed`; therefore the workload container has no product loopback endpoint before admission. Dedicated no-network probe containers may execute fixed `--version` probes, but serving stack containers do not spawn products for pre-admission measurement.
+Delivery records the exact grant before response. `stackd` verifies the runner-provisioned executor fingerprint, its own key/nonce/pod UID, phase tuple, exact admission head/root generation/final lease, host-witness signature, and all admission fields, then fsyncs the grant digest and sends a signed consumed acknowledgement. Only after the executor durably records and acknowledges `Consumed` may `stackd` spawn. It opens the policy-fixed executable with no symlink traversal, verifies fd-bound bytes, and launches with `fexecve` or equivalent fd-bound exec into a pre-service stop. Host-witness verifies `/proc/<pid>/exe` against that fd/hash before releasing the child and thawing mutation-capable participants. An unconsumed grant is tombstoned only after host-witness proves that container dead. Watcher/stream gaps, drift, stale/fake/mismatched/pre-authorized/phantom/wrong-term grants, or a generation/head change freeze and then kill/quarantine before revocation acknowledgement.
 
-Module and worker replacements inside an unchanged admitted container inherit its container admission and may serve. Host-witness watches containerd task/mount changes and product spawn/exec observations and records `(PID, starttime, /proc/<pid>/exe hash, spawn nonce)` as evidence, not as per-PID admission. C10 still holds the replacement at exec for its checker. Any container identity change, writable or symlinked product path, executable-path override, mount-table change, or in-place exec to undeclared bytes causes a runner-authenticated epoch revocation, blocks the next control/effect/service action, and fails the campaign; it never requests per-process re-admission. The agent still targets `(PID, starttime, executable hash)` to prevent delayed actions from striking a reused PID.
+Container-epoch admission is deliberately complete before product spawn, not a cooperative service or NetworkPolicy gate. Host-witness directly measures the stackd-only executable root; `/opt` is read-only, product executable paths are fixed below `/opt`, state/evidence mounts are `noexec`, configuration cannot override executable paths, and trusted `stackd`/`subc-core` launch only fd-bound premeasured manifest entries. `stackd` does not spawn `subc-core` or any product until exact phase admissions match its CRI identity and the grant reaches `Consumed`; therefore no product loopback endpoint exists before admission. Dedicated no-network probe containers may execute fixed `--version` probes, but serving stacks do not spawn products for pre-admission measurement.
+
+Module and worker replacements inside an unchanged admitted container inherit its container admission and may serve. Host-witness watches executable-root/task/mount/exec invariants and records `(PID, starttime, /proc/<pid>/exe hash, spawn nonce)` as evidence, not per-PID admission; C10 still holds its replacement at exec. A container change, writable/symlinked product path, executable override, undeclared or executable-affecting mount, in-place exec to undeclared bytes, or watcher gap triggers the atomic freeze/revocation protocol and fails the campaign. A declared action-bound `noexec` state/evidence transformation instead advances `storageGeneration`, retains executable admission, and remains subject to its own activation, evidence, heal, and zero-residual cleanup contract. The agent targets `(PID, starttime, executable hash)` to prevent delayed actions from striking a reused PID.
 
 ### 5.3 Security profiles
 
@@ -192,7 +197,7 @@ Inside the pod:
 /var/lib/cortexkit/evidence/campaigns/<campaign>/<universe>/...
 ```
 
-On the standing k3s host, the storage class roots persistent volumes below `~/.local/share/cortexkit/chaos/volumes/`. CI uploads evidence before cluster teardown. No required post-fault artifact lives only in a container writable layer; the ephemeral incarnation marker is signed by host-witness and persisted in the controller/evidence ledgers before a grant is prepared.
+Runner-owned host state stores the marker at `/var/lib/cortexkit-chaos/active-campaign.json`; admission-head/freshness, GC phase, and detached campaign-provenance journals live below `/var/lib/cortexkit-chaos/campaigns/<campaign>/`. On the standing k3s host, the storage class roots persistent volumes below `~/.local/share/cortexkit/chaos/volumes/`. CI uploads evidence before cluster teardown. No required post-fault artifact lives only in a container writable layer; the ephemeral incarnation marker is signed by host-witness and persisted in the controller/evidence ledgers before a grant is prepared.
 
 State and evidence use separate volumes. Disk-full and corruption faults can exhaust or damage the state volume without destroying the evidence needed to diagnose them.
 
@@ -214,7 +219,7 @@ Failure cleanup never closes a handler before a containment terminal is fsynced.
 
 ## 6. Container image and binary provenance
 
-The authenticated external campaign runner is the provenance and admission authority. The in-cluster controller cannot choose or attest the image, manifests, paths, probes, source/build claims, or campaign admission. The design adds no Sigstore or OIDC dependency. Its ordered trust roots are reviewed harness/image policy and protected release workflow; authenticated GitHub API run/artifact identity and artifact digest; the release builder only until immutable OCI digest emission; GitHub's authenticated artifact service for exact release-bundle bytes; the authenticated external runner and runner-owned host state; registry content addressing and digest collision resistance; authenticated SSH or local root host control and the node's containerd socket; runner-installed and enrolled campaign-scoped host-witness processes; and the runner-provisioned executor generation key and campaign mTLS CA/certificates. Campaign YAML, local release-manifest files, mutable tags or default branches, Pod status image fields, image-local attestations, in-cluster agents, and the controller are untrusted provenance inputs.
+The authenticated external campaign runner is the intended provenance and admission trust root. The in-cluster controller cannot choose or attest the image, manifests, paths, probes, source/build claims, or campaign admission. The design adds no Sigstore or OIDC dependency and claims no independent attestation of the runner: runner admission signatures delegate its decision to RBAC-less receivers. Ordered supporting trust is reviewed policy/recipe and protected workflow; authenticated GitHub API run/artifact identity and exact-archive digest; release builder until immutable OCI digest emission; the authenticated runner and runner-owned host state; registry content addressing; authenticated SSH/local root host control and containerd socket; enrolled host-witness; and runner-provisioned executor key and campaign CA. Campaign YAML, local manifests, mutable refs, Pod status, image-local attestations, agents, and controller are untrusted provenance inputs.
 
 The runtime image contains only measured artifacts, runtime libraries, pinned model assets, the chaos harness, `/opt/cortexkit/source-lock.json`, and `/opt/cortexkit/artifacts.json`. It does not contain source checkouts or any claim about its own final digest. Build credentials use exact-checkout credentials or BuildKit secrets and never enter an image layer. Until CRI conformance proves OCI index and platform resolution, release and admission permit only one `linux/amd64` manifest, never a multi-platform index.
 
@@ -222,45 +227,49 @@ The runtime image contains only measured artifacts, runtime libraries, pinned mo
 
 Below the authenticated GitHub run/artifact root, the baked/release/runtime chain has seven typed artifacts with distinct producers and authority:
 
-1. `chaos/runtime-image.v1.yaml` is reviewed repository policy and is never generated. It names the harness repository but does not contain the commit that contains itself. It fixes dependency repositories at full Git SHAs; source, output, runtime, and host-witness paths; probe argv and timeouts; build recipe, profile, target, and toolchains; pinned base image; exact AFT release asset; host-witness release-bundle entry and hash; model digests; and exact pause-image repository, `linux/amd64` manifest digest, and config digest with tags and OCI indexes forbidden. Mutable refs cannot enter a release.
+1. `chaos/runtime-image.v1.yaml` is reviewed repository policy and is never generated. It names the harness repository but does not contain the commit that contains itself. It fixes the exact release-workflow path and reviewed workflow-blob SHA-256; dependency repositories at full Git SHAs; source, output, runtime, host-witness, and fixed archive-member paths; probe argv/timeouts; build recipe/profile/target/toolchains; pinned base image and AFT asset; host-witness bundle hash; model digests; exact allowlisted values variants and hashes; and exact pause-image repository, `linux/amd64` manifest/config digests with tags/indexes forbidden.
 2. `/opt/cortexkit/source-lock.json` is generated from measured clean checkouts and baked into the image. The protected workflow checks out the harness at `github.sha`, verifies the actual harness HEAD/tree, and records those measured values plus `runtimeImagePolicySha256`; the policy never recursively predicts that commit. The lock also records every dependency HEAD/tree for `subconscious`, `commons`, `broca`, `magic-context`, `synapse`, and `subc-federation`, the exact AFT tag commit plus asset ID, URL, and hash, model origins and hashes, recipe hash, and measured toolchain versions.
 3. `/opt/cortexkit/artifacts.json` is generated from staged bytes and baked into the image. It records `sourceLockSha256`, recipe hash, and platform, followed by canonically sorted discriminated entries for `source-built-binary`, `released-binary`, or `model`. All binary entries include fixed runtime path, hash, size, mode, source or release join, ELF validation, and fixed probe argv, timeout, and measured result. A source-built binary additionally includes command digest, profile, target, and compiler measured by the protected build. A released binary instead joins the exact release asset and target and does not invent source-build command, profile, or compiler fields. Models include fixed path, origin join, hash, size, and format validation and carry no fictitious build, compiler, ELF, or probe fields. The file contains no campaign ID, image digest, pause image, or post-push claim.
-4. `release-manifest.json` is generated after image push and is never baked. It records `runtimeImagePolicySha256`; the final single-platform OCI manifest/config digests and repository; exact hashes of `source-lock.json` and `artifacts.json` extracted back from the image pulled by digest; exact pause-image repository, `linux/amd64` manifest/config digests and index rejection; chart package digest; capability, scenario, and workload digests; host-witness bundle path/hash; executor public-key bootstrap inputs; and producer repository, workflow path, workflow HEAD SHA, run ID, and attempt as descriptive joins. Successful conclusion, artifact ID, and artifact digest exist only in the later authenticated GitHub API evidence and are never embedded into the bundle they digest.
-5. `campaign.json` is generated by the authenticated external runner. It binds campaign parameters to authenticated GitHub run/attempt/artifact identity, the exact downloaded bundle SHA-256, the exact raw-byte SHA-256 of `release-manifest.json`, derived runtime and pause `repository@sha256:<linux-amd64-manifest-digest>` references with config digests, and chart and values digests. The SHA-256 of its exact bytes is stored in `/var/lib/cortexkit-chaos/active-campaign.json` and in every control and evidence binding.
-6. `runtime-image-attestations.jsonl` is produced only by enrolled host-witness processes after deployment. Each signed record binds campaign/release/policy digests, host-witness enrollment and validity epoch, node UID/boot ID, Pod UID, canonical container ID/start time, containerd target manifest and config/image ID, exact sandbox pause-image manifest/config digests, rootfs mount identity, and witness signature.
-7. `runtime-artifact-reports.jsonl` is produced only by enrolled host-witness processes. Host-witness opens the container rootfs itself and binds baked-manifest hashes, actual fixed-path binary/model hashes, modes, symlink/realpath/mount checks, and dedicated probe-container results to the CRI attestation. After admission it records product `(PID, starttime, /proc/<pid>/exe hash, spawn nonce)` observations as evidence, not per-process admissions. Preflight, `stackd`, and in-cluster agents may emit separately named diagnostic hints, but those hints are never accepted as provenance, death, or admission evidence.
+4. `release-manifest.json` is generated after image push and is never baked. It records `runtimeImagePolicySha256`; final single-platform OCI manifest/config digests and repository; exact pullback hashes of `source-lock.json`/`artifacts.json`; exact pause-image identity; chart, allowlisted values-variant, capability, scenario, and workload digests; host-witness path/hash; executor bootstrap inputs; and producer repository, workflow path/blob digest, workflow HEAD SHA, ref, run ID, and attempt as descriptive joins. Successful conclusion, environment approval, artifact ID, and artifact digest exist only in authenticated GitHub API evidence and are never embedded into the archive they digest.
+5. `campaign.json` is generated by the authenticated external runner only after it creates the campaign CA and admission signer. It binds campaign parameters to authenticated GitHub run/attempt/artifact identity, exact archive SHA-256, exact extracted `release-manifest.json` SHA-256, runtime/pause digest references, chart and authenticated allowlisted-values digests, and the campaign-CA plus admission-signer SPKI SHA-256 values. Before any capability or admission exists, `/var/lib/cortexkit-chaos/active-campaign.json` stores the exact campaign-byte SHA-256 and both SPKI hashes; every capability and campaign-level evidence binding repeats them.
+6. `runtime-image-attestations.jsonl` is produced only by enrolled host-witness processes after deployment. Each signed record binds campaign/release/policy/SPKI digests, enrollment and validity epoch, admission head/root generation, SSH-inventory/machine/Node/boot identity, Pod UID, canonical container ID/start time, containerd target manifest/config/image ID, sandbox pause identity, executable-root mount identity, policy-declared runtime limits when applicable, and witness signature.
+7. `runtime-artifact-reports.jsonl` is produced only by enrolled host-witness processes. It binds baked manifests, fixed binary/model bytes, modes, containment, executable-root generation, final root leases, and dedicated probe results to CRI attestation. Declared action-bound `noexec` state/evidence transformations are reported separately by storage generation and never masquerade as executable-root changes. Product PID/exe observations remain evidence, not per-process admission; image-local hints are never provenance, death, or admission evidence.
 
 The only provenance chain is:
 
 ```text
-authenticated GitHub API run/artifact response
-  -> API artifact digest -> SHA256(exact downloaded release-bundle bytes)
-  -> SHA256(exact extracted release-manifest.json bytes)
+authenticated GitHub API run/workflow/environment/artifact responses
+  -> non-null sha256:<archive-digest> authenticates exact downloaded archive bytes
+  -> collision resistance + ambiguity-free deterministic extraction
+  -> exact release-manifest.json and other fixed member bytes
 
-active-campaign.json
+active-campaign.json + campaign-CA/admission-signer SPKI hashes
   -> SHA256(exact campaign.json bytes)
-  -> SHA256(exact release-manifest.json bytes)
-  -> OCI manifest digest + SHA256(runtime-image.v1.yaml/source-lock.json/artifacts.json/chart bytes)
+  -> SHA256(exact transitively archive-bound release-manifest.json bytes)
+  -> OCI manifest digest + SHA256(runtime-image.v1.yaml/source-lock.json/artifacts.json/chart/values bytes)
   -> OCI layers containing source-lock.json and artifacts.json
 ```
 
-No file contains its own hash. All bindings hash the exact serialized bytes; canonical serialization makes generation reproducible but does not self-authenticate a file. In particular, consistency among caller-supplied context and caller-created JSON files is not measured provenance and is never accepted.
+The extracted manifest hash is a join, not an independent authentication root. GitHub's API digest authenticates the exact archive; SHA-256 collision resistance and the single deterministic extraction interpretation transitively bind its members. The runner rejects duplicate or case-colliding names, Unicode/path-normalization collisions, symlinks, absolute/traversal paths, non-regular or encrypted members, unsupported compression, policy-ceiling count/expanded-size/compression-ratio bombs, local/central-header disagreement or trailing conflicting archive records, and any archive without exactly one fixed-path manifest member. No file contains its own hash. Exact serialized bytes are hashed; canonical serialization aids reproducibility but is not self-authentication.
 
 Build profile, target, compiler, and source association are measured execution facts from the protected workflow. They are not cryptographic proof that arbitrary binary bytes have a semantic relationship to source; the exact source, command, staged bytes, pullback bytes, and runtime bytes are retained so that limitation remains explicit.
 
 ### 6.2 Release and runtime preflight
 
-Protected `.github/workflows/chaos-image-release.yml` performs exact-SHA clean checkouts, locked builds, fixed staging, and source/artifact/policy measurement before registry credentials are available. It then pushes, observes the registry digest, pulls by that digest, logs out, and in a no-secret, network-disabled, read-only-root environment rehashes the extracted baked manifests and fixed paths and reruns every fixed probe. It verifies the policy-pinned pause image is a single `linux/amd64` manifest with the exact repository, manifest, and config digests; an index or tag is a release failure. The exact-source ship gate, chart/input hashes, host-witness binary, and immutable release bundle must pass before `release-manifest.json` can become eligible. A release failure preserves the bundle for diagnosis but cannot produce campaign admission. Existing `.github/workflows/e2e.yml`, including default-branch source and latest-AFT drift coverage, remains a non-promotable smoke gate; its outputs are never release authority.
+Protected `.github/workflows/chaos-image-release.yml` performs exact-SHA clean checkouts, locked builds, fixed staging, and source/artifact/policy measurement before registry credentials. It pushes, observes and pulls the registry digest, logs out, then rehashes and probes with no secret, network, or writable root. It verifies exact single-platform runtime/pause identities, source ship gate, chart and every allowlisted values variant, host-witness, and immutable release archive. The reviewed runtime policy pins this workflow path and blob digest. A release failure preserves diagnosis but cannot produce admission; `e2e.yml` remains non-promotable.
 
-The external runner accepts a protected GitHub Actions run ID/attempt and artifact ID, not a local manifest. Using an authenticated GitHub API session and its reviewed repository/workflow allowlist, it independently verifies—without trusting bundle fields—the repository, exact `.github/workflows/chaos-image-release.yml` path, workflow HEAD SHA, run ID and attempt, successful conclusion, artifact ID, and API-reported artifact digest. It downloads the exact release archive, verifies its digest against the API response, records the exact downloaded bundle SHA-256, then rejects duplicate, symlink, absolute, or traversal archive members and extracts/hashes the single fixed-path release-manifest bytes. A local cache is usable only after its bytes match freshly retrieved API metadata and artifact digest; the manifest's descriptive producer joins must exactly equal those API fields, but caller-supplied archive or manifest claims never establish origin. The exact secret-free authenticated API run and artifact response bodies, API artifact digest, exact bundle digest, extraction index, and release-manifest digest are retained as provenance evidence.
+The external runner accepts a GitHub run ID and artifact ID, not local authority. Through the pinned GitHub API version it verifies the exact repository; exact workflow path and policy-pinned workflow blob digest; event `workflow_dispatch`; `run_attempt == 1`; successful protected `chaos-release` environment deployment with required human approval; recorded head SHA/ref/branch allowed by that approval; artifact ownership by that exact run/attempt; and a non-null `sha256:` API artifact digest. Pull-request, fork, unapproved branch/ref, unapproved environment, failed/cancelled run, or rerun artifacts are rejected. No OIDC or Sigstore is introduced.
 
-The runner verifies the release/policy chain, derives the digest-qualified runtime and pause-image references, acquires the exclusive host lease, writes the active-campaign marker, installs and enrolls host-witness on every node through authenticated host control, and provisions the campaign mTLS CA/certificates and executor generation-signing key. The exact non-restarting executor Pod receives its private key read-only during runner-controlled installation; its service account cannot read Secrets. The executor public-key fingerprint is bound into campaign admission and delivered to `stackd` through runner-created immutable data. A dedicated runner admission-signing leaf under the campaign CA signs a capability over each created ConfigMap's name, namespace, UID, immutable data-byte digest, campaign/release digests, and validity epoch after the API returns the object; receivers trust that runner-provisioned public key without Kubernetes RBAC. Executor death, replacement, or key drift fails the campaign.
+The runner downloads the archive bytes without content transformation and requires their SHA-256 to equal the API digest. It applies the single deterministic extraction rules in section 6.1, records the extraction index, and hashes fixed members as transitively archive-bound joins. Mutation conformance proves any manifest-byte change changes the authenticated archive digest. A local cache is usable only after its exact bytes match freshly retrieved API metadata/digest. Manifest producer joins must match API fields, but neither those joins nor the extracted hash are independent roots. Exact secret-free API responses, environment deployment/approval response, archive digest, extraction index, and member hashes are retained.
 
-Provenance preflight uses only dedicated no-network probe containers with no provider credentials, service-account token, writable `/opt`, workload, or fault capability. Enrolled host-witness—not the probe image—queries containerd, opens the stopped container rootfs, hashes policy/source-lock/artifacts and every fixed binary/model, and checks realpath/mode/mount invariants. It asks containerd to launch each dedicated probe with only policy-fixed argv/timeout, captures start identity, stdout/stderr, exit status, and timeout itself, then signs the result. It also compares the sandbox pause-image manifest/config identity directly with policy and release. Pod status and image-local reports are never authority.
+The runner first creates the campaign CA and dedicated admission signer, records their public bytes/SPKI hashes in runner-owned state, generates `campaign.json` with those hashes, acquires the host fence, and writes the active marker with campaign/SPKI hashes. This occurs before any admission capability. It then verifies SSH host identity against inventory, matches machine/boot/Node identities, and installs/enrolls host-witness. Runner signatures are explicit delegation of the trusted runner's decision to RBAC-less receivers, not independent attestation of runner behavior. Each capability binds CA/signer SPKI, ConfigMap name/namespace/UID/data digest, phase tuple, campaign/release, admission head, and lease policy. Public CA/signer material is campaign-level provenance.
 
-After complete provenance reports pass, the runner creates immutable campaign provenance admission. Each later calibration or serving container receives its own immutable epoch admission after host-witness measures that stackd-only root; `stackd` cannot spawn product processes before its exact epoch object exists. Module/worker replacements within that immutable epoch inherit admission; host-witness process observations are evidence only. Every container change or epoch-invalidating path, mount, symlink, write, override, or undeclared exec requires fresh host-witness measurement and a new immutable epoch object.
 
-Behavioral calibration is a separate post-provenance, pre-scenario phase. The release-bound capability manifest declares the supervisor failure threshold, restart budget, and automatic reset-window duration. The runner creates an immutable calibration admission for a disposable universe with a separate state PVC and retained calibration-evidence path; only then may the admitted executor/host-witness surfaces verify required `catalog.list` registration, perform the fixed manifest-declared threshold/reset-budget actions, capture complete evidence, destroy its processes/resources/state PVC, and prove zero CRI/process/cgroup/effect/storage residuals. Any value or reset-window drift fails admission. Only after calibration, fault-layer readiness, and evidence-storage checks pass does the runner create the immutable scenario-enablement object. No campaign workload or scenario fault runs before it. Any missing report or mismatch in GitHub identity, bundle, policy, source tree, recipe, binary, probe, image/pause digest, CRI identity, witness enrollment/signature, executor key, calibration, capability, module registration, fault layer, evidence PVC, or release/campaign digest fails closed with no scenario and no capability skip.
+Provenance preflight uses dedicated no-network probe containers with no credentials, service-account token, writable `/opt`, workload, or fault capability. Host-witness—not the image—opens the stopped rootfs, hashes policy/manifests/fixed artifacts, establishes executable `rootGeneration`, and checks containment. It launches only fixed probes, captures results itself, and compares runtime/pause identities. Pod status and image-local reports are never authority.
+
+After complete provenance reports pass, the runner creates immutable campaign provenance admission. It then installs the exact non-restarting executor, mounts its generation key read-only, binds the fingerprint, and waits for bootstrap readiness using only campaign provenance admission plus executor-key binding; its service account cannot read Secrets and death/key drift fails campaign. Each calibration/serving stackd-only container receives epoch admission only after host-witness measures its executable root. Before every release it performs the final freeze/root/head lease in section 5.2. Module replacements inherit that epoch; only executable-root/container drift revokes it. Declared action-bound `noexec` state/evidence mount transformations advance separate storage generation and remain legal only under their injection/evidence/cleanup contract.
+
+Behavioral calibration is post-provenance and pre-scenario. After executor readiness, the controller acquires its Lease and the executor assigns a term. The runner then creates calibration admission and submits the fixed signed calibration template as sender `external-runner`, binding campaign/calibration IDs, capability/template digest, exact action IDs/targets, controller Lease UID/holder/transitions, executor term, phase `calibration`, admission head, and calibration epoch. Calibration requires campaign + calibration + calibration-epoch admissions and requires scenario-enablement absent. It runs declared threshold/budget/reset actions, destroys its separate universe/PVC, and proves zero residuals. Only then may the runner create scenario enablement, followed by serving epochs/grants/products. Serving requests require campaign + scenario-enablement + serving epoch. Missing or mismatched phase, sender, template, term, admission, freshness, calibration, or provenance fails closed.
 
 ## 7. Helm packaging and single-command UX
 
@@ -301,16 +310,18 @@ cortexkit-chaos campaign start \
   --credentials-secret cke2e-provider-credentials
 ```
 
-Campaign YAML supplies requested parameters but is not provenance authority. The runner authenticates to the GitHub API, verifies and downloads the named protected run artifact, checks exact release/policy/chart/values/pause-image bytes, generates `campaign.json`, and derives the image as `repository@sha256:<manifest-digest>`. It drives four ordered phases: no-network provenance probes; admitted disposable calibration and zero-residual teardown; admitted serving-container epochs with no product spawn before epoch admission; and final scenario enablement. Direct Helm installation or a local release bundle/manifest can create debugging resources but cannot produce any runner admission object and is non-promotable.
+Campaign YAML supplies requested parameters but is not provenance authority. `--values` names bytes only: they must exactly match one authenticated release-bundle values variant and its policy/release digest; arbitrary caller values are rejected. The runner verifies the protected run/archive, policy/chart/values/pause bytes, CA/signer binding, and image digest reference. Normative order is GitHub/release authentication -> host witness/probes/provenance admission -> executor install/key binding/readiness -> controller Lease/executor term -> admitted disposable calibration/grant/actions/zero residual -> scenario enablement -> serving epochs/grants/products -> `CampaignAdmitted`. The runner applies phase-specific chart modes: probe-only first, executor/bootstrap second, disposable calibration third, and serving last. Direct Helm or local bundles remain non-promotable.
 
-The packaged chart includes its pinned Chaos Mesh dependency when `chaosMesh.install=true`. Managed clusters with an existing compatible installation set `chaosMesh.install=false`; the preflight then validates required CRDs, controller readiness, runtime socket configuration, and namespace injection policy.
+The packaged chart includes its pinned Chaos Mesh dependency when `chaosMesh.install=true`. Managed clusters with an existing compatible installation set `chaosMesh.install=false`; the preflight then validates required CRDs, Chaos Mesh controller readiness, runtime socket configuration, and namespace injection policy.
 
 The two runtime profiles select the same chart resources through values:
 
 - `values-ci.yaml`: deterministic chaos-aimock workloads, bounded conformance catalog, and only the security pools required by that matrix.
 - `values-soak.yaml`: two initial universes across platform and deterministic pools, free-provider traffic only in `platform-real`, randomized event-driven schedules, and long retention.
 
-A capability missing from a profile is a configuration error if a selected scenario requires it. There is no silent Helm conditional that produces a green partial campaign. Before preflight installation, the external runner acquires the node's exclusive chaos lease and atomically writes `/var/lib/cortexkit-chaos/active-campaign.json` with the exact campaign-byte hash. It refuses any pre-existing active marker or `/var/lib/cortexkit-chaos/host-quarantine.json` without a newer signed clean-host attestation. Only normal full cleanup may clear the active marker: the enrolled host-witness first signs a zero-residual scan, the runner completes admission GC, then revokes/stops host-witness through host control and destroys campaign/executor keys. This runner-owned admission fence is outside Kubernetes and survives runner, controller, executor, namespace, and k3s loss.
+A missing selected capability is an error; no Helm conditional yields a partial green. Before installation the runner acquires the exclusive host lease and writes `active-campaign.json` with the exact campaign-byte hash and CA/admission-signer SPKI hashes. A stale marker or quarantine blocks entry.
+
+Cleanup is crash-resumable from a runner-owned fsynced phase journal. Each specimen first records a pre-GC intent without its own digest and closes. The runner then verifies host-witness death evidence, performs idempotent admission deletion, and appends completion only to detached campaign-level `admission-gc.jsonl`, including the finalized specimen digest. After all admissions are deleted and host-witness/executor final revocations, process stops, key destruction, and signed zero-residual records are durable, it finalizes the self-excluding campaign-provenance index, then `campaign-manifest.json` over campaign ledgers and every specimen, excluding itself; fsyncs both; uploads all evidence; verifies remote digests; and only then clears the active marker. On crash it rehashes immutable prior phases and resumes the first incomplete idempotent step; `NotFound` after a fsynced delete intent is reconciled by exact UID/digest/death evidence before appending completion, while unexplained absence fails. The marker remains until the full order completes. An outside-host cleanup receipt may bind the campaign-manifest hash after marker clearing and is never recursively indexed.
 
 ## 8. Scheduler decision
 
@@ -322,20 +333,32 @@ The custom controller therefore owns only the deterministic scenario state machi
 
 ### 8.1 Campaign admission and scenario lifecycle
 
-Before any scenario state exists, only the authenticated external runner may advance these persisted admission states:
+Before any scenario state exists, this is the sole persisted order. The runner exclusively advances admission objects; the controller/executor advance only their named Lease, term, and grant states after runner gates:
 
 ```text
 GitHubRunArtifactAuthenticated
   -> ReleaseBundleDownloadedAndVerified
+  -> CampaignTrustMaterialGenerated
   -> CampaignBound
   -> HostFenceAcquired
+  -> ActiveMarkerWritten
   -> HostWitnessesEnrolled
   -> ProbeContainersDeployed
   -> ProbeRootsMeasured
   -> ProvenanceReportsValidated
   -> CampaignProvenanceAdmissionCreated
-  -> CalibrationUniverseDeployed
+  -> ExecutorInstalled
+  -> ExecutorKeyBound
+  -> ExecutorReady
+  -> ControllerLeaseAcquired
+  -> ExecutorTermAssigned
+  -> CalibrationAdmissionCreated
+  -> CalibrationUniverseDeployedStackdOnly
+  -> CalibrationRootMeasured
   -> CalibrationEpochAdmissionCreated
+  -> CalibrationGrantReleaseAuthorized
+  -> CalibrationGrantPrepared
+  -> CalibrationGrantDelivered
   -> CalibrationGrantConsumed
   -> CalibrationProductsSpawned
   -> CalibrationActionsProven
@@ -345,31 +368,40 @@ GitHubRunArtifactAuthenticated
   -> ServingEpochsDeployedStackdOnly
   -> ServingRootsMeasured
   -> ServingEpochAdmissionsCreated
-  -> ServingGrantsConsumed
+  -> ServingGrantReleaseAuthorized
+  -> ServingGrantPrepared
+  -> ServingGrantDelivered
+  -> ServingGrantConsumed
   -> ServingProductsSpawned
   -> CampaignAdmitted
 ```
 
-The GitHub states require freshly authenticated API run/artifact metadata and exact downloaded bundle bytes. Host-witness enrollment precedes all CRI/rootfs authority. Probe containers have no network, credentials, service-account token, workload, fault receiver, or serving process. `CampaignProvenanceAdmissionCreated` binds exact release, policy, campaign, pause-image, witness enrollment, and executor-key digests and has a runner-signed capability binding its returned Kubernetes UID and immutable data bytes. Calibration is then the only allowed behavioral action: its separately stored disposable universe receives an admitted container epoch, runs only capability-declared supervisor threshold/restart/reset-window actions through admitted executor and host-witness surfaces, is destroyed, and reaches zero residuals before `ScenarioEnablementCreated`. Serving containers are deployed with `stackd` blocked; host-witness measures their roots and the runner creates exact epoch admissions before any generation grant can reach `ReleaseAuthorized` or any product can spawn. Controller state, NetworkPolicy, Pod status, and in-image output cannot advance these states.
+GitHub states apply the exact authorization and extraction predicate in section 6. CA/admission-signer public hashes enter campaign/marker before any capability. Host enrollment precedes CRI authority. Bootstrap executor readiness requires exactly campaign provenance admission and executor-key binding. Calibration begins only after controller Lease acquisition and executor-term assignment; its runner-sent fixed template and every grant/request require campaign + calibration + calibration-epoch, while scenario-enablement must be absent. After calibration zero residual, the runner creates scenario enablement. Serving then requires campaign + scenario-enablement + serving epoch. Every grant follows all four post-authorization states and product spawn is legal only after `Consumed`. Controller state, NetworkPolicy, Pod status, and image output cannot advance admission.
 
 Container re-attestation is a runner-owned subgraph:
 
 ```text
-ContainerIdentityOrInvariantChanged
-  -> ContainerEpochRevoked
-  -> WorkloadAndFaultEffectsBlocked
+ExecutableRootInvariantChanged
+  -> ProductAndMutationParticipantsFrozen
+  -> RootGenerationIncrementedAndRevocationSigned
+  -> AdmissionHeadAdvancedAndReceiverAcksPersisted
+  -> ContainerEpochRevocationAcknowledged
+  -> AffectedContainerKilledOrAlreadyDead
   -> PriorContainerDeathAttested
   -> ReplacementDeployedStackdOnly
   -> ReplacementRootMeasured
   -> ReplacementEpochAdmissionCreated
   -> GrantReleaseAuthorized
+  -> GrantPrepared
+  -> GrantDelivered
+  -> GrantConsumed
   -> ProductSpawnAllowed
   -> RuntimeEpochReadmitted
 ```
 
-Module or worker PID replacement within an unchanged valid container does not enter this graph and does not claim per-process admission. Host-witness records its executable identity as evidence. An undeclared in-place exec or product-path/mount mutation enters `ContainerEpochRevoked`. Any mismatch or missing report enters `PreflightFailed -> AdmissionDenied` before enablement or the existing failure/quarantine saga afterward; there are no capability skips.
+`ProductSpawnAllowed` always means post-`GrantConsumed`. Same-container module/worker replacement does not enter this graph; C10 retains its own exec hold. Declared action-bound noexec state/evidence transformations advance storage generation outside this executable-root graph. Undeclared exec/root/mount drift or watcher/freshness gaps enter the freeze/head/revocation path; an unprovable cut kills/quarantines. Stale capability or Prepared-grant replay after a head/generation change fails.
 
-Admission ConfigMaps are immutable and digest-named. The runner may garbage-collect an obsolete epoch object only after host-witness attests the exact container/cgroup dead and every affected specimen is closed and copies the object; it first writes a runner-owned GC tombstone containing object UID/digest, death-attestation digest, and finalized `specimen.json` digest. Campaign, calibration, and scenario-enablement objects remain through campaign finalization. No in-cluster identity performs admission GC.
+Admission ConfigMaps are immutable and digest-named. Before specimen close, each affected specimen stores only `admission-gc-intents.jsonl` with object UID/digest and death-proof digest; an intent never references that specimen's digest. After close the runner deletes idempotently and writes completion, including finalized specimen digest, only to detached campaign-level `admission-gc.jsonl`. Campaign/calibration/scenario objects remain until their phase permits the same process. Crash recovery follows the fsynced ordering in section 7. No completion tombstone appears inside a specimen and no in-cluster identity performs GC.
 
 Every post-baseline conformance scenario then moves through persisted success states:
 
@@ -402,9 +434,13 @@ BootFaultDeclared
   -> LaunchProfilePersisted
   -> BootInjectionRequested
   -> LowLimitContainerDeployedStackdOnly
-  -> ContainerRootAttested
+  -> ContainerRootAndLimitsAttested
   -> ContainerEpochAdmitted
   -> GrantReleaseAuthorized
+  -> GrantPrepared
+  -> GrantDelivered
+  -> GrantConsumed
+  -> StackProductSpawnAllowed
   -> StackProductSpawned
   -> LaunchAttested
   -> BootstrapCorrectionObserved
@@ -415,7 +451,7 @@ BootFaultDeclared
   -> Passed
 ```
 
-`BootInjectionRequested` is durable before the low-limit container is created. Host-witness attests its immutable root and the runner admits the exact container epoch before `stackd` may spawn any product; only then does the declared low-limit boot occur. `LaunchAttested` proves the requested OCI/container limit, `BootstrapCorrectionObserved` proves the daemon raise, and only then may the load gate run. No arm, injection, or heal state is recorded retroactively.
+`BootInjectionRequested` is durable before creation. Host-witness signs the exact CRI/runtime configuration, soft/hard launch limits, executable root, root generation, and final lease. The runner admits the epoch and the executor completes `ReleaseAuthorized -> Prepared -> Delivered -> Consumed`; `StackProductSpawnAllowed` is post-Consumed only. C01 selects `FEN(genesis)`: it proves executor term, first-container identity, complete grant handshake, admission head/root generation, and no pre-Consumed spawn, while deliberately requiring no prior-death proof. `LaunchAttested` then proves the host-witness-signed limits and daemon correction. No state is retroactive.
 
 An invariant violation, ambiguous effect, or progress-deadline expiry latches failure and enters a persisted cleanup saga from any non-terminal state:
 
@@ -463,16 +499,16 @@ Abort is also a persisted state machine. Before an uncommitted or failed injecti
 
 ### 8.3 Controller replay protocol
 
-The Kubernetes Lease provides controller liveness but has no server-issued fencing term. Each controller process uses a random incarnation UUID as `holderIdentity`. After acquiring the Lease, it sends the effect-executor the exact Lease UID, holder identity, `leaseTransitions`, and observed resource version. Under its global transaction lock, the executor independently GETs the current Lease, verifies the same UID/holder/transitions and an unexpired renewal against the API server `Date` clock, then assigns and signs its own monotonically increasing executor term. Effects and grants carry that executor-issued term. Before every effect request, the controller persists deterministic action ID, type, target, request digest, expected receiver, and signed acquisition token.
+The Kubernetes Lease provides controller liveness but has no server-issued fencing term. Each controller process uses a random incarnation UUID as `holderIdentity`. After acquiring the Lease, it sends the effect-executor the exact Lease UID, holder identity, `leaseTransitions`, and observed resource version. Under its global transaction lock, the executor independently GETs the current Lease, verifies the same UID/holder/transitions and an unexpired renewal against the API server `Date` clock, then assigns and signs its own monotonically increasing executor term. Effects and grants carry that executor-issued term. API-server `Date` is used only to validate the Kubernetes Lease protocol, never as provenance/admission freshness evidence; receiver freshness uses local monotonic elapsed time. Before every effect request, the controller persists deterministic action ID, type, target, request digest, expected receiver, and signed acquisition token.
 
 Replay rules are exhaustive:
 
-- The effect-executor is the only holder of Kubernetes mutation credentials and the runner-provisioned generation-signing private key. During installation the runner creates that key and campaign mTLS credentials, binds the public-key fingerprint into authenticated campaign admission, and mounts the private key read-only into the exact bare Pod; its service account cannot read any Secret. `stackd` receives the fingerprint only through runner-anchored immutable admission data. The executor has `restartPolicy: Never`, no Deployment/StatefulSet owner, immutable admitted Pod UID, pinned node UID, and `/var/lib/cortexkit-chaos/executor/<campaign-id>/` created `O_EXCL` by the runner. There is no in-campaign failover or replacement. A host `flock`, identity file, SQLite `BEGIN IMMEDIATE`, and readiness gate keep an accidental second process or Pod non-Ready, but the suite has no path that creates a replacement. Executor exit, pod deletion, node loss, key/fingerprint drift, identity drift, API-call ambiguity, or lock loss immediately stops the campaign as `InfrastructureFailed` and invokes external host reset.
-- At readiness and before every effect or grant transition, the executor independently GETs the exact digest-named campaign, scenario-enablement, calibration when applicable, and target container-epoch admission ConfigMaps and verifies their raw-byte digests, object UIDs, immutability, witness validity epoch, and executor-key fingerprint against runner-authenticated state. Controller state is never sufficient. For each universe the executor then serializes acquisition-token issuance, term advancement, and effects. In the same critical section that moves an action to `Executing`, it re-reads both admission and Lease, checks the signed acquisition token and highest term, and holds the lock through API result persistence. Revoked/missing admission, lower or no-longer-current acquisition, or changed identity is rejected. A newer acquisition cannot advance while an older API call is unresolved, and an API-ambiguous executor loss invalidates the campaign.
+- The effect-executor is the only holder of Kubernetes mutation credentials and the runner-provisioned generation-signing private key. During installation the runner creates that key and campaign mTLS credentials, creates a runner-authenticated immutable executor-key binding for the exact Pod/fingerprint, and mounts the private key read-only into the exact bare Pod; its service account cannot read any Secret. `stackd` receives the fingerprint only through runner-anchored immutable admission data. The executor has `restartPolicy: Never`, no Deployment/StatefulSet owner, immutable admitted Pod UID, pinned node UID, and `/var/lib/cortexkit-chaos/executor/<campaign-id>/` created `O_EXCL` by the runner. There is no in-campaign failover or replacement. A host `flock`, identity file, SQLite `BEGIN IMMEDIATE`, and readiness gate keep an accidental second process or Pod non-Ready, but the suite has no path that creates a replacement. Executor exit, pod deletion, node loss, key/fingerprint drift, identity drift, API-call ambiguity, or lock loss immediately stops the campaign as `InfrastructureFailed` and invokes external host reset.
+- Admission checks are phase-exact. Bootstrap readiness GETs campaign provenance admission and verifies executor-key binding; calibration/scenario objects must be absent. Calibration requests/grants require campaign + calibration + calibration-epoch and require scenario-enablement absent. Serving/scenario requests require campaign + scenario-enablement + serving epoch and reject calibration identity as authority. The fixed calibration sender is the external runner; its signed template carries sender identity/SPKI, phase, campaign/calibration/template/action/target digests, Lease UID/holder/transitions, and assigned executor term. Before each effect/grant state the executor re-GETs only that phase tuple, verifies current admission head and direct freshness lease, and serializes term/effect state under its lock. Controller state is insufficient.
 - Chaos Mesh and other Kubernetes objects use deterministic names derived from the action ID and carry immutable campaign, action-ID, executor-term, Lease-holder-incarnation, request-digest, and canonical-spec-digest annotations. The executor adopts `AlreadyExists` only when kind, namespace, target selector, immutable annotations, and canonical spec digest exactly match its durable action record; any mismatch latches failure. Before heal-by-delete, it persists UID, resource version, active status, and delete intent, then sends both UID and resource-version delete preconditions. Conflict causes re-observation and a new persisted precondition only if identity and spec still match. `NotFound` before delete intent is a violation; after delete intent it still requires target-local heal proof before a tombstone. Finalizer delay has a progress deadline and ends in heal proof or quarantine. A resource already proven active is never recreated.
-- The agent, workload receiver, and chaos-aimock persist `(executor term, Lease-holder-incarnation, action ID, episode, request digest, result)` journals on their evidence PVC; host-witness persists signed observations in runner-owned host state. Every receiver independently verifies the runner-signed capabilities over the exact campaign/scenario/epoch admission names, UIDs, immutable data digests, and validity epochs carried by a request and rejects pre-admission, revoked, stale, lower-term, or mismatched requests regardless of controller state. A duplicate returns only the exact stored result.
+- Host-witness, executor, stackd, agent, workload receiver, and chaos-aimock independently consume the runner's mTLS freshness stream, persist their highest `(campaign, witnessValidityEpoch, rootGeneration, revocationSequence)` head, and hold a short lease measured by local monotonic elapsed time. A requester cannot supply freshness. Every receiver verifies phase-exact capabilities and exact current head; stream/heartbeat expiry, stale capability replay, absent-required or present-forbidden phase admission, lower term, or mismatch fails closed. Duplicates return stored results only while head, lease, phase, term, and identity remain current.
 - State-correct operator commands are executed through the agent journal, not sent directly by the controller. On an unknown reply, the controller observes supervisor state and PID epoch; if it cannot prove the command's result, it requests quarantine rather than repeating an ambiguous command.
-- Fencing grants use only `AwaitingIncarnationAttestation -> AwaitingSpawnRelease -> ReleaseAuthorized -> Prepared -> Delivered -> Consumed` from section 5.2. No signed grant exists before `ReleaseAuthorized`; pre-authorization retries return non-deliverable pending. Every transition is an executor SQLite CAS, and duplicates at or after `Prepared` return the exact stored grant only after all term, action, identity, prerequisite, and admission fields match. `stackd` has no controller delivery path.
+- Fencing grants use only `AwaitingIncarnationAttestation -> AwaitingSpawnRelease -> ReleaseAuthorized -> Prepared -> Delivered -> Consumed`. No grant exists before authorization. `Prepared`, each duplicate/delivery, and `Consumed` ack revalidate phase tuple, term, admission head, direct freshness lease, host-witness root generation/final lease, storage generation, incarnation, action, and prerequisites. Any change invalidates the stored grant; `stackd` has no controller delivery path and spawn is post-Consumed only.
 - Workload barriers, injection guards, latch transitions, and reconciliation requests are action-ID-bound and receiver-deduplicated.
 
 A controller restart reacquires the Lease under a new holder-incarnation UUID, obtains a new executor-issued acquisition token, advances receiver high-water terms, reloads durable state, and reconciles the executor/receiver record. Missing or contradictory evidence enters the failure saga; it never causes a guessed reinjection. Conformance pauses an old controller before and after effect submission, lets a newer term heal/delete the fault, then releases the old controller and proves the executor rejects reactivation. The controller-restart suite interrupts every side-effecting state, including injection cuts and failure cleanup.
@@ -485,7 +521,7 @@ Each YAML scenario declares:
 
 - stable ID and schema version;
 - conformance or observational class;
-- eligible tier and required capabilities;
+- eligible tier, required capabilities, phase admission tuple, and fencing mode (`genesis` or `replacement`);
 - universe and target selector;
 - workload and stable operation IDs;
 - observable injection gate;
@@ -527,7 +563,7 @@ Each class has one owner in a given profile.
 | Sync latency | Storage-profile agent | target mount-namespace device-mapper delay with block-I/O and same-mount sync-barrier proof |
 | WAL torn tail | In-pod agent | typed repeated composite: ptrace-gate and kill every budget epoch, host-witness proves terminal death, truncate active tail |
 
-The store backend is not assumed portable. Before `stackd` starts products, the storage-profile agent uses `nsenter` into the stack mount namespace, attaches a per-target image on the state PVC to a loop device, places a device-mapper layer above it, and mounts the filesystem at the target store. Disk-full uses fixed filesystem capacity; fsync latency switches the mapper to a measured delay target. The profile requires `/dev/loop-control`, `/dev/mapper/control`, and the necessary kernel targets. Blacksmith and k3s conformance must prove product-visible mount identity, target isolation, delay/error accounting, cleanup, and unaffected evidence I/O. Failure returns this backend to design review. Chaos Mesh IOChaos may replace it only after proving the same contract.
+The store backend is not assumed portable. Before `stackd` starts products, the storage-profile agent uses `nsenter` into the stack mount namespace, attaches a per-target image on the state PVC to a loop device, places a device-mapper layer above it, and mounts the filesystem at the target store. Disk-full uses fixed filesystem capacity; fsync latency switches the mapper to a measured delay target. Each declared transition advances the action-bound storage generation while preserving `noexec`; it does not change executable `rootGeneration` or revoke the admitted container. The profile requires `/dev/loop-control`, `/dev/mapper/control`, and the necessary kernel targets. Blacksmith and k3s conformance must prove product-visible mount identity, target isolation, delay/error accounting, cleanup, and unaffected evidence I/O. Failure returns this backend to design review. Chaos Mesh IOChaos may replace it only after proving the same contract.
 
 NetworkChaos does not own loopback faults between processes in one pod. Those peers share the pod network namespace. NetworkChaos owns provider and capability-gated federation paths only.
 
@@ -537,7 +573,7 @@ NetworkChaos does not own loopback faults between processes in one pod. Those pe
 
 C01 follows the separate boot-fault lifecycle in section 8.1. Its persisted low-limit launch profile is the armed fault and stack creation is the injection. The profile sets soft `RLIMIT_NOFILE=256` and hard limit at least 65,536. The daemon raises the soft limit before the agent can inspect its original `/proc` value, so activation uses two independent facts:
 
-1. the container launch attestation records soft 256 and the configured hard limit;
+1. host-witness writes `runtime-image-attestations.jsonl` for the exact CRI/runtime configuration and pre-product `stackd` `/proc` limits showing soft 256 and the configured hard limit, joined to the admitted first-container identity and `FEN(genesis)` grant;
 2. the daemon structured log records `previous_soft=256`, `new_soft=65536`, and the hard limit.
 
 The agent then verifies the effective daemon and child limits through `/proc`. A multi-root AFT workload opens real SQLite WAL, callgraph, watcher, and shell descriptors until measured child usage reaches at least 300. Failure to reach that floor fails activation. Assertions require no `EMFILE`, continued AFT service, and a successful neighbor process spawn.
@@ -743,7 +779,7 @@ Every operation class declares one strategy:
 
 Checker IDs and stable core-assertion IDs are part of the scenario schema and specimen. A selected checker cannot be dropped by a capability conditional, and compilation rejects any core assertion with no consuming checker.
 
-Before checker compilation, the controller verifies exact runner-created campaign, scenario-enablement, and container-epoch admission objects. Authenticated GitHub/release evidence, host-witness enrollment plus `runtime-image-attestations.jsonl`/`runtime-artifact-reports.jsonl`, and executor public-key binding establish the admitted container epoch and its fixed executable set. Later PID/starttime/exe/spawn observations are evidence within that epoch, not per-process admission. Controller-selected paths/probes, Pod status, image-local claims, and agent hints cannot establish provenance. Every control request, expected-evidence file, source interval, binding-root update, and specimen index carries campaign, release, policy, admission, witness-validity, and executor-key digests. Missing, revoked, replaced, stale, or mismatched admission blocks the state machine before a fault can be armed.
+Before checker compilation, the controller verifies exact campaign and phase admission. Post-baseline scenarios also require their serving epoch; C01 instead predeclares a genesis-epoch slot that binds after its low-limit container is measured and before grant authorization. Authenticated GitHub/release evidence, host-witness enrollment plus `runtime-image-attestations.jsonl`/`runtime-artifact-reports.jsonl`, and executor public-key binding establish the admitted container epoch and its fixed executable set. Later PID/starttime/exe/spawn observations are evidence within that epoch, not per-process admission. Controller-selected paths/probes, Pod status, image-local claims, and agent hints cannot establish provenance. Every control request and evidence binding carries campaign/release/policy, CA/admission-signer SPKI, phase admission, current admission head/root/storage generation, witness validity, and executor-key digests. Missing, expired, revoked, replaced, stale, or mismatched state blocks the machine before a fault can arm.
 
 Before baseline, or before C01's `BootInjectionRequested`, scenario compilation persists and fsyncs immutable `expected-evidence.json`. It contains deterministic action/subaction IDs, an authoritative-source registry, and symbolic witness slots. Each slot declares its checker and assertion IDs, exact nonzero witness cardinality, record kinds, resolver predicate, source interval, and required/forbidden predicate. Future values such as replacement PID/start time, pod/CRI UID, fencing generation, or probe sequence are symbols, never guessed physical identities. An asynchronous predicate occupies one exact witness slot whose witness may reference a complete variable-length record sequence; exact cardinality applies to required witness objects, not to every background record in that source.
 
@@ -753,7 +789,7 @@ Checkers scan the complete authoritative bytes between those boundaries and deri
 
 ### 12.1 `ACT`, fault activation
 
-Rejects a scenario unless the platform reports the requested action and target-local evidence confirms it. Platform status alone is insufficient. Examples include stopped process state, changed PID epoch, observed probe misses, real `ENOSPC`, a path probe blocked by NetworkChaos, or node-attested container death.
+Rejects a scenario unless the platform reports the requested action and target-local evidence confirms it. Platform status alone is insufficient. Examples include stopped process state, changed PID epoch, observed probe misses, real `ENOSPC`, a path probe blocked by NetworkChaos, or host-witness-attested container death.
 
 ### 12.2 `DUR`, durability barrier
 
@@ -791,9 +827,9 @@ For C12 whole-pod death only, a replacement client is required. It must recover 
 
 Compares request and result digests, nonce-bearing effects, stream terminal shape, and provider error flags. It rejects truncated content labeled complete, error payloads labeled success, and a fixed expected string not derived from the real operation.
 
-### 12.10 `FEN`, generation fencing and death
+### 12.10 `FEN`, generation fencing
 
-Requires a current signed Lease-acquisition/executor term, an effect-executor fencing-epoch transition, host-witness CRI/cgroup death attestation for the old generation, host-witness binding of the replacement's boot key/nonce to its exact admitted CRI container, the `AwaitingIncarnationAttestation -> AwaitingSpawnRelease -> ReleaseAuthorized -> Prepared -> Delivered -> Consumed` handshake in section 5.2, no signed grant before release authorization, no overlap between product-serving epochs, and startup block until exact runner admission and the consumed executor grant are verified.
+Requires a current executor term; phase-exact admission and admission head; host-witness incarnation, root-generation, and final-lease binding; complete `AwaitingIncarnationAttestation -> AwaitingSpawnRelease -> ReleaseAuthorized -> Prepared -> Delivered -> Consumed`; and no product spawn before Consumed. Replacement mode additionally requires old CRI/cgroup death and no serving overlap. `FEN(genesis)` instead binds the admitted first-container identity and proves the same term/authorization/preparation/delivery/consumption sequence with no prior-death prerequisite.
 
 ### 12.11 `FED`, federation
 
@@ -808,11 +844,11 @@ Selected by C08D/C. It scans the complete closed daemon-log interval opened befo
 - Every conformance fault: `ACT`, `SET`, `REC`, `BYT`.
 - Abrupt process/container/pod fault: add `DUR`. Store pressure without process/container/pod death does not require `DUR`.
 - Module-only lifecycle fault: add `DS`, `HH`, `ISO`; budget-boundary scenarios add `BUD`.
-- Stack-container or whole-pod replacement: add `FEN`. Whole-pod fault also replaces original-client `REC` behavior with its C12 branch.
+- C01 boot genesis: add `FEN(genesis)`. Stack-container or whole-pod replacement: add replacement-mode `FEN`. Whole-pod fault also replaces original-client `REC` behavior with its C12 branch.
 - Federation fault: add `FED`.
 - Connection-file hostility: add `WDG`.
 
-A row may add checkers but may not remove its mandatory set. The scenario compiler expands every matrix core-assertion phrase into stable predicate IDs and requires at least one consuming checker: activation (`ACT`), pre-fault durability/cut (`DUR`), daemon continuity (`DS`), health/cadence (`HH`), settlement/side effects (`SET`), neighbor isolation (`ISO`), budget/state transition (`BUD`), post-heal client/product behavior (`REC`), byte/digest/authenticity (`BYT`), generation death/fence (`FEN`), federation identity (`FED`), or watchdog-stage detection (`WDG`). Checker results return the assertion IDs they consumed; finalization rejects an unmapped assertion, consumption by an unselected checker, or a selected assertion with no passing consumer. The prose matrix is therefore a review surface, while compiled scenario predicates are the executable contract.
+A row may add checkers but may not remove its mandatory set. The scenario compiler expands every matrix core-assertion phrase into stable predicate IDs and requires at least one consuming checker: activation (`ACT`), pre-fault durability/cut (`DUR`), daemon continuity (`DS`), health/cadence (`HH`), settlement/side effects (`SET`), neighbor isolation (`ISO`), budget/state transition (`BUD`), post-heal client/product behavior (`REC`), byte/digest/authenticity (`BYT`), generation genesis/death/fence (`FEN`), federation identity (`FED`), or watchdog-stage detection (`WDG`). Checker results return the assertion IDs they consumed; finalization rejects an unmapped assertion, consumption by an unselected checker, or a selected assertion with no passing consumer. The prose matrix is therefore a review surface, while compiled scenario predicates are the executable contract.
 
 ## 13. Scenario matrix
 
@@ -820,7 +856,7 @@ A row may add checkers but may not remove its mandatory set. The scenario compil
 
 | ID | Fault | Primary target | Observable gate | Activation proof | Core assertions | Checkers | Tier |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| C01 | Low inherited FD limit plus multi-root load | subc-core, AFT | AFT roots active | launch attestation, daemon raise log, measured FD count at least 300 | no `EMFILE`, daemon/AFT and neighbor spawn serve | ACT, DS, HH, ISO, SET, REC, BYT | D, S |
+| C01 | Low inherited FD limit plus multi-root load | subc-core, AFT | AFT roots active | host-witness CRI/runtime limits, admitted genesis container, consumed grant, daemon raise log, measured FD count at least 300 | `FEN(genesis)`, no pre-Consumed spawn, no `EMFILE`, daemon/AFT and neighbor serve | ACT, FEN(genesis), DS, HH, ISO, SET, REC, BYT | D, S |
 | C02I | CPU saturation, separated supervision path | subc-mcp plus AFT control | both modules dispatching and probe cadence active | pressure delta, target probes observed, control reaches miss threshold | subc-mcp answers; no false restart; control follows threshold | ACT, DS, HH, ISO, SET, REC, BYT | D, S |
 | C02T | CPU saturation, threshold policy | AFT | exact AFT incarnation dispatch and probes active | pressure delta; same-PID misses -> Unresponsive -> causal health-restart record -> death/replacement | reject crash/report/signal causes; no restart before threshold; one at threshold; recovery | ACT, DS, HH, ISO, SET, REC, BYT | D, S |
 | C03 | Repeated module `SIGKILL` mid-request | Broca | aimock Held + actor Active/WAL sync + no completion | guarded signal 9 and PID epochs | public `Failed`, causal escalation evidence, no flap, full budget after restart | ACT, DUR, DS, HH, ISO, BUD, SET, REC, BYT | D, S |
@@ -868,12 +904,12 @@ A row may add checkers but may not remove its mandatory set. The scenario compil
 
 ### 13.2 Module coverage expansion
 
-The deterministic matrix uses the incident-owning or highest-value target above. Soak rotates applicable process, pressure, and store faults across capability-declared products, but C05 remains AFT-only. Another module may enter the slow-configure row only after its capability entry names a concrete module-specific in-configure gate, durable action/request identity channel, and non-vacuous checker that pass preflight; AFT's pending-bind breadcrumb cannot authorize another module. Rotation never changes checker contracts silently. Per-module capability entries declare supervision transport, probe dependencies, persistent store path, side-effect oracle, worker hierarchy, recovery surface, exact failure threshold/restart budget, and any automatic budget-reset window. Calibration rejects missing values or observed drift, so C04 `BUD.shared` cannot race an unspecified reset.
+The deterministic matrix uses the incident-owning or highest-value target above. Soak rotates applicable process, pressure, and store faults across capability-declared products, but C05 remains AFT-only. Another module may enter the slow-configure row only after its capability entry names a concrete module-specific in-configure gate, durable action/request identity channel, and non-vacuous checker that pass preflight; AFT's pending-bind breadcrumb cannot authorize another module. Rotation never changes checker contracts silently. Per-module capability entries declare supervision transport, probe dependencies, persistent store path, side-effect oracle, worker hierarchy, recovery surface, fencing mode support including C01 `genesis`, exact failure threshold/restart budget, and any automatic budget-reset window. Calibration rejects missing values or observed drift, so C04 `BUD.shared` cannot race an unspecified reset.
 ## 14. Specimen capture
 
 ### 14.1 Durability model
 
-The effect-executor is the only issuer of Kubernetes faults; the in-cluster agent is a process-action receiver and runner-owned host-witness is the independent host freeze/death observer. The external runner's authenticated GitHub responses, downloaded release bundle, active-campaign marker, host-witness enrollment/revocation records, immutable admission objects, executor-key binding, CRI attestations, and runtime-artifact reports remain outside controller authorship and are copied by exact bytes into evidence. Boundary-bearing ledger events are fsynced before acknowledgement. Before abrupt injection, workload and agent collectors fsync the scenario-required range and snapshots to the universe evidence PVC, then return action/epoch-bound offsets and digests. When a latch is required, chaos-aimock's durable episode state is a barrier participant. The initial barrier is followed by the section 8.2 progress-impossible cut: agent or host-witness freezes the exact manifest participants, fsyncs and revalidates final target-local incomplete/no-completion or explicit quiescence evidence while participants cannot advance, and the controller fsyncs `InjectionGuardProven`. Only then may the receiver execute the process action or the effect-executor create PodChaos. Bulk diagnostic logs use a recorded bounded flush cadence, but no correctness assertion depends on bytes after the final guarded offsets.
+The effect-executor is the only issuer of Kubernetes faults; the in-cluster agent is a receiver and runner-owned host-witness is the independent host observer. Evidence is split by closure time. A specimen contains exact records available by its scenario close, including a pre-GC intent that never references the specimen digest. Detached campaign provenance contains archive extraction, CA/admission-signer material, complete admission-head and epoch-revocation ledgers, final witness revocations, admission-GC completions, and zero-residual/cleanup records; the sibling final campaign manifest indexes that ledger and every specimen. Boundary-bearing events are fsynced before acknowledgement. Before abrupt injection, workload and agent collectors fsync the scenario-required range and snapshots to the universe evidence PVC, then return action/epoch-bound offsets and digests. When a latch is required, chaos-aimock's durable episode state is a barrier participant. The initial barrier is followed by the section 8.2 progress-impossible cut: agent or host-witness freezes the exact manifest participants, fsyncs and revalidates final target-local incomplete/no-completion or explicit quiescence evidence while participants cannot advance, and the controller fsyncs `InjectionGuardProven`. Only then may the receiver execute the process action or the effect-executor create PodChaos. Bulk diagnostic logs use a recorded bounded flush cadence, but no correctness assertion depends on bytes after the final guarded offsets.
 
 A dead pod can lose process memory and any evidence-PVC write after the acknowledged fsync offsets. It cannot erase:
 
@@ -891,7 +927,42 @@ The replacement is blocked at stackd-only state until host-witness attests old-c
 ```text
 campaigns/<campaign-id>/
 ├── campaign.json
-├── campaign-manifest.json             # post-finalization; excludes itself
+├── campaign-manifest.json                 # finalized last; excludes itself
+├── campaign-provenance/
+│   ├── index.json                         # path/size/hash; excludes itself
+│   ├── runtime-image.v1.yaml
+│   ├── github-run-response.json
+│   ├── github-artifact-response.json
+│   ├── github-workflow-blob-response.json
+│   ├── github-environment-approval.json
+│   ├── release-bundle.zip
+│   ├── release-bundle-digest.json
+│   ├── extraction-index.json
+│   ├── release-manifest.json
+│   ├── source-lock.json
+│   ├── artifacts.json
+│   ├── chart.tgz
+│   ├── values.yaml
+│   ├── active-campaign.json
+│   ├── campaign-ca.pem
+│   ├── admission-signer.pem
+│   ├── executor-public-key-binding.json
+│   ├── admissions.jsonl
+│   ├── admission-capabilities.jsonl
+│   ├── calibration-evidence.jsonl
+│   ├── runtime-image-attestations.jsonl
+│   ├── runtime-artifact-reports.jsonl
+│   ├── storage-generations.jsonl
+│   ├── host-witness-enrollments.jsonl
+│   ├── host-witness-final-revocations.jsonl
+│   ├── admission-head.jsonl
+│   ├── admission-head-acks.jsonl
+│   ├── epoch-revocations.jsonl
+│   ├── admission-gc.jsonl
+│   ├── host-quarantine.json               # when applicable
+│   ├── clean-host-attestations.jsonl
+│   ├── zero-residual-attestations.jsonl
+│   └── cleanup-records.jsonl
 ├── controller-events.jsonl
 ├── actions.jsonl
 ├── fencing.jsonl
@@ -901,33 +972,18 @@ campaigns/<campaign-id>/
     ├── timeline.jsonl
     ├── fault.json
     ├── provenance/
-    │   ├── runtime-image.v1.yaml
-    │   ├── github-run-response.json
-    │   ├── github-artifact-response.json
-    │   ├── release-bundle.zip
-    │   ├── release-bundle-digest.json
-    │   ├── release-manifest.json
-    │   ├── source-lock.json
-    │   ├── artifacts.json
-    │   ├── chart.tgz
-    │   ├── values.yaml
+    │   ├── index.json                     # path/size/hash; excludes itself
     │   ├── campaign.json
     │   ├── active-campaign.json
-    │   ├── host-witness-enrollments.jsonl
-    │   ├── host-witness-revocations.jsonl
-    │   ├── admission/
-    │   │   ├── campaign.json
-    │   │   ├── calibration.json
-    │   │   ├── scenario-enablement.json
-    │   │   └── container-epochs.jsonl
+    │   ├── release-manifest.json
+    │   ├── relevant-admissions.jsonl
+    │   ├── relevant-capabilities.jsonl
+    │   ├── admission-head-at-close.json
     │   ├── executor-public-key-binding.json
-    │   ├── admission-capabilities.jsonl
     │   ├── runtime-image-attestations.jsonl
     │   ├── runtime-artifact-reports.jsonl
-    │   ├── admission-gc-tombstones.jsonl
-    │   └── quarantine/
-    │       ├── host-quarantine.json    # when applicable
-    │       └── clean-host-attestations.jsonl
+    │   ├── storage-generations.jsonl
+    │   └── admission-gc-intents.jsonl     # no specimen digest
     ├── expected-evidence.json
     ├── evidence-bindings.jsonl
     ├── source-intervals.json
@@ -953,13 +1009,15 @@ campaigns/<campaign-id>/
     └── storage/
 ```
 
+`campaign-manifest.json` indexes the detached campaign-level ledger and every finalized specimen by relative path, exact size, and SHA-256, but excludes itself. It is written only after admission GC and zero-residual/final-revocation records are complete. The optional outside-host cleanup receipt is stored outside this tree and is never indexed back into the campaign it acknowledges.
+
 ### 14.3 `specimen.json`
 
 The manifest contains:
 
 - schema version, campaign ID, scenario ID, universe, and seed;
 - result and exact failed invariant;
-- a `provenance/` file index containing only relative path, exact byte size, and SHA-256 for every exact copied provenance file shown above; `specimen.json` does not redeclare image, source, build, path, probe, workflow, admission, enrollment, or key claims;
+- the digest of `provenance/index.json`, whose entries contain only relative path, exact byte size, and SHA-256 for scenario-close provenance and exclude the index itself; `specimen.json` does not redeclare provenance claims;
 - cluster, node, kernel, container runtime, cgroup, filesystem, and storage class data;
 - security profile, admitted executor pod/node UID and host-journal identity, Lease UID/holder/transitions, executor terms, pod UIDs, canonical CRI container IDs, boot nonce/public-key bindings, grant states, process PIDs/start times, daemon IDs, module spawn nonces, client epochs, and fencing epochs;
 - fault request, action ID/episode, owner, target, activation evidence, heal evidence, ptrace transcript digest, host-witness attestation, and Chaos Mesh object identity/status;
@@ -969,7 +1027,7 @@ The manifest contains:
 - path, size, and hash entries for captured files other than `specimen.json` and any enclosing index;
 - redaction report.
 
-`specimen.json` never hashes itself and no index inside it or its directory encloses its own hash. After all specimens close, the external runner may create `campaign-manifest.json` to hash finalized specimen bytes and other campaign files; that post-finalization manifest explicitly excludes itself. Provenance files are copied byte-for-byte before indexing, including the exact GitHub API responses and downloaded archive digest rather than reconstructed claims.
+`specimen.json`, per-specimen provenance index, campaign-provenance index, and campaign manifest each exclude themselves and any enclosing index; no mutual hash exists. Per-specimen GC intent is copied before close and contains no specimen hash. Post-close GC completion is campaign-level only. After every specimen, GC completion, final revocation, cleanup, and zero-residual record is durable, the runner finalizes the self-excluding campaign manifest, fsyncs/uploads/verifies it, and only then may clear the active marker as section 7 specifies.
 
 ### 14.4 Snapshot surfaces
 
@@ -1009,7 +1067,7 @@ Only after all six groups match the expected containment manifest may unrelated 
 
 `InfrastructureFailed` is an out-of-band runner state, not merely a controller record. The runner first atomically writes `/var/lib/cortexkit-chaos/host-quarantine.json` outside the cluster, revokes host-witness and container-epoch validity, leaves the active-campaign marker uncleared, and stops all new campaign/universe admission. It then captures available host evidence and performs a runner-owned reset: destroy the ephemeral Blacksmith VM; on the standing dedicated host, stop k3s, remove/recreate the campaign cluster state, and reboot the node; on managed Kubernetes, delete the harness namespace through cluster-admin control, cordon, and recycle the exact node. No in-cluster credential or surviving executor is required. If reset credentials or evidence are unavailable, the host stays quarantined indefinitely rather than running another campaign.
 
-After reset, the runner requires a changed boot/node incarnation where applicable, installs and enrolls a fresh host-witness validity epoch through authenticated host control, and requires its privileged clean-host scan proving no campaign-labeled CRI container, process, cgroup, frozen subtree, namespace mount, loop device, device-mapper target, tc/nftables rule, executor/aimock/old-host-witness process, campaign witness key material, or attached chaos volume remains. The runner copies that witness's signed scan record containing prior failure ID, new boot/node identity, scanned resources, and zero residuals, then revokes its key and stops it through host control before clearing the durable marker and releasing the exclusive chaos lease. Conformance deliberately strands each resource class, removes the in-cluster cleanup path, and proves subsequent campaign admission remains blocked until the out-of-band reset and scan succeed.
+After reset, the runner requires a changed boot/node incarnation where applicable, enrolls a fresh host-witness, and obtains its privileged zero-residual scan over every campaign CRI/process/cgroup/freeze/mount/loop/mapper/network/executor/key/volume class. It appends that scan and final witness revocation to campaign provenance, stops the witness, destroys campaign/executor keys with durable records, completes detached admission GC, finalizes/fsyncs/uploads/verifies the campaign manifest, and only then clears the marker and releases the lease. Crash resume starts from the first unverified phase while the marker remains. Conformance strands each resource class and proves no later campaign enters early.
 
 CI uploads the entire campaign directory with `if: always()`. The soak controller closes each specimen atomically and retains failures, `NotObserved` records, and a bounded sample of passing scenarios under the persistent host path.
 
@@ -1034,9 +1092,9 @@ The standing soak host begins with two universes. Every campaign records the nod
 
 ### 16.1 Protected image release
 
-Protected `.github/workflows/chaos-image-release.yml` is the only promotion path. It measures the harness checkout at `github.sha` without a recursive self-pin, verifies the exact policy bytes, checks every policy-pinned dependency at a full SHA, executes locked toolchains and the reviewed recipe, stages fixed outputs, and emits `source-lock.json` and `artifacts.json` before registry credentials are available. It publishes one `linux/amd64` runtime image, observes manifest/config digests, pulls by manifest digest, logs out, and reruns hashes and fixed probes with no secrets, network, or writable root. It independently pulls and verifies the policy-pinned single-platform pause manifest/config, includes the fixed host-witness binary, applies the exact-source ship gate, hashes chart/capability/scenario/workload inputs, and uploads one immutable GitHub Actions release-bundle artifact containing the post-push release manifest.
+Protected `.github/workflows/chaos-image-release.yml` is the only promotion path. Reviewed policy pins its path/blob digest. Only attempt-one `workflow_dispatch` runs whose head SHA/ref is approved through the protected `chaos-release` environment with required human approval may promote. It measures exact checkouts/policy, builds and stages before credentials, publishes/pulls one `linux/amd64` image, verifies runtime/pause/artifacts/probes, hashes chart plus all allowlisted values/capability/scenario/workload inputs, and uploads one deterministically interpreted release archive.
 
-Promotion fails on any mutable dependency ref, source/policy mismatch, undeclared or symlinked path, recipe/toolchain drift, binary/model/probe mismatch, wrong ELF/platform, runtime or pause OCI index, pullback mismatch, host-witness mismatch, or incomplete workflow/artifact identity. GitHub records the protected run, attempt, successful conclusion, artifact ID, and artifact digest. Failed runs retain diagnostic artifacts but are ineligible for admission. Existing `.github/workflows/e2e.yml` deliberately remains a default-branch/latest-AFT drift and smoke gate; nothing it builds, downloads, caches, or reports can authorize a release.
+Promotion fails on mutable refs, source/policy/workflow-blob/value mismatch, archive ambiguity, wrong artifact/runtime/pause/host-witness bytes, or incomplete GitHub identity/approval. GitHub API records exact run, event, head/ref, attempt, environment deployment/approval, conclusion, artifact ownership, and non-null SHA-256 digest. PR/fork/unapproved/rerun outputs and failed diagnostics are ineligible. Existing `.github/workflows/e2e.yml` deliberately remains a default-branch/latest-AFT drift and smoke gate; nothing it builds, downloads, caches, or reports can authorize a release.
 
 ### 16.2 Nightly Blacksmith
 
@@ -1044,21 +1102,23 @@ The authenticated external runner retrieves the protected GitHub release artifac
 
 Blacksmith must first pass platform conformance proving:
 
-- authenticated GitHub API verification of repository/workflow path/HEAD/run/attempt/conclusion/artifact ID/API digest, exact archive download, cache-byte comparison, and rejection of arbitrary local bundle or release-manifest authority;
-- the exact acyclic raw-byte chain in section 6, including policy-byte binding, nonrecursive harness measurement, and rejection of a baked image digest, self-hash, caller-supplied provenance context, mutable dependency ref, altered serialized bytes, or mismatched pullback manifest;
+- authenticated GitHub verification of exact repo, workflow path plus policy-pinned blob digest, `workflow_dispatch`, attempt one, protected `chaos-release` human approval, allowed head/ref, success, exact artifact ownership, and non-null SHA-256; rejection of PR/fork/unapproved/rerun output;
+- API digest equality over exact archive bytes; rejection of duplicate/case/path-normalization collisions, symlink/absolute/traversal/non-regular/encrypted/unsupported-compression members, bombs/trailing conflicts, or non-single manifest; and proof that manifest-byte mutation changes archive digest;
 - single-platform `linux/amd64` runtime and pause-image publication with exact policy/release repository, manifest, and config digests and rejection of tags, indexes, or platform ambiguity;
-- runner-controlled root installation, byte verification, SSH/local launch, enrollment, key/certificate rotation and revocation of host-witness, plus rejection of witness process/key/boot/validity drift and loss of the containerd/host-control anchor;
-- host-witness-direct containerd/rootfs/`/proc`/cgroup measurement rather than Pod status or image-local reports, with rejection of stale, missing, wrong-campaign/release/policy/node/container/config/pause/path/probe/mount/signature evidence;
+- `--values` acceptance only when bytes equal an authenticated release-bundle allowlisted variant digest; arbitrary caller variants fail;
+- SSH host-key (or inventory-bound local machine) match plus machine-ID/boot-ID/containerd-Node-UID join before host-witness enrollment; rejection of process/key/identity/anchor drift;
+- host-witness-direct containerd/rootfs/`/proc`/cgroup measurement rather than Pod status or image-local reports, with rejection of stale, missing, wrong-campaign/release/policy/node/container/config/pause/path/probe/executable-or-undeclared-mount/signature evidence;
 - probe isolation with no provider credentials, service-account token, writable `/opt`, network, workloads, faults, or serving product spawn;
-- immutable read-only product roots, `noexec` state/evidence mounts, no executable override, epoch admission before any `subc-core` spawn, inherited same-container module admission, and epoch invalidation for container/mount/path/symlink/write/undeclared-exec changes; C10's checker-specific held exec remains proven;
-- separate admitted disposable calibration of threshold, budget, and declared reset window, zero-residual teardown, and runner-created scenario enablement before any campaign workload/fault;
-- runner-provisioned executor key/mTLS credentials, immutable public-fingerprint binding, executor and receiver independent admission checks, and campaign failure on executor death or key drift;
-- external-runner-only creation and post-death/specimen-close GC of digest-named campaign/calibration/scenario/epoch objects, plus denial of every in-cluster create/update/patch/delete;
+- monotonic executable root generation, atomic mutation-participant freeze, final root lease, current-head rechecks at Prepared/duplicate/Delivery/Consumed, fd-bound exec plus `/proc/exe` verification, and kill/quarantine on watcher gaps; declared action-bound noexec storage generations do not revoke executable admission, while undeclared/executable-affecting mounts do;
+- exact phase order and tuples: campaign+key bootstrap; Lease/term; campaign+calibration+calibration-epoch with scenario absent and fixed runner sender/template/term; zero residual; scenario enablement; campaign+scenario+serving epoch;
+- campaign CA/admission-signer SPKI binding in campaign/marker before capabilities; runner-delegation honesty; direct mTLS admission-head/short monotonic lease streams to host-witness/executor/receivers; fail-closed heartbeat loss and stale-capability replay, with wall-clock jumps unable to extend receiver-local monotonic leases;
+- drift ordering conformance: product/mutators frozen -> root generation increment/revocation signed -> runner ledger fsync/broadcast -> every receiver head ack -> revocation acknowledged, with a non-mutation freshness endpoint able only to persist/ack and kill/quarantine when any cut or ack is unprovable;
+- external-runner-only admissions; pre-close per-specimen GC intent without specimen hash; detached post-close campaign GC completion; crash-resume; final-revocation/zero-residual -> campaign manifest fsync/upload verification -> marker-clear order;
 - pinned Chaos Mesh CRDs and daemon operation with the k3s containerd socket;
 - `container-kill` removes every old stack-container PID while the workload container survives;
 - process, container, and pod `InjectionGuardProven` cuts: exact participant stop/freeze, post-cut fsync and target-local incomplete-execution/no-completion or quiescence revalidation, target activation while the cut stays held, verified resume on abort/heal, and no post-cut C12 participant writes;
 - zero-grace PodChaos, host-witness CRI/cgroup death attestation, PVC continuity, and evidence upload;
-- the sole grant CAS graph `AwaitingIncarnationAttestation -> AwaitingSpawnRelease -> ReleaseAuthorized -> Prepared -> Delivered -> Consumed`, including no pre-authorization grant, non-deliverable pending retries that cannot bypass C07, atomic preparation checks, exact duplicate matching, phantom-grant reclamation after death, and rejection of fake, stale, wrong-admission, wrong-term, wrong-pod, or wrong-container grants;
+- the sole grant CAS through Consumed for genesis, calibration, serving, and replacement, with exact phase/head/root/final-lease revalidation at preparation, duplicate, delivery, and consume; C01 `FEN(genesis)` and all replacement graphs prove no pre-Consumed spawn;
 - executor acquisition terms from exact Lease UID/unique holder/transitions, rejection after holder change, and a deliberate dual-executor/force-delete attempt proving the second Pod stays non-Ready, no owner recreates the admitted executor, no effect occurs after identity drift, and the campaign enters external host reset;
 - StressChaos CPU/memory activation, target-local probes, and zero `memory.events.oom_kill` delta through heal for bounded pressure;
 - shared PID visibility without assuming `stackd` is PID 1;
@@ -1067,7 +1127,7 @@ Blacksmith must first pass platform conformance proving:
 - C04's production AFT `read_magic` FIFO gate: unique action-path inode held by the exact AFT PID, route/correlation identity, live response-task delta, absent response, guarded stop, and post-heal FIFO cleanup;
 - supervisor recovery-verb behavior, full black-box reset budget, a `BUD.shared` mixed crash-plus-health cycle that exhausts one counter, and C02T's ordered same-PID probe-miss -> Unresponsive -> causal health-restart chain;
 - C08's complete daemon-log interval, exact action/path/PID binding, first `connection_file` watchdog failure with streak one inside the source-derived interval-plus-jitter-plus-deadline bound, and rejection when `WDG` is missing or points at another stage;
-- `nsenter` store mount visibility, loop and device-mapper cleanup, real `ENOSPC`, measured delay activation, and unaffected evidence I/O;
+- `nsenter` store visibility, separate action-bound storage generation, noexec enforcement, real `ENOSPC`/delay, cleanup, unaffected evidence I/O, and proof C09 storage changes do not revoke executable-root admission;
 - NetworkChaos CR activation plus a blocked target nonce and live control path;
 - chaos-aimock arm/hold/release authorization/delivery behavior, abort from every nonterminal, C12 dead-handler abandonment plus exact-digest replacement delivery, controller restart while Held, per-generation C03/C06/C10 episodes, and crash-window recovery to exactly one of Delivered/Aborted/Abandoned/DeliveryAmbiguous with no redelivery;
 - full federation identity tuple joins and fed-store incarnation/counter continuity across C12 PVC recovery;
@@ -1077,13 +1137,13 @@ Blacksmith must first pass platform conformance proving:
 - controller restart replay for deterministic Kubernetes names, receiver journals, barriers/cuts, fencing grants, repeated subactions, and every failure-cleanup state without duplicate injection;
 - paused-old-holder release after a newer executor acquisition heals an effect, proving executor/receiver high-water rejection prevents reactivation;
 - exhaustive `QuarantineProven` containment, plus campaign-level `InfrastructureFailed` for every missing containment group;
-- out-of-band host quarantine admission: a stale active-campaign marker and stranded CRI/cgroup, frozen subtree, ptrace, mount/loop/device-mapper, network-rule, and executor cases each block the next campaign until runner reset and a signed zero-residual host scan.
+- out-of-band quarantine and finalization: stranded resources block entry; detached campaign provenance/index and every specimen are covered by a self-excluding final manifest; upload digest verification precedes marker clear; an outside-host receipt is not recursively indexed.
 
 These are implementation acceptance tests, not permanent skips. If the runner cannot provide a required primitive, the affected conformance architecture returns to design review. It does not silently downgrade to a green bare-process subset.
 
 ### 16.3 Hetzner soak
 
-The standing Ubuntu 24.04 Hetzner soak host runs k3s with persistent volume roots under the durable CortexKit data path. For each campaign the external runner verifies, installs, enrolls, and later revokes the root host-witness through authenticated SSH. Its address is deployment configuration, not repository documentation. A seeded campaign runs for a configured duration and schedules faults at eligible workload events across the fleet.
+The standing Ubuntu 24.04 Hetzner soak host runs k3s with persistent volume roots under the durable CortexKit data path. For each campaign the external runner verifies the inventory-pinned SSH host key and machine/boot/Node join, then installs, enrolls, and later revokes root host-witness. Its address is deployment configuration, not repository documentation. A seeded campaign runs for a configured duration and schedules faults at eligible workload events across the fleet.
 
 Soak combines:
 
@@ -1097,21 +1157,21 @@ A soak pass requires zero invariant violations. Provider unavailability is not i
 
 ## 17. Security, trust, and containment
 
-Provenance trust is deliberately narrow and sequential: reviewed policy/recipe and protected workflow; authenticated GitHub API run/artifact metadata and digest; release builder only until OCI digest emission; GitHub's authenticated artifact service for exact release-bundle bytes; authenticated external runner and runner-owned state; registry content addressing; authenticated SSH/local root host control plus the local containerd socket; enrolled host-witness processes; and runner-provisioned campaign mTLS and executor generation keys. There is no Sigstore/OIDC dependency. Local manifests/bundles, YAML, tags, default branches, Pod status, image-local output, agents, and controller remain outside this authority chain. Registry identity is measured first from buildx/registry and then by host-witness from containerd; it is never accepted from campaign input or Pod status.
+The authenticated external runner is intentionally the admission trust root; its signature delegates decisions to RBAC-less receivers and is not an independent attestation of itself. Supporting roots are reviewed policy/workflow blob, authenticated GitHub exact-archive digest and approval metadata, release builder until OCI digest, registry addressing, runner-owned state, verified SSH inventory/local root/containerd, enrolled host-witness, and runner-provisioned campaign/executor keys. Campaign CA/admission-signer SPKI hashes are bound into campaign and active marker before delegation and their public bytes are evidence. There is no Sigstore/OIDC. Local inputs, mutable refs, Pod/image output, agents, and controller remain non-authoritative.
 
-Every source, output, runtime, manifest, host-witness, and probe path and every probe argv/timeout comes only from reviewed `chaos/runtime-image.v1.yaml`. Release and host-witness use `lstat` plus `realpath` containment and reject absolute escapes, traversal, symlinks, undeclared IDs, non-regular files, mode mismatches, and any probe override. Serving image roots and `/opt` are read-only; state/evidence mounts are `noexec`; launcher configuration cannot override executable paths. The workflow's profile, target, compiler, and source association are measured protected-execution facts, not cryptographic claims about arbitrary bytes.
+Every source/output/runtime/archive/host/probe path and probe argv/timeout comes only from reviewed policy. Release and host-witness enforce lstat/realpath containment and deterministic archive rules. Image root and `/opt` are read-only; state/evidence mounts are `noexec`; launcher paths are fixed. Executable-root generation covers only executable/root/path invariants. Declared action-bound state-store and noexec mount transformations use separate storage generation and do not revoke execution admission; undeclared or executable-affecting mount drift does. Build associations remain measured facts, not semantic cryptographic proof.
 
 - A privileged in-pod agent is stack-root-equivalent but cannot attest provenance, death, or admission. `stackd` and `subc-core` are trusted only to launch fixed premeasured executables after epoch admission; compromise, path bypass, or undeclared exec by either invalidates that epoch and the campaign. Compromise of an agent, host-witness, executor key, or runner host-control channel invalidates the campaign.
 - External provider credentials exist only in `platform-real`, which has no agent and no shared PID namespace. The Secret is mounted as a restrictive file only into the stack container, never injected through argv or environment. Process and storage profiles use chaos-aimock and never mount it.
 - Provider credentials are ephemeral, referenced by Secret name, and absent from Helm values, repository files, and specimens.
-- The runner provisions the campaign mTLS CA and leaf certificates for controller, executor, agents, stackd, workload receiver, chaos-aimock, and host-witness. Every control request carries exact campaign/release/policy/admission digests, runner-signed admission capabilities and validity epoch, executor acquisition token, action ID, evidence-template and binding-root digests, and request digest and is independently rejected or deduplicated. Host-witness additionally requires its runner enrollment and host-control channel; mTLS alone cannot enroll it. Chaos-aimock's provider port is separate. `stackd` uses a projected audience-bound token plus its ephemeral incarnation signature for grants. NetworkPolicy is defense in depth, never the loopback or admission gate.
+- The runner provisions campaign mTLS identities and maintains a separate direct freshness stream to host-witness, executor, stackd, agent, workload, and aimock. Consumers persist the highest signed admission head and require a directly received unexpired short lease using local monotonic elapsed time; requester-carried freshness and wall time are invalid. Requests carry phase tuple, current head/root/storage generation, capabilities, executor term/token, action/template/binding digests, and request digest. Stream loss or stale replay fails closed. Host-witness enrollment still requires verified host control; mTLS alone cannot enroll it.
 - The controller and effect-executor use separate service accounts. The controller is observation-only except for its Lease. The non-restarting executor alone holds the mutation allowlist and read-only mounted generation key. Neither has wildcard access, `pods/exec`, Secret reads, workload-controller mutation, or node mutation. Host-witness has no Pod, service account, Kubernetes RBAC, or DaemonSet lifecycle.
 
 | Identity | API group | Resource | Verbs | Scope/purpose |
 | --- | --- | --- | --- | --- |
 | controller | `chaos-mesh.org` | `podchaos`, `stresschaos`, `networkchaos` | `get,list,watch` | observe exact chaos namespace |
 | controller | core | `pods`, `pods/status`, `persistentvolumeclaims`, `events` | `get,list,watch` (`pods/status`: `get`) | operational identity/status/evidence observation only; never image provenance |
-| controller | core | digest-named campaign/calibration/scenario/epoch admission `configmaps` | `get` | observe exact external-runner admission objects only |
+| controller | core | digest-named campaign/executor-key/calibration/scenario/epoch admission `configmaps` | `get` | observe exact external-runner admission objects only |
 | controller | `coordination.k8s.io` | `leases` | `create,get,watch,update,patch` | controller leadership lease only |
 | controller | `networking.k8s.io` | `networkpolicies` | `get,list,watch` | quarantine proof only |
 | effect-executor | `chaos-mesh.org` | `podchaos`, `stresschaos`, `networkchaos` | `create,get,list,watch,delete` | exact chaos namespace, journaled effects only |
@@ -1130,9 +1190,9 @@ Every source, output, runtime, manifest, host-witness, and probe path and every 
 | external runner | core, apps, batch, RBAC, networking, storage | exact reviewed chart/namespace/node-reset resources | install/observe/delete as required | out-of-cluster campaign install, evidence, and reset credential; never delegated in cluster |
 | Chaos Mesh controller/daemon | pinned upstream chart groups | chart-declared fault/runtime resources | pinned chart allowlist | dedicated-cluster fault implementation; zero admission-ConfigMap verbs |
 
-Negative-RBAC conformance exercises every in-cluster identity. Only controller and executor receive narrow `get` for exact admission names; all others have zero admission verbs, and every service account is denied admission create/update/patch/delete. Controller and executor are denied Secret reads, `pods/exec`, node mutation, wildcard access, and workload-controller mutation. Kubernetes RBAC scopes executor pod deletion to the chaos namespace; executor policy requires durable `QuarantineRequested` for the exact universe/action. Only the authenticated external runner can create admission objects, and it deletes obsolete epoch objects only after host-witness death proof, specimen close, and durable GC tombstone.
+Negative-RBAC conformance exercises every identity. Only controller/executor receive narrow admission `get`; all service accounts lack admission mutation. The runner alone creates/deletes admissions. Deletion requires host-witness death, pre-close specimen GC intent, specimen close, and detached campaign-level GC completion; no completion record is written back into the specimen.
 - Capability sets, seccomp policy, device access, service-account token mounts, and PID-namespace mode are static per security profile and recorded in the specimen. Pods are recreated when profiles change.
-- Faultable mounts target disposable test state only. Host roots, controller state, and evidence volumes are never fault targets.
+- Fault actions target disposable state stores only. Their declared noexec mount/device transformations and static evidence-mount identity are tracked by storage generation; evidence contents, host roots, and controller state are never fault targets.
 - Chaos Mesh namespace filtering is enabled, and every selector resolves to exact pod names or ordinals before injection. Its containerd-socket DaemonSet is the highest-privilege dependency and is confined to the dedicated chaos cluster.
 - The dedicated chaos cluster is the containment boundary. Compromise of a privileged agent, host-witness, or Chaos Mesh daemon invalidates the campaign; no evidence produced after that compromise can restore trust within the same campaign.
 
@@ -1148,7 +1208,7 @@ The repository does not yet implement this design:
 - Supervised module PIDs, process epochs, durable logs, cgroup state, and Kubernetes state are not exposed by reusable harness objects.
 - Existing client wrappers contain duplicated parsers and fixed timing assumptions that the chaos layer must not copy.
 - No current workflow uploads a complete failure specimen.
-- No current reviewed `runtime-image.v1.yaml`, measured source-lock/artifacts generator, protected GitHub release artifact and API verifier, authenticated external campaign authority, runner-installed host-witness, rooted executor key/CA provisioning, independent runtime measurement, calibration phase, or runner-created admission object exists.
+- No current reviewed runtime policy, deterministic release-archive/approval verifier, measured manifests, external campaign authority, inventory-enrolled host-witness root/storage generations, CA/SPKI binding, admission-head freshness stream, phase admission/calibration, or split campaign/specimen finalizer exists.
 - No current durable effect-executor, symbolic-evidence compiler, injection-cut receiver, or quarantine containment implementation exists.
 - Current `src/aimock-module.ts` and `src/aimock-server.ts` wrappers are stateless and have no action-bound latch, control journal, PVC state, or restart-failure oracle. They do not satisfy sections 5.5, 10.3, 10.6, 10.10, or 10.12.
 
@@ -1163,8 +1223,8 @@ chaos/
 └── runtime-image.v1.yaml # reviewed source/build/path/probe policy
 src/chaos/
 ├── release/             # measured source/artifact and post-push release manifests
-├── campaign-runner/     # GitHub retrieval, campaign binding, host control, and admission
-├── host-witness/        # root host binary for containerd/rootfs/proc/cgroup evidence
+├── campaign-runner/     # GitHub archive/approval verification, host control, admissions, freshness
+├── host-witness/        # root host binary for root/storage generations, containerd/proc evidence
 ├── preflight/           # dedicated no-network probe containers and calibration
 ├── controller/          # admitted persisted scenario state machine
 ├── executor/            # stale-acquisition-fenced Kubernetes effects and generation grants
@@ -1173,7 +1233,7 @@ src/chaos/
 ├── workload/            # deterministic and free-provider drivers
 ├── aimock/              # durable control journal and action-bound response latches
 ├── checkers/            # invariant implementations
-├── specimen/            # append-only event and snapshot writers
+├── specimen/            # scenario-close specimens and detached campaign finalization
 ├── kubernetes/          # Chaos Mesh and pod/PVC client
 └── schema/              # scenario, capability, event, and specimen types
 ```
@@ -1185,28 +1245,28 @@ Existing `Rig`, client parsing, route binding, nonce, cursor replay, and durable
 ### 19.1 Gate and implementation order
 
 1. An Athena council re-audits this revision. Every Critical, High, Medium, and Low provenance/admission finding is closed in design; none is deferred. SUBCONSCIOUS then re-approves corrected invariants and shipped-state mappings, and Oracle closes the authority architecture. No production implementation or cloud credential request precedes those gates.
-2. Implement hand-reviewed `chaos/runtime-image.v1.yaml`, its closed schema, nonrecursive harness measurement at `github.sha`, full-SHA dependency pins, exact pause runtime policy, fixed host/product paths, source-lock/artifact/policy byte joins, containment checks, and negative fixtures.
-3. Implement protected `chaos-image-release.yml` and authenticated GitHub artifact consumption: locked builds, single-platform runtime/pause verification, pullback, isolated probes, exact-source gate, fixed host-witness binary, immutable bundle upload, API run/artifact verification, exact download hashing, cache validation, and rejection of local-manifest authority. Keep `e2e.yml` non-promotable.
-4. Implement runner-owned SSH/local host control, fixed root host-witness installation, per-campaign key/certificate enrollment/rotation/revocation, direct containerd/rootfs/`/proc`/cgroup measurement, campaign CA, executor generation-key provisioning, active marker, admissions, GC tombstones, and quarantine.
-5. Implement dedicated no-network probe containers, immutable container-epoch admission before any serving product spawn, same-container process evidence without per-PID admission, disposable admitted calibration with declared reset window and zero-residual teardown, and final scenario enablement.
-6. Implement executor/receiver independent admission checks and the sole `AwaitingIncarnationAttestation -> AwaitingSpawnRelease -> ReleaseAuthorized -> Prepared -> Delivered -> Consumed` CAS graph before the admitted scenario controller, evidence compiler, fault receivers, checkers, and specimens.
+2. Implement reviewed policy with workflow blob digest, full-SHA dependencies, allowlisted values, deterministic archive schema, fixed runtime/pause/host/product paths, nonrecursive source joins, and negative fixtures.
+3. Implement attempt-one approved-environment release and API verification of repo/workflow blob/event/ref/approval/artifact, exact archive hashing, ambiguity-free extraction, member mutation tests, cache validation, and local-authority rejection.
+4. Implement SSH-inventory/machine/boot/Node identity enrollment, CA/SPKI campaign binding, host-witness root/storage generations, atomic revocation cut, admission-head/freshness streams, phase admissions, detached GC/final manifest, crash-resume, and quarantine.
+5. Implement no-network probes; explicit executor readiness and controller term; phase-exact calibration before enablement; final root lease/fd-bound post-Consumed spawn; inherited process evidence; and independent action-bound storage generation.
+6. Implement executor/receiver head/freshness checks and the sole grant CAS for genesis/calibration/serving/replacement, including C01 `FEN(genesis)`, before controller/checkers and split specimen/campaign evidence.
 7. Run the platform and behavior spikes below. Only after provenance, calibration, one complete single-universe scenario, and all negative admission conformance pass does the chart scale to the two-universe soak baseline.
 
 ### 19.2 Acceptance criteria
 
-1. Golden and mutation tests prove authenticated GitHub API run/artifact response -> API digest -> exact downloaded bundle -> extracted release-manifest bytes, then active marker -> campaign -> release -> OCI plus policy/source-lock/artifacts/chart bytes -> layers. A local bundle/manifest or stale cache cannot replace the API root. No file hashes itself, and changing any serialized byte breaks its binding.
-2. Release tests reject recursive harness pins, mutable dependency refs, dirty/wrong trees, policy drift, undeclared IDs, path escape/traversal/symlink/non-regular files, path/probe overrides, wrong profile/target/toolchain/ELF, fictitious model fields, recipe/pullback mismatch, runtime or pause tag/index/platform/config mismatch, host-witness mismatch, and incomplete GitHub workflow/artifact identity.
-3. Campaign tests prove fixed root host-witness installation through authenticated host control, binary/process/key/boot/validity enrollment, direct containerd/rootfs/`/proc`/cgroup measurement, rotation/revocation, and admission invalidation. Missing, stale, image-local, unsigned, wrong-node/container/campaign/release/policy/pause/path/probe/mount/witness evidence fails closed.
-4. Lifecycle/RBAC tests prove no product loopback endpoint exists before container-epoch admission; read-only `/opt`, `noexec` state/evidence, fixed launcher paths, and epoch invalidation reject writable/symlink/override/mount/container/undeclared-exec changes. Same-container module replacements inherit epoch admission with evidence only. Executor and every receiver independently reject missing/revoked admission, all in-cluster identities have zero admission mutation verbs, and only controller/executor have narrow exact-name `get`.
-5. Specimen tests prove every exact provenance byte listed in section 14—including policy, GitHub responses, bundle, release, chart/values, source-lock/artifacts, campaign/active marker, witness enrollment/revocation, all admissions/capabilities, executor-key binding, runtime reports, GC and applicable quarantine/clean-host records—is copied and indexed only by path/size/hash. `specimen.json` and the post-finalization campaign manifest never hash themselves.
+1. Golden/mutation tests prove approved GitHub run/artifact -> non-null API SHA-256 -> exact archive -> deterministic extraction -> transitively bound members, then campaign/marker with CA/SPKI -> release/OCI/policy/artifacts/chart/values -> layers. Manifest mutation changes archive digest; extracted hash is not called an independent root.
+2. Release tests reject wrong workflow blob/event/ref/approval/attempt/artifact ownership, PR/fork/rerun, null digest, archive ambiguity/bombs, stale cache, caller values, recursive/mutable/dirty source, path/probe/build/runtime/pause/host-witness mismatch, and incomplete identity.
+3. Campaign tests prove SSH-host-key inventory plus machine/boot/Node join, direct host measurement, atomic freeze -> generation/revocation -> runner head fsync/broadcast -> receiver ack ordering, short monotonic freshness expiry, stale replay rejection, and kill/quarantine on cut/watcher/stream gaps.
+4. Lifecycle tests prove exact bootstrap/calibration/serving tuples and order; final root/head lease; full grant CAS through Consumed before fd-bound spawn; `/proc/exe` verification; no stale Prepared duplicate; executable drift revocation; and legal declared noexec storage-generation faults without C09 admission revocation. Executor/receivers independently enforce current phase/head/freshness, and RBAC remains mutation-deny with narrow controller/executor get.
+5. Evidence tests prove per-specimen scenario-close records contain only GC intent without specimen hash; detached campaign provenance contains extraction, CA/signer, full head/revocation, final witness, GC, quarantine/cleanup/zero-residual records; both indexes exclude themselves; final campaign manifest covers campaign ledger/specimens but not itself; upload verification precedes marker clear; crash resume is idempotent.
 6. Blacksmith k3s proves every platform primitive listed in section 16.2, including injection cuts, exact Lease-acquisition/executor-term fencing with no in-campaign executor replacement, thread-group-complete subc-core ptrace coverage, non-leader-worker replacement capture, transparent non-target passthrough, and verified disarm before recovery.
 7. A local single-universe spike proves one complete state machine: external admission, mid-turn module `SIGKILL`, durability barrier, progress-impossible injection cut, final target-local Held/Active/no-completion revalidation, activation while publishers remain stopped, verified resume, honest settlement, in-band heal, original-client recovery, and a symbolic-slot/closed-source durable specimen with exact witness cardinality. A focused C10 spike separately proves trace bootstrap convergence, every automatic generation guard, the optional launch-time traced-launcher hardening, and trace disarm.
-8. A pod-kill spike proves pre-dispatch chaos-aimock arming, held-response controller restart, whole-pod frozen final cut with no post-cut writes, dead-handler abandonment, exact-digest replacement delivery, host-witness death/root evidence, fresh container-epoch admission, and the no-grant-before-`ReleaseAuthorized` executor CAS through `Consumed`. Separate abort-from-Armed/Held/ReleaseAuthorized, every `DeliveryStarted` crash window, and chaos-aimock-restart cases must reach an exact containment terminal, fail closed where ambiguous, preserve the journal, and never redeliver.
-9. An AFT FD spike uses the daemon structured raise log and a real multi-root workload to prove the original low-soft-limit regression.
-10. A storage spike proves mount-namespace entry, real `ENOSPC`, device-mapper delay plus same-mount sync latency, target isolation, cleanup, and evidence-volume separation.
+8. A pod-kill spike proves held-response/cut/death/root evidence, fresh epoch admission/head, and explicit ReleaseAuthorized/Prepared/Delivered/Consumed before replacement spawn. Abort/crash windows preserve exact containment and no redelivery.
+9. An AFT FD spike uses host-witness-signed CRI/runtime soft/hard limits, admitted first-container identity, `FEN(genesis)` through Consumed, daemon raise log, and real multi-root load.
+10. A storage spike proves mount-namespace entry, action-bound storage generation, noexec, real `ENOSPC`/delay, target isolation, executable admission continuity, cleanup, and evidence separation.
 11. A controller-restart suite interrupts deterministic Kubernetes creates/deletes, executor acquisition advancement, receiver-journal actions, every generation-grant state, injection guards, C12 barriers, repeated subactions, and every success/failure-cleanup state. It releases paused old holders after a newer acquisition heals, proves identity-safe adoption/deletion or `QuarantineProven` without reinjection, and forces each missing quarantine group plus snapshot/evidence/finalization failure to its declared campaign or scenario terminal. A separate executor-failure suite proves there is no replacement/replay path: exit, force deletion, API ambiguity, lock loss, or a second-Pod attempt stops the campaign, writes the external host marker, and blocks admission until runner reset/scan.
-12. Compromise or identity drift of stackd/subc-core, privileged agent, host-witness, executor key, runner host-control channel, or runtime evidence invalidates the campaign; no in-cluster hint can restore trust. Checker/scenario mandatory sets and no-retry semantics remain unchanged.
-13. Calibration tests prove only manifest-declared supervisor threshold/budget/reset-window actions run in the separately stored admitted universe, teardown reaches zero residuals before scenario enablement, and drift blocks all scenarios. C01 separately proves low-limit intent persistence, stackd-only container-root attestation, epoch admission, grant release, and only then non-retroactive low-limit product boot.
+12. Compromise or identity drift of stackd/subc-core, privileged agent, host-witness, executor key, runner host-control channel, or runtime evidence invalidates the campaign; no in-cluster hint can restore trust. Checker/scenario mandatory sets remain unchanged except the explicit C01 `FEN(genesis)` addition; no-retry semantics remain unchanged.
+13. Calibration tests prove only manifest-declared supervisor threshold/budget/reset-window actions run in the separately stored admitted universe, teardown reaches zero residuals before scenario enablement, and drift blocks all scenarios. C01 separately proves low-limit intent, host-witness CRI/runtime/root attestation, epoch admission, full grant through Consumed, and only then non-retroactive product boot.
 
 ## 20. Platform references
 
