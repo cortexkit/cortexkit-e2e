@@ -1,0 +1,106 @@
+name: Chaos foundation
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/chaos-foundation.yml"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "bun.lock"
+      - "package.json"
+      - "rust-toolchain.toml"
+      - "chaos/**"
+      - "fixtures/chaos-wire/**"
+      - "native/chaos-wire/**"
+      - "scripts/compile-chaos-manifest.ts"
+      - "src/chaos/provenance.ts"
+      - "src/chaos/schema.ts"
+      - "src/chaos/schema/**"
+      - "tests/chaos/provenance.test.ts"
+      - "tests/chaos/schema.test.ts"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chaos-foundation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  foundation:
+    name: Provenance, schema, and wire foundation
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout cortexkit-e2e
+        uses: actions/checkout@v5
+        with:
+          path: cortexkit-e2e
+
+      # The installation is restricted to source repositories needed by campaign provenance.
+      # Fork pull requests cannot access the App secrets and therefore never enter this job.
+      - name: Mint private source read token
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.CK_CI_APP_ID }}
+          private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
+          owner: cortexkit
+          repositories: subconscious,broca,synapse,subc-federation
+
+      - name: Prove private repository access
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          for repository in subconscious broca synapse subc-federation; do
+            gh api "repos/cortexkit/${repository}" --jq '.full_name' >/dev/null
+          done
+
+      - name: Checkout TypeScript client dependency
+        uses: actions/checkout@v5
+        with:
+          repository: cortexkit/subconscious
+          path: subconscious
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Set up Bun 1.4.0
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
+
+      - name: Set up Rust 1.96.0
+        uses: dtolnay/rust-toolchain@1.96.0
+        with:
+          components: clippy,rustfmt
+
+      - name: Build TypeScript client dependency
+        working-directory: subconscious/clients/subc-client
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Install locked dependencies
+        working-directory: cortexkit-e2e
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Type-check foundation
+        working-directory: cortexkit-e2e
+        run: bun run typecheck
+
+      - name: Test TypeScript schemas and provenance
+        working-directory: cortexkit-e2e
+        run: bun test tests/chaos/schema.test.ts tests/chaos/provenance.test.ts
+
+      - name: Check Rust formatting
+        working-directory: cortexkit-e2e
+        run: cargo fmt --check
+
+      - name: Lint Rust wire crate
+        working-directory: cortexkit-e2e
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test Rust wire crate
+        working-directory: cortexkit-e2e
+        run: cargo test --workspace

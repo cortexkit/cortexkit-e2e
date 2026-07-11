@@ -1,0 +1,52 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cortexkit.dev/chaos/platform-dependencies.v1.schema.json",
+  "title": "Pinned chaos platform dependencies v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "k3s", "chaosMesh", "requiredCampaignInputs"],
+  "properties": {
+    "schemaVersion": { "const": "chaos.platform-dependencies/v1" },
+    "k3s": {
+      "type": "object", "additionalProperties": false, "required": ["version", "kubernetesVersion", "releaseUrl"],
+      "properties": {
+        "version": { "type": "string", "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+\\+k3s[0-9]+$" },
+        "kubernetesVersion": { "type": "string", "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$" },
+        "releaseUrl": { "type": "string", "pattern": "^https://" }
+      }
+    },
+    "chaosMesh": {
+      "type": "object", "additionalProperties": false, "required": ["version", "releaseUrl", "compatibilityUrl", "chart", "images"],
+      "properties": {
+        "version": { "type": "string", "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$" },
+        "releaseUrl": { "type": "string", "pattern": "^https://" },
+        "compatibilityUrl": { "type": "string", "pattern": "^https://" },
+        "chart": {
+          "type": "object", "additionalProperties": false, "required": ["repository", "name", "version", "archiveUrl", "sha256", "indexUrl"],
+          "properties": {
+            "repository": { "type": "string", "pattern": "^https://" },
+            "name": { "const": "chaos-mesh" },
+            "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+            "archiveUrl": { "type": "string", "pattern": "^https://" },
+            "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "indexUrl": { "type": "string", "pattern": "^https://" }
+          }
+        },
+        "images": {
+          "type": "array", "minItems": 4,
+          "items": { "type": "object", "additionalProperties": false, "required": ["component", "repository", "releaseTag", "digest", "sourceUrl"], "properties": {
+            "component": { "type": "string", "minLength": 1 },
+            "repository": { "type": "string", "pattern": "^ghcr\\.io/" },
+            "releaseTag": { "type": "string", "minLength": 1 },
+            "digest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+            "sourceUrl": { "type": "string", "pattern": "^https://" }
+          }}
+        }
+      }
+    },
+    "requiredCampaignInputs": {
+      "type": "array", "minItems": 1, "uniqueItems": true,
+      "items": { "enum": ["runtimeImageDigest", "podFailurePauseImage"] }
+    }
+  }
+}

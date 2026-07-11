@@ -1,0 +1,34 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cortexkit.dev/chaos/capability-manifest.v1.schema.json",
+  "title": "Chaos source capability manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "checkers", "capabilities", "scenarios"],
+  "properties": {
+    "schemaVersion": { "const": "chaos.capability-manifest/v1" },
+    "checkers": {
+      "type": "array", "minItems": 1,
+      "items": { "type": "object", "additionalProperties": false, "required": ["id", "positiveEvidence", "rejects"], "properties": {
+        "id": { "enum": ["ACT", "DUR", "DS", "HH", "SET", "ISO", "BUD", "REC", "BYT", "FEN", "FED", "WDG"] },
+        "positiveEvidence": { "type": "string", "minLength": 1 },
+        "rejects": { "type": "string", "minLength": 1 }
+      }}
+    },
+    "capabilities": {
+      "type": "array", "minItems": 1,
+      "items": { "type": "object", "additionalProperties": false, "required": ["id", "requiredPlatformPrimitives"], "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$" },
+        "requiredPlatformPrimitives": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+      }}
+    },
+    "scenarios": {
+      "type": "array", "minItems": 12,
+      "items": { "type": "object", "additionalProperties": false, "required": ["id", "requiredCheckers", "requiredCapabilities"], "properties": {
+        "id": { "type": "string", "pattern": "^C(0[1-9]|1[0-2])$" },
+        "requiredCheckers": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["ACT", "DUR", "DS", "HH", "SET", "ISO", "BUD", "REC", "BYT", "FEN", "FED", "WDG"] } },
+        "requiredCapabilities": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$" } }
+      }}
+    }
+  }
+}

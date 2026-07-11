@@ -3,20 +3,25 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "packageManager": "bun@1.4.0",
   "description": "Cross-module E2E: consumer -> real subc daemon -> real AFT module -> LLM",
   "scripts": {
     "test": "bun test --max-concurrency 1",
     "test:chaos:unit": "bun test tests/chaos/evidence.test.ts tests/chaos/aimock.test.ts tests/chaos/preflight.test.ts tests/chaos/runner-wire.test.ts tests/chaos/runner-wal.test.ts tests/chaos/local-c03-template.test.ts",
     "test:chaos:ci": "bun scripts/run-local-chaos-ci.ts",
+    "test:chaos:foundation": "bun test tests/chaos/schema.test.ts tests/chaos/provenance.test.ts && cargo test --workspace",
+    "chaos:compile-manifest": "bun scripts/compile-chaos-manifest.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@cortexkit/subc-client": "file:../subconscious/clients/subc-client"
+    "@cortexkit/subc-client": "file:../subconscious/clients/subc-client",
+    "ajv": "8.17.1",
+    "yaml": "2.8.1"
   },
   "devDependencies": {
-    "@copilotkit/aimock": "^1.32.0",
-    "@types/bun": "latest",
-    "@types/node": "^22.0.0",
-    "typescript": "^5.6.0"
+    "@copilotkit/aimock": "1.32.0",
+    "@types/bun": "1.3.14",
+    "@types/node": "22.20.0",
+    "typescript": "5.9.3"
   }
 }

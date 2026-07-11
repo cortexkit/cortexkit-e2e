@@ -1,0 +1,18 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cortexkit.dev/chaos/receiver-attestation.v1.schema.json",
+  "title": "Chaos receiver attestation v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "actionId", "receiverId", "receiverIncarnation", "requestSha256", "resultSha256", "status", "observedAtMonotonicNs"],
+  "properties": {
+    "schemaVersion": { "const": "chaos.receiver-attestation/v1" },
+    "actionId": { "type": "string", "minLength": 1 },
+    "receiverId": { "type": "string", "minLength": 1 },
+    "receiverIncarnation": { "type": "string", "minLength": 1 },
+    "requestSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "resultSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "status": { "enum": ["Accepted", "Activated", "Healed", "Rejected"] },
+    "observedAtMonotonicNs": { "type": "integer", "minimum": 0 }
+  }
+}

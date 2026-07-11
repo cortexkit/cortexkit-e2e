@@ -1,0 +1,100 @@
+schemaVersion: chaos.capability-manifest/v1
+checkers:
+  - id: ACT
+    positiveEvidence: Platform status joined to target-local activation evidence.
+    rejects: Missing target-local activation or an identity mismatch.
+  - id: DUR
+    positiveEvidence: Fsynced participant offsets and a progress-impossible injection cut.
+    rejects: Participant drift, post-cut writes, or injection before the guard commit.
+  - id: DS
+    positiveEvidence: One daemon identity serves control requests across the bounded fault interval.
+    rejects: Daemon replacement or loss of the control path.
+  - id: HH
+    positiveEvidence: Current probe cadence or an explicit unknown or terminal lifecycle state.
+    rejects: Stale health presented as current or a terminal process reported live.
+  - id: SET
+    positiveEvidence: Every intent has one terminal classification and reconciled effects.
+    rejects: Missing or duplicate terminals and effects incompatible with results.
+  - id: ISO
+    positiveEvidence: A neighbor operation completes with an unchanged process and store identity.
+    rejects: Neighbor restart, fault, or bypass.
+  - id: BUD
+    positiveEvidence: Causal spawn epochs and health restarts remain within the shipped budget.
+    rejects: Extra, reordered, or wrong-cause restart evidence.
+  - id: REC
+    positiveEvidence: The surviving original client completes fresh work after heal.
+    rejects: Replacement-client recovery except for whole-pod death.
+  - id: BYT
+    positiveEvidence: Request, result, and effect digests agree with the stream terminal shape.
+    rejects: Truncated or provider-error bytes relabeled as successful output.
+  - id: FEN
+    positiveEvidence: Executor terms, old-generation death, and the complete grant handshake.
+    rejects: Generation overlap or a stale, wrong-incarnation, or unconsumed grant.
+  - id: FED
+    positiveEvidence: Both ledgers join on origin key, store incarnation, and monotonic sequence.
+    rejects: Missing tuple members, sequence regression, or tuple substitution.
+  - id: WDG
+    positiveEvidence: The first action-bound connection-file failure appears in the closed log interval.
+    rejects: Wrong stage, path, PID, streak, or detection outside the deadline.
+capabilities:
+  - id: process-signals
+    requiredPlatformPrimitives: [pidfd-or-start-time-identity, signal-delivery, procfs]
+  - id: shared-pid-namespace
+    requiredPlatformPrimitives: [share-process-namespace, procfs]
+  - id: chaos-mesh-podchaos
+    requiredPlatformPrimitives: [chaos-mesh-podchaos-crd, containerd-runtime-socket]
+  - id: chaos-mesh-stresschaos
+    requiredPlatformPrimitives: [chaos-mesh-stresschaos-crd, cgroup-v2]
+  - id: chaos-mesh-networkchaos
+    requiredPlatformPrimitives: [chaos-mesh-networkchaos-crd, tc, nftables]
+  - id: ptrace-exit-tracing
+    requiredPlatformPrimitives: [ptrace, seccomp-profile, yama-policy]
+  - id: mount-namespace-storage-faults
+    requiredPlatformPrimitives: [nsenter, loop-device, device-mapper]
+  - id: generation-fencing
+    requiredPlatformPrimitives: [kubernetes-lease-identity, tokenreview, node-witness]
+  - id: federation-two-universe
+    requiredPlatformPrimitives: [two-universe-routing, network-partition-control]
+  - id: cgroup-v2
+    requiredPlatformPrimitives: [cgroup-v2, pressure-stall-information]
+  - id: watchdog-logs
+    requiredPlatformPrimitives: [durable-daemon-log, monotonic-clock]
+  - id: durable-provider-latch
+    requiredPlatformPrimitives: [durable-aimock-journal, held-http-response]
+scenarios:
+  - id: C01
+    requiredCheckers: [ACT, SET, REC, BYT, FEN]
+    requiredCapabilities: [chaos-mesh-podchaos, generation-fencing]
+  - id: C02
+    requiredCheckers: [ACT, SET, REC, BYT, DS, HH, ISO]
+    requiredCapabilities: [process-signals, shared-pid-namespace]
+  - id: C03
+    requiredCheckers: [ACT, DUR, SET, REC, BYT, DS, HH, ISO, BUD]
+    requiredCapabilities: [process-signals, shared-pid-namespace, durable-provider-latch]
+  - id: C04
+    requiredCheckers: [ACT, SET, REC, BYT, DS, HH, ISO, BUD]
+    requiredCapabilities: [process-signals, shared-pid-namespace]
+  - id: C05
+    requiredCheckers: [ACT, SET, REC, BYT, DS, HH, ISO]
+    requiredCapabilities: [process-signals, shared-pid-namespace]
+  - id: C06
+    requiredCheckers: [ACT, SET, REC, BYT]
+    requiredCapabilities: [cgroup-v2, durable-provider-latch]
+  - id: C07
+    requiredCheckers: [ACT, SET, REC, BYT]
+    requiredCapabilities: [mount-namespace-storage-faults]
+  - id: C08
+    requiredCheckers: [ACT, SET, REC, BYT, WDG]
+    requiredCapabilities: [watchdog-logs]
+  - id: C09
+    requiredCheckers: [ACT, SET, REC, BYT]
+    requiredCapabilities: [chaos-mesh-networkchaos]
+  - id: C10
+    requiredCheckers: [ACT, SET, REC, BYT, BUD]
+    requiredCapabilities: [ptrace-exit-tracing, shared-pid-namespace]
+  - id: C11
+    requiredCheckers: [ACT, SET, REC, BYT]
+    requiredCapabilities: [chaos-mesh-stresschaos, cgroup-v2]
+  - id: C12
+    requiredCheckers: [ACT, DUR, SET, REC, BYT, FEN]
+    requiredCapabilities: [chaos-mesh-podchaos, generation-fencing, durable-provider-latch]

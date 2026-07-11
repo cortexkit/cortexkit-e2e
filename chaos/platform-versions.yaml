@@ -1,0 +1,40 @@
+schemaVersion: chaos.platform-dependencies/v1
+k3s:
+  version: v1.35.6+k3s1
+  kubernetesVersion: v1.35.6
+  releaseUrl: https://github.com/k3s-io/k3s/releases/tag/v1.35.6%2Bk3s1
+chaosMesh:
+  version: v2.8.3
+  releaseUrl: https://github.com/chaos-mesh/chaos-mesh/releases/tag/v2.8.3
+  compatibilityUrl: https://chaos-mesh.org/supported-releases/
+  chart:
+    repository: https://charts.chaos-mesh.org
+    name: chaos-mesh
+    version: 2.8.3
+    archiveUrl: https://charts.chaos-mesh.org/chaos-mesh-2.8.3.tgz
+    sha256: c96a2d6490c1fbb0693e18b04e2ab6f60ca45046c64e98ca774f72ac1eaf2a47
+    indexUrl: https://charts.chaos-mesh.org/index.yaml
+  images:
+    - component: controller-manager
+      repository: ghcr.io/chaos-mesh/chaos-mesh
+      releaseTag: v2.8.3
+      digest: sha256:bdb31f3121a2979361c2a12cfb2a7845b7e66dc7589dcde5f9457473b50c707f
+      sourceUrl: https://github.com/orgs/chaos-mesh/packages/container/chaos-mesh/versions
+    - component: daemon
+      repository: ghcr.io/chaos-mesh/chaos-daemon
+      releaseTag: v2.8.3
+      digest: sha256:69b1d3c09cfa58df94f5be7e498591f88f5007f6d22ebeeeda1731cb37acd377
+      sourceUrl: https://github.com/orgs/chaos-mesh/packages/container/chaos-daemon/versions
+    - component: dashboard
+      repository: ghcr.io/chaos-mesh/chaos-dashboard
+      releaseTag: v2.8.3
+      digest: sha256:aac2c7c5f88d9e84bc3b59157919d00ade8b3fba7fee91b8d47934f82b0078aa
+      sourceUrl: https://github.com/orgs/chaos-mesh/packages/container/chaos-dashboard/versions
+    - component: dns-server
+      repository: ghcr.io/chaos-mesh/chaos-coredns
+      releaseTag: v0.2.8
+      digest: sha256:38bfdf5e37749a097873d226351013c34ba74174a8ddcfbe2871ec952af2d7b3
+      sourceUrl: https://github.com/orgs/chaos-mesh/packages/container/chaos-coredns/versions
+requiredCampaignInputs:
+  - runtimeImageDigest
+  - podFailurePauseImage

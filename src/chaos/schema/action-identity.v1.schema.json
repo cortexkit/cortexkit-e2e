@@ -1,0 +1,20 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cortexkit.dev/chaos/action-identity.v1.schema.json",
+  "title": "Chaos action identity v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "campaignId", "scenarioId", "actionId", "executorTerm", "universe", "target", "evidenceTemplateSha256", "bindingRootSha256", "requestSha256"],
+  "properties": {
+    "schemaVersion": { "const": "chaos.action-identity/v1" },
+    "campaignId": { "type": "string", "minLength": 1 },
+    "scenarioId": { "type": "string", "minLength": 1 },
+    "actionId": { "type": "string", "minLength": 1 },
+    "executorTerm": { "type": "integer", "minimum": 1 },
+    "universe": { "type": "integer", "minimum": 0 },
+    "target": { "type": "string", "minLength": 1 },
+    "evidenceTemplateSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "bindingRootSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "requestSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+  }
+}

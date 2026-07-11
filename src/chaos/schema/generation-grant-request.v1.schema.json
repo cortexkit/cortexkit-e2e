@@ -1,0 +1,18 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cortexkit.dev/chaos/generation-grant-request.v1.schema.json",
+  "title": "Generation grant request v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "campaignId", "universe", "podUid", "containerId", "bootNonce", "publicKey", "executorTerm"],
+  "properties": {
+    "schemaVersion": { "const": "chaos.generation-grant-request/v1" },
+    "campaignId": { "type": "string", "minLength": 1 },
+    "universe": { "type": "integer", "minimum": 0 },
+    "podUid": { "type": "string", "minLength": 1 },
+    "containerId": { "type": "string", "minLength": 1 },
+    "bootNonce": { "type": "string", "minLength": 16 },
+    "publicKey": { "type": "string", "minLength": 16 },
+    "executorTerm": { "type": "integer", "minimum": 1 }
+  }
+}

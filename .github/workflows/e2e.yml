@@ -144,10 +144,10 @@ jobs:
           chmod +x aft-bin
           ls -l aft-bin
 
-      - name: Set up Bun
+      - name: Set up Bun 1.4.0
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: 1.4.0
 
       # The file dependency exports dist/. Build it before Bun snapshots the package into
       # node_modules, otherwise a fresh runner can install source-only files and fail before
@@ -162,7 +162,7 @@ jobs:
       # @copilotkit/aimock devDep (the mock LLM server the suite boots).
       - name: Install dependencies
         working-directory: cortexkit-e2e
-        run: bun install
+        run: bun install --frozen-lockfile
 
       # CKE2E_REQUIRE_BINS=1 turns a missing spine binary into a LOUD failure instead of a
       # clean skip — so a build-step misconfiguration can never silently green this gate

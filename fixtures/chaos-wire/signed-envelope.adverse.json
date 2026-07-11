@@ -1,0 +1,92 @@
+[
+  {
+    "name": "lower protocol version",
+    "errorContains": "protocolVersion",
+    "envelope": {
+      "schemaVersion": "chaos.signed-control-envelope/v1",
+      "protocolVersion": 0,
+      "payloadType": "action-identity",
+      "payloadBase64": "eyJhY3Rpb24iOiJmcmVlemUiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEifQ==",
+      "payloadSha256": "f49dad377746d6f1a070c458a783e5e57d81b4b6b8403c10a3a377d383953f94",
+      "keyId": "fixture-key-1",
+      "signatureBase64": "c2lnbmF0dXJl"
+    }
+  },
+  {
+    "name": "unknown protocol version",
+    "errorContains": "protocolVersion",
+    "envelope": {
+      "schemaVersion": "chaos.signed-control-envelope/v1",
+      "protocolVersion": 2,
+      "payloadType": "action-identity",
+      "payloadBase64": "eyJhY3Rpb24iOiJmcmVlemUiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEifQ==",
+      "payloadSha256": "f49dad377746d6f1a070c458a783e5e57d81b4b6b8403c10a3a377d383953f94",
+      "keyId": "fixture-key-1",
+      "signatureBase64": "c2lnbmF0dXJl"
+    }
+  },
+  {
+    "name": "unknown schema version",
+    "errorContains": "schemaVersion",
+    "envelope": {
+      "schemaVersion": "chaos.signed-control-envelope/v2",
+      "protocolVersion": 1,
+      "payloadType": "action-identity",
+      "payloadBase64": "eyJhY3Rpb24iOiJmcmVlemUiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEifQ==",
+      "payloadSha256": "f49dad377746d6f1a070c458a783e5e57d81b4b6b8403c10a3a377d383953f94",
+      "keyId": "fixture-key-1",
+      "signatureBase64": "c2lnbmF0dXJl"
+    }
+  },
+  {
+    "name": "payload digest mismatch",
+    "errorContains": "digest mismatch",
+    "envelope": {
+      "schemaVersion": "chaos.signed-control-envelope/v1",
+      "protocolVersion": 1,
+      "payloadType": "action-identity",
+      "payloadBase64": "eyJhY3Rpb24iOiJmcmVlemUiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEifQ==",
+      "payloadSha256": "049dad377746d6f1a070c458a783e5e57d81b4b6b8403c10a3a377d383953f94",
+      "keyId": "fixture-key-1",
+      "signatureBase64": "c2lnbmF0dXJl"
+    }
+  },
+  {
+    "name": "malformed payload base64",
+    "errorContains": "payloadBase64",
+    "envelope": {
+      "schemaVersion": "chaos.signed-control-envelope/v1",
+      "protocolVersion": 1,
+      "payloadType": "action-identity",
+      "payloadBase64": "not-base64!",
+      "payloadSha256": "f49dad377746d6f1a070c458a783e5e57d81b4b6b8403c10a3a377d383953f94",
+      "keyId": "fixture-key-1",
+      "signatureBase64": "c2lnbmF0dXJl"
+    }
+  },
+  {
+    "name": "malformed digest",
+    "errorContains": "payloadSha256",
+    "envelope": {
+      "schemaVersion": "chaos.signed-control-envelope/v1",
+      "protocolVersion": 1,
+      "payloadType": "action-identity",
+      "payloadBase64": "eyJhY3Rpb24iOiJmcmVlemUiLCJhY3Rpb25JZCI6ImFjdGlvbi0wMDEifQ==",
+      "payloadSha256": "f49dad",
+      "keyId": "fixture-key-1",
+      "signatureBase64": "c2lnbmF0dXJl"
+    }
+  },
+  {
+    "name": "missing exact payload bytes",
+    "errorContains": "payloadBase64",
+    "envelope": {
+      "schemaVersion": "chaos.signed-control-envelope/v1",
+      "protocolVersion": 1,
+      "payloadType": "action-identity",
+      "payloadSha256": "f49dad377746d6f1a070c458a783e5e57d81b4b6b8403c10a3a377d383953f94",
+      "keyId": "fixture-key-1",
+      "signatureBase64": "c2lnbmF0dXJl"
+    }
+  }
+]
