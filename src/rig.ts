@@ -40,8 +40,6 @@ export interface RigOptions {
   port?: number;
   /** Keep the isolated rig directory when startup fails so a conformance specimen can capture it. */
   preserveOnFailure?: boolean;
-  /** Put the daemon and supervised modules in a dedicated POSIX process group. */
-  isolatedProcessGroup?: boolean;
 }
 
 interface RigStartupLease {
@@ -75,8 +73,9 @@ export class RigStartError extends Error {
   constructor(
     message: string,
     readonly rig: Rig,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = "RigStartError";
   }
 
@@ -97,9 +96,13 @@ export class Rig {
     /** Isolated XDG_CONFIG_HOME — AFT reads its user CortexKit config from here. */
     readonly configHome: string,
     private readonly stderrRef: { value: string },
+    private readonly childErrorRef: { value?: Error },
     private readonly stderrClosed: Promise<void>,
+    private readonly processClosed: Promise<void>,
     readonly processGroupId?: number,
   ) {}
+
+  private stopPromise?: Promise<void>;
 
   /**
    * Path to the user-tier CortexKit AFT config AFT actually reads
@@ -133,6 +136,9 @@ export class Rig {
   }
 
   static async start(opts: RigOptions): Promise<Rig> {
+    if (process.platform === "win32") {
+      throw new Error("Rig requires POSIX process-group containment and is not supported on Windows");
+    }
     const subcCore = subcCoreBin();
     if (!existsSync(subcCore)) {
       throw new Error(
@@ -200,20 +206,25 @@ export class Rig {
         SUBC_PORT: String(opts.port ?? 0),
         RUST_LOG: process.env.RUST_LOG ?? "info",
       },
-      stdio: ["ignore", "ignore", "pipe"],
-        detached: opts.isolatedProcessGroup === true,
+        stdio: ["ignore", "ignore", "pipe"],
+        detached: true,
       });
     } catch (error) {
       startupLease.release();
       throw error;
     }
     const stderrRef = { value: "" };
+    const childErrorRef: { value?: Error } = {};
+    child.once("error", (error) => {
+      childErrorRef.value = error;
+    });
     child.stderr?.on("data", (c: Buffer) => {
       stderrRef.value += c.toString();
     });
     const stderrClosed = child.stderr
       ? new Promise<void>((resolve) => child.stderr!.once("close", () => resolve()))
       : Promise.resolve();
+    const processClosed = new Promise<void>((resolve) => child.once("close", () => resolve()));
 
     const rig = new Rig(
       child,
@@ -221,8 +232,10 @@ export class Rig {
       connectionFile,
       configHome,
       stderrRef,
+      childErrorRef,
       stderrClosed,
-      opts.isolatedProcessGroup ? child.pid : undefined,
+      processClosed,
+      child.pid,
     );
     try {
       await rig.waitForConnectionFile(10_000);
@@ -238,15 +251,23 @@ export class Rig {
         20_000,
       );
     } catch (err) {
-      const message = `${(err as Error).message}\n--- daemon stderr ---\n${stderrRef.value}`;
-      if (opts.preserveOnFailure) {
-        rig.stop({ removeFiles: false });
-        startupLease.release();
-        throw new RigStartError(`${message}\nrig preserved at ${rig.dir}`, rig);
+      const startupError = err instanceof Error ? err : new Error(String(err));
+      let cleanupError: Error | undefined;
+      try {
+        await rig.stop({ removeFiles: !opts.preserveOnFailure });
+      } catch (error) {
+        cleanupError = error as Error;
       }
-      rig.stop();
       startupLease.release();
-      throw new Error(message);
+      const message = `${startupError.message}\n--- daemon stderr ---\n${stderrRef.value}`;
+      const completeMessage = cleanupError ? `${message}\n--- cleanup error ---\n${cleanupError.message}` : message;
+      const cause = cleanupError
+        ? new AggregateError([startupError, cleanupError], "rig startup and cleanup both failed")
+        : startupError;
+      if (opts.preserveOnFailure) {
+        throw new RigStartError(`${completeMessage}\nrig preserved at ${rig.dir}`, rig, { cause });
+      }
+      throw new Error(completeMessage, { cause });
     }
     startupLease.release();
     return rig;
@@ -255,6 +276,7 @@ export class Rig {
   private async waitForConnectionFile(timeoutMs: number): Promise<void> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
+      if (this.childErrorRef.value) throw this.childErrorRef.value;
       if (existsSync(this.connectionFile)) return;
       if (this.child.exitCode !== null) {
         throw new Error(`daemon exited (code ${this.child.exitCode}) before publishing connection file`);
@@ -277,6 +299,7 @@ export class Rig {
       const deadline = Date.now() + timeoutMs;
       const pending = new Set(moduleIds);
       while (Date.now() < deadline) {
+        if (this.childErrorRef.value) throw this.childErrorRef.value;
         if (this.child.exitCode !== null) {
           throw new Error(`daemon exited (code ${this.child.exitCode}) while waiting for modules to register`);
         }
@@ -298,8 +321,63 @@ export class Rig {
     rmSync(this.dir, { recursive: true, force: true });
   }
 
-  stop(options: { removeFiles?: boolean } = {}): void {
-    this.child.kill("SIGKILL");
-    if (options.removeFiles !== false) this.removeFiles();
+  async stop(options: { removeFiles?: boolean } = {}): Promise<void> {
+    this.stopPromise ??= this.terminateProcessTree();
+    await this.stopPromise;
+    if (options.removeFiles !== false && existsSync(this.dir)) this.removeFiles();
+  }
+
+  private async terminateProcessTree(timeoutMs = 5_000): Promise<void> {
+    const pid = this.child.pid;
+    const deadline = Date.now() + timeoutMs;
+    if (pid === undefined) {
+      await this.waitWithinDeadline(this.processClosed, deadline, "subc-core spawn failure did not close");
+      await this.waitWithinDeadline(this.stderrClosed, deadline, "subc-core spawn failure stderr did not close");
+      return;
+    }
+    if (this.processGroupId !== undefined) {
+      try {
+        process.kill(-this.processGroupId, "SIGKILL");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
+    } else {
+      this.child.kill("SIGKILL");
+    }
+
+    await this.waitWithinDeadline(this.processClosed, deadline, `subc-core ${pid} did not exit`);
+    if (this.processGroupId !== undefined) {
+      while (this.processGroupExists(this.processGroupId)) {
+        if (Date.now() >= deadline) {
+          throw new Error(
+            `subc-core process group ${this.processGroupId} remained alive after teardown; rig retained at ${this.dir}`,
+          );
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    }
+    await this.waitWithinDeadline(this.stderrClosed, deadline, `subc-core ${pid} stderr did not close`);
+  }
+
+  private processGroupExists(processGroupId: number): boolean {
+    try {
+      process.kill(-processGroupId, 0);
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ESRCH") return false;
+      if (code === "EPERM") return true;
+      throw error;
+    }
+  }
+  private async waitWithinDeadline<T>(promise: Promise<T>, deadline: number, message: string): Promise<T> {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error(`${message}; rig retained at ${this.dir}`);
+    return Promise.race([
+      promise,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`${message} within 5000ms; rig retained at ${this.dir}`)), remaining),
+      ),
+    ]);
   }
 }

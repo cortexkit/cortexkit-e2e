@@ -25,6 +25,7 @@ import { SubcClient } from "@cortexkit/subc-client";
 import { Rig } from "../src/rig.js";
 import { routeOpenWithRetry } from "../src/route.js";
 import { aftBin, binExists } from "../src/bin.js";
+import { settleCleanup } from './helpers/cleanup.js';
 
 const AFT_BIN = aftBin();
 const available = binExists(AFT_BIN);
@@ -66,11 +67,9 @@ describe.if(available)("AFT config trust: per-tier file, harness-independent", (
     rmSync(rig.userAftConfigPath, { force: true });
   });
 
-  afterAll(() => {
-    client?.close();
-    rig?.stop();
-    server?.stop(true);
-    for (const r of roots) rmSync(r, { recursive: true, force: true });
+  afterAll(async () => {
+    await settleCleanup([() => client?.close(), () => rig?.stop(), () => server?.stop(true)]);
+    for (const root of roots) rmSync(root, { recursive: true, force: true });
   });
 
   // Each scenario uses a FRESH root: AFT caches resolved config per-root, so a

@@ -33,6 +33,7 @@ import { join } from "node:path";
 import { Rig, subcCoreBin } from "../src/rig.js";
 import { startMultiTurnReadMock, type ModuleMockHandle } from "../src/aimock-module.js";
 import { aftBin, binExists, brocaContract } from "../src/bin.js";
+import { settleCleanup } from './helpers/cleanup.js';
 
 const MC_MODULE =
   process.env.MC_MODULE_BIN ??
@@ -169,8 +170,7 @@ describe.if(available)(`transform spine: ${RUNNER.moduleId} + magic-context over
   }, 60_000);
 
   afterAll(async () => {
-    await mock?.stop();
-    rig?.stop();
+    await settleCleanup([() => mock?.stop(), () => rig?.stop()]);
     if (projectRoot) rmSync(projectRoot, { recursive: true, force: true });
   });
 

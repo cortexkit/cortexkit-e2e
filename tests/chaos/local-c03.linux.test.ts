@@ -466,7 +466,6 @@ describe.if(available)("local Linux chaos spike C03", () => {
       rig = await Rig.start({
         tag,
         preserveOnFailure: true,
-        isolatedProcessGroup: true,
         modules: [
           { moduleId: "aft", program: aftBin() },
           { moduleId: runner.moduleId, program: runner.moduleBin, env: runnerEnv },

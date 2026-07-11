@@ -25,6 +25,7 @@ import { join } from "node:path";
 import { Rig, subcCoreBin } from "../src/rig.js";
 import { startMultiTurnReadMock, type ModuleMockHandle } from "../src/aimock-module.js";
 import { aftBin, binExists, brocaContract } from "../src/bin.js";
+import { settleCleanup } from './helpers/cleanup.js';
 
 const AFT_BIN = aftBin();
 const RUNNER = brocaContract();
@@ -159,8 +160,7 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
   }, 60_000);
 
   afterAll(async () => {
-    await mock?.stop();
-    rig?.stop();
+    await settleCleanup([() => mock?.stop(), () => rig?.stop()]);
     if (projectRoot) rmSync(projectRoot, { recursive: true, force: true });
   });
 
@@ -393,8 +393,7 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
         "both episodes' real tool results reconstruct from the WAL",
       ).toBe(2);
     } finally {
-      await ttlMock.stop();
-      ttlRig.stop();
+      await settleCleanup([() => ttlMock.stop(), () => ttlRig.stop()]);
       rmSync(ttlRoot, { recursive: true, force: true });
     }
   }, 60_000);

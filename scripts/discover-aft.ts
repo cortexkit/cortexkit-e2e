@@ -30,5 +30,5 @@ try {
   console.log(JSON.stringify(catalog, null, 2));
 } finally {
   client.close();
-  rig.stop();
+  await rig.stop();
 }

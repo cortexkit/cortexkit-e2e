@@ -25,6 +25,7 @@ import { join } from "node:path";
 import { Rig } from "../src/rig.js";
 import { startReadToolMock, type AimockHandle } from "../src/aimock-server.js";
 import { aftBin, binExists, brocaContract } from "../src/bin.js";
+import { settleCleanup } from './helpers/cleanup.js';
 
 const AFT_BIN = aftBin();
 const RUNNER = brocaContract();
@@ -95,8 +96,7 @@ describe.if(available)("M2: agentic loop through real subc + real AFT", () => {
   }, 60_000);
 
   afterAll(async () => {
-    await mock?.stop();
-    rig?.stop();
+    await settleCleanup([() => mock?.stop(), () => rig?.stop()]);
     if (projectRoot) rmSync(projectRoot, { recursive: true, force: true });
   });
 

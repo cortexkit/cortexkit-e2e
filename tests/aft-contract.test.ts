@@ -19,6 +19,7 @@ import { SubcClient } from "@cortexkit/subc-client";
 import { Rig } from "../src/rig.js";
 import { routeOpenWithRetry } from "../src/route.js";
 import { aftBin, binExists } from "../src/bin.js";
+import { settleCleanup } from './helpers/cleanup.js';
 
 const AFT_BIN = aftBin();
 const available = binExists(AFT_BIN);
@@ -73,9 +74,8 @@ describe.if(available)("real AFT #294 contract through subc", () => {
     );
   }, 30_000);
 
-  afterAll(() => {
-    client?.close();
-    rig?.stop();
+  afterAll(async () => {
+    await settleCleanup([() => client?.close(), () => rig?.stop()]);
     if (projectRoot) rmSync(projectRoot, { recursive: true, force: true });
   });
 
