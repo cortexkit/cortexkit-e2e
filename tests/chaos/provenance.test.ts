@@ -9,6 +9,7 @@ import {
   verifyArtifactManifest,
   type ProvenanceContext,
 } from "../../src/chaos/provenance.js";
+import { validateVersionedDocument } from "../../src/chaos/schema.js";
 
 const roots: string[] = [];
 const SHA = "a".repeat(40);
@@ -277,18 +278,46 @@ describe("artifact provenance compiler", () => {
       `${REPOSITORY},${revision},${root}`,
     ], { cwd: process.cwd() });
     expect(result.exitCode).toBe(0);
-    const recorded = JSON.parse(readFileSync(outputPath, "utf8")) as { sourceCheckouts: Array<{ observedRevision: { value: string } }> };
-    expect(recorded.sourceCheckouts[0]?.observedRevision.value).toBe(revision);
+    const recorded = JSON.parse(readFileSync(outputPath, "utf8")) as unknown;
+    const validated = validateVersionedDocument(recorded, "chaos.checkout-record/v1");
+    const checkouts = validated.checkouts as Array<{ expectedGitSha: string; observedGitSha: string }>;
+    expect(checkouts[0]).toMatchObject({ expectedGitSha: revision, observedGitSha: revision });
 
-    const invalid = Bun.spawnSync([
+    const invoke = (output: string, ...specifications: string[]) => Bun.spawnSync([
       "bun",
       "scripts/record-checkout-provenance.ts",
-      join(root, "invalid.json"),
-      `${REPOSITORY},main,${root}`,
+      output,
+      ...specifications,
     ], { cwd: process.cwd() });
-    expect(invalid.exitCode).not.toBe(0);
-    expect(invalid.stderr.toString()).toContain("full lowercase Git SHA");
-  }, 20_000);
+
+    const wrongSha = invoke(join(root, "wrong-sha.json"), `${REPOSITORY},${OTHER_SHA},${root}`);
+    expect(wrongSha.exitCode).not.toBe(0);
+    expect(wrongSha.stderr.toString()).toContain("checkout SHA mismatch");
+
+    const malformed = invoke(join(root, "malformed.json"), "not-a-three-field-specification");
+    expect(malformed.exitCode).not.toBe(0);
+    expect(malformed.stderr.toString()).toContain("usage:");
+
+    const duplicateRepository = invoke(
+      join(root, "duplicate-repository.json"),
+      `${REPOSITORY},${revision},${root}`,
+      `${REPOSITORY},${revision},${join(root, "other")}`,
+    );
+    expect(duplicateRepository.exitCode).not.toBe(0);
+    expect(duplicateRepository.stderr.toString()).toContain("duplicate source repository");
+
+    const duplicatePath = invoke(
+      join(root, "duplicate-path.json"),
+      `${REPOSITORY},${revision},${root}`,
+      `https://github.com/cortexkit/other,${revision},${root}`,
+    );
+    expect(duplicatePath.exitCode).not.toBe(0);
+    expect(duplicatePath.stderr.toString()).toContain("duplicate checkout path");
+
+    const collision = invoke(outputPath, `${REPOSITORY},${revision},${root}`);
+    expect(collision.exitCode).not.toBe(0);
+    expect(collision.stderr.toString()).toContain("EEXIST");
+  }, 40_000);
 
   test("runs the production startup CLI against the recorded manifest", () => {
     const root = createRoot();

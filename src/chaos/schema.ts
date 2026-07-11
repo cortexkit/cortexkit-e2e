@@ -25,6 +25,7 @@ const SCHEMA_FILES = {
   "chaos.action-identity/v1": "action-identity.v1.schema.json",
   "chaos.artifact-manifest/v1": "artifact-manifest.v1.schema.json",
   "chaos.campaign-input/v1": "campaign-input.v1.schema.json",
+  "chaos.checkout-record/v1": "checkout-record.v1.schema.json",
   "chaos.capability-manifest/v1": "capability-manifest.v1.schema.json",
   "chaos.generation-grant-request/v1": "generation-grant-request.v1.schema.json",
   "chaos.generation-grant-response/v1": "generation-grant-response.v1.schema.json",
@@ -228,6 +229,15 @@ export function validateVersionedDocument(value: unknown, expectedVersion?: Know
     if (version === "chaos.artifact-manifest/v1") {
       const ids = artifacts.map((artifact) => String(requireRecord(artifact).id));
       if (JSON.stringify(ids) !== JSON.stringify([...ids].sort())) throw new Error("artifact manifest entries must be canonically sorted by id");
+    }
+  } else if (version === "chaos.checkout-record/v1") {
+    const checkouts = record.checkouts as Array<Record<string, unknown>>;
+    assertUniqueField(checkouts, "sourceRepository", "checkout record repositories");
+    assertUniqueField(checkouts, "checkoutPath", "checkout record paths");
+    for (const checkout of checkouts) {
+      if (checkout.expectedGitSha !== checkout.observedGitSha) {
+        throw new Error(`checkout record expected and observed Git SHA differ for ${String(checkout.sourceRepository)}`);
+      }
     }
   } else if (version === "chaos.provenance-context/v1") {
     assertUniqueField(record.sourceCheckouts as unknown[], "sourceRepository", "sourceCheckouts");

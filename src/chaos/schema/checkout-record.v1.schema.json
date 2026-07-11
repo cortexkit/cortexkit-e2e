@@ -1,0 +1,26 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cortexkit.dev/chaos/checkout-record.v1.schema.json",
+  "title": "Observed private source checkout record v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "checkouts"],
+  "properties": {
+    "schemaVersion": { "const": "chaos.checkout-record/v1" },
+    "checkouts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sourceRepository", "expectedGitSha", "observedGitSha", "checkoutPath"],
+        "properties": {
+          "sourceRepository": { "type": "string", "pattern": "^https://" },
+          "expectedGitSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+          "observedGitSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+          "checkoutPath": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}
