@@ -3,3 +3,5 @@ bun.lock
 *.log
 artifacts/
 .cortexkit/
+ARCHITECTURE.md
+STRUCTURE.md
