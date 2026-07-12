@@ -27,6 +27,7 @@ import {
   readProcessState,
   isTerminalProcessState,
   signalHandle,
+  signalStoppedHandle,
   snapshotProcessGroup,
   waitForDead,
   waitForDirectChildHandle,
@@ -37,6 +38,7 @@ import {
   type ProcessIdentity,
 } from "../../src/chaos/linux-process.js";
 import { localC03EvidenceTemplate } from "../../src/chaos/local-c03-template.js";
+import { runChaosPreflight } from "../../src/chaos/preflight.js";
 import { buildRunnerSendParams, type RunnerTool } from "../../src/chaos/runner-wire.js";
 import { waitForSupervisorLifecycle } from "../../src/chaos/supervisor.js";
 import { ChaosWorkloadDriver } from "../../src/chaos/workload.js";
@@ -235,7 +237,7 @@ interface ContainmentResult extends JsonRecord {
 }
 
 function identityKey(identity: ProcessIdentity): string {
-  return `${identity.pid}/${identity.startTicks}/${identity.executableSha256}`;
+  return `${identity.pid}/${identity.startTicks}/${identity.executableDevice}/${identity.executableInode}/${identity.executableSha256}`;
 }
 
 async function isolateUniverse(
@@ -405,10 +407,16 @@ describe.if(available)("local Linux chaos spike C03", () => {
     };
     const preflightPath = join(specimenRoot, "preflight.json");
     if (!existsSync(preflightPath)) {
-      writeDurableJson(preflightPath, {
-        status: "Passed",
+      runChaosPreflight({
+        specimenRoot,
         platform: process.platform,
-        binaries: artifactPins,
+        binaries: {
+          subcCore: subcCoreBin(),
+          ck: ckBin(),
+          aft: aftBin(),
+          runnerModule: runner.moduleBin,
+          runnerSession: runner.sessionBin,
+        },
       });
     }
     const template = localC03EvidenceTemplate({
@@ -578,7 +586,7 @@ describe.if(available)("local Linux chaos spike C03", () => {
       evidence.transition("InjectionRequested");
 
       const activation = await guard.inject(
-        () => signalHandle(target!, "SIGKILL"),
+        (stoppedTarget) => signalStoppedHandle(stoppedTarget, "SIGKILL"),
         async (issueError) => {
           try {
             const proof = await waitForDead(target!, 2_000);

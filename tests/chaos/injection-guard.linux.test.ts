@@ -1,10 +1,10 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdtempSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { writeDurableJson } from "../../src/chaos/durable.js";
+import { fileSha256, writeDurableJson } from "../../src/chaos/durable.js";
 import { ChaosEvidence, type EvidenceTemplateSpec } from "../../src/chaos/evidence.js";
 import { AmbiguousInjectionError, InjectionGuard } from "../../src/chaos/injection-guard.js";
 import {
@@ -12,7 +12,10 @@ import {
   openProcessHandle,
   readProcessState,
   signalHandle,
+  signalStoppedHandle,
+  verifyStoppedProcess,
   waitForDead,
+  waitForStopped,
   type ProcessHandle,
 } from "../../src/chaos/linux-process.js";
 
@@ -70,7 +73,14 @@ afterAll(() => {
   if (!specimenRoot) return;
   writeDurableJson(join(specimenRoot, "injection-guard-conformance.json"), {
     status: "Passed",
-    cases: ["abort-order", "syscall-error-reconciliation", "unexpected-participant-death", "ambiguous-freeze"],
+    cases: [
+      "abort-order",
+      "syscall-error-reconciliation",
+      "unexpected-participant-death",
+      "ambiguous-freeze",
+      "deleted-executable-fd",
+      "self-exec-race",
+    ],
   });
 });
 
@@ -79,7 +89,8 @@ afterEach(async () => {
     try {
       await killIfAlive(entry.handle);
     } catch {
-      // The test assertion reports the meaningful process-state failure.
+      entry.child.kill("SIGKILL");
+      // A raced exec intentionally invalidates the old identity, so the child handle is the cleanup authority.
     }
     try {
       entry.handle.close();
@@ -91,6 +102,71 @@ afterEach(async () => {
 });
 
 describe.if(process.platform === "linux")("Linux InjectionGuard", () => {
+  test("identifies and kills a deleted executable through its proc FD", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cke2e-deleted-executable-"));
+    roots.push(root);
+    const executable = join(root, "sleep");
+    copyFileSync("/bin/sleep", executable);
+    chmodSync(executable, 0o700);
+    const expectedDigest = fileSha256(executable);
+    const child = spawn(executable, ["30"]);
+    await new Promise<void>((resolve, reject) => {
+      child.once("spawn", resolve);
+      child.once("error", reject);
+    });
+    if (!child.pid) throw new Error("deleted executable fixture has no PID");
+    unlinkSync(executable);
+    const handle = openProcessHandle(child.pid);
+    children.push({ child, handle });
+
+    expect(handle.identity.executableSha256).toBe(expectedDigest);
+    expect(handle.identity.executableDevice).toMatch(/^\d+$/);
+    expect(handle.identity.executableInode).toMatch(/^\d+$/);
+    signalHandle(handle, "SIGSTOP");
+    await waitForStopped(handle, 2_000);
+    signalStoppedHandle(verifyStoppedProcess(handle), "SIGKILL");
+    expect((await waitForDead(handle, 2_000)).outcome).toMatch(/gone|zombie/);
+  });
+
+  test("a self-exec race is killed at the verified stopped identity or quarantined", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cke2e-guard-self-exec-"));
+    roots.push(root);
+    const evidence = new ChaosEvidence(root, template("self-exec-race"));
+    const script = `trap 'exec "$0" -e "setInterval(() => {}, 1000)"' USR1; printf ready; while :; do :; done`;
+    const child = spawn("/bin/sh", ["-c", script, process.execPath]);
+    await new Promise<void>((resolve, reject) => {
+      child.stdout.once("data", () => resolve());
+      child.once("exit", (code) => reject(new Error(`self-exec racer exited before ready: ${String(code)}`)));
+    });
+    if (!child.pid) throw new Error("self-exec racer has no PID");
+    const handle = openProcessHandle(child.pid);
+    children.push({ child, handle });
+    const guard = new InjectionGuard(evidence, "self-exec-action", { role: "target", handle }, []);
+
+    child.kill("SIGUSR1");
+    try {
+      await guard.stopAndValidate(async () => ({ stable: true }), async () => ({ responseClosed: true }));
+      await guard.inject(
+        (stoppedTarget) => signalStoppedHandle(stoppedTarget, "SIGKILL"),
+        async () => {
+          const proof = await waitForDead(handle, 2_000);
+          return { outcome: "activated", proof: { identity: proof.identity, outcome: proof.outcome } };
+        },
+      );
+      expect(evidence.actions.records().filter((record) => record.kind === "InjectionActivated")).toHaveLength(1);
+    } catch (error) {
+      expect(error).toBeInstanceOf(AmbiguousInjectionError);
+      expect(guard.requiresFrozenQuarantine).toBe(true);
+      const stopped = readProcessState(handle.identity.pid);
+      if (stopped?.state === "T" || stopped?.state === "t") {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(readProcessState(handle.identity.pid)?.state).toBe(stopped.state);
+      }
+    } finally {
+      evidence.close();
+    }
+  });
+
   test("authorizes and proves containment before a validation abort thaws participants", async () => {
     const { evidence, target, participant } = await fixture("abort-order");
     const guard = new InjectionGuard(
@@ -135,8 +211,8 @@ describe.if(process.platform === "linux")("Linux InjectionGuard", () => {
     );
     await guard.stopAndValidate(async () => ({ stable: true }), async () => ({ responseClosed: true }));
     const activation = await guard.inject(
-      () => {
-        signalHandle(target, "SIGKILL");
+      (stoppedTarget) => {
+        signalStoppedHandle(stoppedTarget, "SIGKILL");
         throw new Error("synthetic userspace error after pidfd_send_signal");
       },
       async (issueError) => {
@@ -170,13 +246,13 @@ describe.if(process.platform === "linux")("Linux InjectionGuard", () => {
     );
     await guard.stopAndValidate(async () => ({ stable: true }), async () => ({ responseClosed: true }));
     await guard.inject(
-      () => signalHandle(target, "SIGKILL"),
+      (stoppedTarget) => signalStoppedHandle(stoppedTarget, "SIGKILL"),
       async () => {
         const proof = await waitForDead(target, 2_000);
         return { outcome: "activated", proof: { identity: proof.identity, outcome: proof.outcome } };
       },
     );
-    signalHandle(participant, "SIGKILL");
+    signalStoppedHandle(verifyStoppedProcess(participant), "SIGKILL");
     await waitForDead(participant, 2_000);
     await expect(guard.resumeParticipants()).rejects.toThrow("workload");
     evidence.close();

@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { ChaosEvidence, type EvidenceTemplateSpec } from "../../src/chaos/evidence.js";
 import { runChaosPreflight, writeCampaignCoverage } from "../../src/chaos/preflight.js";
 
 const roots: string[] = [];
@@ -48,6 +49,65 @@ describe("chaos preflight", () => {
     expect(JSON.parse(readFileSync(join(specimenRoot, "preflight.json"), "utf8"))).toMatchObject({
       status: "Passed",
       binaries: { target: digests.target },
+    });
+  });
+
+  test("standalone canonical preflight passes final evidence classification", () => {
+    const testRoot = root();
+    const specimenRoot = join(testRoot, "specimen");
+    const binary = join(testRoot, "broca");
+    writeFileSync(binary, "fixture-broca");
+    chmodSync(binary, 0o700);
+    const digests = runChaosPreflight({ specimenRoot, platform: "linux", binaries: { runnerModule: binary } });
+    const template: EvidenceTemplateSpec = {
+      campaignId: "standalone-preflight",
+      scenarioId: "C03",
+      artifactPins: {},
+      requiredCheckerIds: [],
+      sources: [
+        { id: "actions", path: "actions.jsonl", format: "jsonl", allowEmpty: true },
+        { id: "preflight", path: "preflight.json", format: "json" },
+      ],
+      bindings: [],
+      assertions: [
+        {
+          id: "canonical-preflight",
+          sourceId: "preflight",
+          predicate: {
+            all: [
+              { path: "status", op: "eq", value: "Passed" },
+              { path: "platform", op: "eq", value: "linux" },
+              { path: "runnerFlavor", op: "eq", value: "broca" },
+              { path: "binaries.runnerModule", op: "eq", value: digests.runnerModule },
+            ],
+          },
+          exact: 1,
+        },
+      ],
+    };
+    const evidence = new ChaosEvidence(specimenRoot, template);
+    for (const state of [
+      "PreflightPassed",
+      "BaselineProven",
+      "FaultArmed",
+      "GateObserved",
+      "PreFaultCaptured",
+      "DurabilityBarrierAcknowledged",
+      "InjectionGuardRequested",
+      "InjectionGuardProven",
+      "InjectionRequested",
+      "InjectionProven",
+      "InvariantsObserved",
+      "HealRequested",
+      "HealProven",
+      "Reconciling",
+      "PostHealProven",
+    ]) evidence.transition(state);
+    evidence.actions.close();
+    evidence.sealAvailableSources();
+    evidence.finalize();
+    expect(JSON.parse(readFileSync(join(specimenRoot, "specimen-manifest.json"), "utf8"))).toMatchObject({
+      terminalState: "Passed",
     });
   });
 

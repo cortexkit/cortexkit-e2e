@@ -1,13 +1,15 @@
-import { readFileSync, readlinkSync, readdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, fstatSync, openSync, readFileSync, readlinkSync, readdirSync, readSync } from "node:fs";
 
 import { dlopen, FFIType, read, type Pointer } from "bun:ffi";
-
-import { fileSha256 } from "./durable.js";
 
 export interface ProcessIdentity {
   pid: number;
   startTicks: string;
   executable: string;
+  executableDevice: string;
+  executableInode: string;
+  executableSize: number;
   executableSha256: string;
 }
 
@@ -19,6 +21,10 @@ export interface ProcessState {
 }
 
 const deathProofBrand: unique symbol = Symbol("ProcessDeathProof");
+const stoppedProcessBrand: unique symbol = Symbol("StoppedProcessHandle");
+
+/** Process executables larger than this reviewed ceiling are rejected instead of hashing without bound. */
+export const MAX_PROCESS_EXECUTABLE_BYTES = 512 * 1024 * 1024;
 
 export interface ProcessDeathProof {
   readonly identity: ProcessIdentity;
@@ -31,6 +37,12 @@ export interface ProcessHandle {
   readonly identity: ProcessIdentity;
   readonly pidfd: number;
   close(): void;
+}
+
+export interface StoppedProcessHandle {
+  readonly handle: ProcessHandle;
+  readonly identity: ProcessIdentity;
+  readonly [stoppedProcessBrand]: true;
 }
 
 const SIGNAL_NUMBERS: Record<"SIGKILL" | "SIGSTOP" | "SIGCONT" | "SIGTERM", number> = {
@@ -94,30 +106,92 @@ export function readProcessState(pid: number): ProcessState | null {
   }
 }
 
+function readExecutableIdentity(pid: number, startTicks: string): ProcessIdentity {
+  const procPath = `/proc/${pid}/exe`;
+  const descriptor = openSync(procPath, "r");
+  try {
+    const stat = fstatSync(descriptor, { bigint: true });
+    if (!stat.isFile()) throw new Error(`process ${pid} executable is not a regular file`);
+    if (stat.size < 0n || stat.size > BigInt(MAX_PROCESS_EXECUTABLE_BYTES)) {
+      throw new Error(
+        `process ${pid} executable size ${stat.size} exceeds ${MAX_PROCESS_EXECUTABLE_BYTES}-byte identity cap`,
+      );
+    }
+
+    const size = Number(stat.size);
+    const hash = createHash("sha256");
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    let offset = 0;
+    while (offset < size) {
+      const count = readSync(descriptor, buffer, 0, Math.min(buffer.byteLength, size - offset), offset);
+      if (count === 0) throw new Error(`process ${pid} executable ended while hashing at byte ${offset}/${size}`);
+      hash.update(buffer.subarray(0, count));
+      offset += count;
+    }
+
+    let executable = procPath;
+    try {
+      executable = readlinkSync(procPath);
+    } catch {
+      // The proc FD identity remains authoritative when the display-only link cannot be read.
+    }
+    return {
+      pid,
+      startTicks,
+      executable,
+      executableDevice: stat.dev.toString(),
+      executableInode: stat.ino.toString(),
+      executableSize: size,
+      executableSha256: hash.digest("hex"),
+    };
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+function sameProcessIdentity(left: ProcessIdentity, right: ProcessIdentity): boolean {
+  return left.pid === right.pid &&
+    left.startTicks === right.startTicks &&
+    left.executableDevice === right.executableDevice &&
+    left.executableInode === right.executableInode &&
+    left.executableSize === right.executableSize &&
+    left.executableSha256 === right.executableSha256;
+}
+
 export function readProcessIdentity(pid: number): ProcessIdentity {
-  const state = readProcessState(pid);
-  if (!state) throw new Error(`process ${pid} does not exist`);
-  const executable = readlinkSync(`/proc/${pid}/exe`);
-  return {
-    pid,
-    startTicks: state.startTicks,
-    executable,
-    executableSha256: fileSha256(executable),
-  };
+  const before = readProcessState(pid);
+  if (!before) throw new Error(`process ${pid} does not exist`);
+  const identity = readExecutableIdentity(pid, before.startTicks);
+  const after = readProcessState(pid);
+  if (!after || after.startTicks !== before.startTicks) {
+    throw new Error(`process ${pid} changed while reading executable identity`);
+  }
+  return identity;
+}
+
+function assertCurrentIdentity(handle: ProcessHandle, operation: string): ProcessIdentity {
+  const current = readProcessIdentity(handle.identity.pid);
+  if (!sameProcessIdentity(current, handle.identity)) {
+    throw new Error(`cannot ${operation}: process executable identity changed`);
+  }
+  return current;
 }
 
 export function openProcessHandle(pid: number): ProcessHandle {
-  const identity = readProcessIdentity(pid);
+  const before = readProcessState(pid);
+  if (!before) throw new Error(`process ${pid} does not exist`);
   const descriptor = linuxLibc().symbols.pidfd_open(pid, 0);
   if (descriptor < 0) throw errnoMessage(`pidfd_open(${pid})`);
 
+  let identity: ProcessIdentity;
   try {
-    const confirmed = readProcessIdentity(pid);
-    if (
-      confirmed.startTicks !== identity.startTicks ||
-      confirmed.executableSha256 !== identity.executableSha256
-    ) {
+    identity = readProcessIdentity(pid);
+    if (identity.startTicks !== before.startTicks) {
       throw new Error(`process ${pid} changed identity while opening pidfd`);
+    }
+    const confirmed = readProcessState(pid);
+    if (!confirmed || confirmed.startTicks !== identity.startTicks) {
+      throw new Error(`process ${pid} changed identity while binding pidfd`);
     }
   } catch (error) {
     linuxLibc().symbols.close(descriptor);
@@ -134,6 +208,19 @@ export function openProcessHandle(pid: number): ProcessHandle {
       closed = true;
     },
   };
+}
+
+export function verifyStoppedProcess(handle: ProcessHandle): StoppedProcessHandle {
+  const before = readProcessState(handle.identity.pid);
+  if (!before || before.startTicks !== handle.identity.startTicks || (before.state !== "T" && before.state !== "t")) {
+    throw new Error(`process ${handle.identity.pid}/${handle.identity.startTicks} is not stopped`);
+  }
+  const current = assertCurrentIdentity(handle, "verify stopped process");
+  const after = readProcessState(handle.identity.pid);
+  if (!after || after.startTicks !== current.startTicks || (after.state !== "T" && after.state !== "t")) {
+    throw new Error(`process ${handle.identity.pid}/${handle.identity.startTicks} drifted while verifying stopped identity`);
+  }
+  return { handle, identity: handle.identity, [stoppedProcessBrand]: true };
 }
 
 export function isProcessDeathProof(value: unknown): value is ProcessDeathProof {
@@ -195,7 +282,7 @@ export function snapshotProcessGroup(processGroup: number, existing: ProcessHand
 }
 
 function identityKey(identity: ProcessIdentity): string {
-  return `${identity.pid}/${identity.startTicks}/${identity.executableSha256}`;
+  return `${identity.pid}/${identity.startTicks}/${identity.executableDevice}/${identity.executableInode}/${identity.executableSha256}`;
 }
 
 
@@ -236,17 +323,18 @@ export async function freezeProcessTree(root: ProcessHandle, existing: ProcessHa
         }
       }
     }
-    if (!discovered) return [...handles.values()];
+    if (!discovered) {
+      for (const handle of handles.values()) verifyStoppedProcess(handle);
+      return [...handles.values()];
+    }
   }
 }
 
 export async function killFrozenTree(handles: ProcessHandle[]): Promise<ProcessDeathProof[]> {
+  for (const handle of handles) verifyStoppedProcess(handle);
   const proofs: ProcessDeathProof[] = [];
-  for (const handle of [...handles].reverse()) {
-    const current = readProcessState(handle.identity.pid);
-    if (current && current.startTicks === handle.identity.startTicks && !isTerminalProcessState(current)) {
-      signalHandle(handle, "SIGKILL");
-    }
+  for (let index = handles.length - 1; index >= 0; index -= 1) {
+    signalStoppedHandle(verifyStoppedProcess(handles[index]!), "SIGKILL");
   }
   for (const handle of handles) proofs.push(await waitForDead(handle, 5_000));
   return proofs;
@@ -289,30 +377,26 @@ export async function waitForDirectChildHandle(
   throw new Error(`matching child did not appear within ${timeoutMs}ms: ${last}`);
 }
 
-export function signalHandle(
-  handle: ProcessHandle,
-  signal: keyof typeof SIGNAL_NUMBERS,
-): void {
-  const current = readProcessState(handle.identity.pid);
-  if (!current || current.startTicks !== handle.identity.startTicks) {
-    throw new Error(`cannot ${signal}: process ${handle.identity.pid}/${handle.identity.startTicks} is no longer current`);
-  }
-  let executable: string;
-  try {
-    executable = readlinkSync(`/proc/${handle.identity.pid}/exe`);
-  } catch (error) {
-    throw new Error(`cannot ${signal}: executable identity disappeared`, { cause: error });
-  }
-  if (fileSha256(executable) !== handle.identity.executableSha256) {
-    throw new Error(`cannot ${signal}: executable identity changed`);
-  }
-  const result = linuxLibc().symbols.pidfd_send_signal(
-    handle.pidfd,
-    SIGNAL_NUMBERS[signal],
-    null,
-    0,
-  );
+function sendPidfdSignal(handle: ProcessHandle, signal: keyof typeof SIGNAL_NUMBERS): void {
+  const result = linuxLibc().symbols.pidfd_send_signal(handle.pidfd, SIGNAL_NUMBERS[signal], null, 0);
   if (result !== 0) throw errnoMessage(`pidfd_send_signal(${handle.pidfd}, ${signal})`);
+}
+
+export function signalHandle(handle: ProcessHandle, signal: keyof typeof SIGNAL_NUMBERS): void {
+  if (signal === "SIGSTOP") {
+    const current = readProcessState(handle.identity.pid);
+    if (!current || current.startTicks !== handle.identity.startTicks) {
+      throw new Error(`cannot ${signal}: process ${handle.identity.pid}/${handle.identity.startTicks} is no longer current`);
+    }
+  } else {
+    assertCurrentIdentity(handle, signal);
+  }
+  sendPidfdSignal(handle, signal);
+}
+
+export function signalStoppedHandle(stopped: StoppedProcessHandle, signal: "SIGKILL"): void {
+  verifyStoppedProcess(stopped.handle);
+  sendPidfdSignal(stopped.handle, signal);
 }
 
 export async function waitForStopped(handle: ProcessHandle, timeoutMs: number): Promise<ProcessState> {

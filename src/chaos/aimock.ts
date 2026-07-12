@@ -4,7 +4,14 @@ import { join, relative } from "node:path";
 
 import { LLMock } from "@copilotkit/aimock";
 
-import { canonicalJson, DurableJournal, sha256, writeDurableBytes, type JsonRecord } from "./durable.js";
+import {
+  canonicalJson,
+  DurableJournal,
+  sha256,
+  writeDurableBytes,
+  type JournalRecord,
+  type JsonRecord,
+} from "./durable.js";
 import {
   isProcessDeathProof,
   type ProcessDeathProof,
@@ -77,6 +84,14 @@ const ALLOWED_TRANSITIONS: Record<EpisodeState, EpisodeState[]> = {
   Disarmed: [],
 };
 
+const EPISODE_STATES = new Set<EpisodeState>(Object.keys(ALLOWED_TRANSITIONS) as EpisodeState[]);
+const NON_STATE_JOURNAL_KINDS = new Set([
+  "ClientClosedWhileHeld",
+  "DuplicateRejected",
+  "ProxyError",
+  "UnarmedRequestRejected",
+]);
+
 const TERMINAL_STATES = new Set<EpisodeState>([
   "DeliveryComplete",
   "Abandoned",
@@ -117,6 +132,9 @@ function sameIdentity(left: ProcessIdentity, right: ProcessIdentity): boolean {
   return (
     left.pid === right.pid &&
     left.startTicks === right.startTicks &&
+    left.executableDevice === right.executableDevice &&
+    left.executableInode === right.executableInode &&
+    left.executableSize === right.executableSize &&
     left.executableSha256 === right.executableSha256
   );
 }
@@ -124,8 +142,6 @@ function sameIdentity(left: ProcessIdentity, right: ProcessIdentity): boolean {
 export class ChaosAimock {
   readonly journal: DurableJournal;
   readonly providerTraffic: DurableJournal;
-  readonly url: string;
-
   private readonly backend: LLMock;
   private readonly server: Server;
   private readonly episodes: Episode[] = [];
@@ -135,6 +151,7 @@ export class ChaosAimock {
   private stopped = false;
   private stopping = false;
   private stopTask?: Promise<void>;
+  private boundUrl?: string;
 
   private constructor(
     private readonly specimenRoot: string,
@@ -142,14 +159,17 @@ export class ChaosAimock {
     private readonly promptMarker: string,
     backend: LLMock,
     server: Server,
-    url: string,
   ) {
     this.backend = backend;
     this.server = server;
-    this.url = url;
     mkdirSync(serviceRoot, { recursive: true });
     this.journal = new DurableJournal(join(serviceRoot, "aimock-episodes.jsonl"));
     this.providerTraffic = new DurableJournal(join(serviceRoot, "provider-traffic.jsonl"));
+  }
+
+  get url(): string {
+    if (!this.boundUrl) throw new Error("chaos aimock has not bound its proxy port");
+    return this.boundUrl;
   }
 
   static async start(specimenRoot: string, promptMarker: string, filePath: string): Promise<ChaosAimock> {
@@ -184,25 +204,144 @@ export class ChaosAimock {
         .finally(() => instance.handlerTasks.delete(task));
       instance.handlerTasks.add(task);
     });
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => {
-        server.off("error", reject);
-        resolve();
-      });
-    });
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("chaos aimock did not bind a TCP port");
     const serviceRoot = join(specimenRoot, "aimock");
-    instance = new ChaosAimock(
-      specimenRoot,
-      serviceRoot,
-      promptMarker,
-      backend,
-      server,
-      `http://127.0.0.1:${address.port}`,
-    );
-    return instance;
+    instance = new ChaosAimock(specimenRoot, serviceRoot, promptMarker, backend, server);
+    try {
+      instance.replayJournal();
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => {
+          server.off("error", reject);
+          resolve();
+        });
+      });
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("chaos aimock did not bind a TCP port");
+      instance.boundUrl = `http://127.0.0.1:${address.port}`;
+      return instance;
+    } catch (error) {
+      instance.providerTraffic.close();
+      instance.journal.close();
+      await backend.stop();
+      throw error;
+    }
+  }
+
+  private createEpisode(spec: ChaosEpisodeSpec, actionIdentityDigest?: string): Episode {
+    const held = deferred<void>();
+    const decision = deferred<EpisodeDecision>();
+    const closed = deferred<void>();
+    return {
+      spec,
+      state: "Armed",
+      actionIdentityDigest: actionIdentityDigest ?? sha256(
+        canonicalJson({ actionId: spec.actionId, episode: spec.episode, promptMarker: spec.promptMarker }),
+      ),
+      heldPromise: held.promise,
+      resolveHeld: () => held.resolve(),
+      decisionPromise: decision.promise,
+      resolveDecision: decision.resolve,
+      closePromise: closed.promise,
+      resolveClose: () => closed.resolve(),
+      closeObserved: false,
+    };
+  }
+
+  private replayJournal(): void {
+    const records = this.journal.records();
+    for (const record of records) {
+      if (!EPISODE_STATES.has(record.kind as EpisodeState)) {
+        if (!NON_STATE_JOURNAL_KINDS.has(record.kind)) {
+          throw new Error(`unknown chaos aimock journal record ${record.seq}: ${record.kind}`);
+        }
+        continue;
+      }
+
+      const state = record.kind as EpisodeState;
+      const actionId = record.actionId;
+      const episodeNumber = record.episode;
+      const promptMarker = record.promptMarker;
+      const digest = record.actionIdentityDigest;
+      if (
+        typeof actionId !== "string" ||
+        !Number.isSafeInteger(episodeNumber) ||
+        (episodeNumber as number) < 0 ||
+        typeof promptMarker !== "string" ||
+        typeof digest !== "string"
+      ) {
+        throw new Error(`invalid chaos aimock episode identity at journal record ${record.seq}`);
+      }
+      if (promptMarker !== this.promptMarker) {
+        throw new Error(`chaos aimock journal marker mismatch at record ${record.seq}`);
+      }
+      const existing = this.episodes.find(
+        (candidate) => candidate.spec.actionId === actionId && candidate.spec.episode === episodeNumber,
+      );
+      if (state === "Armed") {
+        if (existing) throw new Error(`duplicate Armed history for ${actionId}/${episodeNumber}`);
+        if (this.episodes.some((episode) => !TERMINAL_STATES.has(episode.state))) {
+          throw new Error(`Armed history overlaps a nonterminal episode at record ${record.seq}`);
+        }
+        const spec: ChaosEpisodeSpec = {
+          actionId,
+          episode: episodeNumber as number,
+          promptMarker,
+          expectedTarget: record.expectedTarget as ProcessIdentity | undefined,
+        };
+        const expectedDigest = sha256(canonicalJson({ actionId, episode: episodeNumber, promptMarker }));
+        if (digest !== expectedDigest || record.previous !== undefined) {
+          throw new Error(`invalid Armed history for ${actionId}/${episodeNumber}`);
+        }
+        this.episodes.push(this.createEpisode(spec, digest));
+        continue;
+      }
+
+      if (!existing) throw new Error(`transition ${state} has no Armed history at record ${record.seq}`);
+      if (record.previous !== existing.state || !ALLOWED_TRANSITIONS[existing.state].includes(state)) {
+        throw new Error(`illegal replay transition ${String(record.previous)} -> ${state} at record ${record.seq}`);
+      }
+      if (
+        digest !== existing.actionIdentityDigest ||
+        canonicalJson(record.expectedTarget ?? null) !== canonicalJson(existing.spec.expectedTarget ?? null)
+      ) {
+        throw new Error(`episode identity drift at journal record ${record.seq}`);
+      }
+      if (record.requestDigest !== undefined) {
+        if (typeof record.requestDigest !== "string") {
+          throw new Error(`invalid request digest at journal record ${record.seq}`);
+        }
+        if (existing.requestDigest !== undefined && existing.requestDigest !== record.requestDigest) {
+          throw new Error(`request digest drift at journal record ${record.seq}`);
+        }
+        existing.requestDigest = record.requestDigest;
+      }
+      const requestPath = (record.request as { path?: unknown } | undefined)?.path;
+      if (typeof requestPath === "string") existing.requestPath = requestPath;
+      existing.state = state;
+      if (state === "Held") existing.resolveHeld();
+    }
+
+    for (const episode of this.episodes) {
+      if (episode.state === "DeliveryStarted") {
+        this.transition(episode, "DeliveryAmbiguous", { reason: "startup recovery after orphan delivery" });
+      }
+    }
+    this.restoreTrafficOrdinals(this.providerTraffic.records());
+  }
+
+  private restoreTrafficOrdinals(records: JournalRecord[]): void {
+    for (const record of records) {
+      const requestOrdinal = record.kind === "RequestCaptured"
+        ? record.ordinal
+        : (record.request as { ordinal?: unknown } | undefined)?.ordinal;
+      const responseOrdinal = (record.response as { ordinal?: unknown } | undefined)?.ordinal;
+      if (typeof requestOrdinal === "number" && Number.isSafeInteger(requestOrdinal)) {
+        this.requestCounter = Math.max(this.requestCounter, requestOrdinal);
+      }
+      if (typeof responseOrdinal === "number" && Number.isSafeInteger(responseOrdinal)) {
+        this.responseCounter = Math.max(this.responseCounter, responseOrdinal);
+      }
+    }
   }
 
   arm(spec: ChaosEpisodeSpec): void {
@@ -214,21 +353,7 @@ export class ChaosAimock {
     if (this.episodes.some((episode) => !TERMINAL_STATES.has(episode.state))) {
       throw new Error("cannot arm another episode while a prior episode is nonterminal");
     }
-    const held = deferred<void>();
-    const decision = deferred<EpisodeDecision>();
-    const closed = deferred<void>();
-    const episode: Episode = {
-      spec,
-      state: "Armed",
-      actionIdentityDigest: sha256(canonicalJson({ actionId: spec.actionId, episode: spec.episode, promptMarker: spec.promptMarker })),
-      heldPromise: held.promise,
-      resolveHeld: () => held.resolve(),
-      decisionPromise: decision.promise,
-      resolveDecision: decision.resolve,
-      closePromise: closed.promise,
-      resolveClose: () => closed.resolve(),
-      closeObserved: false,
-    };
+    const episode = this.createEpisode(spec);
     this.journal.append("Armed", {
       ...spec,
       actionIdentityDigest: episode.actionIdentityDigest,
@@ -273,7 +398,7 @@ export class ChaosAimock {
       },
     });
     episode.response?.destroy();
-    await this.waitClosed(episode, 2_000);
+    if (episode.response) await this.waitClosed(episode, 2_000);
     this.transition(episode, "Abandoned");
     episode.resolveDecision("abandon");
   }
@@ -282,7 +407,7 @@ export class ChaosAimock {
     const episode = this.requireState(actionId, episodeNumber, "Held");
     this.transition(episode, "AbortAuthorized", { reason });
     episode.response?.destroy();
-    await this.waitClosed(episode, 2_000);
+    if (episode.response) await this.waitClosed(episode, 2_000);
     this.transition(episode, "AbortedBeforeDelivery", { reason });
     episode.resolveDecision("abort");
     return this.snapshot(episode);
@@ -303,24 +428,24 @@ export class ChaosAimock {
     const errors: unknown[] = [];
     for (const episode of this.episodes) {
       try {
-      if (episode.state === "Armed" || episode.state === "Matched" || episode.state === "HandlerEntered") {
-        episode.response?.destroy();
-        this.transition(episode, "Disarmed", { reason: "service stop before hold" });
-      } else if (episode.state === "Held") {
-        await this.abortBeforeDelivery(episode.spec.actionId, episode.spec.episode, "service stop");
-      } else if (episode.state === "Released") {
-        episode.upstreamAbort?.abort();
-        episode.response?.destroy();
-        await this.waitClosed(episode, 2_000);
-        this.terminal(episode, "DeliveryFailedBeforeStart", { reason: "service stopped before delivery" });
-      } else if (episode.state === "DeliveryStarted") {
-        episode.upstreamAbort?.abort();
-        episode.response?.destroy();
-        await this.waitClosed(episode, 2_000);
-        this.terminal(episode, "DeliveryAmbiguous", { reason: "service stopped during delivery" });
-      } else if (episode.state === "AbandonAuthorized" || episode.state === "AbortAuthorized") {
-        await this.waitTerminal(episode, 2_000);
-      }
+        if (episode.state === "Armed" || episode.state === "Matched" || episode.state === "HandlerEntered") {
+          episode.response?.destroy();
+          this.transition(episode, "Disarmed", { reason: "service stop before hold" });
+        } else if (episode.state === "Held") {
+          await this.abortBeforeDelivery(episode.spec.actionId, episode.spec.episode, "service stop");
+        } else if (episode.state === "Released") {
+          episode.upstreamAbort?.abort();
+          episode.response?.destroy();
+          if (episode.response) await this.waitClosed(episode, 2_000);
+          this.terminal(episode, "DeliveryFailedBeforeStart", { reason: "service stopped before delivery" });
+        } else if (episode.state === "DeliveryStarted") {
+          episode.upstreamAbort?.abort();
+          episode.response?.destroy();
+          if (episode.response) await this.waitClosed(episode, 2_000);
+          this.terminal(episode, "DeliveryAmbiguous", { reason: "service stopped during delivery" });
+        } else if (episode.state === "AbandonAuthorized" || episode.state === "AbortAuthorized") {
+          await this.waitTerminal(episode, 2_000);
+        }
         if (!TERMINAL_STATES.has(episode.state)) {
           throw new Error(`service stop left episode ${episode.spec.actionId}/${episode.spec.episode} in ${episode.state}`);
         }

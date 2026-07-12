@@ -4,6 +4,8 @@ import {
   type ProcessHandle,
   readProcessState,
   signalHandle,
+  type StoppedProcessHandle,
+  verifyStoppedProcess,
   waitForStopped,
 } from "./linux-process.js";
 import { type JsonRecord } from "./durable.js";
@@ -32,11 +34,13 @@ export class FaultAbsentError extends Error {
 
 export class InjectionGuard {
   private readonly stopped: GuardParticipant[] = [];
+  private readonly recordedStops = new Set<GuardParticipant>();
   private validated = false;
   private injected = false;
   private absent = false;
   private ambiguous = false;
   private resumed = false;
+  private frozenTarget?: StoppedProcessHandle;
 
   constructor(
     private readonly evidence: ChaosEvidence,
@@ -59,19 +63,14 @@ export class InjectionGuard {
     });
 
     try {
-      await this.stop(this.target);
-      for (const participant of this.participants) await this.stop(participant);
-      const witness = await revalidate();
-      this.evidence.actions.append("InjectionGuardValidated", {
-        actionId: this.actionId,
-        stopped: this.stopped.map((participant) => ({
-          role: participant.role,
-          identity: participant.handle.identity,
-        })),
-        witness,
-      });
-      this.validated = true;
-      return witness;
+      await this.freezeAll();
+    } catch (error) {
+      throw this.quarantineAmbiguous("stopped-cut verification failed", error);
+    }
+
+    let witness: JsonRecord;
+    try {
+      witness = await revalidate();
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       this.evidence.actions.append("InjectionAbortAuthorized", { actionId: this.actionId, reason });
@@ -84,22 +83,42 @@ export class InjectionGuard {
       this.evidence.actions.append("InjectionGuardAborted", { actionId: this.actionId, reason });
       throw error;
     }
+    try {
+      this.verifyFrozenCut();
+    } catch (error) {
+      throw this.quarantineAmbiguous("stopped cut drifted during witness validation", error);
+    }
+    this.evidence.actions.append("InjectionGuardValidated", {
+      actionId: this.actionId,
+      stopped: this.stopped.map((participant) => ({
+        role: participant.role,
+        identity: participant.handle.identity,
+      })),
+      witness,
+    });
+    this.validated = true;
+    return witness;
   }
 
   async inject(
-    issue: () => void,
+    issue: (target: StoppedProcessHandle) => void,
     reconcile: (issueError?: Error) => Promise<InjectionReconciliation>,
   ): Promise<JsonRecord> {
-    if (!this.validated) throw new Error("injection guard has not validated the stopped cut");
+    if (!this.validated || !this.frozenTarget) throw new Error("injection guard has not validated the stopped cut");
     if (this.injected || this.absent || this.ambiguous) throw new Error("injection guard already attempted injection");
 
+    try {
+      this.verifyFrozenCut();
+    } catch (error) {
+      throw this.quarantineAmbiguous("frozen cut drifted before injection", error);
+    }
     this.evidence.actions.append("InjectionSyscallRequested", {
       actionId: this.actionId,
       target: { role: this.target.role, identity: this.target.handle.identity },
     });
     let issueError: Error | undefined;
     try {
-      issue();
+      issue(this.frozenTarget);
     } catch (error) {
       issueError = error instanceof Error ? error : new Error(String(error));
       this.evidence.actions.append("InjectionSyscallError", {
@@ -162,22 +181,63 @@ export class InjectionGuard {
     await this.resumeStopped();
   }
 
+  private async freezeAll(): Promise<void> {
+    await this.stop(this.target);
+    for (const participant of this.participants) await this.stop(participant);
+    this.verifyFrozenCut();
+  }
+
   private async stop(participant: GuardParticipant): Promise<void> {
     signalHandle(participant.handle, "SIGSTOP");
-    const state = await waitForStopped(participant.handle, 2_000);
+    await waitForStopped(participant.handle, 2_000);
     this.stopped.push(participant);
-    this.evidence.actions.append("ParticipantStopped", {
+  }
+
+  private verifyFrozenCut(): void {
+    let target: StoppedProcessHandle | undefined;
+    for (const participant of this.stopped) {
+      const stopped = verifyStoppedProcess(participant.handle);
+      if (participant === this.target) target = stopped;
+    }
+    if (!target || this.stopped.length !== this.participants.length + 1) {
+      throw new Error("stopped cut does not contain every declared participant and target");
+    }
+    this.frozenTarget = target;
+    for (const participant of this.stopped) {
+      if (this.recordedStops.has(participant)) continue;
+      const state = readProcessState(participant.handle.identity.pid);
+      if (!state || state.startTicks !== participant.handle.identity.startTicks || (state.state !== "T" && state.state !== "t")) {
+        throw new Error(`participant ${participant.role} drifted before stopped-cut publication`);
+      }
+      this.evidence.actions.append("ParticipantStopped", {
+        actionId: this.actionId,
+        role: participant.role,
+        identity: participant.handle.identity,
+        procState: state.state,
+      });
+      this.recordedStops.add(participant);
+    }
+  }
+
+  private quarantineAmbiguous(summary: string, error: unknown): AmbiguousInjectionError {
+    const reason = error instanceof Error ? error.message : String(error);
+    const reconciliation: InjectionReconciliation = {
+      outcome: "ambiguous",
+      proof: { reason: summary, error: reason },
+    };
+    this.evidence.actions.append("InjectionAmbiguous", {
       actionId: this.actionId,
-      role: participant.role,
-      identity: participant.handle.identity,
-      procState: state.state,
+      proof: reconciliation.proof,
     });
+    this.ambiguous = true;
+    return new AmbiguousInjectionError(reconciliation);
   }
 
   private async resumeStopped(): Promise<void> {
     if (this.resumed) return;
     const failures: string[] = [];
-    for (const participant of [...this.stopped].reverse()) {
+    for (let index = this.stopped.length - 1; index >= 0; index -= 1) {
+      const participant = this.stopped[index]!;
       const identity = participant.handle.identity;
       const current = readProcessState(identity.pid);
       const isActivatedTarget =
