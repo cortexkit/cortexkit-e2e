@@ -24,9 +24,10 @@ interface AdverseFixtureSet {
   cases: AdverseFixture[];
 }
 
-type ExpectedScenarioRow = [id: string, tiers: string, gated: boolean, checkers: string, budgetMode: string, capabilities: string];
+type LegacyScenarioRow = [id: string, tiers: string, gated: boolean, checkers: string, budgetMode: string, capabilities: string];
+type ExpectedScenarioRow = [id: string, tiers: string, gated: boolean, fencingMode: string, networkClass: string, checkers: string, budgetMode: string, capabilities: string];
 
-const EXPECTED_SCENARIO_ROWS: ExpectedScenarioRow[] = [
+const LEGACY_SCENARIO_ROWS: LegacyScenarioRow[] = [
   ["C01", "D,S", false, "ACT,DS,HH,ISO,SET,REC,BYT", "", "inherited-fd-limit,multi-root-aft-load"],
   ["C02I", "D,S", false, "ACT,DS,HH,ISO,SET,REC,BYT", "", "separated-supervision-cpu-pressure"],
   ["C02T", "D,S", false, "ACT,DS,HH,ISO,SET,REC,BYT", "", "separated-supervision-cpu-pressure"],
@@ -52,6 +53,17 @@ const EXPECTED_SCENARIO_ROWS: ExpectedScenarioRow[] = [
   ["C18", "D,S", false, "ACT,DS,HH,SET,REC,BYT", "", "bounded-memory-pressure"],
 ];
 
+const EXPECTED_SCENARIO_ROWS: ExpectedScenarioRow[] = LEGACY_SCENARIO_ROWS.map(([id, tiers, gated, checkers, budgetMode, requiredCapabilities]) => [
+  id,
+  tiers,
+  gated,
+  id === "C01" ? "genesis" : ["C07", "C11", "C12", "C12F"].includes(id) ? "replacement" : "none",
+  id === "C12F" ? "federation-direct-aimock" : id === "C16" ? "federation-direct-only" : id === "C15O" ? "free-provider-observe" : "aimock-only",
+  `EAD,${id === "C01" ? checkers.replace("ACT,", "ACT,FEN,") : checkers}`,
+  budgetMode,
+  requiredCapabilities,
+]);
+
 function clone<T>(value: T): T {
   return structuredClone(value);
 }
@@ -64,12 +76,14 @@ describe("versioned chaos schemas", () => {
       scenario.id,
       scenario.tiers.join(","),
       scenario.capabilityGated,
+      scenario.fencingMode,
+      scenario.networkClass,
       scenario.requiredCheckers.join(","),
       scenario.checkerModes?.BUD ?? "",
       scenario.requiredCapabilities.join(","),
     ]);
     expect(scenarioRows).toEqual(EXPECTED_SCENARIO_ROWS);
-    expect(capabilities.checkers.map((checker) => checker.id)).toContain("WDG");
+    expect(capabilities.checkers.map((checker) => checker.id)).toEqual(["EAD", "ACT", "DUR", "DS", "HH", "SET", "ISO", "BUD", "REC", "BYT", "FEN", "FED", "WDG"]);
     const platform = loadVersionedFile("chaos/platform-versions.yaml", "chaos.platform-dependencies/v1");
     const binary = (platform.k3s as { binary: { assetUrl: string; target: string; sha256: string; checksumUrl: string } }).binary;
     expect(binary).toEqual({
@@ -95,7 +109,7 @@ describe("versioned chaos schemas", () => {
     expect(() => validateCapabilityManifest(undeclared)).toThrow("undeclared capability");
 
     const reinterpreted = clone(capabilities);
-    reinterpreted.scenarios[0]!.requiredCheckers.splice(1, 1);
+    reinterpreted.scenarios[0]!.requiredCheckers.splice(0, 1);
     expect(() => validateCapabilityManifest(reinterpreted)).toThrow("exact approved scenario rows");
 
     const weakenedChecker = clone(capabilities);
@@ -113,7 +127,7 @@ describe("versioned chaos schemas", () => {
   });
 
   test("requires every selected checker and BUD mode to consume a non-vacuous assertion", () => {
-    const selectedCheckers = ["ACT", "DUR", "DS", "HH", "ISO", "BUD", "SET", "REC", "BYT"] as const;
+    const selectedCheckers = ["EAD", "ACT", "DUR", "DS", "HH", "ISO", "BUD", "SET", "REC", "BYT"] as const;
     const specimen = {
       schemaVersion: "chaos.specimen-declaration/v1",
       campaignId: "campaign-1",
@@ -134,7 +148,7 @@ describe("versioned chaos schemas", () => {
 
     const formerlyVacuous = clone(specimen);
     formerlyVacuous.assertions = [clone(specimen.assertions[0]!)];
-    expect(() => validateSpecimenDeclaration(formerlyVacuous, capabilities)).toThrow("selected checker DUR has no consuming assertion");
+    expect(() => validateSpecimenDeclaration(formerlyVacuous, capabilities)).toThrow("selected checker ACT has no consuming assertion");
 
     const selectedButUnconsumed = clone(specimen);
     selectedButUnconsumed.assertions = selectedButUnconsumed.assertions.filter((assertion) => assertion.checker !== "HH");

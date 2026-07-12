@@ -1,0 +1,42 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cortexkit.dev/chaos/release-manifest.v1.schema.json",
+  "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "runtimeImagePolicySha256", "runtimeImage", "pauseImage", "sourceLockSha256", "artifactsSha256", "chartSha256", "valuesVariants", "capabilitySha256", "scenarioSha256", "workloadSha256", "hostWitnessBundleSha256", "producer"],
+  "properties": {
+    "schemaVersion": { "const": "chaos.release-manifest/v1" },
+    "runtimeImagePolicySha256": { "$ref": "#/definitions/sha256" },
+    "runtimeImage": { "$ref": "#/definitions/oci" },
+    "pauseImage": { "$ref": "#/definitions/oci" },
+    "sourceLockSha256": { "$ref": "#/definitions/sha256" },
+    "artifactsSha256": { "$ref": "#/definitions/sha256" },
+    "chartSha256": { "$ref": "#/definitions/sha256" },
+    "valuesVariants": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/definitions/sha256" } },
+    "capabilitySha256": { "$ref": "#/definitions/sha256" },
+    "scenarioSha256": { "$ref": "#/definitions/sha256" },
+    "workloadSha256": { "$ref": "#/definitions/sha256" },
+    "hostWitnessBundleSha256": { "$ref": "#/definitions/sha256" },
+    "producer": {
+      "type": "object", "additionalProperties": false,
+      "required": ["repository", "workflowPath", "workflowBlobSha256", "headSha", "headRef", "runId", "runAttempt"],
+      "properties": {
+        "repository": { "type": "string", "minLength": 1 }, "workflowPath": { "type": "string", "minLength": 1 },
+        "workflowBlobSha256": { "$ref": "#/definitions/sha256" }, "headSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+        "headRef": { "type": "string", "minLength": 1 }, "runId": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }, "runAttempt": { "const": 1 }
+      }
+    }
+  },
+  "definitions": {
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "digest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+    "oci": {
+      "type": "object", "additionalProperties": false,
+      "required": ["repository", "platform", "manifestDigest", "configDigest", "layerDigests"],
+      "properties": {
+        "repository": { "type": "string", "minLength": 1 }, "platform": { "const": "linux/amd64" },
+        "manifestDigest": { "$ref": "#/definitions/digest" }, "configDigest": { "$ref": "#/definitions/digest" },
+        "layerDigests": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/definitions/digest" } }
+      }
+    }
+  }
+}

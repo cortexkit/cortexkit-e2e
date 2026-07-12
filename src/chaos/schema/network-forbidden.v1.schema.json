@@ -1,0 +1,10 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://cortexkit.dev/chaos/network-forbidden.v1.schema.json",
+  "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "scenarioId", "edges"],
+  "properties": {
+    "schemaVersion": { "const": "chaos.network-forbidden/v1" }, "scenarioId": { "type": "string", "minLength": 1 },
+    "edges": { "type": "array", "uniqueItems": true, "items": { "type": "object", "additionalProperties": false, "required": ["edge", "reason"], "properties": { "edge": { "$ref": "#/definitions/edge" }, "reason": { "const": "not-listed-by-immutable-network-class" } } } }
+  },
+  "definitions": { "edge": { "enum": ["stack-to-aimock", "control-to-kubernetes-api", "federation-direct-peer", "stack-to-free-provider", "stateful-reply"] } }
+}

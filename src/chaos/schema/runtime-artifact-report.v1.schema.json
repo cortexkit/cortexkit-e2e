@@ -1,0 +1,14 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cortexkit.dev/chaos/runtime-artifact-report.v1.schema.json",
+  "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "campaignId", "releaseManifestSha256", "hostWitnessEnrollmentId", "podUid", "canonicalContainerId", "rootGeneration", "artifactsSha256", "observations", "witnessKeyId", "signatureBase64"],
+  "properties": {
+    "schemaVersion": { "const": "chaos.runtime-artifact-report/v1" }, "campaignId": { "type": "string", "minLength": 1 },
+    "releaseManifestSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }, "hostWitnessEnrollmentId": { "type": "string", "minLength": 1 },
+    "podUid": { "type": "string", "minLength": 1 }, "canonicalContainerId": { "type": "string", "pattern": "^(?:containerd|cri-o)://[a-f0-9]{64}$" },
+    "rootGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }, "artifactsSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "observations": { "type": "array", "minItems": 1, "items": { "type": "object", "additionalProperties": false, "required": ["artifactId", "sha256", "size", "mode", "probeOutput"], "properties": { "artifactId": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }, "size": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }, "mode": { "type": "integer", "minimum": 0, "maximum": 511 }, "probeOutput": { "type": ["string", "null"] } } } },
+    "witnessKeyId": { "type": "string", "minLength": 1 }, "signatureBase64": { "type": "string", "minLength": 88, "maxLength": 88 }
+  }
+}

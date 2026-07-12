@@ -7,7 +7,7 @@ import { parse as parseYaml } from "yaml";
 
 import { canonicalJson } from "./durable.js";
 
-export const CHECKER_NAMES = ["ACT", "DUR", "DS", "HH", "SET", "ISO", "BUD", "REC", "BYT", "FEN", "FED", "WDG"] as const;
+export const CHECKER_NAMES = ["EAD", "ACT", "DUR", "DS", "HH", "SET", "ISO", "BUD", "REC", "BYT", "FEN", "FED", "WDG"] as const;
 export type CheckerName = (typeof CHECKER_NAMES)[number];
 export type ChaosTier = "D" | "S" | "O";
 export type BudgetMode = "boundary" | "reset" | "shared";
@@ -18,21 +18,32 @@ export const APPROVED_SCENARIO_IDS = [
 
 const SIGNING_DOMAIN = Buffer.from("cortexkit-chaos-control-envelope\0", "utf8");
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
-const APPROVED_CHECKER_CONTRACT_SHA256 = "7fa87a9edb4b912215a3f8a1d20e63721d29c4680dc11338470050046e17498f";
+const APPROVED_CHECKER_CONTRACT_SHA256 = "b26020c92c182a9c2540bb343bef576f282f073f4b1bb8105cd5004404f70ce1";
 const APPROVED_CAPABILITY_CONTRACT_SHA256 = "526d698d2f8d7a50c9d236f2514fda6caeb8fd69a7d6c2f26143498e34f0de5f";
 
 const SCHEMA_FILES = {
   "chaos.action-identity/v1": "action-identity.v1.schema.json",
   "chaos.artifact-manifest/v1": "artifact-manifest.v1.schema.json",
-  "chaos.campaign-input/v1": "campaign-input.v1.schema.json",
+  "chaos.artifact-measurements/v1": "artifact-measurements.v1.schema.json",
+  "chaos.campaign-provenance-admission/v1": "campaign-provenance-admission.v1.schema.json",
+  "chaos.campaign-provenance-payload/v1": "campaign-provenance-payload.v1.schema.json",
   "chaos.checkout-record/v1": "checkout-record.v1.schema.json",
+  "chaos.credential-unseal-lease/v1": "credential-unseal-lease.v1.schema.json",
   "chaos.capability-manifest/v1": "capability-manifest.v1.schema.json",
+  "chaos.extraction-index/v1": "extraction-index.v1.schema.json",
   "chaos.generation-grant-request/v1": "generation-grant-request.v1.schema.json",
+  "chaos.github-release-authority/v1": "github-release-authority.v1.schema.json",
   "chaos.generation-grant-response/v1": "generation-grant-response.v1.schema.json",
+  "chaos.network-allowlist/v1": "network-allowlist.v1.schema.json",
+  "chaos.network-compiler-input/v1": "network-compiler-input.v1.schema.json",
+  "chaos.network-forbidden/v1": "network-forbidden.v1.schema.json",
   "chaos.node-witness/v1": "node-witness.v1.schema.json",
   "chaos.receiver-attestation/v1": "receiver-attestation.v1.schema.json",
   "chaos.platform-dependencies/v1": "platform-dependencies.v1.schema.json",
-  "chaos.provenance-context/v1": "provenance-context.v1.schema.json",
+  "chaos.release-manifest/v1": "release-manifest.v1.schema.json",
+  "chaos.runtime-artifact-report/v1": "runtime-artifact-report.v1.schema.json",
+  "chaos.runtime-image-policy/v1": "runtime-image-policy.v1.schema.json",
+  "chaos.source-lock/v1": "source-lock.v1.schema.json",
   "chaos.signed-control-envelope/v1": "signed-control-envelope.v1.schema.json",
   "chaos.specimen-declaration/v1": "specimen-declaration.v1.schema.json",
 } as const;
@@ -161,13 +172,15 @@ export interface CapabilityManifest {
     id: string;
     tiers: ChaosTier[];
     capabilityGated: boolean;
+    fencingMode: "none" | "genesis" | "replacement";
+    networkClass: "aimock-only" | "federation-direct-aimock" | "federation-direct-only" | "free-provider-observe";
     requiredCheckers: CheckerName[];
     checkerModes?: { BUD: BudgetMode };
     requiredCapabilities: string[];
   }>;
 }
 
-interface ApprovedScenarioRow {
+interface ApprovedScenarioBaseRow {
   id: string;
   tiers: ChaosTier[];
   capabilityGated: boolean;
@@ -176,7 +189,12 @@ interface ApprovedScenarioRow {
   requiredCapabilities: string[];
 }
 
-const APPROVED_SCENARIO_ROWS: ApprovedScenarioRow[] = [
+type ApprovedScenarioRow = ApprovedScenarioBaseRow & {
+  fencingMode: "none" | "genesis" | "replacement";
+  networkClass: "aimock-only" | "federation-direct-aimock" | "federation-direct-only" | "free-provider-observe";
+};
+
+const APPROVED_SCENARIO_BASE_ROWS: ApprovedScenarioBaseRow[] = [
   { id: "C01", tiers: ["D", "S"], capabilityGated: false, requiredCheckers: ["ACT", "DS", "HH", "ISO", "SET", "REC", "BYT"], checkerModes: null, requiredCapabilities: ["inherited-fd-limit", "multi-root-aft-load"] },
   { id: "C02I", tiers: ["D", "S"], capabilityGated: false, requiredCheckers: ["ACT", "DS", "HH", "ISO", "SET", "REC", "BYT"], checkerModes: null, requiredCapabilities: ["separated-supervision-cpu-pressure"] },
   { id: "C02T", tiers: ["D", "S"], capabilityGated: false, requiredCheckers: ["ACT", "DS", "HH", "ISO", "SET", "REC", "BYT"], checkerModes: null, requiredCapabilities: ["separated-supervision-cpu-pressure"] },
@@ -201,6 +219,13 @@ const APPROVED_SCENARIO_ROWS: ApprovedScenarioRow[] = [
   { id: "C17", tiers: ["S"], capabilityGated: false, requiredCheckers: ["ACT", "DS", "HH", "ISO", "SET", "REC", "BYT"], checkerModes: null, requiredCapabilities: ["target-fd-exhaustion"] },
   { id: "C18", tiers: ["D", "S"], capabilityGated: false, requiredCheckers: ["ACT", "DS", "HH", "SET", "REC", "BYT"], checkerModes: null, requiredCapabilities: ["bounded-memory-pressure"] },
 ];
+
+const APPROVED_SCENARIO_ROWS: ApprovedScenarioRow[] = APPROVED_SCENARIO_BASE_ROWS.map((row) => ({
+  ...row,
+  fencingMode: row.id === "C01" ? "genesis" : ["C07", "C11", "C12", "C12F"].includes(row.id) ? "replacement" : "none",
+  networkClass: row.id === "C12F" ? "federation-direct-aimock" : row.id === "C16" ? "federation-direct-only" : row.id === "C15O" ? "free-provider-observe" : "aimock-only",
+  requiredCheckers: ["EAD", ...(row.id === "C01" ? (["ACT", "FEN", ...row.requiredCheckers.slice(1)] as CheckerName[]) : row.requiredCheckers)],
+}));
 
 export interface SpecimenDeclaration {
   schemaVersion: "chaos.specimen-declaration/v1";
@@ -258,7 +283,7 @@ export function validateVersionedDocument(value: unknown, expectedVersion?: Know
   const validator = validators.get(version as KnownSchemaVersion);
   if (validator === undefined || !validator(value)) throw new Error(`${version} validation failed: ${validationMessage(validator?.errors)}`);
 
-  if (version === "chaos.artifact-manifest/v1" || version === "chaos.campaign-input/v1") {
+  if (version === "chaos.artifact-manifest/v1" || version === "chaos.artifact-measurements/v1") {
     const artifacts = record.artifacts as unknown[];
     assertUniqueIds(artifacts, "artifacts");
     if (version === "chaos.artifact-manifest/v1") {
@@ -274,10 +299,10 @@ export function validateVersionedDocument(value: unknown, expectedVersion?: Know
         throw new Error(`checkout record expected and observed Git SHA differ for ${String(checkout.sourceRepository)}`);
       }
     }
-  } else if (version === "chaos.provenance-context/v1") {
-    assertUniqueField(record.sourceCheckouts as unknown[], "sourceRepository", "sourceCheckouts");
-    assertUniqueField(record.builds as unknown[], "artifactId", "builds");
-    assertUniqueField(record.artifactPaths as unknown[], "artifactId", "artifactPaths");
+  } else if (version === "chaos.runtime-image-policy/v1") {
+    assertUniqueField(record.runtimeArtifacts as unknown[], "id", "runtime policy artifacts");
+  } else if (version === "chaos.extraction-index/v1") {
+    assertUniqueField(record.entries as unknown[], "path", "extraction paths");
   } else if (version === "chaos.capability-manifest/v1") {
     assertUniqueIds(record.checkers as unknown[], "checkers");
     assertUniqueIds(record.capabilities as unknown[], "capabilities");
@@ -552,11 +577,13 @@ export function validateCapabilityManifest(value: unknown): CapabilityManifest {
     id: scenario.id,
     tiers: scenario.tiers,
     capabilityGated: scenario.capabilityGated,
+    fencingMode: scenario.fencingMode,
+    networkClass: scenario.networkClass,
     requiredCheckers: scenario.requiredCheckers,
     checkerModes: scenario.checkerModes ?? null,
     requiredCapabilities: scenario.requiredCapabilities,
   }));
-  if (JSON.stringify(rows) !== JSON.stringify(APPROVED_SCENARIO_ROWS)) {
+  if (canonicalJson(rows) !== canonicalJson(APPROVED_SCENARIO_ROWS)) {
     throw new Error(`capability manifest does not match the exact approved scenario rows: ${APPROVED_SCENARIO_IDS.join(", ")}`);
   }
   return manifest;

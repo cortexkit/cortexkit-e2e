@@ -1,0 +1,13 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://cortexkit.dev/chaos/network-allowlist.v1.schema.json",
+  "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "scenarioId", "networkClass", "edges", "enforcement", "requiredWrongIdentityProbes"],
+  "properties": {
+    "schemaVersion": { "const": "chaos.network-allowlist/v1" }, "scenarioId": { "type": "string", "minLength": 1 },
+    "networkClass": { "enum": ["aimock-only", "federation-direct-aimock", "federation-direct-only", "free-provider-observe"] },
+    "edges": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/definitions/edge" } },
+    "enforcement": { "type": "object", "additionalProperties": false, "required": ["hook", "dnatOrder", "identityMatch", "statefulReplies"], "properties": { "hook": { "const": "output" }, "dnatOrder": { "const": "post-dnat" }, "identityMatch": { "const": "cgroup-v2" }, "statefulReplies": { "const": true } } },
+    "requiredWrongIdentityProbes": { "const": ["wrong-source-pod", "wrong-source-cgroup", "wrong-destination", "wrong-port", "stale-generation"] }
+  },
+  "definitions": { "edge": { "enum": ["stack-to-aimock", "control-to-kubernetes-api", "federation-direct-peer", "stack-to-free-provider", "stateful-reply"] } }
+}

@@ -1,5 +1,8 @@
 schemaVersion: chaos.capability-manifest/v1
 checkers:
+  - id: EAD
+    positiveEvidence: Campaign-global credentialless executor admission, single-use credential unseal, and possession evidence complete before readiness.
+    rejects: Missing, reordered, stale, replayed, persisted, pre-attestation, or post-drift credential evidence.
   - id: ACT
     positiveEvidence: Platform status joined to target-local activation evidence.
     rejects: Missing target-local activation or an identity mismatch.
@@ -87,118 +90,164 @@ scenarios:
   - id: C01
     tiers: [D, S]
     capabilityGated: false
-    requiredCheckers: [ACT, DS, HH, ISO, SET, REC, BYT]
+    fencingMode: genesis
+    networkClass: aimock-only
+    requiredCheckers: [EAD, ACT, FEN, DS, HH, ISO, SET, REC, BYT]
     requiredCapabilities: [inherited-fd-limit, multi-root-aft-load]
   - id: C02I
     tiers: [D, S]
     capabilityGated: false
-    requiredCheckers: [ACT, DS, HH, ISO, SET, REC, BYT]
+    fencingMode: none
+    networkClass: aimock-only
+    requiredCheckers: [EAD, ACT, DS, HH, ISO, SET, REC, BYT]
     requiredCapabilities: [separated-supervision-cpu-pressure]
   - id: C02T
     tiers: [D, S]
     capabilityGated: false
-    requiredCheckers: [ACT, DS, HH, ISO, SET, REC, BYT]
+    fencingMode: none
+    networkClass: aimock-only
+    requiredCheckers: [EAD, ACT, DS, HH, ISO, SET, REC, BYT]
     requiredCapabilities: [separated-supervision-cpu-pressure]
   - id: C03
     tiers: [D, S]
     capabilityGated: false
-    requiredCheckers: [ACT, DUR, DS, HH, ISO, BUD, SET, REC, BYT]
+    fencingMode: none
+    networkClass: aimock-only
+    requiredCheckers: [EAD, ACT, DUR, DS, HH, ISO, BUD, SET, REC, BYT]
     checkerModes: { BUD: reset }
     requiredCapabilities: [guarded-process-signals, durable-provider-latch]
   - id: C04
     tiers: [D, S]
     capabilityGated: false
-    requiredCheckers: [ACT, DUR, DS, HH, ISO, BUD, SET, REC, BYT]
+    fencingMode: none
+    networkClass: aimock-only
+    requiredCheckers: [EAD, ACT, DUR, DS, HH, ISO, BUD, SET, REC, BYT]
     checkerModes: { BUD: shared }
     requiredCapabilities: [guarded-process-signals, aft-read-magic-fifo]
   - id: C05
     tiers: [D, S]
     capabilityGated: false
-    requiredCheckers: [ACT, DUR, DS, HH, ISO, SET, REC, BYT]
+    fencingMode: none
+    networkClass: aimock-only
+    requiredCheckers: [EAD, ACT, DUR, DS, HH, ISO, SET, REC, BYT]
     requiredCapabilities: [guarded-process-signals, slow-configure-bind-evidence]
   - id: C06
     tiers: [D, S]
     capabilityGated: false
-    requiredCheckers: [ACT, DUR, DS, HH, ISO, SET, REC, BYT]
+    fencingMode: none
+    networkClass: aimock-only
+    requiredCheckers: [EAD, ACT, DUR, DS, HH, ISO, SET, REC, BYT]
     requiredCapabilities: [thread-group-ptrace-exit, durable-provider-latch]
   - id: C07
     tiers: [D, S]
     capabilityGated: false
-    requiredCheckers: [ACT, DUR, FEN, SET, REC, BYT]
+    fencingMode: replacement
+    networkClass: aimock-only
+    requiredCheckers: [EAD, ACT, DUR, FEN, SET, REC, BYT]
     requiredCapabilities: [port-squatter-attestation, stack-container-generation-fencing]
   - id: C08D
     tiers: [D, S]
     capabilityGated: false
-    requiredCheckers: [ACT, WDG, SET, REC, BYT]
+    fencingMode: none
+    networkClass: aimock-only
+    requiredCheckers: [EAD, ACT, WDG, SET, REC, BYT]
     requiredCapabilities: [watchdog-connection-file]
   - id: C08C
     tiers: [D, S]
     capabilityGated: false
-    requiredCheckers: [ACT, WDG, SET, REC, BYT]
+    fencingMode: none
+    networkClass: aimock-only
+    requiredCheckers: [EAD, ACT, WDG, SET, REC, BYT]
     requiredCapabilities: [watchdog-connection-file]
   - id: C09
     tiers: [D, S]
     capabilityGated: false
-    requiredCheckers: [ACT, DS, HH, ISO, SET, REC, BYT]
+    fencingMode: none
+    networkClass: aimock-only
+    requiredCheckers: [EAD, ACT, DS, HH, ISO, SET, REC, BYT]
     requiredCapabilities: [mount-namespace-enospc]
   - id: C10
     tiers: [D, S]
     capabilityGated: false
-    requiredCheckers: [ACT, DUR, DS, HH, ISO, BUD, SET, REC, BYT]
+    fencingMode: none
+    networkClass: aimock-only
+    requiredCheckers: [EAD, ACT, DUR, DS, HH, ISO, BUD, SET, REC, BYT]
     checkerModes: { BUD: boundary }
     requiredCapabilities: [thread-group-ptrace-exit, torn-wal-tail, durable-provider-latch]
   - id: C11
     tiers: [D, S]
     capabilityGated: false
-    requiredCheckers: [ACT, DUR, FEN, SET, REC, BYT]
+    fencingMode: replacement
+    networkClass: aimock-only
+    requiredCheckers: [EAD, ACT, DUR, FEN, SET, REC, BYT]
     requiredCapabilities: [stack-container-generation-fencing]
   - id: C12
     tiers: [D, S]
     capabilityGated: false
-    requiredCheckers: [ACT, DUR, FEN, SET, REC, BYT]
+    fencingMode: replacement
+    networkClass: aimock-only
+    requiredCheckers: [EAD, ACT, DUR, FEN, SET, REC, BYT]
     requiredCapabilities: [whole-pod-generation-fencing, durable-provider-latch]
   - id: C12F
     tiers: [D, S]
     capabilityGated: true
-    requiredCheckers: [ACT, DUR, FEN, FED, SET, REC, BYT]
+    fencingMode: replacement
+    networkClass: federation-direct-aimock
+    requiredCheckers: [EAD, ACT, DUR, FEN, FED, SET, REC, BYT]
     requiredCapabilities: [whole-pod-generation-fencing, durable-provider-latch, federation-store-persistence]
   - id: C13
     tiers: [D, S]
     capabilityGated: false
-    requiredCheckers: [ACT, DUR, DS, HH, ISO, SET, REC, BYT]
+    fencingMode: none
+    networkClass: aimock-only
+    requiredCheckers: [EAD, ACT, DUR, DS, HH, ISO, SET, REC, BYT]
     requiredCapabilities: [guarded-process-signals, synapse-worker-identity]
   - id: C14
     tiers: [S]
     capabilityGated: false
-    requiredCheckers: [ACT, DS, HH, ISO, SET, REC, BYT]
+    fencingMode: none
+    networkClass: aimock-only
+    requiredCheckers: [EAD, ACT, DS, HH, ISO, SET, REC, BYT]
     requiredCapabilities: [device-mapper-sync-delay]
   - id: C15N
     tiers: [D, S]
     capabilityGated: false
-    requiredCheckers: [ACT, SET, REC, BYT]
+    fencingMode: none
+    networkClass: aimock-only
+    requiredCheckers: [EAD, ACT, SET, REC, BYT]
     requiredCapabilities: [provider-network-chaos]
   - id: C15R
     tiers: [D, S]
     capabilityGated: false
-    requiredCheckers: [ACT, SET, REC, BYT]
+    fencingMode: none
+    networkClass: aimock-only
+    requiredCheckers: [EAD, ACT, SET, REC, BYT]
     requiredCapabilities: [scripted-provider-faults]
   - id: C15O
     tiers: [O]
     capabilityGated: false
-    requiredCheckers: [SET, REC, BYT]
+    fencingMode: none
+    networkClass: free-provider-observe
+    requiredCheckers: [EAD, SET, REC, BYT]
     requiredCapabilities: [organic-provider-observation]
   - id: C16
     tiers: [D, S]
     capabilityGated: true
-    requiredCheckers: [ACT, FED, SET, REC, BYT]
+    fencingMode: none
+    networkClass: federation-direct-only
+    requiredCheckers: [EAD, ACT, FED, SET, REC, BYT]
     requiredCapabilities: [provider-network-chaos, two-universe-federation]
   - id: C17
     tiers: [S]
     capabilityGated: false
-    requiredCheckers: [ACT, DS, HH, ISO, SET, REC, BYT]
+    fencingMode: none
+    networkClass: aimock-only
+    requiredCheckers: [EAD, ACT, DS, HH, ISO, SET, REC, BYT]
     requiredCapabilities: [target-fd-exhaustion]
   - id: C18
     tiers: [D, S]
     capabilityGated: false
-    requiredCheckers: [ACT, DS, HH, SET, REC, BYT]
+    fencingMode: none
+    networkClass: aimock-only
+    requiredCheckers: [EAD, ACT, DS, HH, SET, REC, BYT]
     requiredCapabilities: [bounded-memory-pressure]

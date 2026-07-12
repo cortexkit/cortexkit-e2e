@@ -9,14 +9,14 @@
     "schemaVersion": { "const": "chaos.capability-manifest/v1" },
     "checkers": {
       "type": "array",
-      "minItems": 12,
-      "maxItems": 12,
+      "minItems": 13,
+      "maxItems": 13,
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": ["id", "positiveEvidence", "rejects"],
         "properties": {
-          "id": { "enum": ["ACT", "DUR", "DS", "HH", "SET", "ISO", "BUD", "REC", "BYT", "FEN", "FED", "WDG"] },
+          "id": { "enum": ["EAD", "ACT", "DUR", "DS", "HH", "SET", "ISO", "BUD", "REC", "BYT", "FEN", "FED", "WDG"] },
           "positiveEvidence": { "type": "string", "minLength": 1 },
           "rejects": { "type": "string", "minLength": 1 }
         }
@@ -47,7 +47,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "tiers", "capabilityGated", "requiredCheckers", "requiredCapabilities"],
+        "required": ["id", "tiers", "capabilityGated", "fencingMode", "networkClass", "requiredCheckers", "requiredCapabilities"],
         "properties": {
           "id": { "enum": ["C01", "C02I", "C02T", "C03", "C04", "C05", "C06", "C07", "C08D", "C08C", "C09", "C10", "C11", "C12", "C12F", "C13", "C14", "C15N", "C15R", "C15O", "C16", "C17", "C18"] },
           "tiers": {
@@ -58,11 +58,13 @@
             "items": { "enum": ["D", "S", "O"] }
           },
           "capabilityGated": { "type": "boolean" },
+          "fencingMode": { "enum": ["none", "genesis", "replacement"] },
+          "networkClass": { "enum": ["aimock-only", "federation-direct-aimock", "federation-direct-only", "free-provider-observe"] },
           "requiredCheckers": {
             "type": "array",
             "minItems": 1,
             "uniqueItems": true,
-            "items": { "enum": ["ACT", "DUR", "DS", "HH", "SET", "ISO", "BUD", "REC", "BYT", "FEN", "FED", "WDG"] }
+            "items": { "enum": ["EAD", "ACT", "DUR", "DS", "HH", "SET", "ISO", "BUD", "REC", "BYT", "FEN", "FED", "WDG"] }
           },
           "checkerModes": {
             "type": "object",

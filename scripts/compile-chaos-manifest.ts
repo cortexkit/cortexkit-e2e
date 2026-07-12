@@ -1,22 +1,17 @@
 #!/usr/bin/env bun
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
-import { compileArtifactManifest, parseCampaignInput, parseProvenanceContext } from "../src/chaos/provenance.js";
+import { compileArtifactManifest, parseRuntimeImagePolicy } from "../src/chaos/provenance.js";
+import { parseVersionedText } from "../src/chaos/schema.js";
 
-function usage(): never {
-  throw new Error("usage: bun scripts/compile-chaos-manifest.ts <campaign-input.yaml> <measured-context.yaml> <artifacts.json>");
-}
-
-const inputPath = process.argv[2];
-const contextPath = process.argv[3];
+const policyPath = process.argv[2];
+const measurementsPath = process.argv[3];
 const outputPath = process.argv[4];
-if (inputPath === undefined || contextPath === undefined || outputPath === undefined || process.argv.length !== 5) usage();
-
-const absoluteInput = resolve(inputPath);
-const manifest = compileArtifactManifest(
-  parseCampaignInput(absoluteInput),
-  parseProvenanceContext(resolve(contextPath)),
-  dirname(absoluteInput),
-);
+if (policyPath === undefined || measurementsPath === undefined || outputPath === undefined || process.argv.length !== 5) {
+  throw new Error("usage: bun scripts/compile-chaos-manifest.ts <runtime-image-policy.yaml> <artifact-measurements.json> <artifacts.json>");
+}
+const absoluteMeasurements = resolve(measurementsPath);
+const measurements = parseVersionedText(readFileSync(absoluteMeasurements, "utf8"), "chaos.artifact-measurements/v1");
+const manifest = compileArtifactManifest(measurements, parseRuntimeImagePolicy(resolve(policyPath)), dirname(absoluteMeasurements));
 writeFileSync(resolve(outputPath), `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx", mode: 0o600 });

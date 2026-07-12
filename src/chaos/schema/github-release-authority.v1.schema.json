@@ -1,0 +1,45 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cortexkit.dev/chaos/github-release-authority.v1.schema.json",
+  "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "repository", "workflowPath", "workflowBlobSha256", "event", "runId", "runAttempt", "headSha", "headRef", "conclusion", "environmentApproval", "artifact", "downloadedArchiveSha256"],
+  "properties": {
+    "schemaVersion": { "const": "chaos.github-release-authority/v1" },
+    "repository": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" },
+    "workflowPath": { "type": "string", "pattern": "^\\.github/workflows/[A-Za-z0-9_.-]+\\.ya?ml$" },
+    "workflowBlobSha256": { "$ref": "#/definitions/sha256" },
+    "event": { "const": "workflow_dispatch" },
+    "runId": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "runAttempt": { "const": 1 },
+    "headSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+    "headRef": { "type": "string", "pattern": "^refs/heads/[A-Za-z0-9._/-]+$" },
+    "conclusion": { "const": "success" },
+    "environmentApproval": {
+      "type": "object", "additionalProperties": false,
+      "required": ["environment", "approved", "reviewerLogin", "reviewerType", "approvedHeadSha", "approvedHeadRef", "deploymentId"],
+      "properties": {
+        "environment": { "const": "chaos-release" },
+        "approved": { "const": true },
+        "reviewerLogin": { "type": "string", "minLength": 1 },
+        "reviewerType": { "const": "User" },
+        "approvedHeadSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+        "approvedHeadRef": { "type": "string", "pattern": "^refs/heads/[A-Za-z0-9._/-]+$" },
+        "deploymentId": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+      }
+    },
+    "artifact": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "name", "runId", "runAttempt", "expired", "apiDigest"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "name": { "type": "string", "minLength": 1 },
+        "runId": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "runAttempt": { "const": 1 },
+        "expired": { "const": false },
+        "apiDigest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" }
+      }
+    },
+    "downloadedArchiveSha256": { "$ref": "#/definitions/sha256" }
+  },
+  "definitions": { "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
+}

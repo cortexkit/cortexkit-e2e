@@ -1,0 +1,18 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cortexkit.dev/chaos/campaign-provenance-payload.v1.schema.json",
+  "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "campaignId", "githubAuthoritySha256", "archiveSha256", "releaseManifestSha256", "runtimeImageManifestDigest", "pauseImageManifestDigest", "chartSha256", "valuesSha256", "capabilitySha256", "scenarioSha256", "workloadSha256", "networkAllowlistSha256", "networkForbiddenSha256", "campaignCaSpkiSha256", "admissionSignerSpkiSha256"],
+  "properties": {
+    "schemaVersion": { "const": "chaos.campaign-provenance-payload/v1" },
+    "campaignId": { "type": "string", "minLength": 1 },
+    "githubAuthoritySha256": { "$ref": "#/definitions/sha256" }, "archiveSha256": { "$ref": "#/definitions/sha256" },
+    "releaseManifestSha256": { "$ref": "#/definitions/sha256" }, "runtimeImageManifestDigest": { "$ref": "#/definitions/digest" },
+    "pauseImageManifestDigest": { "$ref": "#/definitions/digest" }, "chartSha256": { "$ref": "#/definitions/sha256" },
+    "valuesSha256": { "$ref": "#/definitions/sha256" }, "capabilitySha256": { "$ref": "#/definitions/sha256" },
+    "scenarioSha256": { "$ref": "#/definitions/sha256" }, "workloadSha256": { "$ref": "#/definitions/sha256" },
+    "networkAllowlistSha256": { "$ref": "#/definitions/sha256" }, "networkForbiddenSha256": { "$ref": "#/definitions/sha256" },
+    "campaignCaSpkiSha256": { "$ref": "#/definitions/sha256" }, "admissionSignerSpkiSha256": { "$ref": "#/definitions/sha256" }
+  },
+  "definitions": { "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }, "digest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" } }
+}

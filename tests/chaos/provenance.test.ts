@@ -1,384 +1,362 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
+import { canonicalJson } from "../../src/chaos/durable.js";
 import {
   compileArtifactManifest,
-  verifyArtifactManifest,
-  type ProvenanceContext,
+  extractDeterministicReleaseBundle,
+  measureRuntimeArtifacts,
+  verifyCampaignProvenanceAdmission,
+  verifyGitHubReleaseAuthority,
+  verifyReleaseManifest,
+  type GitHubReleaseAuthority,
+  type RuntimeImagePolicy,
 } from "../../src/chaos/provenance.js";
 import { validateVersionedDocument } from "../../src/chaos/schema.js";
 
 const roots: string[] = [];
-const SHA = "a".repeat(40);
-const OTHER_SHA = "d".repeat(40);
-const IMAGE_DIGEST = `sha256:${"b".repeat(64)}`;
-const OTHER_IMAGE_DIGEST = `sha256:${"e".repeat(64)}`;
-const PAUSE_IMAGE = `registry.example/chaos/pause@sha256:${"c".repeat(64)}`;
-const REPOSITORY = "https://github.com/cortexkit/fixture";
+const HASH = "a".repeat(64);
+const HEAD = "b".repeat(40);
+const ED25519_SEED = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
 
-function createRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), "cke2e-provenance-"));
-  roots.push(root);
-  return root;
+function root(): string {
+  const path = mkdtempSync(join(tmpdir(), "chaos-provenance-"));
+  roots.push(path);
+  return path;
 }
 
-function digest(bytes: string): string {
+function sha256(bytes: Uint8Array | string): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function campaign(path: string, expectedSha256: string): Record<string, unknown> {
+function policy(runtimeArtifacts: RuntimeImagePolicy["runtimeArtifacts"] = [{ id: "fixture-model", kind: "model", runtimeRelativePath: "models/fixture.onnx", probe: null }]): RuntimeImagePolicy {
   return {
-    schemaVersion: "chaos.campaign-input/v1",
-    campaignId: "campaign-fixture",
-    harnessGitSha: SHA,
-    imageDigest: IMAGE_DIGEST,
-    podFailurePauseImage: PAUSE_IMAGE,
-    artifacts: [
-      {
-        id: "fixture-binary",
-        kind: "binary",
-        path,
-        runtimeRelativePath: "fixture",
-        product: "fixture-product",
-        name: "fixture",
-        sourceRepository: REPOSITORY,
-        sourceRevision: { kind: "gitSha", value: SHA },
-        expectedSha256,
-        buildProfile: "release",
-        target: "x86_64-unknown-linux-gnu",
-        versionProbe: { args: ["--version"], expectedOutput: "fixture 1.2.3", timeoutMs: 2_000 },
-      },
-    ],
+    schemaVersion: "chaos.runtime-image-policy/v1",
+    release: {
+      repository: "cortexkit/cortexkit-e2e",
+      workflowPath: ".github/workflows/chaos-image-release.yml",
+      workflowBlobSha256: "1".repeat(64),
+      environment: "chaos-release",
+      artifactName: "chaos-release-bundle",
+    },
+    platform: "linux/amd64",
+    recipeSha256: "2".repeat(64),
+    runtimeArtifacts,
+    fixedArchiveMembers: ["release-manifest.json"],
+    archiveLimits: { maxEntries: 32, maxExpandedBytes: 1024 * 1024, maxCompressionRatio: 20 },
+    contentDigests: {
+      chartSha256: "3".repeat(64),
+      valuesVariants: { deterministic: "4".repeat(64) },
+      capabilitySha256: "5".repeat(64),
+      scenarioSha256: "6".repeat(64),
+      workloadSha256: "7".repeat(64),
+      hostWitnessBundleSha256: "8".repeat(64),
+    },
   };
 }
 
-function writeAttestation(root: string, name: string, value: unknown): { path: string; sha256: string } {
-  const path = join(root, name);
-  const bytes = `${JSON.stringify(value)}\n`;
-  writeFileSync(path, bytes);
-  return { path, sha256: digest(bytes) };
-}
-
-function context(path: string, artifactSha256: string): ProvenanceContext {
-  const root = dirname(path);
-  const harnessAttestation = writeAttestation(root, "harness-attestation.json", {
-    schemaVersion: "chaos.harness-attestation/v1",
-    harnessGitSha: SHA,
-  });
-  const imageAttestation = writeAttestation(root, "image-attestation.json", {
-    schemaVersion: "chaos.image-attestation/v1",
-    imageDigest: IMAGE_DIGEST,
-  });
-  const sourceClaim = {
-    schemaVersion: "chaos.source-checkout-attestation/v1",
-    sourceRepository: REPOSITORY,
-    observedRevision: { kind: "gitSha" as const, value: SHA },
-  };
-  const sourceAttestation = writeAttestation(root, "source-attestation.json", sourceClaim);
-  const buildClaim = {
-    schemaVersion: "chaos.build-attestation/v1",
-    artifactId: "fixture-binary",
-    sourceRepository: REPOSITORY,
-    sourceRevision: { kind: "gitSha" as const, value: SHA },
-    buildProfile: "release",
-    target: "x86_64-unknown-linux-gnu",
-    artifactSha256,
-  };
-  const buildAttestation = writeAttestation(root, "fixture-binary-build.json", buildClaim);
+function releaseManifest(runtimePolicy: RuntimeImagePolicy): Record<string, unknown> {
   return {
-    schemaVersion: "chaos.provenance-context/v1",
-    observedHarnessGitSha: SHA,
-    harnessAttestation,
-    observedImageDigest: IMAGE_DIGEST,
-    imageAttestation,
-    sourceCheckouts: [
-      {
-        sourceRepository: REPOSITORY,
-        observedRevision: sourceClaim.observedRevision,
-        checkoutAttestationPath: sourceAttestation.path,
-        checkoutAttestationSha256: sourceAttestation.sha256,
-      },
-    ],
-    builds: [
-      {
-        artifactId: "fixture-binary",
-        sourceRepository: REPOSITORY,
-        sourceRevision: buildClaim.sourceRevision,
-        buildProfile: "release",
-        target: "x86_64-unknown-linux-gnu",
-        artifactSha256,
-        buildAttestationPath: buildAttestation.path,
-        buildAttestationSha256: buildAttestation.sha256,
-      },
-    ],
-    artifactPaths: [{ artifactId: "fixture-binary", path }],
+    schemaVersion: "chaos.release-manifest/v1",
+    runtimeImagePolicySha256: sha256(canonicalJson(runtimePolicy)),
+    runtimeImage: {
+      repository: "ghcr.io/cortexkit/chaos-runtime",
+      platform: "linux/amd64",
+      manifestDigest: `sha256:${"9".repeat(64)}`,
+      configDigest: `sha256:${"a".repeat(64)}`,
+      layerDigests: [`sha256:${"b".repeat(64)}`],
+    },
+    pauseImage: {
+      repository: "registry.k8s.io/pause",
+      platform: "linux/amd64",
+      manifestDigest: `sha256:${"c".repeat(64)}`,
+      configDigest: `sha256:${"d".repeat(64)}`,
+      layerDigests: [`sha256:${"e".repeat(64)}`],
+    },
+    sourceLockSha256: "f".repeat(64),
+    artifactsSha256: "0".repeat(64),
+    chartSha256: runtimePolicy.contentDigests.chartSha256,
+    valuesVariants: runtimePolicy.contentDigests.valuesVariants,
+    capabilitySha256: runtimePolicy.contentDigests.capabilitySha256,
+    scenarioSha256: runtimePolicy.contentDigests.scenarioSha256,
+    workloadSha256: runtimePolicy.contentDigests.workloadSha256,
+    hostWitnessBundleSha256: runtimePolicy.contentDigests.hostWitnessBundleSha256,
+    producer: {
+      repository: runtimePolicy.release.repository,
+      workflowPath: runtimePolicy.release.workflowPath,
+      workflowBlobSha256: runtimePolicy.release.workflowBlobSha256,
+      headSha: HEAD,
+      headRef: "refs/heads/full-chaos-suite",
+      runId: 42,
+      runAttempt: 1,
+    },
   };
 }
 
-function executable(root: string): { path: string; versionPath: string; bytes: string } {
-  const path = join(root, "fixture");
-  const versionPath = join(root, "version.txt");
-  const bytes = `#!/bin/sh\n[ "$1" = "--version" ] || exit 3\ncat '${versionPath}'\n`;
-  writeFileSync(path, bytes);
-  writeFileSync(versionPath, "fixture 1.2.3\n");
-  chmodSync(path, 0o700);
-  return { path, versionPath, bytes };
+const CRC_TABLE = Array.from({ length: 256 }, (_, index) => {
+  let value = index;
+  for (let bit = 0; bit < 8; bit += 1) value = (value & 1) === 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+  return value >>> 0;
+});
+
+function crc32(bytes: Uint8Array): number {
+  let value = 0xffffffff;
+  for (const byte of bytes) value = CRC_TABLE[(value ^ byte) & 0xff]! ^ (value >>> 8);
+  return (value ^ 0xffffffff) >>> 0;
+}
+
+interface ZipMember {
+  name: string;
+  bytes: Uint8Array;
+  flags?: number;
+  method?: number;
+  externalAttributes?: number;
+  declaredSize?: number;
+}
+
+function u16(value: number): Buffer {
+  const bytes = Buffer.alloc(2);
+  bytes.writeUInt16LE(value);
+  return bytes;
+}
+
+function u32(value: number): Buffer {
+  const bytes = Buffer.alloc(4);
+  bytes.writeUInt32LE(value >>> 0);
+  return bytes;
+}
+
+function storedZip(members: ZipMember[], trailing = Buffer.alloc(0)): Buffer {
+  const locals: Buffer[] = [];
+  const central: Buffer[] = [];
+  let localOffset = 0;
+  for (const member of members) {
+    const name = Buffer.from(member.name, "utf8");
+    const content = Buffer.from(member.bytes);
+    const flags = member.flags ?? 0;
+    const method = member.method ?? 0;
+    const crc = crc32(content);
+    const size = member.declaredSize ?? content.byteLength;
+    const local = Buffer.concat([
+      u32(0x04034b50), u16(20), u16(flags), u16(method), u16(0), u16(0), u32(crc), u32(content.byteLength), u32(size), u16(name.byteLength), u16(0), name, content,
+    ]);
+    locals.push(local);
+    central.push(Buffer.concat([
+      u32(0x02014b50), u16(0x0314), u16(20), u16(flags), u16(method), u16(0), u16(0), u32(crc), u32(content.byteLength), u32(size), u16(name.byteLength), u16(0), u16(0), u16(0), u16(0), u32(member.externalAttributes ?? (0x8000 << 16)), u32(localOffset), name,
+    ]));
+    localOffset += local.byteLength;
+  }
+  const centralBytes = Buffer.concat(central);
+  const eocd = Buffer.concat([u32(0x06054b50), u16(0), u16(0), u16(members.length), u16(members.length), u32(centralBytes.byteLength), u32(localOffset), u16(0)]);
+  return Buffer.concat([...locals, centralBytes, eocd, trailing]);
+}
+
+function authority(archive: Uint8Array, runtimePolicy: RuntimeImagePolicy): GitHubReleaseAuthority {
+  const digest = sha256(archive);
+  return {
+    schemaVersion: "chaos.github-release-authority/v1",
+    repository: runtimePolicy.release.repository,
+    workflowPath: runtimePolicy.release.workflowPath,
+    workflowBlobSha256: runtimePolicy.release.workflowBlobSha256,
+    event: "workflow_dispatch",
+    runId: 42,
+    runAttempt: 1,
+    headSha: HEAD,
+    headRef: "refs/heads/full-chaos-suite",
+    conclusion: "success",
+    environmentApproval: {
+      environment: "chaos-release",
+      approved: true,
+      reviewerLogin: "release-reviewer",
+      reviewerType: "User",
+      approvedHeadSha: HEAD,
+      approvedHeadRef: "refs/heads/full-chaos-suite",
+      deploymentId: 77,
+    },
+    artifact: {
+      id: 99,
+      name: runtimePolicy.release.artifactName,
+      runId: 42,
+      runAttempt: 1,
+      expired: false,
+      apiDigest: `sha256:${digest}`,
+    },
+    downloadedArchiveSha256: digest,
+  };
+}
+
+function validBundle(runtimePolicy = policy()): { archive: Buffer; authority: GitHubReleaseAuthority } {
+  const manifestBytes = Buffer.from(`${JSON.stringify(releaseManifest(runtimePolicy))}\n`);
+  const archive = storedZip([{ name: "release-manifest.json", bytes: manifestBytes }]);
+  return { archive, authority: authority(archive, runtimePolicy) };
+}
+
+function privateKey() {
+  return createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from(ED25519_SEED, "hex")]), format: "der", type: "pkcs8" });
 }
 
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  for (const path of roots.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
-describe("artifact provenance compiler", () => {
-  test("measures a real executable and records only attested claims", () => {
-    const root = createRoot();
-    const binary = executable(root);
-    const manifest = compileArtifactManifest(campaign(binary.path, digest(binary.bytes)), context(binary.path, digest(binary.bytes)), root);
-    expect(manifest).toMatchObject({
-      campaignId: "campaign-fixture",
-      harnessGitSha: SHA,
-      imageDigest: IMAGE_DIGEST,
-      artifacts: [
-        {
-          id: "fixture-binary",
-          sha256: digest(binary.bytes),
-          versionOutput: "fixture 1.2.3",
-          versionProbe: { args: ["--version"], timeoutMs: 2_000 },
-        },
-      ],
-    });
+describe("acyclic release authority", () => {
+  test("authenticates exact GitHub authority, archive bytes, deterministic extraction, and manifest joins", () => {
+    const runtimePolicy = policy();
+    const fixture = validBundle(runtimePolicy);
+    const authenticated = verifyGitHubReleaseAuthority(fixture.authority, runtimePolicy, fixture.archive);
+    const extracted = extractDeterministicReleaseBundle(fixture.archive, runtimePolicy);
+    expect(extracted.index.archiveSha256).toBe(fixture.authority.downloadedArchiveSha256);
+    expect(extracted.index.entries.map((entry) => entry.path)).toEqual(["release-manifest.json"]);
+    expect(verifyReleaseManifest(extracted, authenticated, runtimePolicy).schemaVersion).toBe("chaos.release-manifest/v1");
   });
 
-  test("rejects changed source, harness, image, target, and profile claims", () => {
-    const root = createRoot();
-    const binary = executable(root);
-    const input = campaign(binary.path, digest(binary.bytes));
-    const measured = context(binary.path, digest(binary.bytes));
-
-    const sourceMutation = structuredClone(input);
-    const sourceArtifact = (sourceMutation.artifacts as Array<Record<string, unknown>>)[0]!;
-    sourceArtifact.sourceRevision = { kind: "gitSha", value: OTHER_SHA };
-    expect(() => compileArtifactManifest(sourceMutation, measured, root)).toThrow("source revision mismatch");
-
-    const harnessMutation = structuredClone(input);
-    harnessMutation.harnessGitSha = OTHER_SHA;
-    expect(() => compileArtifactManifest(harnessMutation, measured, root)).toThrow("harness Git SHA mismatch");
-
-    const imageMutation = structuredClone(input);
-    imageMutation.imageDigest = OTHER_IMAGE_DIGEST;
-    expect(() => compileArtifactManifest(imageMutation, measured, root)).toThrow("image digest mismatch");
-
-    const targetContext = structuredClone(measured);
-    targetContext.builds[0]!.target = "aarch64-unknown-linux-gnu";
-    expect(() => compileArtifactManifest(input, targetContext, root)).toThrow("attestation claim mismatch");
-
-    const profileContext = structuredClone(measured);
-    profileContext.builds[0]!.buildProfile = "debug";
-    expect(() => compileArtifactManifest(input, profileContext, root)).toThrow("attestation claim mismatch");
-  });
-
-  test("rejects missing probes and mutated compile-time bytes", () => {
-    const root = createRoot();
-    const binary = executable(root);
-    const measured = context(binary.path, digest(binary.bytes));
-    const missingProbe = campaign(binary.path, digest(binary.bytes));
-    delete ((missingProbe.artifacts as Array<Record<string, unknown>>)[0]!).versionProbe;
-    expect(() => compileArtifactManifest(missingProbe, measured, root)).toThrow("validation failed");
-
-    writeFileSync(binary.path, `${binary.bytes}# mutation\n`);
-    chmodSync(binary.path, 0o700);
-    expect(() => compileArtifactManifest(campaign(binary.path, digest(binary.bytes)), measured, root)).toThrow("artifact digest mismatch");
-  });
-
-  test("canonically sorts artifact entries independent of campaign input order", () => {
-    const root = createRoot();
-    const binary = executable(root);
-    const modelPath = join(root, "model.bin");
-    writeFileSync(modelPath, "model-bytes");
-    const input = campaign(binary.path, digest(binary.bytes));
-    const binaryArtifact = (input.artifacts as Array<Record<string, unknown>>)[0]!;
-    const modelArtifact = {
-      id: "aaa-model",
-      kind: "model",
-      path: modelPath,
-      runtimeRelativePath: "model.bin",
-      product: "fixture-product",
-      name: "model",
-      sourceRepository: REPOSITORY,
-      sourceRevision: { kind: "gitSha", value: SHA },
-      expectedSha256: digest("model-bytes"),
-      buildProfile: "release",
-      target: "any",
-    };
-    input.artifacts = [binaryArtifact, modelArtifact];
-    const measured = context(binary.path, digest(binary.bytes));
-    const modelBuildClaim = {
-      schemaVersion: "chaos.build-attestation/v1",
-      artifactId: "aaa-model",
-      sourceRepository: REPOSITORY,
-      sourceRevision: { kind: "gitSha" as const, value: SHA },
-      buildProfile: "release",
-      target: "any",
-      artifactSha256: digest("model-bytes"),
-    };
-    const modelBuildAttestation = writeAttestation(root, "aaa-model-build.json", modelBuildClaim);
-    measured.builds.push({
-      artifactId: "aaa-model",
-      sourceRepository: REPOSITORY,
-      sourceRevision: modelBuildClaim.sourceRevision,
-      buildProfile: "release",
-      target: "any",
-      artifactSha256: digest("model-bytes"),
-      buildAttestationPath: modelBuildAttestation.path,
-      buildAttestationSha256: modelBuildAttestation.sha256,
-    });
-    measured.artifactPaths.push({ artifactId: "aaa-model", path: modelPath });
-
-    const manifest = compileArtifactManifest(input, measured, root);
-    expect(manifest.artifacts.map((artifact) => artifact.id)).toEqual(["aaa-model", "fixture-binary"]);
-    const reversed = structuredClone(manifest);
-    reversed.artifacts.reverse();
-    expect(() => verifyArtifactManifest(reversed, measured, root)).toThrow("canonically sorted");
-  });
-
-  test("rejects mutated bytes and changed probe output during startup revalidation", () => {
-    const root = createRoot();
-    const binary = executable(root);
-    const measured = context(binary.path, digest(binary.bytes));
-    const manifest = compileArtifactManifest(campaign(binary.path, digest(binary.bytes)), measured, root);
-    expect(verifyArtifactManifest(manifest, measured, root)).toEqual(manifest);
-
-    writeFileSync(binary.path, `${binary.bytes}# mutation\n`);
-    expect(() => verifyArtifactManifest(manifest, measured, root)).toThrow("runtime artifact bytes mismatch");
-    writeFileSync(binary.path, binary.bytes);
-    chmodSync(binary.path, 0o700);
-    writeFileSync(binary.versionPath, "fixture 9.9.9\n");
-    expect(() => verifyArtifactManifest(manifest, measured, root)).toThrow("runtime version probe mismatch");
-  });
-
-  test("rejects unsafe runtime paths, probe drift, escaping symlinks, and non-regular files", () => {
-    const root = createRoot();
-    const binary = executable(root);
-    const measured = context(binary.path, digest(binary.bytes));
-    const input = campaign(binary.path, digest(binary.bytes));
-
-    for (const unsafe of ["/absolute/fixture", "../fixture", "nested/../fixture"]) {
-      const changed = structuredClone(input) as { artifacts: Array<{ runtimeRelativePath: string }> };
-      changed.artifacts[0]!.runtimeRelativePath = unsafe;
-      expect(() => compileArtifactManifest(changed, measured, root)).toThrow();
+  test("rejects PR, rerun, unapproved, failed, wrong-owner, null-digest, and archive substitution authority", () => {
+    const runtimePolicy = policy();
+    const fixture = validBundle(runtimePolicy);
+    const mutations: Array<[string, (value: Record<string, unknown>) => void]> = [
+      ["event", (value) => { value.event = "pull_request"; }],
+      ["attempt", (value) => { value.runAttempt = 2; }],
+      ["conclusion", (value) => { value.conclusion = "failure"; }],
+      ["approval", (value) => { (value.environmentApproval as Record<string, unknown>).approved = false; }],
+      ["approved head", (value) => { (value.environmentApproval as Record<string, unknown>).approvedHeadSha = "c".repeat(40); }],
+      ["artifact owner", (value) => { (value.artifact as Record<string, unknown>).runId = 43; }],
+      ["null digest", (value) => { (value.artifact as Record<string, unknown>).apiDigest = null; }],
+      ["workflow", (value) => { value.workflowPath = ".github/workflows/e2e.yml"; }],
+    ];
+    for (const [name, mutate] of mutations) {
+      const changed = structuredClone(fixture.authority) as unknown as Record<string, unknown>;
+      mutate(changed);
+      expect(() => verifyGitHubReleaseAuthority(changed, runtimePolicy, fixture.archive), name).toThrow();
     }
-    const probeDrift = structuredClone(input) as { artifacts: Array<{ versionProbe: { args: string[] } }> };
-    probeDrift.artifacts[0]!.versionProbe.args = ["version"];
-    expect(() => compileArtifactManifest(probeDrift, measured, root)).toThrow("validation failed");
-
-    const manifest = compileArtifactManifest(input, measured, root);
-    const outsideRoot = createRoot();
-    const outside = executable(outsideRoot);
-    unlinkSync(binary.path);
-    symlinkSync(outside.path, binary.path);
-    expect(() => verifyArtifactManifest(manifest, measured, root, root)).toThrow("escapes trusted root");
-
-    unlinkSync(binary.path);
-    mkdirSync(binary.path);
-    expect(() => verifyArtifactManifest(manifest, measured, root, root)).toThrow("not a regular file");
+    const changedArchive = Buffer.concat([fixture.archive, Buffer.from("substitution")]);
+    expect(() => verifyGitHubReleaseAuthority(fixture.authority, runtimePolicy, changedArchive)).toThrow("archive");
   });
 
-  test("records only an observed full-SHA private checkout as provenance input", () => {
-    const root = createRoot();
-    writeFileSync(join(root, "source.txt"), "source\n");
-    for (const command of [
-      ["git", "init", "--quiet", root],
-      ["git", "-C", root, "config", "user.name", "Fixture"],
-      ["git", "-C", root, "config", "user.email", "fixture@example.invalid"],
-      ["git", "-C", root, "add", "source.txt"],
-      ["git", "-C", root, "commit", "--quiet", "-m", "fixture"],
-    ]) {
-      expect(Bun.spawnSync(command).exitCode).toBe(0);
-    }
-    const revision = Bun.spawnSync(["git", "-C", root, "rev-parse", "HEAD"]).stdout.toString().trim();
-    const outputPath = join(root, "checkout-provenance.json");
-    const result = Bun.spawnSync([
-      "bun",
-      "scripts/record-checkout-provenance.ts",
-      outputPath,
-      `${REPOSITORY},${revision},${root}`,
-    ], { cwd: process.cwd() });
+  test("rejects ambiguous, colliding, unsafe, non-regular, encrypted, unsupported, and bomb ZIP interpretations", () => {
+    const runtimePolicy = policy();
+    const manifest = Buffer.from(`${JSON.stringify(releaseManifest(runtimePolicy))}\n`);
+    const cases: Array<[string, Buffer]> = [
+      ["duplicate", storedZip([{ name: "release-manifest.json", bytes: manifest }, { name: "release-manifest.json", bytes: manifest }])],
+      ["case collision", storedZip([{ name: "release-manifest.json", bytes: manifest }, { name: "RELEASE-MANIFEST.JSON", bytes: manifest }])],
+      ["normalization collision", storedZip([{ name: "release-manifest.json", bytes: manifest }, { name: "e\u0301.json", bytes: manifest }])],
+      ["absolute", storedZip([{ name: "/release-manifest.json", bytes: manifest }])],
+      ["traversal", storedZip([{ name: "../release-manifest.json", bytes: manifest }])],
+      ["symlink", storedZip([{ name: "release-manifest.json", bytes: manifest, externalAttributes: (0xa000 << 16) >>> 0 }])],
+      ["encrypted", storedZip([{ name: "release-manifest.json", bytes: manifest, flags: 1 }])],
+      ["unsupported compression", storedZip([{ name: "release-manifest.json", bytes: manifest, method: 12 }])],
+      ["bomb", storedZip([{ name: "release-manifest.json", bytes: Buffer.from("x"), declaredSize: 1000 }])],
+      ["trailing ambiguity", storedZip([{ name: "release-manifest.json", bytes: manifest }], Buffer.from("trailing"))],
+    ];
+    for (const [name, archive] of cases) expect(() => extractDeterministicReleaseBundle(archive, runtimePolicy), name).toThrow();
+  });
+
+  test("treats extracted hashes as joins and rejects release-manifest substitution", () => {
+    const runtimePolicy = policy();
+    const substituted = releaseManifest(runtimePolicy);
+    substituted.capabilitySha256 = "f".repeat(64);
+    const archive = storedZip([{ name: "release-manifest.json", bytes: Buffer.from(JSON.stringify(substituted)) }]);
+    const authenticated = verifyGitHubReleaseAuthority(authority(archive, runtimePolicy), runtimePolicy, archive);
+    const bundle = extractDeterministicReleaseBundle(archive, runtimePolicy);
+    expect(() => verifyReleaseManifest(bundle, authenticated, runtimePolicy)).toThrow("content digests");
+  });
+
+  test("rejects obsolete self-issued image authority and recursive image digest claims", () => {
+    expect(() => validateVersionedDocument({ schemaVersion: "chaos.provenance-context/v1", observedImageDigest: `sha256:${HASH}` })).toThrow("unknown schema version");
+    expect(() => validateVersionedDocument({
+      schemaVersion: "chaos.artifact-manifest/v1",
+      runtimeImagePolicySha256: HASH,
+      sourceLockSha256: HASH,
+      recipeSha256: HASH,
+      platform: "linux/amd64",
+      imageDigest: `sha256:${HASH}`,
+      artifacts: [],
+    }, "chaos.artifact-manifest/v1")).toThrow("validation failed");
+  });
+});
+
+describe("artifact measurement and runner admission", () => {
+  test("compiles measured staged bytes without image-local authority and remeasures runtime bytes", () => {
+    const directory = root();
+    const binary = join(directory, "fixture");
+    writeFileSync(binary, '#!/bin/sh\n[ "$1" = "--version" ] || exit 4\necho fixture-1\n');
+    chmodSync(binary, 0o755);
+    const runtimePolicy = policy([{ id: "fixture", kind: "source-built-binary", runtimeRelativePath: "fixture", probe: { argv: ["--version"], timeoutMs: 2000 } }]);
+    const measurements = {
+      schemaVersion: "chaos.artifact-measurements/v1",
+      runtimeImagePolicySha256: sha256(canonicalJson(runtimePolicy)),
+      sourceLockSha256: "f".repeat(64),
+      recipeSha256: runtimePolicy.recipeSha256,
+      platform: "linux/amd64",
+      artifacts: [{
+        id: "fixture", kind: "source-built-binary", stagingPath: binary, runtimeRelativePath: "fixture", mode: 0o755,
+        join: { sourceRepository: "https://github.com/cortexkit/fixture", sourceHeadSha: HEAD, commandSha256: HASH, profile: "release", target: "x86_64-unknown-linux-gnu", compiler: "rustc 1.96.0", elfMachine: "x86-64", probe: { argv: ["--version"], timeoutMs: 2000 } },
+      }],
+    };
+    const manifest = compileArtifactManifest(measurements, runtimePolicy, directory);
+    expect(manifest.artifacts[0]).toMatchObject({ id: "fixture", sha256: sha256(readFileSync(binary)), runtimeRelativePath: "fixture" });
+    expect(measureRuntimeArtifacts(manifest, directory)[0]).toMatchObject({ artifactId: "fixture", probeOutput: "fixture-1" });
+    expect(manifest).not.toHaveProperty("imageDigest");
+  });
+
+  test("runs the artifact compiler CLI end to end", () => {
+    const directory = root();
+    const binary = join(directory, "fixture");
+    writeFileSync(binary, '#!/bin/sh\necho fixture-1\n');
+    chmodSync(binary, 0o755);
+    const runtimePolicy = policy([{ id: "fixture", kind: "source-built-binary", runtimeRelativePath: "fixture", probe: { argv: ["--version"], timeoutMs: 2000 } }]);
+    const measurements = {
+      schemaVersion: "chaos.artifact-measurements/v1", runtimeImagePolicySha256: sha256(canonicalJson(runtimePolicy)), sourceLockSha256: "f".repeat(64), recipeSha256: runtimePolicy.recipeSha256, platform: "linux/amd64",
+      artifacts: [{ id: "fixture", kind: "source-built-binary", stagingPath: binary, runtimeRelativePath: "fixture", mode: 0o755, join: { sourceRepository: "https://github.com/cortexkit/fixture", sourceHeadSha: HEAD, commandSha256: HASH, profile: "release", target: "x86_64-unknown-linux-gnu", compiler: "rustc 1.96.0", elfMachine: "x86-64", probe: { argv: ["--version"], timeoutMs: 2000 } } }],
+    };
+    const policyPath = join(directory, "policy.json");
+    const measurementsPath = join(directory, "measurements.json");
+    const output = join(directory, "artifacts.json");
+    writeFileSync(policyPath, JSON.stringify(runtimePolicy));
+    writeFileSync(measurementsPath, JSON.stringify(measurements));
+    const result = Bun.spawnSync(["bun", "scripts/compile-chaos-manifest.ts", policyPath, measurementsPath, output], { cwd: process.cwd() });
     expect(result.exitCode).toBe(0);
-    const recorded = JSON.parse(readFileSync(outputPath, "utf8")) as unknown;
-    const validated = validateVersionedDocument(recorded, "chaos.checkout-record/v1");
-    const checkouts = validated.checkouts as Array<{ expectedGitSha: string; observedGitSha: string }>;
-    expect(checkouts[0]).toMatchObject({ expectedGitSha: revision, observedGitSha: revision });
-
-    const invoke = (output: string, ...specifications: string[]) => Bun.spawnSync([
-      "bun",
-      "scripts/record-checkout-provenance.ts",
-      output,
-      ...specifications,
-    ], { cwd: process.cwd() });
-
-    const wrongSha = invoke(join(root, "wrong-sha.json"), `${REPOSITORY},${OTHER_SHA},${root}`);
-    expect(wrongSha.exitCode).not.toBe(0);
-    expect(wrongSha.stderr.toString()).toContain("checkout SHA mismatch");
-
-    const malformed = invoke(join(root, "malformed.json"), "not-a-three-field-specification");
-    expect(malformed.exitCode).not.toBe(0);
-    expect(malformed.stderr.toString()).toContain("usage:");
-
-    const duplicateRepository = invoke(
-      join(root, "duplicate-repository.json"),
-      `${REPOSITORY},${revision},${root}`,
-      `${REPOSITORY},${revision},${join(root, "other")}`,
-    );
-    expect(duplicateRepository.exitCode).not.toBe(0);
-    expect(duplicateRepository.stderr.toString()).toContain("duplicate source repository");
-
-    const duplicatePath = invoke(
-      join(root, "duplicate-path.json"),
-      `${REPOSITORY},${revision},${root}`,
-      `https://github.com/cortexkit/other,${revision},${root}`,
-    );
-    expect(duplicatePath.exitCode).not.toBe(0);
-    expect(duplicatePath.stderr.toString()).toContain("duplicate checkout path");
-
-    const collision = invoke(outputPath, `${REPOSITORY},${revision},${root}`);
-    expect(collision.exitCode).not.toBe(0);
-    expect(collision.stderr.toString()).toContain("EEXIST");
-  }, 40_000);
-
-  test("runs the compiler wrapper end to end and keeps startup verification rooted at /opt/cortexkit", () => {
-    const root = createRoot();
-    const binary = executable(root);
-    const measured = context(binary.path, digest(binary.bytes));
-    const campaignPath = join(root, "campaign.json");
-    const manifestPath = join(root, "artifacts.json");
-    const contextPath = join(root, "context.json");
-    writeFileSync(campaignPath, `${JSON.stringify(campaign(binary.path, digest(binary.bytes)))}\n`);
-    writeFileSync(contextPath, `${JSON.stringify(measured)}\n`);
-
-    const compile = Bun.spawnSync([
-      "bun",
-      "scripts/compile-chaos-manifest.ts",
-      campaignPath,
-      contextPath,
-      manifestPath,
-    ], { cwd: process.cwd() });
-    expect(compile.exitCode).toBe(0);
-    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as unknown;
-    expect(verifyArtifactManifest(manifest, measured, root, root).schemaVersion).toBe("chaos.artifact-manifest/v1");
-
-    const overrideAttempt = Bun.spawnSync([
-      "bun",
-      "scripts/verify-chaos-manifest.ts",
-      manifestPath,
-      contextPath,
-    ], { cwd: process.cwd() });
-    expect(overrideAttempt.exitCode).not.toBe(0);
-    expect(overrideAttempt.stderr.toString()).toContain("usage:");
-
-    writeFileSync(binary.versionPath, "fixture 9.9.9\n");
-    expect(() => verifyArtifactManifest(manifest, measured, root, root)).toThrow("runtime version probe mismatch");
+    expect(JSON.parse(readFileSync(output, "utf8"))).not.toHaveProperty("imageDigest");
   }, 20_000);
+
+  test("verifies runner-created campaign admission with exact CA and admission-signer SPKI binding", () => {
+    const signer = privateKey();
+    const spki = createPublicKey(signer).export({ format: "der", type: "spki" });
+    const spkiSha256 = sha256(spki);
+    const payload = {
+      schemaVersion: "chaos.campaign-provenance-payload/v1",
+      campaignId: "campaign-1",
+      githubAuthoritySha256: HASH,
+      archiveSha256: HASH,
+      releaseManifestSha256: HASH,
+      runtimeImageManifestDigest: `sha256:${HASH}`,
+      pauseImageManifestDigest: `sha256:${HASH}`,
+      chartSha256: HASH,
+      valuesSha256: HASH,
+      capabilitySha256: HASH,
+      scenarioSha256: HASH,
+      workloadSha256: HASH,
+      networkAllowlistSha256: HASH,
+      networkForbiddenSha256: HASH,
+      campaignCaSpkiSha256: "c".repeat(64),
+      admissionSignerSpkiSha256: spkiSha256,
+    };
+    const payloadBytes = Buffer.from(JSON.stringify(payload));
+    const signature = sign(null, Buffer.concat([Buffer.from("cortexkit-chaos-campaign-provenance\0"), payloadBytes]), signer);
+    const admission = {
+      schemaVersion: "chaos.campaign-provenance-admission/v1",
+      payloadBase64: payloadBytes.toString("base64"),
+      payloadSha256: sha256(payloadBytes),
+      admissionSignerSpkiSha256: spkiSha256,
+      signatureBase64: signature.toString("base64"),
+    };
+    expect(verifyCampaignProvenanceAdmission(admission, spki).campaignId).toBe("campaign-1");
+    const selfIssued = structuredClone(payload) as Record<string, unknown>;
+    selfIssued.imageDigest = `sha256:${HASH}`;
+    const selfIssuedBytes = Buffer.from(JSON.stringify(selfIssued));
+    const changed = { ...admission, payloadBase64: selfIssuedBytes.toString("base64"), payloadSha256: sha256(selfIssuedBytes), signatureBase64: sign(null, Buffer.concat([Buffer.from("cortexkit-chaos-campaign-provenance\0"), selfIssuedBytes]), signer).toString("base64") };
+    expect(() => verifyCampaignProvenanceAdmission(changed, spki)).toThrow("validation failed");
+  });
 });

@@ -1,0 +1,64 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cortexkit.dev/chaos/runtime-image-policy.v1.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "release", "platform", "recipeSha256", "runtimeArtifacts", "fixedArchiveMembers", "archiveLimits", "contentDigests"],
+  "properties": {
+    "schemaVersion": { "const": "chaos.runtime-image-policy/v1" },
+    "release": {
+      "type": "object", "additionalProperties": false,
+      "required": ["repository", "workflowPath", "workflowBlobSha256", "environment", "artifactName"],
+      "properties": {
+        "repository": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" },
+        "workflowPath": { "type": "string", "pattern": "^\\.github/workflows/[A-Za-z0-9_.-]+\\.ya?ml$" },
+        "workflowBlobSha256": { "$ref": "#/definitions/sha256" },
+        "environment": { "const": "chaos-release" },
+        "artifactName": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
+    "platform": { "const": "linux/amd64" },
+    "recipeSha256": { "$ref": "#/definitions/sha256" },
+    "runtimeArtifacts": {
+      "type": "array", "minItems": 1, "maxItems": 128,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "kind", "runtimeRelativePath", "probe"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$" },
+          "kind": { "enum": ["source-built-binary", "released-binary", "model"] },
+          "runtimeRelativePath": { "type": "string", "pattern": "^(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$" },
+          "probe": {
+            "oneOf": [
+              { "type": "object", "additionalProperties": false, "required": ["argv", "timeoutMs"], "properties": { "argv": { "const": ["--version"] }, "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 60000 } } },
+              { "type": "null" }
+            ]
+          }
+        }
+      }
+    },
+    "fixedArchiveMembers": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$" } },
+    "archiveLimits": {
+      "type": "object", "additionalProperties": false,
+      "required": ["maxEntries", "maxExpandedBytes", "maxCompressionRatio"],
+      "properties": {
+        "maxEntries": { "type": "integer", "minimum": 1, "maximum": 10000 },
+        "maxExpandedBytes": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "maxCompressionRatio": { "type": "integer", "minimum": 1, "maximum": 1000 }
+      }
+    },
+    "contentDigests": {
+      "type": "object", "additionalProperties": false,
+      "required": ["chartSha256", "valuesVariants", "capabilitySha256", "scenarioSha256", "workloadSha256", "hostWitnessBundleSha256"],
+      "properties": {
+        "chartSha256": { "$ref": "#/definitions/sha256" },
+        "valuesVariants": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/definitions/sha256" } },
+        "capabilitySha256": { "$ref": "#/definitions/sha256" },
+        "scenarioSha256": { "$ref": "#/definitions/sha256" },
+        "workloadSha256": { "$ref": "#/definitions/sha256" },
+        "hostWitnessBundleSha256": { "$ref": "#/definitions/sha256" }
+      }
+    }
+  },
+  "definitions": { "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
+}
