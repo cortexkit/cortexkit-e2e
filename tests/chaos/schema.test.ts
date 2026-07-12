@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 
 import {
   inspectVerifiedSignedEnvelope,
-  exerciseCampaignEadAuthorityFixtureForTest,
+  loadVerifiedCampaignEad,
   loadVersionedFile,
   signedEnvelopePreimage,
   validateCampaignLifecycle,
@@ -75,7 +75,7 @@ const EXPECTED_SCENARIO_ROWS: ExpectedScenarioRow[] = LEGACY_SCENARIO_ROWS.map((
   requiredCapabilities,
 ]);
 
-const validateFixtureEnvelope = (value: unknown, keyring: TrustedEd25519Keyring) => validateSignedEnvelopeBytes(Buffer.from(JSON.stringify(value)), keyring);
+const validateFixtureEnvelope = (value: unknown, keyring: TrustedEd25519Keyring) => validateSignedEnvelopeBytes(Buffer.from(canonicalJson(value)), keyring);
 
 function clone<T>(value: T): T {
   return structuredClone(value);
@@ -213,6 +213,11 @@ describe("versioned chaos schemas", () => {
       leaseAcquisitionId: "lease-acquisition-9",
       leaseAcquisitionTokenSha256: digest,
       requestSha256: digest,
+      requestId: "request-1",
+      podUid: "pod-uid",
+      containerName: "stackd",
+      bootNonceBase64: bootNonce,
+      ephemeralPublicKeyBase64: publicKey,
       grantId: "grant-1",
       grantLifecycleSha256: digest,
       releaseAuthorizedPosition: { sourceId: "grant-wal", fileId: "grant.wal", executorTerm: 3, sequence: 3, offset: 0, recordSha256: digest },
@@ -317,8 +322,7 @@ describe("campaign authority boundary", () => {
     const position = (sequence: number) => ({ sourceId: "runner", fileId: "campaign.wal", executorTerm: 1, sequence, offset: 0, recordSha256: String(sequence).repeat(64).slice(0, 64) });
     const lifecycle = { schemaVersion: "chaos.campaign-lifecycle/v1", campaignId: "campaign-1", admissionHeadSha256: "b".repeat(64), entries: [{ state: "Declared", position: position(1), eadEvidenceSha256: null }, { state: "CampaignAdmitted", position: position(2), eadEvidenceSha256: "a".repeat(64) }] };
     expect(() => validateCampaignLifecycle(lifecycle)).not.toThrow();
-    expect(() => exerciseCampaignEadAuthorityFixtureForTest(lifecycle, { campaignId: "campaign-1", admissionHeadSha256: "b".repeat(64), digest: "a".repeat(64) })).not.toThrow();
-    expect(() => exerciseCampaignEadAuthorityFixtureForTest(lifecycle, { campaignId: "campaign-1", admissionHeadSha256: "c".repeat(64), digest: "a".repeat(64) })).toThrow("native verified EAD");
+    expect(() => loadVerifiedCampaignEad(undefined as never)).toThrow("native verifier");
     expect(() => validateSpecimenDeclaration({ evidenceScope: "local-posix-c03-only" }, capabilities)).toThrow("cannot be promoted");
   });
 });
@@ -355,7 +359,7 @@ describe("signed control envelope golden fixtures", () => {
     const { payloadBytes, payload } = inspectVerifiedSignedEnvelope(validateFixtureEnvelope(envelope, trustedKeyring));
     expect(JSON.parse(Buffer.from(payloadBytes).toString("utf8"))).toEqual(payload);
     expect(payload).toMatchObject({ schemaVersion: "chaos.action-identity/v1", actionId: "action-001", target: "broca-module" });
-    const token = validateFixtureEnvelope(envelope, trustedKeyring); const inspection = inspectVerifiedSignedEnvelope(token); (inspection.payload as Record<string, unknown>).actionId = "mutated"; inspection.envelope.keyId = "mutated"; inspection.rawBytes[0] = 0; expect(inspectVerifiedSignedEnvelope(token).payload).toMatchObject({ actionId: "action-001" });
+    const token = validateFixtureEnvelope(envelope, trustedKeyring); const inspection = inspectVerifiedSignedEnvelope(token); (inspection.payload as unknown as Record<string, unknown>).actionId = "mutated"; inspection.envelope.keyId = "mutated"; inspection.rawBytes[0] = 0; expect(inspectVerifiedSignedEnvelope(token).payload).toMatchObject({ actionId: "action-001" });
   });
 
   test("derives and binds a receiver signer to its signed role and identity", () => {
@@ -375,7 +379,7 @@ describe("signed control envelope golden fixtures", () => {
     const response = inspectVerifiedSignedEnvelope(verifiedGrantEnvelope).payload;
     const lifecycle = JSON.parse(readFileSync("fixtures/chaos-wire/generation-grant-lifecycle.valid.json", "utf8")) as unknown;
     expect(() => validateGenerationGrantResponseLifecycle(response, lifecycle)).not.toThrow();
-    expect(() => verifyGrantConsumed(verifiedGrantEnvelope, lifecycle as unknown as Parameters<typeof verifyGrantConsumed>[1])).toThrow("native verified durable lifecycle");
+    expect(() => verifyGrantConsumed(verifiedGrantEnvelope, verifiedGrantEnvelope as unknown as Parameters<typeof verifyGrantConsumed>[1], lifecycle as unknown as Parameters<typeof verifyGrantConsumed>[2])).toThrow("native durable lifecycle tokens");
     const adverse = JSON.parse(readFileSync("fixtures/chaos-wire/generation-grant-lifecycle.adverse.json", "utf8")) as Array<{ lifecycle: unknown }>;
     for (const fixture of adverse) expect(() => validateGenerationGrantLifecycle(fixture.lifecycle)).toThrow();
   });
@@ -436,7 +440,7 @@ describe("signed control envelope golden fixtures", () => {
 
 
 test("pins the reviewed Broca tag and full commit provenance", () => {
-  const broca = { schemaVersion: "chaos.reviewed-dependency-provenance/v1", repository: "https://github.com/cortexkit/broca", tag: "v0.1.0", headSha: "e11bab4de091afcf9fce954dead91ef280b89b05", observedVersionProbes: { "ck-broca": "ck-broca 0.1.0", "broca-run": "broca-run 0.1.0", "broca-session": "broca-session 0.1.0" }, requiredReleaseBuildInputs: ["ck-broca.sha256", "broca-run.sha256", "broca-session.sha256"] };
+  const broca = { schemaVersion: "chaos.reviewed-dependency-provenance/v1", repository: "https://github.com/cortexkit/broca", tag: "v0.1.0", headSha: "e11bab4de091afcf9fce954dead91ef280b89b05", expectedVersionProbes: { "ck-broca": "ck-broca 0.1.0", "broca-run": "broca-run 0.1.0", "broca-session": "broca-session 0.1.0" }, requiredReleaseBuildInputs: ["ck-broca.sha256", "broca-run.sha256", "broca-session.sha256"] };
   expect(() => validateVersionedDocument(broca, "chaos.reviewed-dependency-provenance/v1")).not.toThrow();
   expect(() => validateVersionedDocument({ ...broca, headSha: "f".repeat(40) }, "chaos.reviewed-dependency-provenance/v1")).toThrow("validation failed");
 });

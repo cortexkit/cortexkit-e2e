@@ -167,11 +167,28 @@ pub struct NestedHostWitness {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GenerationGrantRequestContext {
+    pub campaign_id: String,
+    pub universe: u64,
+    pub pod_uid: String,
+    pub container_name: String,
+    pub ephemeral_public_key_base64: String,
+    pub boot_nonce_base64: String,
+    pub request_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GenerationGrantResponsePayload {
     pub schema_version: String,
     pub campaign_id: String,
     pub universe: u64,
     pub grant_id: String,
+    pub request_id: String,
+    pub pod_uid: String,
+    pub container_name: String,
+    pub ephemeral_public_key_base64: String,
+    pub boot_nonce_base64: String,
     pub generation_epoch: u64,
     pub executor_term: u64,
     pub lease_holder_incarnation: String,
@@ -657,6 +674,11 @@ pub fn parse_signed_envelope(
     }
     let envelope_value: Value = serde_json::from_slice(bytes)
         .map_err(|error| WireError(format!("signed envelope is malformed: {error}")))?;
+    if canonical_value(&envelope_value).as_bytes() != bytes {
+        return Err(WireError(
+            "signed envelope wrapper must be exact canonical JSON bytes".to_owned(),
+        ));
+    }
     validate_schema(ENVELOPE_SCHEMA, &envelope_value, "signed envelope")?;
     let envelope: SignedControlEnvelope = serde_json::from_value(envelope_value)
         .map_err(|error| WireError(format!("signed envelope typed parsing failed: {error}")))?;
@@ -1015,6 +1037,11 @@ mod authority_tests {
             campaign_id: "campaign-1".to_owned(),
             universe: 0,
             grant_id: "grant-1".to_owned(),
+            request_id: "request-1".to_owned(),
+            pod_uid: "pod-1".to_owned(),
+            container_name: "stackd".to_owned(),
+            ephemeral_public_key_base64: BASE64.encode([1_u8; 32]),
+            boot_nonce_base64: BASE64.encode([2_u8; 24]),
             generation_epoch: 1,
             executor_term: 1,
             lease_holder_incarnation: "lease-holder".to_owned(),

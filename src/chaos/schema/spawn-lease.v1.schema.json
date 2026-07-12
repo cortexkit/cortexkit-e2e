@@ -5,7 +5,7 @@
   "additionalProperties": false,
   "required": [
     "schemaVersion", "campaignId", "grantId", "spawnLeaseId", "grantConsumedSha256",
-    "freshnessLease", "admissionHeadSha256", "witnessValidityEpoch", "rootGeneration",
+    "releaseManifestSha256", "machineId", "bootId", "nodeId", "hostIncarnation", "enrollmentEpoch", "hostWitnessSignerSpkiSha256", "freshnessLease", "admissionHeadSha256", "witnessValidityEpoch", "rootGeneration",
     "storageGeneration", "executorTerm", "executableRootLease", "containerId", "launcherFd",
     "executableFd", "intendedChildIdentity", "issuedPosition", "expiresAt", "singleUseRow"
   ],
@@ -15,6 +15,13 @@
     "grantId": { "$ref": "#/definitions/name" },
     "spawnLeaseId": { "$ref": "#/definitions/name" },
     "grantConsumedSha256": { "$ref": "#/definitions/sha256" },
+    "releaseManifestSha256": { "$ref": "#/definitions/sha256" },
+    "machineId": { "$ref": "#/definitions/name" },
+    "bootId": { "$ref": "#/definitions/name" },
+    "nodeId": { "$ref": "#/definitions/name" },
+    "hostIncarnation": { "$ref": "#/definitions/name" },
+    "enrollmentEpoch": { "$ref": "#/definitions/positiveSafeInteger" },
+    "hostWitnessSignerSpkiSha256": { "$ref": "#/definitions/sha256" },
     "freshnessLease": { "$ref": "#/definitions/lease" },
     "admissionHeadSha256": { "$ref": "#/definitions/sha256" },
     "witnessValidityEpoch": { "$ref": "#/definitions/safeInteger" },

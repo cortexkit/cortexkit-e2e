@@ -58,13 +58,14 @@ export interface RuntimeImagePolicy {
     join: Record<string, unknown>;
   }>;
   archiveMembers: {
-    runtimePolicy: string; releaseManifest: string; sourceLock: string; checkoutProvenance: string; artifacts: string; chart: string;
+    runtimePolicy: string; releaseManifest: string; sourceLock: string; checkoutProvenance: string; brocaProvenance: string; artifacts: string; chart: string;
     valuesVariants: Record<string, string>; valuesDescriptors: Record<string, string>; capability: string; scenario: string; scenarioTemplates: Record<string, string>; workload: string; workloadCommands: Record<string, string>; hostWitnessBundle: string;
   };
   archiveLimits: { maxArchiveBytes: number; maxEntries: number; maxExpandedBytes: number; maxCompressionRatio: number };
   archiveMediaTypes: string[];
   contentDigests: {
     chartSha256: string;
+    brocaProvenanceSha256: string;
     valuesVariants: Record<string, string>;
     valuesDescriptors: Record<string, string>;
     capabilitySha256: string;
@@ -153,7 +154,7 @@ export interface CampaignProvenancePayload {
   archiveSha256: string;
   extractionIndexSha256: string;
   releaseManifestSha256: string;
-runtimeImagePolicySha256: string; sourceLockSha256: string; checkoutRecordSha256: string; artifactManifestSha256: string;
+runtimeImagePolicySha256: string; sourceLockSha256: string; checkoutRecordSha256: string; brocaProvenanceSha256: string; artifactManifestSha256: string;
   runtimeImageManifestDigest: string;
   pauseImageManifestDigest: string;
   chartSha256: string;
@@ -180,10 +181,15 @@ const verifiedSandboxProbes = new WeakMap<object, { artifactId: string; artifact
 export function loadVerifiedSandboxProbeResult(_nativeSandboxProof: never): VerifiedSandboxProbeResult { throw new Error("artifact probe finalization is unavailable until protected Linux sandbox verification exists"); }
 
 function assertLinuxAmd64Elf(bytes: Uint8Array, id: string): "x86-64" {
-  if (bytes.byteLength < 64 || bytes[0] !== 0x7f || bytes[1] !== 0x45 || bytes[2] !== 0x4c || bytes[3] !== 0x46 || bytes[4] !== 2 || bytes[5] !== 1) throw new Error(`artifact ${id} is not ELF64 little-endian`);
-  const type = bytes[16]! | (bytes[17]! << 8); const machine = bytes[18]! | (bytes[19]! << 8);
-  if (![2, 3].includes(type) || machine !== 0x3e) throw new Error(`artifact ${id} is not a Linux amd64 executable/shared-object ELF`);
-  return "x86-64";
+  if (bytes.byteLength < 64) throw new Error(`artifact ${id} ELF header is truncated`);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength); const u64 = (offset: number): number => { const value = view.getBigUint64(offset, true); if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(`artifact ${id} ELF offset exceeds safe arithmetic`); return Number(value); };
+  if (view.getUint32(0, false) !== 0x7f454c46 || bytes[4] !== 2 || bytes[5] !== 1 || bytes[6] !== 1 || ![0, 3].includes(bytes[7]!) || bytes[8] !== 0) throw new Error(`artifact ${id} ELF identification is not reviewed ELF64 little-endian v1 ABI`);
+  const type = view.getUint16(16, true); const machine = view.getUint16(18, true); if (![2, 3].includes(type) || machine !== 0x3e || view.getUint32(20, true) !== 1 || view.getUint16(52, true) !== 64) throw new Error(`artifact ${id} is not a Linux amd64 executable/shared-object ELF v1`);
+  const phoff = u64(32); const shoff = u64(40); const phentsize = view.getUint16(54, true); const phnum = view.getUint16(56, true); const shentsize = view.getUint16(58, true); const shnum = view.getUint16(60, true); const shstrndx = view.getUint16(62, true);
+  if (phoff < 64 || phentsize !== 56 || phnum < 1 || phnum === 0xffff || phoff + phnum * phentsize > bytes.byteLength) throw new Error(`artifact ${id} ELF program-header table is invalid or truncated`);
+  if ((shoff === 0 && (shnum !== 0 || shstrndx !== 0)) || (shoff !== 0 && (shentsize !== 64 || shnum === 0 || shstrndx === 0xffff || shoff + shnum * shentsize > bytes.byteLength))) throw new Error(`artifact ${id} ELF section-header table is invalid or uses unsupported extended numbering`);
+  let loadSegments = 0; for (let index = 0; index < phnum; index += 1) { const offset = phoff + index * phentsize; if (view.getUint32(offset, true) !== 1) continue; loadSegments += 1; const fileOffset = u64(offset + 8); const virtualAddress = u64(offset + 16); const fileSize = u64(offset + 32); const memorySize = u64(offset + 40); const alignment = u64(offset + 48); if (fileSize > memorySize || fileOffset + fileSize > bytes.byteLength || (alignment > 1 && (!Number.isSafeInteger(alignment) || !Number.isInteger(Math.log2(alignment)) || virtualAddress % alignment !== fileOffset % alignment))) throw new Error(`artifact ${id} ELF PT_LOAD segment is invalid or out of bounds`); }
+  if (loadSegments === 0) throw new Error(`artifact ${id} ELF has no PT_LOAD segment`); return "x86-64";
 }
 
 function assertRuntimeRelativePath(path: string, id: string): void {
@@ -192,10 +198,16 @@ function assertRuntimeRelativePath(path: string, id: string): void {
   }
 }
 
+function assertNoSymlinkComponents(canonicalRoot: string, candidate: string, id: string): void {
+  const relative = candidate.slice(canonicalRoot.length + 1); let current = canonicalRoot;
+  for (const component of relative.split(sep)) { current = resolve(current, component); if (lstatSync(current).isSymbolicLink()) throw new Error(`artifact ${id} uses symlinked staging/runtime path component`); }
+}
+
 function resolveRuntimeArtifact(root: string, relativePath: string, id: string): string {
   assertRuntimeRelativePath(relativePath, id);
   const canonicalRoot = realpathSync(resolve(root));
   const candidate = resolve(canonicalRoot, relativePath);
+  assertNoSymlinkComponents(canonicalRoot, candidate, id);
   const canonicalCandidate = realpathSync(candidate);
   if (!canonicalCandidate.startsWith(`${canonicalRoot}${sep}`)) throw new Error(`artifact ${id} escapes trusted root`);
   const direct = lstatSync(candidate);
@@ -433,8 +445,9 @@ export function extractDeterministicReleaseBundle(archiveBytes: Uint8Array, poli
     policy.archiveMembers.runtimePolicy,
     policy.archiveMembers.releaseManifest,
     policy.archiveMembers.sourceLock,
-    policy.archiveMembers.checkoutProvenance,
-    policy.archiveMembers.artifacts,
+     policy.archiveMembers.checkoutProvenance,
+     policy.archiveMembers.brocaProvenance,
+     policy.archiveMembers.artifacts,
     policy.archiveMembers.chart,
     ...Object.values(policy.archiveMembers.valuesVariants),
     ...Object.values(policy.archiveMembers.valuesDescriptors),
@@ -496,6 +509,8 @@ export function verifyReleaseManifest(verifiedRelease: VerifiedGitHubRelease, po
   const sourceLockBytes = member(policy.archiveMembers.sourceLock);
   const sourceLock = parseExactJson(sourceLockBytes, "chaos.source-lock/v1", "archived source lock");
   const checkoutBytes = member(policy.archiveMembers.checkoutProvenance);
+  const brocaBytes = member(policy.archiveMembers.brocaProvenance); const broca = parseVersionedText(new TextDecoder("utf-8", { fatal: true }).decode(brocaBytes), "chaos.reviewed-dependency-provenance/v1");
+  if (sha256(brocaBytes) !== policy.contentDigests.brocaProvenanceSha256 || sha256(brocaBytes) !== manifest.brocaProvenanceSha256 || broca.repository !== "https://github.com/cortexkit/broca" || broca.tag !== "v0.1.0" || broca.headSha !== "e11bab4de091afcf9fce954dead91ef280b89b05" || canonicalJson(broca.expectedVersionProbes) !== canonicalJson({ "ck-broca": "ck-broca 0.1.0", "broca-run": "broca-run 0.1.0", "broca-session": "broca-session 0.1.0" }) || canonicalJson(broca.requiredReleaseBuildInputs) !== canonicalJson(["ck-broca.sha256", "broca-run.sha256", "broca-session.sha256"])) throw new Error("release does not bind exact reviewed Broca provenance bytes/tag/SHA/probes/build inputs");
   const checkoutRecord = parseExactJson(checkoutBytes, "chaos.checkout-record/v1", "archived checkout provenance");
   if (sourceLock.checkoutRecordSha256 !== sha256(checkoutBytes) || manifest.checkoutRecordSha256 !== sha256(checkoutBytes)) throw new Error("source lock/release manifest do not bind exact checkout provenance bytes");
   const checkoutByRepository = new Map((checkoutRecord.checkouts as Array<Record<string, unknown>>).map((entry) => [String(entry.sourceRepository), entry]));
@@ -628,6 +643,7 @@ function verifyExactArtifactPolicy(entries: Array<Record<string, unknown>>, poli
 
 export function compileArtifactManifest(value: unknown, policyBytes: Uint8Array, sourceLockBytes: Uint8Array, sandboxProbeResults: ReadonlyMap<string, VerifiedSandboxProbeResult>, stagingRoot = process.cwd()): ArtifactManifest {
   const policy = parseExactJson(policyBytes, "chaos.runtime-image-policy/v1", "runtime policy") as unknown as RuntimeImagePolicy;
+  const reviewedBrocaBytes = readFileSync("chaos/broca-provenance.yaml"); const reviewedBroca = parseVersionedText(reviewedBrocaBytes.toString("utf8"), "chaos.reviewed-dependency-provenance/v1"); if (sha256(reviewedBrocaBytes) !== policy.contentDigests.brocaProvenanceSha256 || reviewedBroca.headSha !== "e11bab4de091afcf9fce954dead91ef280b89b05" || reviewedBroca.tag !== "v0.1.0") throw new Error("runtime policy does not bind exact committed Broca provenance");
   validateVersionedDocument(value, "chaos.artifact-measurements/v1");
   const measurements = value as ArtifactMeasurements;
   const policySha256 = sha256(policyBytes);
@@ -644,7 +660,7 @@ export function compileArtifactManifest(value: unknown, policyBytes: Uint8Array,
     const declared = policyArtifacts.get(measurement.id);
     if (declared === undefined || declared.kind !== measurement.kind || declared.runtimeRelativePath !== measurement.runtimeRelativePath) throw new Error(`artifact ${measurement.id} does not match reviewed runtime policy`);
     assertRuntimeRelativePath(measurement.runtimeRelativePath, measurement.id);
-    const realRoot = realpathSync(stagingRoot); const candidate = isAbsolute(measurement.stagingPath) ? resolve(measurement.stagingPath) : resolve(realRoot, measurement.stagingPath); const path = realpathSync(candidate);
+    const suppliedRoot = resolve(stagingRoot); const realRoot = realpathSync(stagingRoot); const candidate = isAbsolute(measurement.stagingPath) ? resolve(measurement.stagingPath) : resolve(suppliedRoot, measurement.stagingPath); assertNoSymlinkComponents(suppliedRoot, candidate, measurement.id); const path = realpathSync(candidate);
     if (path !== realRoot && !path.startsWith(`${realRoot}${sep}`)) throw new Error(`staged artifact ${measurement.id} escapes real staging root`);
     const stats = lstatSync(candidate);
     if (!stats.isFile() || stats.isSymbolicLink()) throw new Error(`staged artifact ${measurement.id} is not a regular non-symlink file`);
@@ -754,6 +770,7 @@ export function verifyCampaignProvenanceAdmission(value: unknown, bindings: Camp
     runtimeImagePolicySha256: sha256(privateRelease.policyBytes),
     sourceLockSha256: sha256(privateRelease.sourceLockBytes),
     checkoutRecordSha256: sha256(privateRelease.bundle.members.get(policy.archiveMembers.checkoutProvenance)!),
+    brocaProvenanceSha256: sha256(privateRelease.bundle.members.get(policy.archiveMembers.brocaProvenance)!),
     artifactManifestSha256: sha256(privateRelease.artifactManifestBytes),
     runtimeImageManifestDigest: String(runtimeImage.manifestDigest),
     pauseImageManifestDigest: String(pauseImage.manifestDigest),

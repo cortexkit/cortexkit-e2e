@@ -102,7 +102,10 @@ jobs:
       - name: Checkout cortexkit-e2e
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
+          ref: ${{ github.sha }}
           path: cortexkit-e2e
+          fetch-depth: 0
+          fetch-tags: true
           persist-credentials: false
 
       - name: Set up Bun 1.4.0 for provenance recording
@@ -137,6 +140,8 @@ jobs:
           repository: cortexkit/subconscious
           ref: ${{ inputs.subconscious_sha }}
           path: subconscious
+          fetch-depth: 0
+          fetch-tags: true
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
@@ -146,6 +151,8 @@ jobs:
           repository: cortexkit/broca
           ref: ${{ inputs.broca_sha }}
           path: broca
+          fetch-depth: 0
+          fetch-tags: true
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
@@ -155,6 +162,8 @@ jobs:
           repository: cortexkit/synapse
           ref: ${{ inputs.synapse_sha }}
           path: synapse
+          fetch-depth: 0
+          fetch-tags: true
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
@@ -164,17 +173,21 @@ jobs:
           repository: cortexkit/subc-federation
           ref: ${{ inputs.subc_federation_sha }}
           path: subc-federation
+          fetch-depth: 0
+          fetch-tags: true
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
       - name: Record and verify immutable checkout provenance
         env:
+          HARNESS_SHA: ${{ github.sha }}
           SUBCONSCIOUS_SHA: ${{ inputs.subconscious_sha }}
           BROCA_SHA: ${{ inputs.broca_sha }}
           SYNAPSE_SHA: ${{ inputs.synapse_sha }}
           SUBC_FEDERATION_SHA: ${{ inputs.subc_federation_sha }}
         run: |
           bun cortexkit-e2e/scripts/record-checkout-provenance.ts checkout-provenance.json \
+            "https://github.com/cortexkit/cortexkit-e2e,${HARNESS_SHA},cortexkit-e2e" \
             "https://github.com/cortexkit/subconscious,${SUBCONSCIOUS_SHA},subconscious" \
             "https://github.com/cortexkit/broca,${BROCA_SHA},broca,v0.1.0" \
             "https://github.com/cortexkit/synapse,${SYNAPSE_SHA},synapse" \

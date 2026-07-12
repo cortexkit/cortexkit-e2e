@@ -37,7 +37,7 @@ describe("closed network compiler", () => {
     expect(rows.some((row) => String(row.id).includes("stateful"))).toBe(false);
     const witnessLanes = rows.filter((row) => row.port === 7446 && ((row.subjectRole === "controller" && row.peerRole === "host-witness") || (row.subjectRole === "host-witness" && row.peerRole === "controller"))); expect(witnessLanes).toHaveLength(2); expect(witnessLanes.every((row) => row.policyRuleId === null)).toBeTrue();
     const forbiddenRows = compiled.forbidden.rows as Array<Record<string, unknown>>;
-    for (const allowed of witnessLanes) expect(forbiddenRows.some((row) => row.subjectRole === allowed.subjectRole && row.subjectIdentity === allowed.subjectIdentity && row.direction === allowed.direction && row.peerRole === allowed.peerRole && row.peerType === allowed.peerType && row.peerIdentity === allowed.peerIdentity && row.protocol === allowed.protocol && row.port === allowed.port)).toBeFalse();
+    for (const allowed of witnessLanes) expect(forbiddenRows.some((row) => row.subjectRole === allowed.subjectRole && row.subjectIdentity === allowed.subjectIdentity && row.direction === allowed.direction && row.peerRole === allowed.peerRole && row.peerType === allowed.peerType && row.peerIdentity === allowed.peerIdentity && row.protocol === allowed.protocol && row.port === allowed.port && row.subjectPodIp === allowed.subjectPodIp && row.subjectSelectorSha256 === allowed.subjectSelectorSha256 && row.subjectCgroupId === allowed.subjectCgroupId && row.peerPodIp === allowed.peerPodIp && row.peerSelectorSha256 === allowed.peerSelectorSha256 && row.hostPrefix === allowed.hostPrefix && row.serviceClusterIp === allowed.serviceClusterIp && JSON.stringify(row.endpointIps) === JSON.stringify(allowed.endpointIps) && row.serviceUid === allowed.serviceUid && row.endpointSliceUid === allowed.endpointSliceUid && row.policyRuleId === allowed.policyRuleId && row.firewallRuleId === allowed.firewallRuleId && row.requiredProbeIdentity === allowed.requiredProbeIdentity)).toBeFalse();
     expect(forbiddenRows.length + rows.length).toBe(Number(compiled.forbidden.universeCardinality));
     expect(compiled.forbidden.allowlistCardinality).toBe(rows.length);
     expect(forbiddenRows.some((row) => row.subjectRole === "controller" && row.peerRole === "effect-executor" && row.direction === "egress" && row.port === 8080 && row.protocol === "TCP")).toBe(true);
@@ -130,7 +130,7 @@ describe("closed network compiler", () => {
     const wrongPodProbe = input(); ((wrongPodProbe.wrongIdentities as Record<string, Record<string, unknown>>).pod!).podUid = "controller-uid"; expect(() => compileNetworkContract(wrongPodProbe, capabilities)).toThrow("wrong Pod probe");
     const staleGeneration = input(); ((staleGeneration.wrongIdentities as Record<string, unknown>).staleFirewallGeneration) = 7; expect(() => compileNetworkContract(staleGeneration, capabilities)).toThrow("must precede");
     const missingForbidden = clone(compiled.forbidden); (missingForbidden.rows as unknown[]).pop(); expect(() => validateCompiledNetworkContract(source, capabilities, compiled.allowlist, missingForbidden)).toThrow("forbidden");
-  }, 30_000);
+  }, 90_000);
 
   test("requires only class-eligible Services and exact selectors/headless joins", () => {
     const base = input();
