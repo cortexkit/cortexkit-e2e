@@ -1,22 +1,26 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { stringify as stringifyYaml } from "yaml";
 import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateRawSync } from "node:zlib";
 
 import { canonicalJson } from "../../src/chaos/durable.js";
 import {
+  assertArtifactMetadataStable,
   compileArtifactManifest,
   extractDeterministicReleaseBundle,
   inspectVerifiedGitHubRelease,
   inspectVerifiedReleaseManifest,
+  MAX_ELF_PROGRAM_HEADER_BYTES,
+  MAX_ELF_PROGRAM_HEADER_COUNT,
   measureRuntimeArtifacts,
   verifyCampaignProvenanceAdmission,
   retrieveVerifiedGitHubRelease,
   validateActiveCampaignMarkerBytes,
   verifyReleaseManifest,
+  type ArtifactMetadataSnapshot,
   type CampaignAdmissionBindings,
   type GitHubReleaseEvidence,
   type RuntimeImagePolicy,
@@ -250,6 +254,18 @@ describe("acyclic release authority", () => {
 });
 
 describe("artifact compiler and campaign admission", () => {
+  test("compares every immutable artifact metadata field deterministically", () => {
+    const metadata: ArtifactMetadataSnapshot = { dev: 1n, ino: 2n, size: 4096n, mtimeNs: 3n, ctimeNs: 4n, modePermissions: 0o755n, nlink: 1n, blocks: 8n, sparse: false };
+    expect(() => assertArtifactMetadataStable(metadata, { ...metadata }, "fixture", "during test")).not.toThrow();
+    for (const changed of [
+      { ...metadata, modePermissions: 0o700n },
+      { ...metadata, ctimeNs: 5n },
+      { ...metadata, nlink: 2n },
+      { ...metadata, blocks: 9n },
+      { ...metadata, sparse: true },
+    ]) expect(() => assertArtifactMetadataStable(metadata, changed, "fixture", "during test")).toThrow();
+  });
+
   test("derives source-lock digest/head from exact validated bytes and rejects unjoined claims", async () => {
     const directory = temporaryRoot(); const binary = join(directory, "fixture"); const elf = Buffer.alloc(120); elf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0], 0); elf.writeUInt16LE(2, 16); elf.writeUInt16LE(0x3e, 18); elf.writeUInt32LE(1, 20); elf.writeBigUInt64LE(64n, 32); elf.writeUInt16LE(64, 52); elf.writeUInt16LE(56, 54); elf.writeUInt16LE(1, 56); elf.writeUInt32LE(1, 64); elf.writeUInt32LE(5, 68); elf.writeBigUInt64LE(0n, 72); elf.writeBigUInt64LE(0x400000n, 80); elf.writeBigUInt64LE(120n, 96); elf.writeBigUInt64LE(120n, 104); elf.writeBigUInt64LE(4096n, 112); writeFileSync(binary, elf); chmodSync(binary, 0o755);
     const joinPolicy = { sourceRepository: "https://github.com/cortexkit/cortexkit-e2e", commandSha256: HASH, profile: "release", target: "x86_64-unknown-linux-gnu", compiler: "rustc 1.96.0", elfMachine: "x86-64" };
@@ -262,6 +278,11 @@ describe("artifact compiler and campaign admission", () => {
     truncateSync(binary, policy.runtimeArtifacts[0]!.maxBytes + 1); expect(() => compileArtifactManifest(measurements, policyBytes, lockBytes, BROCA_BYTES, new Map(), directory)).toThrow("size exceeds reviewed maxBytes");
     const sparse = join(directory, "sparse"); writeFileSync(sparse, elf); truncateSync(sparse, policy.runtimeArtifacts[0]!.maxBytes); chmodSync(sparse, 0o755); (measurements.artifacts[0] as Record<string, unknown>).stagingPath = sparse; expect(() => compileArtifactManifest(measurements, policyBytes, lockBytes, BROCA_BYTES, new Map(), directory)).toThrow("sparse allocation");
     const badProgramHeaders = Buffer.from(elf); badProgramHeaders.writeBigUInt64LE(BigInt(elf.byteLength), 32); writeFileSync(binary, badProgramHeaders); chmodSync(binary, 0o755); (measurements.artifacts[0] as Record<string, unknown>).stagingPath = binary; expect(() => compileArtifactManifest(measurements, policyBytes, lockBytes, BROCA_BYTES, new Map(), directory)).toThrow("program-header table is invalid or truncated");
+    const elfWithProgramHeaders = (count: number): Buffer => { const bytes = Buffer.alloc(64 + count * 56); elf.copy(bytes); bytes.writeUInt16LE(count, 56); return bytes; };
+    writeFileSync(binary, elfWithProgramHeaders(MAX_ELF_PROGRAM_HEADER_COUNT)); chmodSync(binary, 0o755); expect(() => compileArtifactManifest(measurements, policyBytes, lockBytes, BROCA_BYTES, new Map(), directory)).toThrow("protected sandbox probe authority");
+    writeFileSync(binary, elfWithProgramHeaders(MAX_ELF_PROGRAM_HEADER_COUNT + 1)); chmodSync(binary, 0o755); expect(() => compileArtifactManifest(measurements, policyBytes, lockBytes, BROCA_BYTES, new Map(), directory)).toThrow("program-header table exceeds reviewed absolute cap");
+    const firstOverProgramHeaderBytes = Buffer.alloc(64 + MAX_ELF_PROGRAM_HEADER_BYTES + 1); elf.copy(firstOverProgramHeaderBytes); firstOverProgramHeaderBytes.writeUInt16LE(1, 56); firstOverProgramHeaderBytes.writeUInt16LE(MAX_ELF_PROGRAM_HEADER_BYTES + 1, 54); writeFileSync(binary, firstOverProgramHeaderBytes); chmodSync(binary, 0o755); expect(() => compileArtifactManifest(measurements, policyBytes, lockBytes, BROCA_BYTES, new Map(), directory)).toThrow("program-header table exceeds reviewed absolute cap");
+    writeFileSync(binary, elf); chmodSync(binary, 0o755); const hardLink = join(directory, "hard-link"); linkSync(binary, hardLink); expect(() => compileArtifactManifest(measurements, policyBytes, lockBytes, BROCA_BYTES, new Map(), directory)).toThrow("exactly one hard link"); rmSync(hardLink);
     writeFileSync(binary, exactCapElf); const ready = join(directory, "mutator-ready"); const stop = join(directory, "mutator-stop"); const truncator = Bun.spawn(["sh", "-c", `touch "$2"; while [ ! -e "$3" ]; do truncate -s 64 "$1"; truncate -s ${policy.runtimeArtifacts[0]!.maxBytes} "$1"; done`, "sh", binary, ready, stop]); while (!existsSync(ready)) await Bun.sleep(1); let mutationError: unknown; try { compileArtifactManifest(measurements, policyBytes, lockBytes, BROCA_BYTES, new Map(), directory); } catch (error) { mutationError = error; } writeFileSync(stop, "stop"); await truncator.exited; expect(mutationError).toBeInstanceOf(Error); expect((mutationError as Error).message).toMatch(/short read|changed|sparse allocation|ELF header|program-header table/);
     writeFileSync(binary, elf); chmodSync(binary, 0o755);
     const yamlMeasurements = join(directory, "measurements.yaml"); const sandboxResults = join(directory, "sandbox-results.json"); writeFileSync(yamlMeasurements, stringifyYaml(measurements)); writeFileSync(sandboxResults, "{}\n"); const cli = Bun.spawnSync(["bun", "scripts/compile-chaos-manifest.ts", join(directory, "policy.json"), join(directory, "source-lock.json"), yamlMeasurements, sandboxResults, join(directory, "artifacts.json")]); expect(cli.exitCode).not.toBe(0); expect(cli.stderr.toString()).toContain("protected Linux sandbox");

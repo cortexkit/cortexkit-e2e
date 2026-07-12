@@ -233,6 +233,9 @@ function readExactAt(fd: number, length: number, position: number, id: string, l
   return bytes;
 }
 
+export const MAX_ELF_PROGRAM_HEADER_COUNT = 128;
+export const MAX_ELF_PROGRAM_HEADER_BYTES = MAX_ELF_PROGRAM_HEADER_COUNT * 56;
+
 function assertLinuxAmd64Elf(fd: number, size: number, id: string): "x86-64" {
   if (size < 64) throw new Error(`artifact ${id} ELF header is truncated`);
   const header = readExactAt(fd, 64, 0, id, "ELF header");
@@ -259,6 +262,7 @@ function assertLinuxAmd64Elf(fd: number, size: number, id: string): "x86-64" {
   const shnum = view.getUint16(60, true);
   const shstrndx = view.getUint16(62, true);
   const phsize = phnum * phentsize;
+  if (phnum > MAX_ELF_PROGRAM_HEADER_COUNT || phsize > MAX_ELF_PROGRAM_HEADER_BYTES) throw new Error(`artifact ${id} ELF program-header table exceeds reviewed absolute cap`);
   if (phoff < 64 || phentsize !== 56 || phnum < 1 || phnum === 0xffff || checkedEnd(phoff, phsize) > size) throw new Error(`artifact ${id} ELF program-header table is invalid or truncated`);
   if ((shoff === 0 && (shnum !== 0 || shstrndx !== 0)) || (shoff !== 0 && (shentsize !== 64 || shnum === 0 || shstrndx === 0xffff || checkedEnd(shoff, shnum * shentsize) > size))) throw new Error(`artifact ${id} ELF section-header table is invalid or uses unsupported extended numbering`);
   const programHeaders = readExactAt(fd, phsize, phoff, id, "ELF program-header table");
@@ -279,20 +283,58 @@ function assertLinuxAmd64Elf(fd: number, size: number, id: string): "x86-64" {
   return "x86-64";
 }
 
+export interface ArtifactMetadataSnapshot {
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  modePermissions: bigint;
+  nlink: bigint;
+  blocks: bigint;
+  sparse: boolean;
+}
+
+function artifactMetadataSnapshot(stats: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint; mode: bigint; nlink: bigint; blocks: bigint }): ArtifactMetadataSnapshot {
+  return {
+    dev: stats.dev,
+    ino: stats.ino,
+    size: stats.size,
+    mtimeNs: stats.mtimeNs,
+    ctimeNs: stats.ctimeNs,
+    modePermissions: stats.mode & 0o7777n,
+    nlink: stats.nlink,
+    blocks: stats.blocks,
+    sparse: stats.blocks * 512n < stats.size,
+  };
+}
+
+export function assertArtifactMetadataStable(expected: ArtifactMetadataSnapshot, observed: ArtifactMetadataSnapshot, id: string, phase: string): void {
+  if (observed.nlink !== 1n) throw new Error(`artifact ${id} must have exactly one hard link`);
+  if ((observed.modePermissions & ~0o777n) !== 0n) throw new Error(`artifact ${id} has unsupported special permission bits`);
+  if (observed.sparse) throw new Error(`artifact ${id} has sparse allocation`);
+  const fields = ["dev", "ino", "size", "mtimeNs", "ctimeNs", "modePermissions", "nlink", "blocks", "sparse"] as const;
+  if (fields.some((field) => observed[field] !== expected[field])) throw new Error(`artifact ${id} metadata changed ${phase}`);
+}
+
 interface BoundedArtifactInspection { sha256: string; size: number; mode: number; elfMachine?: "x86-64" }
 
 function inspectBoundedArtifact(path: string, id: string, maxBytes: number, inspectElf: boolean): BoundedArtifactInspection {
-  const before = lstatSync(path, { bigint: true });
-  if (!before.isFile() || before.isSymbolicLink()) throw new Error(`staged artifact ${id} is not a regular non-symlink file`);
+  const beforeStats = lstatSync(path, { bigint: true });
+  if (!beforeStats.isFile() || beforeStats.isSymbolicLink()) throw new Error(`staged artifact ${id} is not a regular non-symlink file`);
+  const before = artifactMetadataSnapshot(beforeStats);
   if (before.size < 1n || before.size > BigInt(maxBytes)) throw new Error(`artifact ${id} size exceeds reviewed maxBytes policy`);
-  if (before.blocks * 512n < before.size) throw new Error(`artifact ${id} has sparse allocation`);
+  assertArtifactMetadataStable(before, before, id, "before open");
   const noFollow = (fsConstants as unknown as Record<string, number>).O_NOFOLLOW ?? 0;
   const fd = openSync(path, fsConstants.O_RDONLY | noFollow);
-  let result: BoundedArtifactInspection | undefined;
+  let digest: string | undefined;
+  let elfMachine: "x86-64" | undefined;
   let operationError: unknown;
   try {
-    const opened = fstatSync(fd, { bigint: true });
-    if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.size !== before.size || opened.mtimeNs !== before.mtimeNs) throw new Error(`artifact ${id} changed between lstat and open`);
+    const openedStats = fstatSync(fd, { bigint: true });
+    if (!openedStats.isFile()) throw new Error(`artifact ${id} opened descriptor is not a regular file`);
+    const opened = artifactMetadataSnapshot(openedStats);
+    assertArtifactMetadataStable(before, opened, id, "between lstat and open");
     const size = Number(opened.size);
     const hash = createHash("sha256");
     const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, size));
@@ -305,14 +347,18 @@ function inspectBoundedArtifact(path: string, id: string, maxBytes: number, insp
       hash.update(chunk.subarray(0, count));
       position += count;
     }
-    result = { sha256: hash.digest("hex"), size, mode: Number(opened.mode & 0o777n), ...(inspectElf ? { elfMachine: assertLinuxAmd64Elf(fd, size, id) } : {}) };
+    digest = hash.digest("hex");
+    elfMachine = inspectElf ? assertLinuxAmd64Elf(fd, size, id) : undefined;
   } catch (error) {
     operationError = error;
   }
+  let after: ArtifactMetadataSnapshot | undefined;
   let driftError: unknown;
   try {
-    const after = fstatSync(fd, { bigint: true });
-    if (after.dev !== before.dev || after.ino !== before.ino || after.size !== before.size || after.mtimeNs !== before.mtimeNs) driftError = new Error(`artifact ${id} changed during bounded inspection`);
+    const afterStats = fstatSync(fd, { bigint: true });
+    if (!afterStats.isFile()) throw new Error(`artifact ${id} opened descriptor stopped being a regular file`);
+    after = artifactMetadataSnapshot(afterStats);
+    assertArtifactMetadataStable(before, after, id, "during bounded inspection");
   } catch (error) {
     driftError = error;
   } finally {
@@ -320,7 +366,7 @@ function inspectBoundedArtifact(path: string, id: string, maxBytes: number, insp
   }
   if (driftError !== undefined) throw driftError;
   if (operationError !== undefined) throw operationError;
-  return result!;
+  return { sha256: digest!, size: Number(after!.size), mode: Number(after!.modePermissions & 0o777n), ...(elfMachine === undefined ? {} : { elfMachine }) };
 }
 
 function assertRuntimeRelativePath(path: string, id: string): void {
