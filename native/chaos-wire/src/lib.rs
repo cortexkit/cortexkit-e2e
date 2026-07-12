@@ -4,6 +4,7 @@ use std::fmt::{Display, Formatter};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use curve25519_dalek::edwards::CompressedEdwardsY;
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -72,7 +73,7 @@ pub enum SignerRole {
     Agent,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TrustedKeyEntry {
     pub role: SignerRole,
@@ -110,6 +111,14 @@ pub enum ActionType {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReceiverIdentity {
+    pub role: SignerRole,
+    pub id: String,
+    pub incarnation: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AttestedReceiverIdentity {
     pub role: SignerRole,
     pub id: String,
 }
@@ -289,7 +298,7 @@ pub struct ReceiverAttestationPayload {
     pub freshness_lease_id: String,
     pub freshness_lease_sha256: String,
     pub witness_validity_epoch: u64,
-    pub expected_receiver: ReceiverIdentity,
+    pub expected_receiver: AttestedReceiverIdentity,
     pub receiver_role: SignerRole,
     pub receiver_id: String,
     pub receiver_incarnation: String,
@@ -430,7 +439,26 @@ pub fn signing_preimage(
     preimage
 }
 
+fn assert_prime_order_point(encoded: &[u8], label: &str) -> Result<(), WireError> {
+    let bytes: [u8; 32] = encoded
+        .try_into()
+        .map_err(|_| WireError(format!("{label} must contain exactly 32 bytes")))?;
+    let point = CompressedEdwardsY(bytes)
+        .decompress()
+        .ok_or_else(|| WireError(format!("{label} is not a valid Edwards point")))?;
+    if point.compress().to_bytes() != bytes {
+        return Err(WireError(format!("{label} has a non-canonical encoding")));
+    }
+    if point.is_small_order() || !point.is_torsion_free() {
+        return Err(WireError(format!(
+            "{label} is small-order or outside the prime-order subgroup"
+        )));
+    }
+    Ok(())
+}
+
 fn assert_canonical_signature(signature_bytes: &[u8]) -> Result<(), WireError> {
+    assert_prime_order_point(&signature_bytes[..32], "Ed25519 signature R")?;
     const ED25519_GROUP_ORDER_LE: [u8; 32] = [
         0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde,
         0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -473,6 +501,7 @@ fn prepare_keyring(trusted_keyring: &TrustedKeyring) -> Result<PreparedKeyring, 
                 "trusted public key {key_id} must contain exactly 32 bytes"
             ))
         })?;
+        assert_prime_order_point(&key_array, &format!("trusted public key {key_id}"))?;
         if let Some(prior) = key_owners.insert(key_array, key_id) {
             return Err(WireError(format!(
                 "trusted public key is duplicated by key IDs {prior} and {key_id}"
@@ -549,6 +578,7 @@ fn verify_grant_request_proof_of_possession(
     let key_array: [u8; 32] = key_bytes.try_into().map_err(|_| {
         WireError("ephemeralPublicKeyBase64 must contain exactly 32 bytes".to_owned())
     })?;
+    assert_prime_order_point(&key_array, "embedded ephemeral Ed25519 key")?;
     let verifying_key = VerifyingKey::from_bytes(&key_array).map_err(|error| {
         WireError(format!(
             "embedded ephemeral Ed25519 key is invalid: {error}"
@@ -1040,6 +1070,10 @@ pub struct VerifiedServiceAccountTokenReview {
     service_account_name: String,
     container_name: String,
     expires_at: String,
+    reviewed_at: String,
+    valid_at_review: bool,
+    freshness_verified: bool,
+    observed_before_expiry: bool,
     review_uid: String,
     review_resource_version: String,
 }
@@ -1068,6 +1102,10 @@ pub fn verify_grant_request<'a>(
         || request.container_name != token_review.container_name
         || token_review.audience != GENERATION_GRANT_TOKEN_AUDIENCE
         || token_review.expires_at.is_empty()
+        || token_review.reviewed_at.is_empty()
+        || !token_review.valid_at_review
+        || !token_review.freshness_verified
+        || !token_review.observed_before_expiry
         || token_review.review_uid.is_empty()
         || token_review.review_resource_version.is_empty()
     {
@@ -1352,6 +1390,7 @@ pub fn verify_action_receiver_attestation(
         && attestation.witness_validity_epoch == action.witness_validity_epoch
         && attestation.receiver_role == action.expected_receiver.role
         && attestation.receiver_id == action.expected_receiver.id
+        && attestation.receiver_incarnation == action.expected_receiver.incarnation
         && attestation.lease_holder_incarnation == action.lease_holder_incarnation
         && attestation.lease_acquisition_id == action.lease_acquisition_id
         && attestation.lease_acquisition_token_sha256 == action.lease_acquisition_token_sha256
@@ -1373,10 +1412,15 @@ pub struct VerifiedTokenRequestResponse {
     request_resource_version: String,
 }
 
+pub struct VerifiedCredentialUnsealLease {
+    lease: Value,
+    digest: String,
+}
+
 pub fn verify_credential_unseal_lease(
     lease: &Value,
     token_response: &VerifiedTokenRequestResponse,
-) -> Result<(), WireError> {
+) -> Result<VerifiedCredentialUnsealLease, WireError> {
     validate_schema(CREDENTIAL_UNSEAL_SCHEMA, lease, "credential unseal lease")?;
     if lease["tokenPodUid"] != lease["executorPodUid"]
         || lease["tokenAudience"] != EAD_TOKEN_AUDIENCE
@@ -1392,7 +1436,102 @@ pub fn verify_credential_unseal_lease(
                 .to_owned(),
         ));
     }
-    Ok(())
+    if lease["credentialState"] != "Consumed"
+        || lease["receiveGateState"] != "Released"
+        || lease["releasePosition"].is_null()
+    {
+        return Err(WireError(
+            "credential unseal authority requires Consumed+Released durable state".to_owned(),
+        ));
+    }
+    let bytes = serde_json::to_vec(lease)
+        .map_err(|error| WireError(format!("credential lease serialization failed: {error}")))?;
+    Ok(VerifiedCredentialUnsealLease {
+        lease: lease.clone(),
+        digest: hex::encode(Sha256::digest(bytes)),
+    })
+}
+
+#[derive(Clone)]
+pub struct NativeExecutorEadDecision {
+    campaign_id: String,
+    admission_head_sha256: String,
+    ead_evidence_sha256: String,
+    credential_lease_sha256: String,
+    executor_pod_uid: String,
+    token_response_sha256: String,
+    token_audience: String,
+    token_expires_at: String,
+    durable_decision_position: Value,
+    durable_head_sha256: String,
+}
+
+pub struct VerifiedCampaignEad {
+    campaign_id: String,
+    admission_head_sha256: String,
+    ead_evidence_sha256: String,
+    durable_head_sha256: String,
+}
+
+impl VerifiedCampaignEad {
+    pub fn campaign_id(&self) -> &str {
+        &self.campaign_id
+    }
+    pub fn admission_head_sha256(&self) -> &str {
+        &self.admission_head_sha256
+    }
+    pub fn ead_evidence_sha256(&self) -> &str {
+        &self.ead_evidence_sha256
+    }
+    pub fn durable_head_sha256(&self) -> &str {
+        &self.durable_head_sha256
+    }
+}
+
+pub fn verify_campaign_ead(
+    credential: &VerifiedCredentialUnsealLease,
+    decision: &NativeExecutorEadDecision,
+) -> Result<VerifiedCampaignEad, WireError> {
+    let lease = &credential.lease;
+    let release = &lease["releasePosition"];
+    let position = &decision.durable_decision_position;
+    let same_stream = position["sourceId"] == release["sourceId"]
+        && position["fileId"] == release["fileId"]
+        && position["executorTerm"] == release["executorTerm"];
+    let follows = position["sequence"]
+        .as_u64()
+        .zip(release["sequence"].as_u64())
+        .is_some_and(|(current, prior)| {
+            current > prior
+                || (current == prior
+                    && position["offset"]
+                        .as_u64()
+                        .zip(release["offset"].as_u64())
+                        .is_some_and(|(current_offset, prior_offset)| {
+                            current_offset > prior_offset
+                        }))
+        });
+    if decision.credential_lease_sha256 != credential.digest
+        || lease["campaignId"] != decision.campaign_id
+        || lease["admissionHeadSha256"] != decision.admission_head_sha256
+        || lease["eadEvidenceSha256"] != decision.ead_evidence_sha256
+        || lease["executorPodUid"] != decision.executor_pod_uid
+        || lease["tokenResponseSha256"] != decision.token_response_sha256
+        || lease["tokenAudience"] != decision.token_audience
+        || lease["tokenExpiresAt"] != decision.token_expires_at
+        || decision.token_audience != EAD_TOKEN_AUDIENCE
+        || position["recordSha256"] != decision.durable_head_sha256
+        || !same_stream
+        || !follows
+    {
+        return Err(WireError("campaign EAD decision does not bind exact credential, TokenRequest, identity, evidence, and durable head".to_owned()));
+    }
+    Ok(VerifiedCampaignEad {
+        campaign_id: decision.campaign_id.clone(),
+        admission_head_sha256: decision.admission_head_sha256.clone(),
+        ead_evidence_sha256: decision.ead_evidence_sha256.clone(),
+        durable_head_sha256: decision.durable_head_sha256.clone(),
+    })
 }
 
 #[cfg(test)]
@@ -1570,6 +1709,10 @@ mod authority_tests {
                 service_account_name: "stackd".to_owned(),
                 container_name: "stackd".to_owned(),
                 expires_at: "2026-07-12T01:00:00Z".to_owned(),
+                reviewed_at: "2026-07-12T00:00:00Z".to_owned(),
+                valid_at_review: true,
+                freshness_verified: true,
+                observed_before_expiry: true,
                 review_uid: "review-1".to_owned(),
                 review_resource_version: "42".to_owned(),
             },
@@ -1633,6 +1776,10 @@ mod authority_tests {
             service_account_name: "stackd".to_owned(),
             container_name: "stackd".to_owned(),
             expires_at: "2026-07-12T01:00:00Z".to_owned(),
+            reviewed_at: "2026-07-12T00:00:00Z".to_owned(),
+            valid_at_review: true,
+            freshness_verified: true,
+            observed_before_expiry: true,
             review_uid: "review-1".to_owned(),
             review_resource_version: "42".to_owned(),
         };
@@ -1700,7 +1847,7 @@ mod authority_tests {
     fn credential_unseal_requires_exact_verified_token_request_authority() {
         let digest = "a".repeat(64);
         let lease = json!({
-            "schemaVersion":"chaos.credential-unseal-lease/v1","leaseId":"lease-1","executorPodUid":"pod-1",
+            "schemaVersion":"chaos.credential-unseal-lease/v1","leaseId":"lease-1","campaignId":"campaign-1","eadEvidenceSha256":digest,"executorPodUid":"pod-1",
             "canonicalContainerId":format!("containerd://{}", "b".repeat(64)),"rootGeneration":1,
             "admissionHeadSha256":digest,"freshnessLeaseSha256":digest,"executorEpochAdmissionSha256":digest,
             "tokenAudience":EAD_TOKEN_AUDIENCE,"tokenPodUid":"pod-1","tokenExpiresAt":"2026-07-12T01:00:00Z",
@@ -1717,7 +1864,34 @@ mod authority_tests {
             request_uid: "request-1".to_owned(),
             request_resource_version: "7".to_owned(),
         };
-        verify_credential_unseal_lease(&lease, &authority).expect("exact TokenRequest authority");
+        let credential = verify_credential_unseal_lease(&lease, &authority)
+            .expect("exact TokenRequest authority");
+        let durable_decision_position = position(4);
+        let decision = NativeExecutorEadDecision {
+            campaign_id: "campaign-1".to_owned(),
+            admission_head_sha256: digest.clone(),
+            ead_evidence_sha256: digest.clone(),
+            credential_lease_sha256: credential.digest.clone(),
+            executor_pod_uid: "pod-1".to_owned(),
+            token_response_sha256: digest.clone(),
+            token_audience: EAD_TOKEN_AUDIENCE.to_owned(),
+            token_expires_at: "2026-07-12T01:00:00Z".to_owned(),
+            durable_head_sha256: durable_decision_position["recordSha256"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+            durable_decision_position,
+        };
+        verify_campaign_ead(&credential, &decision).expect("exact EAD decision authority");
+        let mut wrong_decision = decision.clone();
+        wrong_decision.campaign_id = "other".to_owned();
+        assert!(verify_campaign_ead(&credential, &wrong_decision).is_err());
+        wrong_decision = decision.clone();
+        wrong_decision.token_response_sha256 = "b".repeat(64);
+        assert!(verify_campaign_ead(&credential, &wrong_decision).is_err());
+        wrong_decision = decision.clone();
+        wrong_decision.durable_head_sha256 = "b".repeat(64);
+        assert!(verify_campaign_ead(&credential, &wrong_decision).is_err());
         authority.pod_uid = "other".to_owned();
         assert!(verify_credential_unseal_lease(&lease, &authority).is_err());
         let mut wrong_pod = lease.clone();
@@ -1735,6 +1909,15 @@ mod authority_tests {
         fixture.token_review.pod_uid = "other-pod".to_owned();
         assert!(verify_grant_request(&request, &fixture.token_review).is_err());
         fixture.token_review.pod_uid = "pod-1".to_owned();
+        fixture.token_review.valid_at_review = false;
+        assert!(verify_grant_request(&request, &fixture.token_review).is_err());
+        fixture.token_review.valid_at_review = true;
+        fixture.token_review.freshness_verified = false;
+        assert!(verify_grant_request(&request, &fixture.token_review).is_err());
+        fixture.token_review.freshness_verified = true;
+        fixture.token_review.observed_before_expiry = false;
+        assert!(verify_grant_request(&request, &fixture.token_review).is_err());
+        fixture.token_review.observed_before_expiry = true;
         let verified_spawn =
             parse_signed_envelope(&fixture.spawn_bytes, &fixture.keyring).expect("spawn");
         validate_spawn_lease_eligibility(

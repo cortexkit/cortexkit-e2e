@@ -2,15 +2,22 @@ import { describe, expect, mock, test } from "bun:test";
 import { createHash, createPrivateKey, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import type { SignedControlEnvelope, TrustedEd25519Keyring, VerifiedSignedEnvelope } from "../../src/chaos/schema.js";
+import type { SignedControlEnvelope, TrustedEd25519Keyring, VerifiedCredentialUnsealLease, VerifiedSignedEnvelope } from "../../src/chaos/schema.js";
 
+const testNativeProofs = new WeakMap<object, unknown>();
+const resolveTestNativeProof = (proof: object) => {
+  const value = testNativeProofs.get(proof);
+  if (value === undefined) throw new Error("unrecognized test-private native authority proof");
+  return structuredClone(value);
+};
 mock.module("../../src/chaos/native-authority.js", () => ({
-  verifyServiceAccountTokenReviewAuthority: (proof: unknown) => structuredClone(proof),
-  verifyGrantLifecycleAuthority: (proof: unknown) => structuredClone(proof),
-  verifySpawnLifecycleAuthority: (proof: unknown) => structuredClone(proof),
-  verifyHostWitnessEnrollmentAuthority: (proof: unknown) => structuredClone(proof),
-  verifySpawnConsumeAuthority: (proof: unknown) => structuredClone(proof),
-  verifyTokenRequestResponseAuthority: (proof: unknown) => structuredClone(proof),
+  verifyServiceAccountTokenReviewAuthority: resolveTestNativeProof,
+  verifyGrantLifecycleAuthority: resolveTestNativeProof,
+  verifySpawnLifecycleAuthority: resolveTestNativeProof,
+  verifyHostWitnessEnrollmentAuthority: resolveTestNativeProof,
+  verifySpawnConsumeAuthority: resolveTestNativeProof,
+  verifyTokenRequestResponseAuthority: resolveTestNativeProof,
+  verifyExecutorEadDecisionAuthority: resolveTestNativeProof,
 }));
 
 const schema = await import("../../src/chaos/schema.js");
@@ -31,6 +38,10 @@ const tokenReview = {
   expiresAt: "2026-07-12T01:00:00Z",
   reviewUid: "token-review-1",
   reviewResourceVersion: "42",
+  reviewedAt: "2026-07-12T00:00:00Z",
+  validAtReview: true,
+  freshnessVerified: true,
+  observedBeforeExpiry: true,
 };
 
 const enrollment = {
@@ -67,7 +78,9 @@ const consumeContext = {
 };
 
 function native<T>(value: T): never {
-  return structuredClone(value) as never;
+  const proof = Object.freeze({});
+  testNativeProofs.set(proof, structuredClone(value));
+  return proof as never;
 }
 
 function signSpawn(mutator: (payload: Record<string, unknown>) => void): VerifiedSignedEnvelope {
@@ -121,6 +134,10 @@ describe("test-private native authority adapters", () => {
       { ...tokenReview, containerName: "other" },
       { ...tokenReview, reviewUid: "" },
       { ...tokenReview, reviewResourceVersion: "" },
+      { ...tokenReview, validAtReview: false },
+      { ...tokenReview, freshnessVerified: false },
+      { ...tokenReview, observedBeforeExpiry: false },
+      { ...tokenReview, reviewedAt: "2026-07-12T02:00:00Z" },
     ]) expect(() => schema.verifyGrantRequest(requestEnvelope, schema.loadVerifiedServiceAccountTokenReview(native(changed)))).toThrow();
   });
 
@@ -128,14 +145,33 @@ describe("test-private native authority adapters", () => {
     const digest = "a".repeat(64);
     const position = (sequence: number) => ({ sourceId: "executor-wal", fileId: "executor.db-wal", executorTerm: 7, sequence, offset: 0, recordSha256: String(sequence).repeat(64).slice(0, 64) });
     const lease = {
-      schemaVersion: "chaos.credential-unseal-lease/v1", leaseId: "lease-1", executorPodUid: "pod-1", canonicalContainerId: `containerd://${"b".repeat(64)}`,
+      schemaVersion: "chaos.credential-unseal-lease/v1", leaseId: "lease-1", campaignId: "campaign-1", eadEvidenceSha256: digest, executorPodUid: "pod-1", canonicalContainerId: `containerd://${"b".repeat(64)}`,
       rootGeneration: 1, admissionHeadSha256: digest, freshnessLeaseSha256: digest, executorEpochAdmissionSha256: digest,
       tokenAudience: schema.EAD_TOKEN_AUDIENCE, tokenPodUid: "pod-1", tokenExpiresAt: "2026-07-12T01:00:00Z", tokenResponseSha256: digest, generationKeyFingerprintSha256: digest,
       credentialState: "Consumed", receiveGateState: "Released", casTransition: "Issued->Consumed", issuedPosition: position(1), consumePosition: position(2), releasePosition: position(3),
       acknowledgementState: "Unknown", ackPolicy: "NoRetransmit", crashAfterConsumeOutcome: "InfrastructureFailed", executorReplacementAllowed: false,
     };
     const authority = { tokenResponseSha256: digest, audience: schema.EAD_TOKEN_AUDIENCE, podUid: "pod-1", expiresAt: lease.tokenExpiresAt, requestUid: "request-1", requestResourceVersion: "7" };
-    expect(schema.verifyCredentialUnsealLease(lease, schema.loadVerifiedTokenRequestResponse(native(authority)))).toMatchObject({ receiveGateState: "Released" });
+    const credential = schema.verifyCredentialUnsealLease(lease, schema.loadVerifiedTokenRequestResponse(native(authority)));
+    const decisionPosition = position(4); const decision = {
+      campaignId: lease.campaignId, admissionHeadSha256: lease.admissionHeadSha256, eadEvidenceSha256: lease.eadEvidenceSha256,
+      credentialLeaseSha256: createHash("sha256").update(canonicalJson(lease)).digest("hex"), executorPodUid: lease.executorPodUid,
+      tokenResponseSha256: lease.tokenResponseSha256, tokenAudience: lease.tokenAudience, tokenExpiresAt: lease.tokenExpiresAt,
+      durableDecisionPosition: decisionPosition, durableHeadSha256: decisionPosition.recordSha256,
+    };
+    const ead = schema.loadVerifiedCampaignEad(credential, native(decision));
+    const campaignLifecycle = { schemaVersion: "chaos.campaign-lifecycle/v1", campaignId: lease.campaignId, admissionHeadSha256: lease.admissionHeadSha256, entries: [
+      { state: "Declared", position: position(5), eadEvidenceSha256: null }, { state: "CampaignAdmitted", position: position(6), eadEvidenceSha256: lease.eadEvidenceSha256 },
+    ] };
+    expect(schema.verifyCampaignLifecycle(campaignLifecycle, ead)).toMatchObject({ campaignId: lease.campaignId });
+    expect(() => schema.loadVerifiedCampaignEad(lease as unknown as VerifiedCredentialUnsealLease, native(decision))).toThrow("opaque verified credential");
+    expect(() => schema.loadVerifiedCampaignEad(credential, decision as never)).toThrow("test-private");
+    for (const changed of [
+      { ...decision, credentialLeaseSha256: "b".repeat(64) }, { ...decision, tokenResponseSha256: "b".repeat(64) }, { ...decision, tokenAudience: "other" },
+      { ...decision, executorPodUid: "other" }, { ...decision, tokenExpiresAt: "2026-07-12T02:00:00Z" }, { ...decision, campaignId: "other" },
+      { ...decision, admissionHeadSha256: "b".repeat(64) }, { ...decision, eadEvidenceSha256: "b".repeat(64) }, { ...decision, durableHeadSha256: "b".repeat(64) },
+      { ...decision, durableDecisionPosition: position(2) },
+    ]) expect(() => schema.loadVerifiedCampaignEad(credential, native(changed))).toThrow();
     expect(() => schema.validateCredentialUnsealLease({ ...lease, tokenPodUid: "other" })).toThrow("Pod UID");
     expect(() => schema.validateCredentialUnsealLease({ ...lease, tokenAudience: "other" })).toThrow();
     for (const changed of [{ ...authority, tokenResponseSha256: "b".repeat(64) }, { ...authority, expiresAt: "2026-07-12T02:00:00Z" }, { ...authority, requestUid: "" }]) {

@@ -6,7 +6,7 @@ import Ajv, { type ErrorObject, type ValidateFunction } from "ajv";
 import { parse as parseYaml } from "yaml";
 
 import { canonicalJson } from "./durable.js";
-import { type NativeServiceAccountTokenReviewAuthority, type NativeSpawnConsumeAuthority, type NativeTokenRequestResponseAuthority, verifyGrantLifecycleAuthority, verifyHostWitnessEnrollmentAuthority, verifyServiceAccountTokenReviewAuthority, verifySpawnConsumeAuthority, verifySpawnLifecycleAuthority, verifyTokenRequestResponseAuthority } from './native-authority.js';
+import { type NativeExecutorEadDecisionAuthority, type NativeServiceAccountTokenReviewAuthority, type NativeSpawnConsumeAuthority, type NativeTokenRequestResponseAuthority, verifyExecutorEadDecisionAuthority, verifyGrantLifecycleAuthority, verifyHostWitnessEnrollmentAuthority, verifyServiceAccountTokenReviewAuthority, verifySpawnConsumeAuthority, verifySpawnLifecycleAuthority, verifyTokenRequestResponseAuthority } from './native-authority.js';
 
 export const CHECKER_NAMES = ["EAD", "ACT", "DUR", "DS", "HH", "SET", "ISO", "BUD", "REC", "BYT", "FEN", "FED", "WDG"] as const;
 export type CheckerName = (typeof CHECKER_NAMES)[number];
@@ -179,7 +179,7 @@ export interface GenerationGrantResponsePayload {
 }
 
 export type ActionType = "process-signal" | "container-restart" | "pod-kill" | "network-fault" | "storage-fault" | "provider-fault" | "resource-pressure";
-export interface ReceiverIdentity { role: "agent" | "effect-executor"; id: string }
+export interface ReceiverIdentity { role: "agent" | "effect-executor"; id: string; incarnation: string }
 
 export interface ReceiverAttestationPayload {
   schemaVersion: "chaos.receiver-attestation/v1";
@@ -501,16 +501,24 @@ function isWeakEd25519PublicKey(bytes: Uint8Array): boolean {
   if (modulo(x * x) !== xSquared) x = modulo(x * ED25519_SQRT_MINUS_ONE);
   if (modulo(x * x) !== xSquared || (x === 0n && sign === 1)) throw new Error("Ed25519 public key or signature point is not a valid curve point");
   if (Number(x & 1n) !== sign) x = modulo(-x);
-  let pointX = x;
-  let pointY = y;
-  for (let doubling = 0; doubling < 3; doubling += 1) {
-    const xx = modulo(pointX * pointX);
-    const yy = modulo(pointY * pointY);
-    const product = modulo(ED25519_D * xx * yy);
-    pointX = modulo(2n * pointX * pointY * modularInverse(1n + product));
-    pointY = modulo((yy + xx) * modularInverse(1n - product));
-  }
-  return pointX === 0n && pointY === 1n;
+
+  type ExtendedPoint = readonly [x: bigint, y: bigint, z: bigint, t: bigint];
+  // Complete a=-1 extended-Edwards addition (Hisil et al. 2008, EFD add-2008-hwcd-3) avoids inversions while checking public points.
+  const add = (left: ExtendedPoint, right: ExtendedPoint): ExtendedPoint => {
+    const [x1, y1, z1, t1] = left; const [x2, y2, z2, t2] = right;
+    const a = modulo((y1 - x1) * (y2 - x2)); const b = modulo((y1 + x1) * (y2 + x2));
+    const c = modulo(2n * ED25519_D * t1 * t2); const d = modulo(2n * z1 * z2);
+    const e = modulo(b - a); const f = modulo(d - c); const g = modulo(d + c); const h = modulo(b + a);
+    return [modulo(e * f), modulo(g * h), modulo(f * g), modulo(e * h)];
+  };
+  const multiply = (point: ExtendedPoint, scalar: bigint): ExtendedPoint => {
+    let result: ExtendedPoint = [0n, 1n, 1n, 0n]; let factor = point; let remaining = scalar;
+    while (remaining > 0n) { if ((remaining & 1n) === 1n) result = add(result, factor); factor = add(factor, factor); remaining >>= 1n; }
+    return result;
+  };
+  const identity = ([pointX, pointY, pointZ]: ExtendedPoint) => pointX === 0n && modulo(pointY - pointZ) === 0n;
+  const point: ExtendedPoint = [x, y, 1n, modulo(x * y)];
+  return identity(multiply(point, 8n)) || !identity(multiply(point, ED25519_GROUP_ORDER));
 }
 
 function decodeCanonicalBase64(value: string, field: string, maximumEncodedLength = Number.MAX_SAFE_INTEGER): Buffer {
@@ -547,7 +555,7 @@ const PAYLOAD_SCHEMA_BY_TYPE = {
 } as const satisfies Record<SignedControlEnvelope["payloadType"], KnownSchemaVersion>;
 
 function assertCanonicalEd25519Signature(signature: Buffer): void {
-  if (isWeakEd25519PublicKey(signature.subarray(0, 32))) throw new Error("Ed25519 signature R is weak or small-order");
+  if (isWeakEd25519PublicKey(signature.subarray(0, 32))) throw new Error("Ed25519 signature R is small-order or outside the prime-order subgroup");
   let scalar = 0n;
   for (let index = 63; index >= 32; index -= 1) scalar = (scalar << 8n) | BigInt(signature[index]!);
   if (scalar >= ED25519_GROUP_ORDER) throw new Error("Ed25519 signature scalar is non-canonical");
@@ -593,7 +601,7 @@ function prepareTrustedKeyring(trustedKeyring: TrustedEd25519Keyring): PreparedK
     const keyBytes = decodeCanonicalBase64(entry.publicKeyBase64, `trusted public key ${keyId}`, 44);
     if (keyBytes.byteLength !== 32) throw new Error(`trusted public key ${keyId} must contain exactly 32 bytes`);
     const keyHex = keyBytes.toString("hex");
-    if (isWeakEd25519PublicKey(keyBytes)) throw new Error(`trusted public key ${keyId} is weak or small-order`);
+    if (isWeakEd25519PublicKey(keyBytes)) throw new Error(`trusted public key ${keyId} is small-order or outside the prime-order subgroup`);
     const priorOwner = publicKeyOwners.get(keyHex);
     if (priorOwner !== undefined) throw new Error(`trusted public key is duplicated by key IDs ${priorOwner} and ${keyId}`);
     publicKeyOwners.set(keyHex, keyId);
@@ -634,7 +642,7 @@ function verifySignature(
 function verifyGrantRequestProofOfPossession(envelope: SignedControlEnvelope, payload: GenerationGrantRequestPayload, payloadBytes: Uint8Array): string {
   const keyBytes = decodeCanonicalBase64(payload.ephemeralPublicKeyBase64, "ephemeralPublicKeyBase64", 44);
   if (keyBytes.byteLength !== 32) throw new Error("ephemeralPublicKeyBase64 must contain exactly 32 bytes");
-  if (isWeakEd25519PublicKey(keyBytes)) throw new Error("embedded ephemeral Ed25519 key is weak or small-order");
+  if (isWeakEd25519PublicKey(keyBytes)) throw new Error("embedded ephemeral Ed25519 key is small-order or outside the prime-order subgroup");
   const spki = Buffer.concat([ED25519_SPKI_PREFIX, keyBytes]);
   const spkiSha256 = createHash("sha256").update(spki).digest("hex");
   if (envelope.keyId !== `ed25519-spki-sha256:${spkiSha256}`) throw new Error("generation grant request keyId must be the canonical embedded ephemeral key fingerprint");
@@ -822,6 +830,11 @@ export function validateSpecimenDeclaration(value: unknown, capabilities: Capabi
 const GRANT_STATES = ["AwaitingIncarnationAttestation", "AwaitingSpawnRelease", "ReleaseAuthorized", "Prepared", "Delivered", "Consumed"] as const;
 const SPAWN_STATES = ["SpawnLeaseIssued", "ChildExecHeld", "SpawnLeaseConsumed", "ChildReleased"] as const;
 
+function comparePosition(left: Record<string, unknown>, right: Record<string, unknown>): number {
+  const sequence = Number(left.sequence) - Number(right.sequence);
+  return sequence === 0 ? Number(left.offset) - Number(right.offset) : sequence;
+}
+
 function validatePositionSequence(entries: Array<Record<string, unknown>>, states: readonly string[], label: string): void {
   const first = entries[0];
   if (first === undefined) throw new Error(`${label} requires at least one durable state`);
@@ -836,8 +849,7 @@ function validatePositionSequence(entries: Array<Record<string, unknown>>, state
 
 const VERIFIED_CAMPAIGN_EAD = Symbol("verified-campaign-ead");
 export interface VerifiedCampaignEad { readonly [VERIFIED_CAMPAIGN_EAD]: true }
-const verifiedCampaignEads = new WeakMap<object, { campaignId: string; admissionHeadSha256: string; digest: string }>();
-export function loadVerifiedCampaignEad(_nativeEadProof: never): VerifiedCampaignEad { throw new Error("campaign EAD promotion is unavailable until native verifier exists"); }
+const verifiedCampaignEads = new WeakMap<object, { campaignId: string; admissionHeadSha256: string; digest: string; credentialLeaseSha256: string; durableDecisionPosition: Record<string, unknown>; durableHeadSha256: string }>();
 
 export function validateCampaignLifecycle(value: unknown): Record<string, unknown> {
   const record = validateVersionedDocument(value, "chaos.campaign-lifecycle/v1"); const entries = record.entries as Array<Record<string, unknown>>;
@@ -848,7 +860,9 @@ export function validateCampaignLifecycle(value: unknown): Record<string, unknow
 
 export function verifyCampaignLifecycle(value: unknown, eadToken: VerifiedCampaignEad): Record<string, unknown> {
   const lifecycle = validateCampaignLifecycle(value); const ead = verifiedCampaignEads.get(eadToken); const admitted = (lifecycle.entries as Array<Record<string, unknown>>)[1];
-  if (ead === undefined || lifecycle.campaignId !== ead.campaignId || admitted?.eadEvidenceSha256 !== ead.digest || lifecycle.admissionHeadSha256 !== ead.admissionHeadSha256) throw new Error("campaign lifecycle requires native verified EAD authority");
+  if (ead === undefined || admitted === undefined || lifecycle.campaignId !== ead.campaignId || admitted?.eadEvidenceSha256 !== ead.digest || lifecycle.admissionHeadSha256 !== ead.admissionHeadSha256) throw new Error("campaign lifecycle requires native verified EAD authority");
+  const admittedPosition = requireRecord(admitted.position); const decisionPosition = ead.durableDecisionPosition;
+  if (admittedPosition.sourceId !== decisionPosition.sourceId || admittedPosition.fileId !== decisionPosition.fileId || admittedPosition.executorTerm !== decisionPosition.executorTerm || comparePosition(decisionPosition, admittedPosition) >= 0) throw new Error("CampaignAdmitted must durably follow the exact verified EAD decision position and head");
   return lifecycle;
 }
 export function validateGenerationGrantLifecycle(value: unknown): Record<string, unknown> {
@@ -899,7 +913,8 @@ export function verifyGrantRequest(token: VerifiedSignedEnvelope, tokenReviewTok
     [payload.podUid, review.podUid, "Pod UID"], [payload.namespace, review.namespace, "namespace"], [payload.serviceAccountName, review.serviceAccountName, "service account"], [payload.containerName, review.containerName, "container"],
   ];
   for (const [observed, expected, field] of bindings) if (observed !== expected) throw new Error(`grant request does not bind verified TokenReview ${field}`);
-  if (review.audience !== GENERATION_GRANT_TOKEN_AUDIENCE || review.expiresAt.length === 0 || review.reviewUid.length === 0 || review.reviewResourceVersion.length === 0) throw new Error("grant request TokenReview lacks approved audience, expiry, UID, or resourceVersion");
+  const reviewedAt = Date.parse(review.reviewedAt); const expiresAt = Date.parse(review.expiresAt);
+  if (review.audience !== GENERATION_GRANT_TOKEN_AUDIENCE || review.reviewUid.length === 0 || review.reviewResourceVersion.length === 0 || !review.validAtReview || !review.freshnessVerified || !review.observedBeforeExpiry || !Number.isFinite(reviewedAt) || !Number.isFinite(expiresAt) || expiresAt <= reviewedAt) throw new Error("grant request TokenReview lacks approved audience, source-verified freshness, valid observation/expiry ordering, UID, or resourceVersion");
   const verified = Object.freeze({ [VERIFIED_GRANT_REQUEST]: true as const });
   verifiedGrantRequests.set(verified, { envelope: token, payload: structuredClone(payload), rawSha256: state.rawSha256 });
   return verified;
@@ -972,10 +987,33 @@ const VERIFIED_TOKEN_REQUEST_RESPONSE = Symbol("verified-token-request-response"
 export interface VerifiedTokenRequestResponse { readonly [VERIFIED_TOKEN_REQUEST_RESPONSE]: true }
 const verifiedTokenRequestResponses = new WeakMap<object, NativeTokenRequestResponseAuthority>();
 export function loadVerifiedTokenRequestResponse(nativeProof: never): VerifiedTokenRequestResponse { const authority = verifyTokenRequestResponseAuthority(nativeProof); const token = Object.freeze({ [VERIFIED_TOKEN_REQUEST_RESPONSE]: true as const }); verifiedTokenRequestResponses.set(token, structuredClone(authority)); return token; }
-export function verifyCredentialUnsealLease(value: unknown, tokenResponse: VerifiedTokenRequestResponse): Record<string, unknown> {
+const VERIFIED_CREDENTIAL_UNSEAL_LEASE = Symbol("verified-credential-unseal-lease");
+export interface VerifiedCredentialUnsealLease { readonly [VERIFIED_CREDENTIAL_UNSEAL_LEASE]: true }
+const verifiedCredentialUnsealLeases = new WeakMap<object, { lease: Record<string, unknown>; digest: string }>();
+export function verifyCredentialUnsealLease(value: unknown, tokenResponse: VerifiedTokenRequestResponse): VerifiedCredentialUnsealLease {
   const lease = validateCredentialUnsealLease(value); const authority = verifiedTokenRequestResponses.get(tokenResponse);
   if (authority === undefined || lease.tokenResponseSha256 !== authority.tokenResponseSha256 || lease.tokenAudience !== authority.audience || lease.tokenPodUid !== authority.podUid || lease.tokenExpiresAt !== authority.expiresAt || authority.requestUid.length === 0 || authority.requestResourceVersion.length === 0) throw new Error("credential unseal requires exact opaque verified TokenRequest response, digest, identity, and expiry");
-  return lease;
+  if (lease.credentialState !== "Consumed" || lease.receiveGateState !== "Released" || lease.releasePosition === null) throw new Error("credential unseal authority requires Consumed+Released durable state");
+  const token = Object.freeze({ [VERIFIED_CREDENTIAL_UNSEAL_LEASE]: true as const });
+  verifiedCredentialUnsealLeases.set(token, { lease: structuredClone(lease), digest: createHash("sha256").update(canonicalJson(lease)).digest("hex") });
+  return token;
+}
+
+export function loadVerifiedCampaignEad(credentialToken: VerifiedCredentialUnsealLease, nativeDecisionProof: never): VerifiedCampaignEad {
+  const credential = verifiedCredentialUnsealLeases.get(credentialToken);
+  if (credential === undefined) throw new Error("campaign EAD requires opaque verified credential-unseal authority");
+  const decision: NativeExecutorEadDecisionAuthority = verifyExecutorEadDecisionAuthority(nativeDecisionProof);
+  const lease = credential.lease; const release = requireRecord(lease.releasePosition); const position = requireRecord(decision.durableDecisionPosition);
+  const bindings: Array<[unknown, unknown, string]> = [
+    [decision.credentialLeaseSha256, credential.digest, "credential lease digest"], [decision.campaignId, lease.campaignId, "campaignId"], [decision.admissionHeadSha256, lease.admissionHeadSha256, "admission head"], [decision.eadEvidenceSha256, lease.eadEvidenceSha256, "EAD evidence"], [decision.executorPodUid, lease.executorPodUid, "executor Pod UID"],
+    [decision.tokenResponseSha256, lease.tokenResponseSha256, "TokenRequest response digest"], [decision.tokenAudience, lease.tokenAudience, "TokenRequest audience"], [decision.tokenExpiresAt, lease.tokenExpiresAt, "TokenRequest expiry"], [decision.durableHeadSha256, position.recordSha256, "durable decision head"],
+  ];
+  for (const [observed, expected, field] of bindings) if (observed !== expected) throw new Error(`campaign EAD decision does not bind exact ${field}`);
+  if (decision.tokenAudience !== EAD_TOKEN_AUDIENCE || !/^[a-f0-9]{64}$/.test(decision.eadEvidenceSha256) || !/^[a-f0-9]{64}$/.test(decision.durableHeadSha256)) throw new Error("campaign EAD decision has invalid reviewed audience or digest");
+  if (position.sourceId !== release.sourceId || position.fileId !== release.fileId || position.executorTerm !== release.executorTerm || comparePosition(release, position) >= 0) throw new Error("campaign EAD decision must durably follow credential release on the same authority stream");
+  const token = Object.freeze({ [VERIFIED_CAMPAIGN_EAD]: true as const });
+  verifiedCampaignEads.set(token, { campaignId: decision.campaignId, admissionHeadSha256: decision.admissionHeadSha256, digest: decision.eadEvidenceSha256, credentialLeaseSha256: credential.digest, durableDecisionPosition: structuredClone(position), durableHeadSha256: decision.durableHeadSha256 });
+  return token;
 }
 
 export function verifyActionReceiverAttestation(actionToken: VerifiedSignedEnvelope, attestationToken: VerifiedSignedEnvelope): ReceiverAttestationPayload {
@@ -985,7 +1023,7 @@ export function verifyActionReceiverAttestation(actionToken: VerifiedSignedEnvel
   const bindings: Array<[unknown, unknown, string]> = [
     [attestation.campaignId, action.campaignId, "campaignId"], [attestation.scenarioId, action.scenarioId, "scenarioId"], [attestation.universe, action.universe, "universe"], [attestation.episode, action.episode, "episode"], [attestation.phase, action.phase, "phase"], [attestation.actionId, action.actionId, "actionId"],
     [attestation.actionType, action.actionType, "actionType"], [attestation.executorTerm, action.executorTerm, "executorTerm"], [attestation.admissionHeadSha256, action.admissionHeadSha256, "admissionHeadSha256"], [attestation.rootGeneration, action.rootGeneration, "rootGeneration"], [attestation.storageGeneration, action.storageGeneration, "storageGeneration"], [attestation.freshnessLeaseId, action.freshnessLeaseId, "freshnessLeaseId"], [attestation.freshnessLeaseSha256, action.freshnessLeaseSha256, "freshnessLeaseSha256"], [attestation.witnessValidityEpoch, action.witnessValidityEpoch, "witnessValidityEpoch"],
-    [attestation.receiverRole, action.expectedReceiver.role, "receiverRole"], [attestation.receiverId, action.expectedReceiver.id, "receiverId"], [attestation.leaseHolderIncarnation, action.leaseHolderIncarnation, "leaseHolderIncarnation"], [attestation.leaseAcquisitionId, action.leaseAcquisitionId, "leaseAcquisitionId"], [attestation.leaseAcquisitionTokenSha256, action.leaseAcquisitionTokenSha256, "leaseAcquisitionTokenSha256"], [attestation.requestSha256, action.requestSha256, "requestSha256"], [attestation.actionEnvelopeSha256, actionState.rawSha256, "action envelope digest"],
+    [attestation.receiverRole, action.expectedReceiver.role, "receiverRole"], [attestation.receiverId, action.expectedReceiver.id, "receiverId"], [attestation.receiverIncarnation, action.expectedReceiver.incarnation, "receiverIncarnation"], [attestation.leaseHolderIncarnation, action.leaseHolderIncarnation, "leaseHolderIncarnation"], [attestation.leaseAcquisitionId, action.leaseAcquisitionId, "leaseAcquisitionId"], [attestation.leaseAcquisitionTokenSha256, action.leaseAcquisitionTokenSha256, "leaseAcquisitionTokenSha256"], [attestation.requestSha256, action.requestSha256, "requestSha256"], [attestation.actionEnvelopeSha256, actionState.rawSha256, "action envelope digest"],
   ];
   for (const [observed, expected, field] of bindings) if (observed !== expected) throw new Error(`receiver attestation does not bind exact action ${field}`);
   return structuredClone(attestation);

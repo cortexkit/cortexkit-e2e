@@ -25,10 +25,11 @@
     "expectedReceiver": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["role", "id"],
+      "required": ["role", "id", "incarnation"],
       "properties": {
         "role": { "enum": ["agent", "effect-executor"] },
-        "id": { "type": "string", "minLength": 1 }
+        "id": { "type": "string", "minLength": 1 },
+        "incarnation": { "type": "string", "minLength": 1 }
       }
     },
     "executorTerm": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },

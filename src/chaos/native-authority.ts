@@ -8,6 +8,10 @@ export interface NativeServiceAccountTokenReviewAuthority {
   expiresAt: string;
   reviewUid: string;
   reviewResourceVersion: string;
+  reviewedAt: string;
+  validAtReview: boolean;
+  freshnessVerified: boolean;
+  observedBeforeExpiry: boolean;
 }
 
 export interface NativeSpawnConsumeAuthority {
@@ -16,6 +20,19 @@ export interface NativeSpawnConsumeAuthority {
   consumeTicks: number;
   consumeEpoch: number;
   consumePosition: Record<string, unknown>;
+}
+
+export interface NativeExecutorEadDecisionAuthority {
+  campaignId: string;
+  admissionHeadSha256: string;
+  eadEvidenceSha256: string;
+  credentialLeaseSha256: string;
+  executorPodUid: string;
+  tokenResponseSha256: string;
+  tokenAudience: string;
+  tokenExpiresAt: string;
+  durableDecisionPosition: Record<string, unknown>;
+  durableHeadSha256: string;
 }
 
 export interface NativeTokenRequestResponseAuthority {
@@ -53,4 +70,8 @@ export function verifySpawnConsumeAuthority(_proof: never): NativeSpawnConsumeAu
 
 export function verifyTokenRequestResponseAuthority(_proof: never): NativeTokenRequestResponseAuthority {
   return unavailable("TokenRequest response");
+}
+
+export function verifyExecutorEadDecisionAuthority(_proof: never): NativeExecutorEadDecisionAuthority {
+  return unavailable("executor EAD decision");
 }
