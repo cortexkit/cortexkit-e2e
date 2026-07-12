@@ -248,6 +248,38 @@ pub struct DurablePosition {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CredentialUnsealLeasePayload {
+    pub schema_version: String,
+    pub lease_id: String,
+    pub campaign_id: String,
+    pub ead_evidence_sha256: String,
+    pub executor_pod_uid: String,
+    pub canonical_container_id: String,
+    pub root_generation: u64,
+    pub admission_head_sha256: String,
+    pub freshness_lease_sha256: String,
+    pub credentialless_attestation_sha256: String,
+    pub executor_epoch_admission_sha256: String,
+    pub executor_epoch_admission_position: DurablePosition,
+    pub token_audience: String,
+    pub token_pod_uid: String,
+    pub token_expires_at: String,
+    pub token_response_sha256: String,
+    pub generation_key_fingerprint_sha256: String,
+    pub credential_state: String,
+    pub receive_gate_state: String,
+    pub cas_transition: String,
+    pub issued_position: DurablePosition,
+    pub consume_position: Option<DurablePosition>,
+    pub release_position: Option<DurablePosition>,
+    pub acknowledgement_state: String,
+    pub ack_policy: String,
+    pub crash_after_consume_outcome: String,
+    pub executor_replacement_allowed: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HostWitnessPayload {
     pub schema_version: String,
     pub campaign_id: String,
@@ -1417,11 +1449,83 @@ pub struct VerifiedCredentialUnsealLease {
     digest: String,
 }
 
+fn durable_position_precedes(left: &Value, right: &Value) -> bool {
+    left["sequence"]
+        .as_u64()
+        .zip(right["sequence"].as_u64())
+        .is_some_and(|(left_sequence, right_sequence)| {
+            left_sequence < right_sequence
+                || (left_sequence == right_sequence
+                    && left["offset"]
+                        .as_u64()
+                        .zip(right["offset"].as_u64())
+                        .is_some_and(|(left_offset, right_offset)| left_offset < right_offset))
+        })
+}
+
+fn same_durable_stream(left: &Value, right: &Value) -> bool {
+    left["sourceId"] == right["sourceId"]
+        && left["fileId"] == right["fileId"]
+        && left["executorTerm"] == right["executorTerm"]
+}
+
+pub fn validate_credential_unseal_lifecycle(lease: &Value) -> Result<(), WireError> {
+    validate_schema(CREDENTIAL_UNSEAL_SCHEMA, lease, "credential unseal lease")?;
+    serde_json::from_value::<CredentialUnsealLeasePayload>(lease.clone())
+        .map_err(|error| WireError(format!("credential unseal typed parsing failed: {error}")))?;
+    let admission = &lease["executorEpochAdmissionPosition"];
+    let issued = &lease["issuedPosition"];
+    let consume = &lease["consumePosition"];
+    let release = &lease["releasePosition"];
+    for position in [issued, consume, release]
+        .into_iter()
+        .filter(|position| !position.is_null())
+    {
+        if !same_durable_stream(admission, position) {
+            return Err(WireError("credential unseal lifecycle positions must share exact sourceId, fileId, and executorTerm".to_owned()));
+        }
+    }
+    if !durable_position_precedes(admission, issued) {
+        return Err(WireError("credentialless executor epoch admission must durably precede credential lease issuance".to_owned()));
+    }
+    if lease["credentialState"] == "Issued" {
+        if lease["receiveGateState"] != "Held" || !consume.is_null() || !release.is_null() {
+            return Err(WireError(
+                "Issued+Held credential lease cannot contain consume or release positions"
+                    .to_owned(),
+            ));
+        }
+    } else {
+        if lease["casTransition"] != "Issued->Consumed"
+            || consume.is_null()
+            || !durable_position_precedes(issued, consume)
+        {
+            return Err(WireError(
+                "Issued->Consumed CAS must bind an exact consume position strictly after issuance"
+                    .to_owned(),
+            ));
+        }
+        if lease["receiveGateState"] == "Held" {
+            if !release.is_null() {
+                return Err(WireError(
+                    "Consumed+Held credential lease cannot contain a release position".to_owned(),
+                ));
+            }
+        } else if release.is_null() || !durable_position_precedes(consume, release) {
+            return Err(WireError(
+                "Consumed+Released receive position must strictly follow the CAS consume position"
+                    .to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn verify_credential_unseal_lease(
     lease: &Value,
     token_response: &VerifiedTokenRequestResponse,
 ) -> Result<VerifiedCredentialUnsealLease, WireError> {
-    validate_schema(CREDENTIAL_UNSEAL_SCHEMA, lease, "credential unseal lease")?;
+    validate_credential_unseal_lifecycle(lease)?;
     if lease["tokenPodUid"] != lease["executorPodUid"]
         || lease["tokenAudience"] != EAD_TOKEN_AUDIENCE
         || lease["tokenResponseSha256"] != token_response.token_response_sha256
@@ -1456,6 +1560,9 @@ pub fn verify_credential_unseal_lease(
 pub struct NativeExecutorEadDecision {
     campaign_id: String,
     admission_head_sha256: String,
+    credentialless_attestation_sha256: String,
+    executor_epoch_admission_sha256: String,
+    executor_epoch_admission_position: Value,
     ead_evidence_sha256: String,
     credential_lease_sha256: String,
     executor_pod_uid: String,
@@ -1514,6 +1621,9 @@ pub fn verify_campaign_ead(
     if decision.credential_lease_sha256 != credential.digest
         || lease["campaignId"] != decision.campaign_id
         || lease["admissionHeadSha256"] != decision.admission_head_sha256
+        || lease["credentiallessAttestationSha256"] != decision.credentialless_attestation_sha256
+        || lease["executorEpochAdmissionSha256"] != decision.executor_epoch_admission_sha256
+        || lease["executorEpochAdmissionPosition"] != decision.executor_epoch_admission_position
         || lease["eadEvidenceSha256"] != decision.ead_evidence_sha256
         || lease["executorPodUid"] != decision.executor_pod_uid
         || lease["tokenResponseSha256"] != decision.token_response_sha256
@@ -1849,13 +1959,23 @@ mod authority_tests {
         let lease = json!({
             "schemaVersion":"chaos.credential-unseal-lease/v1","leaseId":"lease-1","campaignId":"campaign-1","eadEvidenceSha256":digest,"executorPodUid":"pod-1",
             "canonicalContainerId":format!("containerd://{}", "b".repeat(64)),"rootGeneration":1,
-            "admissionHeadSha256":digest,"freshnessLeaseSha256":digest,"executorEpochAdmissionSha256":digest,
+            "admissionHeadSha256":digest,"freshnessLeaseSha256":digest,"credentiallessAttestationSha256":"c".repeat(64),"executorEpochAdmissionSha256":"d".repeat(64),"executorEpochAdmissionPosition":position(0),
             "tokenAudience":EAD_TOKEN_AUDIENCE,"tokenPodUid":"pod-1","tokenExpiresAt":"2026-07-12T01:00:00Z",
             "tokenResponseSha256":digest,"generationKeyFingerprintSha256":digest,"credentialState":"Consumed",
             "receiveGateState":"Released","casTransition":"Issued->Consumed","issuedPosition":position(1),
             "consumePosition":position(2),"releasePosition":position(3),"acknowledgementState":"Unknown",
             "ackPolicy":"NoRetransmit","crashAfterConsumeOutcome":"InfrastructureFailed","executorReplacementAllowed":false
         });
+        let mut issued = lease.clone();
+        issued["credentialState"] = json!("Issued");
+        issued["receiveGateState"] = json!("Held");
+        issued["consumePosition"] = Value::Null;
+        issued["releasePosition"] = Value::Null;
+        validate_credential_unseal_lifecycle(&issued).expect("Issued+Held ordering");
+        let mut consumed_held = lease.clone();
+        consumed_held["receiveGateState"] = json!("Held");
+        consumed_held["releasePosition"] = Value::Null;
+        validate_credential_unseal_lifecycle(&consumed_held).expect("Consumed+Held ordering");
         let mut authority = VerifiedTokenRequestResponse {
             token_response_sha256: digest.clone(),
             audience: EAD_TOKEN_AUDIENCE.to_owned(),
@@ -1864,12 +1984,54 @@ mod authority_tests {
             request_uid: "request-1".to_owned(),
             request_resource_version: "7".to_owned(),
         };
+        for invalid in [
+            {
+                let mut value = lease.clone();
+                value["executorEpochAdmissionPosition"] = position(1);
+                value
+            },
+            {
+                let mut value = lease.clone();
+                value["executorEpochAdmissionPosition"]["sourceId"] = json!("other");
+                value
+            },
+            {
+                let mut value = lease.clone();
+                value["executorEpochAdmissionPosition"]["executorTerm"] = json!(8);
+                value
+            },
+            {
+                let mut value = lease.clone();
+                value["consumePosition"] = position(1);
+                value
+            },
+            {
+                let mut value = lease.clone();
+                value["consumePosition"] = position(0);
+                value
+            },
+            {
+                let mut value = lease.clone();
+                value["releasePosition"] = position(2);
+                value
+            },
+            {
+                let mut value = lease.clone();
+                value["releasePosition"] = position(1);
+                value
+            },
+        ] {
+            assert!(validate_credential_unseal_lifecycle(&invalid).is_err());
+        }
         let credential = verify_credential_unseal_lease(&lease, &authority)
             .expect("exact TokenRequest authority");
         let durable_decision_position = position(4);
         let decision = NativeExecutorEadDecision {
             campaign_id: "campaign-1".to_owned(),
             admission_head_sha256: digest.clone(),
+            credentialless_attestation_sha256: "c".repeat(64),
+            executor_epoch_admission_sha256: "d".repeat(64),
+            executor_epoch_admission_position: position(0),
             ead_evidence_sha256: digest.clone(),
             credential_lease_sha256: credential.digest.clone(),
             executor_pod_uid: "pod-1".to_owned(),
@@ -1883,8 +2045,22 @@ mod authority_tests {
             durable_decision_position,
         };
         verify_campaign_ead(&credential, &decision).expect("exact EAD decision authority");
+        let mut cas_position_mismatch = lease.clone();
+        cas_position_mismatch["consumePosition"]["offset"] = json!(1);
+        let changed_credential = verify_credential_unseal_lease(&cas_position_mismatch, &authority)
+            .expect("ordered changed CAS position");
+        assert!(verify_campaign_ead(&changed_credential, &decision).is_err());
         let mut wrong_decision = decision.clone();
         wrong_decision.campaign_id = "other".to_owned();
+        assert!(verify_campaign_ead(&credential, &wrong_decision).is_err());
+        wrong_decision = decision.clone();
+        wrong_decision.credentialless_attestation_sha256 = "b".repeat(64);
+        assert!(verify_campaign_ead(&credential, &wrong_decision).is_err());
+        wrong_decision = decision.clone();
+        wrong_decision.executor_epoch_admission_sha256 = "b".repeat(64);
+        assert!(verify_campaign_ead(&credential, &wrong_decision).is_err());
+        wrong_decision = decision.clone();
+        wrong_decision.executor_epoch_admission_position = position(1);
         assert!(verify_campaign_ead(&credential, &wrong_decision).is_err());
         wrong_decision = decision.clone();
         wrong_decision.token_response_sha256 = "b".repeat(64);
@@ -1892,6 +2068,13 @@ mod authority_tests {
         wrong_decision = decision.clone();
         wrong_decision.durable_head_sha256 = "b".repeat(64);
         assert!(verify_campaign_ead(&credential, &wrong_decision).is_err());
+        for final_position in [position(2), position(3)] {
+            wrong_decision = decision.clone();
+            wrong_decision.durable_head_sha256 =
+                final_position["recordSha256"].as_str().unwrap().to_owned();
+            wrong_decision.durable_decision_position = final_position;
+            assert!(verify_campaign_ead(&credential, &wrong_decision).is_err());
+        }
         authority.pod_uid = "other".to_owned();
         assert!(verify_credential_unseal_lease(&lease, &authority).is_err());
         let mut wrong_pod = lease.clone();

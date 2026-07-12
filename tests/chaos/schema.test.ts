@@ -344,21 +344,28 @@ describe("credential-unseal durable gate", () => {
   const digest = "a".repeat(64);
   const base = {
     schemaVersion: "chaos.credential-unseal-lease/v1", leaseId: "lease-1", campaignId: "campaign-1", eadEvidenceSha256: digest, executorPodUid: "pod-1", canonicalContainerId: `containerd://${"b".repeat(64)}`,
-    rootGeneration: 1, admissionHeadSha256: digest, freshnessLeaseSha256: digest, executorEpochAdmissionSha256: digest,
+    rootGeneration: 1, admissionHeadSha256: digest, freshnessLeaseSha256: digest, credentiallessAttestationSha256: "c".repeat(64), executorEpochAdmissionSha256: "d".repeat(64),
     tokenAudience: "chaos.cortexkit.dev/executor", tokenPodUid: "pod-1", tokenExpiresAt: "2026-07-11T00:00:00Z", tokenResponseSha256: digest, generationKeyFingerprintSha256: digest,
     casTransition: "Issued->Consumed", acknowledgementState: "Unknown", ackPolicy: "NoRetransmit", crashAfterConsumeOutcome: "InfrastructureFailed", executorReplacementAllowed: false,
   };
   const position = (sequence: number, offset: number, record: string) => ({ sourceId: "executor-wal", fileId: "executor.db-wal", executorTerm: 7, sequence, offset, recordSha256: record.repeat(64) });
+  const admission = position(9, 0, "0");
   test("represents Issued/Held, Consumed/Held crash window, then Released", () => {
-    const issued = { ...base, credentialState: "Issued", receiveGateState: "Held", issuedPosition: position(10, 100, "1"), consumePosition: null, releasePosition: null };
-    const consumedHeld = { ...base, credentialState: "Consumed", receiveGateState: "Held", issuedPosition: position(10, 100, "1"), consumePosition: position(11, 20, "2"), releasePosition: null };
-    const released = { ...base, credentialState: "Consumed", receiveGateState: "Released", issuedPosition: position(10, 100, "1"), consumePosition: position(11, 20, "2"), releasePosition: position(12, 4, "3") };
+    const issued = { ...base, executorEpochAdmissionPosition: admission, credentialState: "Issued", receiveGateState: "Held", issuedPosition: position(10, 100, "1"), consumePosition: null, releasePosition: null };
+    const consumedHeld = { ...base, executorEpochAdmissionPosition: admission, credentialState: "Consumed", receiveGateState: "Held", issuedPosition: position(10, 100, "1"), consumePosition: position(11, 20, "2"), releasePosition: null };
+    const released = { ...base, executorEpochAdmissionPosition: admission, credentialState: "Consumed", receiveGateState: "Released", issuedPosition: position(10, 100, "1"), consumePosition: position(11, 20, "2"), releasePosition: position(12, 4, "3") };
     for (const state of [issued, consumedHeld, released]) expect(() => validateCredentialUnsealLease(state)).not.toThrow();
     expect(() => validateCredentialUnsealLease({ ...issued, receiveGateState: "Released" })).toThrow();
-    expect(() => validateCredentialUnsealLease({ ...consumedHeld, consumePosition: position(9, 200, "2") })).toThrow("later durable CAS position");
-    expect(() => validateCredentialUnsealLease({ ...consumedHeld, consumePosition: { ...position(11, 20, "2"), executorTerm: 8 } })).toThrow("same sealed source");
-    expect(() => validateCredentialUnsealLease({ ...released, releasePosition: position(11, 10, "3") })).toThrow("later position");
-    expect(() => validateCredentialUnsealLease({ ...released, releasePosition: { ...position(12, 4, "3"), sourceId: "other" } })).toThrow("same sealed source");
+    expect(() => validateCredentialUnsealLease({ ...issued, executorEpochAdmissionPosition: position(10, 100, "0") })).toThrow("admission");
+    expect(() => validateCredentialUnsealLease({ ...issued, executorEpochAdmissionPosition: position(11, 0, "0") })).toThrow("admission");
+    expect(() => validateCredentialUnsealLease({ ...issued, executorEpochAdmissionPosition: { ...admission, fileId: "other" } })).toThrow("exact sourceId");
+    expect(() => validateCredentialUnsealLease({ ...issued, executorEpochAdmissionPosition: { ...admission, executorTerm: 8 } })).toThrow("exact sourceId");
+    expect(() => validateCredentialUnsealLease({ ...consumedHeld, consumePosition: position(10, 100, "2") })).toThrow("exact consume position");
+    expect(() => validateCredentialUnsealLease({ ...consumedHeld, consumePosition: position(9, 200, "2") })).toThrow("exact consume position");
+    expect(() => validateCredentialUnsealLease({ ...consumedHeld, consumePosition: { ...position(11, 20, "2"), executorTerm: 8 } })).toThrow("exact sourceId");
+    expect(() => validateCredentialUnsealLease({ ...released, releasePosition: position(11, 20, "3") })).toThrow("strictly follow");
+    expect(() => validateCredentialUnsealLease({ ...released, releasePosition: position(11, 10, "3") })).toThrow("strictly follow");
+    expect(() => validateCredentialUnsealLease({ ...released, releasePosition: { ...position(12, 4, "3"), sourceId: "other" } })).toThrow("exact sourceId");
     expect(() => validateCredentialUnsealLease({ ...released, acknowledgementState: "Acknowledged" })).toThrow();
     expect(() => validateCredentialUnsealLease({ ...released, ackPolicy: "Retransmit" })).toThrow();
     expect(() => validateCredentialUnsealLease({ ...released, executorReplacementAllowed: true })).toThrow();

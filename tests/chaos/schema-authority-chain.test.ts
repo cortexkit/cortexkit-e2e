@@ -146,7 +146,7 @@ describe("test-private native authority adapters", () => {
     const position = (sequence: number) => ({ sourceId: "executor-wal", fileId: "executor.db-wal", executorTerm: 7, sequence, offset: 0, recordSha256: String(sequence).repeat(64).slice(0, 64) });
     const lease = {
       schemaVersion: "chaos.credential-unseal-lease/v1", leaseId: "lease-1", campaignId: "campaign-1", eadEvidenceSha256: digest, executorPodUid: "pod-1", canonicalContainerId: `containerd://${"b".repeat(64)}`,
-      rootGeneration: 1, admissionHeadSha256: digest, freshnessLeaseSha256: digest, executorEpochAdmissionSha256: digest,
+      rootGeneration: 1, admissionHeadSha256: digest, freshnessLeaseSha256: digest, credentiallessAttestationSha256: "c".repeat(64), executorEpochAdmissionSha256: "d".repeat(64), executorEpochAdmissionPosition: position(0),
       tokenAudience: schema.EAD_TOKEN_AUDIENCE, tokenPodUid: "pod-1", tokenExpiresAt: "2026-07-12T01:00:00Z", tokenResponseSha256: digest, generationKeyFingerprintSha256: digest,
       credentialState: "Consumed", receiveGateState: "Released", casTransition: "Issued->Consumed", issuedPosition: position(1), consumePosition: position(2), releasePosition: position(3),
       acknowledgementState: "Unknown", ackPolicy: "NoRetransmit", crashAfterConsumeOutcome: "InfrastructureFailed", executorReplacementAllowed: false,
@@ -154,12 +154,15 @@ describe("test-private native authority adapters", () => {
     const authority = { tokenResponseSha256: digest, audience: schema.EAD_TOKEN_AUDIENCE, podUid: "pod-1", expiresAt: lease.tokenExpiresAt, requestUid: "request-1", requestResourceVersion: "7" };
     const credential = schema.verifyCredentialUnsealLease(lease, schema.loadVerifiedTokenRequestResponse(native(authority)));
     const decisionPosition = position(4); const decision = {
-      campaignId: lease.campaignId, admissionHeadSha256: lease.admissionHeadSha256, eadEvidenceSha256: lease.eadEvidenceSha256,
+      campaignId: lease.campaignId, admissionHeadSha256: lease.admissionHeadSha256, credentiallessAttestationSha256: lease.credentiallessAttestationSha256, executorEpochAdmissionSha256: lease.executorEpochAdmissionSha256, executorEpochAdmissionPosition: lease.executorEpochAdmissionPosition, eadEvidenceSha256: lease.eadEvidenceSha256,
       credentialLeaseSha256: createHash("sha256").update(canonicalJson(lease)).digest("hex"), executorPodUid: lease.executorPodUid,
       tokenResponseSha256: lease.tokenResponseSha256, tokenAudience: lease.tokenAudience, tokenExpiresAt: lease.tokenExpiresAt,
       durableDecisionPosition: decisionPosition, durableHeadSha256: decisionPosition.recordSha256,
     };
     const ead = schema.loadVerifiedCampaignEad(credential, native(decision));
+    const casPositionMismatchLease = { ...lease, consumePosition: { ...lease.consumePosition, offset: 1 } };
+    const casPositionMismatchCredential = schema.verifyCredentialUnsealLease(casPositionMismatchLease, schema.loadVerifiedTokenRequestResponse(native(authority)));
+    expect(() => schema.loadVerifiedCampaignEad(casPositionMismatchCredential, native(decision))).toThrow("credential lease digest");
     const campaignLifecycle = { schemaVersion: "chaos.campaign-lifecycle/v1", campaignId: lease.campaignId, admissionHeadSha256: lease.admissionHeadSha256, entries: [
       { state: "Declared", position: position(5), eadEvidenceSha256: null }, { state: "CampaignAdmitted", position: position(6), eadEvidenceSha256: lease.eadEvidenceSha256 },
     ] };
@@ -169,8 +172,8 @@ describe("test-private native authority adapters", () => {
     for (const changed of [
       { ...decision, credentialLeaseSha256: "b".repeat(64) }, { ...decision, tokenResponseSha256: "b".repeat(64) }, { ...decision, tokenAudience: "other" },
       { ...decision, executorPodUid: "other" }, { ...decision, tokenExpiresAt: "2026-07-12T02:00:00Z" }, { ...decision, campaignId: "other" },
-      { ...decision, admissionHeadSha256: "b".repeat(64) }, { ...decision, eadEvidenceSha256: "b".repeat(64) }, { ...decision, durableHeadSha256: "b".repeat(64) },
-      { ...decision, durableDecisionPosition: position(2) },
+      { ...decision, admissionHeadSha256: "b".repeat(64) }, { ...decision, credentiallessAttestationSha256: "b".repeat(64) }, { ...decision, executorEpochAdmissionSha256: "b".repeat(64) }, { ...decision, executorEpochAdmissionPosition: position(1) },
+      { ...decision, eadEvidenceSha256: "b".repeat(64) }, { ...decision, durableHeadSha256: "b".repeat(64) }, { ...decision, durableDecisionPosition: position(2), durableHeadSha256: position(2).recordSha256 }, { ...decision, durableDecisionPosition: position(3), durableHeadSha256: position(3).recordSha256 },
     ]) expect(() => schema.loadVerifiedCampaignEad(credential, native(changed))).toThrow();
     expect(() => schema.validateCredentialUnsealLease({ ...lease, tokenPodUid: "other" })).toThrow("Pod UID");
     expect(() => schema.validateCredentialUnsealLease({ ...lease, tokenAudience: "other" })).toThrow();

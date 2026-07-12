@@ -25,6 +25,9 @@ export interface NativeSpawnConsumeAuthority {
 export interface NativeExecutorEadDecisionAuthority {
   campaignId: string;
   admissionHeadSha256: string;
+  credentiallessAttestationSha256: string;
+  executorEpochAdmissionSha256: string;
+  executorEpochAdmissionPosition: Record<string, unknown>;
   eadEvidenceSha256: string;
   credentialLeaseSha256: string;
   executorPodUid: string;

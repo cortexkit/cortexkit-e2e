@@ -213,6 +213,13 @@ export interface ReceiverAttestationPayload {
   observedAtMonotonicNs: number;
 }
 
+export interface CredentialUnsealLeasePayload {
+  schemaVersion: "chaos.credential-unseal-lease/v1"; leaseId: string; campaignId: string; eadEvidenceSha256: string; executorPodUid: string; canonicalContainerId: string; rootGeneration: number; admissionHeadSha256: string; freshnessLeaseSha256: string;
+  credentiallessAttestationSha256: string; executorEpochAdmissionSha256: string; executorEpochAdmissionPosition: DurablePosition; tokenAudience: typeof EAD_TOKEN_AUDIENCE; tokenPodUid: string; tokenExpiresAt: string; tokenResponseSha256: string; generationKeyFingerprintSha256: string;
+  credentialState: "Issued" | "Consumed"; receiveGateState: "Held" | "Released"; casTransition: "Issued->Consumed"; issuedPosition: DurablePosition; consumePosition: DurablePosition | null; releasePosition: DurablePosition | null;
+  acknowledgementState: "Unknown"; ackPolicy: "NoRetransmit"; crashAfterConsumeOutcome: "InfrastructureFailed"; executorReplacementAllowed: false;
+}
+
 export interface SpawnLeasePayload {
   schemaVersion: "chaos.spawn-lease/v1"; campaignId: string; grantId: string; spawnLeaseId: string; grantConsumedSha256: string; releaseManifestSha256: string; machineId: string; bootId: string; nodeId: string; hostIncarnation: string; enrollmentEpoch: number; hostWitnessSignerSpkiSha256: string;
   freshnessLease: { leaseId: string; digestSha256: string; clockId: string; bootId: string; consumeEpoch: number; expiresAtTicks: number; policy: "MustBeFreshAtConsume" }; admissionHeadSha256: string; witnessValidityEpoch: number; rootGeneration: number; storageGeneration: number | null; executorTerm: number; monotonicClockId: string; consumeEpoch: number;
@@ -370,17 +377,6 @@ export function validateVersionedDocument(value: unknown, expectedVersion?: Know
       if (checkout.expectedGitSha !== checkout.observedGitSha) throw new Error(`checkout record expected and observed Git SHA differ for ${String(checkout.sourceRepository)}`);
       if ((checkout.tag === undefined) !== (checkout.tagCommitSha === undefined) || (checkout.tag !== undefined && checkout.tagCommitSha !== checkout.expectedGitSha)) throw new Error(`checkout reviewed tag does not resolve to expected Git SHA for ${String(checkout.sourceRepository)}`);
     }
-  } else if (version === "chaos.credential-unseal-lease/v1") {
-    const credentialState = record.credentialState;
-    const receiveGateState = record.receiveGateState;
-    const issued = record.issuedPosition as Record<string, unknown>;
-    const consumed = record.consumePosition as Record<string, unknown> | null;
-    const released = record.releasePosition as Record<string, unknown> | null;
-    if (credentialState === "Issued" && (receiveGateState !== "Held" || consumed !== null || released !== null)) throw new Error("Issued credentials must remain Held with no consume or release position");
-    const comparePosition = (left: Record<string, unknown>, right: Record<string, unknown>): number => Number(left.sequence) - Number(right.sequence) || Number(left.offset) - Number(right.offset);
-    const sameDurableStream = (position: Record<string, unknown>): boolean => position.sourceId === issued.sourceId && position.fileId === issued.fileId && position.executorTerm === issued.executorTerm;
-    if (credentialState === "Consumed" && (consumed === null || !sameDurableStream(consumed) || comparePosition(consumed, issued) <= 0)) throw new Error("Consumed credential state requires a later durable CAS position in the same sealed source and executor term");
-    if (receiveGateState === "Released" && (credentialState !== "Consumed" || consumed === null || released === null || !sameDurableStream(released) || comparePosition(released, consumed) <= 0)) throw new Error("receive release requires a later position after durable consumption in the same sealed source and executor term");
   } else if (version === "chaos.scenario-catalog/v1") {
     const scenarioIds = (record.scenarios as Array<Record<string, unknown>>).map((scenario) => scenario.id);
     if (canonicalJson(scenarioIds) !== canonicalJson(APPROVED_SCENARIO_IDS)) throw new Error("scenario catalog must contain the exact approved 23 rows in order");
@@ -976,11 +972,24 @@ export function validateSpawnLeaseEligibility(grantToken: VerifiedGrantConsumed,
   return structuredClone(lifecycle);
 }
 
-export function validateCredentialUnsealLease(value: unknown): Record<string, unknown> {
+export function validateCredentialUnsealLease(value: unknown): CredentialUnsealLeasePayload {
   const lease = validateVersionedDocument(value, "chaos.credential-unseal-lease/v1");
   if (lease.tokenPodUid !== lease.executorPodUid) throw new Error("credential unseal token Pod UID must equal executor Pod UID");
   if (lease.tokenAudience !== EAD_TOKEN_AUDIENCE) throw new Error("credential unseal token audience is not the approved TokenRequest audience");
-  return lease;
+  const admission = requireRecord(lease.executorEpochAdmissionPosition); const issued = requireRecord(lease.issuedPosition);
+  const consume = lease.consumePosition === null ? null : requireRecord(lease.consumePosition); const release = lease.releasePosition === null ? null : requireRecord(lease.releasePosition);
+  const positions = [admission, issued, ...(consume === null ? [] : [consume]), ...(release === null ? [] : [release])];
+  for (const position of positions) if (position.sourceId !== admission.sourceId || position.fileId !== admission.fileId || position.executorTerm !== admission.executorTerm) throw new Error("credential unseal lifecycle positions must share exact sourceId, fileId, and executorTerm");
+  if (comparePosition(admission, issued) >= 0) throw new Error("credentialless executor epoch admission must durably precede credential lease issuance");
+  if (lease.credentialState === "Issued") {
+    if (lease.receiveGateState !== "Held" || consume !== null || release !== null) throw new Error("Issued+Held credential lease cannot contain consume or release positions");
+  } else {
+    if (lease.casTransition !== "Issued->Consumed" || consume === null || comparePosition(issued, consume) >= 0) throw new Error("Issued->Consumed CAS must bind an exact consume position strictly after issuance");
+    if (lease.receiveGateState === "Held") {
+      if (release !== null) throw new Error("Consumed+Held credential lease cannot contain a release position");
+    } else if (release === null || comparePosition(consume, release) >= 0) throw new Error("Consumed+Released receive position must strictly follow the CAS consume position");
+  }
+  return lease as unknown as CredentialUnsealLeasePayload;
 }
 
 const VERIFIED_TOKEN_REQUEST_RESPONSE = Symbol("verified-token-request-response");
@@ -989,7 +998,7 @@ const verifiedTokenRequestResponses = new WeakMap<object, NativeTokenRequestResp
 export function loadVerifiedTokenRequestResponse(nativeProof: never): VerifiedTokenRequestResponse { const authority = verifyTokenRequestResponseAuthority(nativeProof); const token = Object.freeze({ [VERIFIED_TOKEN_REQUEST_RESPONSE]: true as const }); verifiedTokenRequestResponses.set(token, structuredClone(authority)); return token; }
 const VERIFIED_CREDENTIAL_UNSEAL_LEASE = Symbol("verified-credential-unseal-lease");
 export interface VerifiedCredentialUnsealLease { readonly [VERIFIED_CREDENTIAL_UNSEAL_LEASE]: true }
-const verifiedCredentialUnsealLeases = new WeakMap<object, { lease: Record<string, unknown>; digest: string }>();
+const verifiedCredentialUnsealLeases = new WeakMap<object, { lease: CredentialUnsealLeasePayload; digest: string }>();
 export function verifyCredentialUnsealLease(value: unknown, tokenResponse: VerifiedTokenRequestResponse): VerifiedCredentialUnsealLease {
   const lease = validateCredentialUnsealLease(value); const authority = verifiedTokenRequestResponses.get(tokenResponse);
   if (authority === undefined || lease.tokenResponseSha256 !== authority.tokenResponseSha256 || lease.tokenAudience !== authority.audience || lease.tokenPodUid !== authority.podUid || lease.tokenExpiresAt !== authority.expiresAt || authority.requestUid.length === 0 || authority.requestResourceVersion.length === 0) throw new Error("credential unseal requires exact opaque verified TokenRequest response, digest, identity, and expiry");
@@ -1003,9 +1012,9 @@ export function loadVerifiedCampaignEad(credentialToken: VerifiedCredentialUnsea
   const credential = verifiedCredentialUnsealLeases.get(credentialToken);
   if (credential === undefined) throw new Error("campaign EAD requires opaque verified credential-unseal authority");
   const decision: NativeExecutorEadDecisionAuthority = verifyExecutorEadDecisionAuthority(nativeDecisionProof);
-  const lease = credential.lease; const release = requireRecord(lease.releasePosition); const position = requireRecord(decision.durableDecisionPosition);
+  const lease = credential.lease; const release = requireRecord(lease.releasePosition); const position = requireRecord(decision.durableDecisionPosition); const admissionPosition = requireRecord(decision.executorEpochAdmissionPosition);
   const bindings: Array<[unknown, unknown, string]> = [
-    [decision.credentialLeaseSha256, credential.digest, "credential lease digest"], [decision.campaignId, lease.campaignId, "campaignId"], [decision.admissionHeadSha256, lease.admissionHeadSha256, "admission head"], [decision.eadEvidenceSha256, lease.eadEvidenceSha256, "EAD evidence"], [decision.executorPodUid, lease.executorPodUid, "executor Pod UID"],
+    [decision.credentialLeaseSha256, credential.digest, "credential lease digest"], [decision.campaignId, lease.campaignId, "campaignId"], [decision.admissionHeadSha256, lease.admissionHeadSha256, "admission head"], [decision.credentiallessAttestationSha256, lease.credentiallessAttestationSha256, "credentialless attestation digest"], [decision.executorEpochAdmissionSha256, lease.executorEpochAdmissionSha256, "executor epoch admission digest"], [canonicalJson(admissionPosition), canonicalJson(lease.executorEpochAdmissionPosition), "executor epoch admission position"], [decision.eadEvidenceSha256, lease.eadEvidenceSha256, "EAD evidence"], [decision.executorPodUid, lease.executorPodUid, "executor Pod UID"],
     [decision.tokenResponseSha256, lease.tokenResponseSha256, "TokenRequest response digest"], [decision.tokenAudience, lease.tokenAudience, "TokenRequest audience"], [decision.tokenExpiresAt, lease.tokenExpiresAt, "TokenRequest expiry"], [decision.durableHeadSha256, position.recordSha256, "durable decision head"],
   ];
   for (const [observed, expected, field] of bindings) if (observed !== expected) throw new Error(`campaign EAD decision does not bind exact ${field}`);
