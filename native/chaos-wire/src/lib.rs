@@ -5,7 +5,7 @@ use std::fmt::{Display, Formatter};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ed25519_dalek::{Signature, VerifyingKey};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -13,7 +13,7 @@ pub const SIGNING_DOMAIN: &[u8] = b"cortexkit-chaos-control-envelope\0";
 const HOST_WITNESS_DOMAIN: &[u8] = b"cortexkit-chaos-host-witness\0";
 const MAX_SIGNED_PAYLOAD_BYTES: usize = 1024 * 1024;
 const MAX_PAYLOAD_BASE64_LENGTH: usize = 1_398_104;
-const MAX_ENVELOPE_BYTES: usize = MAX_PAYLOAD_BASE64_LENGTH + 4096;
+pub const MAX_ENVELOPE_BYTES: usize = 1_402_200;
 
 const ENVELOPE_SCHEMA: &str =
     include_str!("../../../src/chaos/schema/signed-control-envelope.v1.schema.json");
@@ -114,6 +114,10 @@ pub struct ActionIdentityPayload {
     pub campaign_id: String,
     pub scenario_id: String,
     pub action_id: String,
+    pub episode: u64,
+    pub phase: String,
+    pub admission_head_sha256: String,
+    pub root_generation: u64,
     pub action_type: ActionType,
     pub expected_receiver: ReceiverIdentity,
     pub executor_term: u64,
@@ -164,16 +168,30 @@ pub struct GenerationGrantResponsePayload {
     pub lease_acquisition_id: String,
     pub lease_acquisition_token_sha256: String,
     pub request_sha256: String,
+    pub grant_lifecycle_sha256: String,
+    pub release_authorized_position: DurablePosition,
+    pub spawn_lease_lifecycle_sha256: Option<String>,
     pub state: GrantState,
     pub host_witness: NestedHostWitness,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq, Eq)]
 pub enum GrantState {
-    AwaitingSpawnRelease,
+    ReleaseAuthorized,
     Prepared,
     Delivered,
     Consumed,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DurablePosition {
+    pub source_id: String,
+    pub file_id: String,
+    pub executor_term: u64,
+    pub sequence: u64,
+    pub offset: u64,
+    pub record_sha256: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -549,6 +567,12 @@ pub fn parse_signed_envelope(
             "signed envelope exceeds its size limit".to_owned(),
         ));
     }
+    if bytes.first() != Some(&b'{') || bytes.last() != Some(&b'}') {
+        return Err(WireError(
+            "signed envelope must be exact JSON bytes without leading or trailing whitespace"
+                .to_owned(),
+        ));
+    }
     let envelope_value: Value = serde_json::from_slice(bytes)
         .map_err(|error| WireError(format!("signed envelope is malformed: {error}")))?;
     validate_schema(ENVELOPE_SCHEMA, &envelope_value, "signed envelope")?;
@@ -596,4 +620,179 @@ pub fn parse_signed_envelope(
         payload,
         host_witness,
     })
+}
+
+const GRANT_LIFECYCLE_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/generation-grant-lifecycle.v1.schema.json"
+));
+const SPAWN_LEASE_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/spawn-lease-lifecycle.v1.schema.json"
+));
+const GRANT_STATES: [&str; 6] = [
+    "AwaitingIncarnationAttestation",
+    "AwaitingSpawnRelease",
+    "ReleaseAuthorized",
+    "Prepared",
+    "Delivered",
+    "Consumed",
+];
+const SPAWN_STATES: [&str; 3] = ["ChildExecHeld", "SpawnLeaseConsumed", "ChildReleased"];
+
+fn canonical_value(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_owned(),
+        Value::Bool(value) => value.to_string(),
+        Value::Number(value) => value.to_string(),
+        Value::String(value) => {
+            serde_json::to_string(value).expect("string serialization is infallible")
+        }
+        Value::Array(values) => format!(
+            "[{}]",
+            values
+                .iter()
+                .map(canonical_value)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        Value::Object(values) => {
+            let mut keys = values.keys().collect::<Vec<_>>();
+            keys.sort();
+            format!(
+                "{{{}}}",
+                keys.into_iter()
+                    .map(|key| format!(
+                        "{}:{}",
+                        serde_json::to_string(key).expect("key serialization is infallible"),
+                        canonical_value(&values[key])
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        }
+    }
+}
+
+fn validate_lifecycle(
+    value: &Value,
+    schema: &str,
+    states: &[&str],
+    label: &str,
+) -> Result<(), WireError> {
+    validate_schema(schema, value, label)?;
+    let entries = value
+        .get("entries")
+        .and_then(Value::as_array)
+        .ok_or_else(|| WireError(format!("{label} entries missing")))?;
+    let first = entries
+        .first()
+        .and_then(|entry| entry.get("position"))
+        .ok_or_else(|| WireError(format!("{label} has no durable position")))?;
+    for (index, entry) in entries.iter().enumerate() {
+        if entry.get("state").and_then(Value::as_str) != states.get(index).copied() {
+            return Err(WireError(format!(
+                "{label} skips or reverses required transition"
+            )));
+        }
+        let position = &entry["position"];
+        for field in ["sourceId", "fileId", "executorTerm"] {
+            if position[field] != first[field] {
+                return Err(WireError(format!(
+                    "{label} positions must share source and term"
+                )));
+            }
+        }
+        if index > 0 {
+            let prior = &entries[index - 1]["position"];
+            let current_pair = (
+                position["sequence"].as_u64().unwrap_or(0),
+                position["offset"].as_u64().unwrap_or(0),
+            );
+            let prior_pair = (
+                prior["sequence"].as_u64().unwrap_or(0),
+                prior["offset"].as_u64().unwrap_or(0),
+            );
+            if current_pair <= prior_pair {
+                return Err(WireError(format!(
+                    "{label} positions are not strictly monotonic"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_generation_grant_response_lifecycle(
+    response: &GenerationGrantResponsePayload,
+    lifecycle: &Value,
+    spawn: Option<&Value>,
+) -> Result<(), WireError> {
+    validate_lifecycle(
+        lifecycle,
+        GRANT_LIFECYCLE_SCHEMA,
+        &GRANT_STATES,
+        "generation grant lifecycle",
+    )?;
+    let lifecycle_digest = hex::encode(Sha256::digest(canonical_value(lifecycle).as_bytes()));
+    if lifecycle_digest != response.grant_lifecycle_sha256
+        || lifecycle["grantId"] != response.grant_id
+        || lifecycle["campaignId"] != response.campaign_id
+        || lifecycle["executorTerm"] != response.executor_term
+    {
+        return Err(WireError(
+            "signed grant does not bind exact lifecycle".to_owned(),
+        ));
+    }
+    let response_index = match response.state {
+        GrantState::ReleaseAuthorized => 2,
+        GrantState::Prepared => 3,
+        GrantState::Delivered => 4,
+        GrantState::Consumed => 5,
+    };
+    let entries = lifecycle["entries"]
+        .as_array()
+        .expect("schema validated entries");
+    if entries.len() <= response_index || entries.len() <= 2 {
+        return Err(WireError(
+            "signed grant exists before legal lifecycle state".to_owned(),
+        ));
+    }
+    if serde_json::to_value(&response.release_authorized_position)
+        .map_err(|error| WireError(error.to_string()))?
+        != entries[2]["position"]
+    {
+        return Err(WireError(
+            "signed grant does not bind ReleaseAuthorized position".to_owned(),
+        ));
+    }
+    if response_index > 2 {
+        let spawn = spawn.ok_or_else(|| {
+            WireError("post-authorization grant requires spawn lifecycle".to_owned())
+        })?;
+        validate_lifecycle(
+            spawn,
+            SPAWN_LEASE_SCHEMA,
+            &SPAWN_STATES,
+            "spawn lease lifecycle",
+        )?;
+        let needed = response_index - 3;
+        if spawn["entries"]
+            .as_array()
+            .expect("schema validated entries")
+            .len()
+            <= needed
+        {
+            return Err(WireError(
+                "spawn lifecycle has not reached required state".to_owned(),
+            ));
+        }
+        let digest = hex::encode(Sha256::digest(canonical_value(spawn).as_bytes()));
+        if response.spawn_lease_lifecycle_sha256.as_deref() != Some(digest.as_str()) {
+            return Err(WireError(
+                "signed grant does not bind spawn lifecycle".to_owned(),
+            ));
+        }
+    }
+    Ok(())
 }

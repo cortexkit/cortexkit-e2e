@@ -28,7 +28,7 @@ interface NetworkRow {
   securityProfile: SecurityProfile; networkClass: NetworkClass; direction: "ingress" | "egress";
   peerRole: string; peerType: "pod" | "service-endpoints" | "host-prefix" | "api-endpoint" | "dns-endpoints" | "provider-prefix";
   peerIdentity: string; peerSelectorSha256: string | null; hostPrefix: string | null; protocol: "TCP" | "UDP"; port: number;
-  serviceUid: string | null; endpointSliceUid: string | null; policyRuleId: string; firewallRuleId: string | null; requiredProbeIdentity: string;
+  serviceUid: string | null; endpointSliceUid: string | null; policyRuleId: string | null; firewallRuleId: string | null; requiredProbeIdentity: string;
 }
 
 function assertService(service: ServiceBinding, name: string, port: number, target: RoleBinding, headless: boolean): void {
@@ -49,7 +49,7 @@ function compileRows(input: NetworkInput): NetworkRow[] {
     peerIdentity: string,
     port: number,
     protocol: "TCP" | "UDP",
-    options: { service?: ServiceBinding; peer?: RoleBinding; host?: HostBinding; hostPrefix?: string; firewallRuleId?: string; serviceUid?: string; endpointSliceUid?: string; peerSelectorSha256?: string } = {},
+    options: { service?: ServiceBinding; peer?: RoleBinding; host?: HostBinding; hostPrefix?: string; firewallRuleId?: string; serviceUid?: string; endpointSliceUid?: string; peerSelectorSha256?: string; outsideKubernetesPolicy?: boolean } = {},
   ) => {
     const [subjectRole, binding] = subject;
     rows.push({
@@ -70,7 +70,7 @@ function compileRows(input: NetworkInput): NetworkRow[] {
       port,
       serviceUid: options.service?.uid ?? options.serviceUid ?? null,
       endpointSliceUid: options.service?.endpointSliceUid ?? options.endpointSliceUid ?? null,
-      policyRuleId: `policy-${id}`,
+      policyRuleId: options.outsideKubernetesPolicy === true ? null : `policy-${id}`,
       firewallRuleId: options.firewallRuleId ?? null,
       requiredProbeIdentity: `probe-${id}`,
     });
@@ -79,7 +79,7 @@ function compileRows(input: NetworkInput): NetworkRow[] {
   add("runner-controller-7443", role("controller"), "ingress", "external-runner", "host-prefix", input.runner.spkiSha256, 7443, "TCP", { service: input.services.controller, host: input.runner, firewallRuleId: input.firewall.runnerExceptionsRuleId });
   add("controller-executor-7444", role("controller"), "egress", "effect-executor", "service-endpoints", input.roles.effectExecutor.podUid, 7444, "TCP", { service: input.services.effectExecutor, peer: input.roles.effectExecutor });
   add("controller-aimock-control-7445", role("controller"), "egress", "chaos-aimock", "service-endpoints", input.roles.chaosAimock.podUid, 7445, "TCP", { service: input.services.aimockControl, peer: input.roles.chaosAimock });
-  add("controller-host-witness-7446", role("controller"), "egress", "host-witness", "host-prefix", input.hostWitness.spkiSha256, 7446, "TCP", { host: input.hostWitness, firewallRuleId: input.firewall.hostWitnessIngressRuleId });
+  add("controller-host-witness-7446", role("controller"), "egress", "host-witness", "host-prefix", input.hostWitness.spkiSha256, 7446, "TCP", { host: input.hostWitness, firewallRuleId: input.firewall.hostWitnessIngressRuleId, outsideKubernetesPolicy: true });
   add("controller-api", role("controller"), "egress", "api-server", "api-endpoint", input.apiServer.hostPrefix, input.apiServer.port, "TCP", { hostPrefix: input.apiServer.hostPrefix });
   for (const protocol of ["UDP", "TCP"] as const) add(`controller-dns-53-${protocol.toLowerCase()}`, role("controller"), "egress", "coredns", "dns-endpoints", input.dns.serviceUid, 53, protocol, { hostPrefix: input.dns.clusterIp, serviceUid: input.dns.serviceUid, endpointSliceUid: input.dns.endpointSliceUid, peerSelectorSha256: input.dns.selectorSha256 });
   add("runner-executor-7444", role("effectExecutor"), "ingress", "external-runner", "host-prefix", input.runner.spkiSha256, 7444, "TCP", { service: input.services.effectExecutor, host: input.runner, firewallRuleId: input.firewall.runnerExceptionsRuleId });
@@ -147,26 +147,36 @@ export function compileNetworkContract(value: unknown, capabilities: CapabilityM
     { id: "stale-firewall-generation", podUid: null, selectorSha256: null, cgroupId: input.roles.controller.cgroupId, hostPrefix: null, spkiSha256: null, firewallGeneration: input.wrongIdentities.staleFirewallGeneration, expectedResult: "FORBIDDEN" },
   ];
   const rows = compileRows(input);
+  const subjectPairs = [
+    ["controller", input.roles.controller.podUid], ["effect-executor", input.roles.effectExecutor.podUid], ["chaos-aimock", input.roles.chaosAimock.podUid],
+    ["cortexkit-stack-a", input.roles.stackA.podUid], ["cortexkit-stack-b", input.roles.stackB.podUid], ["deny-only-preflight", input.roles.denyOnlyPreflight.podUid],
+    ["external-runner", input.runner.spkiSha256], ["host-witness", input.hostWitness.spkiSha256],
+  ] as const;
+  const peerValues = new Map<string, { role: string; type: string; identity: string }>();
+  const addPeer = (role: string, type: string, identity: string) => peerValues.set(`${role}\0${type}\0${identity}`, { role, type, identity });
+  for (const row of rows) addPeer(row.peerRole, row.peerType, row.peerIdentity);
+  for (const [roleName, binding] of [["controller", input.roles.controller], ["effect-executor", input.roles.effectExecutor], ["chaos-aimock", input.roles.chaosAimock], ["cortexkit-stack-a", input.roles.stackA], ["cortexkit-stack-b", input.roles.stackB], ["deny-only-preflight", input.roles.denyOnlyPreflight]] as const) addPeer(roleName, "pod", binding.podUid);
+  addPeer("external-runner", "host-prefix", input.runner.spkiSha256); addPeer("host-witness", "host-prefix", input.hostWitness.spkiSha256); addPeer("api-server", "api-endpoint", input.apiServer.hostPrefix); addPeer("coredns", "dns-endpoints", input.dns.serviceUid);
+  for (const provider of input.providerEndpoints) addPeer("free-provider", "provider-prefix", provider.hostPrefix);
+  addPeer("wrong-pod", "pod", input.wrongIdentities.pod.podUid); addPeer("wrong-host", "host-prefix", input.wrongIdentities.host.spkiSha256);
+  for (const sentinel of ["unlisted-listener", "external-provider", "aimock-data", "federation-peer", "proxy", "relay", "rendezvous", "wrong-service-selector", "wrong-endpoint-slice", "wrong-cgroup", "wrong-firewall-generation"]) addPeer(sentinel, "sentinel", sentinel);
+  const ports = [...new Set([53, 443, 7443, 7444, 7445, 7446, 8080, 17443, input.apiServer.port])].sort((left, right) => left - right);
+  const tuple = (subjectRole: string, subjectIdentity: string, direction: string, peerRole: string, peerType: string, peerIdentity: string, protocol: string, port: number) => canonicalJson([subjectRole, subjectIdentity, direction, peerRole, peerType, peerIdentity, protocol, port]);
+  const allowedTuples = new Set(rows.map((row) => tuple(row.subjectRole, row.subjectIdentity, row.direction, row.peerRole, row.peerType, row.peerIdentity, row.protocol, row.port)));
+  const forbiddenRows: Array<Record<string, unknown>> = [];
+  for (const [subjectRole, subjectIdentity] of subjectPairs) for (const peer of peerValues.values()) for (const direction of ["ingress", "egress"] as const) for (const port of ports) for (const protocol of ["TCP", "UDP"] as const) {
+    const key = tuple(subjectRole, subjectIdentity, direction, peer.role, peer.type, peer.identity, protocol, port); if (allowedTuples.has(key)) continue;
+    forbiddenRows.push({ id: `forbid-${forbiddenRows.length}`, subjectRole, subjectIdentity, direction, peerRole: peer.role, peerType: peer.type, peerIdentity: peer.identity, protocol, port, reason: "canonical-universe-minus-reviewed-allowlist", requiredProbeIdentity: `probe-forbid-${forbiddenRows.length}` });
+  }
+  const forbidden = { schemaVersion: "chaos.network-forbidden/v1", scenarioId: input.scenarioId, securityProfile: input.securityProfile, networkClass: input.networkClass, wrongIdentityProbes, universeCardinality: forbiddenRows.length + rows.length, allowlistCardinality: rows.length, rows: forbiddenRows };
   const allowlist = {
     schemaVersion: "chaos.network-allowlist/v1", scenarioId: input.scenarioId, securityProfile: input.securityProfile, networkClass: input.networkClass,
     namespaceDenies: { ingressPolicyUid: input.namespace.defaultDenyIngressPolicyUid, egressPolicyUid: input.namespace.defaultDenyEgressPolicyUid, podSelector: {}, allowRules: [] },
     installation: { denyOnlyPreflightProven: true, order: [...INSTALL_ORDER] },
     denyOnlyPreflight: { podUid: input.roles.denyOnlyPreflight.podUid, selectorSha256: input.roles.denyOnlyPreflight.selectorSha256, cgroupId: input.roles.denyOnlyPreflight.cgroupId, listeners: [], additivePolicies: [] },
-    hostFirewall: input.firewall,
-    controllerFirewallGeneration: input.installation.controllerFirewallGeneration, rows,
+    hostFirewall: input.firewall, controllerFirewallGeneration: input.installation.controllerFirewallGeneration, rows,
     enforcement: { hook: "output", dnatOrder: "post-dnat", statefulReplies: true }, wrongIdentityProbes,
   };
-  const sources = [input.runner.spkiSha256, input.roles.controller.podUid, input.roles.effectExecutor.podUid, input.roles.chaosAimock.podUid, input.roles.stackA.podUid, input.roles.stackB.podUid, input.wrongIdentities.pod.podUid, input.wrongIdentities.host.spkiSha256];
-  const sentinels = ["unlisted-listener", "external-provider", "aimock-data", "federation-peer", "proxy", "relay", "rendezvous", "wrong-service-selector", "wrong-endpoint-slice", "wrong-cgroup", "wrong-firewall-generation"] as const;
-  const ports = [...new Set([53, 443, 7443, 7444, 7445, 7446, 8080, 17443, input.apiServer.port])].sort((left, right) => left - right);
-  const forbiddenRows = sources.flatMap((sourceIdentity, sourceIndex) => sentinels.flatMap((destinationSentinel) => ports.flatMap((port) => {
-    const protocols = port === 53 ? (["TCP", "UDP"] as const) : (["TCP"] as const);
-    return protocols.map((protocol) => ({
-      id: `forbid-${sourceIndex}-${destinationSentinel}-${port}-${protocol.toLowerCase()}`, sourceRole: sourceIndex === 0 ? "external-runner" : "admitted-pod", sourceIdentity,
-      destinationSentinel, protocol, port, reason: "not-listed-by-authenticated-network-matrix", requiredProbeIdentity: `probe-forbid-${sourceIndex}-${destinationSentinel}-${port}-${protocol.toLowerCase()}`,
-    }));
-  })));
-  const forbidden = { schemaVersion: "chaos.network-forbidden/v1", scenarioId: input.scenarioId, securityProfile: input.securityProfile, networkClass: input.networkClass, wrongIdentityProbes, rows: forbiddenRows };
   validateVersionedDocument(allowlist, "chaos.network-allowlist/v1");
   validateVersionedDocument(forbidden, "chaos.network-forbidden/v1");
   return { allowlist, forbidden };

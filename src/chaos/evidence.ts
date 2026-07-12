@@ -218,6 +218,7 @@ function listFiles(root: string, current = ""): string[] {
 }
 
 export class ChaosEvidence {
+  readonly evidenceScope = "local-posix-c03-only" as const;
   readonly root: string;
   readonly templateDigest: string;
   readonly scenario: DurableJournal;
@@ -234,6 +235,7 @@ export class ChaosEvidence {
   private state = "Declared";
 
   constructor(root: string, template: EvidenceTemplateSpec) {
+    if (template.scope !== "local-posix-c03-only") throw new Error("local POSIX evidence requires an explicit non-promotable scope");
     this.root = root;
     this.validateTemplate(template);
     this.template = template;

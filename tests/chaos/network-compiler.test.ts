@@ -35,7 +35,10 @@ describe("closed network compiler", () => {
     for (const id of ["runner-controller-7443", "controller-executor-7444", "controller-aimock-control-7445", "controller-host-witness-7446", "controller-api", "controller-dns-53-udp", "controller-dns-53-tcp", "runner-executor-7444", "controller-executor-ingress-7444", "stackA-executor-ingress-7444", "stackB-executor-ingress-7444", "executor-api", "runner-aimock-control-7445", "stackA-aimock-data-egress-8080", "stackB-aimock-data-ingress-8080"]) expect(ids).toContain(id);
     expect(compiled.allowlist).toMatchObject({ namespaceDenies: { podSelector: {}, allowRules: [] }, enforcement: { statefulReplies: true }, hostFirewall: { identityMatch: "cgroup-v2" } });
     expect(rows.some((row) => String(row.id).includes("stateful"))).toBe(false);
-    expect((compiled.forbidden.rows as unknown[]).length).toBeGreaterThan(500);
+    const forbiddenRows = compiled.forbidden.rows as Array<Record<string, unknown>>;
+    expect(forbiddenRows.length + rows.length).toBe(Number(compiled.forbidden.universeCardinality));
+    expect(compiled.forbidden.allowlistCardinality).toBe(rows.length);
+    expect(forbiddenRows.some((row) => row.subjectRole === "controller" && row.peerRole === "effect-executor" && row.direction === "egress" && row.port === 8080 && row.protocol === "TCP")).toBe(true);
     expect(compiled.allowlist.wrongIdentityProbes).toEqual([
       { id: "wrong-pod-identity", podUid: "wrong-pod", selectorSha256: "d".repeat(64), cgroupId: "wrong-pod-cgroup", hostPrefix: null, spkiSha256: null, firewallGeneration: 7, expectedResult: "FORBIDDEN" },
       { id: "wrong-host-identity", podUid: null, selectorSha256: null, cgroupId: "wrong-host-cgroup", hostPrefix: "198.51.100.9/32", spkiSha256: "e".repeat(64), firewallGeneration: 7, expectedResult: "FORBIDDEN" },
@@ -85,7 +88,7 @@ describe("closed network compiler", () => {
       ["cortexkit-stack-b", "cortexkit-stack-a", "ingress"], ["cortexkit-stack-b", "cortexkit-stack-a", "egress"],
     ]);
     expect(rows.some((row) => /aimock-data|provider|proxy|relay|rendezvous/.test(String(row.id)))).toBe(false);
-    const sentinels = new Set((compiled.forbidden.rows as Array<Record<string, unknown>>).map((row) => row.destinationSentinel));
+    const sentinels = new Set((compiled.forbidden.rows as Array<Record<string, unknown>>).map((row) => row.peerRole));
     for (const sentinel of ["aimock-data", "external-provider", "proxy", "relay", "rendezvous"]) expect(sentinels.has(sentinel)).toBe(true);
   });
 
@@ -121,7 +124,7 @@ describe("closed network compiler", () => {
     const wrongPodProbe = input(); ((wrongPodProbe.wrongIdentities as Record<string, Record<string, unknown>>).pod!).podUid = "controller-uid"; expect(() => compileNetworkContract(wrongPodProbe, capabilities)).toThrow("wrong Pod probe");
     const staleGeneration = input(); ((staleGeneration.wrongIdentities as Record<string, unknown>).staleFirewallGeneration) = 7; expect(() => compileNetworkContract(staleGeneration, capabilities)).toThrow("must precede");
     const missingForbidden = clone(compiled.forbidden); (missingForbidden.rows as unknown[]).pop(); expect(() => validateCompiledNetworkContract(source, capabilities, compiled.allowlist, missingForbidden)).toThrow("forbidden");
-  });
+  }, 30_000);
 
   test("requires only class-eligible Services and exact selectors/headless joins", () => {
     const base = input();

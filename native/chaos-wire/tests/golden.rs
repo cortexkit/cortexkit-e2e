@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use chaos_wire::{
-    PayloadType, TrustedKeyring, ValidatedPayload, parse_signed_envelope, signing_preimage,
+    MAX_ENVELOPE_BYTES, PayloadType, TrustedKeyring, ValidatedPayload, parse_signed_envelope,
+    signing_preimage, validate_generation_grant_response_lifecycle,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use serde::Deserialize;
@@ -37,6 +38,14 @@ struct IntegerBoundaryFixture {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct RawEnvelopeBoundaries {
+    max_envelope_bytes: usize,
+    first_rejected_envelope_bytes: usize,
+    trailing_suffix_base64: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PayloadSizeBoundaries {
     max_decoded_payload_bytes: usize,
     first_rejected_decoded_payload_bytes: usize,
@@ -60,6 +69,10 @@ fn signed_action_envelope_with_payload_size(payload_size: usize) -> Vec<u8> {
         "campaignId": "campaign-size",
         "scenarioId": "C03",
         "actionId": "action-size",
+        "episode": 1,
+        "phase": "effect",
+        "admissionHeadSha256": digest,
+        "rootGeneration": 1,
         "actionType": "process-signal",
         "expectedReceiver": { "role": "agent", "id": "agent-1" },
         "executorTerm": 1,
@@ -148,6 +161,39 @@ fn verifies_nested_host_witness_under_disjoint_role() {
 }
 
 #[test]
+fn enforces_shared_generation_grant_lifecycle() {
+    let envelope = parse_signed_envelope(
+        &fs::read(fixture(
+            "signed-envelope.generation-grant-response.valid.json",
+        ))
+        .expect("grant fixture"),
+        &trusted_keyring(),
+    )
+    .expect("grant response");
+    let response = match envelope.payload {
+        ValidatedPayload::GenerationGrantResponse(value) => value,
+        _ => panic!("wrong payload"),
+    };
+    let lifecycle: Value = serde_json::from_slice(
+        &fs::read(fixture("generation-grant-lifecycle.valid.json")).expect("lifecycle fixture"),
+    )
+    .expect("lifecycle");
+    validate_generation_grant_response_lifecycle(&response, &lifecycle, None)
+        .expect("valid authorized lifecycle");
+    let adverse: Vec<Value> = serde_json::from_slice(
+        &fs::read(fixture("generation-grant-lifecycle.adverse.json"))
+            .expect("adverse lifecycle fixture"),
+    )
+    .expect("adverse lifecycle");
+    for case in adverse {
+        assert!(
+            validate_generation_grant_response_lifecycle(&response, &case["lifecycle"], None)
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn accepts_safe_integer_maximum_and_rejects_unsafe_boundaries() {
     let bytes = fs::read(fixture("signed-envelope.integer-boundaries.json"))
         .expect("read integer fixtures");
@@ -188,6 +234,37 @@ fn enforces_shared_decoded_payload_size_boundaries() {
     .expect_err("reject first byte above 1 MiB")
     .to_string();
     assert!(error.contains("exceeds 1 MiB"), "unexpected error: {error}");
+}
+
+#[test]
+fn enforces_shared_raw_envelope_boundaries() {
+    let limits: RawEnvelopeBoundaries = serde_json::from_slice(
+        &fs::read(fixture("raw-envelope-boundaries.json")).expect("raw limits fixture"),
+    )
+    .expect("raw limits");
+    assert_eq!(limits.max_envelope_bytes, MAX_ENVELOPE_BYTES);
+    let bytes = fs::read(fixture("signed-envelope.valid.json")).expect("valid envelope fixture");
+    let keyring = trusted_keyring();
+    parse_signed_envelope(&bytes, &keyring).expect("valid raw envelope");
+    let mut trailing = bytes.clone();
+    trailing.extend(
+        BASE64
+            .decode(limits.trailing_suffix_base64)
+            .expect("suffix"),
+    );
+    assert!(
+        parse_signed_envelope(&trailing, &keyring)
+            .unwrap_err()
+            .to_string()
+            .contains("trailing whitespace")
+    );
+    let oversized = vec![b' '; limits.first_rejected_envelope_bytes];
+    assert!(
+        parse_signed_envelope(&oversized, &keyring)
+            .unwrap_err()
+            .to_string()
+            .contains("size limit")
+    );
 }
 
 #[test]

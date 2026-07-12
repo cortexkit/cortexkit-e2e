@@ -23,14 +23,17 @@ const APPROVED_CAPABILITY_CONTRACT_SHA256 = "4bf24bd4273113559238bf5e33494b28779
 
 const SCHEMA_FILES = {
   "chaos.action-identity/v1": "action-identity.v1.schema.json",
+  "chaos.active-campaign-marker/v1": "active-campaign-marker.v1.schema.json",
   "chaos.artifact-manifest/v1": "artifact-manifest.v1.schema.json",
   "chaos.artifact-measurements/v1": "artifact-measurements.v1.schema.json",
+  "chaos.campaign-lifecycle/v1": "campaign-lifecycle.v1.schema.json",
   "chaos.campaign-provenance-admission/v1": "campaign-provenance-admission.v1.schema.json",
   "chaos.campaign-provenance-payload/v1": "campaign-provenance-payload.v1.schema.json",
   "chaos.checkout-record/v1": "checkout-record.v1.schema.json",
   "chaos.credential-unseal-lease/v1": "credential-unseal-lease.v1.schema.json",
   "chaos.capability-manifest/v1": "capability-manifest.v1.schema.json",
   "chaos.extraction-index/v1": "extraction-index.v1.schema.json",
+  "chaos.generation-grant-lifecycle/v1": "generation-grant-lifecycle.v1.schema.json",
   "chaos.generation-grant-request/v1": "generation-grant-request.v1.schema.json",
   "chaos.github-release-evidence/v1": "github-release-evidence.v1.schema.json",
   "chaos.generation-grant-response/v1": "generation-grant-response.v1.schema.json",
@@ -47,6 +50,7 @@ const SCHEMA_FILES = {
   "chaos.scenario-catalog/v1": "scenario-catalog.v1.schema.json",
   "chaos.source-lock/v1": "source-lock.v1.schema.json",
   "chaos.signed-control-envelope/v1": "signed-control-envelope.v1.schema.json",
+  "chaos.spawn-lease-lifecycle/v1": "spawn-lease-lifecycle.v1.schema.json",
   "chaos.specimen-declaration/v1": "specimen-declaration.v1.schema.json",
   "chaos.workload-catalog/v1": "workload-catalog.v1.schema.json",
 } as const;
@@ -58,6 +62,10 @@ export interface ActionIdentityPayload {
   campaignId: string;
   scenarioId: string;
   actionId: string;
+  episode: number;
+  phase: "activation" | "effect" | "heal" | "validation";
+  admissionHeadSha256: string;
+  rootGeneration: number;
   actionType: ActionType;
   expectedReceiver: ReceiverIdentity;
   executorTerm: number;
@@ -113,6 +121,8 @@ export interface HostWitnessPayload {
   witnessedAt: string;
 }
 
+export interface DurablePosition { sourceId: string; fileId: string; executorTerm: number; sequence: number; offset: number; recordSha256: string }
+
 export interface GenerationGrantResponsePayload {
   schemaVersion: "chaos.generation-grant-response/v1";
   campaignId: string;
@@ -124,7 +134,10 @@ export interface GenerationGrantResponsePayload {
   leaseAcquisitionId: string;
   leaseAcquisitionTokenSha256: string;
   requestSha256: string;
-  state: "AwaitingSpawnRelease" | "Prepared" | "Delivered" | "Consumed";
+  grantLifecycleSha256: string;
+  releaseAuthorizedPosition: DurablePosition;
+  spawnLeaseLifecycleSha256: string | null;
+  state: "ReleaseAuthorized" | "Prepared" | "Delivered" | "Consumed";
   hostWitness: NestedHostWitness;
 }
 
@@ -376,6 +389,7 @@ export interface TrustedEd25519Key {
 export type TrustedEd25519Keyring = Readonly<Record<string, TrustedEd25519Key>>;
 
 const MAX_SIGNED_PAYLOAD_BYTES = 1024 * 1024;
+export const MAX_SIGNED_ENVELOPE_BYTES = 1_402_200;
 const MAX_PAYLOAD_BASE64_LENGTH = 1_398_104;
 const HOST_WITNESS_DOMAIN = Buffer.from("cortexkit-chaos-host-witness\0", "utf8");
 const ED25519_GROUP_ORDER = 2n ** 252n + 27742317777372353535851937790883648493n;
@@ -562,6 +576,13 @@ function verifyHostWitness(response: GenerationGrantResponsePayload, keyring: Pr
   return witness;
 }
 
+export function validateSignedEnvelopeBytes(bytes: Uint8Array, trustedKeyring: TrustedEd25519Keyring): ReturnType<typeof validateSignedEnvelope> {
+  if (bytes.byteLength > MAX_SIGNED_ENVELOPE_BYTES) throw new Error(`signed envelope exceeds ${MAX_SIGNED_ENVELOPE_BYTES} bytes`);
+  if (bytes[0] !== 0x7b || bytes[bytes.byteLength - 1] !== 0x7d) throw new Error("signed envelope must be exact JSON bytes without leading or trailing whitespace");
+  let value: unknown; try { value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown; } catch { throw new Error("signed envelope is not strict UTF-8 JSON"); }
+  return validateSignedEnvelope(value, trustedKeyring);
+}
+
 export function validateSignedEnvelope(
   value: unknown,
   trustedKeyring: TrustedEd25519Keyring,
@@ -632,6 +653,7 @@ export function validateCapabilityManifest(value: unknown): CapabilityManifest {
 }
 
 export function validateSpecimenDeclaration(value: unknown, capabilities: CapabilityManifest): SpecimenDeclaration {
+  if (typeof value === "object" && value !== null && "evidenceScope" in value && value.evidenceScope === "local-posix-c03-only") throw new Error("local POSIX C03 evidence cannot be promoted to a campaign specimen");
   validateVersionedDocument(value, "chaos.specimen-declaration/v1");
   const specimen = value as SpecimenDeclaration;
   assertUniqueIds(specimen.assertions, "assertions");
@@ -671,6 +693,55 @@ export function validateSpecimenDeclaration(value: unknown, capabilities: Capabi
     if (!matchingMode) throw new Error(`scenario ${scenario.id} requires a consuming BUD assertion with mode ${scenario.checkerModes.BUD}`);
   }
   return specimen;
+}
+
+const GRANT_STATES = ["AwaitingIncarnationAttestation", "AwaitingSpawnRelease", "ReleaseAuthorized", "Prepared", "Delivered", "Consumed"] as const;
+const SPAWN_STATES = ["ChildExecHeld", "SpawnLeaseConsumed", "ChildReleased"] as const;
+
+function validatePositionSequence(entries: Array<Record<string, unknown>>, states: readonly string[], label: string): void {
+  const first = entries[0];
+  if (first === undefined) throw new Error(`${label} requires at least one durable state`);
+  const firstPosition = first.position as Record<string, unknown>;
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index]!; const position = entry.position as Record<string, unknown>;
+    if (entry.state !== states[index]) throw new Error(`${label} skips or reverses the required state transition at ${String(entry.state)}`);
+    if (position.sourceId !== firstPosition.sourceId || position.fileId !== firstPosition.fileId || position.executorTerm !== firstPosition.executorTerm) throw new Error(`${label} positions must share one durable source and executor term`);
+    if (index > 0) { const prior = entries[index - 1]!.position as Record<string, unknown>; if (Number(position.sequence) < Number(prior.sequence) || (position.sequence === prior.sequence && Number(position.offset) <= Number(prior.offset))) throw new Error(`${label} durable positions must be strictly monotonic`); }
+  }
+}
+
+export function validateCampaignLifecycle(value: unknown): Record<string, unknown> {
+  const record = validateVersionedDocument(value, "chaos.campaign-lifecycle/v1"); const entries = record.entries as Array<Record<string, unknown>>;
+  validatePositionSequence(entries, ["Declared", "CampaignAdmitted"], "campaign lifecycle");
+  if (entries[0]?.eadEvidenceSha256 !== null || (entries.length === 2 && typeof entries[1]?.eadEvidenceSha256 !== "string")) throw new Error("CampaignAdmitted requires structural EAD evidence after Declared");
+  return record;
+}
+
+export function validateGenerationGrantLifecycle(value: unknown): Record<string, unknown> {
+  const record = validateVersionedDocument(value, "chaos.generation-grant-lifecycle/v1");
+  validatePositionSequence(record.entries as Array<Record<string, unknown>>, GRANT_STATES, "generation grant lifecycle");
+  return record;
+}
+
+export function validateSpawnLeaseLifecycle(value: unknown): Record<string, unknown> {
+  const record = validateVersionedDocument(value, "chaos.spawn-lease-lifecycle/v1");
+  validatePositionSequence(record.entries as Array<Record<string, unknown>>, SPAWN_STATES, "spawn lease lifecycle");
+  return record;
+}
+
+export function validateGenerationGrantResponseLifecycle(responseValue: unknown, lifecycleValue: unknown, spawnValue?: unknown): GenerationGrantResponsePayload {
+  validateVersionedDocument(responseValue, "chaos.generation-grant-response/v1");
+  const response = responseValue as GenerationGrantResponsePayload; const lifecycle = validateGenerationGrantLifecycle(lifecycleValue); const entries = lifecycle.entries as Array<Record<string, unknown>>;
+  if (lifecycle.grantId !== response.grantId || lifecycle.campaignId !== response.campaignId || lifecycle.executorTerm !== response.executorTerm || createHash("sha256").update(canonicalJson(lifecycle)).digest("hex") !== response.grantLifecycleSha256) throw new Error("signed grant response does not bind the exact durable grant lifecycle");
+  const releaseIndex = GRANT_STATES.indexOf("ReleaseAuthorized"); const responseIndex = GRANT_STATES.indexOf(response.state);
+  if (entries.length <= releaseIndex || entries.length <= responseIndex) throw new Error("signed grant response exists before its legal durable lifecycle state");
+  if (canonicalJson(entries[releaseIndex]!.position) !== canonicalJson(response.releaseAuthorizedPosition)) throw new Error("signed grant response does not bind prior ReleaseAuthorized position");
+  if (response.state !== "ReleaseAuthorized") {
+    if (spawnValue === undefined || response.spawnLeaseLifecycleSha256 === null) throw new Error("Prepared, Delivered, and Consumed grants require a legal spawn-lease lifecycle");
+    const spawn = validateSpawnLeaseLifecycle(spawnValue); const needed = response.state === "Prepared" ? 0 : response.state === "Delivered" ? 1 : 2;
+    if ((spawn.entries as unknown[]).length <= needed || createHash("sha256").update(canonicalJson(spawn)).digest("hex") !== response.spawnLeaseLifecycleSha256) throw new Error("signed grant response does not bind the required spawn-lease lifecycle state");
+  }
+  return response;
 }
 
 export function validateCredentialUnsealLease(value: unknown): Record<string, unknown> {

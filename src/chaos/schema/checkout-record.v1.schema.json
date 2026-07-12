@@ -13,11 +13,15 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["sourceRepository", "expectedGitSha", "observedGitSha", "checkoutPath"],
+        "required": ["sourceRepository", "expectedGitSha", "observedGitSha", "originUrl", "headTreeSha", "detachedHead", "clean", "checkoutPath"],
         "properties": {
           "sourceRepository": { "type": "string", "pattern": "^https://" },
           "expectedGitSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
           "observedGitSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+          "originUrl": { "type": "string", "pattern": "^https://" },
+          "headTreeSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+          "detachedHead": { "const": true },
+          "clean": { "const": true },
           "checkoutPath": { "type": "string", "minLength": 1 }
         }
       }

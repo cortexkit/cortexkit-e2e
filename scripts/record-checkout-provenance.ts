@@ -7,6 +7,10 @@ interface CheckoutRecord {
   sourceRepository: string;
   expectedGitSha: string;
   observedGitSha: string;
+  originUrl: string;
+  headTreeSha: string;
+  detachedHead: true;
+  clean: true;
   checkoutPath: string;
 }
 
@@ -37,7 +41,15 @@ for (const specification of specifications) {
   if (observedGitSha !== expectedGitSha) {
     throw new Error(`checkout SHA mismatch for ${sourceRepository}: expected ${expectedGitSha}, observed ${observedGitSha}`);
   }
-  records.push({ sourceRepository, expectedGitSha, observedGitSha, checkoutPath });
+  const observe = (args: string[], label: string): string => { const observed = spawnSync("git", ["-C", checkoutPath, ...args], { encoding: "utf8" }); if (observed.error !== undefined || observed.status !== 0) throw new Error(`cannot observe checkout ${label} for ${sourceRepository}`); return observed.stdout.trim(); };
+  const originUrl = observe(["remote", "get-url", "origin"], "origin");
+  if (originUrl !== sourceRepository && originUrl !== `${sourceRepository}.git`) throw new Error(`checkout origin mismatch for ${sourceRepository}`);
+  const symbolic = spawnSync("git", ["-C", checkoutPath, "symbolic-ref", "-q", "HEAD"], { encoding: "utf8" });
+  if (symbolic.status === 0) throw new Error(`checkout HEAD is not detached for ${sourceRepository}`);
+  const headTreeSha = observe(["rev-parse", "HEAD^{tree}"], "HEAD tree");
+  if (!/^[a-f0-9]{40}$/.test(headTreeSha)) throw new Error(`checkout tree SHA is malformed for ${sourceRepository}`);
+  if (observe(["status", "--porcelain=v1", "--untracked-files=all"], "clean state") !== "") throw new Error(`checkout is not clean for ${sourceRepository}`);
+  records.push({ sourceRepository, expectedGitSha, observedGitSha, originUrl, headTreeSha, detachedHead: true, clean: true, checkoutPath });
 }
 records.sort((left, right) => left.sourceRepository.localeCompare(right.sourceRepository));
 writeFileSync(resolve(outputPath), `${JSON.stringify({ schemaVersion: "chaos.checkout-record/v1", checkouts: records }, null, 2)}\n`, {

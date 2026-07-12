@@ -6,9 +6,41 @@ import { inflateRawSync } from "node:zlib";
 
 import { canonicalJson, fileSha256 } from "./durable.js";
 import { parseVersionedText, validateCapabilityManifest, validateVersionedDocument } from "./schema.js";
+import { validateCompiledNetworkContract } from "./network-compiler.js";
 
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const ADMISSION_DOMAIN = Buffer.from("cortexkit-chaos-campaign-provenance\0", "utf8");
+const ACTIVE_CAMPAIGN_PATH = "/var/lib/cortexkit-chaos/active-campaign.json";
+const VERIFIED_ACTIVE_CAMPAIGN = Symbol("verified-active-campaign");
+
+export interface VerifiedActiveCampaignMarker { readonly [VERIFIED_ACTIVE_CAMPAIGN]: true; marker: Record<string, unknown>; campaignCaSpkiDer: Uint8Array; admissionSignerSpkiDer: Uint8Array }
+
+function positionTuple(position: Record<string, unknown>): [number, number] { return [Number(position.sequence), Number(position.offset)]; }
+function positionAfter(left: Record<string, unknown>, right: Record<string, unknown>): boolean { const [ls, lo] = positionTuple(left); const [rs, ro] = positionTuple(right); return ls > rs || (ls === rs && lo > ro); }
+function decodeSpki(value: unknown, expectedHash: unknown, label: string): Uint8Array { const bytes = Buffer.from(String(value), "base64"); if (bytes.toString("base64") !== value || sha256(bytes) !== expectedHash) throw new Error(`${label} SPKI bytes do not match marker digest`); return bytes; }
+
+export function validateActiveCampaignMarkerBytes(bytes: Uint8Array): Record<string, unknown> {
+  let value: unknown; try { value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown; } catch { throw new Error("active campaign marker is not strict JSON"); }
+  const marker = validateVersionedDocument(value, "chaos.active-campaign-marker/v1");
+  const positions = [(marker.hostLease as Record<string, unknown>).acquiredPosition, marker.campaignCaCreatedPosition, marker.admissionSignerCreatedPosition, marker.capabilityEvaluationPosition, marker.networkCompilationPosition, marker.admissionPosition] as Array<Record<string, unknown>>;
+  const first = positions[0]!; for (const position of positions) if (position.sourceId !== first.sourceId || position.fileId !== first.fileId || position.executorTerm !== first.executorTerm) throw new Error("active campaign authority positions must share one runner-owned durable source and term");
+  for (let index = 1; index < positions.length; index += 1) if (!positionAfter(positions[index]!, positions[index - 1]!)) throw new Error("campaign CA and signer must be created before capability, network, and admission evaluation");
+  for (const [prefix, spkiBase64, expectedHash] of [["campaign CA", marker.campaignCaSpkiBase64, marker.campaignCaSpkiSha256], ["admission signer", marker.admissionSignerSpkiBase64, marker.admissionSignerSpkiSha256]] as const) { const spki = Buffer.from(String(spkiBase64), "base64"); if (spki.toString("base64") !== spkiBase64 || sha256(spki) !== expectedHash) throw new Error(`${prefix} SPKI bytes do not match marker digest`); }
+  return marker;
+}
+
+export function verifyActiveCampaignMarkerBytes(bytes: Uint8Array): VerifiedActiveCampaignMarker {
+  const marker = validateActiveCampaignMarkerBytes(bytes);
+  return { [VERIFIED_ACTIVE_CAMPAIGN]: true, marker, campaignCaSpkiDer: decodeSpki(marker.campaignCaSpkiBase64, marker.campaignCaSpkiSha256, "campaign CA"), admissionSignerSpkiDer: decodeSpki(marker.admissionSignerSpkiBase64, marker.admissionSignerSpkiSha256, "admission signer") };
+}
+
+export function loadVerifiedActiveCampaignMarker(): VerifiedActiveCampaignMarker {
+  const stat = lstatSync(ACTIVE_CAMPAIGN_PATH); if (!stat.isFile() || stat.isSymbolicLink() || (stat.mode & 0o777) !== 0o600 || (typeof process.getuid === "function" && stat.uid !== process.getuid())) throw new Error("active campaign marker must be a runner-owned mode-0600 regular file at the fixed host path");
+  const marker = validateActiveCampaignMarkerBytes(readFileSync(ACTIVE_CAMPAIGN_PATH));
+  const lease = marker.hostLease as Record<string, unknown>; const expectedIncarnation = process.env.CORTEXKIT_CHAOS_HOST_INCARNATION; const expectedGeneration = process.env.CORTEXKIT_CHAOS_ROOT_GENERATION;
+  if (expectedIncarnation === undefined || expectedGeneration === undefined || lease.hostIncarnation !== expectedIncarnation || lease.rootGeneration !== Number(expectedGeneration)) throw new Error("active campaign marker does not match the runner host incarnation and root generation");
+  return { [VERIFIED_ACTIVE_CAMPAIGN]: true, marker, campaignCaSpkiDer: Buffer.from(String(marker.campaignCaSpkiBase64), "base64"), admissionSignerSpkiDer: Buffer.from(String(marker.admissionSignerSpkiBase64), "base64") };
+}
 const MAX_ADMISSION_PAYLOAD_BYTES = 1024 * 1024;
 
 export interface RuntimeImagePolicy {
@@ -64,20 +96,17 @@ export interface GitHubReleaseEvidence {
     approved: true;
     reviewerLogin: string;
     reviewerType: "User";
-    approvedHeadSha: string;
-    approvedHeadRef: string;
-    deploymentId: number;
   };
+  deploymentId: number;
   artifact: {
     id: number;
     name: string;
     runId: number;
-    runAttempt: 1;
     expired: false;
     apiDigest: string;
   };
   downloadedArchiveSha256: string;
-  apiResponses: Record<"run" | "workflowBlob" | "deployment" | "deploymentStatus" | "approval" | "artifact", { method: "GET"; url: string; status: 200; responseHeaders: { "content-type": string; "x-github-api-version": "2022-11-28"; etag: string }; bodyBase64: string; bodySha256: string }>;
+  apiResponses: Record<"run" | "attempt" | "workflowBlob" | "deployment" | "deploymentStatus" | "approval" | "artifact", { method: "GET"; url: string; status: 200; requestHeaders: { accept: "application/vnd.github+json"; "x-github-api-version": "2022-11-28" }; responseHeaders: { "content-type": string; "x-github-api-version-selected": "2022-11-28"; etag: string; link?: string }; bodyBase64: string; bodySha256: string }>;
 }
 
 const VERIFIED_GITHUB_RELEASE = Symbol("verified-github-release");
@@ -141,9 +170,7 @@ export interface CampaignProvenancePayload {
   capabilitySha256: string;
   scenarioSha256: string;
   workloadSha256: string;
-  hostWitnessBundleSha256: string;
-  networkAllowlistSha256: string;
-  networkForbiddenSha256: string;
+  hostWitnessBundleSha256: string; networkCompilerInputSha256: string; networkAllowlistSha256: string; networkForbiddenSha256: string;
   campaignCaSpkiSha256: string;
   admissionSignerSpkiSha256: string;
 }
@@ -187,7 +214,7 @@ function resolveRuntimeArtifact(root: string, relativePath: string, id: string):
   return candidate;
 }
 
-export function verifyGitHubReleaseEvidence(value: unknown, policy: RuntimeImagePolicy, archiveBytes: Uint8Array): VerifiedGitHubRelease {
+function verifyRetainedGitHubReleaseEvidence(value: unknown, policy: RuntimeImagePolicy, archiveBytes: Uint8Array): VerifiedGitHubRelease {
   validateVersionedDocument(policy, "chaos.runtime-image-policy/v1");
   validateVersionedDocument(value, "chaos.github-release-evidence/v1");
   const evidence = value as GitHubReleaseEvidence;
@@ -195,8 +222,7 @@ export function verifyGitHubReleaseEvidence(value: unknown, policy: RuntimeImage
   if (evidence.workflowPath !== policy.release.workflowPath) throw new Error("GitHub release workflow path does not match reviewed runtime policy");
   if (evidence.workflowBlobSha256 !== policy.release.workflowBlobSha256) throw new Error("GitHub workflow blob digest does not match reviewed runtime policy");
   if (!policy.release.allowedHeadRefs.includes(evidence.headRef)) throw new Error("GitHub release head ref is not allowed by reviewed runtime policy");
-  if (evidence.environmentApproval.approvedHeadSha !== evidence.headSha || evidence.environmentApproval.approvedHeadRef !== evidence.headRef) throw new Error("GitHub environment approval does not bind the exact run head and ref");
-  if (evidence.artifact.runId !== evidence.runId || evidence.artifact.runAttempt !== evidence.runAttempt) throw new Error("GitHub artifact is not owned by the exact approved run attempt");
+  if (evidence.artifact.runId !== evidence.runId) throw new Error("GitHub artifact is not owned by the exact approved run attempt");
   if (evidence.artifact.name !== policy.release.artifactName) throw new Error("GitHub artifact name does not match reviewed runtime policy");
   const observedArchiveSha256 = sha256(archiveBytes);
   if (evidence.downloadedArchiveSha256 !== observedArchiveSha256 || evidence.artifact.apiDigest !== `sha256:${observedArchiveSha256}`) throw new Error("downloaded release archive does not match the non-null GitHub API digest");
@@ -206,14 +232,15 @@ export function verifyGitHubReleaseEvidence(value: unknown, policy: RuntimeImage
   const repositoryApi = `https://api.github.com/repos/${evidence.repository}`;
   const expectedUrls: Record<string, string> = {
     run: `${repositoryApi}/actions/runs/${evidence.runId}`,
+    attempt: `${repositoryApi}/actions/runs/${evidence.runId}/attempts/1`,
     workflowBlob: `${repositoryApi}/contents/${evidence.workflowPath}?ref=${evidence.headSha}`,
-    deployment: `${repositoryApi}/deployments/${evidence.environmentApproval.deploymentId}`,
-    deploymentStatus: `${repositoryApi}/deployments/${evidence.environmentApproval.deploymentId}/statuses`,
+    deployment: `${repositoryApi}/deployments/${evidence.deploymentId}`,
+    deploymentStatus: `${repositoryApi}/deployments/${evidence.deploymentId}/statuses?per_page=100`,
     approval: `${repositoryApi}/actions/runs/${evidence.runId}/approvals`,
     artifact: `${repositoryApi}/actions/artifacts/${evidence.artifact.id}`,
   };
   for (const [name, response] of Object.entries(evidence.apiResponses)) {
-    if (response.method !== "GET" || response.status !== 200 || response.url !== expectedUrls[name]) throw new Error(`GitHub ${name} retained HTTP exchange does not match the exact authenticated endpoint`);
+    if (response.method !== "GET" || response.status !== 200 || response.url !== expectedUrls[name] || response.requestHeaders.accept !== "application/vnd.github+json" || response.requestHeaders["x-github-api-version"] !== "2022-11-28" || response.responseHeaders["x-github-api-version-selected"] !== "2022-11-28") throw new Error(`GitHub ${name} retained HTTP exchange does not match the exact authenticated endpoint`);
     const bytes = Buffer.from(response.bodyBase64, "base64");
     if (bytes.toString("base64") !== response.bodyBase64 || sha256(bytes) !== response.bodySha256) throw new Error(`GitHub ${name} API response body does not match retained digest`);
     try { responses[name] = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown; } catch { throw new Error(`GitHub ${name} API response is malformed JSON`); }
@@ -221,18 +248,49 @@ export function verifyGitHubReleaseEvidence(value: unknown, policy: RuntimeImage
   }
   const run = responses.run as { id?: unknown; run_attempt?: unknown; event?: unknown; head_sha?: unknown; head_branch?: unknown; head_repository?: { full_name?: unknown }; path?: unknown; conclusion?: unknown };
   if (run.id !== evidence.runId || run.run_attempt !== 1 || run.event !== "workflow_dispatch" || run.head_sha !== evidence.headSha || `refs/heads/${String(run.head_branch)}` !== evidence.headRef || run.head_repository?.full_name !== evidence.repository || run.path !== evidence.workflowPath || run.conclusion !== "success") throw new Error("GitHub Actions run response does not bind the approved release run");
+  const attempt = responses.attempt as typeof run;
+  if (attempt.id !== evidence.runId || attempt.run_attempt !== 1 || attempt.head_sha !== evidence.headSha || attempt.head_repository?.full_name !== evidence.repository || attempt.path !== evidence.workflowPath || attempt.conclusion !== "success") throw new Error("GitHub attempt-1 response does not bind the selected release attempt");
   const workflow = responses.workflowBlob as { type?: unknown; encoding?: unknown; content?: unknown; path?: unknown };
   const workflowBytes = typeof workflow.content === "string" ? Buffer.from(workflow.content.replace(/\\n/g, ""), "base64") : Buffer.alloc(0);
   if (workflow.type !== "file" || workflow.encoding !== "base64" || workflow.path !== evidence.workflowPath || sha256(workflowBytes) !== evidence.workflowBlobSha256) throw new Error("GitHub workflow content response does not bind exact reviewed workflow bytes");
-  const deployment = responses.deployment as { id?: unknown; ref?: unknown; sha?: unknown; environment?: unknown; payload?: { run_id?: unknown; run_attempt?: unknown } };
-  if (deployment.id !== evidence.environmentApproval.deploymentId || deployment.ref !== evidence.headRef || deployment.sha !== evidence.headSha || deployment.environment !== "chaos-release" || deployment.payload?.run_id !== evidence.runId || deployment.payload?.run_attempt !== 1) throw new Error("GitHub deployment response does not bind the approved run/head/environment");
+  const deployment = responses.deployment as { id?: unknown; ref?: unknown; sha?: unknown; environment?: unknown; performed_via_github_app?: { slug?: unknown }; payload?: unknown };
+  const bareRef = evidence.headRef.replace("refs/heads/", "");
+  if (deployment.id !== evidence.deploymentId || ![evidence.headRef, bareRef, evidence.headSha].includes(String(deployment.ref)) || deployment.sha !== evidence.headSha || deployment.environment !== "chaos-release" || deployment.performed_via_github_app?.slug !== "github-actions") throw new Error("GitHub deployment response does not bind exact head/environment/GitHub Actions app");
+  if (evidence.apiResponses.deploymentStatus.responseHeaders.link?.includes('rel="next"')) throw new Error("GitHub deployment status evidence is paginated and incomplete");
   const deploymentStatuses = responses.deploymentStatus as Array<{ state?: unknown; environment?: unknown; deployment_url?: unknown }>;
-  if (!Array.isArray(deploymentStatuses) || !deploymentStatuses.some((status) => status.state === "success" && status.environment === "chaos-release" && status.deployment_url === `${repositoryApi}/deployments/${evidence.environmentApproval.deploymentId}`)) throw new Error("GitHub deployment status history lacks exact successful protected deployment");
+  if (!Array.isArray(deploymentStatuses) || !deploymentStatuses.some((status) => status.state === "success" && status.environment === "chaos-release" && status.deployment_url === `${repositoryApi}/deployments/${evidence.deploymentId}`)) throw new Error("GitHub deployment status history lacks exact successful protected deployment");
   const approvals = responses.approval as Array<{ state?: unknown; environments?: Array<{ name?: unknown }>; user?: { login?: unknown; type?: unknown } }>;
   if (!Array.isArray(approvals) || !approvals.some((review) => review.state === "approved" && review.environments?.some((environment) => environment.name === "chaos-release") && review.user?.login === evidence.environmentApproval.reviewerLogin && review.user.type === "User")) throw new Error("GitHub workflow review history lacks exact human environment approval");
   const artifact = responses.artifact as { id?: unknown; name?: unknown; expired?: unknown; digest?: unknown; workflow_run?: { id?: unknown; head_sha?: unknown; head_branch?: unknown } };
   if (artifact.id !== evidence.artifact.id || artifact.name !== evidence.artifact.name || artifact.expired !== false || artifact.digest !== evidence.artifact.apiDigest || artifact.workflow_run?.id !== evidence.runId || artifact.workflow_run.head_sha !== evidence.headSha || `refs/heads/${String(artifact.workflow_run.head_branch)}` !== evidence.headRef) throw new Error("GitHub artifact response does not bind exact run ownership and archive digest");
   return { [VERIFIED_GITHUB_RELEASE]: true, evidence, archiveSha256: observedArchiveSha256, apiResponseSha256: responseDigests };
+}
+
+export interface GitHubReleaseRetrievalRequest { runId: number; artifactId: number; deploymentId: number; archiveBytes: Uint8Array; token: string }
+
+export async function retrieveVerifiedGitHubRelease(policy: RuntimeImagePolicy, request: GitHubReleaseRetrievalRequest): Promise<VerifiedGitHubRelease> {
+  validateVersionedDocument(policy, "chaos.runtime-image-policy/v1");
+  const api = `https://api.github.com/repos/${policy.release.repository}`;
+  const urls = { run: `${api}/actions/runs/${request.runId}`, attempt: `${api}/actions/runs/${request.runId}/attempts/1`, workflowBlob: "", deployment: `${api}/deployments/${request.deploymentId}`, deploymentStatus: `${api}/deployments/${request.deploymentId}/statuses?per_page=100`, approval: `${api}/actions/runs/${request.runId}/approvals`, artifact: `${api}/actions/artifacts/${request.artifactId}` };
+  const requestHeaders = { accept: "application/vnd.github+json" as const, "x-github-api-version": "2022-11-28" as const };
+  const exchanges = {} as GitHubReleaseEvidence["apiResponses"];
+  const bodies: Record<string, unknown> = {};
+  const fetchExchange = async (name: keyof typeof urls, url: string): Promise<void> => {
+    const response = await fetch(url, { method: "GET", headers: { Accept: requestHeaders.accept, "X-GitHub-Api-Version": requestHeaders["x-github-api-version"], Authorization: `Bearer ${request.token}` } });
+    const bytes = Buffer.from(await response.arrayBuffer()); if (response.status !== 200) throw new Error(`GitHub ${name} API returned ${response.status}`);
+    try { bodies[name] = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown; } catch { throw new Error(`GitHub ${name} API returned malformed JSON`); }
+    const selected = response.headers.get("x-github-api-version-selected"); const etag = response.headers.get("etag"); const contentType = response.headers.get("content-type"); if (selected !== "2022-11-28" || etag === null || contentType === null) throw new Error(`GitHub ${name} response lacks retained version/content headers`);
+    const link = response.headers.get("link"); exchanges[name] = { method: "GET", url, status: 200, requestHeaders, responseHeaders: { "content-type": contentType, "x-github-api-version-selected": selected, etag, ...(link === null ? {} : { link }) }, bodyBase64: bytes.toString("base64"), bodySha256: sha256(bytes) };
+  };
+  await fetchExchange("run", urls.run); const run = bodies.run as { head_sha: string; head_branch: string };
+  urls.workflowBlob = `${api}/contents/${policy.release.workflowPath}?ref=${run.head_sha}`;
+  for (const name of ["attempt", "workflowBlob", "deployment", "deploymentStatus", "approval", "artifact"] as const) await fetchExchange(name, urls[name]);
+  const workflow = bodies.workflowBlob as { content: string }; const workflowBytes = Buffer.from(workflow.content.replace(/\\n/g, ""), "base64");
+  const approvals = bodies.approval as Array<{ state: string; environments: Array<{ name: string }>; user: { login: string; type: string } }>;
+  const approval = approvals.find((entry) => entry.state === "approved" && entry.environments.some((environment) => environment.name === "chaos-release") && entry.user.type === "User"); if (approval === undefined) throw new Error("GitHub workflow review history has no human chaos-release approval");
+  const artifact = bodies.artifact as { id: number; name: string; expired: boolean; digest: string }; if (artifact.expired) throw new Error("GitHub artifact is expired"); const archiveSha256 = sha256(request.archiveBytes);
+  const evidence: GitHubReleaseEvidence = { schemaVersion: "chaos.github-release-evidence/v1", repository: policy.release.repository, workflowPath: policy.release.workflowPath, workflowBlobSha256: sha256(workflowBytes), event: "workflow_dispatch", runId: request.runId, runAttempt: 1, headSha: run.head_sha, headRef: `refs/heads/${run.head_branch}`, conclusion: "success", environmentApproval: { environment: "chaos-release", approved: true, reviewerLogin: approval.user.login, reviewerType: "User" }, deploymentId: request.deploymentId, artifact: { id: artifact.id, name: artifact.name, runId: request.runId, expired: false, apiDigest: artifact.digest }, downloadedArchiveSha256: archiveSha256, apiResponses: exchanges };
+  return verifyRetainedGitHubReleaseEvidence(evidence, policy, request.archiveBytes);
 }
 
 const CRC32_TABLE = Array.from({ length: 256 }, (_, index) => {
@@ -344,6 +402,7 @@ export function extractDeterministicReleaseBundle(archiveBytes: Uint8Array, poli
   const members = new Map<string, Uint8Array>();
   const indexEntries: ExtractionEntry[] = [];
   let expectedLocalOffset = 0;
+  let remainingExpandedBytes = policy.archiveLimits.maxExpandedBytes;
   for (const entry of [...centralEntries].sort((left, right) => left.localOffset - right.localOffset)) {
     if (entry.localOffset !== expectedLocalOffset) throw new Error("release archive has overlapping, reordered, or ambiguous local records");
     requireRange(bytes, entry.localOffset, 30, "local header");
@@ -362,7 +421,9 @@ export function extractDeterministicReleaseBundle(archiveBytes: Uint8Array, poli
     const localPath = decodeArchivePath(bytes.subarray(entry.localOffset + 30, entry.localOffset + 30 + nameLength));
     if (localPath !== entry.path) throw new Error(`release archive local/central names disagree for ${entry.path}`);
     const compressed = bytes.subarray(entry.localOffset + 30 + nameLength, entry.localOffset + 30 + nameLength + compressedSize);
-    const extracted = method === 0 ? Buffer.from(compressed) : inflateRawSync(compressed, { maxOutputLength: entry.size });
+    const memberBudget = Math.min(entry.size, remainingExpandedBytes);
+    const extracted = method === 0 ? Buffer.from(compressed) : inflateRawSync(compressed, { maxOutputLength: memberBudget });
+    remainingExpandedBytes -= extracted.byteLength;
     if (extracted.byteLength !== entry.size || crc32(extracted) !== entry.crc) throw new Error(`release archive member bytes disagree with metadata for ${entry.path}`);
     members.set(entry.path, extracted);
     indexEntries.push({ path: entry.path, size: extracted.byteLength, sha256: sha256(extracted), compression: method === 0 ? "stored" : "deflate", localHeaderOffset: entry.localOffset });
@@ -623,7 +684,7 @@ export function measureRuntimeArtifacts(value: unknown, trustedRoot: string): Ar
 }
 
 export interface CampaignAdmissionBindings {
-  expectedCampaignId: string;
+  activeCampaign: VerifiedActiveCampaignMarker;
   githubEvidenceBytes: Uint8Array;
   verifiedGitHubRelease: VerifiedGitHubRelease;
   extractionIndexBytes: Uint8Array;
@@ -631,27 +692,26 @@ export interface CampaignAdmissionBindings {
   verifiedReleaseManifest: VerifiedReleaseManifest;
   runtimePolicyBytes: Uint8Array;
   valuesVariant: string;
+  networkCompilerInputBytes: Uint8Array;
   networkAllowlistBytes: Uint8Array;
   networkForbiddenBytes: Uint8Array;
-  campaignCaSpkiDer: Uint8Array;
-  admissionSignerKeyId: string;
-  admissionSignerSpkiDer: Uint8Array;
 }
 
 export function verifyCampaignProvenanceAdmission(value: unknown, bindings: CampaignAdmissionBindings): CampaignProvenancePayload {
-  if (bindings.verifiedGitHubRelease[VERIFIED_GITHUB_RELEASE] !== true) throw new Error("campaign admission requires authenticated GitHub release evidence");
+  if (bindings.verifiedGitHubRelease[VERIFIED_GITHUB_RELEASE] !== true || bindings.activeCampaign[VERIFIED_ACTIVE_CAMPAIGN] !== true) throw new Error("campaign admission requires authenticated release and active campaign marker authorities");
+  const marker = bindings.activeCampaign.marker;
   validateVersionedDocument(value, "chaos.campaign-provenance-admission/v1");
   const admission = value as { payloadBase64: string; payloadSha256: string; admissionSignerKeyId: string; admissionSignerSpkiSha256: string; signatureBase64: string };
   const payloadBytes = Buffer.from(admission.payloadBase64, "base64");
   if (payloadBytes.byteLength > MAX_ADMISSION_PAYLOAD_BYTES || payloadBytes.toString("base64") !== admission.payloadBase64) throw new Error("campaign provenance payload is oversized or non-canonical base64");
   if (sha256(payloadBytes) !== admission.payloadSha256) throw new Error("campaign provenance payload digest mismatch");
-  const spkiDigest = sha256(bindings.admissionSignerSpkiDer);
-  if (admission.admissionSignerKeyId !== bindings.admissionSignerKeyId || spkiDigest !== admission.admissionSignerSpkiSha256) throw new Error("campaign provenance admission signer identity or SPKI digest mismatch");
+  const spkiDigest = sha256(bindings.activeCampaign.admissionSignerSpkiDer);
+  if (admission.admissionSignerKeyId !== marker.admissionSignerKeyId || spkiDigest !== admission.admissionSignerSpkiSha256) throw new Error("campaign provenance admission signer identity or SPKI digest mismatch");
   let payloadValue: unknown;
   try { payloadValue = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(payloadBytes)) as unknown; } catch (error) { throw new Error(`campaign provenance payload is malformed: ${error instanceof Error ? error.message : String(error)}`); }
   validateVersionedDocument(payloadValue, "chaos.campaign-provenance-payload/v1");
   const payload = payloadValue as CampaignProvenancePayload;
-  if (payload.campaignId !== bindings.expectedCampaignId) throw new Error("campaign provenance admission does not match active expected campaign identity");
+  if (payload.campaignId !== marker.campaignId) throw new Error("campaign provenance admission does not match active expected campaign identity");
   const githubEvidence = parseExactJson(bindings.githubEvidenceBytes, "chaos.github-release-evidence/v1", "GitHub release evidence");
   if (canonicalJson(githubEvidence) !== canonicalJson(bindings.verifiedGitHubRelease.evidence)) throw new Error("campaign binding GitHub evidence bytes do not match verified release evidence");
   const extractionIndex = JSON.parse(new TextDecoder().decode(bindings.extractionIndexBytes)) as unknown;
@@ -667,10 +727,12 @@ export function verifyCampaignProvenanceAdmission(value: unknown, bindings: Camp
   if (archivedReleaseManifest === undefined || sha256(archivedReleaseManifest) !== sha256(release.manifestBytes)) throw new Error("campaign verified release manifest does not join the authenticated extracted bundle");
   const valuesPath = policy.archiveMembers.valuesVariants[bindings.valuesVariant];
   if (valuesPath === undefined) throw new Error("campaign values variant is not reviewed by runtime policy");
+  const compilerInput = JSON.parse(new TextDecoder().decode(bindings.networkCompilerInputBytes)) as unknown;
   const allowlist = JSON.parse(new TextDecoder().decode(bindings.networkAllowlistBytes)) as unknown;
   const forbidden = JSON.parse(new TextDecoder().decode(bindings.networkForbiddenBytes)) as unknown;
-  validateVersionedDocument(allowlist, "chaos.network-allowlist/v1");
-  validateVersionedDocument(forbidden, "chaos.network-forbidden/v1");
+  const capabilityBytes = bindings.extractedBundle.members.get(policy.archiveMembers.capability); if (capabilityBytes === undefined) throw new Error("campaign release lacks capability manifest");
+  const capabilities = validateCapabilityManifest(parseVersionedText(new TextDecoder().decode(capabilityBytes), "chaos.capability-manifest/v1"));
+  validateCompiledNetworkContract(compilerInput, capabilities, allowlist, forbidden);
   const expected: Omit<CampaignProvenancePayload, "schemaVersion" | "campaignId"> = {
     githubReleaseEvidenceSha256: sha256(bindings.githubEvidenceBytes),
     archiveSha256: bindings.verifiedGitHubRelease.archiveSha256,
@@ -687,16 +749,28 @@ export function verifyCampaignProvenanceAdmission(value: unknown, bindings: Camp
     scenarioSha256: String(releaseManifest.scenarioSha256),
     workloadSha256: String(releaseManifest.workloadSha256),
     hostWitnessBundleSha256: String(releaseManifest.hostWitnessBundleSha256),
+    networkCompilerInputSha256: sha256(bindings.networkCompilerInputBytes),
     networkAllowlistSha256: sha256(bindings.networkAllowlistBytes),
     networkForbiddenSha256: sha256(bindings.networkForbiddenBytes),
-    campaignCaSpkiSha256: sha256(bindings.campaignCaSpkiDer),
+    campaignCaSpkiSha256: sha256(bindings.activeCampaign.campaignCaSpkiDer),
     admissionSignerSpkiSha256: spkiDigest,
   };
   for (const [field, expectedValue] of Object.entries(expected)) if (payload[field as keyof typeof expected] !== expectedValue) throw new Error(`campaign provenance admission binding mismatch for ${field}`);
-  const publicKey = createPublicKey({ key: Buffer.from(bindings.admissionSignerSpkiDer), format: "der", type: "spki" });
+  if (marker.runtimeImagePolicySha256 !== sha256(bindings.runtimePolicyBytes) || marker.releaseManifestSha256 !== sha256(release.manifestBytes)) throw new Error("active campaign marker does not bind verified release and policy identity");
+  const publicKey = createPublicKey({ key: Buffer.from(bindings.activeCampaign.admissionSignerSpkiDer), format: "der", type: "spki" });
   if (publicKey.asymmetricKeyType !== "ed25519") throw new Error("campaign admission signer must be Ed25519");
   const signature = Buffer.from(admission.signatureBase64, "base64");
   if (signature.byteLength !== 64 || signature.toString("base64") !== admission.signatureBase64) throw new Error("campaign provenance signature is malformed");
   if (!verifySignature(null, Buffer.concat([ADMISSION_DOMAIN, payloadBytes]), publicKey, signature)) throw new Error("campaign provenance admission signature verification failed");
   return payload;
+}
+
+const RUNTIME_ARTIFACT_REPORT_DOMAIN = Buffer.from("cortexkit-chaos-host-witness-runtime-artifact-report\0", "utf8");
+export function verifyRuntimeArtifactReport(value: unknown, hostWitnessSpkiDer: Uint8Array, expected: { campaignId: string; releaseManifestSha256: string; rootGeneration: number; witnessKeyId: string }): Record<string, unknown> {
+  const report = validateVersionedDocument(value, "chaos.runtime-artifact-report/v1");
+  for (const [field, expectedValue] of Object.entries(expected)) if (report[field] !== expectedValue) throw new Error(`runtime artifact report binding mismatch for ${field}`);
+  const unsigned = { ...report }; delete unsigned.signatureBase64; const bytes = Buffer.from(canonicalJson(unsigned));
+  const key = createPublicKey({ key: Buffer.from(hostWitnessSpkiDer), format: "der", type: "spki" }); if (key.asymmetricKeyType !== "ed25519") throw new Error("runtime artifact report witness key must be Ed25519");
+  const signature = Buffer.from(String(report.signatureBase64), "base64"); if (signature.byteLength !== 64 || signature.toString("base64") !== report.signatureBase64 || !verifySignature(null, Buffer.concat([RUNTIME_ARTIFACT_REPORT_DOMAIN, bytes]), key, signature)) throw new Error("runtime artifact report signature verification failed");
+  return report;
 }

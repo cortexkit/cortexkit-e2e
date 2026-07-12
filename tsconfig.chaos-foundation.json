@@ -10,6 +10,7 @@
     "src/chaos/network-compiler.ts",
     "src/chaos/provenance.ts",
     "src/chaos/schema.ts",
+    "tests/chaos/checkout-provenance.test.ts",
     "tests/chaos/k3s-acquisition.test.ts",
     "tests/chaos/network-compiler.test.ts",
     "tests/chaos/provenance.test.ts",

@@ -1,0 +1,17 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.campaign-lifecycle/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "campaignId", "entries"],
+  "properties": {
+    "schemaVersion": { "const": "chaos.campaign-lifecycle/v1" },
+    "campaignId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" },
+    "entries": { "type": "array", "minItems": 1, "maxItems": 2, "items": { "type": "object", "additionalProperties": false, "required": ["state", "position", "eadEvidenceSha256"], "properties": { "state": { "enum": ["Declared", "CampaignAdmitted"] }, "eadEvidenceSha256": { "oneOf": [{ "$ref": "#/definitions/sha256" }, { "type": "null" }] }, "position": { "$ref": "#/definitions/position" } } } }
+  },
+  "definitions": {
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "safeInteger": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "position": { "type": "object", "additionalProperties": false, "required": ["sourceId", "fileId", "executorTerm", "sequence", "offset", "recordSha256"], "properties": { "sourceId": { "type": "string", "minLength": 1 }, "fileId": { "type": "string", "minLength": 1 }, "executorTerm": { "$ref": "#/definitions/safeInteger" }, "sequence": { "$ref": "#/definitions/safeInteger" }, "offset": { "$ref": "#/definitions/safeInteger" }, "recordSha256": { "$ref": "#/definitions/sha256" } } }
+  }
+}
