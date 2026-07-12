@@ -9,7 +9,7 @@
     "test": "bun test --max-concurrency 1",
     "test:chaos:unit": "bun test tests/chaos/evidence.test.ts tests/chaos/aimock.test.ts tests/chaos/preflight.test.ts tests/chaos/runner-wire.test.ts tests/chaos/runner-wal.test.ts tests/chaos/local-c03-template.test.ts",
     "test:chaos:ci": "bun scripts/run-local-chaos-ci.ts",
-    "test:chaos:foundation": "bun test tests/chaos/schema.test.ts tests/chaos/provenance.test.ts tests/chaos/checkout-provenance.test.ts tests/chaos/k3s-acquisition.test.ts tests/chaos/network-compiler.test.ts && cargo metadata --locked --format-version 1 > /dev/null && cargo fmt --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace",
+    "test:chaos:foundation": "bun test tests/chaos/schema.test.ts tests/chaos/provenance.test.ts tests/chaos/reviewed-source-pins.test.ts tests/chaos/checkout-provenance.test.ts tests/chaos/foundation-workflow.test.ts tests/chaos/k3s-acquisition.test.ts tests/chaos/network-compiler.test.ts && cargo metadata --locked --format-version 1 > /dev/null && cargo fmt --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace",
     "chaos:compile-manifest": "bun scripts/compile-chaos-manifest.ts",
     "chaos:verify-manifest": "bun scripts/verify-chaos-manifest.ts",
     "typecheck": "tsc --noEmit"

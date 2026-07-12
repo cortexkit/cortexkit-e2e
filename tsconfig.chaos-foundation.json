@@ -2,6 +2,7 @@
   "extends": "./tsconfig.json",
   "include": [
     "scripts/compile-chaos-manifest.ts",
+    "scripts/read-reviewed-source-pins.ts",
     "scripts/record-checkout-provenance.ts",
     "scripts/verify-chaos-manifest.ts",
     "scripts/verify-k3s-binary.ts",
@@ -11,9 +12,11 @@
     "src/chaos/provenance.ts",
     "src/chaos/schema.ts",
     "tests/chaos/checkout-provenance.test.ts",
+    "tests/chaos/foundation-workflow.test.ts",
     "tests/chaos/k3s-acquisition.test.ts",
     "tests/chaos/network-compiler.test.ts",
     "tests/chaos/provenance.test.ts",
+    "tests/chaos/reviewed-source-pins.test.ts",
     "tests/chaos/schema.test.ts"
   ]
 }

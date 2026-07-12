@@ -1,0 +1,88 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parse as parseYaml } from "yaml";
+
+const roots: string[] = [];
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+function record(value: unknown, label: string): Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error(`${label} must be an object`);
+  return value as Record<string, unknown>;
+}
+
+function workflow(path: string): Record<string, unknown> {
+  return record(parseYaml(readFileSync(path, "utf8")), path);
+}
+
+function privateSourceAccessAllowed(eventName: string, privileged: boolean): boolean {
+  return eventName === "workflow_dispatch" && privileged === true;
+}
+
+function git(root: string, ...args: string[]) {
+  return Bun.spawnSync(["git", "-C", root, ...args]);
+}
+
+test("uses an exact privileged reusable bridge without manual source inputs", () => {
+  const foundation = workflow(".github/workflows/chaos-foundation.yml");
+  const triggers = record(foundation.on, "foundation triggers");
+  const workflowDispatch = record(triggers.workflow_dispatch, "workflow_dispatch trigger");
+  expect(record(record(workflowDispatch.inputs, "workflow_dispatch inputs").privileged, "workflow_dispatch privileged input")).toEqual({ description: "Run immutable private-source checkout after the secret-free foundation gate.", required: false, default: true, type: "boolean" });
+  const workflowCall = record(triggers.workflow_call, "workflow_call trigger");
+  const workflowCallInputs = record(workflowCall.inputs, "workflow_call inputs");
+  const privileged = record(workflowCallInputs.privileged, "privileged input");
+  expect(privileged).toEqual({ description: "Allow immutable private-source checkout after the secret-free foundation gate.", required: false, default: false, type: "boolean" });
+  expect(Object.keys(record(workflowCall.secrets, "workflow_call secrets")).sort()).toEqual(["CK_CI_APP_ID", "CK_CI_APP_PRIVATE_KEY"]);
+
+  const privateSourceAccess = record(record(foundation.jobs, "foundation jobs")["private-source-access"], "private source access job");
+  expect(privateSourceAccess.if).toBe("${{ github.event_name == 'workflow_dispatch' && inputs.privileged == true }}");
+  expect([
+    privateSourceAccessAllowed("workflow_dispatch", true),
+    privateSourceAccessAllowed("workflow_dispatch", false),
+    privateSourceAccessAllowed("pull_request", true),
+    privateSourceAccessAllowed("pull_request", false),
+  ]).toEqual([true, false, false, false]);
+
+  const steps = privateSourceAccess.steps as Array<Record<string, unknown>>;
+  const sourcePins = steps.find((step) => step.id === "reviewed-source-pins");
+  expect(sourcePins).toMatchObject({ name: "Read and validate reviewed source pins", "working-directory": "cortexkit-e2e", run: "bun scripts/read-reviewed-source-pins.ts" });
+  const checkouts = new Map(steps.filter((step) => typeof step.name === "string" && step.name.startsWith("Checkout ")).map((step) => [step.name as string, record(step.with, `${step.name} inputs`)]));
+  expect(checkouts.get("Checkout cortexkit-e2e")?.ref).toBe("${{ github.sha }}");
+  expect(checkouts.get("Checkout subconscious at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.subconscious_sha }}");
+  expect(checkouts.get("Checkout broca at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.broca_sha }}");
+  expect(checkouts.get("Checkout synapse at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.synapse_sha }}");
+  expect(checkouts.get("Checkout subc-federation at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.subc_federation_sha }}");
+  const provenanceRun = String(steps.find((step) => step.name === "Record and verify immutable checkout provenance")?.run);
+  for (const output of ["subconscious_repository", "subconscious_sha", "broca_repository", "broca_sha", "broca_tag", "synapse_repository", "synapse_sha", "subc_federation_repository", "subc_federation_sha"]) expect(provenanceRun).toContain(`steps.reviewed-source-pins.outputs.${output}`);
+  for (const manualInput of ["subconscious_sha", "broca_sha", "synapse_sha", "subc_federation_sha"]) expect(JSON.stringify(foundation)).not.toContain(`inputs.${manualInput}`);
+
+  const e2e = workflow(".github/workflows/e2e.yml");
+  const bridge = record(record(e2e.jobs, "E2E jobs")["chaos-foundation"], "E2E chaos foundation bridge");
+  expect(bridge).toMatchObject({ if: "${{ github.event_name == 'workflow_dispatch' }}", uses: "./.github/workflows/chaos-foundation.yml", with: { privileged: true }, secrets: "inherit" });
+  const foundationConcurrency = record(foundation.concurrency, "foundation concurrency");
+  const e2eConcurrency = record(e2e.concurrency, "E2E concurrency");
+  expect(foundationConcurrency.group).toBe("chaos-foundation-${{ github.event_name }}-${{ github.ref }}");
+  expect(foundationConcurrency.group).not.toBe(e2eConcurrency.group);
+});
+
+test("records the detached harness revision required by the foundation workflow", () => {
+  const root = mkdtempSync(join(tmpdir(), "foundation-workflow-provenance-"));
+  roots.push(root);
+  const repository = "https://github.com/cortexkit/cortexkit-e2e";
+  expect(Bun.spawnSync(["git", "init", "--quiet", root]).exitCode).toBe(0);
+  for (const args of [["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"], ["remote", "add", "origin", repository]]) expect(git(root, ...args).exitCode).toBe(0);
+  writeFileSync(join(root, "harness"), "harness\n");
+  expect(git(root, "add", "harness").exitCode).toBe(0);
+  expect(git(root, "commit", "--quiet", "-m", "fixture").exitCode).toBe(0);
+  const head = git(root, "rev-parse", "HEAD").stdout.toString().trim();
+  expect(git(root, "checkout", "--quiet", "--detach", head).exitCode).toBe(0);
+
+  const output = join(root, "checkout-provenance.json");
+  const result = Bun.spawnSync(["bun", "scripts/record-checkout-provenance.ts", output, `${repository},${head},${root}`]);
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(output, "utf8"))).toMatchObject({ schemaVersion: "chaos.checkout-record/v1", checkouts: [{ sourceRepository: repository, expectedGitSha: head, observedGitSha: head, detachedHead: true }] });
+});

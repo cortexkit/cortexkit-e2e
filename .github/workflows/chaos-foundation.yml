@@ -4,28 +4,29 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
-      subconscious_sha:
-        description: Full subconscious Git SHA
-        required: true
-        type: string
-      broca_sha:
-        description: Full broca Git SHA
-        required: true
-        type: string
-      synapse_sha:
-        description: Full synapse Git SHA
-        required: true
-        type: string
-      subc_federation_sha:
-        description: Full subc-federation Git SHA
-        required: true
-        type: string
+      privileged:
+        description: Run immutable private-source checkout after the secret-free foundation gate.
+        required: false
+        default: true
+        type: boolean
+  workflow_call:
+    inputs:
+      privileged:
+        description: Allow immutable private-source checkout after the secret-free foundation gate.
+        required: false
+        default: false
+        type: boolean
+    secrets:
+      CK_CI_APP_ID:
+        required: false
+      CK_CI_APP_PRIVATE_KEY:
+        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: chaos-foundation-${{ github.ref }}
+  group: chaos-foundation-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -95,7 +96,7 @@ jobs:
 
   private-source-access:
     name: Privileged immutable private-source access
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.privileged == true }}
     needs: validation
     runs-on: ubuntu-24.04
     steps:
@@ -113,6 +114,11 @@ jobs:
         with:
           bun-version: 1.4.0
 
+      - name: Read and validate reviewed source pins
+        id: reviewed-source-pins
+        working-directory: cortexkit-e2e
+        run: bun scripts/read-reviewed-source-pins.ts
+
       - name: Mint private source read token
         id: app-token
         uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
@@ -122,23 +128,11 @@ jobs:
           owner: cortexkit
           repositories: subconscious,broca,synapse,subc-federation
 
-      - name: Validate immutable checkout inputs
-        env:
-          SUBCONSCIOUS_SHA: ${{ inputs.subconscious_sha }}
-          BROCA_SHA: ${{ inputs.broca_sha }}
-          SYNAPSE_SHA: ${{ inputs.synapse_sha }}
-          SUBC_FEDERATION_SHA: ${{ inputs.subc_federation_sha }}
-        run: |
-          for sha in "$SUBCONSCIOUS_SHA" "$BROCA_SHA" "$SYNAPSE_SHA" "$SUBC_FEDERATION_SHA"; do
-            [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || { echo "Every source input must be a full lowercase Git SHA" >&2; exit 1; }
-          done
-          test "$BROCA_SHA" = "e11bab4de091afcf9fce954dead91ef280b89b05" || { echo "Broca must match reviewed v0.1.0 commit" >&2; exit 1; }
-
       - name: Checkout subconscious at reviewed SHA
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: cortexkit/subconscious
-          ref: ${{ inputs.subconscious_sha }}
+          ref: ${{ steps.reviewed-source-pins.outputs.subconscious_sha }}
           path: subconscious
           fetch-depth: 0
           fetch-tags: true
@@ -149,7 +143,7 @@ jobs:
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: cortexkit/broca
-          ref: ${{ inputs.broca_sha }}
+          ref: ${{ steps.reviewed-source-pins.outputs.broca_sha }}
           path: broca
           fetch-depth: 0
           fetch-tags: true
@@ -160,7 +154,7 @@ jobs:
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: cortexkit/synapse
-          ref: ${{ inputs.synapse_sha }}
+          ref: ${{ steps.reviewed-source-pins.outputs.synapse_sha }}
           path: synapse
           fetch-depth: 0
           fetch-tags: true
@@ -171,7 +165,7 @@ jobs:
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: cortexkit/subc-federation
-          ref: ${{ inputs.subc_federation_sha }}
+          ref: ${{ steps.reviewed-source-pins.outputs.subc_federation_sha }}
           path: subc-federation
           fetch-depth: 0
           fetch-tags: true
@@ -179,19 +173,13 @@ jobs:
           persist-credentials: false
 
       - name: Record and verify immutable checkout provenance
-        env:
-          HARNESS_SHA: ${{ github.sha }}
-          SUBCONSCIOUS_SHA: ${{ inputs.subconscious_sha }}
-          BROCA_SHA: ${{ inputs.broca_sha }}
-          SYNAPSE_SHA: ${{ inputs.synapse_sha }}
-          SUBC_FEDERATION_SHA: ${{ inputs.subc_federation_sha }}
         run: |
           bun cortexkit-e2e/scripts/record-checkout-provenance.ts checkout-provenance.json \
-            "https://github.com/cortexkit/cortexkit-e2e,${HARNESS_SHA},cortexkit-e2e" \
-            "https://github.com/cortexkit/subconscious,${SUBCONSCIOUS_SHA},subconscious" \
-            "https://github.com/cortexkit/broca,${BROCA_SHA},broca,v0.1.0" \
-            "https://github.com/cortexkit/synapse,${SYNAPSE_SHA},synapse" \
-            "https://github.com/cortexkit/subc-federation,${SUBC_FEDERATION_SHA},subc-federation"
+            "https://github.com/cortexkit/cortexkit-e2e,${{ github.sha }},cortexkit-e2e" \
+            "${{ steps.reviewed-source-pins.outputs.subconscious_repository }},${{ steps.reviewed-source-pins.outputs.subconscious_sha }},subconscious" \
+            "${{ steps.reviewed-source-pins.outputs.broca_repository }},${{ steps.reviewed-source-pins.outputs.broca_sha }},broca,${{ steps.reviewed-source-pins.outputs.broca_tag }}" \
+            "${{ steps.reviewed-source-pins.outputs.synapse_repository }},${{ steps.reviewed-source-pins.outputs.synapse_sha }},synapse" \
+            "${{ steps.reviewed-source-pins.outputs.subc_federation_repository }},${{ steps.reviewed-source-pins.outputs.subc_federation_sha }},subc-federation"
 
       - name: Upload verified checkout provenance
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

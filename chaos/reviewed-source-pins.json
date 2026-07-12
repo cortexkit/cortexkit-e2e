@@ -1,0 +1,22 @@
+{
+  "schemaVersion": "chaos.reviewed-source-pins/v1",
+  "repositories": [
+    {
+      "repository": "https://github.com/cortexkit/subconscious",
+      "headSha": "b6af2df8f7bd25acaca65813068605d2476f932d"
+    },
+    {
+      "repository": "https://github.com/cortexkit/broca",
+      "headSha": "e11bab4de091afcf9fce954dead91ef280b89b05",
+      "tag": "v0.1.0"
+    },
+    {
+      "repository": "https://github.com/cortexkit/synapse",
+      "headSha": "31cc0f31cc9203b522b24be482c9573715d9fabd"
+    },
+    {
+      "repository": "https://github.com/cortexkit/subc-federation",
+      "headSha": "9a3bff87c015ff08f09d090d759e0fe84a78a330"
+    }
+  ]
+}

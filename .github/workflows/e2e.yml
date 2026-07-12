@@ -255,3 +255,11 @@ jobs:
             fi
           done
           bash scripts/provision-synapse-fixtures.sh
+
+  chaos-foundation:
+    name: Chaos foundation
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    uses: ./.github/workflows/chaos-foundation.yml
+    with:
+      privileged: true
+    secrets: inherit
