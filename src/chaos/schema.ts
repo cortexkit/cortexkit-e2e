@@ -506,7 +506,7 @@ function parseJsonPayload<T>(payloadBytes: Uint8Array, expectedVersion: KnownSch
   return payload as T;
 }
 
-type PreparedKeyring = Map<string, { role: SignerRole; publicKey: ReturnType<typeof createPublicKey> }>;
+type PreparedKeyring = Map<string, { role: SignerRole; publicKey: ReturnType<typeof createPublicKey>; spkiSha256: string }>;
 
 function prepareTrustedKeyring(trustedKeyring: TrustedEd25519Keyring): PreparedKeyring {
   const prepared: PreparedKeyring = new Map();
@@ -523,6 +523,7 @@ function prepareTrustedKeyring(trustedKeyring: TrustedEd25519Keyring): PreparedK
       prepared.set(keyId, {
         role: entry.role,
         publicKey: createPublicKey({ key: Buffer.concat([ED25519_SPKI_PREFIX, keyBytes]), format: "der", type: "spki" }),
+        spkiSha256: createHash("sha256").update(Buffer.concat([ED25519_SPKI_PREFIX, keyBytes])).digest("hex"),
       });
     } catch (error) {
       throw new Error(`trusted public key ${keyId} is invalid: ${error instanceof Error ? error.message : String(error)}`);
@@ -537,7 +538,7 @@ function verifySignature(
   requiredRole: SignerRole,
   preimage: Uint8Array,
   signatureBase64: string,
-): void {
+): string {
   const trustedKey = keyring.get(keyId);
   if (trustedKey === undefined) throw new Error(`unknown keyId: ${keyId}`);
   if (trustedKey.role !== requiredRole) {
@@ -547,6 +548,7 @@ function verifySignature(
   if (signatureBytes.byteLength !== 64) throw new Error("signatureBase64 must contain exactly 64 signature bytes");
   assertCanonicalEd25519Signature(signatureBytes);
   if (!verifyEd25519(null, preimage, trustedKey.publicKey, signatureBytes)) throw new Error("Ed25519 signature verification failed");
+  return trustedKey.spkiSha256;
 }
 
 function requiredSignerRole(payloadType: SignedControlEnvelope["payloadType"], payload: ValidatedControlPayload): SignerRole {
@@ -587,7 +589,7 @@ function verifyHostWitness(response: GenerationGrantResponsePayload, keyring: Pr
 
 const VERIFIED_SIGNED_ENVELOPE = Symbol("verified-signed-envelope");
 export interface VerifiedSignedEnvelope { readonly [VERIFIED_SIGNED_ENVELOPE]: true }
-interface VerifiedSignedEnvelopeState { envelope: SignedControlEnvelope; payloadBytes: Uint8Array; payload: ValidatedControlPayload; rawBytes: Uint8Array; rawSha256: string; hostWitness?: HostWitnessPayload }
+interface VerifiedSignedEnvelopeState { envelope: SignedControlEnvelope; payloadBytes: Uint8Array; payload: ValidatedControlPayload; signerSpkiSha256: string; rawBytes: Uint8Array; rawSha256: string; hostWitness?: HostWitnessPayload }
 const verifiedSignedEnvelopes = new WeakMap<object, VerifiedSignedEnvelopeState>();
 
 export function validateSignedEnvelopeBytes(bytes: Uint8Array, trustedKeyring: TrustedEd25519Keyring): VerifiedSignedEnvelope {
@@ -601,7 +603,7 @@ export function inspectVerifiedSignedEnvelope(token: VerifiedSignedEnvelope): Ve
 function validateSignedEnvelope(
   value: unknown,
   trustedKeyring: TrustedEd25519Keyring,
-): { envelope: SignedControlEnvelope; payloadBytes: Uint8Array; payload: ValidatedControlPayload; hostWitness?: HostWitnessPayload } {
+): { envelope: SignedControlEnvelope; payloadBytes: Uint8Array; payload: ValidatedControlPayload; signerSpkiSha256: string; hostWitness?: HostWitnessPayload } {
   if (value !== null && typeof value === "object" && !Array.isArray(value)) {
     const encodedPayload = (value as Record<string, unknown>).payloadBase64;
     if (typeof encodedPayload === "string" && encodedPayload.length > MAX_PAYLOAD_BASE64_LENGTH) {
@@ -617,11 +619,11 @@ function validateSignedEnvelope(
   const payload = parseJsonPayload<ValidatedControlPayload>(payloadBytes, PAYLOAD_SCHEMA_BY_TYPE[envelope.payloadType], `${envelope.payloadType} payload`);
   const keyring = prepareTrustedKeyring(trustedKeyring);
   const signerRole = requiredSignerRole(envelope.payloadType, payload);
-  verifySignature(keyring, envelope.keyId, signerRole, signedEnvelopePreimage(envelope, payloadBytes), envelope.signatureBase64);
+  const signerSpkiSha256 = verifySignature(keyring, envelope.keyId, signerRole, signedEnvelopePreimage(envelope, payloadBytes), envelope.signatureBase64);
   const hostWitness = envelope.payloadType === "generation-grant-response"
     ? verifyHostWitness(payload as GenerationGrantResponsePayload, keyring)
     : undefined;
-  return { envelope, payloadBytes, payload, ...(hostWitness === undefined ? {} : { hostWitness }) };
+  return { envelope, payloadBytes, payload, signerSpkiSha256, ...(hostWitness === undefined ? {} : { hostWitness }) };
 }
 
 export function validateCapabilityManifest(value: unknown): CapabilityManifest {

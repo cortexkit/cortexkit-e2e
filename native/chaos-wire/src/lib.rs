@@ -285,6 +285,7 @@ pub struct ValidatedEnvelope {
     payload: ValidatedPayload,
     host_witness: Option<HostWitnessPayload>,
     raw_bytes: Vec<u8>,
+    signer_spki_sha256: String,
 }
 
 impl ValidatedEnvelope {
@@ -402,6 +403,7 @@ fn assert_canonical_signature(signature_bytes: &[u8]) -> Result<(), WireError> {
 struct PreparedKey {
     role: SignerRole,
     verifying_key: VerifyingKey,
+    spki_sha256: String,
 }
 
 type PreparedKeyring = BTreeMap<String, PreparedKey>;
@@ -434,6 +436,12 @@ fn prepare_keyring(trusted_keyring: &TrustedKeyring) -> Result<PreparedKeyring, 
             PreparedKey {
                 role: entry.role,
                 verifying_key,
+                spki_sha256: {
+                    let mut spki =
+                        hex::decode("302a300506032b6570032100").expect("fixed DER prefix");
+                    spki.extend_from_slice(&key_array);
+                    hex::encode(Sha256::digest(spki))
+                },
             },
         );
     }
@@ -688,12 +696,18 @@ pub fn parse_signed_envelope(
     } else {
         None
     };
+    let signer_spki_sha256 = keyring
+        .get(&envelope.key_id)
+        .expect("signature key exists")
+        .spki_sha256
+        .clone();
     Ok(ValidatedEnvelope {
         envelope,
         payload_bytes,
         payload,
         host_witness,
         raw_bytes: bytes.to_vec(),
+        signer_spki_sha256,
     })
 }
 
@@ -873,6 +887,7 @@ pub struct VerifiedGrantConsumed {
 }
 pub struct VerifiedHostWitnessEnrollment {
     key_id: String,
+    signer_spki_sha256: String,
     campaign_id: String,
     release_manifest_sha256: String,
     machine_id: String,
@@ -883,6 +898,8 @@ pub struct VerifiedHostWitnessEnrollment {
     validity_epoch: u64,
     admission_head_sha256: String,
     root_generation: u64,
+    valid_from: String,
+    valid_until: String,
     revoked: bool,
 }
 
@@ -900,7 +917,10 @@ pub fn validate_spawn_lease_eligibility(
             ));
         }
     };
-    if signed_spawn.envelope().key_id != enrollment.key_id || enrollment.revoked {
+    if signed_spawn.envelope().key_id != enrollment.key_id
+        || signed_spawn.signer_spki_sha256 != enrollment.signer_spki_sha256
+        || enrollment.revoked
+    {
         return Err(WireError(
             "spawn lease requires valid enrolled host-witness signer".to_owned(),
         ));
@@ -942,22 +962,29 @@ pub fn validate_spawn_lease_eligibility(
         ));
     }
     if spawn["campaignId"] != enrollment.campaign_id
+        || spawn["releaseManifestSha256"] != enrollment.release_manifest_sha256
+        || spawn["machineId"] != enrollment.machine_id
+        || spawn["bootId"] != enrollment.boot_id
+        || spawn["nodeId"] != enrollment.node_id
+        || spawn["hostIncarnation"] != enrollment.host_incarnation
+        || spawn["enrollmentEpoch"] != enrollment.enrollment_epoch
+        || spawn["hostWitnessSignerSpkiSha256"] != enrollment.signer_spki_sha256
         || spawn["admissionHeadSha256"] != enrollment.admission_head_sha256
         || spawn["rootGeneration"] != enrollment.root_generation
         || spawn["witnessValidityEpoch"] != enrollment.validity_epoch
     {
         return Err(WireError(
-            "spawn lease does not bind enrolled witness identity/epoch".to_owned(),
+            "spawn lease does not bind every enrolled witness identity/epoch".to_owned(),
         ));
     }
-    let _ = (
-        &enrollment.release_manifest_sha256,
-        &enrollment.machine_id,
-        &enrollment.boot_id,
-        &enrollment.node_id,
-        &enrollment.host_incarnation,
-        enrollment.enrollment_epoch,
-    );
+    let issued_at = spawn["issuedAt"]
+        .as_str()
+        .ok_or_else(|| WireError("spawn lease issuedAt missing".to_owned()))?;
+    if issued_at < enrollment.valid_from.as_str() || issued_at >= enrollment.valid_until.as_str() {
+        return Err(WireError(
+            "spawn lease was not issued during enrollment validity".to_owned(),
+        ));
+    }
     Ok(())
 }
 
@@ -1007,7 +1034,7 @@ mod authority_tests {
                 value: grant_lifecycle,
             },
         };
-        let spawn_payload = json!({"schemaVersion":"chaos.spawn-lease/v1","spawnLeaseId":"spawn-1","campaignId":"campaign-1","grantId":"grant-1","grantConsumedSha256":"d".repeat(64),"freshnessLease":{"leaseId":"fresh","digest":"e".repeat(64),"expiresAt":"2026-07-12T00:00:00Z","policy":"MustBeFreshAtConsume"},"admissionHeadSha256":"f".repeat(64),"witnessValidityEpoch":1,"rootGeneration":1,"storageGeneration":null,"executorTerm":1,"executableRootLease":{"leaseId":"root","digest":"1".repeat(64),"expiresAt":"2026-07-12T00:00:00Z"},"containerId":"containerd://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","launcherFd":{"fd":3,"identity":"launcher","sha256":"2".repeat(64)},"executableFd":{"fd":4,"identity":"executable","sha256":"3".repeat(64)},"intendedChildIdentity":"child","issuedPosition":position(1),"expiresAt":"2026-07-12T00:00:00Z","maxLeaseSeconds":60,"singleUseRow":{"rowKey":"row","expectedState":"Issued"}});
+        let spawn_payload = json!({"schemaVersion":"chaos.spawn-lease/v1","spawnLeaseId":"spawn-1","campaignId":"campaign-1","grantId":"grant-1","grantConsumedSha256":"d".repeat(64),"releaseManifestSha256":"5".repeat(64),"machineId":"machine","bootId":"boot","nodeId":"node","hostIncarnation":"host","enrollmentEpoch":1,"hostWitnessSignerSpkiSha256":"6".repeat(64),"freshnessLease":{"leaseId":"fresh","digest":"e".repeat(64),"expiresAt":"2026-07-12T00:00:00Z","policy":"MustBeFreshAtConsume"},"admissionHeadSha256":"f".repeat(64),"witnessValidityEpoch":1,"rootGeneration":1,"storageGeneration":null,"executorTerm":1,"executableRootLease":{"leaseId":"root","digest":"1".repeat(64),"expiresAt":"2026-07-12T00:00:00Z"},"containerId":"containerd://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","launcherFd":{"fd":3,"identity":"launcher","sha256":"2".repeat(64)},"executableFd":{"fd":4,"identity":"executable","sha256":"3".repeat(64)},"intendedChildIdentity":"child","issuedAt":"2026-07-12T00:00:00Z","issuedPosition":position(1),"expiresAt":"2026-07-12T00:00:00Z","maxLeaseSeconds":60,"singleUseRow":{"rowKey":"row","expectedState":"Issued"}});
         let raw = b"spawn-envelope".to_vec();
         let raw_sha = hex::encode(Sha256::digest(&raw));
         let envelope = ValidatedEnvelope {
@@ -1024,6 +1051,7 @@ mod authority_tests {
             payload: ValidatedPayload::SpawnLease(spawn_payload),
             host_witness: None,
             raw_bytes: raw,
+            signer_spki_sha256: "6".repeat(64),
         };
         let entries = SPAWN_STATES
             .iter()
@@ -1035,6 +1063,7 @@ mod authority_tests {
         };
         let enrollment = VerifiedHostWitnessEnrollment {
             key_id: "host-key".to_owned(),
+            signer_spki_sha256: "6".repeat(64),
             campaign_id: "campaign-1".to_owned(),
             release_manifest_sha256: "5".repeat(64),
             machine_id: "machine".to_owned(),
@@ -1045,6 +1074,8 @@ mod authority_tests {
             validity_epoch: 1,
             admission_head_sha256: "f".repeat(64),
             root_generation: 1,
+            valid_from: "2026-07-11T00:00:00Z".to_owned(),
+            valid_until: "2026-07-13T00:00:00Z".to_owned(),
             revoked: false,
         };
         (grant, envelope, lifecycle, enrollment)
@@ -1069,6 +1100,28 @@ mod authority_tests {
             .expect("eligible");
         let (grant, mut spawn, lifecycle, enrollment) = fixture();
         spawn.envelope.key_id = "wrong".to_owned();
+        assert!(validate_spawn_lease_eligibility(&grant, &spawn, &lifecycle, &enrollment).is_err());
+        for field in [
+            "releaseManifestSha256",
+            "machineId",
+            "bootId",
+            "nodeId",
+            "hostIncarnation",
+            "enrollmentEpoch",
+            "hostWitnessSignerSpkiSha256",
+            "witnessValidityEpoch",
+        ] {
+            let (grant, mut spawn, lifecycle, enrollment) = fixture();
+            if let ValidatedPayload::SpawnLease(value) = &mut spawn.payload {
+                value[field] = json!("wrong");
+            }
+            assert!(
+                validate_spawn_lease_eligibility(&grant, &spawn, &lifecycle, &enrollment).is_err(),
+                "field {field}"
+            );
+        }
+        let (grant, spawn, lifecycle, mut enrollment) = fixture();
+        enrollment.signer_spki_sha256 = "7".repeat(64);
         assert!(validate_spawn_lease_eligibility(&grant, &spawn, &lifecycle, &enrollment).is_err());
         let (mut grant, spawn, lifecycle, enrollment) = fixture();
         grant.envelope_sha256 = "0".repeat(64);

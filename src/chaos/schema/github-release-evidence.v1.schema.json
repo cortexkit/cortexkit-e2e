@@ -37,7 +37,7 @@
       }
     },
     "downloadedArchiveSha256": { "$ref": "#/definitions/sha256" },
-    "archiveDownload": { "type": "object", "additionalProperties": false, "required": ["apiEndpoint", "redirectOrigin", "responseSha256", "size"], "properties": { "apiEndpoint": { "type": "string", "pattern": "^https://api.github.com/repos/" }, "redirectOrigin": { "type": "string", "pattern": "^https://" }, "responseSha256": { "$ref": "#/definitions/sha256" }, "size": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 } } },
+    "archiveDownload": { "type": "object", "additionalProperties": false, "required": ["apiEndpoint", "redirectStatus", "redirectOrigin", "locationHeaderSha256", "blobStatus", "blobContentType", "responseSha256", "size"], "properties": { "apiEndpoint": { "type": "string", "pattern": "^https://api.github.com/repos/" }, "redirectStatus": { "const": 302 }, "redirectOrigin": { "type": "string", "pattern": "^https://" }, "locationHeaderSha256": { "$ref": "#/definitions/sha256" }, "blobStatus": { "const": 200 }, "blobContentType": { "type": "string", "minLength": 1 }, "responseSha256": { "$ref": "#/definitions/sha256" }, "size": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 } } },
     "apiResponses": {
       "type": "object", "additionalProperties": false,
       "required": ["run", "attempt", "workflowBlob", "deployment", "deploymentStatus", "approval", "artifact"],

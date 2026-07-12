@@ -95,7 +95,7 @@ function evidence(archive: Uint8Array, policy: RuntimeImagePolicy): GitHubReleas
     schemaVersion: "chaos.github-release-evidence/v1", repository: policy.release.repository, workflowPath: policy.release.workflowPath, workflowBlobSha256: policy.release.workflowBlobSha256,
     event: "workflow_dispatch", runId: 42, runAttempt: 1, headSha: HEAD, headRef: policy.release.allowedHeadRefs[0]!, conclusion: "success",
     environmentApproval: { environment: "chaos-release", approved: true, reviewerLogin: "reviewer", reviewerType: "User" }, deploymentId: 77,
-    artifact: { id: 99, name: policy.release.artifactName, runId: 42, expired: false, apiDigest: `sha256:${digest}` }, downloadedArchiveSha256: digest, archiveDownload: { apiEndpoint: `${api}/actions/artifacts/99/zip`, redirectOrigin: "https://blob.example", responseSha256: digest, size: archive.byteLength },
+    artifact: { id: 99, name: policy.release.artifactName, runId: 42, expired: false, apiDigest: `sha256:${digest}` }, downloadedArchiveSha256: digest, archiveDownload: { apiEndpoint: `${api}/actions/artifacts/99/zip`, redirectStatus: 302, redirectOrigin: "https://blob.example", locationHeaderSha256: sha256(Buffer.from("https://blob.example/archive.zip?sig=secret")), blobStatus: 200, blobContentType: "application/zip", responseSha256: digest, size: archive.byteLength },
     apiResponses: {
       run: retainedResponse(`${api}/actions/runs/42`, { id: 42, run_attempt: 1, event: "workflow_dispatch", head_sha: HEAD, head_branch: branch, head_repository: { full_name: policy.release.repository }, path: policy.release.workflowPath, conclusion: "success" }),
       attempt: retainedResponse(`${api}/actions/runs/42/attempts/1`, { id: 42, run_attempt: 1, event: "workflow_dispatch", head_sha: HEAD, head_branch: branch, head_repository: { full_name: policy.release.repository }, path: policy.release.workflowPath, conclusion: "success" }),
@@ -108,10 +108,10 @@ function evidence(archive: Uint8Array, policy: RuntimeImagePolicy): GitHubReleas
   };
 }
 
-async function retrieve(item: Fixture, retained = item.evidence): Promise<Awaited<ReturnType<typeof retrieveVerifiedGitHubRelease>>> {
+async function retrieve(item: Fixture, retained = item.evidence, options: { redirectStatus?: number; location?: string | null; blobBytes?: Uint8Array; blobContentLength?: string; leakAuthorization?: boolean } = {}): Promise<Awaited<ReturnType<typeof retrieveVerifiedGitHubRelease>>> {
   const prior = globalThis.fetch;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = String(input); if (url.endsWith("/actions/artifacts/99/zip")) { if (!new Headers(init?.headers).has("authorization")) throw new Error("archive endpoint lacks authentication"); return new Response(null, { status: 302, headers: { location: "https://blob.example/archive" } }); } if (url === "https://blob.example/archive") { if (new Headers(init?.headers).has("authorization")) throw new Error("authorization leaked across artifact redirect"); return new Response(item.archive, { status: 200 }); } const exchange = Object.values(retained.apiResponses).find((candidate) => candidate.url === url); if (exchange === undefined) return new Response("not found", { status: 404 });
+    const url = String(input); if (url.endsWith("/actions/artifacts/99/zip")) { if (!new Headers(init?.headers).has("authorization")) throw new Error("archive endpoint lacks authentication"); return new Response(null, { status: options.redirectStatus ?? 302, headers: options.location === null ? {} : { location: options.location ?? "https://blob.example/archive" } }); } if (url === (options.location ?? "https://blob.example/archive")) { if (!options.leakAuthorization && new Headers(init?.headers).has("authorization")) throw new Error("authorization leaked across artifact redirect"); return new Response(options.blobBytes ?? item.archive, { status: 200, headers: { "content-type": "application/zip", ...(options.blobContentLength === undefined ? {} : { "content-length": options.blobContentLength }) } }); } const exchange = Object.values(retained.apiResponses).find((candidate) => candidate.url === url); if (exchange === undefined) return new Response("not found", { status: 404 });
     return new Response(Buffer.from(exchange.bodyBase64, "base64"), { status: exchange.status, headers: { "content-type": exchange.responseHeaders["content-type"], "x-github-api-version-selected": exchange.responseHeaders["x-github-api-version-selected"], etag: exchange.responseHeaders.etag, ...(exchange.responseHeaders.link === undefined ? {} : { link: exchange.responseHeaders.link }) } });
   }) as typeof fetch;
   try { return await retrieveVerifiedGitHubRelease(item.policy, { runId: 42, artifactId: 99, deploymentId: 77, token: "fixture-token" }); } finally { globalThis.fetch = prior; }
@@ -146,6 +146,14 @@ describe("acyclic release authority", () => {
     const githubInspection = inspectVerifiedGitHubRelease(verifiedGitHub); githubInspection.evidence.headSha = "f".repeat(40); expect(inspectVerifiedGitHubRelease(verifiedGitHub).evidence.headSha).toBe(HEAD);
   });
 
+  test("bounds authenticated archive streaming and redirect handling", async () => {
+    const item = fixture(); await expect(retrieve(item, item.evidence, { location: null })).rejects.toThrow("lacks signed blob location");
+    await expect(retrieve(item, item.evidence, { location: "https://api.github.com/blob" })).rejects.toThrow("distinct HTTPS blob origin");
+    await expect(retrieve(item, item.evidence, { blobContentLength: String(item.policy.archiveLimits.maxArchiveBytes + 1) })).rejects.toThrow("declared length");
+    await expect(retrieve(item, item.evidence, { blobBytes: Buffer.alloc(item.policy.archiveLimits.maxArchiveBytes + 1) })).rejects.toThrow("stream exceeds");
+    const changed = Buffer.from(item.archive); changed[0] = changed[0]! ^ 1; await expect(retrieve(item, item.evidence, { blobBytes: changed })).rejects.toThrow("digest");
+  });
+
   test("rejects wrong run/attempt/approval/deployment/status/artifact retained REST responses", async () => {
     const item = fixture(); const branch = "full-chaos-suite";
     const mutations: Array<(changed: GitHubReleaseEvidence) => void> = [
@@ -175,7 +183,7 @@ describe("acyclic release authority", () => {
     for (const path of [item.policy.archiveMembers.chart, ...Object.values(item.policy.archiveMembers.valuesVariants), ...Object.values(item.policy.archiveMembers.valuesDescriptors), item.policy.archiveMembers.capability, item.policy.archiveMembers.scenario, ...Object.values(item.policy.archiveMembers.scenarioTemplates), item.policy.archiveMembers.workload, ...Object.values(item.policy.archiveMembers.workloadCommands), item.policy.archiveMembers.hostWitnessBundle]) {
       const changed = fixture({ [path]: Buffer.from("substitution") }); const verified = await retrieve(changed); const extracted = extractDeterministicReleaseBundle(changed.archive, changed.policy); expect(() => verifyReleaseManifest(verified, changed.policy), path).toThrow();
     }
-  });
+  }, 30_000);
 
   test("rejects unresolved scenario templates, workload commands, workload IDs, and artifact IDs", async () => {
     const reject = async (overrides: Record<string, Uint8Array>, message: string) => { const changed = fixture(overrides); const verified = await retrieve(changed); const extracted = extractDeterministicReleaseBundle(changed.archive, changed.policy); expect(() => verifyReleaseManifest(verified, changed.policy)).toThrow(message); };

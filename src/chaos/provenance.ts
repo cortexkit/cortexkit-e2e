@@ -99,7 +99,7 @@ export interface GitHubReleaseEvidence {
     apiDigest: string;
   };
   downloadedArchiveSha256: string;
-  archiveDownload: { apiEndpoint: string; redirectOrigin: string; responseSha256: string; size: number };
+  archiveDownload: { apiEndpoint: string; redirectStatus: 302; redirectOrigin: string; locationHeaderSha256: string; blobStatus: 200; blobContentType: string; responseSha256: string; size: number };
   apiResponses: Record<"run" | "attempt" | "workflowBlob" | "deployment" | "deploymentStatus" | "approval" | "artifact", { method: "GET"; url: string; status: 200; requestHeaders: { accept: "application/vnd.github+json"; "x-github-api-version": "2022-11-28" }; responseHeaders: { "content-type": string; "x-github-api-version-selected": "2022-11-28"; etag: string; link?: string }; bodyBase64: string; bodySha256: string }>;
 }
 
@@ -282,8 +282,12 @@ export async function retrieveVerifiedGitHubRelease(policy: RuntimeImagePolicy, 
   const redirect = await fetch(archiveEndpoint, { method: "GET", redirect: "manual", headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", Authorization: `Bearer ${request.token}` } });
   if (redirect.status !== 302) throw new Error(`GitHub artifact archive endpoint returned ${redirect.status} instead of authenticated redirect`);
   const location = redirect.headers.get("location"); if (location === null) throw new Error("GitHub artifact redirect lacks signed blob location"); const redirectUrl = new URL(location); if (redirectUrl.protocol !== "https:" || redirectUrl.origin === new URL(api).origin) throw new Error("GitHub artifact redirect must target a distinct HTTPS blob origin");
-  const archiveResponse = await fetch(location, { method: "GET", redirect: "error", headers: { Accept: "application/octet-stream" } }); if (archiveResponse.status !== 200) throw new Error(`GitHub signed artifact blob returned ${archiveResponse.status}`); const archiveBytes = Buffer.from(await archiveResponse.arrayBuffer()); const archiveSha256 = sha256(archiveBytes);
-  const evidence: GitHubReleaseEvidence = { schemaVersion: "chaos.github-release-evidence/v1", repository: policy.release.repository, workflowPath: policy.release.workflowPath, workflowBlobSha256: sha256(workflowBytes), event: "workflow_dispatch", runId: request.runId, runAttempt: 1, headSha: run.head_sha, headRef: `refs/heads/${run.head_branch}`, conclusion: "success", environmentApproval: { environment: "chaos-release", approved: true, reviewerLogin: approval.user.login, reviewerType: "User" }, deploymentId: request.deploymentId, artifact: { id: artifact.id, name: artifact.name, runId: request.runId, expired: false, apiDigest: artifact.digest }, downloadedArchiveSha256: archiveSha256, archiveDownload: { apiEndpoint: archiveEndpoint, redirectOrigin: redirectUrl.origin, responseSha256: archiveSha256, size: archiveBytes.byteLength }, apiResponses: exchanges };
+  const archiveResponse = await fetch(location, { method: "GET", redirect: "error", headers: { Accept: "application/octet-stream" } }); if (archiveResponse.status !== 200) throw new Error(`GitHub signed artifact blob returned ${archiveResponse.status}`);
+  const declaredLength = archiveResponse.headers.get("content-length"); if (declaredLength !== null && (!/^\d+$/.test(declaredLength) || Number(declaredLength) > policy.archiveLimits.maxArchiveBytes)) throw new Error("GitHub artifact archive declared length exceeds reviewed maximum");
+  if (archiveResponse.body === null) throw new Error("GitHub artifact archive response has no body"); const reader = archiveResponse.body.getReader(); const chunks: Uint8Array[] = []; let archiveSize = 0;
+  for (;;) { const part = await reader.read(); if (part.done) break; archiveSize += part.value.byteLength; if (archiveSize > policy.archiveLimits.maxArchiveBytes) { await reader.cancel(); throw new Error("GitHub artifact archive stream exceeds reviewed maximum"); } chunks.push(Uint8Array.from(part.value)); }
+  const archiveBytes = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)), archiveSize); const archiveSha256 = sha256(archiveBytes); const locationHeaderSha256 = sha256(Buffer.from(location));
+  const evidence: GitHubReleaseEvidence = { schemaVersion: "chaos.github-release-evidence/v1", repository: policy.release.repository, workflowPath: policy.release.workflowPath, workflowBlobSha256: sha256(workflowBytes), event: "workflow_dispatch", runId: request.runId, runAttempt: 1, headSha: run.head_sha, headRef: `refs/heads/${run.head_branch}`, conclusion: "success", environmentApproval: { environment: "chaos-release", approved: true, reviewerLogin: approval.user.login, reviewerType: "User" }, deploymentId: request.deploymentId, artifact: { id: artifact.id, name: artifact.name, runId: request.runId, expired: false, apiDigest: artifact.digest }, downloadedArchiveSha256: archiveSha256, archiveDownload: { apiEndpoint: archiveEndpoint, redirectStatus: 302, redirectOrigin: redirectUrl.origin, locationHeaderSha256, blobStatus: 200, blobContentType: archiveResponse.headers.get("content-type") ?? "application/octet-stream", responseSha256: archiveSha256, size: archiveBytes.byteLength }, apiResponses: exchanges };
   return verifyRetainedGitHubReleaseEvidence(evidence, policy, archiveBytes);
 }
 
@@ -318,10 +322,8 @@ function readU32(bytes: Uint8Array, offset: number, label: string): number {
 function decodeArchivePath(bytes: Uint8Array): string {
   const path = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   if (Buffer.from(path, "utf8").compare(Buffer.from(bytes)) !== 0) throw new Error("archive member path is not canonical UTF-8");
-  if (path.normalize("NFC") !== path) throw new Error("archive member path is not NFC-normalized");
-  if (path.startsWith("/") || path.includes("\\") || path.includes("\0") || path.endsWith("/") || path.split("/").some((segment) => segment === "" || segment === "." || segment === "..") || posix.normalize(path) !== path) {
-    throw new Error(`archive member has unsafe path ${JSON.stringify(path)}`);
-  }
+  if (path.length === 0 || path.startsWith("/") || path.includes("\\") || path.split("/").some((segment) => segment === "" || segment === "." || segment === "..")) throw new Error(`archive member path is unsafe: ${path}`);
+  if (path.normalize("NFC") !== path) throw new Error(`archive member path is not canonical NFC: ${path}`);
   return path;
 }
 
