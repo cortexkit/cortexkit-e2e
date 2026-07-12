@@ -1,7 +1,6 @@
 import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, posix, resolve, sep } from "node:path";
-import { spawnSync } from "node:child_process";
 import { inflateRawSync } from "node:zlib";
 
 import { canonicalJson, fileSha256 } from "./durable.js";
@@ -59,7 +58,7 @@ export interface RuntimeImagePolicy {
     join: Record<string, unknown>;
   }>;
   archiveMembers: {
-    runtimePolicy: string; releaseManifest: string; sourceLock: string; artifacts: string; chart: string;
+    runtimePolicy: string; releaseManifest: string; sourceLock: string; checkoutProvenance: string; artifacts: string; chart: string;
     valuesVariants: Record<string, string>; valuesDescriptors: Record<string, string>; capability: string; scenario: string; scenarioTemplates: Record<string, string>; workload: string; workloadCommands: Record<string, string>; hostWitnessBundle: string;
   };
   archiveLimits: { maxArchiveBytes: number; maxEntries: number; maxExpandedBytes: number; maxCompressionRatio: number };
@@ -100,14 +99,15 @@ export interface GitHubReleaseEvidence {
     apiDigest: string;
   };
   downloadedArchiveSha256: string;
+  archiveDownload: { apiEndpoint: string; redirectOrigin: string; responseSha256: string; size: number };
   apiResponses: Record<"run" | "attempt" | "workflowBlob" | "deployment" | "deploymentStatus" | "approval" | "artifact", { method: "GET"; url: string; status: 200; requestHeaders: { accept: "application/vnd.github+json"; "x-github-api-version": "2022-11-28" }; responseHeaders: { "content-type": string; "x-github-api-version-selected": "2022-11-28"; etag: string; link?: string }; bodyBase64: string; bodySha256: string }>;
 }
 
 const VERIFIED_GITHUB_RELEASE = Symbol("verified-github-release");
-interface VerifiedGitHubReleaseState { evidence: GitHubReleaseEvidence; archiveSha256: string; apiResponseSha256: Readonly<Record<string, string>> }
+interface VerifiedGitHubReleaseState { evidence: GitHubReleaseEvidence; archiveSha256: string; archiveBytes: Uint8Array; apiResponseSha256: Readonly<Record<string, string>> }
 const verifiedGitHubReleases = new WeakMap<object, VerifiedGitHubReleaseState>();
 export interface VerifiedGitHubRelease { readonly [VERIFIED_GITHUB_RELEASE]: true }
-export function inspectVerifiedGitHubRelease(token: VerifiedGitHubRelease): VerifiedGitHubReleaseState { const state = verifiedGitHubReleases.get(token); if (state === undefined) throw new Error("unrecognized verified GitHub release token"); return { evidence: structuredClone(state.evidence), archiveSha256: state.archiveSha256, apiResponseSha256: { ...state.apiResponseSha256 } }; }
+export function inspectVerifiedGitHubRelease(token: VerifiedGitHubRelease): VerifiedGitHubReleaseState { const state = verifiedGitHubReleases.get(token); if (state === undefined) throw new Error("unrecognized verified GitHub release token"); return { evidence: structuredClone(state.evidence), archiveSha256: state.archiveSha256, archiveBytes: Uint8Array.from(state.archiveBytes), apiResponseSha256: { ...state.apiResponseSha256 } }; }
 
 export interface ExtractionEntry {
   path: string;
@@ -152,9 +152,7 @@ export interface CampaignProvenancePayload {
   archiveSha256: string;
   extractionIndexSha256: string;
   releaseManifestSha256: string;
-  runtimeImagePolicySha256: string;
-  sourceLockSha256: string;
-  artifactManifestSha256: string;
+runtimeImagePolicySha256: string; sourceLockSha256: string; checkoutRecordSha256: string; artifactManifestSha256: string;
   runtimeImageManifestDigest: string;
   pauseImageManifestDigest: string;
   chartSha256: string;
@@ -175,17 +173,16 @@ function exactObjectDigest(value: unknown): string {
   return sha256(canonicalJson(value));
 }
 
-function normalizeProbeOutput(output: string): string {
-  return output.replace(/\r\n/g, "\n").replace(/\n$/, "");
-}
+const VERIFIED_SANDBOX_PROBE = Symbol("verified-sandbox-probe");
+export interface VerifiedSandboxProbeResult { readonly [VERIFIED_SANDBOX_PROBE]: true }
+const verifiedSandboxProbes = new WeakMap<object, { artifactId: string; artifactSha256: string; output: string; argv: readonly ["--version"] }>();
+export function loadVerifiedSandboxProbeResult(_nativeSandboxProof: never): VerifiedSandboxProbeResult { throw new Error("artifact probe finalization is unavailable until protected Linux sandbox verification exists"); }
 
-function runVersionProbe(path: string, timeoutMs: number, id: string): string {
-  const result = spawnSync(path, ["--version"], { encoding: "utf8", timeout: timeoutMs, maxBuffer: 1024 * 1024 });
-  if (result.error !== undefined) throw new Error(`version probe for ${id} failed: ${result.error.message}`);
-  if (result.status !== 0) throw new Error(`version probe for ${id} exited ${String(result.status)}`);
-  const output = normalizeProbeOutput(result.stdout);
-  if (output.length === 0) throw new Error(`version probe for ${id} produced no output`);
-  return output;
+function assertLinuxAmd64Elf(bytes: Uint8Array, id: string): "x86-64" {
+  if (bytes.byteLength < 64 || bytes[0] !== 0x7f || bytes[1] !== 0x45 || bytes[2] !== 0x4c || bytes[3] !== 0x46 || bytes[4] !== 2 || bytes[5] !== 1) throw new Error(`artifact ${id} is not ELF64 little-endian`);
+  const type = bytes[16]! | (bytes[17]! << 8); const machine = bytes[18]! | (bytes[19]! << 8);
+  if (![2, 3].includes(type) || machine !== 0x3e) throw new Error(`artifact ${id} is not a Linux amd64 executable/shared-object ELF`);
+  return "x86-64";
 }
 
 function assertRuntimeRelativePath(path: string, id: string): void {
@@ -217,7 +214,7 @@ function verifyRetainedGitHubReleaseEvidence(value: unknown, policy: RuntimeImag
   if (evidence.artifact.runId !== evidence.runId) throw new Error("GitHub artifact is not owned by the exact approved run attempt");
   if (evidence.artifact.name !== policy.release.artifactName) throw new Error("GitHub artifact name does not match reviewed runtime policy");
   const observedArchiveSha256 = sha256(archiveBytes);
-  if (evidence.downloadedArchiveSha256 !== observedArchiveSha256 || evidence.artifact.apiDigest !== `sha256:${observedArchiveSha256}`) throw new Error("downloaded release archive does not match the non-null GitHub API digest");
+  if (evidence.downloadedArchiveSha256 !== observedArchiveSha256 || evidence.artifact.apiDigest !== `sha256:${observedArchiveSha256}` || evidence.archiveDownload.responseSha256 !== observedArchiveSha256 || evidence.archiveDownload.size !== archiveBytes.byteLength) throw new Error("downloaded release archive does not match GitHub API digest and retained download evidence");
 
   const responseDigests: Record<string, string> = {};
   const responses: Record<string, unknown> = {};
@@ -255,10 +252,10 @@ function verifyRetainedGitHubReleaseEvidence(value: unknown, policy: RuntimeImag
   if (!Array.isArray(approvals) || !approvals.some((review) => review.state === "approved" && review.environments?.some((environment) => environment.name === "chaos-release") && review.user?.login === evidence.environmentApproval.reviewerLogin && review.user.type === "User")) throw new Error("GitHub workflow review history lacks exact human environment approval");
   const artifact = responses.artifact as { id?: unknown; name?: unknown; expired?: unknown; digest?: unknown; workflow_run?: { id?: unknown; head_sha?: unknown; head_branch?: unknown } };
   if (artifact.id !== evidence.artifact.id || artifact.name !== evidence.artifact.name || artifact.expired !== false || artifact.digest !== evidence.artifact.apiDigest || artifact.workflow_run?.id !== evidence.runId || artifact.workflow_run.head_sha !== evidence.headSha || `refs/heads/${String(artifact.workflow_run.head_branch)}` !== evidence.headRef) throw new Error("GitHub artifact response does not bind exact run ownership and archive digest");
-  const verified = Object.freeze({ [VERIFIED_GITHUB_RELEASE]: true as const }); verifiedGitHubReleases.set(verified, { evidence: structuredClone(evidence), archiveSha256: observedArchiveSha256, apiResponseSha256: Object.freeze({ ...responseDigests }) }); return verified;
+  const verified = Object.freeze({ [VERIFIED_GITHUB_RELEASE]: true as const }); verifiedGitHubReleases.set(verified, { evidence: structuredClone(evidence), archiveSha256: observedArchiveSha256, archiveBytes: Uint8Array.from(archiveBytes), apiResponseSha256: Object.freeze({ ...responseDigests }) }); return verified;
 }
 
-export interface GitHubReleaseRetrievalRequest { runId: number; artifactId: number; deploymentId: number; archiveBytes: Uint8Array; token: string }
+export interface GitHubReleaseRetrievalRequest { runId: number; artifactId: number; deploymentId: number; token: string }
 
 export async function retrieveVerifiedGitHubRelease(policy: RuntimeImagePolicy, request: GitHubReleaseRetrievalRequest): Promise<VerifiedGitHubRelease> {
   validateVersionedDocument(policy, "chaos.runtime-image-policy/v1");
@@ -280,9 +277,14 @@ export async function retrieveVerifiedGitHubRelease(policy: RuntimeImagePolicy, 
   const workflow = bodies.workflowBlob as { content: string }; const workflowBytes = Buffer.from(workflow.content.replace(/\\n/g, ""), "base64");
   const approvals = bodies.approval as Array<{ state: string; environments: Array<{ name: string }>; user: { login: string; type: string } }>;
   const approval = approvals.find((entry) => entry.state === "approved" && entry.environments.some((environment) => environment.name === "chaos-release") && entry.user.type === "User"); if (approval === undefined) throw new Error("GitHub workflow review history has no human chaos-release approval");
-  const artifact = bodies.artifact as { id: number; name: string; expired: boolean; digest: string }; if (artifact.expired) throw new Error("GitHub artifact is expired"); const archiveSha256 = sha256(request.archiveBytes);
-  const evidence: GitHubReleaseEvidence = { schemaVersion: "chaos.github-release-evidence/v1", repository: policy.release.repository, workflowPath: policy.release.workflowPath, workflowBlobSha256: sha256(workflowBytes), event: "workflow_dispatch", runId: request.runId, runAttempt: 1, headSha: run.head_sha, headRef: `refs/heads/${run.head_branch}`, conclusion: "success", environmentApproval: { environment: "chaos-release", approved: true, reviewerLogin: approval.user.login, reviewerType: "User" }, deploymentId: request.deploymentId, artifact: { id: artifact.id, name: artifact.name, runId: request.runId, expired: false, apiDigest: artifact.digest }, downloadedArchiveSha256: archiveSha256, apiResponses: exchanges };
-  return verifyRetainedGitHubReleaseEvidence(evidence, policy, request.archiveBytes);
+  const artifact = bodies.artifact as { id: number; name: string; expired: boolean; digest: string }; if (artifact.expired) throw new Error("GitHub artifact is expired");
+  const archiveEndpoint = `${api}/actions/artifacts/${request.artifactId}/zip`;
+  const redirect = await fetch(archiveEndpoint, { method: "GET", redirect: "manual", headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", Authorization: `Bearer ${request.token}` } });
+  if (redirect.status !== 302) throw new Error(`GitHub artifact archive endpoint returned ${redirect.status} instead of authenticated redirect`);
+  const location = redirect.headers.get("location"); if (location === null) throw new Error("GitHub artifact redirect lacks signed blob location"); const redirectUrl = new URL(location); if (redirectUrl.protocol !== "https:" || redirectUrl.origin === new URL(api).origin) throw new Error("GitHub artifact redirect must target a distinct HTTPS blob origin");
+  const archiveResponse = await fetch(location, { method: "GET", redirect: "error", headers: { Accept: "application/octet-stream" } }); if (archiveResponse.status !== 200) throw new Error(`GitHub signed artifact blob returned ${archiveResponse.status}`); const archiveBytes = Buffer.from(await archiveResponse.arrayBuffer()); const archiveSha256 = sha256(archiveBytes);
+  const evidence: GitHubReleaseEvidence = { schemaVersion: "chaos.github-release-evidence/v1", repository: policy.release.repository, workflowPath: policy.release.workflowPath, workflowBlobSha256: sha256(workflowBytes), event: "workflow_dispatch", runId: request.runId, runAttempt: 1, headSha: run.head_sha, headRef: `refs/heads/${run.head_branch}`, conclusion: "success", environmentApproval: { environment: "chaos-release", approved: true, reviewerLogin: approval.user.login, reviewerType: "User" }, deploymentId: request.deploymentId, artifact: { id: artifact.id, name: artifact.name, runId: request.runId, expired: false, apiDigest: artifact.digest }, downloadedArchiveSha256: archiveSha256, archiveDownload: { apiEndpoint: archiveEndpoint, redirectOrigin: redirectUrl.origin, responseSha256: archiveSha256, size: archiveBytes.byteLength }, apiResponses: exchanges };
+  return verifyRetainedGitHubReleaseEvidence(evidence, policy, archiveBytes);
 }
 
 const CRC32_TABLE = Array.from({ length: 256 }, (_, index) => {
@@ -369,6 +371,7 @@ export function extractDeterministicReleaseBundle(archiveBytes: Uint8Array, poli
     const nameLength = readU16(bytes, cursor + 28, "central name length");
     const extraLength = readU16(bytes, cursor + 30, "central extra length");
     const commentLength = readU16(bytes, cursor + 32, "central comment length");
+    if (readU16(bytes, cursor + 34, "central disk start") !== 0) throw new Error("release archive central entry spans a nonzero disk");
     const externalAttributes = readU32(bytes, cursor + 38, "external attributes");
     const localOffset = readU32(bytes, cursor + 42, "local offset");
     if ((flags & ~0x0800) !== 0) throw new Error("release archive member flags are outside the exact allowlist");
@@ -426,6 +429,7 @@ export function extractDeterministicReleaseBundle(archiveBytes: Uint8Array, poli
     policy.archiveMembers.runtimePolicy,
     policy.archiveMembers.releaseManifest,
     policy.archiveMembers.sourceLock,
+    policy.archiveMembers.checkoutProvenance,
     policy.archiveMembers.artifacts,
     policy.archiveMembers.chart,
     ...Object.values(policy.archiveMembers.valuesVariants),
@@ -451,10 +455,9 @@ const verifiedReleaseManifests = new WeakMap<object, VerifiedReleaseManifestStat
 export interface VerifiedReleaseManifest { readonly [VERIFIED_RELEASE_MANIFEST]: true }
 export function inspectVerifiedReleaseManifest(token: VerifiedReleaseManifest): Omit<VerifiedReleaseManifestState, "bundle"> { const state = verifiedReleaseManifests.get(token); if (state === undefined) throw new Error("unrecognized verified release token"); return { manifest: structuredClone(state.manifest), manifestBytes: Uint8Array.from(state.manifestBytes), sourceLockBytes: Uint8Array.from(state.sourceLockBytes), artifactManifestBytes: Uint8Array.from(state.artifactManifestBytes), memberSha256: { ...state.memberSha256 }, policyBytes: Uint8Array.from(state.policyBytes), capabilityBytes: Uint8Array.from(state.capabilityBytes) }; }
 
-export function verifyReleaseManifest(archiveBytes: Uint8Array, verifiedRelease: VerifiedGitHubRelease, policy: RuntimeImagePolicy): VerifiedReleaseManifest {
+export function verifyReleaseManifest(verifiedRelease: VerifiedGitHubRelease, policy: RuntimeImagePolicy): VerifiedReleaseManifest {
   const githubState = verifiedGitHubReleases.get(verifiedRelease); if (githubState === undefined) throw new Error("release manifest requires authenticated GitHub release evidence");
-  if (sha256(archiveBytes) !== githubState.archiveSha256) throw new Error("release archive bytes do not match authenticated GitHub artifact digest");
-  const bundle = extractDeterministicReleaseBundle(Uint8Array.from(archiveBytes), policy);
+  const bundle = extractDeterministicReleaseBundle(Uint8Array.from(githubState.archiveBytes), policy);
   const authority = githubState.evidence;
   if (bundle.index.archiveSha256 !== githubState.archiveSha256 || githubState.archiveSha256 !== authority.downloadedArchiveSha256) throw new Error("extraction index is not bound to authenticated archive bytes");
   const member = (path: string): Uint8Array => {
@@ -488,13 +491,27 @@ export function verifyReleaseManifest(archiveBytes: Uint8Array, verifiedRelease:
   if (manifest.runtimeImagePolicySha256 !== policySha256) throw new Error("release manifest runtime policy digest mismatch");
   const sourceLockBytes = member(policy.archiveMembers.sourceLock);
   const sourceLock = parseExactJson(sourceLockBytes, "chaos.source-lock/v1", "archived source lock");
+  const checkoutBytes = member(policy.archiveMembers.checkoutProvenance);
+  const checkoutRecord = parseExactJson(checkoutBytes, "chaos.checkout-record/v1", "archived checkout provenance");
+  if (sourceLock.checkoutRecordSha256 !== sha256(checkoutBytes) || manifest.checkoutRecordSha256 !== sha256(checkoutBytes)) throw new Error("source lock/release manifest do not bind exact checkout provenance bytes");
+  const checkoutByRepository = new Map((checkoutRecord.checkouts as Array<Record<string, unknown>>).map((entry) => [String(entry.sourceRepository), entry]));
+  const reviewedByRepository = new Map(policy.sourceRepositories.map((entry) => [entry.repository, entry]));
+  if (checkoutByRepository.size !== reviewedByRepository.size || [...reviewedByRepository.keys()].some((repository) => !checkoutByRepository.has(repository))) throw new Error("checkout provenance repository coverage does not exactly match reviewed policy");
+  for (const [repository, reviewed] of reviewedByRepository) {
+    const checkout = checkoutByRepository.get(repository)!;
+    if (checkout.originUrl !== repository || checkout.cleanTrackedAndUntracked !== true || checkout.recursiveSubmodulesClean !== true || checkout.detachedHead !== true) throw new Error(`checkout ${repository} lacks exact clean detached origin authority`);
+    if (reviewed.kind === "harness-self") { if (checkout.observedGitSha !== authority.headSha) throw new Error("harness checkout head does not match authenticated GitHub run head"); }
+    else if (checkout.observedGitSha !== reviewed.headSha || (reviewed.treeSha !== undefined && checkout.headTreeSha !== reviewed.treeSha) || (reviewed.tag !== undefined && (checkout.declaredTag !== reviewed.tag || checkout.observedTagCommitSha !== reviewed.headSha))) throw new Error(`dependency checkout ${repository} diverges from reviewed head/tree/tag`);
+  }
   validateSourceLock(sourceLock, policy, policySha256);
+  for (const source of sourceLock.repositories as Array<Record<string, unknown>>) { const checkout = checkoutByRepository.get(String(source.repository)); if (checkout === undefined || source.headSha !== checkout.observedGitSha || source.treeSha !== checkout.headTreeSha || source.clean !== checkout.cleanTrackedAndUntracked || (source.tag ?? null) !== (checkout.declaredTag ?? null) || (source.tagCommitSha ?? null) !== (checkout.observedTagCommitSha ?? null)) throw new Error(`source lock ${String(source.repository)} diverges from checkout provenance`); }
   const artifactBytes = member(policy.archiveMembers.artifacts);
   const artifactManifest = parseExactJson(artifactBytes, "chaos.artifact-manifest/v1", "archived artifact manifest");
   if (artifactManifest.runtimeImagePolicySha256 !== policySha256 || artifactManifest.sourceLockSha256 !== sha256(sourceLockBytes) || artifactManifest.recipeSha256 !== policy.recipeSha256) {
     throw new Error("archived artifact manifest does not join exact policy/source-lock/recipe bytes");
   }
   const sourceRepositories = validateSourceLock(sourceLock, policy, policySha256);
+  verifyExactArtifactPolicy(artifactManifest.artifacts as Array<Record<string, unknown>>, policy);
   for (const artifact of artifactManifest.artifacts as Array<Record<string, unknown>>) {
     if (artifact.kind === "source-built-binary") {
       const source = sourceRepositories.get(String(artifact.sourceRepository));
@@ -579,7 +596,7 @@ function parseExactJson(bytes: Uint8Array, schemaVersion: KnownProvenanceSchema,
   return validateVersionedDocument(value, schemaVersion);
 }
 
-type KnownProvenanceSchema = "chaos.source-lock/v1" | "chaos.artifact-manifest/v1" | "chaos.runtime-image-policy/v1" | "chaos.github-release-evidence/v1";
+type KnownProvenanceSchema = "chaos.checkout-record/v1" | "chaos.source-lock/v1" | "chaos.artifact-manifest/v1" | "chaos.runtime-image-policy/v1" | "chaos.github-release-evidence/v1";
 
 function validateSourceLock(sourceLock: Record<string, unknown>, policy: RuntimeImagePolicy, policySha256: string): Map<string, Record<string, unknown>> {
   if (sourceLock.runtimeImagePolicySha256 !== policySha256 || sourceLock.recipeSha256 !== policy.recipeSha256) throw new Error("source lock does not bind exact runtime policy bytes and recipe");
@@ -599,7 +616,13 @@ function validateSourceLock(sourceLock: Record<string, unknown>, policy: Runtime
   return byRepository;
 }
 
-export function compileArtifactManifest(value: unknown, policyBytes: Uint8Array, sourceLockBytes: Uint8Array, stagingRoot = process.cwd()): ArtifactManifest {
+function artifactJoin(entry: Record<string, unknown>): Record<string, unknown> { if (typeof entry.join === "object" && entry.join !== null) { const { probe: _probe, ...join } = entry.join as Record<string, unknown>; return join; } if (entry.kind === "source-built-binary") return Object.fromEntries(["sourceRepository", "commandSha256", "profile", "target", "compiler", "elfMachine"].map((key) => [key, entry[key]])); if (entry.kind === "released-binary") return { releaseUrl: entry.releaseUrl, releaseAssetSha256: entry.releaseAssetSha256 }; return { originUrl: entry.originUrl, originSha256: entry.originSha256, format: entry.format }; }
+function verifyExactArtifactPolicy(entries: Array<Record<string, unknown>>, policy: RuntimeImagePolicy): void {
+  const declared = new Map(policy.runtimeArtifacts.map((artifact) => [artifact.id, artifact])); if (entries.length !== declared.size || new Set(entries.map((entry) => String(entry.id))).size !== entries.length) throw new Error("artifact set must have exact unique reviewed-policy coverage");
+  for (const entry of entries) { const reviewed = declared.get(String(entry.id)); if (reviewed === undefined || entry.kind !== reviewed.kind || entry.runtimeRelativePath !== reviewed.runtimeRelativePath || canonicalJson(artifactJoin(entry)) !== canonicalJson(reviewed.join) || canonicalJson((entry.probe ?? (entry.join as Record<string, unknown> | undefined)?.probe) === null || (entry.probe ?? (entry.join as Record<string, unknown> | undefined)?.probe) === undefined ? null : (({ measuredOutput: _measuredOutput, ...probe }) => probe)((entry.probe ?? (entry.join as Record<string, unknown>).probe) as Record<string, unknown>)) !== canonicalJson(reviewed.probe ?? null)) throw new Error(`artifact ${String(entry.id)} diverges from exact reviewed artifact policy`); }
+}
+
+export function compileArtifactManifest(value: unknown, policyBytes: Uint8Array, sourceLockBytes: Uint8Array, sandboxProbeResults: ReadonlyMap<string, VerifiedSandboxProbeResult>, stagingRoot = process.cwd()): ArtifactManifest {
   const policy = parseExactJson(policyBytes, "chaos.runtime-image-policy/v1", "runtime policy") as unknown as RuntimeImagePolicy;
   validateVersionedDocument(value, "chaos.artifact-measurements/v1");
   const measurements = value as ArtifactMeasurements;
@@ -609,6 +632,7 @@ export function compileArtifactManifest(value: unknown, policyBytes: Uint8Array,
   if (measurements.runtimeImagePolicySha256 !== policySha256 || measurements.recipeSha256 !== policy.recipeSha256 || measurements.platform !== policy.platform) {
     throw new Error("artifact measurements do not bind exact reviewed runtime policy bytes, recipe, and platform");
   }
+  verifyExactArtifactPolicy(measurements.artifacts as unknown as Array<Record<string, unknown>>, policy);
   const policyArtifacts = new Map(policy.runtimeArtifacts.map((artifact) => [artifact.id, artifact]));
   if (policyArtifacts.size !== policy.runtimeArtifacts.length || measurements.artifacts.length !== policyArtifacts.size) throw new Error("artifact measurements must exactly cover reviewed runtime policy IDs");
   const artifacts: ArtifactManifest["artifacts"] = [];
@@ -616,8 +640,9 @@ export function compileArtifactManifest(value: unknown, policyBytes: Uint8Array,
     const declared = policyArtifacts.get(measurement.id);
     if (declared === undefined || declared.kind !== measurement.kind || declared.runtimeRelativePath !== measurement.runtimeRelativePath) throw new Error(`artifact ${measurement.id} does not match reviewed runtime policy`);
     assertRuntimeRelativePath(measurement.runtimeRelativePath, measurement.id);
-    const path = isAbsolute(measurement.stagingPath) ? resolve(measurement.stagingPath) : resolve(stagingRoot, measurement.stagingPath);
-    const stats = lstatSync(path);
+    const realRoot = realpathSync(stagingRoot); const candidate = isAbsolute(measurement.stagingPath) ? resolve(measurement.stagingPath) : resolve(realRoot, measurement.stagingPath); const path = realpathSync(candidate);
+    if (path !== realRoot && !path.startsWith(`${realRoot}${sep}`)) throw new Error(`staged artifact ${measurement.id} escapes real staging root`);
+    const stats = lstatSync(candidate);
     if (!stats.isFile() || stats.isSymbolicLink()) throw new Error(`staged artifact ${measurement.id} is not a regular non-symlink file`);
     const mode = stats.mode & 0o777;
     if (mode !== measurement.mode) throw new Error(`staged artifact ${measurement.id} mode mismatch`);
@@ -632,7 +657,8 @@ export function compileArtifactManifest(value: unknown, policyBytes: Uint8Array,
       artifacts.push({ ...base, ...declaredJoin });
     } else {
       if (declared.probe === null || canonicalJson((measurement.join.probe as Record<string, unknown> | undefined)?.argv) !== canonicalJson(["--version"])) throw new Error(`binary ${measurement.id} must use the reviewed exact --version probe`);
-      const measuredOutput = runVersionProbe(path, declared.probe.timeoutMs, measurement.id);
+      const elfMachine = assertLinuxAmd64Elf(readFileSync(path), measurement.id); if (String(declaredJoin.elfMachine) !== elfMachine) throw new Error(`artifact ${measurement.id} ELF machine does not match reviewed policy`);
+      const probeToken = sandboxProbeResults.get(measurement.id); const probe = probeToken === undefined ? undefined : verifiedSandboxProbes.get(probeToken); if (probe === undefined || probe.artifactId !== measurement.id || probe.artifactSha256 !== digest || canonicalJson(probe.argv) !== canonicalJson(["--version"])) throw new Error(`artifact ${measurement.id} requires protected sandbox probe authority`); const measuredOutput = probe.output;
       if (measurement.kind === "source-built-binary") {
         const sourceRepository = String(declaredJoin.sourceRepository);
         const source = sourceRepositories.get(sourceRepository);
@@ -656,7 +682,7 @@ export function compileArtifactManifest(value: unknown, policyBytes: Uint8Array,
   return manifest;
 }
 
-export function measureRuntimeArtifacts(value: unknown, trustedRoot: string): Array<{ artifactId: string; sha256: string; size: number; mode: number; probeOutput: string | null }> {
+export function measureRuntimeArtifacts(value: unknown, trustedRoot: string): Array<{ artifactId: string; sha256: string; size: number; mode: number; probeOutput: null }> {
   validateVersionedDocument(value, "chaos.artifact-manifest/v1");
   const manifest = value as ArtifactManifest;
   return manifest.artifacts.map((artifact) => {
@@ -664,14 +690,8 @@ export function measureRuntimeArtifacts(value: unknown, trustedRoot: string): Ar
     const stats = statSync(path);
     const digest = fileSha256(path);
     if (digest !== artifact.sha256 || stats.size !== artifact.size || (stats.mode & 0o777) !== artifact.mode) throw new Error(`runtime artifact bytes or mode mismatch for ${artifact.id}`);
-    const probe = artifact.probe as { argv: ["--version"]; timeoutMs: number; measuredOutput: string } | undefined;
-    let probeOutput: string | null = null;
-    if (artifact.kind !== "model") {
-      if (probe === undefined || canonicalJson(probe.argv) !== canonicalJson(["--version"])) throw new Error(`runtime binary ${artifact.id} lacks exact --version probe`);
-      probeOutput = runVersionProbe(path, probe.timeoutMs, artifact.id);
-      if (probeOutput !== probe.measuredOutput) throw new Error(`runtime probe mismatch for ${artifact.id}`);
-    }
-    return { artifactId: artifact.id, sha256: digest, size: stats.size, mode: stats.mode & 0o777, probeOutput };
+    if (artifact.kind !== "model") throw new Error(`runtime binary ${artifact.id} requires enrolled host-witness sandbox probe authority`);
+    return { artifactId: artifact.id, sha256: digest, size: stats.size, mode: stats.mode & 0o777, probeOutput: null };
   });
 }
 
@@ -729,6 +749,7 @@ export function verifyCampaignProvenanceAdmission(value: unknown, bindings: Camp
     releaseManifestSha256: sha256(privateRelease.manifestBytes),
     runtimeImagePolicySha256: sha256(privateRelease.policyBytes),
     sourceLockSha256: sha256(privateRelease.sourceLockBytes),
+    checkoutRecordSha256: sha256(privateRelease.bundle.members.get(policy.archiveMembers.checkoutProvenance)!),
     artifactManifestSha256: sha256(privateRelease.artifactManifestBytes),
     runtimeImageManifestDigest: String(runtimeImage.manifestDigest),
     pauseImageManifestDigest: String(pauseImage.manifestDigest),

@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 
 import {
   inspectVerifiedSignedEnvelope,
+  exerciseCampaignEadAuthorityFixtureForTest,
   loadVersionedFile,
   signedEnvelopePreimage,
   validateCampaignLifecycle,
@@ -16,6 +17,7 @@ import {
   validateSpawnLeaseEligibility,
   validateSpecimenDeclaration,
   validateVersionedDocument,
+  type SignedControlEnvelope,
   type TrustedEd25519Keyring,
 } from "../../src/chaos/schema.js";
 import { canonicalJson } from "../../src/chaos/durable.js";
@@ -313,7 +315,10 @@ function signedActionEnvelopeWithPayloadSize(payloadSize: number): unknown {
 describe("campaign authority boundary", () => {
   test("begins Declared then CampaignAdmitted with EAD and rejects local-only evidence promotion", () => {
     const position = (sequence: number) => ({ sourceId: "runner", fileId: "campaign.wal", executorTerm: 1, sequence, offset: 0, recordSha256: String(sequence).repeat(64).slice(0, 64) });
-    expect(() => validateCampaignLifecycle({ schemaVersion: "chaos.campaign-lifecycle/v1", campaignId: "campaign-1", entries: [{ state: "Declared", position: position(1), eadEvidenceSha256: null }, { state: "CampaignAdmitted", position: position(2), eadEvidenceSha256: "a".repeat(64) }] })).not.toThrow();
+    const lifecycle = { schemaVersion: "chaos.campaign-lifecycle/v1", campaignId: "campaign-1", admissionHeadSha256: "b".repeat(64), entries: [{ state: "Declared", position: position(1), eadEvidenceSha256: null }, { state: "CampaignAdmitted", position: position(2), eadEvidenceSha256: "a".repeat(64) }] };
+    expect(() => validateCampaignLifecycle(lifecycle)).not.toThrow();
+    expect(() => exerciseCampaignEadAuthorityFixtureForTest(lifecycle, { campaignId: "campaign-1", admissionHeadSha256: "b".repeat(64), digest: "a".repeat(64) })).not.toThrow();
+    expect(() => exerciseCampaignEadAuthorityFixtureForTest(lifecycle, { campaignId: "campaign-1", admissionHeadSha256: "c".repeat(64), digest: "a".repeat(64) })).toThrow("native verified EAD");
     expect(() => validateSpecimenDeclaration({ evidenceScope: "local-posix-c03-only" }, capabilities)).toThrow("cannot be promoted");
   });
 });
@@ -381,6 +386,12 @@ describe("signed control envelope golden fixtures", () => {
     const validated = inspectVerifiedSignedEnvelope(validateFixtureEnvelope(envelope, trustedKeyring));
     expect(validated.payload).toMatchObject({ schemaVersion: "chaos.generation-grant-response/v1", grantId: "grant-1" });
     expect(validated.hostWitness).toMatchObject({ schemaVersion: "chaos.host-witness/v1", canonicalContainerId: `containerd://${"a".repeat(64)}` });
+  });
+
+  test("rejects noncanonical JSON integer lexemes identically before typed parsing", () => {
+    const keyring = JSON.parse(readFileSync("fixtures/chaos-wire/trusted-keyring.valid.json", "utf8")) as TrustedEd25519Keyring; const source = JSON.parse(readFileSync("fixtures/chaos-wire/signed-envelope.valid.json", "utf8")) as SignedControlEnvelope;
+    const seed = Buffer.from("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", "hex"); const privateKey = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]), format: "der", type: "pkcs8" });
+    for (const lexical of ["1.0", "1e0", "-0"]) { const bytes = Buffer.from(Buffer.from(source.payloadBase64, "base64").toString().replace('"executorTerm":7', `"executorTerm":${lexical}`)); const envelope = { ...source, payloadBase64: bytes.toString("base64"), payloadSha256: createHash("sha256").update(bytes).digest("hex"), signatureBase64: "" }; envelope.signatureBase64 = sign(null, signedEnvelopePreimage(envelope, bytes), privateKey).toString("base64"); expect(() => validateFixtureEnvelope(envelope, keyring)).toThrow("canonical integer lexical form"); }
   });
 
   test("accepts the safe integer maximum and rejects 2^53 and 2^53+1 from shared fixtures", () => {

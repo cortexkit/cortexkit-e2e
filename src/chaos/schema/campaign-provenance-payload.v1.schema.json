@@ -1,11 +1,11 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://cortexkit.dev/chaos/campaign-provenance-payload.v1.schema.json",
   "type": "object", "additionalProperties": false,
-  "required": ["schemaVersion", "campaignId", "githubReleaseEvidenceSha256", "archiveSha256", "extractionIndexSha256", "releaseManifestSha256", "runtimeImagePolicySha256", "sourceLockSha256", "artifactManifestSha256", "runtimeImageManifestDigest", "pauseImageManifestDigest", "chartSha256", "valuesSha256", "capabilitySha256", "scenarioSha256", "workloadSha256", "hostWitnessBundleSha256", "networkCompilerInputSha256", "networkAllowlistSha256", "networkForbiddenSha256", "campaignCaSpkiSha256", "admissionSignerSpkiSha256"],
+  "required": ["schemaVersion", "campaignId", "githubReleaseEvidenceSha256", "archiveSha256", "extractionIndexSha256", "releaseManifestSha256", "runtimeImagePolicySha256", "sourceLockSha256", "checkoutRecordSha256", "artifactManifestSha256", "runtimeImageManifestDigest", "pauseImageManifestDigest", "chartSha256", "valuesSha256", "capabilitySha256", "scenarioSha256", "workloadSha256", "hostWitnessBundleSha256", "networkCompilerInputSha256", "networkAllowlistSha256", "networkForbiddenSha256", "campaignCaSpkiSha256", "admissionSignerSpkiSha256"],
   "properties": {
     "schemaVersion": { "const": "chaos.campaign-provenance-payload/v1" }, "campaignId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$" },
     "githubReleaseEvidenceSha256": { "$ref": "#/definitions/sha256" }, "archiveSha256": { "$ref": "#/definitions/sha256" }, "extractionIndexSha256": { "$ref": "#/definitions/sha256" },
-    "releaseManifestSha256": { "$ref": "#/definitions/sha256" }, "runtimeImagePolicySha256": { "$ref": "#/definitions/sha256" }, "sourceLockSha256": { "$ref": "#/definitions/sha256" }, "artifactManifestSha256": { "$ref": "#/definitions/sha256" },
+    "releaseManifestSha256": { "$ref": "#/definitions/sha256" }, "runtimeImagePolicySha256": { "$ref": "#/definitions/sha256" }, "sourceLockSha256": { "$ref": "#/definitions/sha256" }, "checkoutRecordSha256": { "$ref": "#/definitions/sha256" }, "artifactManifestSha256": { "$ref": "#/definitions/sha256" },
     "runtimeImageManifestDigest": { "$ref": "#/definitions/digest" }, "pauseImageManifestDigest": { "$ref": "#/definitions/digest" },
     "chartSha256": { "$ref": "#/definitions/sha256" }, "valuesSha256": { "$ref": "#/definitions/sha256" }, "capabilitySha256": { "$ref": "#/definitions/sha256" }, "scenarioSha256": { "$ref": "#/definitions/sha256" }, "workloadSha256": { "$ref": "#/definitions/sha256" }, "hostWitnessBundleSha256": { "$ref": "#/definitions/sha256" },
     "networkCompilerInputSha256": { "$ref": "#/definitions/sha256" },

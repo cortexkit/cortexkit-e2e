@@ -284,6 +284,7 @@ pub struct ValidatedEnvelope {
     payload_bytes: Vec<u8>,
     payload: ValidatedPayload,
     host_witness: Option<HostWitnessPayload>,
+    raw_bytes: Vec<u8>,
 }
 
 impl ValidatedEnvelope {
@@ -298,6 +299,9 @@ impl ValidatedEnvelope {
     }
     pub fn host_witness(&self) -> Option<&HostWitnessPayload> {
         self.host_witness.as_ref()
+    }
+    pub fn raw_bytes(&self) -> &[u8] {
+        &self.raw_bytes
     }
 }
 
@@ -466,10 +470,53 @@ fn verify_signature(
         .map_err(|_| WireError("Ed25519 signature verification failed".to_owned()))
 }
 
+fn reject_noncanonical_json_numbers(bytes: &[u8]) -> Result<(), WireError> {
+    let mut index = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b'"' {
+            in_string = true;
+            index += 1;
+            continue;
+        }
+        if byte == b'-' || byte.is_ascii_digit() {
+            let start = index;
+            index += 1;
+            while index < bytes.len() && !b",]}: \n\r\t".contains(&bytes[index]) {
+                index += 1;
+            }
+            let token = &bytes[start..index];
+            if token == b"-0" || token.iter().any(|byte| matches!(byte, b'.' | b'e' | b'E')) {
+                return Err(WireError(
+                    "signed payload JSON numbers must use canonical integer lexical form"
+                        .to_owned(),
+                ));
+            }
+        } else {
+            index += 1;
+        }
+    }
+    Ok(())
+}
+
 fn parse_payload_value(
     payload_type: PayloadType,
     bytes: &[u8],
 ) -> Result<(Value, ValidatedPayload), WireError> {
+    reject_noncanonical_json_numbers(bytes)?;
     let value: Value = serde_json::from_slice(bytes).map_err(|error| {
         WireError(format!(
             "{} payload is not strict JSON: {error}",
@@ -646,6 +693,7 @@ pub fn parse_signed_envelope(
         payload_bytes,
         payload,
         host_witness,
+        raw_bytes: bytes.to_vec(),
     })
 }
 
@@ -654,6 +702,10 @@ const GRANT_LIFECYCLE_SCHEMA: &str = include_str!(concat!(
     "/../../src/chaos/schema/generation-grant-lifecycle.v1.schema.json"
 ));
 const SPAWN_LEASE_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/spawn-lease.v1.schema.json"
+));
+const SPAWN_LIFECYCLE_SCHEMA: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../src/chaos/schema/spawn-lease-lifecycle.v1.schema.json"
 ));
@@ -665,7 +717,12 @@ const GRANT_STATES: [&str; 6] = [
     "Delivered",
     "Consumed",
 ];
-const SPAWN_STATES: [&str; 3] = ["ChildExecHeld", "SpawnLeaseConsumed", "ChildReleased"];
+const SPAWN_STATES: [&str; 4] = [
+    "SpawnLeaseIssued",
+    "ChildExecHeld",
+    "SpawnLeaseConsumed",
+    "ChildReleased",
+];
 
 fn canonical_value(value: &Value) -> String {
     match value {
@@ -723,6 +780,14 @@ fn validate_lifecycle(
             )));
         }
         let position = &entry["position"];
+        if value
+            .get("executorTerm")
+            .is_some_and(|term| position["executorTerm"] != *term)
+        {
+            return Err(WireError(format!(
+                "{label} top-level executorTerm does not bind durable position"
+            )));
+        }
         for field in ["sourceId", "fileId", "executorTerm"] {
             if position[field] != first[field] {
                 return Err(WireError(format!(
@@ -795,48 +860,221 @@ pub fn validate_generation_grant_response_lifecycle(
     Ok(())
 }
 
+pub struct VerifiedGrantLifecycle {
+    value: Value,
+}
+pub struct VerifiedSpawnLifecycle {
+    value: Value,
+}
+pub struct VerifiedGrantConsumed {
+    envelope_sha256: String,
+    response: GenerationGrantResponsePayload,
+    lifecycle: VerifiedGrantLifecycle,
+}
+pub struct VerifiedHostWitnessEnrollment {
+    key_id: String,
+    campaign_id: String,
+    release_manifest_sha256: String,
+    machine_id: String,
+    boot_id: String,
+    node_id: String,
+    host_incarnation: String,
+    enrollment_epoch: u64,
+    validity_epoch: u64,
+    admission_head_sha256: String,
+    root_generation: u64,
+    revoked: bool,
+}
+
 pub fn validate_spawn_lease_eligibility(
-    response: &GenerationGrantResponsePayload,
-    lifecycle: &Value,
-    spawn: &Value,
-    exact_signed_grant_consumed_sha256: &str,
+    grant: &VerifiedGrantConsumed,
+    signed_spawn: &ValidatedEnvelope,
+    lifecycle: &VerifiedSpawnLifecycle,
+    enrollment: &VerifiedHostWitnessEnrollment,
 ) -> Result<(), WireError> {
-    validate_generation_grant_response_lifecycle(response, lifecycle)?;
-    if response.state != GrantState::Consumed
-        || lifecycle["entries"].as_array().map_or(0, Vec::len) != GRANT_STATES.len()
+    let spawn = match signed_spawn.payload() {
+        ValidatedPayload::SpawnLease(value) => value,
+        _ => {
+            return Err(WireError(
+                "spawn lease requires raw verified spawn-lease payload".to_owned(),
+            ));
+        }
+    };
+    if signed_spawn.envelope().key_id != enrollment.key_id || enrollment.revoked {
+        return Err(WireError(
+            "spawn lease requires valid enrolled host-witness signer".to_owned(),
+        ));
+    }
+    validate_generation_grant_response_lifecycle(&grant.response, &grant.lifecycle.value)?;
+    if grant.response.state != GrantState::Consumed
+        || grant.lifecycle.value["entries"]
+            .as_array()
+            .map_or(0, Vec::len)
+            != GRANT_STATES.len()
     {
         return Err(WireError(
             "spawn lease is ineligible before complete grant Consumed lifecycle".to_owned(),
         ));
     }
-    if exact_signed_grant_consumed_sha256.len() != 64
-        || !exact_signed_grant_consumed_sha256
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return Err(WireError(
-            "signed grant-Consumed digest is malformed".to_owned(),
-        ));
-    }
     validate_lifecycle(
-        spawn,
-        SPAWN_LEASE_SCHEMA,
+        &lifecycle.value,
+        SPAWN_LIFECYCLE_SCHEMA,
         &SPAWN_STATES,
         "spawn lease lifecycle",
     )?;
-    if spawn["campaignId"] != response.campaign_id
-        || spawn["grantId"] != response.grant_id
-        || spawn["executorTerm"] != response.executor_term
-        || spawn["grantConsumedSha256"] != exact_signed_grant_consumed_sha256
+    if spawn["grantConsumedSha256"] != grant.envelope_sha256
+        || spawn["campaignId"] != grant.response.campaign_id
+        || spawn["grantId"] != grant.response.grant_id
+        || spawn["executorTerm"] != grant.response.executor_term
     {
         return Err(WireError(
-            "spawn lease does not bind exact consumed grant identity".to_owned(),
+            "spawn lease does not bind exact consumed grant authority".to_owned(),
         ));
     }
-    if spawn["singleUseCas"]["position"] != spawn["entries"][1]["position"] {
+    let raw_sha = hex::encode(Sha256::digest(signed_spawn.raw_bytes()));
+    if lifecycle.value["signedSpawnLeaseSha256"] != raw_sha
+        || lifecycle.value["spawnLeaseId"] != spawn["spawnLeaseId"]
+        || lifecycle.value["rowKey"] != spawn["singleUseRow"]["rowKey"]
+        || lifecycle.value["singleUseCas"]["position"] != lifecycle.value["entries"][2]["position"]
+    {
         return Err(WireError(
-            "spawn lease CAS position must equal SpawnLeaseConsumed durable position".to_owned(),
+            "spawn lifecycle does not bind issued payload and exact CAS position".to_owned(),
         ));
     }
+    if spawn["campaignId"] != enrollment.campaign_id
+        || spawn["admissionHeadSha256"] != enrollment.admission_head_sha256
+        || spawn["rootGeneration"] != enrollment.root_generation
+        || spawn["witnessValidityEpoch"] != enrollment.validity_epoch
+    {
+        return Err(WireError(
+            "spawn lease does not bind enrolled witness identity/epoch".to_owned(),
+        ));
+    }
+    let _ = (
+        &enrollment.release_manifest_sha256,
+        &enrollment.machine_id,
+        &enrollment.boot_id,
+        &enrollment.node_id,
+        &enrollment.host_incarnation,
+        enrollment.enrollment_epoch,
+    );
     Ok(())
+}
+
+#[cfg(test)]
+mod authority_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn position(sequence: u64) -> Value {
+        json!({"sourceId":"wal","fileId":"fen.wal","executorTerm":1,"sequence":sequence,"offset":0,"recordSha256":format!("{:064x}", sequence)})
+    }
+
+    fn fixture() -> (
+        VerifiedGrantConsumed,
+        ValidatedEnvelope,
+        VerifiedSpawnLifecycle,
+        VerifiedHostWitnessEnrollment,
+    ) {
+        let grant_lifecycle = json!({"schemaVersion":"chaos.generation-grant-lifecycle/v1","campaignId":"campaign-1","grantId":"grant-1","executorTerm":1,"entries": GRANT_STATES.iter().enumerate().map(|(index,state)| json!({"state":state,"position":position(index as u64 + 1)})).collect::<Vec<_>>()});
+        let grant_digest =
+            hex::encode(Sha256::digest(canonical_value(&grant_lifecycle).as_bytes()));
+        let response = GenerationGrantResponsePayload {
+            schema_version: "chaos.generation-grant-response/v1".to_owned(),
+            campaign_id: "campaign-1".to_owned(),
+            universe: 0,
+            grant_id: "grant-1".to_owned(),
+            generation_epoch: 1,
+            executor_term: 1,
+            lease_holder_incarnation: "lease-holder".to_owned(),
+            lease_acquisition_id: "lease".to_owned(),
+            lease_acquisition_token_sha256: "a".repeat(64),
+            request_sha256: "b".repeat(64),
+            grant_lifecycle_sha256: grant_digest,
+            release_authorized_position: serde_json::from_value(position(3)).expect("position"),
+            state: GrantState::Consumed,
+            host_witness: NestedHostWitness {
+                payload_base64: "e30=".to_owned(),
+                payload_sha256: "c".repeat(64),
+                key_id: "host-key".to_owned(),
+                signature_base64: BASE64.encode([0_u8; 64]),
+            },
+        };
+        let grant = VerifiedGrantConsumed {
+            envelope_sha256: "d".repeat(64),
+            response,
+            lifecycle: VerifiedGrantLifecycle {
+                value: grant_lifecycle,
+            },
+        };
+        let spawn_payload = json!({"schemaVersion":"chaos.spawn-lease/v1","spawnLeaseId":"spawn-1","campaignId":"campaign-1","grantId":"grant-1","grantConsumedSha256":"d".repeat(64),"freshnessLease":{"leaseId":"fresh","digest":"e".repeat(64),"expiresAt":"2026-07-12T00:00:00Z","policy":"MustBeFreshAtConsume"},"admissionHeadSha256":"f".repeat(64),"witnessValidityEpoch":1,"rootGeneration":1,"storageGeneration":null,"executorTerm":1,"executableRootLease":{"leaseId":"root","digest":"1".repeat(64),"expiresAt":"2026-07-12T00:00:00Z"},"containerId":"containerd://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","launcherFd":{"fd":3,"identity":"launcher","sha256":"2".repeat(64)},"executableFd":{"fd":4,"identity":"executable","sha256":"3".repeat(64)},"intendedChildIdentity":"child","issuedPosition":position(1),"expiresAt":"2026-07-12T00:00:00Z","maxLeaseSeconds":60,"singleUseRow":{"rowKey":"row","expectedState":"Issued"}});
+        let raw = b"spawn-envelope".to_vec();
+        let raw_sha = hex::encode(Sha256::digest(&raw));
+        let envelope = ValidatedEnvelope {
+            envelope: SignedControlEnvelope {
+                schema_version: "chaos.signed-control-envelope/v1".to_owned(),
+                protocol_version: 1,
+                payload_type: PayloadType::SpawnLease,
+                payload_base64: BASE64.encode(serde_json::to_vec(&spawn_payload).expect("payload")),
+                payload_sha256: "4".repeat(64),
+                key_id: "host-key".to_owned(),
+                signature_base64: BASE64.encode([0_u8; 64]),
+            },
+            payload_bytes: serde_json::to_vec(&spawn_payload).expect("payload"),
+            payload: ValidatedPayload::SpawnLease(spawn_payload),
+            host_witness: None,
+            raw_bytes: raw,
+        };
+        let entries = SPAWN_STATES
+            .iter()
+            .enumerate()
+            .map(|(index, state)| json!({"state":state,"position":position(index as u64 + 1)}))
+            .collect::<Vec<_>>();
+        let lifecycle = VerifiedSpawnLifecycle {
+            value: json!({"schemaVersion":"chaos.spawn-lease-lifecycle/v1","spawnLeaseId":"spawn-1","campaignId":"campaign-1","grantId":"grant-1","signedSpawnLeaseSha256":raw_sha,"executorTerm":1,"rowKey":"row","entries":entries,"singleUseCas":{"rowKey":"row","from":"Issued","to":"Consumed","affectedRows":1,"position":position(3)}}),
+        };
+        let enrollment = VerifiedHostWitnessEnrollment {
+            key_id: "host-key".to_owned(),
+            campaign_id: "campaign-1".to_owned(),
+            release_manifest_sha256: "5".repeat(64),
+            machine_id: "machine".to_owned(),
+            boot_id: "boot".to_owned(),
+            node_id: "node".to_owned(),
+            host_incarnation: "host".to_owned(),
+            enrollment_epoch: 1,
+            validity_epoch: 1,
+            admission_head_sha256: "f".repeat(64),
+            root_generation: 1,
+            revoked: false,
+        };
+        (grant, envelope, lifecycle, enrollment)
+    }
+
+    #[test]
+    fn canonical_integer_lexemes_match_typescript_policy() {
+        for bytes in [
+            br#"{"value":1.0}"#.as_slice(),
+            br#"{"value":1e0}"#.as_slice(),
+            br#"{"value":-0}"#.as_slice(),
+        ] {
+            assert!(reject_noncanonical_json_numbers(bytes).is_err());
+        }
+        assert!(reject_noncanonical_json_numbers(br#"{"value":1}"#).is_ok());
+    }
+
+    #[test]
+    fn opaque_spawn_authority_enforces_signer_digest_state_and_cas() {
+        let (grant, spawn, lifecycle, enrollment) = fixture();
+        validate_spawn_lease_eligibility(&grant, &spawn, &lifecycle, &enrollment)
+            .expect("eligible");
+        let (grant, mut spawn, lifecycle, enrollment) = fixture();
+        spawn.envelope.key_id = "wrong".to_owned();
+        assert!(validate_spawn_lease_eligibility(&grant, &spawn, &lifecycle, &enrollment).is_err());
+        let (mut grant, spawn, lifecycle, enrollment) = fixture();
+        grant.envelope_sha256 = "0".repeat(64);
+        assert!(validate_spawn_lease_eligibility(&grant, &spawn, &lifecycle, &enrollment).is_err());
+        let (grant, spawn, mut lifecycle, enrollment) = fixture();
+        lifecycle.value["singleUseCas"]["affectedRows"] = json!(0);
+        assert!(validate_spawn_lease_eligibility(&grant, &spawn, &lifecycle, &enrollment).is_err());
+    }
 }

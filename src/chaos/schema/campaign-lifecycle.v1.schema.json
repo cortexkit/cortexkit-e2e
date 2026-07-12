@@ -3,10 +3,11 @@
   "$id": "chaos.campaign-lifecycle/v1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "campaignId", "entries"],
+  "required": ["schemaVersion", "campaignId", "admissionHeadSha256", "entries"],
   "properties": {
     "schemaVersion": { "const": "chaos.campaign-lifecycle/v1" },
     "campaignId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" },
+    "admissionHeadSha256": { "$ref": "#/definitions/sha256" },
     "entries": { "type": "array", "minItems": 1, "maxItems": 2, "items": { "type": "object", "additionalProperties": false, "required": ["state", "position", "eadEvidenceSha256"], "properties": { "state": { "enum": ["Declared", "CampaignAdmitted"] }, "eadEvidenceSha256": { "oneOf": [{ "$ref": "#/definitions/sha256" }, { "type": "null" }] }, "position": { "$ref": "#/definitions/position" } } } }
   },
   "definitions": {

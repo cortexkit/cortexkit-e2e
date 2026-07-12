@@ -37,7 +37,7 @@ function canonicalIp(value: string, label: string): 4 | 6 {
   const family = isIP(value); if (family === 0 || value.includes("%") || value.toLowerCase().startsWith("::ffff:")) throw new Error(`${label} is malformed or ambiguous: ${value}`);
   const canonical = family === 4 ? value.split(".").map((part) => String(Number(part))).join(".") : new URL(`http://[${value}]/`).hostname.slice(1, -1);
   if (canonical !== value) throw new Error(`${label} is not canonical: ${value}`);
-  return family;
+  return family as 4 | 6;
 }
 function canonicalHostPrefix(value: string, label: string): 4 | 6 {
   const separator = value.lastIndexOf("/"); if (separator <= 0) throw new Error(`${label} must be an exact /32 or /128 prefix`);

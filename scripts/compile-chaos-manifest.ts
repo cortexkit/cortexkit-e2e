@@ -1,8 +1,7 @@
 #!/usr/bin/env bun
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
-import { compileArtifactManifest } from "../src/chaos/provenance.js";
 import { parseVersionedText } from "../src/chaos/schema.js";
 
 const policyPath = process.argv[2];
@@ -14,5 +13,5 @@ if (policyPath === undefined || sourceLockPath === undefined || measurementsPath
 }
 const absoluteMeasurements = resolve(measurementsPath);
 const measurements = parseVersionedText(readFileSync(absoluteMeasurements, "utf8"), "chaos.artifact-measurements/v1");
-const manifest = compileArtifactManifest(measurements, readFileSync(resolve(policyPath)), readFileSync(resolve(sourceLockPath)), dirname(absoluteMeasurements));
-writeFileSync(resolve(outputPath), `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+void measurements; void policyPath; void sourceLockPath; void outputPath; void dirname;
+throw new Error("artifact manifest finalization requires protected Linux sandbox probe authority and is unavailable in this foundation slice");

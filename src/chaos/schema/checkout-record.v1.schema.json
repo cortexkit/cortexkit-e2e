@@ -13,7 +13,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["sourceRepository", "expectedGitSha", "observedGitSha", "originUrl", "headTreeSha", "detachedHead", "clean", "checkoutPath"],
+        "required": ["sourceRepository", "expectedGitSha", "observedGitSha", "originUrl", "headTreeSha", "detachedHead", "cleanTrackedAndUntracked", "recursiveSubmodulesClean", "checkoutPath"],
         "properties": {
           "sourceRepository": { "type": "string", "pattern": "^https://" },
           "expectedGitSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
@@ -21,8 +21,9 @@
           "originUrl": { "type": "string", "pattern": "^https://" },
           "headTreeSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
           "detachedHead": { "const": true },
-          "clean": { "const": true },
-          "checkoutPath": { "type": "string", "minLength": 1 }, "tag": { "type": "string", "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$" }, "tagCommitSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" }
+          "cleanTrackedAndUntracked": { "const": true },
+          "recursiveSubmodulesClean": { "const": true },
+          "checkoutPath": { "type": "string", "minLength": 1 }, "declaredTag": { "type": "string", "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$" }, "observedTagCommitSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" }
         }
       }
     }

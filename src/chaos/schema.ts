@@ -484,7 +484,13 @@ function assertCanonicalEd25519Signature(signature: Buffer): void {
   if (scalar >= ED25519_GROUP_ORDER) throw new Error("Ed25519 signature scalar is non-canonical");
 }
 
+function rejectNoncanonicalJsonNumbers(bytes: Uint8Array): void {
+  let inString = false; let escaped = false;
+  for (let index = 0; index < bytes.byteLength; index += 1) { const byte = bytes[index]!; if (inString) { if (escaped) escaped = false; else if (byte === 0x5c) escaped = true; else if (byte === 0x22) inString = false; continue; } if (byte === 0x22) { inString = true; continue; } if (byte === 0x2d || (byte >= 0x30 && byte <= 0x39)) { let end = index + 1; while (end < bytes.byteLength && ![0x2c, 0x5d, 0x7d, 0x3a, 0x20, 0x0a, 0x0d, 0x09].includes(bytes[end]!)) end += 1; const token = Buffer.from(bytes.subarray(index, end)).toString("ascii"); if (token === "-0" || /[.eE]/.test(token)) throw new Error("signed payload JSON numbers must use canonical integer lexical form"); index = end - 1; } }
+}
+
 function parseJsonPayload<T>(payloadBytes: Uint8Array, expectedVersion: KnownSchemaVersion, label: string): T {
+  rejectNoncanonicalJsonNumbers(payloadBytes);
   let payload: unknown;
   try {
     const text = new TextDecoder("utf-8", { fatal: true }).decode(payloadBytes);
@@ -736,15 +742,18 @@ export function verifyCampaignLifecycle(value: unknown, eadToken: VerifiedCampai
   if (ead === undefined || lifecycle.campaignId !== ead.campaignId || admitted?.eadEvidenceSha256 !== ead.digest || lifecycle.admissionHeadSha256 !== ead.admissionHeadSha256) throw new Error("campaign lifecycle requires native verified EAD authority");
   return lifecycle;
 }
+export function exerciseCampaignEadAuthorityFixtureForTest(value: unknown, ead: { campaignId: string; admissionHeadSha256: string; digest: string }): void { const token = Object.freeze({ [VERIFIED_CAMPAIGN_EAD]: true as const }); verifiedCampaignEads.set(token, structuredClone(ead)); void verifyCampaignLifecycle(value, token); }
 export function validateGenerationGrantLifecycle(value: unknown): Record<string, unknown> {
   const record = validateVersionedDocument(value, "chaos.generation-grant-lifecycle/v1");
-  validatePositionSequence(record.entries as Array<Record<string, unknown>>, GRANT_STATES, "generation grant lifecycle");
+  const entries = record.entries as Array<Record<string, unknown>>; validatePositionSequence(entries, GRANT_STATES, "generation grant lifecycle");
+  if (entries.some((entry) => (entry.position as Record<string, unknown>).executorTerm !== record.executorTerm)) throw new Error("generation grant lifecycle top-level executorTerm must bind every durable position");
   return record;
 }
 
 export function validateSpawnLeaseLifecycle(value: unknown): Record<string, unknown> {
   const record = validateVersionedDocument(value, "chaos.spawn-lease-lifecycle/v1");
-  validatePositionSequence(record.entries as Array<Record<string, unknown>>, SPAWN_STATES, "spawn lease lifecycle");
+  const entries = record.entries as Array<Record<string, unknown>>; validatePositionSequence(entries, SPAWN_STATES, "spawn lease lifecycle");
+  if (entries.some((entry) => (entry.position as Record<string, unknown>).executorTerm !== record.executorTerm)) throw new Error("spawn lifecycle top-level executorTerm must bind every durable position");
   return record;
 }
 
@@ -794,7 +803,7 @@ export function validateSpawnLeaseEligibility(grantToken: VerifiedGrantConsumed,
   const spawn = signedSpawnLease.payload as Record<string, unknown>; if (spawn.grantConsumedSha256 !== grant.rawEnvelopeSha256) throw new Error("spawn lease does not bind exact signed grant-Consumed envelope digest");
   const grantEnvelope = verifiedSignedEnvelopes.get(grant.signedEnvelope); if (grantEnvelope === undefined) throw new Error("grant token lost envelope authority"); const response = grantEnvelope.payload as GenerationGrantResponsePayload;
   if (spawn.campaignId !== response.campaignId || spawn.grantId !== response.grantId || spawn.executorTerm !== response.executorTerm) throw new Error("spawn lease does not bind exact consumed grant identity");
-  if (lifecycle.spawnLeasePayloadSha256 !== signedSpawnLease.envelope.payloadSha256 || lifecycle.campaignId !== response.campaignId || lifecycle.grantId !== response.grantId) throw new Error("spawn lifecycle does not bind exact signed spawn lease payload");
+  if (lifecycle.signedSpawnLeaseSha256 !== signedSpawnLease.rawSha256 || lifecycle.campaignId !== response.campaignId || lifecycle.grantId !== response.grantId || lifecycle.spawnLeaseId !== spawn.spawnLeaseId || lifecycle.executorTerm !== spawn.executorTerm || lifecycle.rowKey !== (spawn.singleUseRow as Record<string, unknown>).rowKey) throw new Error("spawn lifecycle does not bind exact signed spawn lease identity");
   const entries = lifecycle.entries as Array<Record<string, unknown>>; const consumed = lifecycle.singleUseCas as Record<string, unknown>; if (canonicalJson(consumed.position) !== canonicalJson(entries[2]!.position)) throw new Error("spawn lease CAS position must equal SpawnLeaseConsumed durable position"); return structuredClone(lifecycle);
 }
 

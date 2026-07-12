@@ -1,1 +1,60 @@
-{"$schema":"http://json-schema.org/draft-07/schema#","$id":"https://cortexkit.dev/chaos/spawn-lease-lifecycle.v1.schema.json","type":"object","additionalProperties":false,"required":["schemaVersion","campaignId","grantId","executorTerm","spawnLeasePayloadSha256","singleUseCas","entries"],"properties":{"schemaVersion":{"const":"chaos.spawn-lease-lifecycle/v1"},"campaignId":{"type":"string","minLength":1},"grantId":{"type":"string","minLength":1},"executorTerm":{"$ref":"#/definitions/positive"},"spawnLeasePayloadSha256":{"$ref":"#/definitions/sha256"},"singleUseCas":{"type":"object","additionalProperties":false,"required":["rowKey","from","to","affectedRows","position"],"properties":{"rowKey":{"type":"string","minLength":1},"from":{"const":"Issued"},"to":{"const":"Consumed"},"affectedRows":{"const":1},"position":{"$ref":"#/definitions/position"}}},"entries":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"object","additionalProperties":false,"required":["state","position"],"properties":{"state":{"enum":["SpawnLeaseIssued","ChildExecHeld","SpawnLeaseConsumed","ChildReleased"]},"position":{"$ref":"#/definitions/position"}}}}},"definitions":{"safe":{"type":"integer","minimum":0,"maximum":9007199254740991},"positive":{"type":"integer","minimum":1,"maximum":9007199254740991},"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"position":{"type":"object","additionalProperties":false,"required":["sourceId","fileId","executorTerm","sequence","offset","recordSha256"],"properties":{"sourceId":{"type":"string","minLength":1},"fileId":{"type":"string","minLength":1},"executorTerm":{"$ref":"#/definitions/positive"},"sequence":{"$ref":"#/definitions/safe"},"offset":{"$ref":"#/definitions/safe"},"recordSha256":{"$ref":"#/definitions/sha256"}}}}}
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cortexkit.dev/chaos/schema/spawn-lease-lifecycle.v1.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "campaignId", "grantId", "spawnLeaseId", "signedSpawnLeaseSha256", "executorTerm", "rowKey", "entries", "singleUseCas"],
+  "properties": {
+    "schemaVersion": { "const": "chaos.spawn-lease-lifecycle/v1" },
+    "campaignId": { "$ref": "#/definitions/name" },
+    "grantId": { "$ref": "#/definitions/name" },
+    "spawnLeaseId": { "$ref": "#/definitions/name" },
+    "signedSpawnLeaseSha256": { "$ref": "#/definitions/sha256" },
+    "executorTerm": { "$ref": "#/definitions/safeInteger" },
+    "rowKey": { "$ref": "#/definitions/name" },
+    "entries": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["state", "position"],
+        "properties": {
+          "state": { "enum": ["SpawnLeaseIssued", "ChildExecHeld", "SpawnLeaseConsumed", "ChildReleased"] },
+          "position": { "$ref": "#/definitions/position" }
+        }
+      }
+    },
+    "singleUseCas": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rowKey", "from", "to", "affectedRows", "position"],
+      "properties": {
+        "rowKey": { "$ref": "#/definitions/name" },
+        "from": { "const": "Issued" },
+        "to": { "const": "Consumed" },
+        "affectedRows": { "const": 1 },
+        "position": { "$ref": "#/definitions/position" }
+      }
+    }
+  },
+  "definitions": {
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "safeInteger": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "position": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourceId", "fileId", "executorTerm", "sequence", "offset", "recordSha256"],
+      "properties": {
+        "sourceId": { "$ref": "#/definitions/name" },
+        "fileId": { "$ref": "#/definitions/name" },
+        "executorTerm": { "$ref": "#/definitions/safeInteger" },
+        "sequence": { "$ref": "#/definitions/safeInteger" },
+        "offset": { "$ref": "#/definitions/safeInteger" },
+        "recordSha256": { "$ref": "#/definitions/sha256" }
+      }
+    }
+  }
+}

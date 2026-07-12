@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://cortexkit.dev/chaos/github-release-evidence.v1.schema.json",
   "type": "object", "additionalProperties": false,
-  "required": ["schemaVersion", "repository", "workflowPath", "workflowBlobSha256", "event", "runId", "runAttempt", "headSha", "headRef", "conclusion", "environmentApproval", "deploymentId", "artifact", "downloadedArchiveSha256", "apiResponses"],
+  "required": ["schemaVersion", "repository", "workflowPath", "workflowBlobSha256", "event", "runId", "runAttempt", "headSha", "headRef", "conclusion", "environmentApproval", "deploymentId", "artifact", "downloadedArchiveSha256", "apiResponses", "archiveDownload"],
   "properties": {
     "schemaVersion": { "const": "chaos.github-release-evidence/v1" },
     "repository": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" },
@@ -37,6 +37,7 @@
       }
     },
     "downloadedArchiveSha256": { "$ref": "#/definitions/sha256" },
+    "archiveDownload": { "type": "object", "additionalProperties": false, "required": ["apiEndpoint", "redirectOrigin", "responseSha256", "size"], "properties": { "apiEndpoint": { "type": "string", "pattern": "^https://api.github.com/repos/" }, "redirectOrigin": { "type": "string", "pattern": "^https://" }, "responseSha256": { "$ref": "#/definitions/sha256" }, "size": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 } } },
     "apiResponses": {
       "type": "object", "additionalProperties": false,
       "required": ["run", "attempt", "workflowBlob", "deployment", "deploymentStatus", "approval", "artifact"],

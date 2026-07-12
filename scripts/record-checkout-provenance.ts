@@ -10,10 +10,11 @@ interface CheckoutRecord {
   originUrl: string;
   headTreeSha: string;
   detachedHead: true;
-  clean: true;
+  cleanTrackedAndUntracked: true;
+  recursiveSubmodulesClean: true;
   checkoutPath: string;
-  tag?: string;
-  tagCommitSha?: string;
+  declaredTag?: string;
+  observedTagCommitSha?: string;
 }
 
 function usage(): never {
@@ -54,7 +55,7 @@ for (const specification of specifications) {
   const submodules = observe(["submodule", "status", "--recursive"], "recursive submodules"); if (submodules.split("\n").some((line) => /^[-+U]/.test(line))) throw new Error(`checkout has uninitialized or divergent recursive submodule for ${sourceRepository}`);
   let tagCommitSha: string | undefined;
   if (reviewedTag !== undefined && reviewedTag !== "") { if (!/^v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$/.test(reviewedTag)) throw new Error(`reviewed tag is malformed for ${sourceRepository}`); tagCommitSha = observe(["rev-list", "-n", "1", `refs/tags/${reviewedTag}`], "reviewed tag"); if (tagCommitSha !== expectedGitSha) throw new Error(`reviewed tag ${reviewedTag} does not resolve to expected commit`); }
-  records.push({ sourceRepository, expectedGitSha, observedGitSha, originUrl, headTreeSha, detachedHead: true, clean: true, checkoutPath, ...(reviewedTag === undefined || reviewedTag === "" ? {} : { tag: reviewedTag, tagCommitSha }) });
+  records.push({ sourceRepository, expectedGitSha, observedGitSha, originUrl, headTreeSha, detachedHead: true, cleanTrackedAndUntracked: true, recursiveSubmodulesClean: true, checkoutPath, ...(reviewedTag === undefined || reviewedTag === "" ? {} : { declaredTag: reviewedTag, observedTagCommitSha: tagCommitSha }) });
 }
 records.sort((left, right) => left.sourceRepository.localeCompare(right.sourceRepository));
 writeFileSync(resolve(outputPath), `${JSON.stringify({ schemaVersion: "chaos.checkout-record/v1", checkouts: records }, null, 2)}\n`, {
