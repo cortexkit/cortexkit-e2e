@@ -71,12 +71,12 @@ export interface ReviewedSourcePins {
   repositories: ReviewedSourcePin[];
 }
 
-const EXPECTED_REVIEWED_SOURCE_PINS: readonly ReviewedSourcePin[] = [
-  { repository: "https://github.com/cortexkit/subconscious", headSha: "b6af2df8f7bd25acaca65813068605d2476f932d" },
-  { repository: "https://github.com/cortexkit/broca", headSha: "e11bab4de091afcf9fce954dead91ef280b89b05", tag: "v0.1.0" },
-  { repository: "https://github.com/cortexkit/synapse", headSha: "31cc0f31cc9203b522b24be482c9573715d9fabd" },
-  { repository: "https://github.com/cortexkit/subc-federation", headSha: "9a3bff87c015ff08f09d090d759e0fe84a78a330" },
-];
+const REVIEWED_SOURCE_REPOSITORY_ORDER = [
+  "https://github.com/cortexkit/subconscious",
+  "https://github.com/cortexkit/broca",
+  "https://github.com/cortexkit/synapse",
+  "https://github.com/cortexkit/subc-federation",
+] as const;
 
 export interface ActionIdentityPayload {
   schemaVersion: "chaos.action-identity/v1";
@@ -402,26 +402,17 @@ export function validateVersionedDocument(value: unknown, expectedVersion?: Know
   } else if (version === "chaos.reviewed-source-pins/v1") {
     const repositories = record.repositories as Array<Record<string, unknown>>;
     assertUniqueField(repositories, "repository", "reviewed source pin repositories");
-    const byRepository = new Map(repositories.map((pin) => [String(pin.repository), pin]));
-    if (byRepository.size !== EXPECTED_REVIEWED_SOURCE_PINS.length || EXPECTED_REVIEWED_SOURCE_PINS.some(({ repository, headSha, tag }) => {
-      const pin = byRepository.get(repository);
-      return pin?.headSha !== headSha || pin?.tag !== tag;
-    })) throw new Error("reviewed source pins must exactly cover the reviewed repository, commit, and tag set");
+    if (canonicalJson(repositories.map((pin) => pin.repository)) !== canonicalJson(REVIEWED_SOURCE_REPOSITORY_ORDER)) {
+      throw new Error("reviewed source pins must exactly cover the reviewed repository set in canonical order");
+    }
   } else if (version === "chaos.specimen-declaration/v1") {
     assertUniqueIds(record.assertions as unknown[], "assertions");
   }
   return record;
 }
 
-export function validateReviewedSourcePins(value: unknown, brocaProvenance?: unknown): ReviewedSourcePins {
-  const sourcePins = validateVersionedDocument(value, "chaos.reviewed-source-pins/v1") as unknown as ReviewedSourcePins;
-  if (brocaProvenance === undefined) return sourcePins;
-  const provenance = validateVersionedDocument(brocaProvenance, "chaos.reviewed-dependency-provenance/v1");
-  const broca = sourcePins.repositories.find((pin) => pin.repository === "https://github.com/cortexkit/broca");
-  if (broca === undefined || broca.repository !== provenance.repository || broca.headSha !== provenance.headSha || broca.tag !== provenance.tag) {
-    throw new Error("reviewed Broca source pin must match reviewed Broca provenance");
-  }
-  return sourcePins;
+export function validateReviewedSourcePins(value: unknown): ReviewedSourcePins {
+  return validateVersionedDocument(value, "chaos.reviewed-source-pins/v1") as unknown as ReviewedSourcePins;
 }
 
 export function parseVersionedText(text: string, expectedVersion?: KnownSchemaVersion): Record<string, unknown> {

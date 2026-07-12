@@ -20,7 +20,7 @@
             "required": ["repository", "headSha"],
             "properties": {
               "repository": { "const": "https://github.com/cortexkit/subconscious" },
-              "headSha": { "allOf": [{ "$ref": "#/definitions/fullLowercaseGitSha" }, { "const": "b6af2df8f7bd25acaca65813068605d2476f932d" }] }
+              "headSha": { "$ref": "#/definitions/fullLowercaseGitSha" }
             }
           },
           {
@@ -29,8 +29,8 @@
             "required": ["repository", "headSha", "tag"],
             "properties": {
               "repository": { "const": "https://github.com/cortexkit/broca" },
-              "headSha": { "allOf": [{ "$ref": "#/definitions/fullLowercaseGitSha" }, { "const": "e11bab4de091afcf9fce954dead91ef280b89b05" }] },
-              "tag": { "const": "v0.1.0" }
+              "headSha": { "$ref": "#/definitions/fullLowercaseGitSha" },
+              "tag": { "$ref": "#/definitions/releaseTag" }
             }
           },
           {
@@ -39,7 +39,7 @@
             "required": ["repository", "headSha"],
             "properties": {
               "repository": { "const": "https://github.com/cortexkit/synapse" },
-              "headSha": { "allOf": [{ "$ref": "#/definitions/fullLowercaseGitSha" }, { "const": "31cc0f31cc9203b522b24be482c9573715d9fabd" }] }
+              "headSha": { "$ref": "#/definitions/fullLowercaseGitSha" }
             }
           },
           {
@@ -48,7 +48,7 @@
             "required": ["repository", "headSha"],
             "properties": {
               "repository": { "const": "https://github.com/cortexkit/subc-federation" },
-              "headSha": { "allOf": [{ "$ref": "#/definitions/fullLowercaseGitSha" }, { "const": "9a3bff87c015ff08f09d090d759e0fe84a78a330" }] }
+              "headSha": { "$ref": "#/definitions/fullLowercaseGitSha" }
             }
           }
         ]
@@ -56,6 +56,7 @@
     }
   },
   "definitions": {
-    "fullLowercaseGitSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" }
+    "fullLowercaseGitSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+    "releaseTag": { "type": "string", "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$" }
   }
 }

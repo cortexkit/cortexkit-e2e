@@ -5,16 +5,17 @@ import { resolve } from "node:path";
 interface ExpectedSource {
   outputName: string;
   repository: string;
-  headSha: string;
-  tag?: string;
+  requiresTag?: true;
 }
 
 const EXPECTED_SOURCES: readonly ExpectedSource[] = [
-  { outputName: "subconscious", repository: "https://github.com/cortexkit/subconscious", headSha: "b6af2df8f7bd25acaca65813068605d2476f932d" },
-  { outputName: "broca", repository: "https://github.com/cortexkit/broca", headSha: "e11bab4de091afcf9fce954dead91ef280b89b05", tag: "v0.1.0" },
-  { outputName: "synapse", repository: "https://github.com/cortexkit/synapse", headSha: "31cc0f31cc9203b522b24be482c9573715d9fabd" },
-  { outputName: "subc_federation", repository: "https://github.com/cortexkit/subc-federation", headSha: "9a3bff87c015ff08f09d090d759e0fe84a78a330" },
+  { outputName: "subconscious", repository: "https://github.com/cortexkit/subconscious" },
+  { outputName: "broca", repository: "https://github.com/cortexkit/broca", requiresTag: true },
+  { outputName: "synapse", repository: "https://github.com/cortexkit/synapse" },
+  { outputName: "subc_federation", repository: "https://github.com/cortexkit/subc-federation" },
 ];
+const FULL_LOWERCASE_GIT_SHA = /^[a-f0-9]{40}$/;
+const RELEASE_TAG = /^v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$/;
 
 function fail(message: string): never {
   throw new Error(`reviewed source pins: ${message}`);
@@ -41,34 +42,34 @@ function readSourcePins(path: string): Map<string, Record<string, unknown>> {
   const sourcePins = record(document, "document");
   exactKeys(sourcePins, ["schemaVersion", "repositories"], "document");
   if (sourcePins.schemaVersion !== "chaos.reviewed-source-pins/v1") fail("schemaVersion is not chaos.reviewed-source-pins/v1");
-  if (!Array.isArray(sourcePins.repositories) || sourcePins.repositories.length !== EXPECTED_SOURCES.length) fail("repositories must contain the exact reviewed source set");
+  const entries = sourcePins.repositories;
+  if (!Array.isArray(entries) || entries.length !== EXPECTED_SOURCES.length) fail("repositories must contain the exact reviewed source set");
 
   const byRepository = new Map<string, Record<string, unknown>>();
-  for (const entry of sourcePins.repositories) {
-    const pin = record(entry, "repository entry");
+  for (const [index, expected] of EXPECTED_SOURCES.entries()) {
+    const pin = record(entries[index], `repository entry ${index}`);
     const repository = pin.repository;
     if (typeof repository !== "string" || byRepository.has(repository)) fail("repository entries must have unique repository URLs");
+    if (repository !== expected.repository) fail(`repository entry ${index} must be ${expected.repository}`);
+    exactKeys(pin, expected.requiresTag === true ? ["repository", "headSha", "tag"] : ["repository", "headSha"], expected.repository);
+    if (typeof pin.headSha !== "string" || !FULL_LOWERCASE_GIT_SHA.test(pin.headSha)) fail(`${expected.repository} must have a full lowercase Git SHA`);
+    if (expected.requiresTag === true && (typeof pin.tag !== "string" || !RELEASE_TAG.test(pin.tag))) fail(`${expected.repository} must have a release tag`);
     byRepository.set(repository, pin);
-  }
-
-  for (const expected of EXPECTED_SOURCES) {
-    const pin = byRepository.get(expected.repository);
-    if (pin === undefined) fail(`missing ${expected.repository}`);
-    exactKeys(pin, expected.tag === undefined ? ["repository", "headSha"] : ["repository", "headSha", "tag"], expected.repository);
-    if (pin.repository !== expected.repository || pin.headSha !== expected.headSha) fail(`${expected.repository} does not match its reviewed commit`);
-    if (expected.tag !== undefined && pin.tag !== expected.tag) fail(`${expected.repository} does not match its reviewed tag`);
   }
   return byRepository;
 }
 
 function yamlScalar(text: string, field: string): string {
   const matches = [...text.matchAll(new RegExp(`^${field}: ([^\\r\\n]+)\\r?$`, "gm"))];
-  if (matches.length !== 1 || matches[0]?.[1] === undefined) fail(`Broca provenance is missing ${field}`);
-  return matches[0][1];
+  const value = matches[0]?.[1];
+  if (matches.length !== 1 || value === undefined) fail(`Broca provenance is missing ${field}`);
+  return value;
 }
 
 function validateBrocaProvenance(path: string, pins: Map<string, Record<string, unknown>>): void {
-  const broca = pins.get("https://github.com/cortexkit/broca");
+  const expectedBroca = EXPECTED_SOURCES.find((source) => source.requiresTag === true);
+  if (expectedBroca === undefined) fail("Broca output configuration is missing");
+  const broca = pins.get(expectedBroca.repository);
   if (broca === undefined) fail("missing Broca source pin");
   const provenance = readFileSync(path, "utf8");
   for (const field of ["repository", "headSha", "tag"] as const) {
@@ -86,10 +87,10 @@ validateBrocaProvenance(brocaProvenancePath, pins);
 const output = EXPECTED_SOURCES.flatMap((source) => {
   const pin = pins.get(source.repository);
   if (pin === undefined || typeof pin.repository !== "string" || typeof pin.headSha !== "string") fail(`missing output values for ${source.repository}`);
-  return [
-    `${source.outputName}_repository=${pin.repository}`,
-    `${source.outputName}_sha=${pin.headSha}`,
-    ...(source.tag === undefined ? [] : [`${source.outputName}_tag=${source.tag}`]),
-  ];
+  if (source.requiresTag === true) {
+    if (typeof pin.tag !== "string") fail(`missing output tag for ${source.repository}`);
+    return [`${source.outputName}_repository=${pin.repository}`, `${source.outputName}_sha=${pin.headSha}`, `${source.outputName}_tag=${pin.tag}`];
+  }
+  return [`${source.outputName}_repository=${pin.repository}`, `${source.outputName}_sha=${pin.headSha}`];
 });
 appendFileSync(resolve(outputPath), `${output.join("\n")}\n`, "utf8");

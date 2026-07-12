@@ -40,12 +40,14 @@ test("uses an exact privileged reusable bridge without manual source inputs", ()
 
   const privateSourceAccess = record(record(foundation.jobs, "foundation jobs")["private-source-access"], "private source access job");
   expect(privateSourceAccess.if).toBe("${{ github.event_name == 'workflow_dispatch' && inputs.privileged == true }}");
-  expect([
-    privateSourceAccessAllowed("workflow_dispatch", true),
-    privateSourceAccessAllowed("workflow_dispatch", false),
-    privateSourceAccessAllowed("pull_request", true),
-    privateSourceAccessAllowed("pull_request", false),
-  ]).toEqual([true, false, false, false]);
+  const privateAccessCases = [
+    { name: "direct pull request", eventName: "pull_request", privileged: false, allowed: false },
+    { name: "direct pull request with a forged privilege value", eventName: "pull_request", privileged: true, allowed: false },
+    { name: "direct dispatch default", eventName: "workflow_dispatch", privileged: true, allowed: true },
+    { name: "called manual dispatch through the E2E bridge", eventName: "workflow_dispatch", privileged: true, allowed: true },
+    { name: "called manual dispatch without privilege", eventName: "workflow_dispatch", privileged: false, allowed: false },
+  ];
+  for (const accessCase of privateAccessCases) expect(privateSourceAccessAllowed(accessCase.eventName, accessCase.privileged), accessCase.name).toBe(accessCase.allowed);
 
   const steps = privateSourceAccess.steps as Array<Record<string, unknown>>;
   const sourcePins = steps.find((step) => step.id === "reviewed-source-pins");
@@ -62,7 +64,10 @@ test("uses an exact privileged reusable bridge without manual source inputs", ()
 
   const e2e = workflow(".github/workflows/e2e.yml");
   const bridge = record(record(e2e.jobs, "E2E jobs")["chaos-foundation"], "E2E chaos foundation bridge");
-  expect(bridge).toMatchObject({ if: "${{ github.event_name == 'workflow_dispatch' }}", uses: "./.github/workflows/chaos-foundation.yml", with: { privileged: true }, secrets: "inherit" });
+  expect(bridge).toMatchObject({ if: "${{ github.event_name == 'workflow_dispatch' }}", uses: "./.github/workflows/chaos-foundation.yml", secrets: "inherit" });
+  const bridgeInputs = record(bridge.with, "E2E chaos foundation inputs");
+  expect(bridgeInputs.privileged).toBe(true);
+  expect(privateSourceAccessAllowed("workflow_dispatch", bridgeInputs.privileged === true)).toBe(true);
   const foundationConcurrency = record(foundation.concurrency, "foundation concurrency");
   const e2eConcurrency = record(e2e.concurrency, "E2E concurrency");
   expect(foundationConcurrency.group).toBe("chaos-foundation-${{ github.event_name }}-${{ github.ref }}");
