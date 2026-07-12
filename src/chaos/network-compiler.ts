@@ -203,6 +203,32 @@ function validateInput(input: NetworkInput, capabilities: CapabilityManifest): v
   unique(input.providerEndpoints.map((provider) => provider.fqdn), "provider FQDNs"); unique(input.providerEndpoints.map((provider) => provider.hostPrefix), "provider prefixes");
 }
 
+function oneFieldAdverseCandidates(input: NetworkInput): { subjects: Array<{ id: string; candidate: SubjectCandidate }>; peers: Array<{ id: string; candidate: PeerCandidate }> } {
+  const generation = input.installation.controllerFirewallGeneration;
+  const controller = podSubject("controller", input.roles.controller, generation);
+  const runner = hostSubject("external-runner", input.runner, generation);
+  const service = servicePeer("controller", input.services.controller, input.roles.controller);
+  return {
+    subjects: [
+      { id: "controller-wrong-pod-uid", candidate: { ...controller, subjectPodUid: input.wrongCandidates.pod.podUid } },
+      { id: "controller-wrong-pod-ip", candidate: { ...controller, subjectPodIp: input.wrongCandidates.pod.podIp } },
+      { id: "controller-wrong-selector", candidate: { ...controller, subjectSelectorSha256: input.wrongCandidates.selectorSha256 } },
+      { id: "controller-wrong-cgroup", candidate: { ...controller, subjectCgroupId: input.wrongCandidates.cgroupId } },
+      { id: "controller-stale-firewall-generation", candidate: { ...controller, firewallGeneration: input.wrongCandidates.staleFirewallGeneration } },
+      { id: "external-runner-wrong-spki", candidate: { ...runner, subjectHostSpkiSha256: input.wrongCandidates.host.spkiSha256 } },
+      { id: "external-runner-wrong-prefix", candidate: { ...runner, subjectHostPrefix: input.wrongCandidates.host.hostPrefix } },
+      { id: "external-runner-wrong-cgroup", candidate: { ...runner, subjectCgroupId: input.wrongCandidates.host.cgroupId } },
+    ],
+    peers: [
+      { id: "controller-service-wrong-uid", candidate: { ...service, serviceUid: input.wrongCandidates.service.uid } },
+      { id: "controller-service-wrong-cluster-ip", candidate: { ...service, serviceClusterIp: input.wrongCandidates.service.clusterIp } },
+      { id: "controller-service-wrong-selector", candidate: { ...service, peerSelectorSha256: input.wrongCandidates.selectorSha256 } },
+      { id: "controller-service-wrong-endpoint-slice-uid", candidate: { ...service, endpointSliceUid: input.wrongCandidates.endpointSlice.uid } },
+      { id: "controller-service-wrong-endpoint-slice-ips", candidate: { ...service, endpointIps: [...input.wrongCandidates.endpointSlice.endpointIps] } },
+    ],
+  };
+}
+
 function universeCandidates(input: NetworkInput, allowed: NetworkRow[]): { subjects: SubjectCandidate[]; peers: PeerCandidate[] } {
   const subjects = new Map<string, SubjectCandidate>(); const peers = new Map<string, PeerCandidate>();
   const addSubject = (candidate: SubjectCandidate) => subjects.set(canonicalJson(candidate), candidate);
@@ -223,16 +249,10 @@ function universeCandidates(input: NetworkInput, allowed: NetworkRow[]): { subje
   addPeer({ peerRole: "coredns", peerType: "dns-endpoints", peerIdentity: input.dns.serviceUid, peerPodUid: null, peerPodIp: null, peerSelectorSha256: input.dns.selectorSha256, peerHostSpkiSha256: null, peerCgroupId: null, hostPrefix: null, serviceClusterIp: input.dns.clusterIp, endpointIps: [...input.dns.endpointIps], serviceUid: input.dns.serviceUid, endpointSliceUid: input.dns.endpointSliceUid });
   for (const provider of input.providerEndpoints) addPeer(hostPeer("free-provider", "provider-prefix", provider.fqdn, provider.hostPrefix));
   addSubject(podSubject("wrong-pod", wrong.pod, generation)); addSubject(hostSubject("wrong-host", wrong.host, generation));
-  addSubject({ ...podSubject("wrong-selector", input.roles.controller, generation), subjectSelectorSha256: wrong.selectorSha256 });
-  addSubject({ ...podSubject("wrong-cgroup", input.roles.controller, generation), subjectCgroupId: wrong.cgroupId });
-  addSubject({ ...podSubject("stale-firewall-generation", input.roles.controller, wrong.staleFirewallGeneration) });
   addPeer(podPeer("wrong-pod", wrong.pod)); addPeer(hostPeer("wrong-host", "host-prefix", wrong.host.spkiSha256, wrong.host.hostPrefix, wrong.host));
-  const base = servicePeer("controller", input.services.controller, input.roles.controller);
-  addPeer({ ...base, peerRole: "wrong-service-uid", serviceUid: wrong.service.uid });
-  addPeer({ ...base, peerRole: "wrong-service-cluster-ip", serviceClusterIp: wrong.service.clusterIp });
-  addPeer({ ...base, peerRole: "wrong-service-selector", peerSelectorSha256: wrong.selectorSha256 });
-  addPeer({ ...base, peerRole: "wrong-endpoint-slice-uid", endpointSliceUid: wrong.endpointSlice.uid });
-  addPeer({ ...base, peerRole: "wrong-endpoint-slice-ip", endpointIps: [...wrong.endpointSlice.endpointIps] });
+  const adverse = oneFieldAdverseCandidates(input);
+  for (const { candidate } of adverse.subjects) addSubject(candidate);
+  for (const { candidate } of adverse.peers) addPeer(candidate);
   for (const role of ["aimock-data", "external-provider", "proxy", "relay", "rendezvous"]) addPeer({ ...hostPeer(role, "host-prefix", wrong.host.spkiSha256, wrong.host.hostPrefix, wrong.host), peerRole: role });
   return { subjects: [...subjects.values()], peers: [...peers.values()] };
 }
@@ -247,15 +267,8 @@ export function compileNetworkContract(value: unknown, capabilities: CapabilityM
     if (!allowedIdentities.has(routeIdentity(route))) forbiddenRows.push({ id: `forbid-${forbiddenRows.length}`, ...route, policyRuleId: null, firewallRuleId: null, requiredProbeIdentity: `probe-forbid-${forbiddenRows.length}`, reason: "canonical-universe-minus-reviewed-allowlist" });
   }
   if (forbiddenRows.length + rows.length !== universeCardinality) throw new Error("allowlist is not an exact subset of the authenticated finite universe");
-  const wrongIdentityProbes = [
-    { id: "wrong-pod", candidate: podSubject("wrong-pod", input.wrongCandidates.pod, input.installation.controllerFirewallGeneration), expectedResult: "FORBIDDEN" },
-    { id: "wrong-host", candidate: hostSubject("wrong-host", input.wrongCandidates.host, input.installation.controllerFirewallGeneration), expectedResult: "FORBIDDEN" },
-    { id: "wrong-selector", candidate: input.wrongCandidates.selectorSha256, expectedResult: "FORBIDDEN" },
-    { id: "wrong-cgroup", candidate: input.wrongCandidates.cgroupId, expectedResult: "FORBIDDEN" },
-    { id: "wrong-service", candidate: input.wrongCandidates.service, expectedResult: "FORBIDDEN" },
-    { id: "wrong-endpoint-slice", candidate: input.wrongCandidates.endpointSlice, expectedResult: "FORBIDDEN" },
-    { id: "stale-firewall-generation", candidate: input.wrongCandidates.staleFirewallGeneration, expectedResult: "FORBIDDEN" },
-  ];
+  const adverse = oneFieldAdverseCandidates(input);
+  const wrongIdentityProbes = [...adverse.subjects, ...adverse.peers].map(({ id, candidate }) => ({ id, candidate, expectedResult: "FORBIDDEN" }));
   const allowlist = { schemaVersion: "chaos.network-allowlist/v1", scenarioId: input.scenarioId, securityProfile: input.securityProfile, networkClass: input.networkClass, namespaceDenies: { ingressPolicyUid: input.namespace.defaultDenyIngressPolicyUid, egressPolicyUid: input.namespace.defaultDenyEgressPolicyUid, podSelector: {}, allowRules: [] }, installation: { denyOnlyPreflightProven: true, order: [...INSTALL_ORDER] }, denyOnlyPreflight: { podUid: input.roles.denyOnlyPreflight.podUid, selectorSha256: input.roles.denyOnlyPreflight.selectorSha256, cgroupId: input.roles.denyOnlyPreflight.cgroupId, listeners: [], additivePolicies: [] }, hostFirewall: input.firewall, controllerFirewallGeneration: input.installation.controllerFirewallGeneration, rows, enforcement: { hook: "output", dnatOrder: "post-dnat", statefulReplies: true }, wrongIdentityProbes };
   const forbidden = { schemaVersion: "chaos.network-forbidden/v1", scenarioId: input.scenarioId, securityProfile: input.securityProfile, networkClass: input.networkClass, wrongIdentityProbes, subjectCandidateCount: subjects.length, peerCandidateCount: peers.length, reviewedPorts: ports, universeCardinality, allowlistCardinality: rows.length, rows: forbiddenRows };
   validateVersionedDocument(allowlist, "chaos.network-allowlist/v1"); validateVersionedDocument(forbidden, "chaos.network-forbidden/v1"); return { allowlist, forbidden };

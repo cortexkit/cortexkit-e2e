@@ -9,7 +9,7 @@
     "scenarioId": { "type": "string", "minLength": 1 },
     "securityProfile": { "$ref": "#/definitions/profile" },
     "networkClass": { "$ref": "#/definitions/class" },
-    "wrongIdentityProbes": { "type": "array", "minItems": 7, "maxItems": 7, "items": { "type": "object" } },
+    "wrongIdentityProbes": { "type": "array", "minItems": 13, "maxItems": 13, "items": { "type": "object" } },
     "subjectCandidateCount": { "$ref": "#/definitions/positiveInteger" },
     "peerCandidateCount": { "$ref": "#/definitions/positiveInteger" },
     "reviewedPorts": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "integer", "minimum": 1, "maximum": 65535 } },

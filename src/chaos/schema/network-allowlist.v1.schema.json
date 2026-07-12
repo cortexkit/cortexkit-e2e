@@ -16,7 +16,7 @@
     "controllerFirewallGeneration": { "$ref": "#/definitions/positiveInteger" },
     "rows": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/row" } },
     "enforcement": { "type": "object", "additionalProperties": false, "required": ["hook", "dnatOrder", "statefulReplies"], "properties": { "hook": { "const": "output" }, "dnatOrder": { "const": "post-dnat" }, "statefulReplies": { "const": true } } },
-    "wrongIdentityProbes": { "type": "array", "minItems": 7, "maxItems": 7, "items": { "type": "object", "additionalProperties": false, "required": ["id", "candidate", "expectedResult"], "properties": { "id": { "enum": ["wrong-pod", "wrong-host", "wrong-selector", "wrong-cgroup", "wrong-service", "wrong-endpoint-slice", "stale-firewall-generation"] }, "candidate": {}, "expectedResult": { "const": "FORBIDDEN" } } } }
+    "wrongIdentityProbes": { "type": "array", "minItems": 13, "maxItems": 13, "items": { "type": "object", "additionalProperties": false, "required": ["id", "candidate", "expectedResult"], "properties": { "id": { "enum": ["controller-wrong-pod-uid", "controller-wrong-pod-ip", "controller-wrong-selector", "controller-wrong-cgroup", "controller-stale-firewall-generation", "external-runner-wrong-spki", "external-runner-wrong-prefix", "external-runner-wrong-cgroup", "controller-service-wrong-uid", "controller-service-wrong-cluster-ip", "controller-service-wrong-selector", "controller-service-wrong-endpoint-slice-uid", "controller-service-wrong-endpoint-slice-ips"] }, "candidate": {}, "expectedResult": { "const": "FORBIDDEN" } } } }
   },
   "definitions": {
     "profile": { "enum": ["process-deterministic", "storage-deterministic", "platform-real"] },
