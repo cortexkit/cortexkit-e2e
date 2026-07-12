@@ -11,11 +11,13 @@ import {
   isTerminalProcessState,
   openProcessHandle,
   readProcessState,
+  sameExecutableFileMetadata,
   signalHandle,
   signalStoppedHandle,
   verifyStoppedProcess,
   waitForDead,
   waitForStopped,
+  type ExecutableFileMetadata,
   type ProcessHandle,
 } from "../../src/chaos/linux-process.js";
 
@@ -99,6 +101,22 @@ afterEach(async () => {
     }
   }
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+describe("process executable identity", () => {
+  test("compares every stable FD metadata field", () => {
+    const metadata: ExecutableFileMetadata = {
+      device: "1",
+      inode: "2",
+      size: "3",
+      modifiedNanoseconds: "4",
+      changedNanoseconds: "5",
+    };
+    expect(sameExecutableFileMetadata(metadata, { ...metadata })).toBe(true);
+    for (const field of Object.keys(metadata) as Array<keyof ExecutableFileMetadata>) {
+      expect(sameExecutableFileMetadata(metadata, { ...metadata, [field]: `${metadata[field]}0` })).toBe(false);
+    }
+  });
 });
 
 describe.if(process.platform === "linux")("Linux InjectionGuard", () => {

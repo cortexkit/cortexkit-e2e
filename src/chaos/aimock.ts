@@ -14,6 +14,7 @@ import {
 } from "./durable.js";
 import {
   isProcessDeathProof,
+  MAX_PROCESS_EXECUTABLE_BYTES,
   type ProcessDeathProof,
   type ProcessIdentity,
 } from "./linux-process.js";
@@ -126,6 +127,58 @@ function hasPromptWithoutToolResult(raw: Buffer, marker: string): boolean {
   } catch {
     return false;
   }
+}
+
+const PROCESS_IDENTITY_KEYS = [
+  "executable",
+  "executableDevice",
+  "executableInode",
+  "executableSha256",
+  "executableSize",
+  "pid",
+  "startTicks",
+] as const;
+const MAX_U64 = 18_446_744_073_709_551_615n;
+const MAX_EXECUTABLE_DISPLAY_PATH_BYTES = 4_096 + Buffer.byteLength(" (deleted)", "utf8");
+
+function isCanonicalUnsigned(value: unknown, allowZero: boolean): value is string {
+  if (typeof value !== "string" || !/^(0|[1-9]\d*)$/.test(value) || value.length > 20) return false;
+  const parsed = BigInt(value);
+  return parsed <= MAX_U64 && (allowZero || parsed > 0n);
+}
+
+function parseProcessIdentity(value: unknown, recordSequence: number): ProcessIdentity | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`invalid expectedTarget at journal record ${recordSequence}`);
+  }
+  const candidate = value as Record<string, unknown>;
+  const keys = Object.keys(candidate).sort();
+  if (canonicalJson(keys) !== canonicalJson([...PROCESS_IDENTITY_KEYS].sort())) {
+    throw new Error(`incomplete expectedTarget at journal record ${recordSequence}`);
+  }
+  const pathBytes = typeof candidate.executable === "string" ? Buffer.byteLength(candidate.executable, "utf8") : 0;
+  if (
+    !Number.isSafeInteger(candidate.pid) ||
+    (candidate.pid as number) <= 0 ||
+    (candidate.pid as number) > 2_147_483_647 ||
+    !isCanonicalUnsigned(candidate.startTicks, false) ||
+    !isCanonicalUnsigned(candidate.executableDevice, true) ||
+    !isCanonicalUnsigned(candidate.executableInode, false) ||
+    !Number.isSafeInteger(candidate.executableSize) ||
+    (candidate.executableSize as number) < 0 ||
+    (candidate.executableSize as number) > MAX_PROCESS_EXECUTABLE_BYTES ||
+    typeof candidate.executable !== "string" ||
+    !candidate.executable.startsWith("/") ||
+    pathBytes === 0 ||
+    pathBytes > MAX_EXECUTABLE_DISPLAY_PATH_BYTES ||
+    candidate.executable.includes("\0") ||
+    typeof candidate.executableSha256 !== "string" ||
+    !/^[a-f0-9]{64}$/.test(candidate.executableSha256)
+  ) {
+    throw new Error(`invalid expectedTarget at journal record ${recordSequence}`);
+  }
+  return candidate as unknown as ProcessIdentity;
 }
 
 function sameIdentity(left: ProcessIdentity, right: ProcessIdentity): boolean {
@@ -286,7 +339,7 @@ export class ChaosAimock {
           actionId,
           episode: episodeNumber as number,
           promptMarker,
-          expectedTarget: record.expectedTarget as ProcessIdentity | undefined,
+          expectedTarget: parseProcessIdentity(record.expectedTarget, record.seq),
         };
         const expectedDigest = sha256(canonicalJson({ actionId, episode: episodeNumber, promptMarker }));
         if (digest !== expectedDigest || record.previous !== undefined) {
@@ -300,9 +353,10 @@ export class ChaosAimock {
       if (record.previous !== existing.state || !ALLOWED_TRANSITIONS[existing.state].includes(state)) {
         throw new Error(`illegal replay transition ${String(record.previous)} -> ${state} at record ${record.seq}`);
       }
+      const replayedTarget = parseProcessIdentity(record.expectedTarget, record.seq);
       if (
         digest !== existing.actionIdentityDigest ||
-        canonicalJson(record.expectedTarget ?? null) !== canonicalJson(existing.spec.expectedTarget ?? null)
+        canonicalJson(replayedTarget ?? null) !== canonicalJson(existing.spec.expectedTarget ?? null)
       ) {
         throw new Error(`episode identity drift at journal record ${record.seq}`);
       }
@@ -321,12 +375,32 @@ export class ChaosAimock {
       if (state === "Held") existing.resolveHeld();
     }
 
-    for (const episode of this.episodes) {
-      if (episode.state === "DeliveryStarted") {
-        this.transition(episode, "DeliveryAmbiguous", { reason: "startup recovery after orphan delivery" });
-      }
+    for (const episode of this.episodes) this.recoverEpisode(episode);
+    const nonterminal = this.episodes.find((episode) => !TERMINAL_STATES.has(episode.state));
+    if (nonterminal) {
+      throw new Error(
+        `startup recovery left episode ${nonterminal.spec.actionId}/${nonterminal.spec.episode} in ${nonterminal.state}`,
+      );
     }
     this.restoreTrafficOrdinals(this.providerTraffic.records());
+  }
+
+  private recoverEpisode(episode: Episode): void {
+    const reason = "startup recovery after orphan nonterminal episode";
+    if (episode.state === "Armed" || episode.state === "Matched" || episode.state === "HandlerEntered") {
+      this.transition(episode, "Disarmed", { reason });
+    } else if (episode.state === "Held") {
+      this.transition(episode, "AbortAuthorized", { reason });
+      this.transition(episode, "AbortedBeforeDelivery", { reason });
+    } else if (episode.state === "AbortAuthorized") {
+      this.transition(episode, "AbortedBeforeDelivery", { reason });
+    } else if (episode.state === "AbandonAuthorized") {
+      this.transition(episode, "Abandoned", { reason });
+    } else if (episode.state === "Released") {
+      this.transition(episode, "DeliveryFailedBeforeStart", { reason });
+    } else if (episode.state === "DeliveryStarted") {
+      this.transition(episode, "DeliveryAmbiguous", { reason });
+    }
   }
 
   private restoreTrafficOrdinals(records: JournalRecord[]): void {

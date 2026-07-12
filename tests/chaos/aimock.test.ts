@@ -45,7 +45,12 @@ async function start(marker: string): Promise<{ root: string; mock: ChaosAimock 
   return { root, mock };
 }
 
-function appendEpisodeHistory(root: string, marker: string, states: Array<[string, string | undefined]>): void {
+function appendEpisodeHistory(
+  root: string,
+  marker: string,
+  states: Array<[string, string | undefined]>,
+  expectedTarget?: unknown,
+): void {
   const actionId = "replayed-action";
   const episode = 0;
   const actionIdentityDigest = sha256(canonicalJson({ actionId, episode, promptMarker: marker }));
@@ -58,6 +63,7 @@ function appendEpisodeHistory(root: string, marker: string, states: Array<[strin
       actionIdentityDigest,
       previous,
       requestDigest: kind === "Armed" ? undefined : "request-digest",
+      expectedTarget,
     });
   }
   journal.close();
@@ -86,30 +92,138 @@ describe("chaos aimock", () => {
     );
   });
 
-  test("durably closes an orphan DeliveryStarted before accepting traffic", async () => {
-    const marker = "orphan-marker";
-    const root = freshRoot();
-    appendEpisodeHistory(root, marker, [
-      ["Armed", undefined],
-      ["Matched", "Armed"],
-      ["HandlerEntered", "Matched"],
-      ["Held", "HandlerEntered"],
-      ["Released", "Held"],
-      ["DeliveryStarted", "Released"],
+  test("terminalizes every legal orphan once before bind and permits the next episode", async () => {
+    const cases: Array<{
+      orphan: string;
+      terminal: string;
+      history: Array<[string, string | undefined]>;
+    }> = [
+      { orphan: "Armed", terminal: "Disarmed", history: [["Armed", undefined]] },
+      {
+        orphan: "Matched",
+        terminal: "Disarmed",
+        history: [["Armed", undefined], ["Matched", "Armed"]],
+      },
+      {
+        orphan: "HandlerEntered",
+        terminal: "Disarmed",
+        history: [["Armed", undefined], ["Matched", "Armed"], ["HandlerEntered", "Matched"]],
+      },
+      {
+        orphan: "Held",
+        terminal: "AbortedBeforeDelivery",
+        history: [
+          ["Armed", undefined],
+          ["Matched", "Armed"],
+          ["HandlerEntered", "Matched"],
+          ["Held", "HandlerEntered"],
+        ],
+      },
+      {
+        orphan: "AbortAuthorized",
+        terminal: "AbortedBeforeDelivery",
+        history: [
+          ["Armed", undefined],
+          ["Matched", "Armed"],
+          ["HandlerEntered", "Matched"],
+          ["Held", "HandlerEntered"],
+          ["AbortAuthorized", "Held"],
+        ],
+      },
+      {
+        orphan: "AbandonAuthorized",
+        terminal: "Abandoned",
+        history: [
+          ["Armed", undefined],
+          ["Matched", "Armed"],
+          ["HandlerEntered", "Matched"],
+          ["Held", "HandlerEntered"],
+          ["AbandonAuthorized", "Held"],
+        ],
+      },
+      {
+        orphan: "Released",
+        terminal: "DeliveryFailedBeforeStart",
+        history: [
+          ["Armed", undefined],
+          ["Matched", "Armed"],
+          ["HandlerEntered", "Matched"],
+          ["Held", "HandlerEntered"],
+          ["Released", "Held"],
+        ],
+      },
+      {
+        orphan: "DeliveryStarted",
+        terminal: "DeliveryAmbiguous",
+        history: [
+          ["Armed", undefined],
+          ["Matched", "Armed"],
+          ["HandlerEntered", "Matched"],
+          ["Held", "HandlerEntered"],
+          ["Released", "Held"],
+          ["DeliveryStarted", "Released"],
+        ],
+      },
+    ];
+    const terminalKinds = new Set([
+      "DeliveryComplete",
+      "Abandoned",
+      "AbortedBeforeDelivery",
+      "DeliveryAmbiguous",
+      "DeliveryFailedBeforeStart",
+      "Disarmed",
     ]);
 
-    const mock = await ChaosAimock.start(root, marker, "/tmp/input.json");
-    mocks.push(mock);
-    expect(mock.state("replayed-action", 0)).toMatchObject({ state: "DeliveryAmbiguous" });
-    const beforeTraffic = DurableJournal.read(join(root, "aimock", "aimock-episodes.jsonl"));
-    expect(beforeTraffic.at(-1)).toMatchObject({ kind: "DeliveryAmbiguous", previous: "DeliveryStarted" });
+    for (const entry of cases) {
+      const marker = `orphan-${entry.orphan}`;
+      const root = freshRoot();
+      appendEpisodeHistory(root, marker, entry.history);
+      const mock = await ChaosAimock.start(root, marker, "/tmp/input.json");
+      mocks.push(mock);
+      expect(mock.state("replayed-action", 0)).toMatchObject({ state: entry.terminal });
+      const recovered = DurableJournal.read(join(root, "aimock", "aimock-episodes.jsonl"));
+      const recoveryTerminals = recovered.filter(
+        (record) => record.actionId === "replayed-action" && terminalKinds.has(record.kind),
+      );
+      expect(recoveryTerminals).toHaveLength(1);
+      expect(recoveryTerminals[0]).toMatchObject({ kind: entry.terminal });
+      expect(recovered.some((record) => record.kind === "DeliveryComplete")).toBe(false);
+      await mock.stop();
 
-    const response = await post(mock, marker);
-    expect(response.status).toBe(409);
-    const states = DurableJournal.read(join(root, "aimock", "aimock-episodes.jsonl"));
-    expect(states.filter((record) => record.kind === "DeliveryStarted")).toHaveLength(1);
-    expect(states.filter((record) => record.kind === "DeliveryAmbiguous")).toHaveLength(1);
-    expect(states.filter((record) => record.kind === "DeliveryComplete")).toHaveLength(0);
+      const restarted = await ChaosAimock.start(root, marker, "/tmp/input.json");
+      mocks.push(restarted);
+      const replayedAgain = DurableJournal.read(join(root, "aimock", "aimock-episodes.jsonl"));
+      expect(
+        replayedAgain.filter((record) => record.actionId === "replayed-action" && terminalKinds.has(record.kind)),
+      ).toHaveLength(1);
+      restarted.arm({ actionId: "rearmed-action", episode: 1, promptMarker: marker });
+      expect(restarted.state("rearmed-action", 1)).toMatchObject({ state: "Armed" });
+      await restarted.stop();
+    }
+  });
+
+  test("validates complete canonical replay target identities and rejects partial targets", async () => {
+    const target = {
+      pid: 42,
+      startTicks: "123",
+      executable: "/tmp/runner (deleted)",
+      executableDevice: "0",
+      executableInode: "456",
+      executableSize: 1_024,
+      executableSha256: "a".repeat(64),
+    };
+    const validRoot = freshRoot();
+    appendEpisodeHistory(validRoot, "valid-target", [["Armed", undefined]], target);
+    const valid = await ChaosAimock.start(validRoot, "valid-target", "/tmp/input.json");
+    mocks.push(valid);
+    expect(valid.state("replayed-action", 0)).toMatchObject({ state: "Disarmed", expectedTarget: target });
+
+    const malformedRoot = freshRoot();
+    const { executableInode: _, ...partialTarget } = target;
+    appendEpisodeHistory(malformedRoot, "partial-target", [["Armed", undefined]], partialTarget);
+    await expect(ChaosAimock.start(malformedRoot, "partial-target", "/tmp/input.json")).rejects.toThrow(
+      "incomplete expectedTarget",
+    );
   });
 
   test("rejects duplicate and illegal durable histories", async () => {

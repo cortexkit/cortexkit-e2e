@@ -1,5 +1,14 @@
 import { createHash } from "node:crypto";
-import { closeSync, fstatSync, openSync, readFileSync, readlinkSync, readdirSync, readSync } from "node:fs";
+import {
+  closeSync,
+  fstatSync,
+  openSync,
+  readFileSync,
+  readlinkSync,
+  readdirSync,
+  readSync,
+  type BigIntStats,
+} from "node:fs";
 
 import { dlopen, FFIType, read, type Pointer } from "bun:ffi";
 
@@ -25,6 +34,35 @@ const stoppedProcessBrand: unique symbol = Symbol("StoppedProcessHandle");
 
 /** Process executables larger than this reviewed ceiling are rejected instead of hashing without bound. */
 export const MAX_PROCESS_EXECUTABLE_BYTES = 512 * 1024 * 1024;
+
+export interface ExecutableFileMetadata {
+  device: string;
+  inode: string;
+  size: string;
+  modifiedNanoseconds: string;
+  changedNanoseconds: string;
+}
+
+function executableFileMetadata(stat: BigIntStats): ExecutableFileMetadata {
+  return {
+    device: stat.dev.toString(),
+    inode: stat.ino.toString(),
+    size: stat.size.toString(),
+    modifiedNanoseconds: stat.mtimeNs.toString(),
+    changedNanoseconds: stat.ctimeNs.toString(),
+  };
+}
+
+export function sameExecutableFileMetadata(
+  left: ExecutableFileMetadata,
+  right: ExecutableFileMetadata,
+): boolean {
+  return left.device === right.device &&
+    left.inode === right.inode &&
+    left.size === right.size &&
+    left.modifiedNanoseconds === right.modifiedNanoseconds &&
+    left.changedNanoseconds === right.changedNanoseconds;
+}
 
 export interface ProcessDeathProof {
   readonly identity: ProcessIdentity;
@@ -110,15 +148,15 @@ function readExecutableIdentity(pid: number, startTicks: string): ProcessIdentit
   const procPath = `/proc/${pid}/exe`;
   const descriptor = openSync(procPath, "r");
   try {
-    const stat = fstatSync(descriptor, { bigint: true });
-    if (!stat.isFile()) throw new Error(`process ${pid} executable is not a regular file`);
-    if (stat.size < 0n || stat.size > BigInt(MAX_PROCESS_EXECUTABLE_BYTES)) {
+    const before = fstatSync(descriptor, { bigint: true });
+    if (!before.isFile()) throw new Error(`process ${pid} executable is not a regular file`);
+    if (before.size < 0n || before.size > BigInt(MAX_PROCESS_EXECUTABLE_BYTES)) {
       throw new Error(
-        `process ${pid} executable size ${stat.size} exceeds ${MAX_PROCESS_EXECUTABLE_BYTES}-byte identity cap`,
+        `process ${pid} executable size ${before.size} exceeds ${MAX_PROCESS_EXECUTABLE_BYTES}-byte identity cap`,
       );
     }
 
-    const size = Number(stat.size);
+    const size = Number(before.size);
     const hash = createHash("sha256");
     const buffer = Buffer.allocUnsafe(64 * 1024);
     let offset = 0;
@@ -135,13 +173,18 @@ function readExecutableIdentity(pid: number, startTicks: string): ProcessIdentit
     } catch {
       // The proc FD identity remains authoritative when the display-only link cannot be read.
     }
+    const after = fstatSync(descriptor, { bigint: true });
+    if (!after.isFile() || !sameExecutableFileMetadata(executableFileMetadata(before), executableFileMetadata(after))) {
+      throw new Error(`process ${pid} executable metadata changed while hashing`);
+    }
+
     return {
       pid,
       startTicks,
       executable,
-      executableDevice: stat.dev.toString(),
-      executableInode: stat.ino.toString(),
-      executableSize: size,
+      executableDevice: after.dev.toString(),
+      executableInode: after.ino.toString(),
+      executableSize: Number(after.size),
       executableSha256: hash.digest("hex"),
     };
   } finally {
