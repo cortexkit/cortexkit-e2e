@@ -9,6 +9,8 @@ import { canonicalJson } from "../../src/chaos/durable.js";
 import {
   compileArtifactManifest,
   extractDeterministicReleaseBundle,
+  inspectVerifiedGitHubRelease,
+  inspectVerifiedReleaseManifest,
   measureRuntimeArtifacts,
   verifyCampaignProvenanceAdmission,
   retrieveVerifiedGitHubRelease,
@@ -125,7 +127,7 @@ function fixture(memberOverrides: Record<string, Uint8Array> = {}): Fixture {
 function minimalNetworkBytes(): { input: Buffer; allowlist: Buffer; forbidden: Buffer } {
   const role = (name: string, octet: number) => ({ podUid: `${name}-uid`, podIp: `10.42.0.${octet}`, cgroupId: `${name}-cgroup`, selectorSha256: sha256(Buffer.from(name)) });
   const roles = { controller: role("controller", 2), effectExecutor: role("executor", 3), chaosAimock: role("aimock", 4), stackA: role("stack-a", 5), stackB: role("stack-b", 6), denyOnlyPreflight: role("preflight", 7) };
-  const service = (name: string, port: number, target: typeof roles.controller) => ({ name, uid: `${name}-uid`, clusterIp: `10.43.0.${port % 250}`, headless: false, selectorSha256: target.selectorSha256, endpointSliceUid: `${name}-slice`, targetPodUids: [target.podUid], port });
+  const service = (name: string, port: number, target: typeof roles.controller) => ({ name, uid: `${name}-uid`, clusterIp: `10.43.0.${port % 250}`, headless: false, selectorSha256: target.selectorSha256, endpointSliceUid: `${name}-slice`, endpointIps: [target.podIp], targetPodUids: [target.podUid], port });
   const input = { schemaVersion: "chaos.network-compiler-input/v1", scenarioId: "C01", securityProfile: "process-deterministic", networkClass: "aimock-only", namespace: { name: "chaos", uid: "namespace", defaultDenyIngressPolicyUid: "deny-in", defaultDenyEgressPolicyUid: "deny-out" }, installation: { denyOnlyPreflightProven: true, order: ["namespace", "default-denies", "services", "role-policies", "clusterips-bound", "host-firewall", "harness-pods"], controllerFirewallGeneration: 2 }, roles, runner: { hostPrefix: "192.0.2.1/32", cgroupId: "runner-cgroup", spkiSha256: HASH }, hostWitness: { hostPrefix: "192.0.2.2/32", cgroupId: "witness-cgroup", spkiSha256: "b".repeat(64) }, apiServer: { hostPrefix: "192.0.2.3/32", port: 6443 }, dns: { namespaceUid: "kube-system", serviceUid: "dns-service", clusterIp: "10.43.0.10", endpointSliceUid: "dns-slice", endpointIps: ["10.42.0.10"], selectorSha256: "c".repeat(64) }, services: { controller: service("chaos-controller-control", 7443, roles.controller), effectExecutor: service("effect-executor", 7444, roles.effectExecutor), aimockControl: service("chaos-aimock-control", 7445, roles.chaosAimock), aimockData: service("chaos-aimock-data", 8080, roles.chaosAimock) }, providerEndpoints: [], wrongIdentities: { pod: role("wrong", 99), host: { hostPrefix: "198.51.100.1/32", cgroupId: "wrong-host", spkiSha256: "d".repeat(64) }, staleFirewallGeneration: 1 }, firewall: { nodeOriginBaselineRuleId: "base", runnerExceptionsRuleId: "runner", hostWitnessIngressRuleId: "witness", identityMatch: "cgroup-v2" } };
   const capabilities = validateCapabilityManifest(loadVersionedFile("chaos/capabilities.yaml"));
   const compiled = compileNetworkContract(input, capabilities);
@@ -136,9 +138,11 @@ afterEach(() => { for (const path of roots.splice(0)) rmSync(path, { recursive: 
 
 describe("acyclic release authority", () => {
   test("joins retained API bytes, exact archive, every fixed member, and release manifest", async () => {
-    const item = fixture(); const verifiedGitHub = await retrieve(item); const extracted = extractDeterministicReleaseBundle(item.archive, item.policy); const released = verifyReleaseManifest(item.archive, verifiedGitHub, item.policy);
-    expect(released.memberSha256[item.policy.archiveMembers.hostWitnessBundle]).toBe(sha256(CONTENT.hostWitness));
-    expect(released.manifest.schemaVersion).toBe("chaos.release-manifest/v1");
+    const item = fixture(); const verifiedGitHub = await retrieve(item); const extracted = extractDeterministicReleaseBundle(item.archive, item.policy); const released = verifyReleaseManifest(item.archive, verifiedGitHub, item.policy); const inspection = inspectVerifiedReleaseManifest(released);
+    expect(inspection.memberSha256[item.policy.archiveMembers.hostWitnessBundle]).toBe(sha256(CONTENT.hostWitness));
+    expect(inspection.manifest.schemaVersion).toBe("chaos.release-manifest/v1");
+    (inspection.manifest.runtimeImage as Record<string, unknown>).manifestDigest = "sha256:mutated"; inspection.manifestBytes[0] = 0; expect((inspectVerifiedReleaseManifest(released).manifest.runtimeImage as Record<string, unknown>).manifestDigest).not.toBe("sha256:mutated");
+    const githubInspection = inspectVerifiedGitHubRelease(verifiedGitHub); githubInspection.evidence.headSha = "f".repeat(40); expect(inspectVerifiedGitHubRelease(verifiedGitHub).evidence.headSha).toBe(HEAD);
   });
 
   test("rejects wrong run/attempt/approval/deployment/status/artifact retained REST responses", async () => {
@@ -205,7 +209,7 @@ describe("artifact compiler and campaign admission", () => {
     const item = fixture(); const verifiedGitHub = await retrieve(item); const extracted = extractDeterministicReleaseBundle(item.archive, item.policy); const released = verifyReleaseManifest(item.archive, verifiedGitHub, item.policy); const githubEvidenceBytes = jsonBytes(item.evidence); const networks = minimalNetworkBytes();
     const key = signingKey(); const signerSpki = createPublicKey(key).export({ format: "der", type: "spki" }); const caSpki = Buffer.from("campaign-ca-spki");
     const position = (sequence: number) => ({ sourceId: "runner-authority", fileId: "active.wal", executorTerm: 1, sequence, offset: 0, recordSha256: String(sequence).repeat(64).slice(0, 64) });
-    const marker = { schemaVersion: "chaos.active-campaign-marker/v1", campaignId: "campaign-1", hostLease: { leaseId: "host-lease", hostIncarnation: "host-1", rootGeneration: 1, exclusive: true, acquiredPosition: position(1) }, campaignCaSpkiBase64: caSpki.toString("base64"), campaignCaSpkiSha256: sha256(caSpki), admissionSignerKeyId: "admission-campaign-1", admissionSignerSpkiBase64: signerSpki.toString("base64"), admissionSignerSpkiSha256: sha256(signerSpki), releaseManifestSha256: sha256(released.manifestBytes), runtimeImagePolicySha256: sha256(item.policyBytes), releaseIdentity: { repository: item.policy.release.repository, runId: 42, runAttempt: 1, headSha: HEAD, headRef: item.policy.release.allowedHeadRefs[0] }, campaignCaCreatedPosition: position(2), admissionSignerCreatedPosition: position(3), capabilityEvaluationPosition: position(4), networkCompilationPosition: position(5), admissionPosition: position(6) };
+    const marker = { schemaVersion: "chaos.active-campaign-marker/v1", campaignId: "campaign-1", hostLease: { leaseId: "host-lease", hostIncarnation: "host-1", rootGeneration: 1, exclusive: true, acquiredPosition: position(1) }, campaignCaSpkiBase64: caSpki.toString("base64"), campaignCaSpkiSha256: sha256(caSpki), admissionSignerKeyId: "admission-campaign-1", admissionSignerSpkiBase64: signerSpki.toString("base64"), admissionSignerSpkiSha256: sha256(signerSpki), releaseManifestSha256: sha256(inspectVerifiedReleaseManifest(released).manifestBytes), runtimeImagePolicySha256: sha256(item.policyBytes), releaseIdentity: { repository: item.policy.release.repository, runId: 42, runAttempt: 1, headSha: HEAD, headRef: item.policy.release.allowedHeadRefs[0] }, campaignCaCreatedPosition: position(2), admissionSignerCreatedPosition: position(3), capabilityEvaluationPosition: position(4), networkCompilationPosition: position(5), admissionPosition: position(6) };
     const missingLease = structuredClone(marker) as Record<string, unknown>; delete missingLease.hostLease; expect(() => validateActiveCampaignMarkerBytes(jsonBytes(missingLease))).toThrow("hostLease");
     const signerAfterCapability = structuredClone(marker); signerAfterCapability.admissionSignerCreatedPosition = position(5); expect(() => validateActiveCampaignMarkerBytes(jsonBytes(signerAfterCapability))).toThrow("created before");
     const activeCampaign = marker as unknown as CampaignAdmissionBindings["activeCampaign"];

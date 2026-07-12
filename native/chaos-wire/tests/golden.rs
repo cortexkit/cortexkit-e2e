@@ -129,7 +129,7 @@ fn signed_action_envelope_with_payload_size(payload_size: usize) -> Vec<u8> {
 fn verifies_and_dispatches_exact_payload_bytes_from_shared_golden_fixture() {
     let bytes = fs::read(fixture("signed-envelope.valid.json")).expect("read valid fixture");
     let validated = parse_signed_envelope(&bytes, &trusted_keyring()).expect("validate envelope");
-    match validated.payload {
+    match validated.payload() {
         ValidatedPayload::ActionIdentity(payload) => {
             assert_eq!(payload.schema_version, "chaos.action-identity/v1");
             assert_eq!(payload.action_id, "action-001");
@@ -145,7 +145,7 @@ fn derives_receiver_role_and_identity_from_signed_payload() {
         .expect("read receiver fixture");
     let validated =
         parse_signed_envelope(&bytes, &trusted_keyring()).expect("verify receiver fixture");
-    match validated.payload {
+    match validated.payload() {
         ValidatedPayload::ReceiverAttestation(payload) => {
             assert_eq!(payload.receiver_role, chaos_wire::SignerRole::Agent);
             assert_eq!(payload.receiver_id, "agent-1");
@@ -162,7 +162,7 @@ fn verifies_nested_host_witness_under_disjoint_role() {
     .expect("read generation response fixture");
     let validated = parse_signed_envelope(&bytes, &trusted_keyring())
         .expect("verify generation response and host witness");
-    let witness = validated.host_witness.expect("validated host witness");
+    let witness = validated.host_witness().expect("validated host witness");
     assert_eq!(witness.schema_version, "chaos.host-witness/v1");
     assert!(witness.canonical_container_id.starts_with("containerd://"));
 }
@@ -177,7 +177,7 @@ fn enforces_shared_generation_grant_lifecycle() {
         &trusted_keyring(),
     )
     .expect("grant response");
-    let response = match envelope.payload {
+    let response = match envelope.payload() {
         ValidatedPayload::GenerationGrantResponse(value) => value,
         _ => panic!("wrong payload"),
     };
@@ -185,7 +185,7 @@ fn enforces_shared_generation_grant_lifecycle() {
         &fs::read(fixture("generation-grant-lifecycle.valid.json")).expect("lifecycle fixture"),
     )
     .expect("lifecycle");
-    validate_generation_grant_response_lifecycle(&response, &lifecycle)
+    validate_generation_grant_response_lifecycle(response, &lifecycle)
         .expect("valid authorized lifecycle");
     let adverse: Vec<Value> = serde_json::from_slice(
         &fs::read(fixture("generation-grant-lifecycle.adverse.json"))
@@ -194,7 +194,7 @@ fn enforces_shared_generation_grant_lifecycle() {
     .expect("adverse lifecycle");
     for case in adverse {
         assert!(
-            validate_generation_grant_response_lifecycle(&response, &case["lifecycle"]).is_err()
+            validate_generation_grant_response_lifecycle(response, &case["lifecycle"]).is_err()
         );
     }
 }

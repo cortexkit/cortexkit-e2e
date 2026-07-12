@@ -7,7 +7,7 @@ const capabilities = validateCapabilityManifest(loadVersionedFile("chaos/capabil
 const HASH = "a".repeat(64);
 
 function role(name: string) { const ordinal = ({ controller: 1, executor: 2, aimock: 3, "stack-a": 4, "stack-b": 5, preflight: 6, wrong: 99 } as Record<string, number>)[name] ?? 100; return { podUid: `${name}-uid`, podIp: `10.42.0.${ordinal}`, cgroupId: `${name}-cgroup`, selectorSha256: ordinal.toString(16).padStart(64, "0") }; }
-function service(name: string, port: number, target: { podUid: string; selectorSha256: string }, headless = false) { return { name, uid: `${name}-uid`, clusterIp: headless ? "None" : `10.43.0.${port % 250}`, headless, selectorSha256: target.selectorSha256, endpointSliceUid: `${name}-slice`, targetPodUids: [target.podUid], port }; }
+function service(name: string, port: number, target: { podUid: string; podIp: string; selectorSha256: string }, headless = false) { return { name, uid: `${name}-uid`, clusterIp: headless ? "None" : `10.43.0.${port % 250}`, headless, selectorSha256: target.selectorSha256, endpointSliceUid: `${name}-slice`, endpointIps: [(target as { podIp?: string }).podIp ?? "10.42.0.250"], targetPodUids: [target.podUid], port }; }
 function input(scenarioId = "C01", securityProfile = "process-deterministic", networkClass = "aimock-only"): Record<string, unknown> {
   const roles = { controller: role("controller"), effectExecutor: role("executor"), chaosAimock: role("aimock"), stackA: role("stack-a"), stackB: role("stack-b"), denyOnlyPreflight: role("preflight") };
   return {
@@ -143,6 +143,8 @@ describe("closed network compiler", () => {
   test("rejects wrong Service/EndpointSlice joins and unknown edges", () => {
     const wrongEndpoint = input(); (((wrongEndpoint.services as Record<string, unknown>).effectExecutor as Record<string, unknown>).targetPodUids as string[])[0] = "wrong-pod"; expect(() => compileNetworkContract(wrongEndpoint, capabilities)).toThrow("Service/EndpointSlice");
     const wrongSelector = input(); ((wrongSelector.services as Record<string, Record<string, unknown>>).effectExecutor!).selectorSha256 = "f".repeat(64); expect(() => compileNetworkContract(wrongSelector, capabilities)).toThrow("selector");
+    const wrongEndpointIp = input(); (((wrongEndpointIp.services as Record<string, unknown>).effectExecutor as Record<string, unknown>).endpointIps as string[])[0] = "10.42.0.250"; expect(() => compileNetworkContract(wrongEndpointIp, capabilities)).toThrow("Service/EndpointSlice");
+    const aliasedPodIp = input(); ((aliasedPodIp.roles as Record<string, Record<string, unknown>>).effectExecutor!).podIp = ((aliasedPodIp.roles as Record<string, Record<string, unknown>>).controller!).podIp; expect(() => compileNetworkContract(aliasedPodIp, capabilities)).toThrow("Pod IPs");
     const extra = compileNetworkContract(input(), capabilities); (extra.allowlist.rows as unknown[]).push({ edge: "unknown" }); expect(() => validateCompiledNetworkContract(input(), capabilities, extra.allowlist, extra.forbidden)).toThrow();
   });
 });

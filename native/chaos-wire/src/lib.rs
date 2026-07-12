@@ -280,10 +280,25 @@ pub enum ValidatedPayload {
 
 #[derive(Debug)]
 pub struct ValidatedEnvelope {
-    pub envelope: SignedControlEnvelope,
-    pub payload_bytes: Vec<u8>,
-    pub payload: ValidatedPayload,
-    pub host_witness: Option<HostWitnessPayload>,
+    envelope: SignedControlEnvelope,
+    payload_bytes: Vec<u8>,
+    payload: ValidatedPayload,
+    host_witness: Option<HostWitnessPayload>,
+}
+
+impl ValidatedEnvelope {
+    pub fn envelope(&self) -> &SignedControlEnvelope {
+        &self.envelope
+    }
+    pub fn payload_bytes(&self) -> &[u8] {
+        &self.payload_bytes
+    }
+    pub fn payload(&self) -> &ValidatedPayload {
+        &self.payload
+    }
+    pub fn host_witness(&self) -> Option<&HostWitnessPayload> {
+        self.host_witness.as_ref()
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

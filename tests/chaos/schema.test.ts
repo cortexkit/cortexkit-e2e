@@ -3,6 +3,7 @@ import { createHash, createPrivateKey, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import {
+  inspectVerifiedSignedEnvelope,
   loadVersionedFile,
   signedEnvelopePreimage,
   validateCampaignLifecycle,
@@ -346,15 +347,16 @@ describe("signed control envelope golden fixtures", () => {
   test("verifies and dispatches the exact signed payload bytes to their strict schema", () => {
     const envelope = JSON.parse(readFileSync("fixtures/chaos-wire/signed-envelope.valid.json", "utf8")) as unknown;
     const trustedKeyring = JSON.parse(readFileSync("fixtures/chaos-wire/trusted-keyring.valid.json", "utf8")) as TrustedEd25519Keyring;
-    const { payloadBytes, payload } = validateFixtureEnvelope(envelope, trustedKeyring);
+    const { payloadBytes, payload } = inspectVerifiedSignedEnvelope(validateFixtureEnvelope(envelope, trustedKeyring));
     expect(JSON.parse(Buffer.from(payloadBytes).toString("utf8"))).toEqual(payload);
     expect(payload).toMatchObject({ schemaVersion: "chaos.action-identity/v1", actionId: "action-001", target: "broca-module" });
+    const token = validateFixtureEnvelope(envelope, trustedKeyring); const inspection = inspectVerifiedSignedEnvelope(token); (inspection.payload as Record<string, unknown>).actionId = "mutated"; inspection.envelope.keyId = "mutated"; inspection.rawBytes[0] = 0; expect(inspectVerifiedSignedEnvelope(token).payload).toMatchObject({ actionId: "action-001" });
   });
 
   test("derives and binds a receiver signer to its signed role and identity", () => {
     const envelope = JSON.parse(readFileSync("fixtures/chaos-wire/signed-envelope.receiver-attestation.valid.json", "utf8")) as unknown;
     const trustedKeyring = JSON.parse(readFileSync("fixtures/chaos-wire/trusted-keyring.valid.json", "utf8")) as TrustedEd25519Keyring;
-    expect(validateFixtureEnvelope(envelope, trustedKeyring).payload).toMatchObject({
+    expect(inspectVerifiedSignedEnvelope(validateFixtureEnvelope(envelope, trustedKeyring)).payload).toMatchObject({
       schemaVersion: "chaos.receiver-attestation/v1",
       receiverRole: "agent",
       receiverId: "agent-1",
@@ -365,11 +367,10 @@ describe("signed control envelope golden fixtures", () => {
     const keyring = JSON.parse(readFileSync("fixtures/chaos-wire/trusted-keyring.valid.json", "utf8")) as TrustedEd25519Keyring;
     const envelope = JSON.parse(readFileSync("fixtures/chaos-wire/signed-envelope.generation-grant-response.valid.json", "utf8")) as unknown;
     const verifiedGrantEnvelope = validateFixtureEnvelope(envelope, keyring);
-    const response = verifiedGrantEnvelope.payload;
+    const response = inspectVerifiedSignedEnvelope(verifiedGrantEnvelope).payload;
     const lifecycle = JSON.parse(readFileSync("fixtures/chaos-wire/generation-grant-lifecycle.valid.json", "utf8")) as unknown;
     expect(() => validateGenerationGrantResponseLifecycle(response, lifecycle)).not.toThrow();
-    const consumed = verifyGrantConsumed(verifiedGrantEnvelope, lifecycle); expect(consumed.rawEnvelopeSha256).toBe(verifiedGrantEnvelope.rawSha256);
-    expect(() => validateSpawnLeaseEligibility(consumed, verifiedGrantEnvelope, lifecycle, {} as unknown as Parameters<typeof validateSpawnLeaseEligibility>[3])).toThrow("raw-byte-verified host-witness");
+    expect(() => verifyGrantConsumed(verifiedGrantEnvelope, lifecycle as unknown as Parameters<typeof verifyGrantConsumed>[1])).toThrow("native verified durable lifecycle");
     const adverse = JSON.parse(readFileSync("fixtures/chaos-wire/generation-grant-lifecycle.adverse.json", "utf8")) as Array<{ lifecycle: unknown }>;
     for (const fixture of adverse) expect(() => validateGenerationGrantLifecycle(fixture.lifecycle)).toThrow();
   });
@@ -377,7 +378,7 @@ describe("signed control envelope golden fixtures", () => {
   test("verifies the nested host witness under the disjoint host-witness key role", () => {
     const envelope = JSON.parse(readFileSync("fixtures/chaos-wire/signed-envelope.generation-grant-response.valid.json", "utf8")) as unknown;
     const trustedKeyring = JSON.parse(readFileSync("fixtures/chaos-wire/trusted-keyring.valid.json", "utf8")) as TrustedEd25519Keyring;
-    const validated = validateFixtureEnvelope(envelope, trustedKeyring);
+    const validated = inspectVerifiedSignedEnvelope(validateFixtureEnvelope(envelope, trustedKeyring));
     expect(validated.payload).toMatchObject({ schemaVersion: "chaos.generation-grant-response/v1", grantId: "grant-1" });
     expect(validated.hostWitness).toMatchObject({ schemaVersion: "chaos.host-witness/v1", canonicalContainerId: `containerd://${"a".repeat(64)}` });
   });
@@ -388,7 +389,7 @@ describe("signed control envelope golden fixtures", () => {
       maxAccepted: unknown;
       rejected: Array<{ name: string; errorContains: string; envelope: unknown }>;
     };
-    expect(validateFixtureEnvelope(fixture.maxAccepted, fixture.trustedKeyring).payload).toMatchObject({ executorTerm: 9_007_199_254_740_991 });
+    expect(inspectVerifiedSignedEnvelope(validateFixtureEnvelope(fixture.maxAccepted, fixture.trustedKeyring)).payload).toMatchObject({ executorTerm: 9_007_199_254_740_991 });
     for (const rejected of fixture.rejected) {
       expect(() => validateFixtureEnvelope(rejected.envelope, fixture.trustedKeyring), rejected.name).toThrow(rejected.errorContains);
     }
@@ -400,14 +401,14 @@ describe("signed control envelope golden fixtures", () => {
       firstRejectedDecodedPayloadBytes: number;
     };
     const trustedKeyring = JSON.parse(readFileSync("fixtures/chaos-wire/trusted-keyring.valid.json", "utf8")) as TrustedEd25519Keyring;
-    expect(validateFixtureEnvelope(signedActionEnvelopeWithPayloadSize(limits.maxDecodedPayloadBytes), trustedKeyring).payload).toMatchObject({ actionId: "action-size" });
+    expect(inspectVerifiedSignedEnvelope(validateFixtureEnvelope(signedActionEnvelopeWithPayloadSize(limits.maxDecodedPayloadBytes), trustedKeyring)).payload).toMatchObject({ actionId: "action-size" });
     expect(() => validateFixtureEnvelope(signedActionEnvelopeWithPayloadSize(limits.firstRejectedDecodedPayloadBytes), trustedKeyring)).toThrow("exceeds 1 MiB");
   });
 
   test("enforces shared raw envelope byte and trailing-whitespace boundaries", () => {
     const limits = JSON.parse(readFileSync("fixtures/chaos-wire/raw-envelope-boundaries.json", "utf8")) as { firstRejectedEnvelopeBytes: number; trailingSuffixBase64: string };
     const bytes = readFileSync("fixtures/chaos-wire/signed-envelope.valid.json"); const keyring = JSON.parse(readFileSync("fixtures/chaos-wire/trusted-keyring.valid.json", "utf8")) as TrustedEd25519Keyring;
-    expect(validateSignedEnvelopeBytes(bytes, keyring).payload).toMatchObject({ actionId: "action-001" });
+    expect(inspectVerifiedSignedEnvelope(validateSignedEnvelopeBytes(bytes, keyring)).payload).toMatchObject({ actionId: "action-001" });
     expect(() => validateSignedEnvelopeBytes(Buffer.concat([bytes, Buffer.from(limits.trailingSuffixBase64, "base64")]), keyring)).toThrow("trailing whitespace");
     expect(() => validateSignedEnvelopeBytes(Buffer.alloc(limits.firstRejectedEnvelopeBytes, 0x20), keyring)).toThrow("exceeds");
   });

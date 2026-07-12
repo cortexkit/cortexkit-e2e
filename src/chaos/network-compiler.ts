@@ -10,7 +10,7 @@ const INSTALL_ORDER = ["namespace", "default-denies", "services", "role-policies
 
 interface RoleBinding { podUid: string; podIp: string; cgroupId: string; selectorSha256: string }
 interface HostBinding { hostPrefix: string; cgroupId: string; spkiSha256: string }
-interface ServiceBinding { name: string; uid: string; clusterIp: string; headless: boolean; selectorSha256: string; endpointSliceUid: string; targetPodUids: string[]; port: number }
+interface ServiceBinding { name: string; uid: string; clusterIp: string; headless: boolean; selectorSha256: string; endpointSliceUid: string; endpointIps: string[]; targetPodUids: string[]; port: number }
 interface NetworkInput {
   schemaVersion: "chaos.network-compiler-input/v1";
   scenarioId: string; securityProfile: SecurityProfile; networkClass: NetworkClass;
@@ -34,7 +34,7 @@ interface NetworkRow {
 }
 
 function assertService(service: ServiceBinding, name: string, port: number, target: RoleBinding, headless: boolean): void {
-  if (service.name !== name || service.port !== port || service.headless !== headless || (headless ? service.clusterIp !== "None" : service.clusterIp === "None") || service.selectorSha256 !== target.selectorSha256 || canonicalJson(service.targetPodUids) !== canonicalJson([target.podUid])) {
+  if (service.name !== name || service.port !== port || service.headless !== headless || (headless ? service.clusterIp !== "None" : service.clusterIp === "None") || service.selectorSha256 !== target.selectorSha256 || canonicalJson(service.targetPodUids) !== canonicalJson([target.podUid]) || canonicalJson(service.endpointIps) !== canonicalJson([target.podIp])) {
     throw new Error(`Service/EndpointSlice join for ${name}:${port} does not match exact selector, headless mode, and admitted Pod UID`);
   }
 }
@@ -72,7 +72,7 @@ function compileRows(input: NetworkInput): NetworkRow[] {
       peerSelectorSha256: options.peer?.selectorSha256 ?? options.service?.selectorSha256 ?? options.peerSelectorSha256 ?? null,
       hostPrefix: options.host?.hostPrefix ?? options.hostPrefix ?? null,
       serviceClusterIp: options.service?.clusterIp ?? null,
-      endpointIps: options.endpointIps ?? (options.peer === undefined ? [] : [options.peer.podIp]),
+      endpointIps: options.service?.endpointIps ?? options.endpointIps ?? (options.peer === undefined ? [] : [options.peer.podIp]),
       protocol,
       port,
       serviceUid: options.service?.uid ?? options.serviceUid ?? null,
@@ -119,7 +119,7 @@ function compileRows(input: NetworkInput): NetworkRow[] {
     add("federation-b-egress-a-17443", role("stackB"), "egress", "cortexkit-stack-a", "service-endpoints", input.roles.stackA.podUid, 17443, "TCP", { service: input.services.fedA, peer: input.roles.stackA });
   }
   if (input.networkClass === "free-provider-observe") {
-    for (const stackName of ["stackA", "stackB"] as const) for (const endpoint of input.providerEndpoints) add(`${stackName}-provider-${endpoint.hostPrefix.replace(/[^A-Za-z0-9]/g, "-")}-443`, role(stackName), "egress", "free-provider", "provider-prefix", endpoint.fqdn, 443, "TCP", { hostPrefix: endpoint.hostPrefix });
+    for (const stackName of ["stackA", "stackB"] as const) for (const endpoint of input.providerEndpoints) add(`${stackName}-provider-${endpoint.hostPrefix.replace(/[^A-Za-z0-9]/g, "-")}-443`, role(stackName), "egress", "free-provider", "provider-prefix", endpoint.hostPrefix, 443, "TCP", { hostPrefix: endpoint.hostPrefix });
   }
   return rows;
 }
@@ -132,7 +132,8 @@ export function compileNetworkContract(value: unknown, capabilities: CapabilityM
   for (const binding of [...roleBindings, input.wrongIdentities.pod]) if (isIP(binding.podIp) === 0) throw new Error(`Pod IP is malformed: ${binding.podIp}`);
   unique(roleBindings.map((binding) => binding.podUid), "Pod UIDs"); unique(roleBindings.map((binding) => binding.podIp), "Pod IPs"); unique(roleBindings.map((binding) => binding.cgroupId), "Pod cgroups"); unique(roleBindings.map((binding) => binding.selectorSha256), "Pod selectors");
   const services = Object.values(input.services).filter((service): service is ServiceBinding => service !== undefined); unique(services.map((service) => service.uid), "Service UIDs"); unique(services.map((service) => service.clusterIp).filter((ip) => ip !== "None"), "Service ClusterIPs"); unique(services.map((service) => service.endpointSliceUid), "EndpointSlice UIDs");
-  for (const service of services) if (service.clusterIp !== "None" && isIP(service.clusterIp) === 0) throw new Error(`Service ClusterIP is malformed: ${service.clusterIp}`); for (const ip of input.dns.endpointIps) if (isIP(ip) === 0) throw new Error(`DNS endpoint IP is malformed: ${ip}`);
+  for (const service of services) { if (service.clusterIp !== "None" && isIP(service.clusterIp) === 0) throw new Error(`Service ClusterIP is malformed: ${service.clusterIp}`); for (const ip of service.endpointIps) if (isIP(ip) === 0) throw new Error(`EndpointSlice IP is malformed: ${ip}`); }
+for (const ip of input.dns.endpointIps) if (isIP(ip) === 0) throw new Error(`DNS endpoint IP is malformed: ${ip}`);
   const scenario = capabilities.scenarios.find((candidate) => candidate.id === input.scenarioId);
   if (scenario === undefined || scenario.networkClass !== input.networkClass) throw new Error(`scenario ${input.scenarioId} has an unlisted or mismatched immutable network class`);
   if (input.securityProfile !== scenario.securityProfile) throw new Error(`scenario ${input.scenarioId} requires exact security profile ${scenario.securityProfile}`);
@@ -154,9 +155,9 @@ export function compileNetworkContract(value: unknown, capabilities: CapabilityM
   }
   if (input.roles.denyOnlyPreflight.podUid.length === 0 || !input.installation.denyOnlyPreflightProven) throw new Error("deny-only preflight identity and failed probes are mandatory");
   if (input.wrongIdentities.staleFirewallGeneration >= input.installation.controllerFirewallGeneration) throw new Error("stale firewall probe generation must precede admitted controller generation");
-  const admittedPodUids = new Set(Object.values(input.roles).map((binding) => binding.podUid));
-  if (admittedPodUids.has(input.wrongIdentities.pod.podUid) || input.wrongIdentities.pod.selectorSha256 === input.roles.controller.selectorSha256 || input.wrongIdentities.pod.cgroupId === input.roles.controller.cgroupId) throw new Error("wrong Pod probe must bind distinct UID, selector, and cgroup identity");
-  if (input.wrongIdentities.host.spkiSha256 === input.runner.spkiSha256 || input.wrongIdentities.host.cgroupId === input.runner.cgroupId) throw new Error("wrong host probe must bind distinct SPKI and cgroup identity");
+  const wrongPod = input.wrongIdentities.pod; if (roleBindings.some((binding) => binding.podUid === wrongPod.podUid || binding.podIp === wrongPod.podIp || binding.selectorSha256 === wrongPod.selectorSha256 || binding.cgroupId === wrongPod.cgroupId)) throw new Error("wrong Pod probe must be distinct from every admitted Pod UID, IP, selector, and cgroup");
+  const hosts = [input.runner, input.hostWitness, input.wrongIdentities.host]; unique(hosts.map((host) => host.spkiSha256), "host SPKIs"); unique(hosts.map((host) => host.cgroupId), "host cgroups"); unique(hosts.map((host) => host.hostPrefix), "host prefixes");
+  unique(input.providerEndpoints.map((provider) => provider.fqdn), "provider FQDNs"); unique(input.providerEndpoints.map((provider) => provider.hostPrefix), "provider prefixes");
   const wrongIdentityProbes = [
     { id: "wrong-pod-identity", podUid: input.wrongIdentities.pod.podUid, selectorSha256: input.wrongIdentities.pod.selectorSha256, cgroupId: input.wrongIdentities.pod.cgroupId, hostPrefix: null, spkiSha256: null, firewallGeneration: input.installation.controllerFirewallGeneration, expectedResult: "FORBIDDEN" },
     { id: "wrong-host-identity", podUid: null, selectorSha256: null, cgroupId: input.wrongIdentities.host.cgroupId, hostPrefix: input.wrongIdentities.host.hostPrefix, spkiSha256: input.wrongIdentities.host.spkiSha256, firewallGeneration: input.installation.controllerFirewallGeneration, expectedResult: "FORBIDDEN" },
