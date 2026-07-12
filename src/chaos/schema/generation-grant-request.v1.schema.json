@@ -4,16 +4,18 @@
   "title": "Generation grant request v1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "campaignId", "universe", "podUid", "containerName", "ephemeralPublicKeyBase64", "bootNonceBase64", "serviceAccountTokenAudience", "serviceAccountTokenSha256", "requestId"],
+  "required": ["schemaVersion", "campaignId", "universe", "podUid", "namespace", "serviceAccountName", "containerName", "ephemeralPublicKeyBase64", "bootNonceBase64", "serviceAccountTokenAudience", "serviceAccountTokenSha256", "requestId"],
   "properties": {
     "schemaVersion": { "const": "chaos.generation-grant-request/v1" },
     "campaignId": { "type": "string", "minLength": 1 },
     "universe": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
     "podUid": { "type": "string", "minLength": 1 },
+    "namespace": { "type": "string", "minLength": 1 },
+    "serviceAccountName": { "type": "string", "minLength": 1 },
     "containerName": { "type": "string", "minLength": 1 },
     "ephemeralPublicKeyBase64": { "type": "string", "pattern": "^(?:[A-Za-z0-9+/]{4}){10}[A-Za-z0-9+/]{3}=$", "minLength": 44, "maxLength": 44 },
-    "bootNonceBase64": { "type": "string", "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$", "minLength": 24 },
-    "serviceAccountTokenAudience": { "type": "string", "minLength": 1 },
+    "bootNonceBase64": { "type": "string", "pattern": "^(?:[A-Za-z0-9+/]{4}){8}$", "minLength": 32, "maxLength": 32 },
+    "serviceAccountTokenAudience": { "const": "chaos.cortexkit.dev/generation-grant" },
     "serviceAccountTokenSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "requestId": { "type": "string", "minLength": 1 }
   }

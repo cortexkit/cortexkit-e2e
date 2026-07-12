@@ -6,6 +6,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use chaos_wire::{
     MAX_ENVELOPE_BYTES, PayloadType, TrustedKeyring, ValidatedPayload, parse_signed_envelope,
     signing_preimage, validate_generation_grant_response_lifecycle,
+    verify_action_receiver_attestation,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use serde::Deserialize;
@@ -107,15 +108,16 @@ fn signed_action_envelope_with_payload_size(payload_size: usize) -> Vec<u8> {
             .expect("seed length");
     let signing_key = SigningKey::from_bytes(&seed);
     let preimage = signing_preimage(
-        "chaos.signed-control-envelope/v1",
-        1,
+        "chaos.signed-control-envelope/v2",
+        2,
         PayloadType::ActionIdentity,
+        "controller-rfc8032",
         &payload_bytes,
     );
     let signature = signing_key.sign(&preimage);
     serde_json::to_vec(&json!({
-        "schemaVersion": "chaos.signed-control-envelope/v1",
-        "protocolVersion": 1,
+        "schemaVersion": "chaos.signed-control-envelope/v2",
+        "protocolVersion": 2,
         "payloadType": "action-identity",
         "payloadBase64": BASE64.encode(&payload_bytes),
         "payloadSha256": hex::encode(Sha256::digest(&payload_bytes)),
@@ -140,6 +142,34 @@ fn verifies_and_dispatches_exact_payload_bytes_from_shared_golden_fixture() {
 }
 
 #[test]
+fn verifies_ephemeral_generation_request_proof_of_possession_and_adverse_goldens() {
+    let request = fs::read(fixture(
+        "signed-envelope.generation-grant-request.valid.json",
+    ))
+    .expect("read request fixture");
+    parse_signed_envelope(&request, &trusted_keyring())
+        .expect("verify request proof-of-possession");
+    let adverse: Vec<AdverseFixture> = serde_json::from_slice(
+        &fs::read(fixture(
+            "signed-envelope.generation-grant-request.adverse.json",
+        ))
+        .expect("read request adverse fixtures"),
+    )
+    .expect("parse request adverse fixtures");
+    for fixture in adverse {
+        let bytes = serde_json::to_vec(&fixture.envelope).expect("encode request adverse");
+        let error = parse_signed_envelope(&bytes, &trusted_keyring())
+            .expect_err(&format!("{} should fail", fixture.name))
+            .to_string();
+        assert!(
+            error.contains(&fixture.error_contains),
+            "{}: {error}",
+            fixture.name
+        );
+    }
+}
+
+#[test]
 fn derives_receiver_role_and_identity_from_signed_payload() {
     let bytes = fs::read(fixture("signed-envelope.receiver-attestation.valid.json"))
         .expect("read receiver fixture");
@@ -151,6 +181,57 @@ fn derives_receiver_role_and_identity_from_signed_payload() {
             assert_eq!(payload.receiver_id, "agent-1");
         }
         payload => panic!("expected receiver attestation, got {payload:?}"),
+    }
+    let action = parse_signed_envelope(
+        &fs::read(fixture("signed-envelope.valid.json")).expect("read action fixture"),
+        &trusted_keyring(),
+    )
+    .expect("verify action fixture");
+    verify_action_receiver_attestation(&action, &validated)
+        .expect("receiver attestation binds exact action");
+    let seed = [1_u8; 32];
+    let signing_key = SigningKey::from_bytes(&seed);
+    let source: Value =
+        serde_json::from_slice(validated.payload_bytes()).expect("receiver payload");
+    for (field, wrong) in [
+        ("campaignId", json!("other")),
+        ("scenarioId", json!("C04")),
+        ("universe", json!(1)),
+        ("episode", json!(2)),
+        ("phase", json!("heal")),
+        ("actionId", json!("other")),
+        ("actionEnvelopeSha256", json!("0".repeat(64))),
+        ("admissionHeadSha256", json!("0".repeat(64))),
+        ("rootGeneration", json!(2)),
+        ("freshnessLeaseId", json!("other")),
+        ("freshnessLeaseSha256", json!("0".repeat(64))),
+        ("witnessValidityEpoch", json!(2)),
+        ("leaseAcquisitionId", json!("other")),
+        ("requestSha256", json!("0".repeat(64))),
+    ] {
+        let mut payload = source.clone();
+        payload[field] = wrong;
+        let payload_bytes = serde_json::to_vec(&payload).expect("encode receiver payload");
+        let signature = signing_key.sign(&signing_preimage(
+            "chaos.signed-control-envelope/v2",
+            2,
+            PayloadType::ReceiverAttestation,
+            "agent-fixture",
+            &payload_bytes,
+        ));
+        let bytes = serde_json::to_vec(&json!({
+            "schemaVersion":"chaos.signed-control-envelope/v2","protocolVersion":2,
+            "payloadType":"receiver-attestation","payloadBase64":BASE64.encode(&payload_bytes),
+            "payloadSha256":hex::encode(Sha256::digest(&payload_bytes)),"keyId":"agent-fixture",
+            "signatureBase64":BASE64.encode(signature.to_bytes()),
+        }))
+        .expect("encode receiver envelope");
+        let changed =
+            parse_signed_envelope(&bytes, &trusted_keyring()).expect("verify changed receiver");
+        assert!(
+            verify_action_receiver_attestation(&action, &changed).is_err(),
+            "{field}"
+        );
     }
 }
 

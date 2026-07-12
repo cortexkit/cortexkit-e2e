@@ -14,6 +14,7 @@ import {
   validateSignedEnvelopeBytes,
   validateGenerationGrantResponseLifecycle,
   verifyGrantConsumed,
+  verifyActionReceiverAttestation,
   validateGenerationGrantLifecycle,
   validateSpawnLeaseEligibility,
   validateSpecimenDeclaration,
@@ -194,10 +195,12 @@ describe("versioned chaos schemas", () => {
       campaignId: "campaign-1",
       universe: 2,
       podUid: "pod-uid",
+      namespace: "chaos-system",
+      serviceAccountName: "stackd",
       containerName: "stackd",
       ephemeralPublicKeyBase64: publicKey,
       bootNonceBase64: bootNonce,
-      serviceAccountTokenAudience: "chaos.cortexkit.dev",
+      serviceAccountTokenAudience: "chaos.cortexkit.dev/generation-grant",
       serviceAccountTokenSha256: digest,
       requestId: "request-1",
     };
@@ -238,11 +241,20 @@ describe("versioned chaos schemas", () => {
     const attestation = {
       schemaVersion: "chaos.receiver-attestation/v1",
       campaignId: "campaign-1",
+      scenarioId: "C03",
       universe: 2,
-      actionId: "action-1",
-      actionType: "process-signal",
       episode: 4,
+      phase: "effect",
+      actionId: "action-1",
+      actionEnvelopeSha256: digest,
+      actionType: "process-signal",
       executorTerm: 3,
+      admissionHeadSha256: digest,
+      rootGeneration: 1,
+      storageGeneration: null,
+      freshnessLeaseId: "fresh-1",
+      freshnessLeaseSha256: digest,
+      witnessValidityEpoch: 1,
       expectedReceiver: { role: "agent", id: "agent-1" },
       receiverRole: "agent",
       receiverId: "agent-1",
@@ -300,8 +312,8 @@ function signedActionEnvelopeWithPayloadSize(payloadSize: number): unknown {
   const payloadBytes = Buffer.from(JSON.stringify({ ...base, target: "x".repeat(paddingLength) }));
   if (payloadBytes.byteLength !== payloadSize) throw new Error("payload fixture size calculation drifted");
   const envelope = {
-    schemaVersion: "chaos.signed-control-envelope/v1" as const,
-    protocolVersion: 1 as const,
+    schemaVersion: "chaos.signed-control-envelope/v2" as const,
+    protocolVersion: 2 as const,
     payloadType: "action-identity" as const,
     payloadBase64: payloadBytes.toString("base64"),
     payloadSha256: createHash("sha256").update(payloadBytes).digest("hex"),
@@ -333,7 +345,7 @@ describe("credential-unseal durable gate", () => {
   const base = {
     schemaVersion: "chaos.credential-unseal-lease/v1", leaseId: "lease-1", executorPodUid: "pod-1", canonicalContainerId: `containerd://${"b".repeat(64)}`,
     rootGeneration: 1, admissionHeadSha256: digest, freshnessLeaseSha256: digest, executorEpochAdmissionSha256: digest,
-    tokenAudience: "executor", tokenPodUid: "pod-1", tokenExpiresAt: "2026-07-11T00:00:00Z", tokenResponseSha256: digest, generationKeyFingerprintSha256: digest,
+    tokenAudience: "chaos.cortexkit.dev/executor", tokenPodUid: "pod-1", tokenExpiresAt: "2026-07-11T00:00:00Z", tokenResponseSha256: digest, generationKeyFingerprintSha256: digest,
     casTransition: "Issued->Consumed", acknowledgementState: "Unknown", ackPolicy: "NoRetransmit", crashAfterConsumeOutcome: "InfrastructureFailed", executorReplacementAllowed: false,
   };
   const position = (sequence: number, offset: number, record: string) => ({ sourceId: "executor-wal", fileId: "executor.db-wal", executorTerm: 7, sequence, offset, recordSha256: record.repeat(64) });
@@ -379,6 +391,31 @@ describe("signed control envelope golden fixtures", () => {
       receiverRole: "agent",
       receiverId: "agent-1",
     });
+  });
+
+  test("joins every signed action field to an exactly enrolled receiver identity", () => {
+    const trustedKeyring = JSON.parse(readFileSync("fixtures/chaos-wire/trusted-keyring.valid.json", "utf8")) as TrustedEd25519Keyring;
+    const action = validateSignedEnvelopeBytes(readFileSync("fixtures/chaos-wire/signed-envelope.valid.json"), trustedKeyring);
+    const receiverSource = JSON.parse(readFileSync("fixtures/chaos-wire/signed-envelope.receiver-attestation.valid.json", "utf8")) as SignedControlEnvelope;
+    const validReceiver = validateSignedEnvelopeBytes(Buffer.from(canonicalJson(receiverSource)), trustedKeyring);
+    expect(() => verifyActionReceiverAttestation(action, validReceiver)).not.toThrow();
+    const seed = Buffer.alloc(32, 1); const privateKey = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]), format: "der", type: "pkcs8" });
+    const mutations: Array<(payload: Record<string, unknown>) => void> = [
+      (payload) => { payload.campaignId = "other"; }, (payload) => { payload.scenarioId = "C04"; }, (payload) => { payload.universe = 1; },
+      (payload) => { payload.episode = 2; }, (payload) => { payload.phase = "heal"; }, (payload) => { payload.actionId = "other"; },
+      (payload) => { payload.actionEnvelopeSha256 = "0".repeat(64); }, (payload) => { payload.admissionHeadSha256 = "0".repeat(64); },
+      (payload) => { payload.rootGeneration = 2; }, (payload) => { payload.freshnessLeaseId = "other"; }, (payload) => { payload.freshnessLeaseSha256 = "0".repeat(64); },
+      (payload) => { payload.witnessValidityEpoch = 2; }, (payload) => { payload.leaseAcquisitionId = "other"; }, (payload) => { payload.requestSha256 = "0".repeat(64); },
+    ];
+    for (const mutate of mutations) {
+      const payload = JSON.parse(Buffer.from(receiverSource.payloadBase64, "base64").toString("utf8")) as Record<string, unknown>; mutate(payload); const payloadBytes = Buffer.from(canonicalJson(payload));
+      const envelope: SignedControlEnvelope = { ...receiverSource, payloadBase64: payloadBytes.toString("base64"), payloadSha256: createHash("sha256").update(payloadBytes).digest("hex"), signatureBase64: "" };
+      envelope.signatureBase64 = sign(null, signedEnvelopePreimage(envelope, payloadBytes), privateKey).toString("base64");
+      const receiver = validateSignedEnvelopeBytes(Buffer.from(canonicalJson(envelope)), trustedKeyring);
+      expect(() => verifyActionReceiverAttestation(action, receiver)).toThrow("exact action");
+    }
+    const wrongEnrollment: TrustedEd25519Keyring = { ...trustedKeyring, "agent-fixture": { ...trustedKeyring["agent-fixture"]!, receiverIncarnation: "other" } };
+    expect(() => validateSignedEnvelopeBytes(Buffer.from(canonicalJson(receiverSource)), wrongEnrollment)).toThrow("exact receiverId and incarnationId");
   });
 
   test("rejects pre-authorization grants and invalid durable grant transitions", () => {

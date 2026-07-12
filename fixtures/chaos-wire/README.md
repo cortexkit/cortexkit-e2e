@@ -8,14 +8,15 @@ These are published test credentials and must never be used outside fixtures.
 Both implementations verify this exact signing preimage without parsing or reserializing the payload:
 
 ```text
-UTF8("cortexkit-chaos-control-envelope") || 0x00 ||
-UTF8(schemaVersion) || 0x00 ||
-ASCII(decimal protocolVersion) || 0x00 ||
-UTF8(payloadType) || 0x00 ||
-base64_decode(payloadBase64)
+UTF8("cortexkit-chaos-control-envelope/v2") || 0x00 ||
+U32BE(len(schemaVersion)) || UTF8(schemaVersion) ||
+U32BE(len(protocolVersion)) || ASCII(decimal protocolVersion) ||
+U32BE(len(payloadType)) || UTF8(payloadType) ||
+U32BE(len(keyId)) || UTF8(keyId) ||
+U32BE(len(payload)) || base64_decode(payloadBase64)
 ```
 
-The NUL-delimited schema and protocol context prevents a signature from being moved to another wire version or payload type. `payloadSha256` independently checks the same decoded payload bytes before signature verification.
+The length-prefixed schema, protocol, payload type, key identity, and payload context prevent a signature from being moved to another wire version or payload type. `payloadSha256` independently checks the same decoded payload bytes before signature verification.
 
-Generation grant responses carry a separately signed host witness. Its exact preimage is `UTF8("cortexkit-chaos-host-witness") || 0x00 || base64_decode(payloadBase64)`, and its key must have the `host-witness` trust role. The shared corpus also fixes the safe-integer and 1 MiB decoded-payload boundaries so TypeScript and Rust cannot drift.
+Generation grant requests are signed by their embedded ephemeral key, and `keyId` is the SHA-256 fingerprint of that key's Ed25519 SPKI. The request becomes authority only after an opaque native Kubernetes TokenReview binds its token digest and workload identity. Generation grant responses carry a separately signed host witness. Its exact preimage is `UTF8("cortexkit-chaos-host-witness") || 0x00 || base64_decode(payloadBase64)`, and its key must have the `host-witness` trust role. The shared corpus also fixes the safe-integer and 1 MiB decoded-payload boundaries so TypeScript and Rust cannot drift.
 The adverse keyring corpus covers all 14 ZIP-215 encodings that `ed25519-dalek` maps to the eight small-order points. TypeScript performs equivalent cofactor-based point validation while rejecting non-canonical aliases more strictly.

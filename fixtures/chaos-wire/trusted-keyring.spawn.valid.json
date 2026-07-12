@@ -1,6 +1,6 @@
 {
-  "host-spawn-golden": {
-    "role": "host-witness",
-    "publicKeyBase64": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY/k2NsFGFKyHN9E="
+  "host-rfc8032": {
+    "publicKeyBase64": "/FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU=",
+    "role": "host-witness"
   }
 }
