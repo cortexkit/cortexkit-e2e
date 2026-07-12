@@ -140,6 +140,16 @@ describe("closed network compiler", () => {
     const nonHeadless = clone(c16); ((nonHeadless.services as Record<string, unknown>).fedA as Record<string, unknown>).headless = false; expect(() => compileNetworkContract(nonHeadless, capabilities)).toThrow("headless");
   });
 
+  test("rejects malformed, noncanonical, ambiguous, and family-mismatched addresses", () => {
+    for (const prefix of ["999.999.999.999/32", "10.0.0.1/24", "2001:0db8::1/128", "::ffff:10.0.0.1/128", "2001:db8::1/64"]) {
+      const changed = input(); (changed.runner as Record<string, unknown>).hostPrefix = prefix; expect(() => compileNetworkContract(changed, capabilities)).toThrow();
+    }
+    const badPod = input(); ((badPod.roles as Record<string, Record<string, unknown>>).controller!).podIp = "010.42.0.10"; expect(() => compileNetworkContract(badPod, capabilities)).toThrow();
+    const badService = input(); ((badService.services as Record<string, Record<string, unknown>>).controller!).clusterIp = "999.1.1.1"; expect(() => compileNetworkContract(badService, capabilities)).toThrow();
+    const badEndpoint = input(); (((badEndpoint.services as Record<string, Record<string, unknown>>).controller!).endpointIps as string[])[0] = "2001:db8::10"; expect(() => compileNetworkContract(badEndpoint, capabilities)).toThrow();
+    const badDns = input(); (badDns.dns as Record<string, unknown>).clusterIp = "300.43.0.10"; expect(() => compileNetworkContract(badDns, capabilities)).toThrow("DNS ClusterIP");
+  });
+
   test("rejects wrong Service/EndpointSlice joins and unknown edges", () => {
     const wrongEndpoint = input(); (((wrongEndpoint.services as Record<string, unknown>).effectExecutor as Record<string, unknown>).targetPodUids as string[])[0] = "wrong-pod"; expect(() => compileNetworkContract(wrongEndpoint, capabilities)).toThrow("Service/EndpointSlice");
     const wrongSelector = input(); ((wrongSelector.services as Record<string, Record<string, unknown>>).effectExecutor!).selectorSha256 = "f".repeat(64); expect(() => compileNetworkContract(wrongSelector, capabilities)).toThrow("selector");

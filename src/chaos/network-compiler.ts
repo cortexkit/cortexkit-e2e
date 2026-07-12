@@ -33,6 +33,19 @@ interface NetworkRow {
   serviceUid: string | null; endpointSliceUid: string | null; policyRuleId: string | null; firewallRuleId: string | null; requiredProbeIdentity: string;
 }
 
+function canonicalIp(value: string, label: string): 4 | 6 {
+  const family = isIP(value); if (family === 0 || value.includes("%") || value.toLowerCase().startsWith("::ffff:")) throw new Error(`${label} is malformed or ambiguous: ${value}`);
+  const canonical = family === 4 ? value.split(".").map((part) => String(Number(part))).join(".") : new URL(`http://[${value}]/`).hostname.slice(1, -1);
+  if (canonical !== value) throw new Error(`${label} is not canonical: ${value}`);
+  return family;
+}
+function canonicalHostPrefix(value: string, label: string): 4 | 6 {
+  const separator = value.lastIndexOf("/"); if (separator <= 0) throw new Error(`${label} must be an exact /32 or /128 prefix`);
+  const address = value.slice(0, separator); const prefix = value.slice(separator + 1); const family = canonicalIp(address, label);
+  if ((family === 4 && prefix !== "32") || (family === 6 && prefix !== "128")) throw new Error(`${label} must be an exact /32 or /128 prefix`);
+  return family;
+}
+
 function assertService(service: ServiceBinding, name: string, port: number, target: RoleBinding, headless: boolean): void {
   if (service.name !== name || service.port !== port || service.headless !== headless || (headless ? service.clusterIp !== "None" : service.clusterIp === "None") || service.selectorSha256 !== target.selectorSha256 || canonicalJson(service.targetPodUids) !== canonicalJson([target.podUid]) || canonicalJson(service.endpointIps) !== canonicalJson([target.podIp])) {
     throw new Error(`Service/EndpointSlice join for ${name}:${port} does not match exact selector, headless mode, and admitted Pod UID`);
@@ -129,11 +142,12 @@ export function compileNetworkContract(value: unknown, capabilities: CapabilityM
   validateVersionedDocument(value, "chaos.network-compiler-input/v1");
   const input = value as NetworkInput;
   const roleBindings = Object.values(input.roles); const unique = (values: string[], label: string) => { if (new Set(values).size !== values.length) throw new Error(`${label} must be pairwise unique`); };
-  for (const binding of [...roleBindings, input.wrongIdentities.pod]) if (isIP(binding.podIp) === 0) throw new Error(`Pod IP is malformed: ${binding.podIp}`);
+  for (const binding of [...roleBindings, input.wrongIdentities.pod]) canonicalIp(binding.podIp, "Pod IP");
   unique(roleBindings.map((binding) => binding.podUid), "Pod UIDs"); unique(roleBindings.map((binding) => binding.podIp), "Pod IPs"); unique(roleBindings.map((binding) => binding.cgroupId), "Pod cgroups"); unique(roleBindings.map((binding) => binding.selectorSha256), "Pod selectors");
   const services = Object.values(input.services).filter((service): service is ServiceBinding => service !== undefined); unique(services.map((service) => service.uid), "Service UIDs"); unique(services.map((service) => service.clusterIp).filter((ip) => ip !== "None"), "Service ClusterIPs"); unique(services.map((service) => service.endpointSliceUid), "EndpointSlice UIDs");
-  for (const service of services) { if (service.clusterIp !== "None" && isIP(service.clusterIp) === 0) throw new Error(`Service ClusterIP is malformed: ${service.clusterIp}`); for (const ip of service.endpointIps) if (isIP(ip) === 0) throw new Error(`EndpointSlice IP is malformed: ${ip}`); }
-for (const ip of input.dns.endpointIps) if (isIP(ip) === 0) throw new Error(`DNS endpoint IP is malformed: ${ip}`);
+for (const service of services) { const endpointFamilies = service.endpointIps.map((ip) => canonicalIp(ip, "EndpointSlice IP")); if (service.clusterIp !== "None") { const clusterFamily = canonicalIp(service.clusterIp, "Service ClusterIP"); if (endpointFamilies.some((family) => family !== clusterFamily)) throw new Error("Service and EndpointSlice address families must match"); } }
+  const dnsFamily = canonicalIp(input.dns.clusterIp, "DNS ClusterIP"); for (const ip of input.dns.endpointIps) if (canonicalIp(ip, "DNS endpoint IP") !== dnsFamily) throw new Error("DNS ClusterIP and endpoint address families must match");
+  canonicalHostPrefix(input.runner.hostPrefix, "runner host prefix"); canonicalHostPrefix(input.hostWitness.hostPrefix, "host-witness prefix"); canonicalHostPrefix(input.wrongIdentities.host.hostPrefix, "wrong-host prefix"); canonicalHostPrefix(input.apiServer.hostPrefix, "API-server prefix"); for (const provider of input.providerEndpoints) canonicalHostPrefix(provider.hostPrefix, "provider prefix");
   const scenario = capabilities.scenarios.find((candidate) => candidate.id === input.scenarioId);
   if (scenario === undefined || scenario.networkClass !== input.networkClass) throw new Error(`scenario ${input.scenarioId} has an unlisted or mismatched immutable network class`);
   if (input.securityProfile !== scenario.securityProfile) throw new Error(`scenario ${input.scenarioId} requires exact security profile ${scenario.securityProfile}`);
