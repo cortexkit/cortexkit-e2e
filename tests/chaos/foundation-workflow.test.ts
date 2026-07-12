@@ -91,3 +91,12 @@ test("records the detached harness revision required by the foundation workflow"
   expect(result.exitCode).toBe(0);
   expect(JSON.parse(readFileSync(output, "utf8"))).toMatchObject({ schemaVersion: "chaos.checkout-record/v1", checkouts: [{ sourceRepository: repository, expectedGitSha: head, observedGitSha: head, detachedHead: true }] });
 });
+
+test("every foundation job runs on blacksmith-2vcpu-ubuntu-2404", () => {
+  const foundation = workflow(".github/workflows/chaos-foundation.yml");
+  const jobs = record(foundation.jobs, "foundation jobs");
+  for (const [jobId, jobVal] of Object.entries(jobs)) {
+    const job = record(jobVal, `job ${jobId}`);
+    expect(job["runs-on"]).toBe("blacksmith-2vcpu-ubuntu-2404");
+  }
+});
