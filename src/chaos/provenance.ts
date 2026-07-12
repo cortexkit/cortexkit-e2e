@@ -17,7 +17,7 @@ export interface VerifiedActiveCampaignMarker { readonly [VERIFIED_ACTIVE_CAMPAI
 
 function positionTuple(position: Record<string, unknown>): [number, number] { return [Number(position.sequence), Number(position.offset)]; }
 function positionAfter(left: Record<string, unknown>, right: Record<string, unknown>): boolean { const [ls, lo] = positionTuple(left); const [rs, ro] = positionTuple(right); return ls > rs || (ls === rs && lo > ro); }
-function decodeSpki(value: unknown, expectedHash: unknown, label: string): Uint8Array { const bytes = Buffer.from(String(value), "base64"); if (bytes.toString("base64") !== value || sha256(bytes) !== expectedHash) throw new Error(`${label} SPKI bytes do not match marker digest`); return bytes; }
+function decodeSpki(value: unknown, expectedHash: unknown, label: string): Uint8Array { const bytes = Buffer.from(String(value), "base64"); if (bytes.toString("base64") !== value || sha256(bytes) !== expectedHash) throw new Error(`${label} SPKI bytes do not match marker digest`); const key = createPublicKey({ key: bytes, format: "der", type: "spki" }); if (label === "admission signer" && key.asymmetricKeyType !== "ed25519") throw new Error("admission signer SPKI must be Ed25519"); if (label === "campaign CA" && !["ed25519", "ec", "rsa"].includes(String(key.asymmetricKeyType))) throw new Error("campaign CA SPKI uses an unsupported key algorithm"); return bytes; }
 
 export function validateActiveCampaignMarkerBytes(bytes: Uint8Array): Record<string, unknown> {
   let value: unknown; try { value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown; } catch { throw new Error("active campaign marker is not strict JSON"); }
@@ -25,21 +25,14 @@ export function validateActiveCampaignMarkerBytes(bytes: Uint8Array): Record<str
   const positions = [(marker.hostLease as Record<string, unknown>).acquiredPosition, marker.campaignCaCreatedPosition, marker.admissionSignerCreatedPosition, marker.capabilityEvaluationPosition, marker.networkCompilationPosition, marker.admissionPosition] as Array<Record<string, unknown>>;
   const first = positions[0]!; for (const position of positions) if (position.sourceId !== first.sourceId || position.fileId !== first.fileId || position.executorTerm !== first.executorTerm) throw new Error("active campaign authority positions must share one runner-owned durable source and term");
   for (let index = 1; index < positions.length; index += 1) if (!positionAfter(positions[index]!, positions[index - 1]!)) throw new Error("campaign CA and signer must be created before capability, network, and admission evaluation");
-  for (const [prefix, spkiBase64, expectedHash] of [["campaign CA", marker.campaignCaSpkiBase64, marker.campaignCaSpkiSha256], ["admission signer", marker.admissionSignerSpkiBase64, marker.admissionSignerSpkiSha256]] as const) { const spki = Buffer.from(String(spkiBase64), "base64"); if (spki.toString("base64") !== spkiBase64 || sha256(spki) !== expectedHash) throw new Error(`${prefix} SPKI bytes do not match marker digest`); }
+  decodeSpki(marker.campaignCaSpkiBase64, marker.campaignCaSpkiSha256, "campaign CA"); decodeSpki(marker.admissionSignerSpkiBase64, marker.admissionSignerSpkiSha256, "admission signer");
   return marker;
 }
 
-export function verifyActiveCampaignMarkerBytes(bytes: Uint8Array): VerifiedActiveCampaignMarker {
-  const marker = validateActiveCampaignMarkerBytes(bytes);
-  return { [VERIFIED_ACTIVE_CAMPAIGN]: true, marker, campaignCaSpkiDer: decodeSpki(marker.campaignCaSpkiBase64, marker.campaignCaSpkiSha256, "campaign CA"), admissionSignerSpkiDer: decodeSpki(marker.admissionSignerSpkiBase64, marker.admissionSignerSpkiSha256, "admission signer") };
-}
+const verifiedActiveCampaigns = new WeakSet<object>();
 
-export function loadVerifiedActiveCampaignMarker(): VerifiedActiveCampaignMarker {
-  const stat = lstatSync(ACTIVE_CAMPAIGN_PATH); if (!stat.isFile() || stat.isSymbolicLink() || (stat.mode & 0o777) !== 0o600 || (typeof process.getuid === "function" && stat.uid !== process.getuid())) throw new Error("active campaign marker must be a runner-owned mode-0600 regular file at the fixed host path");
-  const marker = validateActiveCampaignMarkerBytes(readFileSync(ACTIVE_CAMPAIGN_PATH));
-  const lease = marker.hostLease as Record<string, unknown>; const expectedIncarnation = process.env.CORTEXKIT_CHAOS_HOST_INCARNATION; const expectedGeneration = process.env.CORTEXKIT_CHAOS_ROOT_GENERATION;
-  if (expectedIncarnation === undefined || expectedGeneration === undefined || lease.hostIncarnation !== expectedIncarnation || lease.rootGeneration !== Number(expectedGeneration)) throw new Error("active campaign marker does not match the runner host incarnation and root generation");
-  return { [VERIFIED_ACTIVE_CAMPAIGN]: true, marker, campaignCaSpkiDer: Buffer.from(String(marker.campaignCaSpkiBase64), "base64"), admissionSignerSpkiDer: Buffer.from(String(marker.admissionSignerSpkiBase64), "base64") };
+export function loadVerifiedActiveCampaignMarker(_exclusiveHostLeaseProof: never): VerifiedActiveCampaignMarker {
+  throw new Error("campaign promotion is unavailable until native exclusive-host-lease proof verification is implemented");
 }
 const MAX_ADMISSION_PAYLOAD_BYTES = 1024 * 1024;
 
@@ -698,7 +691,7 @@ export interface CampaignAdmissionBindings {
 }
 
 export function verifyCampaignProvenanceAdmission(value: unknown, bindings: CampaignAdmissionBindings): CampaignProvenancePayload {
-  if (bindings.verifiedGitHubRelease[VERIFIED_GITHUB_RELEASE] !== true || bindings.activeCampaign[VERIFIED_ACTIVE_CAMPAIGN] !== true) throw new Error("campaign admission requires authenticated release and active campaign marker authorities");
+  if (bindings.verifiedGitHubRelease[VERIFIED_GITHUB_RELEASE] !== true || bindings.activeCampaign[VERIFIED_ACTIVE_CAMPAIGN] !== true || !verifiedActiveCampaigns.has(bindings.activeCampaign)) throw new Error("campaign promotion requires fixed-path marker plus native exclusive-host-lease authority");
   const marker = bindings.activeCampaign.marker;
   validateVersionedDocument(value, "chaos.campaign-provenance-admission/v1");
   const admission = value as { payloadBase64: string; payloadSha256: string; admissionSignerKeyId: string; admissionSignerSpkiSha256: string; signatureBase64: string };
@@ -766,11 +759,11 @@ export function verifyCampaignProvenanceAdmission(value: unknown, bindings: Camp
 }
 
 const RUNTIME_ARTIFACT_REPORT_DOMAIN = Buffer.from("cortexkit-chaos-host-witness-runtime-artifact-report\0", "utf8");
-export function verifyRuntimeArtifactReport(value: unknown, hostWitnessSpkiDer: Uint8Array, expected: { campaignId: string; releaseManifestSha256: string; rootGeneration: number; witnessKeyId: string }): Record<string, unknown> {
+export function checkUntrustedRuntimeArtifactReportSignature(value: unknown, hostWitnessSpkiDer: Uint8Array, expected: { campaignId: string; releaseManifestSha256: string; rootGeneration: number; witnessKeyId: string }): { authority: "untrusted-signature-consistency"; report: Record<string, unknown> } {
   const report = validateVersionedDocument(value, "chaos.runtime-artifact-report/v1");
   for (const [field, expectedValue] of Object.entries(expected)) if (report[field] !== expectedValue) throw new Error(`runtime artifact report binding mismatch for ${field}`);
   const unsigned = { ...report }; delete unsigned.signatureBase64; const bytes = Buffer.from(canonicalJson(unsigned));
   const key = createPublicKey({ key: Buffer.from(hostWitnessSpkiDer), format: "der", type: "spki" }); if (key.asymmetricKeyType !== "ed25519") throw new Error("runtime artifact report witness key must be Ed25519");
   const signature = Buffer.from(String(report.signatureBase64), "base64"); if (signature.byteLength !== 64 || signature.toString("base64") !== report.signatureBase64 || !verifySignature(null, Buffer.concat([RUNTIME_ARTIFACT_REPORT_DOMAIN, bytes]), key, signature)) throw new Error("runtime artifact report signature verification failed");
-  return report;
+  return { authority: "untrusted-signature-consistency", report };
 }

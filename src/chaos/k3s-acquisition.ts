@@ -32,9 +32,9 @@ export async function verifyAndPublishK3sBinary(
   sourcePath: string,
   outputPath: string,
   pin: PinnedK3sBinary,
-  officialChecksumRecord?: string,
+  officialChecksumRecord: string,
 ): Promise<void> {
-  if (officialChecksumRecord !== undefined) verifyOfficialK3sChecksumRecord(officialChecksumRecord, pin);
+  verifyOfficialK3sChecksumRecord(officialChecksumRecord, pin);
   const source = resolve(sourcePath);
   const sourceStat = lstatSync(source);
   if (!sourceStat.isFile() || sourceStat.isSymbolicLink()) throw new Error("k3s source must be a regular non-symlink file");

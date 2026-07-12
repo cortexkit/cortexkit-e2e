@@ -4,7 +4,7 @@
   "title": "Generation grant response v1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "campaignId", "universe", "grantId", "generationEpoch", "executorTerm", "leaseHolderIncarnation", "leaseAcquisitionId", "leaseAcquisitionTokenSha256", "requestSha256", "grantLifecycleSha256", "releaseAuthorizedPosition", "spawnLeaseLifecycleSha256", "state", "hostWitness"],
+  "required": ["schemaVersion", "campaignId", "universe", "grantId", "generationEpoch", "executorTerm", "leaseHolderIncarnation", "leaseAcquisitionId", "leaseAcquisitionTokenSha256", "requestSha256", "grantLifecycleSha256", "releaseAuthorizedPosition", "state", "hostWitness"],
   "properties": {
     "schemaVersion": { "const": "chaos.generation-grant-response/v1" },
     "campaignId": { "type": "string", "minLength": 1 },
@@ -18,7 +18,6 @@
     "requestSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "grantLifecycleSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "releaseAuthorizedPosition": { "type": "object", "additionalProperties": false, "required": ["sourceId", "fileId", "executorTerm", "sequence", "offset", "recordSha256"], "properties": { "sourceId": { "type": "string", "minLength": 1 }, "fileId": { "type": "string", "minLength": 1 }, "executorTerm": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }, "sequence": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }, "offset": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }, "recordSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } } },
-    "spawnLeaseLifecycleSha256": { "oneOf": [{ "type": "string", "pattern": "^[a-f0-9]{64}$" }, { "type": "null" }] },
     "state": { "enum": ["ReleaseAuthorized", "Prepared", "Delivered", "Consumed"] },
     "hostWitness": {
       "type": "object",

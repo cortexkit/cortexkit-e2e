@@ -136,7 +136,6 @@ export interface GenerationGrantResponsePayload {
   requestSha256: string;
   grantLifecycleSha256: string;
   releaseAuthorizedPosition: DurablePosition;
-  spawnLeaseLifecycleSha256: string | null;
   state: "ReleaseAuthorized" | "Prepared" | "Delivered" | "Consumed";
   hostWitness: NestedHostWitness;
 }
@@ -729,19 +728,25 @@ export function validateSpawnLeaseLifecycle(value: unknown): Record<string, unkn
   return record;
 }
 
-export function validateGenerationGrantResponseLifecycle(responseValue: unknown, lifecycleValue: unknown, spawnValue?: unknown): GenerationGrantResponsePayload {
+export function validateGenerationGrantResponseLifecycle(responseValue: unknown, lifecycleValue: unknown): GenerationGrantResponsePayload {
   validateVersionedDocument(responseValue, "chaos.generation-grant-response/v1");
   const response = responseValue as GenerationGrantResponsePayload; const lifecycle = validateGenerationGrantLifecycle(lifecycleValue); const entries = lifecycle.entries as Array<Record<string, unknown>>;
   if (lifecycle.grantId !== response.grantId || lifecycle.campaignId !== response.campaignId || lifecycle.executorTerm !== response.executorTerm || createHash("sha256").update(canonicalJson(lifecycle)).digest("hex") !== response.grantLifecycleSha256) throw new Error("signed grant response does not bind the exact durable grant lifecycle");
   const releaseIndex = GRANT_STATES.indexOf("ReleaseAuthorized"); const responseIndex = GRANT_STATES.indexOf(response.state);
   if (entries.length <= releaseIndex || entries.length <= responseIndex) throw new Error("signed grant response exists before its legal durable lifecycle state");
   if (canonicalJson(entries[releaseIndex]!.position) !== canonicalJson(response.releaseAuthorizedPosition)) throw new Error("signed grant response does not bind prior ReleaseAuthorized position");
-  if (response.state !== "ReleaseAuthorized") {
-    if (spawnValue === undefined || response.spawnLeaseLifecycleSha256 === null) throw new Error("Prepared, Delivered, and Consumed grants require a legal spawn-lease lifecycle");
-    const spawn = validateSpawnLeaseLifecycle(spawnValue); const needed = response.state === "Prepared" ? 0 : response.state === "Delivered" ? 1 : 2;
-    if ((spawn.entries as unknown[]).length <= needed || createHash("sha256").update(canonicalJson(spawn)).digest("hex") !== response.spawnLeaseLifecycleSha256) throw new Error("signed grant response does not bind the required spawn-lease lifecycle state");
-  }
   return response;
+}
+
+export function validateSpawnLeaseEligibility(grantResponseValue: unknown, grantLifecycleValue: unknown, spawnLeaseValue: unknown, exactSignedGrantConsumedSha256: string): Record<string, unknown> {
+  const response = validateGenerationGrantResponseLifecycle(grantResponseValue, grantLifecycleValue); const lifecycle = validateGenerationGrantLifecycle(grantLifecycleValue);
+  if (response.state !== "Consumed" || (lifecycle.entries as unknown[]).length !== GRANT_STATES.length) throw new Error("spawn lease is ineligible before complete grant Consumed lifecycle");
+  if (!/^[a-f0-9]{64}$/.test(exactSignedGrantConsumedSha256)) throw new Error("spawn lease requires exact signed grant-Consumed digest");
+  const spawn = validateSpawnLeaseLifecycle(spawnLeaseValue);
+  if (spawn.campaignId !== response.campaignId || spawn.grantId !== response.grantId || spawn.executorTerm !== response.executorTerm || spawn.grantConsumedSha256 !== exactSignedGrantConsumedSha256) throw new Error("spawn lease does not bind exact consumed grant identity");
+  const entries = spawn.entries as Array<Record<string, unknown>>; const consumed = spawn.singleUseCas as Record<string, unknown>;
+  if (canonicalJson(consumed.position) !== canonicalJson(entries[1]!.position)) throw new Error("spawn lease CAS position must equal SpawnLeaseConsumed durable position");
+  return spawn;
 }
 
 export function validateCredentialUnsealLease(value: unknown): Record<string, unknown> {

@@ -170,7 +170,6 @@ pub struct GenerationGrantResponsePayload {
     pub request_sha256: String,
     pub grant_lifecycle_sha256: String,
     pub release_authorized_position: DurablePosition,
-    pub spawn_lease_lifecycle_sha256: Option<String>,
     pub state: GrantState,
     pub host_witness: NestedHostWitness,
 }
@@ -726,7 +725,6 @@ fn validate_lifecycle(
 pub fn validate_generation_grant_response_lifecycle(
     response: &GenerationGrantResponsePayload,
     lifecycle: &Value,
-    spawn: Option<&Value>,
 ) -> Result<(), WireError> {
     validate_lifecycle(
         lifecycle,
@@ -766,33 +764,51 @@ pub fn validate_generation_grant_response_lifecycle(
             "signed grant does not bind ReleaseAuthorized position".to_owned(),
         ));
     }
-    if response_index > 2 {
-        let spawn = spawn.ok_or_else(|| {
-            WireError("post-authorization grant requires spawn lifecycle".to_owned())
-        })?;
-        validate_lifecycle(
-            spawn,
-            SPAWN_LEASE_SCHEMA,
-            &SPAWN_STATES,
-            "spawn lease lifecycle",
-        )?;
-        let needed = response_index - 3;
-        if spawn["entries"]
-            .as_array()
-            .expect("schema validated entries")
-            .len()
-            <= needed
-        {
-            return Err(WireError(
-                "spawn lifecycle has not reached required state".to_owned(),
-            ));
-        }
-        let digest = hex::encode(Sha256::digest(canonical_value(spawn).as_bytes()));
-        if response.spawn_lease_lifecycle_sha256.as_deref() != Some(digest.as_str()) {
-            return Err(WireError(
-                "signed grant does not bind spawn lifecycle".to_owned(),
-            ));
-        }
+    Ok(())
+}
+
+pub fn validate_spawn_lease_eligibility(
+    response: &GenerationGrantResponsePayload,
+    lifecycle: &Value,
+    spawn: &Value,
+    exact_signed_grant_consumed_sha256: &str,
+) -> Result<(), WireError> {
+    validate_generation_grant_response_lifecycle(response, lifecycle)?;
+    if response.state != GrantState::Consumed
+        || lifecycle["entries"].as_array().map_or(0, Vec::len) != GRANT_STATES.len()
+    {
+        return Err(WireError(
+            "spawn lease is ineligible before complete grant Consumed lifecycle".to_owned(),
+        ));
+    }
+    if exact_signed_grant_consumed_sha256.len() != 64
+        || !exact_signed_grant_consumed_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(WireError(
+            "signed grant-Consumed digest is malformed".to_owned(),
+        ));
+    }
+    validate_lifecycle(
+        spawn,
+        SPAWN_LEASE_SCHEMA,
+        &SPAWN_STATES,
+        "spawn lease lifecycle",
+    )?;
+    if spawn["campaignId"] != response.campaign_id
+        || spawn["grantId"] != response.grant_id
+        || spawn["executorTerm"] != response.executor_term
+        || spawn["grantConsumedSha256"] != exact_signed_grant_consumed_sha256
+    {
+        return Err(WireError(
+            "spawn lease does not bind exact consumed grant identity".to_owned(),
+        ));
+    }
+    if spawn["singleUseCas"]["position"] != spawn["entries"][1]["position"] {
+        return Err(WireError(
+            "spawn lease CAS position must equal SpawnLeaseConsumed durable position".to_owned(),
+        ));
     }
     Ok(())
 }

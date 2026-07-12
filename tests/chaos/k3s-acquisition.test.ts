@@ -87,3 +87,9 @@ describe("pinned k3s acquisition", () => {
     expect(readFileSync(output)).toEqual(bytes);
   }, 20_000);
 });
+
+test("rejects a direct public acquisition call without official checksum evidence", async () => {
+  const root = mkdtempSync(join(tmpdir(), "k3s-checksum-required-")); roots.push(root); const source = join(root, "k3s"); writeFileSync(source, "fixture");
+  const call = verifyAndPublishK3sBinary as unknown as (sourcePath: string, outputPath: string, pin: { assetUrl: string; sha256: string }) => Promise<void>;
+  await expect(call(source, join(root, "published"), { assetUrl: "https://example.invalid/k3s", sha256: "a".repeat(64) })).rejects.toThrow();
+});

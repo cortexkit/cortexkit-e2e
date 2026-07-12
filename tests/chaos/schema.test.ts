@@ -12,10 +12,12 @@ import {
   validateSignedEnvelopeBytes,
   validateGenerationGrantResponseLifecycle,
   validateGenerationGrantLifecycle,
+  validateSpawnLeaseEligibility,
   validateSpecimenDeclaration,
   validateVersionedDocument,
   type TrustedEd25519Keyring,
 } from "../../src/chaos/schema.js";
+import { canonicalJson } from "../../src/chaos/durable.js";
 
 interface AdverseFixture {
   name: string;
@@ -208,7 +210,6 @@ describe("versioned chaos schemas", () => {
       grantId: "grant-1",
       grantLifecycleSha256: digest,
       releaseAuthorizedPosition: { sourceId: "grant-wal", fileId: "grant.wal", executorTerm: 3, sequence: 3, offset: 0, recordSha256: digest },
-      spawnLeaseLifecycleSha256: null,
       state: "ReleaseAuthorized",
       hostWitness: {
         payloadBase64: Buffer.from("{}").toString("base64"),

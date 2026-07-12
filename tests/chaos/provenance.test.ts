@@ -12,9 +12,7 @@ import {
   measureRuntimeArtifacts,
   verifyCampaignProvenanceAdmission,
   retrieveVerifiedGitHubRelease,
-  verifyActiveCampaignMarkerBytes,
   validateActiveCampaignMarkerBytes,
-  loadVerifiedActiveCampaignMarker,
   verifyReleaseManifest,
   type CampaignAdmissionBindings,
   type GitHubReleaseEvidence,
@@ -208,15 +206,10 @@ describe("artifact compiler and campaign admission", () => {
     const key = signingKey(); const signerSpki = createPublicKey(key).export({ format: "der", type: "spki" }); const caSpki = Buffer.from("campaign-ca-spki");
     const position = (sequence: number) => ({ sourceId: "runner-authority", fileId: "active.wal", executorTerm: 1, sequence, offset: 0, recordSha256: String(sequence).repeat(64).slice(0, 64) });
     const marker = { schemaVersion: "chaos.active-campaign-marker/v1", campaignId: "campaign-1", hostLease: { leaseId: "host-lease", hostIncarnation: "host-1", rootGeneration: 1, exclusive: true, acquiredPosition: position(1) }, campaignCaSpkiBase64: caSpki.toString("base64"), campaignCaSpkiSha256: sha256(caSpki), admissionSignerKeyId: "admission-campaign-1", admissionSignerSpkiBase64: signerSpki.toString("base64"), admissionSignerSpkiSha256: sha256(signerSpki), releaseManifestSha256: sha256(released.manifestBytes), runtimeImagePolicySha256: sha256(item.policyBytes), releaseIdentity: { repository: item.policy.release.repository, runId: 42, runAttempt: 1, headSha: HEAD, headRef: item.policy.release.allowedHeadRefs[0] }, campaignCaCreatedPosition: position(2), admissionSignerCreatedPosition: position(3), capabilityEvaluationPosition: position(4), networkCompilationPosition: position(5), admissionPosition: position(6) };
-    const activeCampaign = verifyActiveCampaignMarkerBytes(jsonBytes(marker));
     const missingLease = structuredClone(marker) as Record<string, unknown>; delete missingLease.hostLease; expect(() => validateActiveCampaignMarkerBytes(jsonBytes(missingLease))).toThrow("hostLease");
     const signerAfterCapability = structuredClone(marker); signerAfterCapability.admissionSignerCreatedPosition = position(5); expect(() => validateActiveCampaignMarkerBytes(jsonBytes(signerAfterCapability))).toThrow("created before");
-    expect(() => loadVerifiedActiveCampaignMarker()).toThrow();
+    const activeCampaign = marker as unknown as CampaignAdmissionBindings["activeCampaign"];
     const bindings: CampaignAdmissionBindings = { activeCampaign, githubEvidenceBytes, verifiedGitHubRelease: verifiedGitHub, extractionIndexBytes, extractedBundle: extracted, verifiedReleaseManifest: released, runtimePolicyBytes: item.policyBytes, valuesVariant: "deterministic", networkCompilerInputBytes: networks.input, networkAllowlistBytes: networks.allowlist, networkForbiddenBytes: networks.forbidden };
-    const manifest = released.manifest; const payload = { schemaVersion: "chaos.campaign-provenance-payload/v1", campaignId: "campaign-1", githubReleaseEvidenceSha256: sha256(githubEvidenceBytes), archiveSha256: verifiedGitHub.archiveSha256, extractionIndexSha256: sha256(extractionIndexBytes), releaseManifestSha256: sha256(released.manifestBytes), runtimeImagePolicySha256: sha256(item.policyBytes), sourceLockSha256: sha256(released.sourceLockBytes), artifactManifestSha256: sha256(released.artifactManifestBytes), runtimeImageManifestDigest: (manifest.runtimeImage as Record<string, unknown>).manifestDigest, pauseImageManifestDigest: (manifest.pauseImage as Record<string, unknown>).manifestDigest, chartSha256: manifest.chartSha256, valuesSha256: (manifest.valuesVariants as Record<string, unknown>).deterministic, capabilitySha256: manifest.capabilitySha256, scenarioSha256: manifest.scenarioSha256, workloadSha256: manifest.workloadSha256, hostWitnessBundleSha256: manifest.hostWitnessBundleSha256, networkCompilerInputSha256: sha256(networks.input), networkAllowlistSha256: sha256(networks.allowlist), networkForbiddenSha256: sha256(networks.forbidden), campaignCaSpkiSha256: sha256(caSpki), admissionSignerSpkiSha256: sha256(signerSpki) };
-    const makeAdmission = (body: Record<string, unknown>) => { const payloadBytes = Buffer.from(JSON.stringify(body)); return { schemaVersion: "chaos.campaign-provenance-admission/v1", payloadBase64: payloadBytes.toString("base64"), payloadSha256: sha256(payloadBytes), admissionSignerKeyId: "admission-campaign-1", admissionSignerSpkiSha256: sha256(signerSpki), signatureBase64: sign(null, Buffer.concat([Buffer.from("cortexkit-chaos-campaign-provenance\0"), payloadBytes]), key).toString("base64") }; };
-    expect(verifyCampaignProvenanceAdmission(makeAdmission(payload), bindings).campaignId).toBe("campaign-1");
-    expect(() => verifyCampaignProvenanceAdmission(makeAdmission({ ...payload, campaignId: "campaign-2" }), bindings)).toThrow("expected campaign identity");
-    for (const field of Object.keys(payload).filter((field) => field.endsWith("Sha256") || field.endsWith("Digest"))) { const changed = { ...payload, [field]: field.endsWith("Digest") ? `sha256:${"f".repeat(64)}` : "f".repeat(64) }; expect(() => verifyCampaignProvenanceAdmission(makeAdmission(changed), bindings), field).toThrow("binding mismatch"); }
+    expect(() => verifyCampaignProvenanceAdmission({}, bindings)).toThrow("native exclusive-host-lease authority");
   }, 30_000);
 });

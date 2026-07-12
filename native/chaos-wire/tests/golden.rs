@@ -178,7 +178,7 @@ fn enforces_shared_generation_grant_lifecycle() {
         &fs::read(fixture("generation-grant-lifecycle.valid.json")).expect("lifecycle fixture"),
     )
     .expect("lifecycle");
-    validate_generation_grant_response_lifecycle(&response, &lifecycle, None)
+    validate_generation_grant_response_lifecycle(&response, &lifecycle)
         .expect("valid authorized lifecycle");
     let adverse: Vec<Value> = serde_json::from_slice(
         &fs::read(fixture("generation-grant-lifecycle.adverse.json"))
@@ -187,8 +187,7 @@ fn enforces_shared_generation_grant_lifecycle() {
     .expect("adverse lifecycle");
     for case in adverse {
         assert!(
-            validate_generation_grant_response_lifecycle(&response, &case["lifecycle"], None)
-                .is_err()
+            validate_generation_grant_response_lifecycle(&response, &case["lifecycle"]).is_err()
         );
     }
 }
