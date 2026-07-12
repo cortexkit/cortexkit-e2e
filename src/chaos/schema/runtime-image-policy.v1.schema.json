@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://cortexkit.dev/chaos/runtime-image-policy.v1.schema.json",
   "type": "object", "additionalProperties": false,
-  "required": ["schemaVersion", "release", "platform", "recipeSha256", "sourceRepositories", "toolchains", "runtimeArtifacts", "archiveMembers", "archiveLimits", "contentDigests"],
+  "required": ["schemaVersion", "release", "platform", "recipeSha256", "sourceRepositories", "toolchains", "runtimeArtifacts", "archiveMembers", "archiveLimits", "archiveMediaTypes", "contentDigests"],
   "properties": {
     "schemaVersion": { "const": "chaos.runtime-image-policy/v1" },
     "release": { "type": "object", "additionalProperties": false, "required": ["repository", "workflowPath", "workflowBlobSha256", "environment", "artifactName", "allowedHeadRefs"], "properties": {
@@ -28,6 +28,7 @@
       "runtimePolicy": { "$ref": "#/definitions/path" }, "releaseManifest": { "const": "release-manifest.json" }, "sourceLock": { "$ref": "#/definitions/path" }, "checkoutProvenance": { "$ref": "#/definitions/path" }, "artifacts": { "$ref": "#/definitions/path" }, "chart": { "$ref": "#/definitions/path" },
       "valuesVariants": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/definitions/path" } }, "valuesDescriptors": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/definitions/path" } }, "capability": { "$ref": "#/definitions/path" }, "scenario": { "$ref": "#/definitions/path" }, "scenarioTemplates": { "type": "object", "minProperties": 23, "maxProperties": 23, "additionalProperties": { "$ref": "#/definitions/path" } }, "workload": { "$ref": "#/definitions/path" }, "workloadCommands": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/definitions/path" } }, "hostWitnessBundle": { "$ref": "#/definitions/path" }
     } },
+    "archiveMediaTypes": { "type": "array", "minItems": 1, "items": { "enum": ["application/zip", "application/octet-stream"] }, "uniqueItems": true },
     "archiveLimits": { "type": "object", "additionalProperties": false, "required": ["maxArchiveBytes", "maxEntries", "maxExpandedBytes", "maxCompressionRatio"], "properties": { "maxArchiveBytes": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }, "maxEntries": { "type": "integer", "minimum": 1, "maximum": 10000 }, "maxExpandedBytes": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }, "maxCompressionRatio": { "type": "integer", "minimum": 1, "maximum": 1000 } } },
     "contentDigests": { "type": "object", "additionalProperties": false, "required": ["chartSha256", "valuesVariants", "valuesDescriptors", "capabilitySha256", "scenarioSha256", "workloadSha256", "hostWitnessBundleSha256"], "properties": { "chartSha256": { "$ref": "#/definitions/sha256" }, "valuesVariants": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/definitions/sha256" } }, "valuesDescriptors": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/definitions/sha256" } }, "capabilitySha256": { "$ref": "#/definitions/sha256" }, "scenarioSha256": { "$ref": "#/definitions/sha256" }, "workloadSha256": { "$ref": "#/definitions/sha256" }, "hostWitnessBundleSha256": { "$ref": "#/definitions/sha256" } } }
   },

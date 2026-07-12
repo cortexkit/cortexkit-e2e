@@ -898,9 +898,9 @@ pub struct VerifiedHostWitnessEnrollment {
     validity_epoch: u64,
     admission_head_sha256: String,
     root_generation: u64,
-    valid_from: String,
-    valid_until: String,
-    revoked: bool,
+    valid_from_epoch: u64,
+    valid_through_epoch: u64,
+    revocation_epoch: Option<u64>,
 }
 
 pub fn validate_spawn_lease_eligibility(
@@ -919,7 +919,6 @@ pub fn validate_spawn_lease_eligibility(
     };
     if signed_spawn.envelope().key_id != enrollment.key_id
         || signed_spawn.signer_spki_sha256 != enrollment.signer_spki_sha256
-        || enrollment.revoked
     {
         return Err(WireError(
             "spawn lease requires valid enrolled host-witness signer".to_owned(),
@@ -977,12 +976,17 @@ pub fn validate_spawn_lease_eligibility(
             "spawn lease does not bind every enrolled witness identity/epoch".to_owned(),
         ));
     }
-    let issued_at = spawn["issuedAt"]
-        .as_str()
-        .ok_or_else(|| WireError("spawn lease issuedAt missing".to_owned()))?;
-    if issued_at < enrollment.valid_from.as_str() || issued_at >= enrollment.valid_until.as_str() {
+    let witness_epoch = spawn["witnessValidityEpoch"]
+        .as_u64()
+        .ok_or_else(|| WireError("spawn lease witness validity epoch missing".to_owned()))?;
+    if witness_epoch < enrollment.valid_from_epoch
+        || witness_epoch >= enrollment.valid_through_epoch
+        || enrollment
+            .revocation_epoch
+            .is_some_and(|epoch| witness_epoch >= epoch)
+    {
         return Err(WireError(
-            "spawn lease was not issued during enrollment validity".to_owned(),
+            "spawn lease witness epoch is outside nonrevoked enrollment validity bounds".to_owned(),
         ));
     }
     Ok(())
@@ -1034,7 +1038,7 @@ mod authority_tests {
                 value: grant_lifecycle,
             },
         };
-        let spawn_payload = json!({"schemaVersion":"chaos.spawn-lease/v1","spawnLeaseId":"spawn-1","campaignId":"campaign-1","grantId":"grant-1","grantConsumedSha256":"d".repeat(64),"releaseManifestSha256":"5".repeat(64),"machineId":"machine","bootId":"boot","nodeId":"node","hostIncarnation":"host","enrollmentEpoch":1,"hostWitnessSignerSpkiSha256":"6".repeat(64),"freshnessLease":{"leaseId":"fresh","digest":"e".repeat(64),"expiresAt":"2026-07-12T00:00:00Z","policy":"MustBeFreshAtConsume"},"admissionHeadSha256":"f".repeat(64),"witnessValidityEpoch":1,"rootGeneration":1,"storageGeneration":null,"executorTerm":1,"executableRootLease":{"leaseId":"root","digest":"1".repeat(64),"expiresAt":"2026-07-12T00:00:00Z"},"containerId":"containerd://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","launcherFd":{"fd":3,"identity":"launcher","sha256":"2".repeat(64)},"executableFd":{"fd":4,"identity":"executable","sha256":"3".repeat(64)},"intendedChildIdentity":"child","issuedAt":"2026-07-12T00:00:00Z","issuedPosition":position(1),"expiresAt":"2026-07-12T00:00:00Z","maxLeaseSeconds":60,"singleUseRow":{"rowKey":"row","expectedState":"Issued"}});
+        let spawn_payload = json!({"schemaVersion":"chaos.spawn-lease/v1","spawnLeaseId":"spawn-1","campaignId":"campaign-1","grantId":"grant-1","grantConsumedSha256":"d".repeat(64),"releaseManifestSha256":"5".repeat(64),"machineId":"machine","bootId":"boot","nodeId":"node","hostIncarnation":"host","enrollmentEpoch":1,"hostWitnessSignerSpkiSha256":"6".repeat(64),"freshnessLease":{"leaseId":"fresh","digest":"e".repeat(64),"expiresAt":"2026-07-12T00:00:00Z","policy":"MustBeFreshAtConsume"},"admissionHeadSha256":"f".repeat(64),"witnessValidityEpoch":1,"rootGeneration":1,"storageGeneration":null,"executorTerm":1,"executableRootLease":{"leaseId":"root","digest":"1".repeat(64),"expiresAt":"2026-07-12T00:00:00Z"},"containerId":"containerd://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","launcherFd":{"fd":3,"identity":"launcher","sha256":"2".repeat(64)},"executableFd":{"fd":4,"identity":"executable","sha256":"3".repeat(64)},"intendedChildIdentity":"child","issuedPosition":position(1),"expiresAt":"2026-07-12T00:00:00Z","maxLeaseSeconds":60,"singleUseRow":{"rowKey":"row","expectedState":"Issued"}});
         let raw = b"spawn-envelope".to_vec();
         let raw_sha = hex::encode(Sha256::digest(&raw));
         let envelope = ValidatedEnvelope {
@@ -1074,9 +1078,9 @@ mod authority_tests {
             validity_epoch: 1,
             admission_head_sha256: "f".repeat(64),
             root_generation: 1,
-            valid_from: "2026-07-11T00:00:00Z".to_owned(),
-            valid_until: "2026-07-13T00:00:00Z".to_owned(),
-            revoked: false,
+            valid_from_epoch: 1,
+            valid_through_epoch: 2,
+            revocation_epoch: None,
         };
         (grant, envelope, lifecycle, enrollment)
     }
