@@ -7,7 +7,7 @@ const capabilities = validateCapabilityManifest(loadVersionedFile("chaos/capabil
 const HASH = "a".repeat(64);
 
 function role(name: string) { return { podUid: `${name}-uid`, podIp: `10.42.0.${name.length + 1}`, cgroupId: `${name}-cgroup`, selectorSha256: HASH }; }
-function service(name: string, port: number, targetPodUids: string[]) { return { name, uid: `${name}-uid`, clusterIp: `10.43.0.${port % 250}`, selectorSha256: HASH, endpointSliceUid: `${name}-slice`, targetPodUids, port }; }
+function service(name: string, port: number, target: { podUid: string; selectorSha256: string }, headless = false) { return { name, uid: `${name}-uid`, clusterIp: headless ? "None" : `10.43.0.${port % 250}`, headless, selectorSha256: target.selectorSha256, endpointSliceUid: `${name}-slice`, targetPodUids: [target.podUid], port }; }
 function input(scenarioId = "C01", securityProfile = "process-deterministic", networkClass = "aimock-only"): Record<string, unknown> {
   const roles = { controller: role("controller"), effectExecutor: role("executor"), chaosAimock: role("aimock"), stackA: role("stack-a"), stackB: role("stack-b"), denyOnlyPreflight: role("preflight") };
   return {
@@ -18,11 +18,12 @@ function input(scenarioId = "C01", securityProfile = "process-deterministic", ne
     runner: { hostPrefix: "192.0.2.10/32", cgroupId: "runner-cgroup", spkiSha256: "b".repeat(64) }, hostWitness: { hostPrefix: "192.0.2.20/32", cgroupId: "witness-cgroup", spkiSha256: "c".repeat(64) },
     apiServer: { hostPrefix: "192.0.2.30/32", port: 6443 }, dns: { namespaceUid: "kube-system-uid", serviceUid: "dns-service-uid", clusterIp: "10.43.0.10", endpointSliceUid: "dns-slice-uid", endpointIps: ["10.42.0.10"], selectorSha256: HASH },
     services: {
-      controller: service("chaos-controller-control", 7443, [roles.controller.podUid]), effectExecutor: service("effect-executor", 7444, [roles.effectExecutor.podUid]),
-      aimockControl: service("chaos-aimock-control", 7445, [roles.chaosAimock.podUid]), aimockData: service("chaos-aimock-data", 8080, [roles.chaosAimock.podUid]),
-      fedA: service("fed-peer-a", 17443, [roles.stackA.podUid]), fedB: service("fed-peer-b", 17443, [roles.stackB.podUid]),
+      controller: service("chaos-controller-control", 7443, roles.controller), effectExecutor: service("effect-executor", 7444, roles.effectExecutor),
+      aimockControl: service("chaos-aimock-control", 7445, roles.chaosAimock),
+      ...(networkClass !== "federation-direct-only" ? { aimockData: service("chaos-aimock-data", 8080, roles.chaosAimock) } : {}),
+      ...(["federation-direct-aimock", "federation-direct-only"].includes(networkClass) ? { fedA: service("fed-peer-a", 17443, roles.stackA, true), fedB: service("fed-peer-b", 17443, roles.stackB, true) } : {}),
     },
-    providerEndpoints: [], firewall: { nodeOriginBaselineRuleId: "node-origin-baseline", runnerExceptionsRuleId: "runner-exceptions", hostWitnessIngressRuleId: "host-witness-ingress", identityMatch: "cgroup-v2" },
+    providerEndpoints: [], wrongIdentities: { pod: { podUid: "wrong-pod", podIp: "10.42.99.1", cgroupId: "wrong-pod-cgroup", selectorSha256: "d".repeat(64) }, host: { hostPrefix: "198.51.100.9/32", cgroupId: "wrong-host-cgroup", spkiSha256: "e".repeat(64) }, staleFirewallGeneration: 6 }, firewall: { nodeOriginBaselineRuleId: "node-origin-baseline", runnerExceptionsRuleId: "runner-exceptions", hostWitnessIngressRuleId: "host-witness-ingress", identityMatch: "cgroup-v2" },
   };
 }
 
@@ -35,9 +36,41 @@ describe("closed network compiler", () => {
     expect(compiled.allowlist).toMatchObject({ namespaceDenies: { podSelector: {}, allowRules: [] }, enforcement: { statefulReplies: true }, hostFirewall: { identityMatch: "cgroup-v2" } });
     expect(rows.some((row) => String(row.id).includes("stateful"))).toBe(false);
     expect((compiled.forbidden.rows as unknown[]).length).toBeGreaterThan(500);
+    expect(compiled.allowlist.wrongIdentityProbes).toEqual([
+      { id: "wrong-pod-identity", podUid: "wrong-pod", selectorSha256: "d".repeat(64), cgroupId: "wrong-pod-cgroup", hostPrefix: null, spkiSha256: null, firewallGeneration: 7, expectedResult: "FORBIDDEN" },
+      { id: "wrong-host-identity", podUid: null, selectorSha256: null, cgroupId: "wrong-host-cgroup", hostPrefix: "198.51.100.9/32", spkiSha256: "e".repeat(64), firewallGeneration: 7, expectedResult: "FORBIDDEN" },
+      { id: "stale-firewall-generation", podUid: null, selectorSha256: null, cgroupId: "controller-cgroup", hostPrefix: null, spkiSha256: null, firewallGeneration: 6, expectedResult: "FORBIDDEN" },
+    ]);
+    expect(compiled.forbidden.wrongIdentityProbes).toEqual(compiled.allowlist.wrongIdentityProbes);
+  });
+
+  test("uses the policy subject as row subject and traffic origin/destination as peer for every global lane", () => {
+    const rows = compileNetworkContract(input(), capabilities).allowlist.rows as Array<Record<string, unknown>>;
+    const expected: Record<string, [string, string, string]> = {
+      "runner-controller-7443": ["controller", "external-runner", "ingress"],
+      "controller-executor-7444": ["controller", "effect-executor", "egress"],
+      "controller-aimock-control-7445": ["controller", "chaos-aimock", "egress"],
+      "controller-host-witness-7446": ["controller", "host-witness", "egress"],
+      "controller-api": ["controller", "api-server", "egress"],
+      "controller-dns-53-udp": ["controller", "coredns", "egress"], "controller-dns-53-tcp": ["controller", "coredns", "egress"],
+      "runner-executor-7444": ["effect-executor", "external-runner", "ingress"],
+      "controller-executor-ingress-7444": ["effect-executor", "controller", "ingress"],
+      "stackA-executor-ingress-7444": ["effect-executor", "cortexkit-stack-a", "ingress"], "stackB-executor-ingress-7444": ["effect-executor", "cortexkit-stack-b", "ingress"],
+      "stackA-executor-egress-7444": ["cortexkit-stack-a", "effect-executor", "egress"], "stackB-executor-egress-7444": ["cortexkit-stack-b", "effect-executor", "egress"],
+      "stackA-dns-53-udp": ["cortexkit-stack-a", "coredns", "egress"], "stackA-dns-53-tcp": ["cortexkit-stack-a", "coredns", "egress"],
+      "stackB-dns-53-udp": ["cortexkit-stack-b", "coredns", "egress"], "stackB-dns-53-tcp": ["cortexkit-stack-b", "coredns", "egress"],
+      "executor-api": ["effect-executor", "api-server", "egress"],
+      "runner-aimock-control-7445": ["chaos-aimock", "external-runner", "ingress"], "controller-aimock-ingress-7445": ["chaos-aimock", "controller", "ingress"],
+      "stackA-aimock-data-egress-8080": ["cortexkit-stack-a", "chaos-aimock", "egress"], "stackB-aimock-data-egress-8080": ["cortexkit-stack-b", "chaos-aimock", "egress"],
+      "stackA-aimock-data-ingress-8080": ["chaos-aimock", "cortexkit-stack-a", "ingress"], "stackB-aimock-data-ingress-8080": ["chaos-aimock", "cortexkit-stack-b", "ingress"],
+    };
+    expect(rows).toHaveLength(Object.keys(expected).length);
+    for (const row of rows) expect([row.subjectRole, row.peerRole, row.direction]).toEqual(expected[String(row.id)]!);
   });
 
   test("supports storage-deterministic and enforces exact scenario profile/class combinations", () => {
+    expect(() => compileNetworkContract(input("C02I", "platform-real", "aimock-only"), capabilities)).not.toThrow();
+    expect(() => compileNetworkContract(input("C02T", "platform-real", "aimock-only"), capabilities)).not.toThrow();
     expect(() => compileNetworkContract(input("C09", "storage-deterministic", "aimock-only"), capabilities)).not.toThrow();
     expect(() => compileNetworkContract(input("C09", "process-deterministic", "aimock-only"), capabilities)).toThrow("security profile");
     expect(() => compileNetworkContract(input("C16", "platform-real", "aimock-only"), capabilities)).toThrow("network class");
@@ -45,7 +78,12 @@ describe("closed network compiler", () => {
 
   test("renders four exact federation rows and forbids C16 aimock/provider/proxy/relay/rendezvous lanes", () => {
     const compiled = compileNetworkContract(input("C16", "platform-real", "federation-direct-only"), capabilities); const rows = compiled.allowlist.rows as Array<Record<string, unknown>>;
-    expect(rows.filter((row) => String(row.id).startsWith("federation-")).map((row) => row.id)).toEqual(["federation-a-ingress-b-17443", "federation-a-egress-b-17443", "federation-b-ingress-a-17443", "federation-b-egress-a-17443"]);
+    const federation = rows.filter((row) => String(row.id).startsWith("federation-"));
+    expect(federation.map((row) => row.id)).toEqual(["federation-a-ingress-b-17443", "federation-a-egress-b-17443", "federation-b-ingress-a-17443", "federation-b-egress-a-17443"]);
+    expect(federation.map((row) => [row.subjectRole, row.peerRole, row.direction])).toEqual([
+      ["cortexkit-stack-a", "cortexkit-stack-b", "ingress"], ["cortexkit-stack-a", "cortexkit-stack-b", "egress"],
+      ["cortexkit-stack-b", "cortexkit-stack-a", "ingress"], ["cortexkit-stack-b", "cortexkit-stack-a", "egress"],
+    ]);
     expect(rows.some((row) => /aimock-data|provider|proxy|relay|rendezvous/.test(String(row.id)))).toBe(false);
     const sentinels = new Set((compiled.forbidden.rows as Array<Record<string, unknown>>).map((row) => row.destinationSentinel));
     for (const sentinel of ["aimock-data", "external-provider", "proxy", "relay", "rendezvous"]) expect(sentinels.has(sentinel)).toBe(true);
@@ -54,13 +92,16 @@ describe("closed network compiler", () => {
   test("keeps C15O exact provider /32 or /128:443 plus aimock baseline", () => {
     const source = input("C15O", "platform-real", "free-provider-observe"); source.providerEndpoints = [{ fqdn: "provider.example", hostPrefix: "203.0.113.8/32", port: 443 }];
     const rows = compileNetworkContract(source, capabilities).allowlist.rows as Array<Record<string, unknown>>;
-    expect(rows.some((row) => row.hostPrefix === "203.0.113.8/32" && row.port === 443)).toBe(true); expect(rows.some((row) => String(row.id).includes("aimock-data"))).toBe(true);
+    const providers = rows.filter((row) => row.hostPrefix === "203.0.113.8/32" && row.port === 443);
+    expect(providers.map((row) => [row.subjectRole, row.peerRole, row.direction])).toEqual([["cortexkit-stack-a", "free-provider", "egress"], ["cortexkit-stack-b", "free-provider", "egress"]]);
+    expect(rows.some((row) => String(row.id).includes("aimock-data"))).toBe(true);
     const wildcard = clone(source); wildcard.providerEndpoints = [{ fqdn: "provider.example", hostPrefix: "0.0.0.0/0", port: 443 }]; expect(() => compileNetworkContract(wildcard, capabilities)).toThrow();
   });
 
   test("rejects omission or substitution of every lane, deny, selector, endpoint, cgroup, firewall, direction, port, and probe", () => {
     const source = input(); const compiled = compileNetworkContract(source, capabilities); const rows = compiled.allowlist.rows as Array<Record<string, unknown>>;
     for (let index = 0; index < rows.length; index += 1) { const changed = clone(compiled.allowlist); (changed.rows as unknown[]).splice(index, 1); expect(() => validateCompiledNetworkContract(source, capabilities, changed, compiled.forbidden), String(rows[index]?.id)).toThrow("allowlist"); }
+    for (let index = 0; index < rows.length; index += 1) { const changed = clone(compiled.allowlist); const row = (changed.rows as Array<Record<string, unknown>>)[index]!; [row.subjectRole, row.peerRole] = [row.peerRole, row.subjectRole]; expect(() => validateCompiledNetworkContract(source, capabilities, changed, compiled.forbidden), `swapped ${String(row.id)}`).toThrow(); }
     const mutations: Array<(value: Record<string, unknown>) => void> = [
       (value) => { ((value.namespaceDenies as Record<string, unknown>).allowRules as unknown[]).push({}); },
       (value) => { (value.installation as Record<string, unknown>).denyOnlyPreflightProven = false; },
@@ -69,18 +110,32 @@ describe("closed network compiler", () => {
       (value) => { value.controllerFirewallGeneration = 8; },
       (value) => { ((value.rows as Array<Record<string, unknown>>)[0]!).direction = "egress"; },
       (value) => { ((value.rows as Array<Record<string, unknown>>)[0]!).port = 7444; },
-      (value) => { ((value.rows as Array<Record<string, unknown>>)[0]!).sourceSelectorSha256 = "f".repeat(64); },
+      (value) => { ((value.rows as Array<Record<string, unknown>>)[0]!).subjectSelectorSha256 = "f".repeat(64); },
       (value) => { ((value.rows as Array<Record<string, unknown>>)[0]!).endpointSliceUid = "wrong-slice"; },
-      (value) => { ((value.rows as Array<Record<string, unknown>>)[0]!).sourceCgroupId = "wrong-cgroup"; },
+      (value) => { ((value.rows as Array<Record<string, unknown>>)[0]!).subjectCgroupId = "wrong-cgroup"; },
       (value) => { ((value.rows as Array<Record<string, unknown>>)[0]!).firewallRuleId = "wrong-rule"; },
       (value) => { ((value.rows as Array<Record<string, unknown>>)[0]!).requiredProbeIdentity = "wrong-probe"; },
+      (value) => { ((value.wrongIdentityProbes as Array<Record<string, unknown>>)[0]!).podUid = "substituted"; },
     ];
     for (const mutate of mutations) { const changed = clone(compiled.allowlist); mutate(changed); expect(() => validateCompiledNetworkContract(source, capabilities, changed, compiled.forbidden)).toThrow(); }
+    const wrongPodProbe = input(); ((wrongPodProbe.wrongIdentities as Record<string, Record<string, unknown>>).pod!).podUid = "controller-uid"; expect(() => compileNetworkContract(wrongPodProbe, capabilities)).toThrow("wrong Pod probe");
+    const staleGeneration = input(); ((staleGeneration.wrongIdentities as Record<string, unknown>).staleFirewallGeneration) = 7; expect(() => compileNetworkContract(staleGeneration, capabilities)).toThrow("must precede");
     const missingForbidden = clone(compiled.forbidden); (missingForbidden.rows as unknown[]).pop(); expect(() => validateCompiledNetworkContract(source, capabilities, compiled.allowlist, missingForbidden)).toThrow("forbidden");
+  });
+
+  test("requires only class-eligible Services and exact selectors/headless joins", () => {
+    const base = input();
+    expect((base.services as Record<string, unknown>).fedA).toBeUndefined();
+    const forbiddenFederation = input(); const baseRoles = forbiddenFederation.roles as Record<string, ReturnType<typeof role>>; (forbiddenFederation.services as Record<string, unknown>).fedA = service("fed-peer-a", 17443, baseRoles.stackA!, true); expect(() => compileNetworkContract(forbiddenFederation, capabilities)).toThrow("federation Services");
+    const c16 = input("C16", "platform-real", "federation-direct-only"); expect((c16.services as Record<string, unknown>).aimockData).toBeUndefined();
+    const forbiddenAimock = clone(c16); const c16Roles = forbiddenAimock.roles as Record<string, ReturnType<typeof role>>; (forbiddenAimock.services as Record<string, unknown>).aimockData = service("chaos-aimock-data", 8080, c16Roles.chaosAimock!); expect(() => compileNetworkContract(forbiddenAimock, capabilities)).toThrow("chaos-aimock-data");
+    const missingFed = clone(c16); delete (missingFed.services as Record<string, unknown>).fedA; expect(() => compileNetworkContract(missingFed, capabilities)).toThrow("federation Services");
+    const nonHeadless = clone(c16); ((nonHeadless.services as Record<string, unknown>).fedA as Record<string, unknown>).headless = false; expect(() => compileNetworkContract(nonHeadless, capabilities)).toThrow("headless");
   });
 
   test("rejects wrong Service/EndpointSlice joins and unknown edges", () => {
     const wrongEndpoint = input(); (((wrongEndpoint.services as Record<string, unknown>).effectExecutor as Record<string, unknown>).targetPodUids as string[])[0] = "wrong-pod"; expect(() => compileNetworkContract(wrongEndpoint, capabilities)).toThrow("Service/EndpointSlice");
+    const wrongSelector = input(); ((wrongSelector.services as Record<string, Record<string, unknown>>).effectExecutor!).selectorSha256 = "f".repeat(64); expect(() => compileNetworkContract(wrongSelector, capabilities)).toThrow("selector");
     const extra = compileNetworkContract(input(), capabilities); (extra.allowlist.rows as unknown[]).push({ edge: "unknown" }); expect(() => validateCompiledNetworkContract(input(), capabilities, extra.allowlist, extra.forbidden)).toThrow();
   });
 });

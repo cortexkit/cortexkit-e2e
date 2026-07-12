@@ -3,7 +3,7 @@
   "$id": "https://cortexkit.dev/chaos/network-allowlist.v1.schema.json",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "scenarioId", "securityProfile", "networkClass", "namespaceDenies", "installation", "denyOnlyPreflight", "hostFirewall", "controllerFirewallGeneration", "rows", "enforcement", "requiredWrongIdentityProbes"],
+  "required": ["schemaVersion", "scenarioId", "securityProfile", "networkClass", "namespaceDenies", "installation", "denyOnlyPreflight", "hostFirewall", "controllerFirewallGeneration", "rows", "enforcement", "wrongIdentityProbes"],
   "properties": {
     "schemaVersion": { "const": "chaos.network-allowlist/v1" },
     "scenarioId": { "type": "string", "minLength": 1 },
@@ -28,18 +28,19 @@
     "controllerFirewallGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
     "rows": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/row" } },
     "enforcement": { "type": "object", "additionalProperties": false, "required": ["hook", "dnatOrder", "statefulReplies"], "properties": { "hook": { "const": "output" }, "dnatOrder": { "const": "post-dnat" }, "statefulReplies": { "const": true } } },
-    "requiredWrongIdentityProbes": { "const": ["wrong-source-pod", "wrong-source-cgroup", "wrong-source-spki", "wrong-profile", "wrong-network-class", "wrong-direction", "wrong-destination", "wrong-service-selector", "wrong-endpoint-slice", "wrong-port", "stale-firewall-generation"] }
+    "wrongIdentityProbes": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "$ref": "#/definitions/probe" } }
   },
   "definitions": {
+    "probe": { "type": "object", "additionalProperties": false, "required": ["id", "podUid", "selectorSha256", "cgroupId", "hostPrefix", "spkiSha256", "firewallGeneration", "expectedResult"], "properties": { "id": { "enum": ["wrong-pod-identity", "wrong-host-identity", "stale-firewall-generation"] }, "podUid": { "type": ["string", "null"] }, "selectorSha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" }, "cgroupId": { "type": "string", "minLength": 1 }, "hostPrefix": { "type": ["string", "null"] }, "spkiSha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" }, "firewallGeneration": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }, "expectedResult": { "const": "FORBIDDEN" } } },
     "row": {
       "type": "object", "additionalProperties": false,
-      "required": ["id", "sourceRole", "sourceIdentity", "sourceSelectorSha256", "sourceCgroupId", "securityProfile", "networkClass", "direction", "peerRole", "peerType", "peerIdentity", "peerSelectorSha256", "hostPrefix", "protocol", "port", "serviceUid", "endpointSliceUid", "policyRuleId", "firewallRuleId", "requiredProbeIdentity"],
+      "required": ["id", "subjectRole", "subjectIdentity", "subjectSelectorSha256", "subjectCgroupId", "securityProfile", "networkClass", "direction", "peerRole", "peerType", "peerIdentity", "peerSelectorSha256", "hostPrefix", "protocol", "port", "serviceUid", "endpointSliceUid", "policyRuleId", "firewallRuleId", "requiredProbeIdentity"],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
-        "sourceRole": { "enum": ["external-runner", "controller", "effect-executor", "chaos-aimock", "cortexkit-stack-a", "cortexkit-stack-b"] },
-        "sourceIdentity": { "type": "string", "minLength": 1 },
-        "sourceSelectorSha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
-        "sourceCgroupId": { "type": "string", "minLength": 1 },
+        "subjectRole": { "enum": ["external-runner", "controller", "effect-executor", "chaos-aimock", "cortexkit-stack-a", "cortexkit-stack-b"] },
+        "subjectIdentity": { "type": "string", "minLength": 1 },
+        "subjectSelectorSha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
+        "subjectCgroupId": { "type": "string", "minLength": 1 },
         "securityProfile": { "enum": ["process-deterministic", "storage-deterministic", "platform-real"] },
         "networkClass": { "enum": ["aimock-only", "federation-direct-aimock", "federation-direct-only", "free-provider-observe"] },
         "direction": { "enum": ["ingress", "egress"] },

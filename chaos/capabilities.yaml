@@ -99,7 +99,7 @@ scenarios:
     tiers: [D, S]
     capabilityGated: false
     fencingMode: none
-    securityProfile: process-deterministic
+    securityProfile: platform-real
     networkClass: aimock-only
     requiredCheckers: [EAD, ACT, DS, HH, ISO, SET, REC, BYT]
     requiredCapabilities: [separated-supervision-cpu-pressure]
@@ -107,7 +107,7 @@ scenarios:
     tiers: [D, S]
     capabilityGated: false
     fencingMode: none
-    securityProfile: process-deterministic
+    securityProfile: platform-real
     networkClass: aimock-only
     requiredCheckers: [EAD, ACT, DS, HH, ISO, SET, REC, BYT]
     requiredCapabilities: [separated-supervision-cpu-pressure]

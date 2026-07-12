@@ -34,12 +34,13 @@ export interface RuntimeImagePolicy {
   }>;
   archiveMembers: {
     runtimePolicy: string; releaseManifest: string; sourceLock: string; artifacts: string; chart: string;
-    valuesVariants: Record<string, string>; capability: string; scenario: string; workload: string; hostWitnessBundle: string;
+    valuesVariants: Record<string, string>; valuesDescriptors: Record<string, string>; capability: string; scenario: string; scenarioTemplates: Record<string, string>; workload: string; workloadCommands: Record<string, string>; hostWitnessBundle: string;
   };
   archiveLimits: { maxArchiveBytes: number; maxEntries: number; maxExpandedBytes: number; maxCompressionRatio: number };
   contentDigests: {
     chartSha256: string;
     valuesVariants: Record<string, string>;
+    valuesDescriptors: Record<string, string>;
     capabilitySha256: string;
     scenarioSha256: string;
     workloadSha256: string;
@@ -76,7 +77,7 @@ export interface GitHubReleaseEvidence {
     apiDigest: string;
   };
   downloadedArchiveSha256: string;
-  apiResponses: Record<"run" | "workflowBlob" | "deployment" | "approval" | "artifact", { bytesBase64: string; sha256: string }>;
+  apiResponses: Record<"run" | "workflowBlob" | "deployment" | "deploymentStatus" | "approval" | "artifact", { method: "GET"; url: string; status: 200; responseHeaders: { "content-type": string; "x-github-api-version": "2022-11-28"; etag: string }; bodyBase64: string; bodySha256: string }>;
 }
 
 const VERIFIED_GITHUB_RELEASE = Symbol("verified-github-release");
@@ -201,26 +202,36 @@ export function verifyGitHubReleaseEvidence(value: unknown, policy: RuntimeImage
   if (evidence.downloadedArchiveSha256 !== observedArchiveSha256 || evidence.artifact.apiDigest !== `sha256:${observedArchiveSha256}`) throw new Error("downloaded release archive does not match the non-null GitHub API digest");
 
   const responseDigests: Record<string, string> = {};
-  const responses: Record<string, Record<string, unknown>> = {};
-  for (const [name, response] of Object.entries(evidence.apiResponses)) {
-    const bytes = Buffer.from(response.bytesBase64, "base64");
-    if (bytes.toString("base64") !== response.bytesBase64 || sha256(bytes) !== response.sha256) throw new Error(`GitHub ${name} API response bytes do not match retained digest`);
-    let parsed: unknown;
-    try { parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown; } catch { throw new Error(`GitHub ${name} API response is malformed JSON`); }
-    responses[name] = parsed as Record<string, unknown>;
-    responseDigests[name] = response.sha256;
-  }
-  const expectedResponses: Record<string, Record<string, unknown>> = {
-    run: { repository: evidence.repository, workflowPath: evidence.workflowPath, event: evidence.event, runId: evidence.runId, runAttempt: evidence.runAttempt, headSha: evidence.headSha, headRef: evidence.headRef, conclusion: evidence.conclusion },
-    workflowBlob: { repository: evidence.repository, workflowPath: evidence.workflowPath, workflowBlobSha256: evidence.workflowBlobSha256 },
-    deployment: { repository: evidence.repository, runId: evidence.runId, runAttempt: evidence.runAttempt, headSha: evidence.headSha, headRef: evidence.headRef, environment: evidence.environmentApproval.environment, deploymentId: evidence.environmentApproval.deploymentId, status: "success" },
-    approval: { repository: evidence.repository, runId: evidence.runId, runAttempt: evidence.runAttempt, headSha: evidence.headSha, headRef: evidence.headRef, environment: evidence.environmentApproval.environment, deploymentId: evidence.environmentApproval.deploymentId, approved: evidence.environmentApproval.approved, reviewerLogin: evidence.environmentApproval.reviewerLogin, reviewerType: evidence.environmentApproval.reviewerType },
-    artifact: { repository: evidence.repository, runId: evidence.runId, runAttempt: evidence.runAttempt, id: evidence.artifact.id, name: evidence.artifact.name, expired: evidence.artifact.expired, apiDigest: evidence.artifact.apiDigest },
+  const responses: Record<string, unknown> = {};
+  const repositoryApi = `https://api.github.com/repos/${evidence.repository}`;
+  const expectedUrls: Record<string, string> = {
+    run: `${repositoryApi}/actions/runs/${evidence.runId}`,
+    workflowBlob: `${repositoryApi}/contents/${evidence.workflowPath}?ref=${evidence.headSha}`,
+    deployment: `${repositoryApi}/deployments/${evidence.environmentApproval.deploymentId}`,
+    deploymentStatus: `${repositoryApi}/deployments/${evidence.environmentApproval.deploymentId}/statuses`,
+    approval: `${repositoryApi}/actions/runs/${evidence.runId}/approvals`,
+    artifact: `${repositoryApi}/actions/artifacts/${evidence.artifact.id}`,
   };
-  for (const [name, expected] of Object.entries(expectedResponses)) {
-    const observed = responses[name];
-    if (observed === undefined || Object.entries(expected).some(([field, expectedValue]) => observed[field] !== expectedValue)) throw new Error(`GitHub ${name} API response does not bind normalized release evidence`);
+  for (const [name, response] of Object.entries(evidence.apiResponses)) {
+    if (response.method !== "GET" || response.status !== 200 || response.url !== expectedUrls[name]) throw new Error(`GitHub ${name} retained HTTP exchange does not match the exact authenticated endpoint`);
+    const bytes = Buffer.from(response.bodyBase64, "base64");
+    if (bytes.toString("base64") !== response.bodyBase64 || sha256(bytes) !== response.bodySha256) throw new Error(`GitHub ${name} API response body does not match retained digest`);
+    try { responses[name] = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown; } catch { throw new Error(`GitHub ${name} API response is malformed JSON`); }
+    responseDigests[name] = response.bodySha256;
   }
+  const run = responses.run as { id?: unknown; run_attempt?: unknown; event?: unknown; head_sha?: unknown; head_branch?: unknown; head_repository?: { full_name?: unknown }; path?: unknown; conclusion?: unknown };
+  if (run.id !== evidence.runId || run.run_attempt !== 1 || run.event !== "workflow_dispatch" || run.head_sha !== evidence.headSha || `refs/heads/${String(run.head_branch)}` !== evidence.headRef || run.head_repository?.full_name !== evidence.repository || run.path !== evidence.workflowPath || run.conclusion !== "success") throw new Error("GitHub Actions run response does not bind the approved release run");
+  const workflow = responses.workflowBlob as { type?: unknown; encoding?: unknown; content?: unknown; path?: unknown };
+  const workflowBytes = typeof workflow.content === "string" ? Buffer.from(workflow.content.replace(/\\n/g, ""), "base64") : Buffer.alloc(0);
+  if (workflow.type !== "file" || workflow.encoding !== "base64" || workflow.path !== evidence.workflowPath || sha256(workflowBytes) !== evidence.workflowBlobSha256) throw new Error("GitHub workflow content response does not bind exact reviewed workflow bytes");
+  const deployment = responses.deployment as { id?: unknown; ref?: unknown; sha?: unknown; environment?: unknown; payload?: { run_id?: unknown; run_attempt?: unknown } };
+  if (deployment.id !== evidence.environmentApproval.deploymentId || deployment.ref !== evidence.headRef || deployment.sha !== evidence.headSha || deployment.environment !== "chaos-release" || deployment.payload?.run_id !== evidence.runId || deployment.payload?.run_attempt !== 1) throw new Error("GitHub deployment response does not bind the approved run/head/environment");
+  const deploymentStatuses = responses.deploymentStatus as Array<{ state?: unknown; environment?: unknown; deployment_url?: unknown }>;
+  if (!Array.isArray(deploymentStatuses) || !deploymentStatuses.some((status) => status.state === "success" && status.environment === "chaos-release" && status.deployment_url === `${repositoryApi}/deployments/${evidence.environmentApproval.deploymentId}`)) throw new Error("GitHub deployment status history lacks exact successful protected deployment");
+  const approvals = responses.approval as Array<{ state?: unknown; environments?: Array<{ name?: unknown }>; user?: { login?: unknown; type?: unknown } }>;
+  if (!Array.isArray(approvals) || !approvals.some((review) => review.state === "approved" && review.environments?.some((environment) => environment.name === "chaos-release") && review.user?.login === evidence.environmentApproval.reviewerLogin && review.user.type === "User")) throw new Error("GitHub workflow review history lacks exact human environment approval");
+  const artifact = responses.artifact as { id?: unknown; name?: unknown; expired?: unknown; digest?: unknown; workflow_run?: { id?: unknown; head_sha?: unknown; head_branch?: unknown } };
+  if (artifact.id !== evidence.artifact.id || artifact.name !== evidence.artifact.name || artifact.expired !== false || artifact.digest !== evidence.artifact.apiDigest || artifact.workflow_run?.id !== evidence.runId || artifact.workflow_run.head_sha !== evidence.headSha || `refs/heads/${String(artifact.workflow_run.head_branch)}` !== evidence.headRef) throw new Error("GitHub artifact response does not bind exact run ownership and archive digest");
   return { [VERIFIED_GITHUB_RELEASE]: true, evidence, archiveSha256: observedArchiveSha256, apiResponseSha256: responseDigests };
 }
 
@@ -365,9 +376,12 @@ export function extractDeterministicReleaseBundle(archiveBytes: Uint8Array, poli
     policy.archiveMembers.artifacts,
     policy.archiveMembers.chart,
     ...Object.values(policy.archiveMembers.valuesVariants),
+    ...Object.values(policy.archiveMembers.valuesDescriptors),
     policy.archiveMembers.capability,
     policy.archiveMembers.scenario,
+    ...Object.values(policy.archiveMembers.scenarioTemplates),
     policy.archiveMembers.workload,
+    ...Object.values(policy.archiveMembers.workloadCommands),
     policy.archiveMembers.hostWitnessBundle,
   ].sort();
   const observedMembers = [...members.keys()].sort();
@@ -438,9 +452,31 @@ export function verifyReleaseManifest(bundle: ExtractedReleaseBundle, verifiedRe
     if ((artifact.kind === "released-binary" && artifact.sha256 !== artifact.releaseAssetSha256) || (artifact.kind === "model" && artifact.sha256 !== artifact.originSha256)) throw new Error(`released artifact ${String(artifact.id)} byte digest does not join release/model origin`);
   }
   validateCapabilityManifest(parseVersionedText(new TextDecoder().decode(member(policy.archiveMembers.capability)), "chaos.capability-manifest/v1"));
-  parseVersionedText(new TextDecoder().decode(member(policy.archiveMembers.scenario)), "chaos.scenario-catalog/v1");
-  parseVersionedText(new TextDecoder().decode(member(policy.archiveMembers.workload)), "chaos.workload-catalog/v1");
-  for (const path of Object.values(policy.archiveMembers.valuesVariants)) parseVersionedText(new TextDecoder().decode(member(path)), "chaos.helm-values-variant/v1");
+  const scenarioCatalog = parseVersionedText(new TextDecoder().decode(member(policy.archiveMembers.scenario)), "chaos.scenario-catalog/v1");
+  const workloadCatalog = parseVersionedText(new TextDecoder().decode(member(policy.archiveMembers.workload)), "chaos.workload-catalog/v1");
+  const scenarioRows = scenarioCatalog.scenarios as Array<Record<string, unknown>>;
+  const workloads = workloadCatalog.workloads as Array<Record<string, unknown>>;
+  const workloadById = new Map(workloads.map((workload) => [String(workload.id), workload]));
+  const artifactIds = new Set((artifactManifest.artifacts as Array<Record<string, unknown>>).map((artifact) => String(artifact.id)));
+  if (workloadById.size !== workloads.length) throw new Error("workload catalog IDs must be unique");
+  for (const scenario of scenarioRows) {
+    const id = String(scenario.id); const templatePath = policy.archiveMembers.scenarioTemplates[id];
+    if (templatePath === undefined || sha256(member(templatePath)) !== scenario.templateSha256) throw new Error(`scenario ${id} template digest does not join exact extracted template bytes`);
+    if (!workloadById.has(String(scenario.workloadId))) throw new Error(`scenario ${id} references unknown workload ${String(scenario.workloadId)}`);
+  }
+  for (const workload of workloads) {
+    const id = String(workload.id); const commandPath = policy.archiveMembers.workloadCommands[id];
+    if (commandPath === undefined || sha256(member(commandPath)) !== workload.commandSha256) throw new Error(`workload ${id} command digest does not join exact extracted command bytes`);
+    if (!artifactIds.has(String(workload.artifactId))) throw new Error(`workload ${id} references unknown released artifact ${String(workload.artifactId)}`);
+  }
+  if (new Set(scenarioRows.map((scenario) => String(scenario.workloadId))).size !== workloadById.size) throw new Error("workload catalog contains unreferenced entries");
+  const descriptorDigests: Record<string, string> = {};
+  for (const [name, descriptorPath] of Object.entries(policy.archiveMembers.valuesDescriptors)) {
+    const descriptor = parseVersionedText(new TextDecoder().decode(member(descriptorPath)), "chaos.helm-values-descriptor/v1");
+    const valuesPath = policy.archiveMembers.valuesVariants[name];
+    if (valuesPath === undefined || descriptor.valuesMemberPath !== valuesPath || descriptor.valuesSha256 !== sha256(member(valuesPath))) throw new Error(`values descriptor ${name} does not bind exact deployable values bytes`);
+    descriptorDigests[name] = sha256(member(descriptorPath));
+  }
   const expected = policy.contentDigests;
   const valuesDigests = Object.fromEntries(Object.entries(policy.archiveMembers.valuesVariants).map(([name, path]) => [name, sha256(member(path))]));
   if (
@@ -448,12 +484,14 @@ export function verifyReleaseManifest(bundle: ExtractedReleaseBundle, verifiedRe
     || manifest.artifactsSha256 !== sha256(artifactBytes)
     || manifest.chartSha256 !== sha256(member(policy.archiveMembers.chart))
     || canonicalJson(manifest.valuesVariants) !== canonicalJson(valuesDigests)
+    || canonicalJson(manifest.valuesDescriptors) !== canonicalJson(descriptorDigests)
     || manifest.capabilitySha256 !== sha256(member(policy.archiveMembers.capability))
     || manifest.scenarioSha256 !== sha256(member(policy.archiveMembers.scenario))
     || manifest.workloadSha256 !== sha256(member(policy.archiveMembers.workload))
     || manifest.hostWitnessBundleSha256 !== sha256(member(policy.archiveMembers.hostWitnessBundle))
     || manifest.chartSha256 !== expected.chartSha256
     || canonicalJson(manifest.valuesVariants) !== canonicalJson(expected.valuesVariants)
+    || canonicalJson(manifest.valuesDescriptors) !== canonicalJson(expected.valuesDescriptors)
     || manifest.capabilitySha256 !== expected.capabilitySha256
     || manifest.scenarioSha256 !== expected.scenarioSha256
     || manifest.workloadSha256 !== expected.workloadSha256
@@ -585,6 +623,7 @@ export function measureRuntimeArtifacts(value: unknown, trustedRoot: string): Ar
 }
 
 export interface CampaignAdmissionBindings {
+  expectedCampaignId: string;
   githubEvidenceBytes: Uint8Array;
   verifiedGitHubRelease: VerifiedGitHubRelease;
   extractionIndexBytes: Uint8Array;
@@ -612,6 +651,7 @@ export function verifyCampaignProvenanceAdmission(value: unknown, bindings: Camp
   try { payloadValue = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(payloadBytes)) as unknown; } catch (error) { throw new Error(`campaign provenance payload is malformed: ${error instanceof Error ? error.message : String(error)}`); }
   validateVersionedDocument(payloadValue, "chaos.campaign-provenance-payload/v1");
   const payload = payloadValue as CampaignProvenancePayload;
+  if (payload.campaignId !== bindings.expectedCampaignId) throw new Error("campaign provenance admission does not match active expected campaign identity");
   const githubEvidence = parseExactJson(bindings.githubEvidenceBytes, "chaos.github-release-evidence/v1", "GitHub release evidence");
   if (canonicalJson(githubEvidence) !== canonicalJson(bindings.verifiedGitHubRelease.evidence)) throw new Error("campaign binding GitHub evidence bytes do not match verified release evidence");
   const extractionIndex = JSON.parse(new TextDecoder().decode(bindings.extractionIndexBytes)) as unknown;

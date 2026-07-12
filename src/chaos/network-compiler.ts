@@ -4,14 +4,11 @@ import { validateCapabilityManifest, validateVersionedDocument, type CapabilityM
 export type SecurityProfile = "process-deterministic" | "storage-deterministic" | "platform-real";
 export type NetworkClass = "aimock-only" | "federation-direct-aimock" | "federation-direct-only" | "free-provider-observe";
 
-const STORAGE_SCENARIOS = new Set(["C09", "C14"]);
-const PLATFORM_SCENARIOS = new Set(["C15N", "C15O", "C16", "C18"]);
-const WRONG_IDENTITY_PROBES = ["wrong-source-pod", "wrong-source-cgroup", "wrong-source-spki", "wrong-profile", "wrong-network-class", "wrong-direction", "wrong-destination", "wrong-service-selector", "wrong-endpoint-slice", "wrong-port", "stale-firewall-generation"] as const;
 const INSTALL_ORDER = ["namespace", "default-denies", "services", "role-policies", "clusterips-bound", "host-firewall", "harness-pods"] as const;
 
 interface RoleBinding { podUid: string; podIp: string; cgroupId: string; selectorSha256: string }
 interface HostBinding { hostPrefix: string; cgroupId: string; spkiSha256: string }
-interface ServiceBinding { name: string; uid: string; clusterIp: string; selectorSha256: string; endpointSliceUid: string; targetPodUids: string[]; port: number }
+interface ServiceBinding { name: string; uid: string; clusterIp: string; headless: boolean; selectorSha256: string; endpointSliceUid: string; targetPodUids: string[]; port: number }
 interface NetworkInput {
   schemaVersion: "chaos.network-compiler-input/v1";
   scenarioId: string; securityProfile: SecurityProfile; networkClass: NetworkClass;
@@ -20,82 +17,98 @@ interface NetworkInput {
   roles: { controller: RoleBinding; effectExecutor: RoleBinding; chaosAimock: RoleBinding; stackA: RoleBinding; stackB: RoleBinding; denyOnlyPreflight: RoleBinding };
   runner: HostBinding; hostWitness: HostBinding; apiServer: { hostPrefix: string; port: number };
   dns: { namespaceUid: string; serviceUid: string; clusterIp: string; endpointSliceUid: string; endpointIps: string[]; selectorSha256: string };
-  services: { controller: ServiceBinding; effectExecutor: ServiceBinding; aimockControl: ServiceBinding; aimockData: ServiceBinding; fedA: ServiceBinding; fedB: ServiceBinding };
+  services: { controller: ServiceBinding; effectExecutor: ServiceBinding; aimockControl: ServiceBinding; aimockData?: ServiceBinding; fedA?: ServiceBinding; fedB?: ServiceBinding };
   providerEndpoints: Array<{ fqdn: string; hostPrefix: string; port: 443 }>;
   firewall: { nodeOriginBaselineRuleId: string; runnerExceptionsRuleId: string; hostWitnessIngressRuleId: string; identityMatch: "cgroup-v2" };
+  wrongIdentities: { pod: RoleBinding; host: HostBinding; staleFirewallGeneration: number };
 }
 
 interface NetworkRow {
-  id: string; sourceRole: string; sourceIdentity: string; sourceSelectorSha256: string | null; sourceCgroupId: string;
+  id: string; subjectRole: string; subjectIdentity: string; subjectSelectorSha256: string | null; subjectCgroupId: string;
   securityProfile: SecurityProfile; networkClass: NetworkClass; direction: "ingress" | "egress";
   peerRole: string; peerType: "pod" | "service-endpoints" | "host-prefix" | "api-endpoint" | "dns-endpoints" | "provider-prefix";
   peerIdentity: string; peerSelectorSha256: string | null; hostPrefix: string | null; protocol: "TCP" | "UDP"; port: number;
   serviceUid: string | null; endpointSliceUid: string | null; policyRuleId: string; firewallRuleId: string | null; requiredProbeIdentity: string;
 }
 
-function expectedProfile(scenarioId: string): SecurityProfile {
-  if (STORAGE_SCENARIOS.has(scenarioId)) return "storage-deterministic";
-  if (PLATFORM_SCENARIOS.has(scenarioId)) return "platform-real";
-  return "process-deterministic";
-}
-
-function assertService(service: ServiceBinding, name: string, port: number, targets: string[]): void {
-  if (service.name !== name || service.port !== port || canonicalJson([...service.targetPodUids].sort()) !== canonicalJson([...targets].sort())) {
-    throw new Error(`Service/EndpointSlice join for ${name}:${port} does not target the exact admitted Pod UIDs`);
+function assertService(service: ServiceBinding, name: string, port: number, target: RoleBinding, headless: boolean): void {
+  if (service.name !== name || service.port !== port || service.headless !== headless || (headless ? service.clusterIp !== "None" : service.clusterIp === "None") || service.selectorSha256 !== target.selectorSha256 || canonicalJson(service.targetPodUids) !== canonicalJson([target.podUid])) {
+    throw new Error(`Service/EndpointSlice join for ${name}:${port} does not match exact selector, headless mode, and admitted Pod UID`);
   }
 }
 
 function compileRows(input: NetworkInput): NetworkRow[] {
   const rows: NetworkRow[] = [];
   const role = (name: keyof NetworkInput["roles"]): [string, RoleBinding] => [name === "effectExecutor" ? "effect-executor" : name === "chaosAimock" ? "chaos-aimock" : name === "stackA" ? "cortexkit-stack-a" : name === "stackB" ? "cortexkit-stack-b" : name, input.roles[name]];
-  const add = (id: string, source: [string, RoleBinding] | ["external-runner", HostBinding], direction: "ingress" | "egress", peerRole: string, peerType: NetworkRow["peerType"], peerIdentity: string, port: number, protocol: "TCP" | "UDP", options: { service?: ServiceBinding; peer?: RoleBinding; hostPrefix?: string; firewallRuleId?: string; serviceUid?: string; endpointSliceUid?: string; peerSelectorSha256?: string } = {}) => {
-    const [sourceRole, sourceBinding] = source;
-    const isHost = sourceRole === "external-runner";
+  const add = (
+    id: string,
+    subject: [string, RoleBinding],
+    direction: "ingress" | "egress",
+    peerRole: string,
+    peerType: NetworkRow["peerType"],
+    peerIdentity: string,
+    port: number,
+    protocol: "TCP" | "UDP",
+    options: { service?: ServiceBinding; peer?: RoleBinding; host?: HostBinding; hostPrefix?: string; firewallRuleId?: string; serviceUid?: string; endpointSliceUid?: string; peerSelectorSha256?: string } = {},
+  ) => {
+    const [subjectRole, binding] = subject;
     rows.push({
-      id, sourceRole, sourceIdentity: isHost ? (sourceBinding as HostBinding).spkiSha256 : (sourceBinding as RoleBinding).podUid,
-      sourceSelectorSha256: isHost ? null : (sourceBinding as RoleBinding).selectorSha256, sourceCgroupId: sourceBinding.cgroupId,
-      securityProfile: input.securityProfile, networkClass: input.networkClass, direction, peerRole, peerType, peerIdentity,
-      peerSelectorSha256: options.peer?.selectorSha256 ?? options.service?.selectorSha256 ?? options.peerSelectorSha256 ?? null, hostPrefix: options.hostPrefix ?? null,
-      protocol, port, serviceUid: options.service?.uid ?? options.serviceUid ?? null, endpointSliceUid: options.service?.endpointSliceUid ?? options.endpointSliceUid ?? null,
-      policyRuleId: `policy-${id}`, firewallRuleId: options.firewallRuleId ?? null, requiredProbeIdentity: `probe-${id}`,
+      id,
+      subjectRole,
+      subjectIdentity: binding.podUid,
+      subjectSelectorSha256: binding.selectorSha256,
+      subjectCgroupId: binding.cgroupId,
+      securityProfile: input.securityProfile,
+      networkClass: input.networkClass,
+      direction,
+      peerRole,
+      peerType,
+      peerIdentity,
+      peerSelectorSha256: options.peer?.selectorSha256 ?? options.service?.selectorSha256 ?? options.peerSelectorSha256 ?? null,
+      hostPrefix: options.host?.hostPrefix ?? options.hostPrefix ?? null,
+      protocol,
+      port,
+      serviceUid: options.service?.uid ?? options.serviceUid ?? null,
+      endpointSliceUid: options.service?.endpointSliceUid ?? options.endpointSliceUid ?? null,
+      policyRuleId: `policy-${id}`,
+      firewallRuleId: options.firewallRuleId ?? null,
+      requiredProbeIdentity: `probe-${id}`,
     });
   };
 
-  add("runner-controller-7443", ["external-runner", input.runner], "ingress", "controller", "service-endpoints", input.services.controller.uid, 7443, "TCP", { service: input.services.controller, peer: input.roles.controller, hostPrefix: input.runner.hostPrefix, firewallRuleId: input.firewall.runnerExceptionsRuleId });
-  add("controller-executor-7444", role("controller"), "egress", "effect-executor", "service-endpoints", input.services.effectExecutor.uid, 7444, "TCP", { service: input.services.effectExecutor, peer: input.roles.effectExecutor });
-  add("controller-aimock-control-7445", role("controller"), "egress", "chaos-aimock", "service-endpoints", input.services.aimockControl.uid, 7445, "TCP", { service: input.services.aimockControl, peer: input.roles.chaosAimock });
-  add("controller-host-witness-7446", role("controller"), "egress", "host-witness", "host-prefix", input.hostWitness.spkiSha256, 7446, "TCP", { hostPrefix: input.hostWitness.hostPrefix, firewallRuleId: input.firewall.hostWitnessIngressRuleId });
+  add("runner-controller-7443", role("controller"), "ingress", "external-runner", "host-prefix", input.runner.spkiSha256, 7443, "TCP", { service: input.services.controller, host: input.runner, firewallRuleId: input.firewall.runnerExceptionsRuleId });
+  add("controller-executor-7444", role("controller"), "egress", "effect-executor", "service-endpoints", input.roles.effectExecutor.podUid, 7444, "TCP", { service: input.services.effectExecutor, peer: input.roles.effectExecutor });
+  add("controller-aimock-control-7445", role("controller"), "egress", "chaos-aimock", "service-endpoints", input.roles.chaosAimock.podUid, 7445, "TCP", { service: input.services.aimockControl, peer: input.roles.chaosAimock });
+  add("controller-host-witness-7446", role("controller"), "egress", "host-witness", "host-prefix", input.hostWitness.spkiSha256, 7446, "TCP", { host: input.hostWitness, firewallRuleId: input.firewall.hostWitnessIngressRuleId });
   add("controller-api", role("controller"), "egress", "api-server", "api-endpoint", input.apiServer.hostPrefix, input.apiServer.port, "TCP", { hostPrefix: input.apiServer.hostPrefix });
-  for (const protocol of ["UDP", "TCP"] as const) add(`controller-dns-53-${protocol.toLowerCase()}`, role("controller"), "egress", "coredns", "dns-endpoints", input.dns.endpointSliceUid, 53, protocol, { hostPrefix: input.dns.clusterIp, serviceUid: input.dns.serviceUid, endpointSliceUid: input.dns.endpointSliceUid, peerSelectorSha256: input.dns.selectorSha256 });
-  add("runner-executor-7444", ["external-runner", input.runner], "ingress", "effect-executor", "service-endpoints", input.services.effectExecutor.uid, 7444, "TCP", { service: input.services.effectExecutor, peer: input.roles.effectExecutor, hostPrefix: input.runner.hostPrefix, firewallRuleId: input.firewall.runnerExceptionsRuleId });
-  add("controller-executor-ingress-7444", role("controller"), "ingress", "effect-executor", "service-endpoints", input.services.effectExecutor.uid, 7444, "TCP", { service: input.services.effectExecutor, peer: input.roles.effectExecutor });
+  for (const protocol of ["UDP", "TCP"] as const) add(`controller-dns-53-${protocol.toLowerCase()}`, role("controller"), "egress", "coredns", "dns-endpoints", input.dns.serviceUid, 53, protocol, { hostPrefix: input.dns.clusterIp, serviceUid: input.dns.serviceUid, endpointSliceUid: input.dns.endpointSliceUid, peerSelectorSha256: input.dns.selectorSha256 });
+  add("runner-executor-7444", role("effectExecutor"), "ingress", "external-runner", "host-prefix", input.runner.spkiSha256, 7444, "TCP", { service: input.services.effectExecutor, host: input.runner, firewallRuleId: input.firewall.runnerExceptionsRuleId });
+  add("controller-executor-ingress-7444", role("effectExecutor"), "ingress", "controller", "pod", input.roles.controller.podUid, 7444, "TCP", { service: input.services.effectExecutor, peer: input.roles.controller });
   for (const stackName of ["stackA", "stackB"] as const) {
     const stack = role(stackName);
-    add(`${stackName}-executor-ingress-7444`, stack, "ingress", "effect-executor", "service-endpoints", input.services.effectExecutor.uid, 7444, "TCP", { service: input.services.effectExecutor, peer: input.roles.effectExecutor });
-    add(`${stackName}-executor-egress-7444`, stack, "egress", "effect-executor", "service-endpoints", input.services.effectExecutor.uid, 7444, "TCP", { service: input.services.effectExecutor, peer: input.roles.effectExecutor });
-    for (const protocol of ["UDP", "TCP"] as const) add(`${stackName}-dns-53-${protocol.toLowerCase()}`, stack, "egress", "coredns", "dns-endpoints", input.dns.endpointSliceUid, 53, protocol, { hostPrefix: input.dns.clusterIp, serviceUid: input.dns.serviceUid, endpointSliceUid: input.dns.endpointSliceUid, peerSelectorSha256: input.dns.selectorSha256 });
+    add(`${stackName}-executor-ingress-7444`, role("effectExecutor"), "ingress", stack[0], "pod", stack[1].podUid, 7444, "TCP", { service: input.services.effectExecutor, peer: stack[1] });
+    add(`${stackName}-executor-egress-7444`, stack, "egress", "effect-executor", "service-endpoints", input.roles.effectExecutor.podUid, 7444, "TCP", { service: input.services.effectExecutor, peer: input.roles.effectExecutor });
+    for (const protocol of ["UDP", "TCP"] as const) add(`${stackName}-dns-53-${protocol.toLowerCase()}`, stack, "egress", "coredns", "dns-endpoints", input.dns.serviceUid, 53, protocol, { hostPrefix: input.dns.clusterIp, serviceUid: input.dns.serviceUid, endpointSliceUid: input.dns.endpointSliceUid, peerSelectorSha256: input.dns.selectorSha256 });
   }
   add("executor-api", role("effectExecutor"), "egress", "api-server", "api-endpoint", input.apiServer.hostPrefix, input.apiServer.port, "TCP", { hostPrefix: input.apiServer.hostPrefix });
-  add("runner-aimock-control-7445", ["external-runner", input.runner], "ingress", "chaos-aimock", "service-endpoints", input.services.aimockControl.uid, 7445, "TCP", { service: input.services.aimockControl, peer: input.roles.chaosAimock, hostPrefix: input.runner.hostPrefix, firewallRuleId: input.firewall.runnerExceptionsRuleId });
-  add("controller-aimock-ingress-7445", role("controller"), "ingress", "chaos-aimock", "service-endpoints", input.services.aimockControl.uid, 7445, "TCP", { service: input.services.aimockControl, peer: input.roles.chaosAimock });
+  add("runner-aimock-control-7445", role("chaosAimock"), "ingress", "external-runner", "host-prefix", input.runner.spkiSha256, 7445, "TCP", { service: input.services.aimockControl, host: input.runner, firewallRuleId: input.firewall.runnerExceptionsRuleId });
+  add("controller-aimock-ingress-7445", role("chaosAimock"), "ingress", "controller", "pod", input.roles.controller.podUid, 7445, "TCP", { service: input.services.aimockControl, peer: input.roles.controller });
 
-  if (input.networkClass !== "federation-direct-only") {
+  if (input.services.aimockData !== undefined) {
     for (const stackName of ["stackA", "stackB"] as const) {
       const stack = role(stackName);
-      add(`${stackName}-aimock-data-egress-8080`, stack, "egress", "chaos-aimock", "service-endpoints", input.services.aimockData.uid, 8080, "TCP", { service: input.services.aimockData, peer: input.roles.chaosAimock });
-      add(`${stackName}-aimock-data-ingress-8080`, stack, "ingress", "chaos-aimock", "service-endpoints", input.services.aimockData.uid, 8080, "TCP", { service: input.services.aimockData, peer: input.roles.chaosAimock });
+      add(`${stackName}-aimock-data-egress-8080`, stack, "egress", "chaos-aimock", "service-endpoints", input.roles.chaosAimock.podUid, 8080, "TCP", { service: input.services.aimockData, peer: input.roles.chaosAimock });
+      add(`${stackName}-aimock-data-ingress-8080`, role("chaosAimock"), "ingress", stack[0], "pod", stack[1].podUid, 8080, "TCP", { service: input.services.aimockData, peer: stack[1] });
     }
   }
-  if (input.networkClass === "federation-direct-aimock" || input.networkClass === "federation-direct-only") {
-    add("federation-a-ingress-b-17443", role("stackB"), "ingress", "cortexkit-stack-a", "pod", input.roles.stackA.podUid, 17443, "TCP", { peer: input.roles.stackA });
-    add("federation-a-egress-b-17443", role("stackA"), "egress", "cortexkit-stack-b", "service-endpoints", input.services.fedB.uid, 17443, "TCP", { service: input.services.fedB, peer: input.roles.stackB });
-    add("federation-b-ingress-a-17443", role("stackA"), "ingress", "cortexkit-stack-b", "pod", input.roles.stackB.podUid, 17443, "TCP", { peer: input.roles.stackB });
-    add("federation-b-egress-a-17443", role("stackB"), "egress", "cortexkit-stack-a", "service-endpoints", input.services.fedA.uid, 17443, "TCP", { service: input.services.fedA, peer: input.roles.stackA });
+  if (input.services.fedA !== undefined && input.services.fedB !== undefined) {
+    add("federation-a-ingress-b-17443", role("stackA"), "ingress", "cortexkit-stack-b", "pod", input.roles.stackB.podUid, 17443, "TCP", { peer: input.roles.stackB });
+    add("federation-a-egress-b-17443", role("stackA"), "egress", "cortexkit-stack-b", "service-endpoints", input.roles.stackB.podUid, 17443, "TCP", { service: input.services.fedB, peer: input.roles.stackB });
+    add("federation-b-ingress-a-17443", role("stackB"), "ingress", "cortexkit-stack-a", "pod", input.roles.stackA.podUid, 17443, "TCP", { peer: input.roles.stackA });
+    add("federation-b-egress-a-17443", role("stackB"), "egress", "cortexkit-stack-a", "service-endpoints", input.roles.stackA.podUid, 17443, "TCP", { service: input.services.fedA, peer: input.roles.stackA });
   }
   if (input.networkClass === "free-provider-observe") {
-    for (const stackName of ["stackA", "stackB"] as const) for (const endpoint of input.providerEndpoints) {
-      add(`${stackName}-provider-${endpoint.hostPrefix.replace(/[^A-Za-z0-9]/g, "-")}-443`, role(stackName), "egress", "free-provider", "provider-prefix", endpoint.fqdn, 443, "TCP", { hostPrefix: endpoint.hostPrefix });
-    }
+    for (const stackName of ["stackA", "stackB"] as const) for (const endpoint of input.providerEndpoints) add(`${stackName}-provider-${endpoint.hostPrefix.replace(/[^A-Za-z0-9]/g, "-")}-443`, role(stackName), "egress", "free-provider", "provider-prefix", endpoint.fqdn, 443, "TCP", { hostPrefix: endpoint.hostPrefix });
   }
   return rows;
 }
@@ -106,17 +119,33 @@ export function compileNetworkContract(value: unknown, capabilities: CapabilityM
   const input = value as NetworkInput;
   const scenario = capabilities.scenarios.find((candidate) => candidate.id === input.scenarioId);
   if (scenario === undefined || scenario.networkClass !== input.networkClass) throw new Error(`scenario ${input.scenarioId} has an unlisted or mismatched immutable network class`);
-  if (input.securityProfile !== expectedProfile(input.scenarioId)) throw new Error(`scenario ${input.scenarioId} requires exact security profile ${expectedProfile(input.scenarioId)}`);
+  if (input.securityProfile !== scenario.securityProfile) throw new Error(`scenario ${input.scenarioId} requires exact security profile ${scenario.securityProfile}`);
   if (input.networkClass === "federation-direct-aimock" && input.securityProfile !== "process-deterministic") throw new Error("federation-direct-aimock requires process-deterministic");
   if ((input.networkClass === "federation-direct-only" || input.networkClass === "free-provider-observe") && input.securityProfile !== "platform-real") throw new Error(`${input.networkClass} requires platform-real`);
   if (input.networkClass === "free-provider-observe" ? input.providerEndpoints.length === 0 : input.providerEndpoints.length !== 0) throw new Error("provider endpoints must be nonempty only for free-provider-observe");
-  assertService(input.services.controller, "chaos-controller-control", 7443, [input.roles.controller.podUid]);
-  assertService(input.services.effectExecutor, "effect-executor", 7444, [input.roles.effectExecutor.podUid]);
-  assertService(input.services.aimockControl, "chaos-aimock-control", 7445, [input.roles.chaosAimock.podUid]);
-  assertService(input.services.aimockData, "chaos-aimock-data", 8080, [input.roles.chaosAimock.podUid]);
-  assertService(input.services.fedA, "fed-peer-a", 17443, [input.roles.stackA.podUid]);
-  assertService(input.services.fedB, "fed-peer-b", 17443, [input.roles.stackB.podUid]);
+  assertService(input.services.controller, "chaos-controller-control", 7443, input.roles.controller, false);
+  assertService(input.services.effectExecutor, "effect-executor", 7444, input.roles.effectExecutor, false);
+  assertService(input.services.aimockControl, "chaos-aimock-control", 7445, input.roles.chaosAimock, false);
+  const aimockDataEligible = input.networkClass !== "federation-direct-only";
+  if ((input.services.aimockData !== undefined) !== aimockDataEligible) throw new Error("chaos-aimock-data Service presence does not match immutable network class");
+  if (input.services.aimockData !== undefined) assertService(input.services.aimockData, "chaos-aimock-data", 8080, input.roles.chaosAimock, false);
+  const federationEligible = input.networkClass === "federation-direct-aimock" || input.networkClass === "federation-direct-only";
+  if ((input.services.fedA !== undefined || input.services.fedB !== undefined) && !(input.services.fedA !== undefined && input.services.fedB !== undefined && federationEligible)) throw new Error("federation Services must be an exact eligible pair");
+  if (federationEligible && (input.services.fedA === undefined || input.services.fedB === undefined)) throw new Error("federation class requires both exact headless peer Services");
+  if (input.services.fedA !== undefined && input.services.fedB !== undefined) {
+    assertService(input.services.fedA, "fed-peer-a", 17443, input.roles.stackA, true);
+    assertService(input.services.fedB, "fed-peer-b", 17443, input.roles.stackB, true);
+  }
   if (input.roles.denyOnlyPreflight.podUid.length === 0 || !input.installation.denyOnlyPreflightProven) throw new Error("deny-only preflight identity and failed probes are mandatory");
+  if (input.wrongIdentities.staleFirewallGeneration >= input.installation.controllerFirewallGeneration) throw new Error("stale firewall probe generation must precede admitted controller generation");
+  const admittedPodUids = new Set(Object.values(input.roles).map((binding) => binding.podUid));
+  if (admittedPodUids.has(input.wrongIdentities.pod.podUid) || input.wrongIdentities.pod.selectorSha256 === input.roles.controller.selectorSha256 || input.wrongIdentities.pod.cgroupId === input.roles.controller.cgroupId) throw new Error("wrong Pod probe must bind distinct UID, selector, and cgroup identity");
+  if (input.wrongIdentities.host.spkiSha256 === input.runner.spkiSha256 || input.wrongIdentities.host.cgroupId === input.runner.cgroupId) throw new Error("wrong host probe must bind distinct SPKI and cgroup identity");
+  const wrongIdentityProbes = [
+    { id: "wrong-pod-identity", podUid: input.wrongIdentities.pod.podUid, selectorSha256: input.wrongIdentities.pod.selectorSha256, cgroupId: input.wrongIdentities.pod.cgroupId, hostPrefix: null, spkiSha256: null, firewallGeneration: input.installation.controllerFirewallGeneration, expectedResult: "FORBIDDEN" },
+    { id: "wrong-host-identity", podUid: null, selectorSha256: null, cgroupId: input.wrongIdentities.host.cgroupId, hostPrefix: input.wrongIdentities.host.hostPrefix, spkiSha256: input.wrongIdentities.host.spkiSha256, firewallGeneration: input.installation.controllerFirewallGeneration, expectedResult: "FORBIDDEN" },
+    { id: "stale-firewall-generation", podUid: null, selectorSha256: null, cgroupId: input.roles.controller.cgroupId, hostPrefix: null, spkiSha256: null, firewallGeneration: input.wrongIdentities.staleFirewallGeneration, expectedResult: "FORBIDDEN" },
+  ];
   const rows = compileRows(input);
   const allowlist = {
     schemaVersion: "chaos.network-allowlist/v1", scenarioId: input.scenarioId, securityProfile: input.securityProfile, networkClass: input.networkClass,
@@ -125,9 +154,9 @@ export function compileNetworkContract(value: unknown, capabilities: CapabilityM
     denyOnlyPreflight: { podUid: input.roles.denyOnlyPreflight.podUid, selectorSha256: input.roles.denyOnlyPreflight.selectorSha256, cgroupId: input.roles.denyOnlyPreflight.cgroupId, listeners: [], additivePolicies: [] },
     hostFirewall: input.firewall,
     controllerFirewallGeneration: input.installation.controllerFirewallGeneration, rows,
-    enforcement: { hook: "output", dnatOrder: "post-dnat", statefulReplies: true }, requiredWrongIdentityProbes: [...WRONG_IDENTITY_PROBES],
+    enforcement: { hook: "output", dnatOrder: "post-dnat", statefulReplies: true }, wrongIdentityProbes,
   };
-  const sources = [input.runner.spkiSha256, input.roles.controller.podUid, input.roles.effectExecutor.podUid, input.roles.chaosAimock.podUid, input.roles.stackA.podUid, input.roles.stackB.podUid];
+  const sources = [input.runner.spkiSha256, input.roles.controller.podUid, input.roles.effectExecutor.podUid, input.roles.chaosAimock.podUid, input.roles.stackA.podUid, input.roles.stackB.podUid, input.wrongIdentities.pod.podUid, input.wrongIdentities.host.spkiSha256];
   const sentinels = ["unlisted-listener", "external-provider", "aimock-data", "federation-peer", "proxy", "relay", "rendezvous", "wrong-service-selector", "wrong-endpoint-slice", "wrong-cgroup", "wrong-firewall-generation"] as const;
   const ports = [...new Set([53, 443, 7443, 7444, 7445, 7446, 8080, 17443, input.apiServer.port])].sort((left, right) => left - right);
   const forbiddenRows = sources.flatMap((sourceIdentity, sourceIndex) => sentinels.flatMap((destinationSentinel) => ports.flatMap((port) => {
@@ -137,7 +166,7 @@ export function compileNetworkContract(value: unknown, capabilities: CapabilityM
       destinationSentinel, protocol, port, reason: "not-listed-by-authenticated-network-matrix", requiredProbeIdentity: `probe-forbid-${sourceIndex}-${destinationSentinel}-${port}-${protocol.toLowerCase()}`,
     }));
   })));
-  const forbidden = { schemaVersion: "chaos.network-forbidden/v1", scenarioId: input.scenarioId, securityProfile: input.securityProfile, networkClass: input.networkClass, rows: forbiddenRows };
+  const forbidden = { schemaVersion: "chaos.network-forbidden/v1", scenarioId: input.scenarioId, securityProfile: input.securityProfile, networkClass: input.networkClass, wrongIdentityProbes, rows: forbiddenRows };
   validateVersionedDocument(allowlist, "chaos.network-allowlist/v1");
   validateVersionedDocument(forbidden, "chaos.network-forbidden/v1");
   return { allowlist, forbidden };

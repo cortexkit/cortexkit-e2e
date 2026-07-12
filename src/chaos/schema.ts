@@ -34,7 +34,7 @@ const SCHEMA_FILES = {
   "chaos.generation-grant-request/v1": "generation-grant-request.v1.schema.json",
   "chaos.github-release-evidence/v1": "github-release-evidence.v1.schema.json",
   "chaos.generation-grant-response/v1": "generation-grant-response.v1.schema.json",
-  "chaos.helm-values-variant/v1": "helm-values-variant.v1.schema.json",
+  "chaos.helm-values-descriptor/v1": "helm-values-descriptor.v1.schema.json",
   "chaos.network-allowlist/v1": "network-allowlist.v1.schema.json",
   "chaos.network-compiler-input/v1": "network-compiler-input.v1.schema.json",
   "chaos.network-forbidden/v1": "network-forbidden.v1.schema.json",
@@ -228,7 +228,7 @@ const APPROVED_SCENARIO_BASE_ROWS: ApprovedScenarioBaseRow[] = [
 const APPROVED_SCENARIO_ROWS: ApprovedScenarioRow[] = APPROVED_SCENARIO_BASE_ROWS.map((row) => ({
   ...row,
   fencingMode: row.id === "C01" ? "genesis" : ["C07", "C11", "C12", "C12F"].includes(row.id) ? "replacement" : "none",
-  securityProfile: ["C09", "C14"].includes(row.id) ? "storage-deterministic" : ["C15N", "C15O", "C16", "C18"].includes(row.id) ? "platform-real" : "process-deterministic",
+  securityProfile: ["C09", "C14"].includes(row.id) ? "storage-deterministic" : ["C02I", "C02T", "C15N", "C15O", "C16", "C18"].includes(row.id) ? "platform-real" : "process-deterministic",
   networkClass: row.id === "C12F" ? "federation-direct-aimock" : row.id === "C16" ? "federation-direct-only" : row.id === "C15O" ? "free-provider-observe" : "aimock-only",
   requiredCheckers: ["EAD", ...(row.id === "C01" ? (["ACT", "FEN", ...row.requiredCheckers.slice(1)] as CheckerName[]) : row.requiredCheckers)],
 }));
@@ -308,12 +308,14 @@ export function validateVersionedDocument(value: unknown, expectedVersion?: Know
   } else if (version === "chaos.credential-unseal-lease/v1") {
     const credentialState = record.credentialState;
     const receiveGateState = record.receiveGateState;
-    const issued = record.issuedOrderingEvidenceSha256;
-    const consumed = record.consumeOrderingEvidenceSha256;
-    const released = record.releaseOrderingEvidenceSha256;
-    if (credentialState === "Issued" && (receiveGateState !== "Held" || consumed !== null || released !== null)) throw new Error("Issued credentials must remain Held with no consume or release evidence");
-    if (credentialState === "Consumed" && (typeof consumed !== "string" || consumed === issued)) throw new Error("Consumed credential state requires distinct durable CAS ordering evidence");
-    if (receiveGateState === "Released" && (credentialState !== "Consumed" || typeof released !== "string" || released === consumed || released === issued)) throw new Error("receive release requires later distinct ordering evidence after durable consumption");
+    const issued = record.issuedPosition as Record<string, unknown>;
+    const consumed = record.consumePosition as Record<string, unknown> | null;
+    const released = record.releasePosition as Record<string, unknown> | null;
+    if (credentialState === "Issued" && (receiveGateState !== "Held" || consumed !== null || released !== null)) throw new Error("Issued credentials must remain Held with no consume or release position");
+    const comparePosition = (left: Record<string, unknown>, right: Record<string, unknown>): number => Number(left.sequence) - Number(right.sequence) || Number(left.offset) - Number(right.offset);
+    const sameDurableStream = (position: Record<string, unknown>): boolean => position.sourceId === issued.sourceId && position.fileId === issued.fileId && position.executorTerm === issued.executorTerm;
+    if (credentialState === "Consumed" && (consumed === null || !sameDurableStream(consumed) || comparePosition(consumed, issued) <= 0)) throw new Error("Consumed credential state requires a later durable CAS position in the same sealed source and executor term");
+    if (receiveGateState === "Released" && (credentialState !== "Consumed" || consumed === null || released === null || !sameDurableStream(released) || comparePosition(released, consumed) <= 0)) throw new Error("receive release requires a later position after durable consumption in the same sealed source and executor term");
   } else if (version === "chaos.scenario-catalog/v1") {
     const scenarioIds = (record.scenarios as Array<Record<string, unknown>>).map((scenario) => scenario.id);
     if (canonicalJson(scenarioIds) !== canonicalJson(APPROVED_SCENARIO_IDS)) throw new Error("scenario catalog must contain the exact approved 23 rows in order");
@@ -325,10 +327,17 @@ export function validateVersionedDocument(value: unknown, expectedVersion?: Know
     if (new Set(repositories).size !== repositories.length) throw new Error("runtime policy source repositories must be unique");
     const members = record.archiveMembers as Record<string, unknown>;
     const values = members.valuesVariants as Record<string, string>;
-    const memberPaths = [members.runtimePolicy, members.releaseManifest, members.sourceLock, members.artifacts, members.chart, ...Object.values(values), members.capability, members.scenario, members.workload, members.hostWitnessBundle];
+    const valuesDescriptors = members.valuesDescriptors as Record<string, string>;
+    const scenarioTemplates = members.scenarioTemplates as Record<string, string>;
+    const workloadCommands = members.workloadCommands as Record<string, string>;
+    const memberPaths = [members.runtimePolicy, members.releaseManifest, members.sourceLock, members.artifacts, members.chart, ...Object.values(values), ...Object.values(valuesDescriptors), members.capability, members.scenario, ...Object.values(scenarioTemplates), members.workload, ...Object.values(workloadCommands), members.hostWitnessBundle];
+    if (canonicalJson(Object.keys(scenarioTemplates)) !== canonicalJson(APPROVED_SCENARIO_IDS)) throw new Error("runtime policy template members must exactly cover the approved 23 scenario IDs in order");
+    if (canonicalJson(Object.keys(values).sort()) !== canonicalJson(Object.keys(valuesDescriptors).sort())) throw new Error("runtime policy values bytes and descriptor variants must exactly cover each other");
     if (new Set(memberPaths).size !== memberPaths.length) throw new Error("runtime policy archive member paths must be unique");
-    const contentValues = (record.contentDigests as Record<string, unknown>).valuesVariants as Record<string, string>;
-    if (canonicalJson(Object.keys(values).sort()) !== canonicalJson(Object.keys(contentValues).sort())) throw new Error("runtime policy values member and digest variants must exactly cover each other");
+    const content = record.contentDigests as Record<string, unknown>;
+    const contentValues = content.valuesVariants as Record<string, string>;
+    const contentDescriptors = content.valuesDescriptors as Record<string, string>;
+    if (canonicalJson(Object.keys(values).sort()) !== canonicalJson(Object.keys(contentValues).sort()) || canonicalJson(Object.keys(valuesDescriptors).sort()) !== canonicalJson(Object.keys(contentDescriptors).sort())) throw new Error("runtime policy values member and digest variants must exactly cover each other");
     for (const artifact of record.runtimeArtifacts as Array<Record<string, unknown>>) {
       const join = artifact.join as Record<string, unknown>;
       if (artifact.kind === "source-built-binary" && !repositories.includes(String(join.sourceRepository))) throw new Error(`runtime policy artifact ${String(artifact.id)} references an undeclared source repository`);
