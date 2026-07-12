@@ -47,7 +47,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "tiers", "capabilityGated", "fencingMode", "networkClass", "requiredCheckers", "requiredCapabilities"],
+        "required": ["id", "tiers", "capabilityGated", "fencingMode", "securityProfile", "networkClass", "requiredCheckers", "requiredCapabilities"],
         "properties": {
           "id": { "enum": ["C01", "C02I", "C02T", "C03", "C04", "C05", "C06", "C07", "C08D", "C08C", "C09", "C10", "C11", "C12", "C12F", "C13", "C14", "C15N", "C15R", "C15O", "C16", "C17", "C18"] },
           "tiers": {
@@ -59,6 +59,7 @@
           },
           "capabilityGated": { "type": "boolean" },
           "fencingMode": { "enum": ["none", "genesis", "replacement"] },
+          "securityProfile": { "enum": ["process-deterministic", "storage-deterministic", "platform-real"] },
           "networkClass": { "enum": ["aimock-only", "federation-direct-aimock", "federation-direct-only", "free-provider-observe"] },
           "requiredCheckers": {
             "type": "array",

@@ -4,7 +4,7 @@
   "title": "Generation grant response v1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "campaignId", "universe", "grantId", "generationEpoch", "executorTerm", "leaseHolderIncarnation", "leaseAcquisitionId", "leaseAcquisitionTokenSha256", "requestSha256", "state", "nodeWitness"],
+  "required": ["schemaVersion", "campaignId", "universe", "grantId", "generationEpoch", "executorTerm", "leaseHolderIncarnation", "leaseAcquisitionId", "leaseAcquisitionTokenSha256", "requestSha256", "state", "hostWitness"],
   "properties": {
     "schemaVersion": { "const": "chaos.generation-grant-response/v1" },
     "campaignId": { "type": "string", "minLength": 1 },
@@ -17,7 +17,7 @@
     "leaseAcquisitionTokenSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "requestSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "state": { "enum": ["AwaitingSpawnRelease", "Prepared", "Delivered", "Consumed"] },
-    "nodeWitness": {
+    "hostWitness": {
       "type": "object",
       "additionalProperties": false,
       "required": ["payloadBase64", "payloadSha256", "keyId", "signatureBase64"],

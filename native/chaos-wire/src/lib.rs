@@ -10,7 +10,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub const SIGNING_DOMAIN: &[u8] = b"cortexkit-chaos-control-envelope\0";
-const NODE_WITNESS_DOMAIN: &[u8] = b"cortexkit-chaos-node-witness\0";
+const HOST_WITNESS_DOMAIN: &[u8] = b"cortexkit-chaos-host-witness\0";
 const MAX_SIGNED_PAYLOAD_BYTES: usize = 1024 * 1024;
 const MAX_PAYLOAD_BASE64_LENGTH: usize = 1_398_104;
 const MAX_ENVELOPE_BYTES: usize = MAX_PAYLOAD_BASE64_LENGTH + 4096;
@@ -25,8 +25,8 @@ const RESPONSE_SCHEMA: &str =
     include_str!("../../../src/chaos/schema/generation-grant-response.v1.schema.json");
 const RECEIVER_SCHEMA: &str =
     include_str!("../../../src/chaos/schema/receiver-attestation.v1.schema.json");
-const NODE_WITNESS_SCHEMA: &str =
-    include_str!("../../../src/chaos/schema/node-witness.v1.schema.json");
+const HOST_WITNESS_SCHEMA: &str =
+    include_str!("../../../src/chaos/schema/host-witness.v1.schema.json");
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -63,7 +63,7 @@ pub enum SignerRole {
     Controller,
     EffectExecutor,
     Stackd,
-    NodeWitness,
+    HostWitness,
     Agent,
 }
 
@@ -144,7 +144,7 @@ pub struct GenerationGrantRequestPayload {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct NestedNodeWitness {
+pub struct NestedHostWitness {
     pub payload_base64: String,
     pub payload_sha256: String,
     pub key_id: String,
@@ -165,7 +165,7 @@ pub struct GenerationGrantResponsePayload {
     pub lease_acquisition_token_sha256: String,
     pub request_sha256: String,
     pub state: GrantState,
-    pub node_witness: NestedNodeWitness,
+    pub host_witness: NestedHostWitness,
 }
 
 #[derive(Debug, Deserialize)]
@@ -178,7 +178,7 @@ pub enum GrantState {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct NodeWitnessPayload {
+pub struct HostWitnessPayload {
     pub schema_version: String,
     pub campaign_id: String,
     pub universe: u64,
@@ -255,7 +255,7 @@ pub struct ValidatedEnvelope {
     pub envelope: SignedControlEnvelope,
     pub payload_bytes: Vec<u8>,
     pub payload: ValidatedPayload,
-    pub node_witness: Option<NodeWitnessPayload>,
+    pub host_witness: Option<HostWitnessPayload>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -492,38 +492,38 @@ fn required_signer_role(
     }
 }
 
-fn verify_node_witness(
+fn verify_host_witness(
     response: &GenerationGrantResponsePayload,
     keyring: &PreparedKeyring,
-) -> Result<NodeWitnessPayload, WireError> {
-    let nested = &response.node_witness;
+) -> Result<HostWitnessPayload, WireError> {
+    let nested = &response.host_witness;
     let bytes = decode_canonical_base64(
         &nested.payload_base64,
-        "nodeWitness.payloadBase64",
+        "hostWitness.payloadBase64",
         MAX_PAYLOAD_BASE64_LENGTH,
     )?;
     if bytes.len() > MAX_SIGNED_PAYLOAD_BYTES {
-        return Err(WireError("node witness payload exceeds 1 MiB".to_owned()));
+        return Err(WireError("host witness payload exceeds 1 MiB".to_owned()));
     }
     let digest = hex::encode(Sha256::digest(&bytes));
     if digest != nested.payload_sha256 {
-        return Err(WireError("node witness payload digest mismatch".to_owned()));
+        return Err(WireError("host witness payload digest mismatch".to_owned()));
     }
-    let mut preimage = Vec::with_capacity(NODE_WITNESS_DOMAIN.len() + bytes.len());
-    preimage.extend_from_slice(NODE_WITNESS_DOMAIN);
+    let mut preimage = Vec::with_capacity(HOST_WITNESS_DOMAIN.len() + bytes.len());
+    preimage.extend_from_slice(HOST_WITNESS_DOMAIN);
     preimage.extend_from_slice(&bytes);
     verify_signature(
         keyring,
         &nested.key_id,
-        SignerRole::NodeWitness,
+        SignerRole::HostWitness,
         &preimage,
         &nested.signature_base64,
     )?;
     let value: Value = serde_json::from_slice(&bytes)
-        .map_err(|error| WireError(format!("node-witness payload is not strict JSON: {error}")))?;
-    validate_schema(NODE_WITNESS_SCHEMA, &value, "node-witness")?;
-    let witness: NodeWitnessPayload = serde_json::from_value(value)
-        .map_err(|error| WireError(format!("node-witness typed parsing failed: {error}")))?;
+        .map_err(|error| WireError(format!("host-witness payload is not strict JSON: {error}")))?;
+    validate_schema(HOST_WITNESS_SCHEMA, &value, "host-witness")?;
+    let witness: HostWitnessPayload = serde_json::from_value(value)
+        .map_err(|error| WireError(format!("host-witness typed parsing failed: {error}")))?;
     let matches = response.campaign_id == witness.campaign_id
         && response.universe == witness.universe
         && response.generation_epoch == witness.generation_epoch
@@ -534,7 +534,7 @@ fn verify_node_witness(
         && response.request_sha256 == witness.request_sha256;
     if !matches {
         return Err(WireError(
-            "node witness identity does not match generation grant response".to_owned(),
+            "host witness identity does not match generation grant response".to_owned(),
         ));
     }
     Ok(witness)
@@ -585,8 +585,8 @@ pub fn parse_signed_envelope(
         &preimage,
         &envelope.signature_base64,
     )?;
-    let node_witness = if let ValidatedPayload::GenerationGrantResponse(response) = &payload {
-        Some(verify_node_witness(response, &keyring)?)
+    let host_witness = if let ValidatedPayload::GenerationGrantResponse(response) = &payload {
+        Some(verify_host_witness(response, &keyring)?)
     } else {
         None
     };
@@ -594,6 +594,6 @@ pub fn parse_signed_envelope(
         envelope,
         payload_bytes,
         payload,
-        node_witness,
+        host_witness,
     })
 }

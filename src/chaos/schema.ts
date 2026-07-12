@@ -19,7 +19,7 @@ export const APPROVED_SCENARIO_IDS = [
 const SIGNING_DOMAIN = Buffer.from("cortexkit-chaos-control-envelope\0", "utf8");
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 const APPROVED_CHECKER_CONTRACT_SHA256 = "b26020c92c182a9c2540bb343bef576f282f073f4b1bb8105cd5004404f70ce1";
-const APPROVED_CAPABILITY_CONTRACT_SHA256 = "526d698d2f8d7a50c9d236f2514fda6caeb8fd69a7d6c2f26143498e34f0de5f";
+const APPROVED_CAPABILITY_CONTRACT_SHA256 = "4bf24bd4273113559238bf5e33494b287799151875de9ce3ff1ba7e88a118080";
 
 const SCHEMA_FILES = {
   "chaos.action-identity/v1": "action-identity.v1.schema.json",
@@ -32,20 +32,23 @@ const SCHEMA_FILES = {
   "chaos.capability-manifest/v1": "capability-manifest.v1.schema.json",
   "chaos.extraction-index/v1": "extraction-index.v1.schema.json",
   "chaos.generation-grant-request/v1": "generation-grant-request.v1.schema.json",
-  "chaos.github-release-authority/v1": "github-release-authority.v1.schema.json",
+  "chaos.github-release-evidence/v1": "github-release-evidence.v1.schema.json",
   "chaos.generation-grant-response/v1": "generation-grant-response.v1.schema.json",
+  "chaos.helm-values-variant/v1": "helm-values-variant.v1.schema.json",
   "chaos.network-allowlist/v1": "network-allowlist.v1.schema.json",
   "chaos.network-compiler-input/v1": "network-compiler-input.v1.schema.json",
   "chaos.network-forbidden/v1": "network-forbidden.v1.schema.json",
-  "chaos.node-witness/v1": "node-witness.v1.schema.json",
+  "chaos.host-witness/v1": "host-witness.v1.schema.json",
   "chaos.receiver-attestation/v1": "receiver-attestation.v1.schema.json",
   "chaos.platform-dependencies/v1": "platform-dependencies.v1.schema.json",
   "chaos.release-manifest/v1": "release-manifest.v1.schema.json",
   "chaos.runtime-artifact-report/v1": "runtime-artifact-report.v1.schema.json",
   "chaos.runtime-image-policy/v1": "runtime-image-policy.v1.schema.json",
+  "chaos.scenario-catalog/v1": "scenario-catalog.v1.schema.json",
   "chaos.source-lock/v1": "source-lock.v1.schema.json",
   "chaos.signed-control-envelope/v1": "signed-control-envelope.v1.schema.json",
   "chaos.specimen-declaration/v1": "specimen-declaration.v1.schema.json",
+  "chaos.workload-catalog/v1": "workload-catalog.v1.schema.json",
 } as const;
 
 export type KnownSchemaVersion = keyof typeof SCHEMA_FILES;
@@ -81,15 +84,15 @@ export interface GenerationGrantRequestPayload {
   requestId: string;
 }
 
-export interface NestedNodeWitness {
+export interface NestedHostWitness {
   payloadBase64: string;
   payloadSha256: string;
   keyId: string;
   signatureBase64: string;
 }
 
-export interface NodeWitnessPayload {
-  schemaVersion: "chaos.node-witness/v1";
+export interface HostWitnessPayload {
+  schemaVersion: "chaos.host-witness/v1";
   campaignId: string;
   universe: number;
   podUid: string;
@@ -122,7 +125,7 @@ export interface GenerationGrantResponsePayload {
   leaseAcquisitionTokenSha256: string;
   requestSha256: string;
   state: "AwaitingSpawnRelease" | "Prepared" | "Delivered" | "Consumed";
-  nodeWitness: NestedNodeWitness;
+  hostWitness: NestedHostWitness;
 }
 
 export type ActionType = "process-signal" | "container-restart" | "pod-kill" | "network-fault" | "storage-fault" | "provider-fault" | "resource-pressure";
@@ -152,7 +155,7 @@ export interface ReceiverAttestationPayload {
 }
 
 export type ValidatedControlPayload = ActionIdentityPayload | GenerationGrantRequestPayload | GenerationGrantResponsePayload | ReceiverAttestationPayload;
-export type SignerRole = "controller" | "effect-executor" | "stackd" | "node-witness" | "agent";
+export type SignerRole = "controller" | "effect-executor" | "stackd" | "host-witness" | "agent";
 
 export interface SignedControlEnvelope {
   schemaVersion: "chaos.signed-control-envelope/v1";
@@ -173,6 +176,7 @@ export interface CapabilityManifest {
     tiers: ChaosTier[];
     capabilityGated: boolean;
     fencingMode: "none" | "genesis" | "replacement";
+    securityProfile: "process-deterministic" | "storage-deterministic" | "platform-real";
     networkClass: "aimock-only" | "federation-direct-aimock" | "federation-direct-only" | "free-provider-observe";
     requiredCheckers: CheckerName[];
     checkerModes?: { BUD: BudgetMode };
@@ -191,6 +195,7 @@ interface ApprovedScenarioBaseRow {
 
 type ApprovedScenarioRow = ApprovedScenarioBaseRow & {
   fencingMode: "none" | "genesis" | "replacement";
+  securityProfile: "process-deterministic" | "storage-deterministic" | "platform-real";
   networkClass: "aimock-only" | "federation-direct-aimock" | "federation-direct-only" | "free-provider-observe";
 };
 
@@ -223,6 +228,7 @@ const APPROVED_SCENARIO_BASE_ROWS: ApprovedScenarioBaseRow[] = [
 const APPROVED_SCENARIO_ROWS: ApprovedScenarioRow[] = APPROVED_SCENARIO_BASE_ROWS.map((row) => ({
   ...row,
   fencingMode: row.id === "C01" ? "genesis" : ["C07", "C11", "C12", "C12F"].includes(row.id) ? "replacement" : "none",
+  securityProfile: ["C09", "C14"].includes(row.id) ? "storage-deterministic" : ["C15N", "C15O", "C16", "C18"].includes(row.id) ? "platform-real" : "process-deterministic",
   networkClass: row.id === "C12F" ? "federation-direct-aimock" : row.id === "C16" ? "federation-direct-only" : row.id === "C15O" ? "free-provider-observe" : "aimock-only",
   requiredCheckers: ["EAD", ...(row.id === "C01" ? (["ACT", "FEN", ...row.requiredCheckers.slice(1)] as CheckerName[]) : row.requiredCheckers)],
 }));
@@ -299,8 +305,34 @@ export function validateVersionedDocument(value: unknown, expectedVersion?: Know
         throw new Error(`checkout record expected and observed Git SHA differ for ${String(checkout.sourceRepository)}`);
       }
     }
+  } else if (version === "chaos.credential-unseal-lease/v1") {
+    const credentialState = record.credentialState;
+    const receiveGateState = record.receiveGateState;
+    const issued = record.issuedOrderingEvidenceSha256;
+    const consumed = record.consumeOrderingEvidenceSha256;
+    const released = record.releaseOrderingEvidenceSha256;
+    if (credentialState === "Issued" && (receiveGateState !== "Held" || consumed !== null || released !== null)) throw new Error("Issued credentials must remain Held with no consume or release evidence");
+    if (credentialState === "Consumed" && (typeof consumed !== "string" || consumed === issued)) throw new Error("Consumed credential state requires distinct durable CAS ordering evidence");
+    if (receiveGateState === "Released" && (credentialState !== "Consumed" || typeof released !== "string" || released === consumed || released === issued)) throw new Error("receive release requires later distinct ordering evidence after durable consumption");
+  } else if (version === "chaos.scenario-catalog/v1") {
+    const scenarioIds = (record.scenarios as Array<Record<string, unknown>>).map((scenario) => scenario.id);
+    if (canonicalJson(scenarioIds) !== canonicalJson(APPROVED_SCENARIO_IDS)) throw new Error("scenario catalog must contain the exact approved 23 rows in order");
+  } else if (version === "chaos.workload-catalog/v1") {
+    assertUniqueField(record.workloads as unknown[], "id", "workload IDs");
   } else if (version === "chaos.runtime-image-policy/v1") {
     assertUniqueField(record.runtimeArtifacts as unknown[], "id", "runtime policy artifacts");
+    const repositories = record.sourceRepositories as string[];
+    if (new Set(repositories).size !== repositories.length) throw new Error("runtime policy source repositories must be unique");
+    const members = record.archiveMembers as Record<string, unknown>;
+    const values = members.valuesVariants as Record<string, string>;
+    const memberPaths = [members.runtimePolicy, members.releaseManifest, members.sourceLock, members.artifacts, members.chart, ...Object.values(values), members.capability, members.scenario, members.workload, members.hostWitnessBundle];
+    if (new Set(memberPaths).size !== memberPaths.length) throw new Error("runtime policy archive member paths must be unique");
+    const contentValues = (record.contentDigests as Record<string, unknown>).valuesVariants as Record<string, string>;
+    if (canonicalJson(Object.keys(values).sort()) !== canonicalJson(Object.keys(contentValues).sort())) throw new Error("runtime policy values member and digest variants must exactly cover each other");
+    for (const artifact of record.runtimeArtifacts as Array<Record<string, unknown>>) {
+      const join = artifact.join as Record<string, unknown>;
+      if (artifact.kind === "source-built-binary" && !repositories.includes(String(join.sourceRepository))) throw new Error(`runtime policy artifact ${String(artifact.id)} references an undeclared source repository`);
+    }
   } else if (version === "chaos.extraction-index/v1") {
     assertUniqueField(record.entries as unknown[], "path", "extraction paths");
   } else if (version === "chaos.capability-manifest/v1") {
@@ -336,7 +368,7 @@ export type TrustedEd25519Keyring = Readonly<Record<string, TrustedEd25519Key>>;
 
 const MAX_SIGNED_PAYLOAD_BYTES = 1024 * 1024;
 const MAX_PAYLOAD_BASE64_LENGTH = 1_398_104;
-const NODE_WITNESS_DOMAIN = Buffer.from("cortexkit-chaos-node-witness\0", "utf8");
+const HOST_WITNESS_DOMAIN = Buffer.from("cortexkit-chaos-host-witness\0", "utf8");
 const ED25519_GROUP_ORDER = 2n ** 252n + 27742317777372353535851937790883648493n;
 const ED25519_FIELD = (1n << 255n) - 19n;
 
@@ -497,14 +529,14 @@ function requiredSignerRole(payloadType: SignedControlEnvelope["payloadType"], p
   return attestation.receiverRole;
 }
 
-function verifyNodeWitness(response: GenerationGrantResponsePayload, keyring: PreparedKeyring): NodeWitnessPayload {
-  const nested = response.nodeWitness;
-  const bytes = decodeCanonicalBase64(nested.payloadBase64, "nodeWitness.payloadBase64", MAX_PAYLOAD_BASE64_LENGTH);
-  if (bytes.byteLength > MAX_SIGNED_PAYLOAD_BYTES) throw new Error("node witness payload exceeds 1 MiB");
+function verifyHostWitness(response: GenerationGrantResponsePayload, keyring: PreparedKeyring): HostWitnessPayload {
+  const nested = response.hostWitness;
+  const bytes = decodeCanonicalBase64(nested.payloadBase64, "hostWitness.payloadBase64", MAX_PAYLOAD_BASE64_LENGTH);
+  if (bytes.byteLength > MAX_SIGNED_PAYLOAD_BYTES) throw new Error("host witness payload exceeds 1 MiB");
   const digest = createHash("sha256").update(bytes).digest("hex");
-  if (digest !== nested.payloadSha256) throw new Error("node witness payload digest mismatch");
-  verifySignature(keyring, nested.keyId, "node-witness", Buffer.concat([NODE_WITNESS_DOMAIN, bytes]), nested.signatureBase64);
-  const witness = parseJsonPayload<NodeWitnessPayload>(bytes, "chaos.node-witness/v1", "node-witness payload");
+  if (digest !== nested.payloadSha256) throw new Error("host witness payload digest mismatch");
+  verifySignature(keyring, nested.keyId, "host-witness", Buffer.concat([HOST_WITNESS_DOMAIN, bytes]), nested.signatureBase64);
+  const witness = parseJsonPayload<HostWitnessPayload>(bytes, "chaos.host-witness/v1", "host-witness payload");
   const bindings: Array<[unknown, unknown, string]> = [
     [response.campaignId, witness.campaignId, "campaignId"],
     [response.universe, witness.universe, "universe"],
@@ -516,7 +548,7 @@ function verifyNodeWitness(response: GenerationGrantResponsePayload, keyring: Pr
     [response.requestSha256, witness.requestSha256, "requestSha256"],
   ];
   for (const [outer, observed, field] of bindings) {
-    if (outer !== observed) throw new Error(`node witness ${field} does not match generation grant response`);
+    if (outer !== observed) throw new Error(`host witness ${field} does not match generation grant response`);
   }
   return witness;
 }
@@ -524,7 +556,7 @@ function verifyNodeWitness(response: GenerationGrantResponsePayload, keyring: Pr
 export function validateSignedEnvelope(
   value: unknown,
   trustedKeyring: TrustedEd25519Keyring,
-): { envelope: SignedControlEnvelope; payloadBytes: Uint8Array; payload: ValidatedControlPayload; nodeWitness?: NodeWitnessPayload } {
+): { envelope: SignedControlEnvelope; payloadBytes: Uint8Array; payload: ValidatedControlPayload; hostWitness?: HostWitnessPayload } {
   if (value !== null && typeof value === "object" && !Array.isArray(value)) {
     const encodedPayload = (value as Record<string, unknown>).payloadBase64;
     if (typeof encodedPayload === "string" && encodedPayload.length > MAX_PAYLOAD_BASE64_LENGTH) {
@@ -541,10 +573,10 @@ export function validateSignedEnvelope(
   const keyring = prepareTrustedKeyring(trustedKeyring);
   const signerRole = requiredSignerRole(envelope.payloadType, payload);
   verifySignature(keyring, envelope.keyId, signerRole, signedEnvelopePreimage(envelope, payloadBytes), envelope.signatureBase64);
-  const nodeWitness = envelope.payloadType === "generation-grant-response"
-    ? verifyNodeWitness(payload as GenerationGrantResponsePayload, keyring)
+  const hostWitness = envelope.payloadType === "generation-grant-response"
+    ? verifyHostWitness(payload as GenerationGrantResponsePayload, keyring)
     : undefined;
-  return { envelope, payloadBytes, payload, ...(nodeWitness === undefined ? {} : { nodeWitness }) };
+  return { envelope, payloadBytes, payload, ...(hostWitness === undefined ? {} : { hostWitness }) };
 }
 
 export function validateCapabilityManifest(value: unknown): CapabilityManifest {
@@ -578,6 +610,7 @@ export function validateCapabilityManifest(value: unknown): CapabilityManifest {
     tiers: scenario.tiers,
     capabilityGated: scenario.capabilityGated,
     fencingMode: scenario.fencingMode,
+    securityProfile: scenario.securityProfile,
     networkClass: scenario.networkClass,
     requiredCheckers: scenario.requiredCheckers,
     checkerModes: scenario.checkerModes ?? null,
@@ -629,4 +662,8 @@ export function validateSpecimenDeclaration(value: unknown, capabilities: Capabi
     if (!matchingMode) throw new Error(`scenario ${scenario.id} requires a consuming BUD assertion with mode ${scenario.checkerModes.BUD}`);
   }
   return specimen;
+}
+
+export function validateCredentialUnsealLease(value: unknown): Record<string, unknown> {
+  return validateVersionedDocument(value, "chaos.credential-unseal-lease/v1");
 }

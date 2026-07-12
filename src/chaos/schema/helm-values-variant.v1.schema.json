@@ -1,0 +1,5 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://cortexkit.dev/chaos/helm-values-variant.v1.schema.json",
+  "type": "object", "additionalProperties": false, "required": ["schemaVersion", "securityProfile", "networkClass"],
+  "properties": { "schemaVersion": { "const": "chaos.helm-values-variant/v1" }, "securityProfile": { "enum": ["process-deterministic", "storage-deterministic", "platform-real"] }, "networkClass": { "enum": ["aimock-only", "federation-direct-aimock", "federation-direct-only", "free-provider-observe"] } }
+}

@@ -7,8 +7,8 @@
     "role": "effect-executor",
     "publicKeyBase64": "PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw="
   },
-  "node-rfc8032": {
-    "role": "node-witness",
+  "host-rfc8032": {
+    "role": "host-witness",
     "publicKeyBase64": "/FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU="
   },
   "agent-fixture": {

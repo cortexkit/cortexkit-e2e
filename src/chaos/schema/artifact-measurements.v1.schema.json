@@ -2,10 +2,10 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://cortexkit.dev/chaos/artifact-measurements.v1.schema.json",
   "type": "object", "additionalProperties": false,
-  "required": ["schemaVersion", "runtimeImagePolicySha256", "sourceLockSha256", "recipeSha256", "platform", "artifacts"],
+  "required": ["schemaVersion", "runtimeImagePolicySha256", "recipeSha256", "platform", "artifacts"],
   "properties": {
     "schemaVersion": { "const": "chaos.artifact-measurements/v1" },
-    "runtimeImagePolicySha256": { "$ref": "#/definitions/sha256" }, "sourceLockSha256": { "$ref": "#/definitions/sha256" }, "recipeSha256": { "$ref": "#/definitions/sha256" },
+    "runtimeImagePolicySha256": { "$ref": "#/definitions/sha256" }, "recipeSha256": { "$ref": "#/definitions/sha256" },
     "platform": { "const": "linux/amd64" },
     "artifacts": {
       "type": "array", "minItems": 1,
@@ -18,7 +18,7 @@
           "mode": { "type": "integer", "minimum": 0, "maximum": 511 },
           "join": {
             "oneOf": [
-              { "type": "object", "additionalProperties": false, "required": ["sourceRepository", "sourceHeadSha", "commandSha256", "profile", "target", "compiler", "elfMachine", "probe"], "properties": { "sourceRepository": { "type": "string", "pattern": "^https://" }, "sourceHeadSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" }, "commandSha256": { "$ref": "#/definitions/sha256" }, "profile": { "type": "string", "minLength": 1 }, "target": { "type": "string", "minLength": 1 }, "compiler": { "type": "string", "minLength": 1 }, "elfMachine": { "const": "x86-64" }, "probe": { "$ref": "#/definitions/probe" } } },
+              { "type": "object", "additionalProperties": false, "required": ["sourceRepository", "commandSha256", "profile", "target", "compiler", "elfMachine", "probe"], "properties": { "sourceRepository": { "type": "string", "pattern": "^https://" }, "commandSha256": { "$ref": "#/definitions/sha256" }, "profile": { "type": "string", "minLength": 1 }, "target": { "type": "string", "minLength": 1 }, "compiler": { "type": "string", "minLength": 1 }, "elfMachine": { "const": "x86-64" }, "probe": { "$ref": "#/definitions/probe" } } },
               { "type": "object", "additionalProperties": false, "required": ["releaseAssetId", "releaseAssetUrl", "releaseAssetSha256", "target", "elfMachine", "probe"], "properties": { "releaseAssetId": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }, "releaseAssetUrl": { "type": "string", "pattern": "^https://" }, "releaseAssetSha256": { "$ref": "#/definitions/sha256" }, "target": { "type": "string", "minLength": 1 }, "elfMachine": { "const": "x86-64" }, "probe": { "$ref": "#/definitions/probe" } } },
               { "type": "object", "additionalProperties": false, "required": ["originUrl", "originSha256", "format"], "properties": { "originUrl": { "type": "string", "pattern": "^https://" }, "originSha256": { "$ref": "#/definitions/sha256" }, "format": { "enum": ["onnx", "gguf", "tokenizer-json"] } } }
             ]

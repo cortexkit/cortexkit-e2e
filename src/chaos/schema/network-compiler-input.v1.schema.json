@@ -1,14 +1,26 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://cortexkit.dev/chaos/network-compiler-input.v1.schema.json",
   "type": "object", "additionalProperties": false,
-  "required": ["schemaVersion", "scenarioId", "networkClass", "executionProfile", "provider", "declaredEdges"],
+  "required": ["schemaVersion", "scenarioId", "securityProfile", "networkClass", "namespace", "installation", "roles", "runner", "hostWitness", "apiServer", "dns", "services", "providerEndpoints", "firewall"],
   "properties": {
-    "schemaVersion": { "const": "chaos.network-compiler-input/v1" },
-    "scenarioId": { "enum": ["C01", "C02I", "C02T", "C03", "C04", "C05", "C06", "C07", "C08D", "C08C", "C09", "C10", "C11", "C12", "C12F", "C13", "C14", "C15N", "C15R", "C15O", "C16", "C17", "C18"] },
-    "networkClass": { "enum": ["aimock-only", "federation-direct-aimock", "federation-direct-only", "free-provider-observe"] },
-    "executionProfile": { "enum": ["process-deterministic", "platform-real"] },
-    "provider": { "enum": ["aimock", "free-provider", "none"] },
-    "declaredEdges": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/definitions/edge" } }
+    "schemaVersion": { "const": "chaos.network-compiler-input/v1" }, "scenarioId": { "$ref": "#/definitions/scenario" },
+    "securityProfile": { "enum": ["process-deterministic", "storage-deterministic", "platform-real"] }, "networkClass": { "$ref": "#/definitions/class" },
+    "namespace": { "type": "object", "additionalProperties": false, "required": ["name", "uid", "defaultDenyIngressPolicyUid", "defaultDenyEgressPolicyUid"], "properties": { "name": { "$ref": "#/definitions/name" }, "uid": { "$ref": "#/definitions/name" }, "defaultDenyIngressPolicyUid": { "$ref": "#/definitions/name" }, "defaultDenyEgressPolicyUid": { "$ref": "#/definitions/name" } } },
+    "installation": { "type": "object", "additionalProperties": false, "required": ["denyOnlyPreflightProven", "order", "controllerFirewallGeneration"], "properties": { "denyOnlyPreflightProven": { "const": true }, "order": { "const": ["namespace", "default-denies", "services", "role-policies", "clusterips-bound", "host-firewall", "harness-pods"] }, "controllerFirewallGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 } } },
+    "roles": { "type": "object", "additionalProperties": false, "required": ["controller", "effectExecutor", "chaosAimock", "stackA", "stackB", "denyOnlyPreflight"], "properties": { "controller": { "$ref": "#/definitions/role" }, "effectExecutor": { "$ref": "#/definitions/role" }, "chaosAimock": { "$ref": "#/definitions/role" }, "stackA": { "$ref": "#/definitions/role" }, "stackB": { "$ref": "#/definitions/role" }, "denyOnlyPreflight": { "$ref": "#/definitions/role" } } },
+    "runner": { "$ref": "#/definitions/host" }, "hostWitness": { "$ref": "#/definitions/host" },
+    "apiServer": { "type": "object", "additionalProperties": false, "required": ["hostPrefix", "port"], "properties": { "hostPrefix": { "$ref": "#/definitions/hostPrefix" }, "port": { "type": "integer", "minimum": 1, "maximum": 65535 } } },
+    "dns": { "type": "object", "additionalProperties": false, "required": ["namespaceUid", "serviceUid", "clusterIp", "endpointSliceUid", "endpointIps", "selectorSha256"], "properties": { "namespaceUid": { "$ref": "#/definitions/name" }, "serviceUid": { "$ref": "#/definitions/name" }, "clusterIp": { "$ref": "#/definitions/ip" }, "endpointSliceUid": { "$ref": "#/definitions/name" }, "endpointIps": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/definitions/ip" } }, "selectorSha256": { "$ref": "#/definitions/sha256" } } },
+    "services": { "type": "object", "additionalProperties": false, "required": ["controller", "effectExecutor", "aimockControl", "aimockData", "fedA", "fedB"], "properties": { "controller": { "$ref": "#/definitions/service" }, "effectExecutor": { "$ref": "#/definitions/service" }, "aimockControl": { "$ref": "#/definitions/service" }, "aimockData": { "$ref": "#/definitions/service" }, "fedA": { "$ref": "#/definitions/service" }, "fedB": { "$ref": "#/definitions/service" } } },
+    "providerEndpoints": { "type": "array", "uniqueItems": true, "items": { "type": "object", "additionalProperties": false, "required": ["fqdn", "hostPrefix", "port"], "properties": { "fqdn": { "type": "string", "pattern": "^[A-Za-z0-9.-]+$" }, "hostPrefix": { "$ref": "#/definitions/hostPrefix" }, "port": { "const": 443 } } } },
+    "firewall": { "type": "object", "additionalProperties": false, "required": ["nodeOriginBaselineRuleId", "runnerExceptionsRuleId", "hostWitnessIngressRuleId", "identityMatch"], "properties": { "nodeOriginBaselineRuleId": { "$ref": "#/definitions/name" }, "runnerExceptionsRuleId": { "$ref": "#/definitions/name" }, "hostWitnessIngressRuleId": { "$ref": "#/definitions/name" }, "identityMatch": { "const": "cgroup-v2" } } }
   },
-  "definitions": { "edge": { "enum": ["stack-to-aimock", "control-to-kubernetes-api", "federation-direct-peer", "stack-to-free-provider", "stateful-reply"] } }
+  "definitions": {
+    "scenario": { "enum": ["C01", "C02I", "C02T", "C03", "C04", "C05", "C06", "C07", "C08D", "C08C", "C09", "C10", "C11", "C12", "C12F", "C13", "C14", "C15N", "C15R", "C15O", "C16", "C17", "C18"] },
+    "class": { "enum": ["aimock-only", "federation-direct-aimock", "federation-direct-only", "free-provider-observe"] }, "name": { "type": "string", "minLength": 1, "maxLength": 253 },
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }, "ip": { "type": "string", "pattern": "^[0-9a-fA-F:.]+$" }, "hostPrefix": { "type": "string", "pattern": "^(?:[0-9]{1,3}\\.){3}[0-9]{1,3}/32$|^[0-9a-fA-F:]+/128$" },
+    "role": { "type": "object", "additionalProperties": false, "required": ["podUid", "podIp", "cgroupId", "selectorSha256"], "properties": { "podUid": { "$ref": "#/definitions/name" }, "podIp": { "$ref": "#/definitions/ip" }, "cgroupId": { "$ref": "#/definitions/name" }, "selectorSha256": { "$ref": "#/definitions/sha256" } } },
+    "host": { "type": "object", "additionalProperties": false, "required": ["hostPrefix", "cgroupId", "spkiSha256"], "properties": { "hostPrefix": { "$ref": "#/definitions/hostPrefix" }, "cgroupId": { "$ref": "#/definitions/name" }, "spkiSha256": { "$ref": "#/definitions/sha256" } } },
+    "service": { "type": "object", "additionalProperties": false, "required": ["name", "uid", "clusterIp", "selectorSha256", "endpointSliceUid", "targetPodUids", "port"], "properties": { "name": { "$ref": "#/definitions/name" }, "uid": { "$ref": "#/definitions/name" }, "clusterIp": { "$ref": "#/definitions/ip" }, "selectorSha256": { "$ref": "#/definitions/sha256" }, "endpointSliceUid": { "$ref": "#/definitions/name" }, "targetPodUids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/definitions/name" } }, "port": { "type": "integer", "minimum": 1, "maximum": 65535 } } }
+  }
 }

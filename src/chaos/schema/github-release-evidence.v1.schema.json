@@ -1,10 +1,10 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://cortexkit.dev/chaos/github-release-authority.v1.schema.json",
+  "$id": "https://cortexkit.dev/chaos/github-release-evidence.v1.schema.json",
   "type": "object", "additionalProperties": false,
-  "required": ["schemaVersion", "repository", "workflowPath", "workflowBlobSha256", "event", "runId", "runAttempt", "headSha", "headRef", "conclusion", "environmentApproval", "artifact", "downloadedArchiveSha256"],
+  "required": ["schemaVersion", "repository", "workflowPath", "workflowBlobSha256", "event", "runId", "runAttempt", "headSha", "headRef", "conclusion", "environmentApproval", "artifact", "downloadedArchiveSha256", "apiResponses"],
   "properties": {
-    "schemaVersion": { "const": "chaos.github-release-authority/v1" },
+    "schemaVersion": { "const": "chaos.github-release-evidence/v1" },
     "repository": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" },
     "workflowPath": { "type": "string", "pattern": "^\\.github/workflows/[A-Za-z0-9_.-]+\\.ya?ml$" },
     "workflowBlobSha256": { "$ref": "#/definitions/sha256" },
@@ -39,7 +39,18 @@
         "apiDigest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" }
       }
     },
-    "downloadedArchiveSha256": { "$ref": "#/definitions/sha256" }
+    "downloadedArchiveSha256": { "$ref": "#/definitions/sha256" },
+    "apiResponses": {
+      "type": "object", "additionalProperties": false,
+      "required": ["run", "workflowBlob", "deployment", "approval", "artifact"],
+      "properties": {
+        "run": { "$ref": "#/definitions/response" }, "workflowBlob": { "$ref": "#/definitions/response" },
+        "deployment": { "$ref": "#/definitions/response" }, "approval": { "$ref": "#/definitions/response" }, "artifact": { "$ref": "#/definitions/response" }
+      }
+    }
   },
-  "definitions": { "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
+  "definitions": {
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "response": { "type": "object", "additionalProperties": false, "required": ["bytesBase64", "sha256"], "properties": { "bytesBase64": { "type": "string", "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$", "maxLength": 1398104 }, "sha256": { "$ref": "#/definitions/sha256" } } }
+  }
 }

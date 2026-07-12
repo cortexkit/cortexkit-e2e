@@ -6,6 +6,7 @@ import {
   loadVersionedFile,
   signedEnvelopePreimage,
   validateCapabilityManifest,
+  validateCredentialUnsealLease,
   validateSignedEnvelope,
   validateSpecimenDeclaration,
   validateVersionedDocument,
@@ -25,7 +26,7 @@ interface AdverseFixtureSet {
 }
 
 type LegacyScenarioRow = [id: string, tiers: string, gated: boolean, checkers: string, budgetMode: string, capabilities: string];
-type ExpectedScenarioRow = [id: string, tiers: string, gated: boolean, fencingMode: string, networkClass: string, checkers: string, budgetMode: string, capabilities: string];
+type ExpectedScenarioRow = [id: string, tiers: string, gated: boolean, fencingMode: string, securityProfile: string, networkClass: string, checkers: string, budgetMode: string, capabilities: string];
 
 const LEGACY_SCENARIO_ROWS: LegacyScenarioRow[] = [
   ["C01", "D,S", false, "ACT,DS,HH,ISO,SET,REC,BYT", "", "inherited-fd-limit,multi-root-aft-load"],
@@ -58,6 +59,7 @@ const EXPECTED_SCENARIO_ROWS: ExpectedScenarioRow[] = LEGACY_SCENARIO_ROWS.map((
   tiers,
   gated,
   id === "C01" ? "genesis" : ["C07", "C11", "C12", "C12F"].includes(id) ? "replacement" : "none",
+  ["C09", "C14"].includes(id) ? "storage-deterministic" : ["C15N", "C15O", "C16", "C18"].includes(id) ? "platform-real" : "process-deterministic",
   id === "C12F" ? "federation-direct-aimock" : id === "C16" ? "federation-direct-only" : id === "C15O" ? "free-provider-observe" : "aimock-only",
   `EAD,${id === "C01" ? checkers.replace("ACT,", "ACT,FEN,") : checkers}`,
   budgetMode,
@@ -77,6 +79,7 @@ describe("versioned chaos schemas", () => {
       scenario.tiers.join(","),
       scenario.capabilityGated,
       scenario.fencingMode,
+      scenario.securityProfile,
       scenario.networkClass,
       scenario.requiredCheckers.join(","),
       scenario.checkerModes?.BUD ?? "",
@@ -200,10 +203,10 @@ describe("versioned chaos schemas", () => {
       requestSha256: digest,
       grantId: "grant-1",
       state: "Prepared",
-      nodeWitness: {
+      hostWitness: {
         payloadBase64: Buffer.from("{}").toString("base64"),
         payloadSha256: digest,
-        keyId: "node-witness-1",
+        keyId: "host-witness-1",
         signatureBase64: Buffer.alloc(64, 3).toString("base64"),
       },
     };
@@ -284,6 +287,28 @@ function signedActionEnvelopeWithPayloadSize(payloadSize: number): unknown {
   return envelope;
 }
 
+describe("credential-unseal durable gate", () => {
+  const digest = "a".repeat(64);
+  const base = {
+    schemaVersion: "chaos.credential-unseal-lease/v1", leaseId: "lease-1", executorPodUid: "pod-1", canonicalContainerId: `containerd://${"b".repeat(64)}`,
+    rootGeneration: 1, admissionHeadSha256: digest, freshnessLeaseSha256: digest, executorEpochAdmissionSha256: digest,
+    tokenAudience: "executor", tokenPodUid: "pod-1", tokenExpiresAt: "2026-07-11T00:00:00Z", tokenResponseSha256: digest, generationKeyFingerprintSha256: digest,
+    casTransition: "Issued->Consumed", issuedOrderingEvidenceSha256: "1".repeat(64), acknowledgementState: "Unknown", ackPolicy: "NoRetransmit", crashAfterConsumeOutcome: "InfrastructureFailed", executorReplacementAllowed: false,
+  };
+  test("represents Issued/Held, Consumed/Held crash window, then Released", () => {
+    const issued = { ...base, credentialState: "Issued", receiveGateState: "Held", consumeOrderingEvidenceSha256: null, releaseOrderingEvidenceSha256: null };
+    const consumedHeld = { ...base, credentialState: "Consumed", receiveGateState: "Held", consumeOrderingEvidenceSha256: "2".repeat(64), releaseOrderingEvidenceSha256: null };
+    const released = { ...base, credentialState: "Consumed", receiveGateState: "Released", consumeOrderingEvidenceSha256: "2".repeat(64), releaseOrderingEvidenceSha256: "3".repeat(64) };
+    for (const state of [issued, consumedHeld, released]) expect(() => validateCredentialUnsealLease(state)).not.toThrow();
+    expect(() => validateCredentialUnsealLease({ ...issued, receiveGateState: "Released" })).toThrow();
+    expect(() => validateCredentialUnsealLease({ ...consumedHeld, consumeOrderingEvidenceSha256: base.issuedOrderingEvidenceSha256 })).toThrow("distinct");
+    expect(() => validateCredentialUnsealLease({ ...released, releaseOrderingEvidenceSha256: "2".repeat(64) })).toThrow("later distinct");
+    expect(() => validateCredentialUnsealLease({ ...released, acknowledgementState: "Acknowledged" })).toThrow();
+    expect(() => validateCredentialUnsealLease({ ...released, ackPolicy: "Retransmit" })).toThrow();
+    expect(() => validateCredentialUnsealLease({ ...released, executorReplacementAllowed: true })).toThrow();
+  });
+});
+
 describe("signed control envelope golden fixtures", () => {
   test("verifies and dispatches the exact signed payload bytes to their strict schema", () => {
     const envelope = JSON.parse(readFileSync("fixtures/chaos-wire/signed-envelope.valid.json", "utf8")) as unknown;
@@ -303,12 +328,12 @@ describe("signed control envelope golden fixtures", () => {
     });
   });
 
-  test("verifies the nested node witness under the disjoint node-witness key role", () => {
+  test("verifies the nested host witness under the disjoint host-witness key role", () => {
     const envelope = JSON.parse(readFileSync("fixtures/chaos-wire/signed-envelope.generation-grant-response.valid.json", "utf8")) as unknown;
     const trustedKeyring = JSON.parse(readFileSync("fixtures/chaos-wire/trusted-keyring.valid.json", "utf8")) as TrustedEd25519Keyring;
     const validated = validateSignedEnvelope(envelope, trustedKeyring);
     expect(validated.payload).toMatchObject({ schemaVersion: "chaos.generation-grant-response/v1", grantId: "grant-1" });
-    expect(validated.nodeWitness).toMatchObject({ schemaVersion: "chaos.node-witness/v1", canonicalContainerId: `containerd://${"a".repeat(64)}` });
+    expect(validated.hostWitness).toMatchObject({ schemaVersion: "chaos.host-witness/v1", canonicalContainerId: `containerd://${"a".repeat(64)}` });
   });
 
   test("accepts the safe integer maximum and rejects 2^53 and 2^53+1 from shared fixtures", () => {

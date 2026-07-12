@@ -67,7 +67,7 @@ capabilities:
   - id: torn-wal-tail
     requiredPlatformPrimitives: [advanced-durable-wal-head, controlled-tail-tear, prefix-replay-proof]
   - id: whole-pod-generation-fencing
-    requiredPlatformPrimitives: [podchaos-zero-grace, node-witness-cri-death, executor-generation-grant, pvc-continuity]
+    requiredPlatformPrimitives: [podchaos-zero-grace, host-witness-cri-death, executor-generation-grant, pvc-continuity]
   - id: federation-store-persistence
     requiredPlatformPrimitives: [fed-store-incarnation-snapshot, monotonic-counter-snapshot, pvc-remount-continuity]
   - id: synapse-worker-identity
@@ -91,6 +91,7 @@ scenarios:
     tiers: [D, S]
     capabilityGated: false
     fencingMode: genesis
+    securityProfile: process-deterministic
     networkClass: aimock-only
     requiredCheckers: [EAD, ACT, FEN, DS, HH, ISO, SET, REC, BYT]
     requiredCapabilities: [inherited-fd-limit, multi-root-aft-load]
@@ -98,6 +99,7 @@ scenarios:
     tiers: [D, S]
     capabilityGated: false
     fencingMode: none
+    securityProfile: process-deterministic
     networkClass: aimock-only
     requiredCheckers: [EAD, ACT, DS, HH, ISO, SET, REC, BYT]
     requiredCapabilities: [separated-supervision-cpu-pressure]
@@ -105,6 +107,7 @@ scenarios:
     tiers: [D, S]
     capabilityGated: false
     fencingMode: none
+    securityProfile: process-deterministic
     networkClass: aimock-only
     requiredCheckers: [EAD, ACT, DS, HH, ISO, SET, REC, BYT]
     requiredCapabilities: [separated-supervision-cpu-pressure]
@@ -112,6 +115,7 @@ scenarios:
     tiers: [D, S]
     capabilityGated: false
     fencingMode: none
+    securityProfile: process-deterministic
     networkClass: aimock-only
     requiredCheckers: [EAD, ACT, DUR, DS, HH, ISO, BUD, SET, REC, BYT]
     checkerModes: { BUD: reset }
@@ -120,6 +124,7 @@ scenarios:
     tiers: [D, S]
     capabilityGated: false
     fencingMode: none
+    securityProfile: process-deterministic
     networkClass: aimock-only
     requiredCheckers: [EAD, ACT, DUR, DS, HH, ISO, BUD, SET, REC, BYT]
     checkerModes: { BUD: shared }
@@ -128,6 +133,7 @@ scenarios:
     tiers: [D, S]
     capabilityGated: false
     fencingMode: none
+    securityProfile: process-deterministic
     networkClass: aimock-only
     requiredCheckers: [EAD, ACT, DUR, DS, HH, ISO, SET, REC, BYT]
     requiredCapabilities: [guarded-process-signals, slow-configure-bind-evidence]
@@ -135,6 +141,7 @@ scenarios:
     tiers: [D, S]
     capabilityGated: false
     fencingMode: none
+    securityProfile: process-deterministic
     networkClass: aimock-only
     requiredCheckers: [EAD, ACT, DUR, DS, HH, ISO, SET, REC, BYT]
     requiredCapabilities: [thread-group-ptrace-exit, durable-provider-latch]
@@ -142,6 +149,7 @@ scenarios:
     tiers: [D, S]
     capabilityGated: false
     fencingMode: replacement
+    securityProfile: process-deterministic
     networkClass: aimock-only
     requiredCheckers: [EAD, ACT, DUR, FEN, SET, REC, BYT]
     requiredCapabilities: [port-squatter-attestation, stack-container-generation-fencing]
@@ -149,6 +157,7 @@ scenarios:
     tiers: [D, S]
     capabilityGated: false
     fencingMode: none
+    securityProfile: process-deterministic
     networkClass: aimock-only
     requiredCheckers: [EAD, ACT, WDG, SET, REC, BYT]
     requiredCapabilities: [watchdog-connection-file]
@@ -156,6 +165,7 @@ scenarios:
     tiers: [D, S]
     capabilityGated: false
     fencingMode: none
+    securityProfile: process-deterministic
     networkClass: aimock-only
     requiredCheckers: [EAD, ACT, WDG, SET, REC, BYT]
     requiredCapabilities: [watchdog-connection-file]
@@ -163,6 +173,7 @@ scenarios:
     tiers: [D, S]
     capabilityGated: false
     fencingMode: none
+    securityProfile: storage-deterministic
     networkClass: aimock-only
     requiredCheckers: [EAD, ACT, DS, HH, ISO, SET, REC, BYT]
     requiredCapabilities: [mount-namespace-enospc]
@@ -170,6 +181,7 @@ scenarios:
     tiers: [D, S]
     capabilityGated: false
     fencingMode: none
+    securityProfile: process-deterministic
     networkClass: aimock-only
     requiredCheckers: [EAD, ACT, DUR, DS, HH, ISO, BUD, SET, REC, BYT]
     checkerModes: { BUD: boundary }
@@ -178,6 +190,7 @@ scenarios:
     tiers: [D, S]
     capabilityGated: false
     fencingMode: replacement
+    securityProfile: process-deterministic
     networkClass: aimock-only
     requiredCheckers: [EAD, ACT, DUR, FEN, SET, REC, BYT]
     requiredCapabilities: [stack-container-generation-fencing]
@@ -185,6 +198,7 @@ scenarios:
     tiers: [D, S]
     capabilityGated: false
     fencingMode: replacement
+    securityProfile: process-deterministic
     networkClass: aimock-only
     requiredCheckers: [EAD, ACT, DUR, FEN, SET, REC, BYT]
     requiredCapabilities: [whole-pod-generation-fencing, durable-provider-latch]
@@ -192,6 +206,7 @@ scenarios:
     tiers: [D, S]
     capabilityGated: true
     fencingMode: replacement
+    securityProfile: process-deterministic
     networkClass: federation-direct-aimock
     requiredCheckers: [EAD, ACT, DUR, FEN, FED, SET, REC, BYT]
     requiredCapabilities: [whole-pod-generation-fencing, durable-provider-latch, federation-store-persistence]
@@ -199,6 +214,7 @@ scenarios:
     tiers: [D, S]
     capabilityGated: false
     fencingMode: none
+    securityProfile: process-deterministic
     networkClass: aimock-only
     requiredCheckers: [EAD, ACT, DUR, DS, HH, ISO, SET, REC, BYT]
     requiredCapabilities: [guarded-process-signals, synapse-worker-identity]
@@ -206,6 +222,7 @@ scenarios:
     tiers: [S]
     capabilityGated: false
     fencingMode: none
+    securityProfile: storage-deterministic
     networkClass: aimock-only
     requiredCheckers: [EAD, ACT, DS, HH, ISO, SET, REC, BYT]
     requiredCapabilities: [device-mapper-sync-delay]
@@ -213,6 +230,7 @@ scenarios:
     tiers: [D, S]
     capabilityGated: false
     fencingMode: none
+    securityProfile: platform-real
     networkClass: aimock-only
     requiredCheckers: [EAD, ACT, SET, REC, BYT]
     requiredCapabilities: [provider-network-chaos]
@@ -220,6 +238,7 @@ scenarios:
     tiers: [D, S]
     capabilityGated: false
     fencingMode: none
+    securityProfile: process-deterministic
     networkClass: aimock-only
     requiredCheckers: [EAD, ACT, SET, REC, BYT]
     requiredCapabilities: [scripted-provider-faults]
@@ -227,6 +246,7 @@ scenarios:
     tiers: [O]
     capabilityGated: false
     fencingMode: none
+    securityProfile: platform-real
     networkClass: free-provider-observe
     requiredCheckers: [EAD, SET, REC, BYT]
     requiredCapabilities: [organic-provider-observation]
@@ -234,6 +254,7 @@ scenarios:
     tiers: [D, S]
     capabilityGated: true
     fencingMode: none
+    securityProfile: platform-real
     networkClass: federation-direct-only
     requiredCheckers: [EAD, ACT, FED, SET, REC, BYT]
     requiredCapabilities: [provider-network-chaos, two-universe-federation]
@@ -241,6 +262,7 @@ scenarios:
     tiers: [S]
     capabilityGated: false
     fencingMode: none
+    securityProfile: process-deterministic
     networkClass: aimock-only
     requiredCheckers: [EAD, ACT, DS, HH, ISO, SET, REC, BYT]
     requiredCapabilities: [target-fd-exhaustion]
@@ -248,6 +270,7 @@ scenarios:
     tiers: [D, S]
     capabilityGated: false
     fencingMode: none
+    securityProfile: platform-real
     networkClass: aimock-only
     requiredCheckers: [EAD, ACT, DS, HH, SET, REC, BYT]
     requiredCapabilities: [bounded-memory-pressure]

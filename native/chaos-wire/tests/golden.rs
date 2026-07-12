@@ -135,15 +135,15 @@ fn derives_receiver_role_and_identity_from_signed_payload() {
 }
 
 #[test]
-fn verifies_nested_node_witness_under_disjoint_role() {
+fn verifies_nested_host_witness_under_disjoint_role() {
     let bytes = fs::read(fixture(
         "signed-envelope.generation-grant-response.valid.json",
     ))
     .expect("read generation response fixture");
     let validated = parse_signed_envelope(&bytes, &trusted_keyring())
-        .expect("verify generation response and node witness");
-    let witness = validated.node_witness.expect("validated node witness");
-    assert_eq!(witness.schema_version, "chaos.node-witness/v1");
+        .expect("verify generation response and host witness");
+    let witness = validated.host_witness.expect("validated host witness");
+    assert_eq!(witness.schema_version, "chaos.host-witness/v1");
     assert!(witness.canonical_container_id.starts_with("containerd://"));
 }
 
