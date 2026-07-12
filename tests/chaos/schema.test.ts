@@ -6,6 +6,7 @@ import {
   inspectVerifiedSignedEnvelope,
   loadVerifiedCampaignEad,
   loadVersionedFile,
+  parseVersionedText,
   signedEnvelopePreimage,
   validateCampaignLifecycle,
   validateCapabilityManifest,
@@ -362,6 +363,14 @@ describe("signed control envelope golden fixtures", () => {
     const token = validateFixtureEnvelope(envelope, trustedKeyring); const inspection = inspectVerifiedSignedEnvelope(token); (inspection.payload as unknown as Record<string, unknown>).actionId = "mutated"; inspection.envelope.keyId = "mutated"; inspection.rawBytes[0] = 0; expect(inspectVerifiedSignedEnvelope(token).payload).toMatchObject({ actionId: "action-001" });
   });
 
+  test("accepts the committed schema-valid real-signed issuance-only spawn golden", () => {
+    const bytes = readFileSync("fixtures/chaos-wire/signed-envelope.spawn-lease.valid.json");
+    const keyring = JSON.parse(readFileSync("fixtures/chaos-wire/trusted-keyring.spawn.valid.json", "utf8")) as TrustedEd25519Keyring;
+    const inspected = inspectVerifiedSignedEnvelope(validateSignedEnvelopeBytes(bytes, keyring));
+    expect(inspected.payload).toMatchObject({ schemaVersion: "chaos.spawn-lease/v1", spawnLeaseId: "spawn-1", freshnessLease: { digestSha256: "e".repeat(64) }, executableRootLease: { policy: "FinalExecutableRoot" } });
+    expect(inspected.signerSpkiSha256).toBe((inspected.payload as unknown as { hostWitnessSignerSpkiSha256: string }).hostWitnessSignerSpkiSha256);
+  });
+
   test("derives and binds a receiver signer to its signed role and identity", () => {
     const envelope = JSON.parse(readFileSync("fixtures/chaos-wire/signed-envelope.receiver-attestation.valid.json", "utf8")) as unknown;
     const trustedKeyring = JSON.parse(readFileSync("fixtures/chaos-wire/trusted-keyring.valid.json", "utf8")) as TrustedEd25519Keyring;
@@ -439,8 +448,18 @@ describe("signed control envelope golden fixtures", () => {
 });
 
 
-test("pins the reviewed Broca tag and full commit provenance", () => {
-  const broca = { schemaVersion: "chaos.reviewed-dependency-provenance/v1", repository: "https://github.com/cortexkit/broca", tag: "v0.1.0", headSha: "e11bab4de091afcf9fce954dead91ef280b89b05", expectedVersionProbes: { "ck-broca": "ck-broca 0.1.0", "broca-run": "broca-run 0.1.0", "broca-session": "broca-session 0.1.0" }, requiredReleaseBuildInputs: ["ck-broca.sha256", "broca-run.sha256", "broca-session.sha256"] };
-  expect(() => validateVersionedDocument(broca, "chaos.reviewed-dependency-provenance/v1")).not.toThrow();
-  expect(() => validateVersionedDocument({ ...broca, headSha: "f".repeat(40) }, "chaos.reviewed-dependency-provenance/v1")).toThrow("validation failed");
+test("pins the exact committed Broca provenance bytes and every reviewed field", () => {
+  const bytes = readFileSync("chaos/broca-provenance.yaml");
+  const broca = parseVersionedText(bytes.toString("utf8"), "chaos.reviewed-dependency-provenance/v1");
+  const mutations: Array<(value: Record<string, unknown>) => void> = [
+    (value) => { value.repository = "https://github.com/other/broca"; },
+    (value) => { value.tag = "v0.1.1"; },
+    (value) => { value.headSha = "f".repeat(40); },
+    (value) => { (value.expectedVersionProbes as Record<string, unknown>)["ck-broca"] = "ck-broca 0.1.1"; },
+    (value) => { (value.expectedVersionProbes as Record<string, unknown>)["broca-run"] = "broca-run 0.1.1"; },
+    (value) => { (value.expectedVersionProbes as Record<string, unknown>)["broca-session"] = "broca-session 0.1.1"; },
+    (value) => { (value.requiredReleaseBuildInputs as string[])[0] = "other.sha256"; },
+    (value) => { (value.requiredReleaseBuildInputs as string[]).pop(); },
+  ];
+  for (const mutate of mutations) { const changed = structuredClone(broca); mutate(changed); expect(() => validateVersionedDocument(changed, "chaos.reviewed-dependency-provenance/v1")).toThrow("validation failed"); }
 });

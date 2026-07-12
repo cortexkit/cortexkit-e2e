@@ -50,7 +50,15 @@ function sha256(bytes: Uint8Array | string): string { return createHash("sha256"
 function jsonBytes(value: unknown): Buffer { return Buffer.from(`${JSON.stringify(value)}\n`); }
 function signingKey() { return createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from(SEED, "hex")]), format: "der", type: "pkcs8" }); }
 
-function runtimePolicy(runtimeArtifacts: RuntimeImagePolicy["runtimeArtifacts"] = [{
+const BROCA_OUTPUTS = { "ck-broca": "ck-broca 0.1.0", "broca-run": "broca-run 0.1.0", "broca-session": "broca-session 0.1.0" } as const;
+const brocaPolicyArtifacts: RuntimeImagePolicy["runtimeArtifacts"] = Object.keys(BROCA_OUTPUTS).map((id, index) => ({
+  id,
+  kind: "source-built-binary",
+  runtimeRelativePath: `bin/${id}`,
+  probe: { argv: ["--version"], timeoutMs: 2000 },
+  join: { sourceRepository: "https://github.com/cortexkit/broca", commandSha256: String(index + 3).repeat(64), profile: "release", target: "x86_64-unknown-linux-gnu", compiler: "rustc 1.96.0", elfMachine: "x86-64" },
+}));
+function runtimePolicy(runtimeArtifacts: RuntimeImagePolicy["runtimeArtifacts"] = [...brocaPolicyArtifacts, {
   id: "fixture-model", kind: "model", runtimeRelativePath: "models/fixture.onnx", probe: null,
   join: { originUrl: "https://models.example/fixture.onnx", originSha256: sha256(CONTENT.model), format: "onnx" },
 }]): RuntimeImagePolicy {
@@ -70,7 +78,12 @@ function sourceLock(policyBytes: Uint8Array, policy: RuntimeImagePolicy, checkou
 }
 
 function artifactManifest(policyBytes: Uint8Array, policy: RuntimeImagePolicy, sourceLockBytes: Uint8Array): Record<string, unknown> {
-  return { schemaVersion: "chaos.artifact-manifest/v1", runtimeImagePolicySha256: sha256(policyBytes), sourceLockSha256: sha256(sourceLockBytes), recipeSha256: policy.recipeSha256, platform: "linux/amd64", artifacts: [{ id: "fixture-model", kind: "model", runtimeRelativePath: "models/fixture.onnx", sha256: sha256(CONTENT.model), size: CONTENT.model.byteLength, mode: 0o444, originUrl: "https://models.example/fixture.onnx", originSha256: sha256(CONTENT.model), format: "onnx" }] };
+  const artifacts = policy.runtimeArtifacts.map((declared, index) => {
+    if (declared.kind === "model") return { id: declared.id, kind: declared.kind, runtimeRelativePath: declared.runtimeRelativePath, sha256: sha256(CONTENT.model), size: CONTENT.model.byteLength, mode: 0o444, ...declared.join };
+    const digest = String(index + 3).repeat(64);
+    return { id: declared.id, kind: declared.kind, runtimeRelativePath: declared.runtimeRelativePath, sha256: digest, size: 100 + index, mode: 0o755, ...declared.join, sourceHeadSha: "e11bab4de091afcf9fce954dead91ef280b89b05", probe: { argv: ["--version"], timeoutMs: declared.probe!.timeoutMs, measuredOutput: BROCA_OUTPUTS[declared.id as keyof typeof BROCA_OUTPUTS] } };
+  }).sort((left, right) => left.id.localeCompare(right.id));
+  return { schemaVersion: "chaos.artifact-manifest/v1", runtimeImagePolicySha256: sha256(policyBytes), sourceLockSha256: sha256(sourceLockBytes), recipeSha256: policy.recipeSha256, platform: "linux/amd64", releaseBuildInputs: Object.fromEntries(Object.keys(BROCA_OUTPUTS).map((id) => [`${id}.sha256`, { artifactId: id, sha256: (artifacts.find((artifact) => artifact.id === id) as Record<string, unknown>).sha256 }])), artifacts };
 }
 
 const CRC_TABLE = Array.from({ length: 256 }, (_, index) => { let value = index; for (let bit = 0; bit < 8; bit += 1) value = (value & 1) === 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1; return value >>> 0; });
@@ -131,7 +144,7 @@ function minimalNetworkBytes(): { input: Buffer; allowlist: Buffer; forbidden: B
   const role = (name: string, octet: number) => ({ podUid: `${name}-uid`, podIp: `10.42.0.${octet}`, cgroupId: `${name}-cgroup`, selectorSha256: sha256(Buffer.from(name)) });
   const roles = { controller: role("controller", 2), effectExecutor: role("executor", 3), chaosAimock: role("aimock", 4), stackA: role("stack-a", 5), stackB: role("stack-b", 6), denyOnlyPreflight: role("preflight", 7) };
   const service = (name: string, port: number, target: typeof roles.controller) => ({ name, uid: `${name}-uid`, clusterIp: `10.43.0.${port % 250}`, headless: false, selectorSha256: target.selectorSha256, endpointSliceUid: `${name}-slice`, endpointIps: [target.podIp], targetPodUids: [target.podUid], port });
-  const input = { schemaVersion: "chaos.network-compiler-input/v1", scenarioId: "C01", securityProfile: "process-deterministic", networkClass: "aimock-only", namespace: { name: "chaos", uid: "namespace", defaultDenyIngressPolicyUid: "deny-in", defaultDenyEgressPolicyUid: "deny-out" }, installation: { denyOnlyPreflightProven: true, order: ["namespace", "default-denies", "services", "role-policies", "clusterips-bound", "host-firewall", "harness-pods"], controllerFirewallGeneration: 2 }, roles, runner: { hostPrefix: "192.0.2.1/32", cgroupId: "runner-cgroup", spkiSha256: HASH }, hostWitness: { hostPrefix: "192.0.2.2/32", cgroupId: "witness-cgroup", spkiSha256: "b".repeat(64) }, apiServer: { hostPrefix: "192.0.2.3/32", port: 6443 }, dns: { namespaceUid: "kube-system", serviceUid: "dns-service", clusterIp: "10.43.0.10", endpointSliceUid: "dns-slice", endpointIps: ["10.42.0.10"], selectorSha256: "c".repeat(64) }, services: { controller: service("chaos-controller-control", 7443, roles.controller), effectExecutor: service("effect-executor", 7444, roles.effectExecutor), aimockControl: service("chaos-aimock-control", 7445, roles.chaosAimock), aimockData: service("chaos-aimock-data", 8080, roles.chaosAimock) }, providerEndpoints: [], wrongIdentities: { pod: role("wrong", 99), host: { hostPrefix: "198.51.100.1/32", cgroupId: "wrong-host", spkiSha256: "d".repeat(64) }, staleFirewallGeneration: 1 }, firewall: { nodeOriginBaselineRuleId: "base", runnerExceptionsRuleId: "runner", hostWitnessIngressRuleId: "witness", identityMatch: "cgroup-v2" } };
+  const input = { schemaVersion: "chaos.network-compiler-input/v1", scenarioId: "C01", securityProfile: "process-deterministic", networkClass: "aimock-only", namespace: { name: "chaos", uid: "namespace", defaultDenyIngressPolicyUid: "deny-in", defaultDenyEgressPolicyUid: "deny-out" }, installation: { denyOnlyPreflightProven: true, order: ["namespace", "default-denies", "services", "role-policies", "clusterips-bound", "host-firewall", "harness-pods"], controllerFirewallGeneration: 2 }, roles, runner: { hostPrefix: "192.0.2.1/32", cgroupId: "runner-cgroup", spkiSha256: HASH }, hostWitness: { hostPrefix: "192.0.2.2/32", cgroupId: "witness-cgroup", spkiSha256: "b".repeat(64) }, apiServer: { hostPrefix: "192.0.2.3/32", port: 6443 }, dns: { namespaceUid: "kube-system", serviceUid: "dns-service", clusterIp: "10.43.0.10", endpointSliceUid: "dns-slice", endpointIps: ["10.42.0.10"], selectorSha256: "c".repeat(64) }, services: { controller: service("chaos-controller-control", 7443, roles.controller), effectExecutor: service("effect-executor", 7444, roles.effectExecutor), aimockControl: service("chaos-aimock-control", 7445, roles.chaosAimock), aimockData: service("chaos-aimock-data", 8080, roles.chaosAimock) }, providerEndpoints: [], wrongCandidates: { pod: role("wrong", 99), host: { hostPrefix: "198.51.100.1/32", cgroupId: "wrong-host", spkiSha256: "d".repeat(64) }, service: { uid: "wrong-service", clusterIp: "10.43.99.1" }, endpointSlice: { uid: "wrong-slice", endpointIps: ["10.42.99.2"] }, selectorSha256: "e".repeat(64), cgroupId: "wrong-cgroup", staleFirewallGeneration: 1 }, firewall: { nodeOriginBaselineRuleId: "base", runnerExceptionsRuleId: "runner", hostWitnessIngressRuleId: "witness", identityMatch: "cgroup-v2" } };
   const capabilities = validateCapabilityManifest(loadVersionedFile("chaos/capabilities.yaml"));
   const compiled = compileNetworkContract(input, capabilities);
   return { input: jsonBytes(input), allowlist: jsonBytes(compiled.allowlist), forbidden: jsonBytes(compiled.forbidden) };
@@ -199,6 +212,25 @@ describe("acyclic release authority", () => {
     const extraWorkload = JSON.parse(CONTENT.workload.toString()) as { workloads: Array<Record<string, unknown>> }; extraWorkload.workloads.push({ id: "extra", artifactId: "fixture-model", commandSha256: sha256(CONTENT.workloadCommand) }); await reject({ "chaos/workload.json": Buffer.from(JSON.stringify(extraWorkload)) }, "command digest");
   });
 
+  test("enforces every Broca measured output and release build-input digest binding", async () => {
+    const base = fixture();
+    for (const id of Object.keys(BROCA_OUTPUTS)) {
+      const manifest = JSON.parse(base.artifactBytes.toString()) as Record<string, unknown>;
+      const artifact = (manifest.artifacts as Array<Record<string, unknown>>).find((candidate) => candidate.id === id)!;
+      (artifact.probe as Record<string, unknown>).measuredOutput = `${id} 9.9.9`;
+      const changed = fixture({ [base.policy.archiveMembers.artifacts]: jsonBytes(manifest) });
+      const verified = await retrieve(changed);
+      expect(() => verifyReleaseManifest(verified, changed.policy), id).toThrow("measured --version output");
+    }
+    for (const input of ["ck-broca.sha256", "broca-run.sha256", "broca-session.sha256"]) {
+      const manifest = JSON.parse(base.artifactBytes.toString()) as Record<string, unknown>;
+      ((manifest.releaseBuildInputs as Record<string, Record<string, unknown>>)[input]!).sha256 = "f".repeat(64);
+      const changed = fixture({ [base.policy.archiveMembers.artifacts]: jsonBytes(manifest) });
+      const verified = await retrieve(changed);
+      expect(() => verifyReleaseManifest(verified, changed.policy), input).toThrow("does not bind exact artifact manifest digest");
+    }
+  });
+
   test("rejects obsolete self-issued image authority", () => {
     expect(() => validateVersionedDocument({ schemaVersion: "chaos.provenance-context/v1", observedImageDigest: `sha256:${HASH}` })).toThrow("unknown schema version");
   });
@@ -211,11 +243,13 @@ describe("artifact compiler and campaign admission", () => {
     const policy = runtimePolicy([{ id: "fixture", kind: "source-built-binary", runtimeRelativePath: "fixture", probe: { argv: ["--version"], timeoutMs: 2000 }, join: joinPolicy }]); policy.sourceRepositories = [{ kind: "dependency", repository: joinPolicy.sourceRepository, headSha: HEAD }]; const policyBytes = jsonBytes(policy);
     const checkoutBytes = jsonBytes({ schemaVersion: "chaos.checkout-record/v1", checkouts: [{ sourceRepository: joinPolicy.sourceRepository, expectedGitSha: HEAD, observedGitSha: HEAD, originUrl: joinPolicy.sourceRepository, headTreeSha: "c".repeat(40), detachedHead: true, cleanTrackedAndUntracked: true, recursiveSubmodulesClean: true, checkoutPath: directory }] }); const lockBytes = jsonBytes(sourceLock(policyBytes, policy, checkoutBytes));
     const measurements = { schemaVersion: "chaos.artifact-measurements/v1", runtimeImagePolicySha256: sha256(policyBytes), recipeSha256: policy.recipeSha256, platform: "linux/amd64", artifacts: [{ id: "fixture", kind: "source-built-binary", stagingPath: binary, runtimeRelativePath: "fixture", mode: 0o755, join: { ...joinPolicy, probe: { argv: ["--version"], timeoutMs: 2000 } } }] };
-    expect(() => compileArtifactManifest(measurements, policyBytes, lockBytes, new Map(), directory)).toThrow("protected sandbox probe authority");
+    expect(() => compileArtifactManifest(measurements, policyBytes, lockBytes, BROCA_BYTES, new Map(), directory)).toThrow("protected sandbox probe authority");
     const yamlMeasurements = join(directory, "measurements.yaml"); const sandboxResults = join(directory, "sandbox-results.json"); writeFileSync(yamlMeasurements, stringifyYaml(measurements)); writeFileSync(sandboxResults, "{}\n"); const cli = Bun.spawnSync(["bun", "scripts/compile-chaos-manifest.ts", join(directory, "policy.json"), join(directory, "source-lock.json"), yamlMeasurements, sandboxResults, join(directory, "artifacts.json")]); expect(cli.exitCode).not.toBe(0); expect(cli.stderr.toString()).toContain("protected Linux sandbox");
-    const wrongLock = JSON.parse(new TextDecoder().decode(lockBytes)) as Record<string, unknown>; (wrongLock.repositories as Array<Record<string, unknown>>)[0]!.headSha = "d".repeat(40); expect(() => compileArtifactManifest(measurements, policyBytes, jsonBytes(wrongLock), new Map(), directory)).toThrow("head diverges");
-    const script = join(directory, "script"); writeFileSync(script, "#!/bin/sh\n"); chmodSync(script, 0o755); (measurements.artifacts[0] as Record<string, unknown>).stagingPath = script; expect(() => compileArtifactManifest(measurements, policyBytes, lockBytes, new Map(), directory)).toThrow("ELF header");
-    const outside = temporaryRoot(); const linkedElf = join(outside, "fixture"); writeFileSync(linkedElf, readFileSync(binary)); chmodSync(linkedElf, 0o755); const linkedParent = join(directory, "linked-parent"); symlinkSync(outside, linkedParent, "dir"); (measurements.artifacts[0] as Record<string, unknown>).stagingPath = join(linkedParent, "fixture"); expect(() => compileArtifactManifest(measurements, policyBytes, lockBytes, new Map(), directory)).toThrow("symlinked staging/runtime path component");
+    const wrongLock = JSON.parse(new TextDecoder().decode(lockBytes)) as Record<string, unknown>; (wrongLock.repositories as Array<Record<string, unknown>>)[0]!.headSha = "d".repeat(40); expect(() => compileArtifactManifest(measurements, policyBytes, jsonBytes(wrongLock), BROCA_BYTES, new Map(), directory)).toThrow("head diverges");
+    const script = join(directory, "script"); writeFileSync(script, "#!/bin/sh\n"); chmodSync(script, 0o755); (measurements.artifacts[0] as Record<string, unknown>).stagingPath = script; expect(() => compileArtifactManifest(measurements, policyBytes, lockBytes, BROCA_BYTES, new Map(), directory)).toThrow("ELF header");
+    const outside = temporaryRoot(); const linkedElf = join(outside, "fixture"); writeFileSync(linkedElf, readFileSync(binary)); chmodSync(linkedElf, 0o755); const linkedParent = join(directory, "linked-parent"); symlinkSync(outside, linkedParent, "dir"); (measurements.artifacts[0] as Record<string, unknown>).stagingPath = join(linkedParent, "fixture"); expect(() => compileArtifactManifest(measurements, policyBytes, lockBytes, BROCA_BYTES, new Map(), directory)).toThrow("symlinked staging/runtime path component");
+    const finalLink = join(directory, "final-link"); symlinkSync(binary, finalLink); (measurements.artifacts[0] as Record<string, unknown>).stagingPath = finalLink; expect(() => compileArtifactManifest(measurements, policyBytes, lockBytes, BROCA_BYTES, new Map(), directory)).toThrow("symlinked staging/runtime path component");
+    const rootLink = join(temporaryRoot(), "staging-link"); symlinkSync(directory, rootLink, "dir"); (measurements.artifacts[0] as Record<string, unknown>).stagingPath = join(rootLink, "fixture"); expect(() => compileArtifactManifest(measurements, policyBytes, lockBytes, BROCA_BYTES, new Map(), rootLink)).toThrow("symlinked staging root");
   }, 20_000);
 
   test("defers campaign admission until native active-campaign lease authority exists", async () => {

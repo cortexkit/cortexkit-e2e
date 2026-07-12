@@ -7,59 +7,35 @@
   "properties": {
     "schemaVersion": { "const": "chaos.network-allowlist/v1" },
     "scenarioId": { "type": "string", "minLength": 1 },
-    "securityProfile": { "enum": ["process-deterministic", "storage-deterministic", "platform-real"] },
-    "networkClass": { "enum": ["aimock-only", "federation-direct-aimock", "federation-direct-only", "free-provider-observe"] },
-    "namespaceDenies": {
-      "type": "object", "additionalProperties": false,
-      "required": ["ingressPolicyUid", "egressPolicyUid", "podSelector", "allowRules"],
-      "properties": { "ingressPolicyUid": { "type": "string", "minLength": 1 }, "egressPolicyUid": { "type": "string", "minLength": 1 }, "podSelector": { "const": {} }, "allowRules": { "const": [] } }
-    },
-    "installation": {
-      "type": "object", "additionalProperties": false,
-      "required": ["denyOnlyPreflightProven", "order"],
-      "properties": { "denyOnlyPreflightProven": { "const": true }, "order": { "const": ["namespace", "default-denies", "services", "role-policies", "clusterips-bound", "host-firewall", "harness-pods"] } }
-    },
-    "denyOnlyPreflight": { "type": "object", "additionalProperties": false, "required": ["podUid", "selectorSha256", "cgroupId", "listeners", "additivePolicies"], "properties": { "podUid": { "type": "string", "minLength": 1 }, "selectorSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }, "cgroupId": { "type": "string", "minLength": 1 }, "listeners": { "const": [] }, "additivePolicies": { "const": [] } } },
-    "hostFirewall": {
-      "type": "object", "additionalProperties": false,
-      "required": ["nodeOriginBaselineRuleId", "runnerExceptionsRuleId", "hostWitnessIngressRuleId", "identityMatch"],
-      "properties": { "nodeOriginBaselineRuleId": { "type": "string", "minLength": 1 }, "runnerExceptionsRuleId": { "type": "string", "minLength": 1 }, "hostWitnessIngressRuleId": { "type": "string", "minLength": 1 }, "identityMatch": { "const": "cgroup-v2" } }
-    },
-    "controllerFirewallGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "securityProfile": { "$ref": "#/definitions/profile" },
+    "networkClass": { "$ref": "#/definitions/class" },
+    "namespaceDenies": { "type": "object", "additionalProperties": false, "required": ["ingressPolicyUid", "egressPolicyUid", "podSelector", "allowRules"], "properties": { "ingressPolicyUid": { "$ref": "#/definitions/name" }, "egressPolicyUid": { "$ref": "#/definitions/name" }, "podSelector": { "const": {} }, "allowRules": { "const": [] } } },
+    "installation": { "type": "object", "additionalProperties": false, "required": ["denyOnlyPreflightProven", "order"], "properties": { "denyOnlyPreflightProven": { "const": true }, "order": { "const": ["namespace", "default-denies", "services", "role-policies", "clusterips-bound", "host-firewall", "harness-pods"] } } },
+    "denyOnlyPreflight": { "type": "object", "additionalProperties": false, "required": ["podUid", "selectorSha256", "cgroupId", "listeners", "additivePolicies"], "properties": { "podUid": { "$ref": "#/definitions/name" }, "selectorSha256": { "$ref": "#/definitions/sha256" }, "cgroupId": { "$ref": "#/definitions/name" }, "listeners": { "const": [] }, "additivePolicies": { "const": [] } } },
+    "hostFirewall": { "type": "object", "additionalProperties": false, "required": ["nodeOriginBaselineRuleId", "runnerExceptionsRuleId", "hostWitnessIngressRuleId", "identityMatch"], "properties": { "nodeOriginBaselineRuleId": { "$ref": "#/definitions/name" }, "runnerExceptionsRuleId": { "$ref": "#/definitions/name" }, "hostWitnessIngressRuleId": { "$ref": "#/definitions/name" }, "identityMatch": { "const": "cgroup-v2" } } },
+    "controllerFirewallGeneration": { "$ref": "#/definitions/positiveInteger" },
     "rows": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/row" } },
     "enforcement": { "type": "object", "additionalProperties": false, "required": ["hook", "dnatOrder", "statefulReplies"], "properties": { "hook": { "const": "output" }, "dnatOrder": { "const": "post-dnat" }, "statefulReplies": { "const": true } } },
-    "wrongIdentityProbes": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "$ref": "#/definitions/probe" } }
+    "wrongIdentityProbes": { "type": "array", "minItems": 7, "maxItems": 7, "items": { "type": "object", "additionalProperties": false, "required": ["id", "candidate", "expectedResult"], "properties": { "id": { "enum": ["wrong-pod", "wrong-host", "wrong-selector", "wrong-cgroup", "wrong-service", "wrong-endpoint-slice", "stale-firewall-generation"] }, "candidate": {}, "expectedResult": { "const": "FORBIDDEN" } } } }
   },
   "definitions": {
-    "probe": { "type": "object", "additionalProperties": false, "required": ["id", "podUid", "selectorSha256", "cgroupId", "hostPrefix", "spkiSha256", "firewallGeneration", "expectedResult"], "properties": { "id": { "enum": ["wrong-pod-identity", "wrong-host-identity", "stale-firewall-generation"] }, "podUid": { "type": ["string", "null"] }, "selectorSha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" }, "cgroupId": { "type": "string", "minLength": 1 }, "hostPrefix": { "type": ["string", "null"] }, "spkiSha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" }, "firewallGeneration": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }, "expectedResult": { "const": "FORBIDDEN" } } },
+    "profile": { "enum": ["process-deterministic", "storage-deterministic", "platform-real"] },
+    "class": { "enum": ["aimock-only", "federation-direct-aimock", "federation-direct-only", "free-provider-observe"] },
+    "name": { "type": "string", "minLength": 1 },
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "safeInteger": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "positiveInteger": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "nullableString": { "type": ["string", "null"] },
     "row": {
-      "type": "object", "additionalProperties": false,
-      "required": ["id", "subjectRole", "subjectIdentity", "subjectPodIp", "subjectSelectorSha256", "subjectCgroupId", "securityProfile", "networkClass", "direction", "peerRole", "peerType", "peerIdentity", "peerPodIp", "peerSelectorSha256", "hostPrefix", "serviceClusterIp", "endpointIps", "protocol", "port", "serviceUid", "endpointSliceUid", "policyRuleId", "firewallRuleId", "requiredProbeIdentity"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "subjectRole", "subjectType", "subjectIdentity", "subjectPodUid", "subjectPodIp", "subjectSelectorSha256", "subjectHostSpkiSha256", "subjectHostPrefix", "subjectCgroupId", "firewallGeneration", "securityProfile", "networkClass", "direction", "peerRole", "peerType", "peerIdentity", "peerPodUid", "peerPodIp", "peerSelectorSha256", "peerHostSpkiSha256", "peerCgroupId", "hostPrefix", "serviceClusterIp", "endpointIps", "serviceUid", "endpointSliceUid", "protocol", "port", "policyRuleId", "firewallRuleId", "requiredProbeIdentity"],
       "properties": {
-        "id": { "type": "string", "minLength": 1 },
-        "subjectRole": { "enum": ["external-runner", "host-witness", "controller", "effect-executor", "chaos-aimock", "cortexkit-stack-a", "cortexkit-stack-b"] },
-        "subjectIdentity": { "type": "string", "minLength": 1 },
-        "subjectPodIp": { "type": "string", "minLength": 2 },
-        "subjectSelectorSha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
-        "subjectCgroupId": { "type": "string", "minLength": 1 },
-        "securityProfile": { "enum": ["process-deterministic", "storage-deterministic", "platform-real"] },
-        "networkClass": { "enum": ["aimock-only", "federation-direct-aimock", "federation-direct-only", "free-provider-observe"] },
-        "direction": { "enum": ["ingress", "egress"] },
-        "peerRole": { "type": "string", "minLength": 1 },
-        "peerType": { "enum": ["pod", "service-endpoints", "host-prefix", "api-endpoint", "dns-endpoints", "provider-prefix"] },
-        "peerIdentity": { "type": "string", "minLength": 1 },
-        "peerPodIp": { "type": ["string", "null"] },
-        "peerSelectorSha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
-        "hostPrefix": { "type": ["string", "null"] },
-        "serviceClusterIp": { "type": ["string", "null"] },
-        "endpointIps": { "type": "array", "items": { "type": "string", "minLength": 2 }, "uniqueItems": true },
-        "protocol": { "enum": ["TCP", "UDP"] },
-        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
-        "serviceUid": { "type": ["string", "null"] },
-        "endpointSliceUid": { "type": ["string", "null"] },
-        "policyRuleId": { "type": ["string", "null"], "minLength": 1 },
-        "firewallRuleId": { "type": ["string", "null"] },
-        "requiredProbeIdentity": { "type": "string", "minLength": 1 }
+        "id": { "$ref": "#/definitions/name" }, "subjectRole": { "$ref": "#/definitions/name" }, "subjectType": { "enum": ["pod", "host"] }, "subjectIdentity": { "$ref": "#/definitions/name" },
+        "subjectPodUid": { "$ref": "#/definitions/nullableString" }, "subjectPodIp": { "$ref": "#/definitions/nullableString" }, "subjectSelectorSha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" }, "subjectHostSpkiSha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" }, "subjectHostPrefix": { "$ref": "#/definitions/nullableString" }, "subjectCgroupId": { "$ref": "#/definitions/name" }, "firewallGeneration": { "$ref": "#/definitions/safeInteger" },
+        "securityProfile": { "$ref": "#/definitions/profile" }, "networkClass": { "$ref": "#/definitions/class" }, "direction": { "enum": ["ingress", "egress"] },
+        "peerRole": { "$ref": "#/definitions/name" }, "peerType": { "enum": ["pod", "service-endpoints", "host-prefix", "api-endpoint", "dns-endpoints", "provider-prefix"] }, "peerIdentity": { "$ref": "#/definitions/name" }, "peerPodUid": { "$ref": "#/definitions/nullableString" }, "peerPodIp": { "$ref": "#/definitions/nullableString" }, "peerSelectorSha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" }, "peerHostSpkiSha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" }, "peerCgroupId": { "$ref": "#/definitions/nullableString" }, "hostPrefix": { "$ref": "#/definitions/nullableString" }, "serviceClusterIp": { "$ref": "#/definitions/nullableString" }, "endpointIps": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 2 } }, "serviceUid": { "$ref": "#/definitions/nullableString" }, "endpointSliceUid": { "$ref": "#/definitions/nullableString" },
+        "protocol": { "enum": ["TCP", "UDP"] }, "port": { "type": "integer", "minimum": 1, "maximum": 65535 }, "policyRuleId": { "$ref": "#/definitions/nullableString" }, "firewallRuleId": { "$ref": "#/definitions/nullableString" }, "requiredProbeIdentity": { "$ref": "#/definitions/name" }
       }
     }
   }

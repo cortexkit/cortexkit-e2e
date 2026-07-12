@@ -137,6 +137,7 @@ export interface ArtifactManifest {
   sourceLockSha256: string;
   recipeSha256: string;
   platform: "linux/amd64";
+  releaseBuildInputs: Record<string, { artifactId: string; sha256: string }>;
   artifacts: Array<Record<string, unknown> & {
     id: string;
     kind: "source-built-binary" | "released-binary" | "model";
@@ -175,6 +176,46 @@ function exactObjectDigest(value: unknown): string {
   return sha256(canonicalJson(value));
 }
 
+interface ReviewedBrocaProvenance {
+  schemaVersion: "chaos.reviewed-dependency-provenance/v1";
+  repository: "https://github.com/cortexkit/broca";
+  tag: "v0.1.0";
+  headSha: "e11bab4de091afcf9fce954dead91ef280b89b05";
+  expectedVersionProbes: Record<"ck-broca" | "broca-run" | "broca-session", string>;
+  requiredReleaseBuildInputs: ["ck-broca.sha256", "broca-run.sha256", "broca-session.sha256"];
+}
+
+export function verifyReviewedBrocaProvenance(bytes: Uint8Array, expectedSha256?: string): ReviewedBrocaProvenance {
+  if (expectedSha256 !== undefined && sha256(bytes) !== expectedSha256) throw new Error("reviewed Broca provenance digest mismatch");
+  const value = parseVersionedText(new TextDecoder("utf-8", { fatal: true }).decode(bytes), "chaos.reviewed-dependency-provenance/v1");
+  return value as unknown as ReviewedBrocaProvenance;
+}
+
+function verifyBrocaArtifactContract(
+  provenance: ReviewedBrocaProvenance,
+  artifactManifest: Record<string, unknown>,
+): void {
+  const artifacts = artifactManifest.artifacts as Array<Record<string, unknown>>;
+  const byId = new Map(artifacts.map((artifact) => [String(artifact.id), artifact]));
+  const requiredIds = Object.keys(provenance.expectedVersionProbes).sort();
+  if (requiredIds.some((id) => !byId.has(id))) throw new Error("artifact manifest does not exactly cover required Broca binary artifact IDs");
+  for (const id of requiredIds) {
+    const artifact = byId.get(id)!;
+    const probe = artifact.probe as Record<string, unknown> | undefined;
+    if (probe?.measuredOutput !== provenance.expectedVersionProbes[id as keyof typeof provenance.expectedVersionProbes]) throw new Error(`artifact ${id} measured --version output diverges from reviewed Broca provenance`);
+  }
+  const buildInputs = artifactManifest.releaseBuildInputs as Record<string, Record<string, unknown>>;
+  const actualInputs = Object.keys(buildInputs).sort();
+  const expectedInputs = [...provenance.requiredReleaseBuildInputs].sort();
+  if (canonicalJson(actualInputs) !== canonicalJson(expectedInputs)) throw new Error("artifact manifest release build inputs do not exactly cover reviewed Broca inputs");
+  for (const input of provenance.requiredReleaseBuildInputs) {
+    const artifactId = input.slice(0, -".sha256".length);
+    const artifact = byId.get(artifactId)!;
+    const binding = buildInputs[input];
+    if (binding?.artifactId !== artifactId || binding.sha256 !== artifact.sha256) throw new Error(`release build input ${input} does not bind exact artifact manifest digest`);
+  }
+}
+
 const VERIFIED_SANDBOX_PROBE = Symbol("verified-sandbox-probe");
 export interface VerifiedSandboxProbeResult { readonly [VERIFIED_SANDBOX_PROBE]: true }
 const verifiedSandboxProbes = new WeakMap<object, { artifactId: string; artifactSha256: string; output: string; argv: readonly ["--version"] }>();
@@ -182,13 +223,13 @@ export function loadVerifiedSandboxProbeResult(_nativeSandboxProof: never): Veri
 
 function assertLinuxAmd64Elf(bytes: Uint8Array, id: string): "x86-64" {
   if (bytes.byteLength < 64) throw new Error(`artifact ${id} ELF header is truncated`);
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength); const u64 = (offset: number): number => { const value = view.getBigUint64(offset, true); if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(`artifact ${id} ELF offset exceeds safe arithmetic`); return Number(value); };
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength); const u64 = (offset: number): number => { const value = view.getBigUint64(offset, true); if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(`artifact ${id} ELF offset exceeds safe arithmetic`); return Number(value); }; const checkedEnd = (offset: number, size: number): number => { const end = offset + size; if (!Number.isSafeInteger(end)) throw new Error(`artifact ${id} ELF range exceeds safe arithmetic`); return end; };
   if (view.getUint32(0, false) !== 0x7f454c46 || bytes[4] !== 2 || bytes[5] !== 1 || bytes[6] !== 1 || ![0, 3].includes(bytes[7]!) || bytes[8] !== 0) throw new Error(`artifact ${id} ELF identification is not reviewed ELF64 little-endian v1 ABI`);
   const type = view.getUint16(16, true); const machine = view.getUint16(18, true); if (![2, 3].includes(type) || machine !== 0x3e || view.getUint32(20, true) !== 1 || view.getUint16(52, true) !== 64) throw new Error(`artifact ${id} is not a Linux amd64 executable/shared-object ELF v1`);
   const phoff = u64(32); const shoff = u64(40); const phentsize = view.getUint16(54, true); const phnum = view.getUint16(56, true); const shentsize = view.getUint16(58, true); const shnum = view.getUint16(60, true); const shstrndx = view.getUint16(62, true);
-  if (phoff < 64 || phentsize !== 56 || phnum < 1 || phnum === 0xffff || phoff + phnum * phentsize > bytes.byteLength) throw new Error(`artifact ${id} ELF program-header table is invalid or truncated`);
-  if ((shoff === 0 && (shnum !== 0 || shstrndx !== 0)) || (shoff !== 0 && (shentsize !== 64 || shnum === 0 || shstrndx === 0xffff || shoff + shnum * shentsize > bytes.byteLength))) throw new Error(`artifact ${id} ELF section-header table is invalid or uses unsupported extended numbering`);
-  let loadSegments = 0; for (let index = 0; index < phnum; index += 1) { const offset = phoff + index * phentsize; if (view.getUint32(offset, true) !== 1) continue; loadSegments += 1; const fileOffset = u64(offset + 8); const virtualAddress = u64(offset + 16); const fileSize = u64(offset + 32); const memorySize = u64(offset + 40); const alignment = u64(offset + 48); if (fileSize > memorySize || fileOffset + fileSize > bytes.byteLength || (alignment > 1 && (!Number.isSafeInteger(alignment) || !Number.isInteger(Math.log2(alignment)) || virtualAddress % alignment !== fileOffset % alignment))) throw new Error(`artifact ${id} ELF PT_LOAD segment is invalid or out of bounds`); }
+  if (phoff < 64 || phentsize !== 56 || phnum < 1 || phnum === 0xffff || checkedEnd(phoff, phnum * phentsize) > bytes.byteLength) throw new Error(`artifact ${id} ELF program-header table is invalid or truncated`);
+  if ((shoff === 0 && (shnum !== 0 || shstrndx !== 0)) || (shoff !== 0 && (shentsize !== 64 || shnum === 0 || shstrndx === 0xffff || checkedEnd(shoff, shnum * shentsize) > bytes.byteLength))) throw new Error(`artifact ${id} ELF section-header table is invalid or uses unsupported extended numbering`);
+  let loadSegments = 0; for (let index = 0; index < phnum; index += 1) { const offset = phoff + index * phentsize; if (view.getUint32(offset, true) !== 1) continue; loadSegments += 1; const fileOffset = u64(offset + 8); const virtualAddress = u64(offset + 16); const fileSize = u64(offset + 32); const memorySize = u64(offset + 40); const alignment = u64(offset + 48); if (fileSize > memorySize || checkedEnd(fileOffset, fileSize) > bytes.byteLength || (alignment > 1 && (!Number.isSafeInteger(alignment) || !Number.isInteger(Math.log2(alignment)) || virtualAddress % alignment !== fileOffset % alignment))) throw new Error(`artifact ${id} ELF PT_LOAD segment is invalid or out of bounds`); }
   if (loadSegments === 0) throw new Error(`artifact ${id} ELF has no PT_LOAD segment`); return "x86-64";
 }
 
@@ -509,8 +550,9 @@ export function verifyReleaseManifest(verifiedRelease: VerifiedGitHubRelease, po
   const sourceLockBytes = member(policy.archiveMembers.sourceLock);
   const sourceLock = parseExactJson(sourceLockBytes, "chaos.source-lock/v1", "archived source lock");
   const checkoutBytes = member(policy.archiveMembers.checkoutProvenance);
-  const brocaBytes = member(policy.archiveMembers.brocaProvenance); const broca = parseVersionedText(new TextDecoder("utf-8", { fatal: true }).decode(brocaBytes), "chaos.reviewed-dependency-provenance/v1");
-  if (sha256(brocaBytes) !== policy.contentDigests.brocaProvenanceSha256 || sha256(brocaBytes) !== manifest.brocaProvenanceSha256 || broca.repository !== "https://github.com/cortexkit/broca" || broca.tag !== "v0.1.0" || broca.headSha !== "e11bab4de091afcf9fce954dead91ef280b89b05" || canonicalJson(broca.expectedVersionProbes) !== canonicalJson({ "ck-broca": "ck-broca 0.1.0", "broca-run": "broca-run 0.1.0", "broca-session": "broca-session 0.1.0" }) || canonicalJson(broca.requiredReleaseBuildInputs) !== canonicalJson(["ck-broca.sha256", "broca-run.sha256", "broca-session.sha256"])) throw new Error("release does not bind exact reviewed Broca provenance bytes/tag/SHA/probes/build inputs");
+  const brocaBytes = member(policy.archiveMembers.brocaProvenance);
+  const broca = verifyReviewedBrocaProvenance(brocaBytes, policy.contentDigests.brocaProvenanceSha256);
+  if (sha256(brocaBytes) !== manifest.brocaProvenanceSha256) throw new Error("release manifest does not bind exact reviewed Broca provenance bytes");
   const checkoutRecord = parseExactJson(checkoutBytes, "chaos.checkout-record/v1", "archived checkout provenance");
   if (sourceLock.checkoutRecordSha256 !== sha256(checkoutBytes) || manifest.checkoutRecordSha256 !== sha256(checkoutBytes)) throw new Error("source lock/release manifest do not bind exact checkout provenance bytes");
   const checkoutByRepository = new Map((checkoutRecord.checkouts as Array<Record<string, unknown>>).map((entry) => [String(entry.sourceRepository), entry]));
@@ -526,6 +568,7 @@ export function verifyReleaseManifest(verifiedRelease: VerifiedGitHubRelease, po
   for (const source of sourceLock.repositories as Array<Record<string, unknown>>) { const checkout = checkoutByRepository.get(String(source.repository)); if (checkout === undefined || source.headSha !== checkout.observedGitSha || source.treeSha !== checkout.headTreeSha || source.clean !== checkout.cleanTrackedAndUntracked || (source.tag ?? null) !== (checkout.declaredTag ?? null) || (source.tagCommitSha ?? null) !== (checkout.observedTagCommitSha ?? null)) throw new Error(`source lock ${String(source.repository)} diverges from checkout provenance`); }
   const artifactBytes = member(policy.archiveMembers.artifacts);
   const artifactManifest = parseExactJson(artifactBytes, "chaos.artifact-manifest/v1", "archived artifact manifest");
+  verifyBrocaArtifactContract(broca, artifactManifest);
   if (artifactManifest.runtimeImagePolicySha256 !== policySha256 || artifactManifest.sourceLockSha256 !== sha256(sourceLockBytes) || artifactManifest.recipeSha256 !== policy.recipeSha256) {
     throw new Error("archived artifact manifest does not join exact policy/source-lock/recipe bytes");
   }
@@ -641,9 +684,9 @@ function verifyExactArtifactPolicy(entries: Array<Record<string, unknown>>, poli
   for (const entry of entries) { const reviewed = declared.get(String(entry.id)); if (reviewed === undefined || entry.kind !== reviewed.kind || entry.runtimeRelativePath !== reviewed.runtimeRelativePath || canonicalJson(artifactJoin(entry)) !== canonicalJson(reviewed.join) || canonicalJson((entry.probe ?? (entry.join as Record<string, unknown> | undefined)?.probe) === null || (entry.probe ?? (entry.join as Record<string, unknown> | undefined)?.probe) === undefined ? null : (({ measuredOutput: _measuredOutput, ...probe }) => probe)((entry.probe ?? (entry.join as Record<string, unknown>).probe) as Record<string, unknown>)) !== canonicalJson(reviewed.probe ?? null)) throw new Error(`artifact ${String(entry.id)} diverges from exact reviewed artifact policy`); }
 }
 
-export function compileArtifactManifest(value: unknown, policyBytes: Uint8Array, sourceLockBytes: Uint8Array, sandboxProbeResults: ReadonlyMap<string, VerifiedSandboxProbeResult>, stagingRoot = process.cwd()): ArtifactManifest {
+export function compileArtifactManifest(value: unknown, policyBytes: Uint8Array, sourceLockBytes: Uint8Array, brocaProvenanceBytes: Uint8Array, sandboxProbeResults: ReadonlyMap<string, VerifiedSandboxProbeResult>, stagingRoot = process.cwd()): ArtifactManifest {
   const policy = parseExactJson(policyBytes, "chaos.runtime-image-policy/v1", "runtime policy") as unknown as RuntimeImagePolicy;
-  const reviewedBrocaBytes = readFileSync("chaos/broca-provenance.yaml"); const reviewedBroca = parseVersionedText(reviewedBrocaBytes.toString("utf8"), "chaos.reviewed-dependency-provenance/v1"); if (sha256(reviewedBrocaBytes) !== policy.contentDigests.brocaProvenanceSha256 || reviewedBroca.headSha !== "e11bab4de091afcf9fce954dead91ef280b89b05" || reviewedBroca.tag !== "v0.1.0") throw new Error("runtime policy does not bind exact committed Broca provenance");
+  const reviewedBroca = verifyReviewedBrocaProvenance(brocaProvenanceBytes, policy.contentDigests.brocaProvenanceSha256);
   validateVersionedDocument(value, "chaos.artifact-measurements/v1");
   const measurements = value as ArtifactMeasurements;
   const policySha256 = sha256(policyBytes);
@@ -660,7 +703,7 @@ export function compileArtifactManifest(value: unknown, policyBytes: Uint8Array,
     const declared = policyArtifacts.get(measurement.id);
     if (declared === undefined || declared.kind !== measurement.kind || declared.runtimeRelativePath !== measurement.runtimeRelativePath) throw new Error(`artifact ${measurement.id} does not match reviewed runtime policy`);
     assertRuntimeRelativePath(measurement.runtimeRelativePath, measurement.id);
-    const suppliedRoot = resolve(stagingRoot); const realRoot = realpathSync(stagingRoot); const candidate = isAbsolute(measurement.stagingPath) ? resolve(measurement.stagingPath) : resolve(suppliedRoot, measurement.stagingPath); assertNoSymlinkComponents(suppliedRoot, candidate, measurement.id); const path = realpathSync(candidate);
+    const suppliedRoot = resolve(stagingRoot); const realRoot = realpathSync(stagingRoot); if (lstatSync(suppliedRoot).isSymbolicLink()) throw new Error(`artifact ${measurement.id} uses symlinked staging root`); const candidate = isAbsolute(measurement.stagingPath) ? resolve(measurement.stagingPath) : resolve(suppliedRoot, measurement.stagingPath); if (candidate !== suppliedRoot && !candidate.startsWith(`${suppliedRoot}${sep}`)) throw new Error(`staged artifact ${measurement.id} escapes lexical staging root`); assertNoSymlinkComponents(suppliedRoot, candidate, measurement.id); const path = realpathSync(candidate);
     if (path !== realRoot && !path.startsWith(`${realRoot}${sep}`)) throw new Error(`staged artifact ${measurement.id} escapes real staging root`);
     const stats = lstatSync(candidate);
     if (!stats.isFile() || stats.isSymbolicLink()) throw new Error(`staged artifact ${measurement.id} is not a regular non-symlink file`);
@@ -696,9 +739,16 @@ export function compileArtifactManifest(value: unknown, policyBytes: Uint8Array,
     sourceLockSha256: sha256(sourceLockBytes),
     recipeSha256: measurements.recipeSha256,
     platform: measurements.platform,
+    releaseBuildInputs: Object.fromEntries(reviewedBroca.requiredReleaseBuildInputs.map((input) => {
+      const artifactId = input.slice(0, -".sha256".length);
+      const artifact = artifacts.find((candidate) => candidate.id === artifactId);
+      if (artifact === undefined) throw new Error(`reviewed Broca release build input ${input} has no exact artifact measurement`);
+      return [input, { artifactId, sha256: artifact.sha256 }];
+    })),
     artifacts,
   };
   validateVersionedDocument(manifest, "chaos.artifact-manifest/v1");
+  verifyBrocaArtifactContract(reviewedBroca, manifest as unknown as Record<string, unknown>);
   return manifest;
 }
 
