@@ -1,10 +1,10 @@
 import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { isAbsolute, posix, resolve, sep } from "node:path";
 import { inflateRawSync } from "node:zlib";
 
-import { canonicalJson, fileSha256 } from "./durable.js";
-import { parseVersionedText, validateCapabilityManifest, validateVersionedDocument } from "./schema.js";
+import { canonicalJson } from "./durable.js";
+import { APPROVED_SCENARIO_IDS, parseVersionedText, validateCapabilityManifest, validateVersionedDocument } from "./schema.js";
 import { validateCompiledNetworkContract } from "./network-compiler.js";
 
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
@@ -54,6 +54,7 @@ export interface RuntimeImagePolicy {
     id: string;
     kind: "source-built-binary" | "released-binary" | "model";
     runtimeRelativePath: string;
+    maxBytes: number;
     probe: { argv: ["--version"]; timeoutMs: number } | null;
     join: Record<string, unknown>;
   }>;
@@ -221,16 +222,151 @@ export interface VerifiedSandboxProbeResult { readonly [VERIFIED_SANDBOX_PROBE]:
 const verifiedSandboxProbes = new WeakMap<object, { artifactId: string; artifactSha256: string; output: string; argv: readonly ["--version"] }>();
 export function loadVerifiedSandboxProbeResult(_nativeSandboxProof: never): VerifiedSandboxProbeResult { throw new Error("artifact probe finalization is unavailable until protected Linux sandbox verification exists"); }
 
-function assertLinuxAmd64Elf(bytes: Uint8Array, id: string): "x86-64" {
-  if (bytes.byteLength < 64) throw new Error(`artifact ${id} ELF header is truncated`);
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength); const u64 = (offset: number): number => { const value = view.getBigUint64(offset, true); if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(`artifact ${id} ELF offset exceeds safe arithmetic`); return Number(value); }; const checkedEnd = (offset: number, size: number): number => { const end = offset + size; if (!Number.isSafeInteger(end)) throw new Error(`artifact ${id} ELF range exceeds safe arithmetic`); return end; };
-  if (view.getUint32(0, false) !== 0x7f454c46 || bytes[4] !== 2 || bytes[5] !== 1 || bytes[6] !== 1 || ![0, 3].includes(bytes[7]!) || bytes[8] !== 0) throw new Error(`artifact ${id} ELF identification is not reviewed ELF64 little-endian v1 ABI`);
-  const type = view.getUint16(16, true); const machine = view.getUint16(18, true); if (![2, 3].includes(type) || machine !== 0x3e || view.getUint32(20, true) !== 1 || view.getUint16(52, true) !== 64) throw new Error(`artifact ${id} is not a Linux amd64 executable/shared-object ELF v1`);
-  const phoff = u64(32); const shoff = u64(40); const phentsize = view.getUint16(54, true); const phnum = view.getUint16(56, true); const shentsize = view.getUint16(58, true); const shnum = view.getUint16(60, true); const shstrndx = view.getUint16(62, true);
-  if (phoff < 64 || phentsize !== 56 || phnum < 1 || phnum === 0xffff || checkedEnd(phoff, phnum * phentsize) > bytes.byteLength) throw new Error(`artifact ${id} ELF program-header table is invalid or truncated`);
-  if ((shoff === 0 && (shnum !== 0 || shstrndx !== 0)) || (shoff !== 0 && (shentsize !== 64 || shnum === 0 || shstrndx === 0xffff || checkedEnd(shoff, shnum * shentsize) > bytes.byteLength))) throw new Error(`artifact ${id} ELF section-header table is invalid or uses unsupported extended numbering`);
-  let loadSegments = 0; for (let index = 0; index < phnum; index += 1) { const offset = phoff + index * phentsize; if (view.getUint32(offset, true) !== 1) continue; loadSegments += 1; const fileOffset = u64(offset + 8); const virtualAddress = u64(offset + 16); const fileSize = u64(offset + 32); const memorySize = u64(offset + 40); const alignment = u64(offset + 48); if (fileSize > memorySize || checkedEnd(fileOffset, fileSize) > bytes.byteLength || (alignment > 1 && (!Number.isSafeInteger(alignment) || !Number.isInteger(Math.log2(alignment)) || virtualAddress % alignment !== fileOffset % alignment))) throw new Error(`artifact ${id} ELF PT_LOAD segment is invalid or out of bounds`); }
-  if (loadSegments === 0) throw new Error(`artifact ${id} ELF has no PT_LOAD segment`); return "x86-64";
+function readExactAt(fd: number, length: number, position: number, id: string, label: string): Buffer {
+  const bytes = Buffer.allocUnsafe(length);
+  let offset = 0;
+  while (offset < length) {
+    const count = readSync(fd, bytes, offset, length - offset, position + offset);
+    if (count === 0) throw new Error(`artifact ${id} ${label} has a short read`);
+    offset += count;
+  }
+  return bytes;
+}
+
+export const MAX_ELF_PROGRAM_HEADER_COUNT = 128;
+export const MAX_ELF_PROGRAM_HEADER_BYTES = MAX_ELF_PROGRAM_HEADER_COUNT * 56;
+
+function assertLinuxAmd64Elf(fd: number, size: number, id: string): "x86-64" {
+  if (size < 64) throw new Error(`artifact ${id} ELF header is truncated`);
+  const header = readExactAt(fd, 64, 0, id, "ELF header");
+  const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
+  const u64 = (source: DataView, offset: number): number => {
+    const value = source.getBigUint64(offset, true);
+    if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(`artifact ${id} ELF offset exceeds safe arithmetic`);
+    return Number(value);
+  };
+  const checkedEnd = (offset: number, length: number): number => {
+    const end = offset + length;
+    if (!Number.isSafeInteger(end)) throw new Error(`artifact ${id} ELF range exceeds safe arithmetic`);
+    return end;
+  };
+  if (view.getUint32(0, false) !== 0x7f454c46 || header[4] !== 2 || header[5] !== 1 || header[6] !== 1 || ![0, 3].includes(header[7]!) || header[8] !== 0) throw new Error(`artifact ${id} ELF identification is not reviewed ELF64 little-endian v1 ABI`);
+  const type = view.getUint16(16, true);
+  const machine = view.getUint16(18, true);
+  if (![2, 3].includes(type) || machine !== 0x3e || view.getUint32(20, true) !== 1 || view.getUint16(52, true) !== 64) throw new Error(`artifact ${id} is not a Linux amd64 executable/shared-object ELF v1`);
+  const phoff = u64(view, 32);
+  const shoff = u64(view, 40);
+  const phentsize = view.getUint16(54, true);
+  const phnum = view.getUint16(56, true);
+  const shentsize = view.getUint16(58, true);
+  const shnum = view.getUint16(60, true);
+  const shstrndx = view.getUint16(62, true);
+  const phsize = phnum * phentsize;
+  if (phnum > MAX_ELF_PROGRAM_HEADER_COUNT || phsize > MAX_ELF_PROGRAM_HEADER_BYTES) throw new Error(`artifact ${id} ELF program-header table exceeds reviewed absolute cap`);
+  if (phoff < 64 || phentsize !== 56 || phnum < 1 || phnum === 0xffff || checkedEnd(phoff, phsize) > size) throw new Error(`artifact ${id} ELF program-header table is invalid or truncated`);
+  if ((shoff === 0 && (shnum !== 0 || shstrndx !== 0)) || (shoff !== 0 && (shentsize !== 64 || shnum === 0 || shstrndx === 0xffff || checkedEnd(shoff, shnum * shentsize) > size))) throw new Error(`artifact ${id} ELF section-header table is invalid or uses unsupported extended numbering`);
+  const programHeaders = readExactAt(fd, phsize, phoff, id, "ELF program-header table");
+  const programView = new DataView(programHeaders.buffer, programHeaders.byteOffset, programHeaders.byteLength);
+  let loadSegments = 0;
+  for (let index = 0; index < phnum; index += 1) {
+    const offset = index * phentsize;
+    if (programView.getUint32(offset, true) !== 1) continue;
+    loadSegments += 1;
+    const fileOffset = u64(programView, offset + 8);
+    const virtualAddress = u64(programView, offset + 16);
+    const fileSize = u64(programView, offset + 32);
+    const memorySize = u64(programView, offset + 40);
+    const alignment = u64(programView, offset + 48);
+    if (fileSize > memorySize || checkedEnd(fileOffset, fileSize) > size || (alignment > 1 && (!Number.isSafeInteger(alignment) || !Number.isInteger(Math.log2(alignment)) || virtualAddress % alignment !== fileOffset % alignment))) throw new Error(`artifact ${id} ELF PT_LOAD segment is invalid or out of bounds`);
+  }
+  if (loadSegments === 0) throw new Error(`artifact ${id} ELF has no PT_LOAD segment`);
+  return "x86-64";
+}
+
+export interface ArtifactMetadataSnapshot {
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  modePermissions: bigint;
+  nlink: bigint;
+  blocks: bigint;
+  sparse: boolean;
+}
+
+function artifactMetadataSnapshot(stats: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint; mode: bigint; nlink: bigint; blocks: bigint }): ArtifactMetadataSnapshot {
+  return {
+    dev: stats.dev,
+    ino: stats.ino,
+    size: stats.size,
+    mtimeNs: stats.mtimeNs,
+    ctimeNs: stats.ctimeNs,
+    modePermissions: stats.mode & 0o7777n,
+    nlink: stats.nlink,
+    blocks: stats.blocks,
+    sparse: stats.blocks * 512n < stats.size,
+  };
+}
+
+export function assertArtifactMetadataStable(expected: ArtifactMetadataSnapshot, observed: ArtifactMetadataSnapshot, id: string, phase: string): void {
+  if (observed.nlink !== 1n) throw new Error(`artifact ${id} must have exactly one hard link`);
+  if ((observed.modePermissions & ~0o777n) !== 0n) throw new Error(`artifact ${id} has unsupported special permission bits`);
+  if (observed.sparse) throw new Error(`artifact ${id} has sparse allocation`);
+  const fields = ["dev", "ino", "size", "mtimeNs", "ctimeNs", "modePermissions", "nlink", "blocks", "sparse"] as const;
+  if (fields.some((field) => observed[field] !== expected[field])) throw new Error(`artifact ${id} metadata changed ${phase}`);
+}
+
+interface BoundedArtifactInspection { sha256: string; size: number; mode: number; elfMachine?: "x86-64" }
+
+function inspectBoundedArtifact(path: string, id: string, maxBytes: number, inspectElf: boolean): BoundedArtifactInspection {
+  const beforeStats = lstatSync(path, { bigint: true });
+  if (!beforeStats.isFile() || beforeStats.isSymbolicLink()) throw new Error(`staged artifact ${id} is not a regular non-symlink file`);
+  const before = artifactMetadataSnapshot(beforeStats);
+  if (before.size < 1n || before.size > BigInt(maxBytes)) throw new Error(`artifact ${id} size exceeds reviewed maxBytes policy`);
+  assertArtifactMetadataStable(before, before, id, "before open");
+  const noFollow = (fsConstants as unknown as Record<string, number>).O_NOFOLLOW ?? 0;
+  const fd = openSync(path, fsConstants.O_RDONLY | noFollow);
+  let digest: string | undefined;
+  let elfMachine: "x86-64" | undefined;
+  let operationError: unknown;
+  try {
+    const openedStats = fstatSync(fd, { bigint: true });
+    if (!openedStats.isFile()) throw new Error(`artifact ${id} opened descriptor is not a regular file`);
+    const opened = artifactMetadataSnapshot(openedStats);
+    assertArtifactMetadataStable(before, opened, id, "between lstat and open");
+    const size = Number(opened.size);
+    const hash = createHash("sha256");
+    const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, size));
+    let position = 0;
+    while (position < size) {
+      const requested = Math.min(chunk.byteLength, size - position, maxBytes - position);
+      if (requested < 1) throw new Error(`artifact ${id} stream exceeds reviewed maxBytes policy`);
+      const count = readSync(fd, chunk, 0, requested, position);
+      if (count === 0) throw new Error(`artifact ${id} content has a short read`);
+      hash.update(chunk.subarray(0, count));
+      position += count;
+    }
+    digest = hash.digest("hex");
+    elfMachine = inspectElf ? assertLinuxAmd64Elf(fd, size, id) : undefined;
+  } catch (error) {
+    operationError = error;
+  }
+  let after: ArtifactMetadataSnapshot | undefined;
+  let driftError: unknown;
+  try {
+    const afterStats = fstatSync(fd, { bigint: true });
+    if (!afterStats.isFile()) throw new Error(`artifact ${id} opened descriptor stopped being a regular file`);
+    after = artifactMetadataSnapshot(afterStats);
+    assertArtifactMetadataStable(before, after, id, "during bounded inspection");
+  } catch (error) {
+    driftError = error;
+  } finally {
+    closeSync(fd);
+  }
+  if (driftError !== undefined) throw driftError;
+  if (operationError !== undefined) throw operationError;
+  return { sha256: digest!, size: Number(after!.size), mode: Number(after!.modePermissions & 0o777n), ...(elfMachine === undefined ? {} : { elfMachine }) };
 }
 
 function assertRuntimeRelativePath(path: string, id: string): void {
@@ -292,7 +428,8 @@ function verifyRetainedGitHubReleaseEvidence(value: unknown, policy: RuntimeImag
   const run = responses.run as { id?: unknown; run_attempt?: unknown; event?: unknown; head_sha?: unknown; head_branch?: unknown; head_repository?: { full_name?: unknown }; path?: unknown; conclusion?: unknown };
   if (run.id !== evidence.runId || run.run_attempt !== 1 || run.event !== "workflow_dispatch" || run.head_sha !== evidence.headSha || `refs/heads/${String(run.head_branch)}` !== evidence.headRef || run.head_repository?.full_name !== evidence.repository || run.path !== evidence.workflowPath || run.conclusion !== "success") throw new Error("GitHub Actions run response does not bind the approved release run");
   const attempt = responses.attempt as typeof run;
-  if (attempt.id !== evidence.runId || attempt.run_attempt !== 1 || attempt.head_sha !== evidence.headSha || attempt.head_repository?.full_name !== evidence.repository || attempt.path !== evidence.workflowPath || attempt.conclusion !== "success") throw new Error("GitHub attempt-1 response does not bind the selected release attempt");
+  // GitHub's artifact response has no run_attempt field, so the generic run must still be on attempt 1 and independently match the immutable attempt-1 endpoint.
+  if (attempt.id !== run.id || attempt.run_attempt !== 1 || attempt.event !== run.event || attempt.head_sha !== run.head_sha || attempt.head_branch !== run.head_branch || attempt.head_repository?.full_name !== run.head_repository?.full_name || attempt.path !== run.path || attempt.conclusion !== run.conclusion) throw new Error("GitHub attempt-1 response does not exactly match the current approved run");
   const workflow = responses.workflowBlob as { type?: unknown; encoding?: unknown; content?: unknown; path?: unknown };
   const workflowBytes = typeof workflow.content === "string" ? Buffer.from(workflow.content.replace(/\\n/g, ""), "base64") : Buffer.alloc(0);
   if (workflow.type !== "file" || workflow.encoding !== "base64" || workflow.path !== evidence.workflowPath || sha256(workflowBytes) !== evidence.workflowBlobSha256) throw new Error("GitHub workflow content response does not bind exact reviewed workflow bytes");
@@ -325,7 +462,8 @@ export async function retrieveVerifiedGitHubRelease(policy: RuntimeImagePolicy, 
     const selected = response.headers.get("x-github-api-version-selected"); const etag = response.headers.get("etag"); const contentType = response.headers.get("content-type"); if (selected !== "2022-11-28" || etag === null || contentType === null) throw new Error(`GitHub ${name} response lacks retained version/content headers`);
     const link = response.headers.get("link"); exchanges[name] = { method: "GET", url, status: 200, requestHeaders, responseHeaders: { "content-type": contentType, "x-github-api-version-selected": selected, etag, ...(link === null ? {} : { link }) }, bodyBase64: bytes.toString("base64"), bodySha256: sha256(bytes) };
   };
-  await fetchExchange("run", urls.run); const run = bodies.run as { head_sha: string; head_branch: string };
+  await fetchExchange("run", urls.run); const run = bodies.run as { run_attempt?: unknown; head_sha: string; head_branch: string };
+  if (run.run_attempt !== 1) throw new Error("GitHub release run has been rerun; only current attempt 1 is admissible");
   urls.workflowBlob = `${api}/contents/${policy.release.workflowPath}?ref=${run.head_sha}`;
   for (const name of ["attempt", "workflowBlob", "deployment", "deploymentStatus", "approval", "artifact"] as const) await fetchExchange(name, urls[name]);
   const workflow = bodies.workflowBlob as { content: string }; const workflowBytes = Buffer.from(workflow.content.replace(/\\n/g, ""), "base64");
@@ -391,6 +529,23 @@ interface CentralEntry {
   size: number;
   localOffset: number;
   externalAttributes: number;
+}
+
+function immutableByteMap(source: ReadonlyMap<string, Uint8Array>): ReadonlyMap<string, Uint8Array> {
+  const stored = new Map([...source].map(([path, bytes]) => [path, Uint8Array.from(bytes)]));
+  let view: ReadonlyMap<string, Uint8Array>;
+  const byteMapView = {
+    get size() { return stored.size; },
+    has(path: string) { return stored.has(path); },
+    get(path: string) { const bytes = stored.get(path); return bytes === undefined ? undefined : Uint8Array.from(bytes); },
+    *entries(): IterableIterator<[string, Uint8Array]> { for (const [path, bytes] of stored) yield [path, Uint8Array.from(bytes)]; },
+    *keys(): IterableIterator<string> { yield* stored.keys(); },
+    *values(): IterableIterator<Uint8Array> { for (const bytes of stored.values()) yield Uint8Array.from(bytes); },
+    forEach(callback: (value: Uint8Array, key: string, map: ReadonlyMap<string, Uint8Array>) => void, thisArg?: unknown) { for (const [path, bytes] of stored) callback.call(thisArg, Uint8Array.from(bytes), path, view); },
+    [Symbol.iterator](): IterableIterator<[string, Uint8Array]> { return this.entries(); },
+  };
+  view = Object.freeze(byteMapView) as unknown as ReadonlyMap<string, Uint8Array>;
+  return view;
 }
 
 export function extractDeterministicReleaseBundle(archiveBytes: Uint8Array, policy: RuntimeImagePolicy): ExtractedReleaseBundle {
@@ -504,7 +659,13 @@ export function extractDeterministicReleaseBundle(archiveBytes: Uint8Array, poli
   indexEntries.sort((left, right) => left.path.localeCompare(right.path));
   const index: ExtractionIndex = { schemaVersion: "chaos.extraction-index/v1", archiveSha256: sha256(bytes), entries: indexEntries };
   validateVersionedDocument(index, "chaos.extraction-index/v1");
-  return { archiveBytes: Buffer.from(bytes), index, members };
+  const storedArchive = Uint8Array.from(bytes);
+  const immutableIndex = Object.freeze({ ...index, entries: Object.freeze(index.entries.map((entry) => Object.freeze({ ...entry }))) }) as unknown as ExtractionIndex;
+  return Object.freeze({
+    get archiveBytes() { return Uint8Array.from(storedArchive); },
+    index: immutableIndex,
+    members: immutableByteMap(members),
+  });
 }
 
 const VERIFIED_RELEASE_MANIFEST = Symbol("verified-release-manifest");
@@ -554,9 +715,12 @@ export function verifyReleaseManifest(verifiedRelease: VerifiedGitHubRelease, po
   const broca = verifyReviewedBrocaProvenance(brocaBytes, policy.contentDigests.brocaProvenanceSha256);
   if (sha256(brocaBytes) !== manifest.brocaProvenanceSha256) throw new Error("release manifest does not bind exact reviewed Broca provenance bytes");
   const checkoutRecord = parseExactJson(checkoutBytes, "chaos.checkout-record/v1", "archived checkout provenance");
+  const checkoutRows = checkoutRecord.checkouts as Array<Record<string, unknown>>;
+  if (new Set(checkoutRows.map((entry) => String(entry.sourceRepository))).size !== checkoutRows.length) throw new Error("checkout provenance contains duplicate repository rows");
   if (sourceLock.checkoutRecordSha256 !== sha256(checkoutBytes) || manifest.checkoutRecordSha256 !== sha256(checkoutBytes)) throw new Error("source lock/release manifest do not bind exact checkout provenance bytes");
-  const checkoutByRepository = new Map((checkoutRecord.checkouts as Array<Record<string, unknown>>).map((entry) => [String(entry.sourceRepository), entry]));
+  const checkoutByRepository = new Map(checkoutRows.map((entry) => [String(entry.sourceRepository), entry]));
   const reviewedByRepository = new Map(policy.sourceRepositories.map((entry) => [entry.repository, entry]));
+  if (reviewedByRepository.size !== policy.sourceRepositories.length) throw new Error("runtime policy contains duplicate source repositories");
   if (checkoutByRepository.size !== reviewedByRepository.size || [...reviewedByRepository.keys()].some((repository) => !checkoutByRepository.has(repository))) throw new Error("checkout provenance repository coverage does not exactly match reviewed policy");
   for (const [repository, reviewed] of reviewedByRepository) {
     const checkout = checkoutByRepository.get(repository)!;
@@ -581,14 +745,23 @@ export function verifyReleaseManifest(verifiedRelease: VerifiedGitHubRelease, po
     }
     if ((artifact.kind === "released-binary" && artifact.sha256 !== artifact.releaseAssetSha256) || (artifact.kind === "model" && artifact.sha256 !== artifact.originSha256)) throw new Error(`released artifact ${String(artifact.id)} byte digest does not join release/model origin`);
   }
-  validateCapabilityManifest(parseVersionedText(new TextDecoder().decode(member(policy.archiveMembers.capability)), "chaos.capability-manifest/v1"));
+  const capabilityManifest = validateCapabilityManifest(parseVersionedText(new TextDecoder().decode(member(policy.archiveMembers.capability)), "chaos.capability-manifest/v1"));
   const scenarioCatalog = parseVersionedText(new TextDecoder().decode(member(policy.archiveMembers.scenario)), "chaos.scenario-catalog/v1");
   const workloadCatalog = parseVersionedText(new TextDecoder().decode(member(policy.archiveMembers.workload)), "chaos.workload-catalog/v1");
   const scenarioRows = scenarioCatalog.scenarios as Array<Record<string, unknown>>;
   const workloads = workloadCatalog.workloads as Array<Record<string, unknown>>;
   const workloadById = new Map(workloads.map((workload) => [String(workload.id), workload]));
   const artifactIds = new Set((artifactManifest.artifacts as Array<Record<string, unknown>>).map((artifact) => String(artifact.id)));
-  if (workloadById.size !== workloads.length) throw new Error("workload catalog IDs must be unique");
+  const scenarioIds = scenarioRows.map((scenario) => String(scenario.id));
+  const capabilityScenarioIds = capabilityManifest.scenarios.map((scenario) => scenario.id);
+  const templateIds = Object.keys(policy.archiveMembers.scenarioTemplates);
+  const expectedScenarioIds = [...APPROVED_SCENARIO_IDS].sort();
+  if (scenarioRows.length !== APPROVED_SCENARIO_IDS.length || new Set(scenarioIds).size !== scenarioRows.length || canonicalJson([...scenarioIds].sort()) !== canonicalJson(expectedScenarioIds) || canonicalJson([...capabilityScenarioIds].sort()) !== canonicalJson(expectedScenarioIds) || canonicalJson([...templateIds].sort()) !== canonicalJson(expectedScenarioIds)) throw new Error("scenario catalog, capability manifest, and template policy must exactly cover 23 unique approved scenario IDs");
+  if (new Set(Object.values(policy.archiveMembers.scenarioTemplates)).size !== templateIds.length) throw new Error("scenario template policy paths must be one-to-one");
+  const workloadIds = workloads.map((workload) => String(workload.id));
+  const commandIds = Object.keys(policy.archiveMembers.workloadCommands);
+  if (workloadById.size !== workloads.length || canonicalJson([...workloadIds].sort()) !== canonicalJson([...commandIds].sort())) throw new Error("workload catalog IDs must be unique and exactly match workload command policy keys");
+  if (new Set(Object.values(policy.archiveMembers.workloadCommands)).size !== commandIds.length) throw new Error("workload command policy paths must be one-to-one");
   for (const scenario of scenarioRows) {
     const id = String(scenario.id); const templatePath = policy.archiveMembers.scenarioTemplates[id];
     if (templatePath === undefined || sha256(member(templatePath)) !== scenario.templateSha256) throw new Error(`scenario ${id} template digest does not join exact extracted template bytes`);
@@ -599,7 +772,8 @@ export function verifyReleaseManifest(verifiedRelease: VerifiedGitHubRelease, po
     if (commandPath === undefined || sha256(member(commandPath)) !== workload.commandSha256) throw new Error(`workload ${id} command digest does not join exact extracted command bytes`);
     if (!artifactIds.has(String(workload.artifactId))) throw new Error(`workload ${id} references unknown released artifact ${String(workload.artifactId)}`);
   }
-  if (new Set(scenarioRows.map((scenario) => String(scenario.workloadId))).size !== workloadById.size) throw new Error("workload catalog contains unreferenced entries");
+  const referencedWorkloadIds = [...new Set(scenarioRows.map((scenario) => String(scenario.workloadId)))].sort();
+  if (canonicalJson(referencedWorkloadIds) !== canonicalJson([...workloadById.keys()].sort())) throw new Error("scenario catalog workload references do not exactly cover workload catalog IDs");
   const descriptorDigests: Record<string, string> = {};
   for (const [name, descriptorPath] of Object.entries(policy.archiveMembers.valuesDescriptors)) {
     const descriptor = parseVersionedText(new TextDecoder().decode(member(descriptorPath)), "chaos.helm-values-descriptor/v1");
@@ -681,7 +855,7 @@ function validateSourceLock(sourceLock: Record<string, unknown>, policy: Runtime
 function artifactJoin(entry: Record<string, unknown>): Record<string, unknown> { if (typeof entry.join === "object" && entry.join !== null) { const { probe: _probe, ...join } = entry.join as Record<string, unknown>; return join; } if (entry.kind === "source-built-binary") return Object.fromEntries(["sourceRepository", "commandSha256", "profile", "target", "compiler", "elfMachine"].map((key) => [key, entry[key]])); if (entry.kind === "released-binary") return { releaseUrl: entry.releaseUrl, releaseAssetSha256: entry.releaseAssetSha256 }; return { originUrl: entry.originUrl, originSha256: entry.originSha256, format: entry.format }; }
 function verifyExactArtifactPolicy(entries: Array<Record<string, unknown>>, policy: RuntimeImagePolicy): void {
   const declared = new Map(policy.runtimeArtifacts.map((artifact) => [artifact.id, artifact])); if (entries.length !== declared.size || new Set(entries.map((entry) => String(entry.id))).size !== entries.length) throw new Error("artifact set must have exact unique reviewed-policy coverage");
-  for (const entry of entries) { const reviewed = declared.get(String(entry.id)); if (reviewed === undefined || entry.kind !== reviewed.kind || entry.runtimeRelativePath !== reviewed.runtimeRelativePath || canonicalJson(artifactJoin(entry)) !== canonicalJson(reviewed.join) || canonicalJson((entry.probe ?? (entry.join as Record<string, unknown> | undefined)?.probe) === null || (entry.probe ?? (entry.join as Record<string, unknown> | undefined)?.probe) === undefined ? null : (({ measuredOutput: _measuredOutput, ...probe }) => probe)((entry.probe ?? (entry.join as Record<string, unknown>).probe) as Record<string, unknown>)) !== canonicalJson(reviewed.probe ?? null)) throw new Error(`artifact ${String(entry.id)} diverges from exact reviewed artifact policy`); }
+  for (const entry of entries) { const reviewed = declared.get(String(entry.id)); if (reviewed === undefined || entry.kind !== reviewed.kind || entry.runtimeRelativePath !== reviewed.runtimeRelativePath || (entry.size !== undefined && Number(entry.size) > reviewed.maxBytes) || canonicalJson(artifactJoin(entry)) !== canonicalJson(reviewed.join) || canonicalJson((entry.probe ?? (entry.join as Record<string, unknown> | undefined)?.probe) === null || (entry.probe ?? (entry.join as Record<string, unknown> | undefined)?.probe) === undefined ? null : (({ measuredOutput: _measuredOutput, ...probe }) => probe)((entry.probe ?? (entry.join as Record<string, unknown>).probe) as Record<string, unknown>)) !== canonicalJson(reviewed.probe ?? null)) throw new Error(`artifact ${String(entry.id)} diverges from exact reviewed artifact policy`); }
 }
 
 export function compileArtifactManifest(value: unknown, policyBytes: Uint8Array, sourceLockBytes: Uint8Array, brocaProvenanceBytes: Uint8Array, sandboxProbeResults: ReadonlyMap<string, VerifiedSandboxProbeResult>, stagingRoot = process.cwd()): ArtifactManifest {
@@ -705,22 +879,20 @@ export function compileArtifactManifest(value: unknown, policyBytes: Uint8Array,
     assertRuntimeRelativePath(measurement.runtimeRelativePath, measurement.id);
     const suppliedRoot = resolve(stagingRoot); const realRoot = realpathSync(stagingRoot); if (lstatSync(suppliedRoot).isSymbolicLink()) throw new Error(`artifact ${measurement.id} uses symlinked staging root`); const candidate = isAbsolute(measurement.stagingPath) ? resolve(measurement.stagingPath) : resolve(suppliedRoot, measurement.stagingPath); if (candidate !== suppliedRoot && !candidate.startsWith(`${suppliedRoot}${sep}`)) throw new Error(`staged artifact ${measurement.id} escapes lexical staging root`); assertNoSymlinkComponents(suppliedRoot, candidate, measurement.id); const path = realpathSync(candidate);
     if (path !== realRoot && !path.startsWith(`${realRoot}${sep}`)) throw new Error(`staged artifact ${measurement.id} escapes real staging root`);
-    const stats = lstatSync(candidate);
-    if (!stats.isFile() || stats.isSymbolicLink()) throw new Error(`staged artifact ${measurement.id} is not a regular non-symlink file`);
-    const mode = stats.mode & 0o777;
+    const inspection = inspectBoundedArtifact(candidate, measurement.id, declared.maxBytes, measurement.kind !== "model");
+    const { mode, sha256: digest } = inspection;
     if (mode !== measurement.mode) throw new Error(`staged artifact ${measurement.id} mode mismatch`);
-    const digest = fileSha256(path);
     const declaredJoin = declared.join;
     const measurementJoin = { ...measurement.join };
     delete measurementJoin.probe;
     if (canonicalJson(measurementJoin) !== canonicalJson(declaredJoin)) throw new Error(`artifact ${measurement.id} measured join does not match reviewed policy`);
-    const base = { id: measurement.id, kind: measurement.kind, runtimeRelativePath: measurement.runtimeRelativePath, sha256: digest, size: stats.size, mode };
+    const base = { id: measurement.id, kind: measurement.kind, runtimeRelativePath: measurement.runtimeRelativePath, sha256: digest, size: inspection.size, mode };
     if (measurement.kind === "model") {
       if (declared.probe !== null || digest !== declaredJoin.originSha256) throw new Error(`model ${measurement.id} bytes or probe contract do not match reviewed origin`);
       artifacts.push({ ...base, ...declaredJoin });
     } else {
       if (declared.probe === null || canonicalJson((measurement.join.probe as Record<string, unknown> | undefined)?.argv) !== canonicalJson(["--version"])) throw new Error(`binary ${measurement.id} must use the reviewed exact --version probe`);
-      const elfMachine = assertLinuxAmd64Elf(readFileSync(path), measurement.id); if (String(declaredJoin.elfMachine) !== elfMachine) throw new Error(`artifact ${measurement.id} ELF machine does not match reviewed policy`);
+      const elfMachine = inspection.elfMachine; if (String(declaredJoin.elfMachine) !== elfMachine) throw new Error(`artifact ${measurement.id} ELF machine does not match reviewed policy`);
       const probeToken = sandboxProbeResults.get(measurement.id); const probe = probeToken === undefined ? undefined : verifiedSandboxProbes.get(probeToken); if (probe === undefined || probe.artifactId !== measurement.id || probe.artifactSha256 !== digest || canonicalJson(probe.argv) !== canonicalJson(["--version"])) throw new Error(`artifact ${measurement.id} requires protected sandbox probe authority`); const measuredOutput = probe.output;
       if (measurement.kind === "source-built-binary") {
         const sourceRepository = String(declaredJoin.sourceRepository);
@@ -757,11 +929,10 @@ export function measureRuntimeArtifacts(value: unknown, trustedRoot: string): Ar
   const manifest = value as ArtifactManifest;
   return manifest.artifacts.map((artifact) => {
     const path = resolveRuntimeArtifact(trustedRoot, artifact.runtimeRelativePath, artifact.id);
-    const stats = statSync(path);
-    const digest = fileSha256(path);
-    if (digest !== artifact.sha256 || stats.size !== artifact.size || (stats.mode & 0o777) !== artifact.mode) throw new Error(`runtime artifact bytes or mode mismatch for ${artifact.id}`);
+    const inspection = inspectBoundedArtifact(path, artifact.id, artifact.size, artifact.kind !== "model");
+    if (inspection.sha256 !== artifact.sha256 || inspection.size !== artifact.size || inspection.mode !== artifact.mode) throw new Error(`runtime artifact bytes or mode mismatch for ${artifact.id}`);
     if (artifact.kind !== "model") throw new Error(`runtime binary ${artifact.id} requires enrolled host-witness sandbox probe authority`);
-    return { artifactId: artifact.id, sha256: digest, size: stats.size, mode: stats.mode & 0o777, probeOutput: null };
+    return { artifactId: artifact.id, sha256: inspection.sha256, size: inspection.size, mode: inspection.mode, probeOutput: null };
   });
 }
 
