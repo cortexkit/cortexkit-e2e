@@ -6,7 +6,7 @@ import { loadVersionedFile, validateCapabilityManifest } from "../../src/chaos/s
 const capabilities = validateCapabilityManifest(loadVersionedFile("chaos/capabilities.yaml"));
 const HASH = "a".repeat(64);
 
-function role(name: string) { return { podUid: `${name}-uid`, podIp: `10.42.0.${name.length + 1}`, cgroupId: `${name}-cgroup`, selectorSha256: HASH }; }
+function role(name: string) { const ordinal = ({ controller: 1, executor: 2, aimock: 3, "stack-a": 4, "stack-b": 5, preflight: 6, wrong: 99 } as Record<string, number>)[name] ?? 100; return { podUid: `${name}-uid`, podIp: `10.42.0.${ordinal}`, cgroupId: `${name}-cgroup`, selectorSha256: ordinal.toString(16).padStart(64, "0") }; }
 function service(name: string, port: number, target: { podUid: string; selectorSha256: string }, headless = false) { return { name, uid: `${name}-uid`, clusterIp: headless ? "None" : `10.43.0.${port % 250}`, headless, selectorSha256: target.selectorSha256, endpointSliceUid: `${name}-slice`, targetPodUids: [target.podUid], port }; }
 function input(scenarioId = "C01", securityProfile = "process-deterministic", networkClass = "aimock-only"): Record<string, unknown> {
   const roles = { controller: role("controller"), effectExecutor: role("executor"), chaosAimock: role("aimock"), stackA: role("stack-a"), stackB: role("stack-b"), denyOnlyPreflight: role("preflight") };
@@ -50,12 +50,15 @@ describe("closed network compiler", () => {
   test("uses the policy subject as row subject and traffic origin/destination as peer for every global lane", () => {
     const rows = compileNetworkContract(input(), capabilities).allowlist.rows as Array<Record<string, unknown>>;
     const expected: Record<string, [string, string, string]> = {
+      "runner-controller-egress-7443": ["external-runner", "controller", "egress"],
       "runner-controller-7443": ["controller", "external-runner", "ingress"],
       "controller-executor-7444": ["controller", "effect-executor", "egress"],
       "controller-aimock-control-7445": ["controller", "chaos-aimock", "egress"],
+      "host-witness-controller-ingress-7446": ["host-witness", "controller", "ingress"],
       "controller-host-witness-7446": ["controller", "host-witness", "egress"],
       "controller-api": ["controller", "api-server", "egress"],
       "controller-dns-53-udp": ["controller", "coredns", "egress"], "controller-dns-53-tcp": ["controller", "coredns", "egress"],
+      "runner-executor-egress-7444": ["external-runner", "effect-executor", "egress"],
       "runner-executor-7444": ["effect-executor", "external-runner", "ingress"],
       "controller-executor-ingress-7444": ["effect-executor", "controller", "ingress"],
       "stackA-executor-ingress-7444": ["effect-executor", "cortexkit-stack-a", "ingress"], "stackB-executor-ingress-7444": ["effect-executor", "cortexkit-stack-b", "ingress"],
@@ -63,6 +66,7 @@ describe("closed network compiler", () => {
       "stackA-dns-53-udp": ["cortexkit-stack-a", "coredns", "egress"], "stackA-dns-53-tcp": ["cortexkit-stack-a", "coredns", "egress"],
       "stackB-dns-53-udp": ["cortexkit-stack-b", "coredns", "egress"], "stackB-dns-53-tcp": ["cortexkit-stack-b", "coredns", "egress"],
       "executor-api": ["effect-executor", "api-server", "egress"],
+      "runner-aimock-control-egress-7445": ["external-runner", "chaos-aimock", "egress"],
       "runner-aimock-control-7445": ["chaos-aimock", "external-runner", "ingress"], "controller-aimock-ingress-7445": ["chaos-aimock", "controller", "ingress"],
       "stackA-aimock-data-egress-8080": ["cortexkit-stack-a", "chaos-aimock", "egress"], "stackB-aimock-data-egress-8080": ["cortexkit-stack-b", "chaos-aimock", "egress"],
       "stackA-aimock-data-ingress-8080": ["chaos-aimock", "cortexkit-stack-a", "ingress"], "stackB-aimock-data-ingress-8080": ["chaos-aimock", "cortexkit-stack-b", "ingress"],
@@ -111,7 +115,7 @@ describe("closed network compiler", () => {
       (value) => { ((value.denyOnlyPreflight as Record<string, unknown>).listeners as unknown[]).push(7444); },
       (value) => { (value.hostFirewall as Record<string, unknown>).identityMatch = "uid"; },
       (value) => { value.controllerFirewallGeneration = 8; },
-      (value) => { ((value.rows as Array<Record<string, unknown>>)[0]!).direction = "egress"; },
+      (value) => { const row = (value.rows as Array<Record<string, unknown>>)[0]!; row.direction = row.direction === "egress" ? "ingress" : "egress"; },
       (value) => { ((value.rows as Array<Record<string, unknown>>)[0]!).port = 7444; },
       (value) => { ((value.rows as Array<Record<string, unknown>>)[0]!).subjectSelectorSha256 = "f".repeat(64); },
       (value) => { ((value.rows as Array<Record<string, unknown>>)[0]!).endpointSliceUid = "wrong-slice"; },

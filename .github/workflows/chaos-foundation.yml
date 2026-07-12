@@ -62,11 +62,10 @@ jobs:
           ln -s .github/chaos-foundation/node_modules node_modules
           test "$(realpath node_modules)" = "$(realpath .github/chaos-foundation/node_modules)"
 
-      - name: Type-check foundation
-        run: .github/chaos-foundation/node_modules/.bin/tsc --noEmit -p tsconfig.chaos-foundation.json
-
-      - name: Test TypeScript foundation security paths
-        run: bun test tests/chaos/schema.test.ts tests/chaos/provenance.test.ts tests/chaos/k3s-acquisition.test.ts
+      - name: Run canonical foundation gate
+        run: |
+          .github/chaos-foundation/node_modules/.bin/tsc --noEmit -p tsconfig.chaos-foundation.json
+          bun run test:chaos:foundation
 
       - name: Detect platform pin changes
         id: platform-change
@@ -130,6 +129,7 @@ jobs:
           for sha in "$SUBCONSCIOUS_SHA" "$BROCA_SHA" "$SYNAPSE_SHA" "$SUBC_FEDERATION_SHA"; do
             [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || { echo "Every source input must be a full lowercase Git SHA" >&2; exit 1; }
           done
+          test "$BROCA_SHA" = "e11bab4de091afcf9fce954dead91ef280b89b05" || { echo "Broca must match reviewed v0.1.0 commit" >&2; exit 1; }
 
       - name: Checkout subconscious at reviewed SHA
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
@@ -176,7 +176,7 @@ jobs:
         run: |
           bun cortexkit-e2e/scripts/record-checkout-provenance.ts checkout-provenance.json \
             "https://github.com/cortexkit/subconscious,${SUBCONSCIOUS_SHA},subconscious" \
-            "https://github.com/cortexkit/broca,${BROCA_SHA},broca" \
+            "https://github.com/cortexkit/broca,${BROCA_SHA},broca,v0.1.0" \
             "https://github.com/cortexkit/synapse,${SYNAPSE_SHA},synapse" \
             "https://github.com/cortexkit/subc-federation,${SUBC_FEDERATION_SHA},subc-federation"
 

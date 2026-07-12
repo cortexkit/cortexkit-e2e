@@ -4,9 +4,10 @@
   "title": "Chaos specimen and checker declaration v1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "campaignId", "scenarioId", "universe", "seed", "requiredCapabilities", "selectedCheckers", "assertions"],
+  "required": ["schemaVersion", "evidenceScope", "campaignId", "scenarioId", "universe", "seed", "requiredCapabilities", "selectedCheckers", "assertions"],
   "properties": {
     "schemaVersion": { "const": "chaos.specimen-declaration/v1" },
+    "evidenceScope": { "const": "campaign" },
     "campaignId": { "type": "string", "minLength": 1 },
     "scenarioId": { "type": "string", "minLength": 1 },
     "universe": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },

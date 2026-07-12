@@ -44,6 +44,7 @@ const SCHEMA_FILES = {
   "chaos.host-witness/v1": "host-witness.v1.schema.json",
   "chaos.receiver-attestation/v1": "receiver-attestation.v1.schema.json",
   "chaos.platform-dependencies/v1": "platform-dependencies.v1.schema.json",
+  "chaos.reviewed-dependency-provenance/v1": "reviewed-dependency-provenance.v1.schema.json",
   "chaos.release-manifest/v1": "release-manifest.v1.schema.json",
   "chaos.runtime-artifact-report/v1": "runtime-artifact-report.v1.schema.json",
   "chaos.runtime-image-policy/v1": "runtime-image-policy.v1.schema.json",
@@ -51,6 +52,7 @@ const SCHEMA_FILES = {
   "chaos.source-lock/v1": "source-lock.v1.schema.json",
   "chaos.signed-control-envelope/v1": "signed-control-envelope.v1.schema.json",
   "chaos.spawn-lease-lifecycle/v1": "spawn-lease-lifecycle.v1.schema.json",
+  "chaos.spawn-lease/v1": "spawn-lease.v1.schema.json",
   "chaos.specimen-declaration/v1": "specimen-declaration.v1.schema.json",
   "chaos.workload-catalog/v1": "workload-catalog.v1.schema.json",
 } as const;
@@ -166,13 +168,13 @@ export interface ReceiverAttestationPayload {
   observedAtMonotonicNs: number;
 }
 
-export type ValidatedControlPayload = ActionIdentityPayload | GenerationGrantRequestPayload | GenerationGrantResponsePayload | ReceiverAttestationPayload;
+export type ValidatedControlPayload = ActionIdentityPayload | GenerationGrantRequestPayload | GenerationGrantResponsePayload | ReceiverAttestationPayload | Record<string, unknown>;
 export type SignerRole = "controller" | "effect-executor" | "stackd" | "host-witness" | "agent";
 
 export interface SignedControlEnvelope {
   schemaVersion: "chaos.signed-control-envelope/v1";
   protocolVersion: 1;
-  payloadType: "action-identity" | "generation-grant-request" | "generation-grant-response" | "receiver-attestation";
+  payloadType: "action-identity" | "generation-grant-request" | "generation-grant-response" | "receiver-attestation" | "spawn-lease";
   payloadBase64: string;
   payloadSha256: string;
   keyId: string;
@@ -246,6 +248,7 @@ const APPROVED_SCENARIO_ROWS: ApprovedScenarioRow[] = APPROVED_SCENARIO_BASE_ROW
 }));
 
 export interface SpecimenDeclaration {
+  evidenceScope: "campaign";
   schemaVersion: "chaos.specimen-declaration/v1";
   campaignId: string;
   scenarioId: string;
@@ -313,9 +316,8 @@ export function validateVersionedDocument(value: unknown, expectedVersion?: Know
     assertUniqueField(checkouts, "sourceRepository", "checkout record repositories");
     assertUniqueField(checkouts, "checkoutPath", "checkout record paths");
     for (const checkout of checkouts) {
-      if (checkout.expectedGitSha !== checkout.observedGitSha) {
-        throw new Error(`checkout record expected and observed Git SHA differ for ${String(checkout.sourceRepository)}`);
-      }
+      if (checkout.expectedGitSha !== checkout.observedGitSha) throw new Error(`checkout record expected and observed Git SHA differ for ${String(checkout.sourceRepository)}`);
+      if ((checkout.tag === undefined) !== (checkout.tagCommitSha === undefined) || (checkout.tag !== undefined && checkout.tagCommitSha !== checkout.expectedGitSha)) throw new Error(`checkout reviewed tag does not resolve to expected Git SHA for ${String(checkout.sourceRepository)}`);
     }
   } else if (version === "chaos.credential-unseal-lease/v1") {
     const credentialState = record.credentialState;
@@ -335,7 +337,7 @@ export function validateVersionedDocument(value: unknown, expectedVersion?: Know
     assertUniqueField(record.workloads as unknown[], "id", "workload IDs");
   } else if (version === "chaos.runtime-image-policy/v1") {
     assertUniqueField(record.runtimeArtifacts as unknown[], "id", "runtime policy artifacts");
-    const repositories = record.sourceRepositories as string[];
+    const repositories = (record.sourceRepositories as Array<Record<string, unknown>>).map((entry) => String(entry.repository));
     if (new Set(repositories).size !== repositories.length) throw new Error("runtime policy source repositories must be unique");
     const members = record.archiveMembers as Record<string, unknown>;
     const values = members.valuesVariants as Record<string, string>;
@@ -473,6 +475,7 @@ const PAYLOAD_SCHEMA_BY_TYPE = {
   "generation-grant-request": "chaos.generation-grant-request/v1",
   "generation-grant-response": "chaos.generation-grant-response/v1",
   "receiver-attestation": "chaos.receiver-attestation/v1",
+  "spawn-lease": "chaos.spawn-lease/v1",
 } as const satisfies Record<SignedControlEnvelope["payloadType"], KnownSchemaVersion>;
 
 function assertCanonicalEd25519Signature(signature: Buffer): void {
@@ -544,6 +547,7 @@ function requiredSignerRole(payloadType: SignedControlEnvelope["payloadType"], p
   if (payloadType === "action-identity") return "controller";
   if (payloadType === "generation-grant-request") return "stackd";
   if (payloadType === "generation-grant-response") return "effect-executor";
+  if (payloadType === "spawn-lease") return "host-witness";
   const attestation = payload as ReceiverAttestationPayload;
   if (attestation.expectedReceiver.id !== attestation.receiverId || attestation.expectedReceiver.role !== attestation.receiverRole) {
     throw new Error("receiver attestation does not match its signed expected receiver identity");
@@ -575,14 +579,19 @@ function verifyHostWitness(response: GenerationGrantResponsePayload, keyring: Pr
   return witness;
 }
 
-export function validateSignedEnvelopeBytes(bytes: Uint8Array, trustedKeyring: TrustedEd25519Keyring): ReturnType<typeof validateSignedEnvelope> {
+const VERIFIED_SIGNED_ENVELOPE = Symbol("verified-signed-envelope");
+export interface VerifiedSignedEnvelope { readonly [VERIFIED_SIGNED_ENVELOPE]: true; readonly envelope: SignedControlEnvelope; readonly payloadBytes: Uint8Array; readonly payload: ValidatedControlPayload; readonly rawBytes: Uint8Array; readonly rawSha256: string; readonly hostWitness?: HostWitnessPayload }
+const verifiedSignedEnvelopes = new WeakSet<object>();
+
+export function validateSignedEnvelopeBytes(bytes: Uint8Array, trustedKeyring: TrustedEd25519Keyring): VerifiedSignedEnvelope {
   if (bytes.byteLength > MAX_SIGNED_ENVELOPE_BYTES) throw new Error(`signed envelope exceeds ${MAX_SIGNED_ENVELOPE_BYTES} bytes`);
   if (bytes[0] !== 0x7b || bytes[bytes.byteLength - 1] !== 0x7d) throw new Error("signed envelope must be exact JSON bytes without leading or trailing whitespace");
   let value: unknown; try { value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown; } catch { throw new Error("signed envelope is not strict UTF-8 JSON"); }
-  return validateSignedEnvelope(value, trustedKeyring);
+  const validated = validateSignedEnvelope(value, trustedKeyring); const token = { [VERIFIED_SIGNED_ENVELOPE]: true as const, ...validated, rawBytes: Uint8Array.from(bytes), rawSha256: createHash("sha256").update(bytes).digest("hex") };
+  verifiedSignedEnvelopes.add(token); return token;
 }
 
-export function validateSignedEnvelope(
+function validateSignedEnvelope(
   value: unknown,
   trustedKeyring: TrustedEd25519Keyring,
 ): { envelope: SignedControlEnvelope; payloadBytes: Uint8Array; payload: ValidatedControlPayload; hostWitness?: HostWitnessPayload } {
@@ -695,7 +704,7 @@ export function validateSpecimenDeclaration(value: unknown, capabilities: Capabi
 }
 
 const GRANT_STATES = ["AwaitingIncarnationAttestation", "AwaitingSpawnRelease", "ReleaseAuthorized", "Prepared", "Delivered", "Consumed"] as const;
-const SPAWN_STATES = ["ChildExecHeld", "SpawnLeaseConsumed", "ChildReleased"] as const;
+const SPAWN_STATES = ["SpawnLeaseIssued", "ChildExecHeld", "SpawnLeaseConsumed", "ChildReleased"] as const;
 
 function validatePositionSequence(entries: Array<Record<string, unknown>>, states: readonly string[], label: string): void {
   const first = entries[0];
@@ -708,6 +717,10 @@ function validatePositionSequence(entries: Array<Record<string, unknown>>, state
     if (index > 0) { const prior = entries[index - 1]!.position as Record<string, unknown>; if (Number(position.sequence) < Number(prior.sequence) || (position.sequence === prior.sequence && Number(position.offset) <= Number(prior.offset))) throw new Error(`${label} durable positions must be strictly monotonic`); }
   }
 }
+
+const VERIFIED_CAMPAIGN_EAD = Symbol("verified-campaign-ead");
+export interface VerifiedCampaignEad { readonly [VERIFIED_CAMPAIGN_EAD]: true }
+export function loadVerifiedCampaignEad(_nativeEadProof: never): VerifiedCampaignEad { throw new Error("campaign EAD promotion is unavailable until native verifier exists"); }
 
 export function validateCampaignLifecycle(value: unknown): Record<string, unknown> {
   const record = validateVersionedDocument(value, "chaos.campaign-lifecycle/v1"); const entries = record.entries as Array<Record<string, unknown>>;
@@ -738,15 +751,36 @@ export function validateGenerationGrantResponseLifecycle(responseValue: unknown,
   return response;
 }
 
-export function validateSpawnLeaseEligibility(grantResponseValue: unknown, grantLifecycleValue: unknown, spawnLeaseValue: unknown, exactSignedGrantConsumedSha256: string): Record<string, unknown> {
-  const response = validateGenerationGrantResponseLifecycle(grantResponseValue, grantLifecycleValue); const lifecycle = validateGenerationGrantLifecycle(grantLifecycleValue);
-  if (response.state !== "Consumed" || (lifecycle.entries as unknown[]).length !== GRANT_STATES.length) throw new Error("spawn lease is ineligible before complete grant Consumed lifecycle");
-  if (!/^[a-f0-9]{64}$/.test(exactSignedGrantConsumedSha256)) throw new Error("spawn lease requires exact signed grant-Consumed digest");
-  const spawn = validateSpawnLeaseLifecycle(spawnLeaseValue);
-  if (spawn.campaignId !== response.campaignId || spawn.grantId !== response.grantId || spawn.executorTerm !== response.executorTerm || spawn.grantConsumedSha256 !== exactSignedGrantConsumedSha256) throw new Error("spawn lease does not bind exact consumed grant identity");
-  const entries = spawn.entries as Array<Record<string, unknown>>; const consumed = spawn.singleUseCas as Record<string, unknown>;
-  if (canonicalJson(consumed.position) !== canonicalJson(entries[1]!.position)) throw new Error("spawn lease CAS position must equal SpawnLeaseConsumed durable position");
-  return spawn;
+const VERIFIED_GRANT_CONSUMED = Symbol("verified-grant-consumed");
+export interface VerifiedGrantConsumed { readonly [VERIFIED_GRANT_CONSUMED]: true; readonly signedEnvelope: VerifiedSignedEnvelope; readonly lifecycle: Record<string, unknown>; readonly rawEnvelopeSha256: string }
+const verifiedGrantConsumed = new WeakSet<object>();
+const VERIFIED_HOST_WITNESS_ENROLLMENT = Symbol("verified-host-witness-enrollment");
+export interface VerifiedHostWitnessEnrollment { readonly [VERIFIED_HOST_WITNESS_ENROLLMENT]: true; readonly keyId: string }
+const verifiedHostWitnessEnrollments = new WeakSet<object>();
+
+export function verifyGrantConsumed(token: VerifiedSignedEnvelope, lifecycleValue: unknown): VerifiedGrantConsumed {
+  if (!verifiedSignedEnvelopes.has(token) || token.envelope.payloadType !== "generation-grant-response") throw new Error("grant-Consumed verification requires an authentic raw-byte-verified generation grant envelope");
+  const response = validateGenerationGrantResponseLifecycle(token.payload, lifecycleValue);
+  if (response.state !== "Consumed") throw new Error("spawn lease is ineligible before signed grant Consumed");
+  const lifecycle = validateGenerationGrantLifecycle(lifecycleValue); if ((lifecycle.entries as unknown[]).length !== GRANT_STATES.length) throw new Error("spawn lease is ineligible before complete grant Consumed lifecycle");
+  const verified = { [VERIFIED_GRANT_CONSUMED]: true as const, signedEnvelope: token, lifecycle, rawEnvelopeSha256: token.rawSha256 };
+  verifiedGrantConsumed.add(verified); return verified;
+}
+
+export function loadVerifiedHostWitnessEnrollment(_nativeEnrollmentProof: never): VerifiedHostWitnessEnrollment {
+  throw new Error("host-witness enrollment authority is unavailable until native campaign-CA enrollment verification exists");
+}
+
+export function validateSpawnLeaseEligibility(grant: VerifiedGrantConsumed, signedSpawnLease: VerifiedSignedEnvelope, spawnLifecycleValue: unknown, enrollment: VerifiedHostWitnessEnrollment): Record<string, unknown> {
+  if (!verifiedGrantConsumed.has(grant)) throw new Error("spawn lease requires authentic verified grant-Consumed authority");
+  if (!verifiedSignedEnvelopes.has(signedSpawnLease) || signedSpawnLease.envelope.payloadType !== "spawn-lease") throw new Error("spawn lease must be a raw-byte-verified host-witness signed control payload");
+  if (!verifiedHostWitnessEnrollments.has(enrollment) || signedSpawnLease.envelope.keyId !== enrollment.keyId) throw new Error("spawn lease requires campaign-CA-rooted verified host-witness enrollment");
+  const spawn = signedSpawnLease.payload as Record<string, unknown>; if (spawn.grantConsumedSha256 !== grant.rawEnvelopeSha256) throw new Error("spawn lease does not bind exact signed grant-Consumed envelope digest");
+  const response = grant.signedEnvelope.payload as GenerationGrantResponsePayload; if (spawn.campaignId !== response.campaignId || spawn.grantId !== response.grantId || spawn.executorTerm !== response.executorTerm) throw new Error("spawn lease does not bind exact consumed grant identity");
+  const lifecycle = validateSpawnLeaseLifecycle(spawnLifecycleValue); if (lifecycle.spawnLeasePayloadSha256 !== signedSpawnLease.envelope.payloadSha256 || lifecycle.campaignId !== response.campaignId || lifecycle.grantId !== response.grantId) throw new Error("spawn lifecycle does not bind exact signed spawn lease payload");
+  const entries = lifecycle.entries as Array<Record<string, unknown>>; const consumed = lifecycle.singleUseCas as Record<string, unknown>;
+  if (canonicalJson(consumed.position) !== canonicalJson(entries[2]!.position)) throw new Error("spawn lease CAS position must equal SpawnLeaseConsumed durable position");
+  return lifecycle;
 }
 
 export function validateCredentialUnsealLease(value: unknown): Record<string, unknown> {

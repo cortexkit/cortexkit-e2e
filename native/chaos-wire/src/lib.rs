@@ -35,6 +35,7 @@ pub enum PayloadType {
     GenerationGrantRequest,
     GenerationGrantResponse,
     ReceiverAttestation,
+    SpawnLease,
 }
 
 impl PayloadType {
@@ -44,6 +45,7 @@ impl PayloadType {
             Self::GenerationGrantRequest => "generation-grant-request",
             Self::GenerationGrantResponse => "generation-grant-response",
             Self::ReceiverAttestation => "receiver-attestation",
+            Self::SpawnLease => "spawn-lease",
         }
     }
 
@@ -53,6 +55,7 @@ impl PayloadType {
             Self::GenerationGrantRequest => REQUEST_SCHEMA,
             Self::GenerationGrantResponse => RESPONSE_SCHEMA,
             Self::ReceiverAttestation => RECEIVER_SCHEMA,
+            Self::SpawnLease => SPAWN_LEASE_SCHEMA,
         }
     }
 }
@@ -118,6 +121,13 @@ pub struct ActionIdentityPayload {
     pub phase: String,
     pub admission_head_sha256: String,
     pub root_generation: u64,
+    pub storage_generation: Option<u64>,
+    pub freshness_lease_id: String,
+    pub freshness_lease_sha256: String,
+    pub witness_validity_epoch: u64,
+    pub capability_manifest_sha256: String,
+    pub campaign_admission_sha256: String,
+    pub phase_tuple: Value,
     pub action_type: ActionType,
     pub expected_receiver: ReceiverIdentity,
     pub executor_term: u64,
@@ -265,6 +275,7 @@ pub enum ValidatedPayload {
     GenerationGrantRequest(GenerationGrantRequestPayload),
     GenerationGrantResponse(GenerationGrantResponsePayload),
     ReceiverAttestation(ReceiverAttestationPayload),
+    SpawnLease(Value),
 }
 
 #[derive(Debug)]
@@ -471,6 +482,7 @@ fn parse_payload_value(
                 ))
             })?,
         ),
+        PayloadType::SpawnLease => ValidatedPayload::SpawnLease(value.clone()),
         PayloadType::ReceiverAttestation => ValidatedPayload::ReceiverAttestation(
             serde_json::from_value(value.clone()).map_err(|error| {
                 WireError(format!(
@@ -490,6 +502,7 @@ fn required_signer_role(
         PayloadType::ActionIdentity => Ok(SignerRole::Controller),
         PayloadType::GenerationGrantRequest => Ok(SignerRole::Stackd),
         PayloadType::GenerationGrantResponse => Ok(SignerRole::EffectExecutor),
+        PayloadType::SpawnLease => Ok(SignerRole::HostWitness),
         PayloadType::ReceiverAttestation => {
             let ValidatedPayload::ReceiverAttestation(attestation) = payload else {
                 return Err(WireError(

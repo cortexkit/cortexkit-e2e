@@ -16,7 +16,9 @@
           "repository": { "type": "string", "pattern": "^https://" },
           "headSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
           "treeSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
-          "clean": { "const": true }
+          "clean": { "const": true },
+          "tag": { "type": "string", "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$" },
+          "tagCommitSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" }
         }
       }
     },

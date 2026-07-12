@@ -12,10 +12,12 @@ interface CheckoutRecord {
   detachedHead: true;
   clean: true;
   checkoutPath: string;
+  tag?: string;
+  tagCommitSha?: string;
 }
 
 function usage(): never {
-  throw new Error("usage: bun scripts/record-checkout-provenance.ts <output.json> <https-repository,full-sha,path>...");
+  throw new Error("usage: bun scripts/record-checkout-provenance.ts <output.json> <https-repository,full-sha,path[,reviewed-tag]>...");
 }
 
 const outputPath = process.argv[2];
@@ -25,7 +27,7 @@ const records: CheckoutRecord[] = [];
 const repositories = new Set<string>();
 const paths = new Set<string>();
 for (const specification of specifications) {
-  const [sourceRepository, expectedGitSha, checkoutPathInput, extra] = specification.split(",");
+  const [sourceRepository, expectedGitSha, checkoutPathInput, reviewedTag, extra] = specification.split(",");
   if (sourceRepository === undefined || expectedGitSha === undefined || checkoutPathInput === undefined || extra !== undefined) usage();
   if (!/^https:\/\/[^\s]+$/.test(sourceRepository)) throw new Error(`invalid source repository: ${sourceRepository}`);
   if (!/^[a-f0-9]{40}$/.test(expectedGitSha)) throw new Error(`expected full lowercase Git SHA for ${sourceRepository}`);
@@ -48,8 +50,11 @@ for (const specification of specifications) {
   if (symbolic.status === 0) throw new Error(`checkout HEAD is not detached for ${sourceRepository}`);
   const headTreeSha = observe(["rev-parse", "HEAD^{tree}"], "HEAD tree");
   if (!/^[a-f0-9]{40}$/.test(headTreeSha)) throw new Error(`checkout tree SHA is malformed for ${sourceRepository}`);
-  if (observe(["status", "--porcelain=v1", "--untracked-files=all"], "clean state") !== "") throw new Error(`checkout is not clean for ${sourceRepository}`);
-  records.push({ sourceRepository, expectedGitSha, observedGitSha, originUrl, headTreeSha, detachedHead: true, clean: true, checkoutPath });
+  if (observe(["status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching"], "clean tracked, untracked, and ignored state") !== "") throw new Error(`checkout is not clean for ${sourceRepository}`);
+  const submodules = observe(["submodule", "status", "--recursive"], "recursive submodules"); if (submodules.split("\n").some((line) => /^[-+U]/.test(line))) throw new Error(`checkout has uninitialized or divergent recursive submodule for ${sourceRepository}`);
+  let tagCommitSha: string | undefined;
+  if (reviewedTag !== undefined && reviewedTag !== "") { if (!/^v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$/.test(reviewedTag)) throw new Error(`reviewed tag is malformed for ${sourceRepository}`); tagCommitSha = observe(["rev-list", "-n", "1", `refs/tags/${reviewedTag}`], "reviewed tag"); if (tagCommitSha !== expectedGitSha) throw new Error(`reviewed tag ${reviewedTag} does not resolve to expected commit`); }
+  records.push({ sourceRepository, expectedGitSha, observedGitSha, originUrl, headTreeSha, detachedHead: true, clean: true, checkoutPath, ...(reviewedTag === undefined || reviewedTag === "" ? {} : { tag: reviewedTag, tagCommitSha }) });
 }
 records.sort((left, right) => left.sourceRepository.localeCompare(right.sourceRepository));
 writeFileSync(resolve(outputPath), `${JSON.stringify({ schemaVersion: "chaos.checkout-record/v1", checkouts: records }, null, 2)}\n`, {

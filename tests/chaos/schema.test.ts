@@ -8,9 +8,9 @@ import {
   validateCampaignLifecycle,
   validateCapabilityManifest,
   validateCredentialUnsealLease,
-  validateSignedEnvelope,
   validateSignedEnvelopeBytes,
   validateGenerationGrantResponseLifecycle,
+  verifyGrantConsumed,
   validateGenerationGrantLifecycle,
   validateSpawnLeaseEligibility,
   validateSpecimenDeclaration,
@@ -71,6 +71,8 @@ const EXPECTED_SCENARIO_ROWS: ExpectedScenarioRow[] = LEGACY_SCENARIO_ROWS.map((
   budgetMode,
   requiredCapabilities,
 ]);
+
+const validateFixtureEnvelope = (value: unknown, keyring: TrustedEd25519Keyring) => validateSignedEnvelopeBytes(Buffer.from(JSON.stringify(value)), keyring);
 
 function clone<T>(value: T): T {
   return structuredClone(value);
@@ -139,6 +141,7 @@ describe("versioned chaos schemas", () => {
     const selectedCheckers = ["EAD", "ACT", "DUR", "DS", "HH", "ISO", "BUD", "SET", "REC", "BYT"] as const;
     const specimen = {
       schemaVersion: "chaos.specimen-declaration/v1",
+      evidenceScope: "campaign",
       campaignId: "campaign-1",
       scenarioId: "C03",
       universe: 0,
@@ -263,6 +266,13 @@ function signedActionEnvelopeWithPayloadSize(payloadSize: number): unknown {
     phase: "effect",
     admissionHeadSha256: digest,
     rootGeneration: 1,
+    storageGeneration: null,
+    freshnessLeaseId: "fresh-1",
+    freshnessLeaseSha256: digest,
+    witnessValidityEpoch: 1,
+    capabilityManifestSha256: digest,
+    campaignAdmissionSha256: digest,
+    phaseTuple: { scenarioId: "C03", universe: 0, episode: 1, phase: "effect" },
     actionType: "process-signal",
     expectedReceiver: { role: "agent", id: "agent-1" },
     executorTerm: 1,
@@ -336,7 +346,7 @@ describe("signed control envelope golden fixtures", () => {
   test("verifies and dispatches the exact signed payload bytes to their strict schema", () => {
     const envelope = JSON.parse(readFileSync("fixtures/chaos-wire/signed-envelope.valid.json", "utf8")) as unknown;
     const trustedKeyring = JSON.parse(readFileSync("fixtures/chaos-wire/trusted-keyring.valid.json", "utf8")) as TrustedEd25519Keyring;
-    const { payloadBytes, payload } = validateSignedEnvelope(envelope, trustedKeyring);
+    const { payloadBytes, payload } = validateFixtureEnvelope(envelope, trustedKeyring);
     expect(JSON.parse(Buffer.from(payloadBytes).toString("utf8"))).toEqual(payload);
     expect(payload).toMatchObject({ schemaVersion: "chaos.action-identity/v1", actionId: "action-001", target: "broca-module" });
   });
@@ -344,7 +354,7 @@ describe("signed control envelope golden fixtures", () => {
   test("derives and binds a receiver signer to its signed role and identity", () => {
     const envelope = JSON.parse(readFileSync("fixtures/chaos-wire/signed-envelope.receiver-attestation.valid.json", "utf8")) as unknown;
     const trustedKeyring = JSON.parse(readFileSync("fixtures/chaos-wire/trusted-keyring.valid.json", "utf8")) as TrustedEd25519Keyring;
-    expect(validateSignedEnvelope(envelope, trustedKeyring).payload).toMatchObject({
+    expect(validateFixtureEnvelope(envelope, trustedKeyring).payload).toMatchObject({
       schemaVersion: "chaos.receiver-attestation/v1",
       receiverRole: "agent",
       receiverId: "agent-1",
@@ -354,9 +364,12 @@ describe("signed control envelope golden fixtures", () => {
   test("rejects pre-authorization grants and invalid durable grant transitions", () => {
     const keyring = JSON.parse(readFileSync("fixtures/chaos-wire/trusted-keyring.valid.json", "utf8")) as TrustedEd25519Keyring;
     const envelope = JSON.parse(readFileSync("fixtures/chaos-wire/signed-envelope.generation-grant-response.valid.json", "utf8")) as unknown;
-    const response = validateSignedEnvelope(envelope, keyring).payload;
+    const verifiedGrantEnvelope = validateFixtureEnvelope(envelope, keyring);
+    const response = verifiedGrantEnvelope.payload;
     const lifecycle = JSON.parse(readFileSync("fixtures/chaos-wire/generation-grant-lifecycle.valid.json", "utf8")) as unknown;
     expect(() => validateGenerationGrantResponseLifecycle(response, lifecycle)).not.toThrow();
+    const consumed = verifyGrantConsumed(verifiedGrantEnvelope, lifecycle); expect(consumed.rawEnvelopeSha256).toBe(verifiedGrantEnvelope.rawSha256);
+    expect(() => validateSpawnLeaseEligibility(consumed, verifiedGrantEnvelope, lifecycle, {} as unknown as Parameters<typeof validateSpawnLeaseEligibility>[3])).toThrow("raw-byte-verified host-witness");
     const adverse = JSON.parse(readFileSync("fixtures/chaos-wire/generation-grant-lifecycle.adverse.json", "utf8")) as Array<{ lifecycle: unknown }>;
     for (const fixture of adverse) expect(() => validateGenerationGrantLifecycle(fixture.lifecycle)).toThrow();
   });
@@ -364,7 +377,7 @@ describe("signed control envelope golden fixtures", () => {
   test("verifies the nested host witness under the disjoint host-witness key role", () => {
     const envelope = JSON.parse(readFileSync("fixtures/chaos-wire/signed-envelope.generation-grant-response.valid.json", "utf8")) as unknown;
     const trustedKeyring = JSON.parse(readFileSync("fixtures/chaos-wire/trusted-keyring.valid.json", "utf8")) as TrustedEd25519Keyring;
-    const validated = validateSignedEnvelope(envelope, trustedKeyring);
+    const validated = validateFixtureEnvelope(envelope, trustedKeyring);
     expect(validated.payload).toMatchObject({ schemaVersion: "chaos.generation-grant-response/v1", grantId: "grant-1" });
     expect(validated.hostWitness).toMatchObject({ schemaVersion: "chaos.host-witness/v1", canonicalContainerId: `containerd://${"a".repeat(64)}` });
   });
@@ -375,9 +388,9 @@ describe("signed control envelope golden fixtures", () => {
       maxAccepted: unknown;
       rejected: Array<{ name: string; errorContains: string; envelope: unknown }>;
     };
-    expect(validateSignedEnvelope(fixture.maxAccepted, fixture.trustedKeyring).payload).toMatchObject({ executorTerm: 9_007_199_254_740_991 });
+    expect(validateFixtureEnvelope(fixture.maxAccepted, fixture.trustedKeyring).payload).toMatchObject({ executorTerm: 9_007_199_254_740_991 });
     for (const rejected of fixture.rejected) {
-      expect(() => validateSignedEnvelope(rejected.envelope, fixture.trustedKeyring), rejected.name).toThrow(rejected.errorContains);
+      expect(() => validateFixtureEnvelope(rejected.envelope, fixture.trustedKeyring), rejected.name).toThrow(rejected.errorContains);
     }
   });
 
@@ -387,8 +400,8 @@ describe("signed control envelope golden fixtures", () => {
       firstRejectedDecodedPayloadBytes: number;
     };
     const trustedKeyring = JSON.parse(readFileSync("fixtures/chaos-wire/trusted-keyring.valid.json", "utf8")) as TrustedEd25519Keyring;
-    expect(validateSignedEnvelope(signedActionEnvelopeWithPayloadSize(limits.maxDecodedPayloadBytes), trustedKeyring).payload).toMatchObject({ actionId: "action-size" });
-    expect(() => validateSignedEnvelope(signedActionEnvelopeWithPayloadSize(limits.firstRejectedDecodedPayloadBytes), trustedKeyring)).toThrow("exceeds 1 MiB");
+    expect(validateFixtureEnvelope(signedActionEnvelopeWithPayloadSize(limits.maxDecodedPayloadBytes), trustedKeyring).payload).toMatchObject({ actionId: "action-size" });
+    expect(() => validateFixtureEnvelope(signedActionEnvelopeWithPayloadSize(limits.firstRejectedDecodedPayloadBytes), trustedKeyring)).toThrow("exceeds 1 MiB");
   });
 
   test("enforces shared raw envelope byte and trailing-whitespace boundaries", () => {
@@ -404,7 +417,14 @@ describe("signed control envelope golden fixtures", () => {
     expect(fixtureSet.cases.length).toBeGreaterThan(0);
     for (const fixture of fixtureSet.cases) {
       const keyring = fixture.trustedKeyring ?? fixtureSet.defaultTrustedKeyring;
-      expect(() => validateSignedEnvelope(fixture.envelope, keyring), fixture.name).toThrow(fixture.errorContains);
+      expect(() => validateFixtureEnvelope(fixture.envelope, keyring), fixture.name).toThrow(fixture.errorContains);
     }
   });
+});
+
+
+test("pins the reviewed Broca tag and full commit provenance", () => {
+  const broca = { schemaVersion: "chaos.reviewed-dependency-provenance/v1", repository: "https://github.com/cortexkit/broca", tag: "v0.1.0", headSha: "e11bab4de091afcf9fce954dead91ef280b89b05", observedVersionProbes: { "ck-broca": "ck-broca 0.1.0", "broca-run": "broca-run 0.1.0", "broca-session": "broca-session 0.1.0" }, requiredReleaseBuildInputs: ["ck-broca.sha256", "broca-run.sha256", "broca-session.sha256"] };
+  expect(() => validateVersionedDocument(broca, "chaos.reviewed-dependency-provenance/v1")).not.toThrow();
+  expect(() => validateVersionedDocument({ ...broca, headSha: "f".repeat(40) }, "chaos.reviewed-dependency-provenance/v1")).toThrow("validation failed");
 });

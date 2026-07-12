@@ -12,8 +12,9 @@ test("records exact origin, detached HEAD, tree, and clean checkout", () => {
   expect(Bun.spawnSync(["git", "init", "--quiet", root]).exitCode).toBe(0);
   for (const args of [["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"], ["remote", "add", "origin", repository]]) expect(git(root, ...args).exitCode).toBe(0);
   writeFileSync(join(root, "source"), "source\n"); expect(git(root, "add", "source").exitCode).toBe(0); expect(git(root, "commit", "--quiet", "-m", "fixture").exitCode).toBe(0);
-  const head = git(root, "rev-parse", "HEAD").stdout.toString().trim(); expect(git(root, "checkout", "--quiet", "--detach", head).exitCode).toBe(0);
-  const output = join(root, "record.json"); const result = Bun.spawnSync(["bun", "scripts/record-checkout-provenance.ts", output, `${repository},${head},${root}`]); expect(result.exitCode).toBe(0);
-  const record = JSON.parse(readFileSync(output, "utf8")) as { checkouts: Array<Record<string, unknown>> }; expect(record.checkouts[0]).toMatchObject({ originUrl: repository, observedGitSha: head, detachedHead: true, clean: true });
+  const head = git(root, "rev-parse", "HEAD").stdout.toString().trim(); expect(git(root, "tag", "v0.1.0", head).exitCode).toBe(0); expect(git(root, "checkout", "--quiet", "--detach", head).exitCode).toBe(0);
+  const output = join(root, "record.json"); const result = Bun.spawnSync(["bun", "scripts/record-checkout-provenance.ts", output, `${repository},${head},${root},v0.1.0`]); expect(result.exitCode).toBe(0);
+  const record = JSON.parse(readFileSync(output, "utf8")) as { checkouts: Array<Record<string, unknown>> }; expect(record.checkouts[0]).toMatchObject({ originUrl: repository, observedGitSha: head, detachedHead: true, clean: true, tag: "v0.1.0", tagCommitSha: head });
   rmSync(output); writeFileSync(join(root, "untracked"), "dirty\n"); const dirty = Bun.spawnSync(["bun", "scripts/record-checkout-provenance.ts", output, `${repository},${head},${root}`]); expect(dirty.exitCode).not.toBe(0); expect(dirty.stderr.toString()).toContain("not clean");
+  rmSync(join(root, "untracked")); writeFileSync(join(root, ".git", "info", "exclude"), "ignored\n"); writeFileSync(join(root, "ignored"), "dirty\n"); const ignored = Bun.spawnSync(["bun", "scripts/record-checkout-provenance.ts", output, `${repository},${head},${root}`]); expect(ignored.exitCode).not.toBe(0); expect(ignored.stderr.toString()).toContain("not clean");
 });

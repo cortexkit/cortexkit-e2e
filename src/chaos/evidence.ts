@@ -526,6 +526,7 @@ export class ChaosEvidence {
     const scenarioPrefix = this.scenario.records();
     const preparedPath = join(this.root, "specimen-manifest.prepared.json");
     const preparedManifest = {
+      evidenceScope: "local-posix-c03-only" as const,
       templateDigest: this.templateDigest,
       sourceIntervals: [...this.closedSources.values()],
       sourceBoundaries: [...this.capturedBoundaries.values()],

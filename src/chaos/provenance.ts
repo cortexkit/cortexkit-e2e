@@ -48,7 +48,7 @@ export interface RuntimeImagePolicy {
   };
   platform: "linux/amd64";
   recipeSha256: string;
-  sourceRepositories: string[];
+  sourceRepositories: Array<{ kind: "harness-self"; repository: string } | { kind: "dependency"; repository: string; headSha: string; treeSha?: string; tag?: string }>;
   toolchains: Record<string, string>;
   runtimeArtifacts: Array<{
     id: string;
@@ -103,6 +103,7 @@ export interface GitHubReleaseEvidence {
 }
 
 const VERIFIED_GITHUB_RELEASE = Symbol("verified-github-release");
+const verifiedGitHubReleases = new WeakSet<object>();
 export interface VerifiedGitHubRelease {
   readonly [VERIFIED_GITHUB_RELEASE]: true;
   readonly evidence: GitHubReleaseEvidence;
@@ -256,7 +257,7 @@ function verifyRetainedGitHubReleaseEvidence(value: unknown, policy: RuntimeImag
   if (!Array.isArray(approvals) || !approvals.some((review) => review.state === "approved" && review.environments?.some((environment) => environment.name === "chaos-release") && review.user?.login === evidence.environmentApproval.reviewerLogin && review.user.type === "User")) throw new Error("GitHub workflow review history lacks exact human environment approval");
   const artifact = responses.artifact as { id?: unknown; name?: unknown; expired?: unknown; digest?: unknown; workflow_run?: { id?: unknown; head_sha?: unknown; head_branch?: unknown } };
   if (artifact.id !== evidence.artifact.id || artifact.name !== evidence.artifact.name || artifact.expired !== false || artifact.digest !== evidence.artifact.apiDigest || artifact.workflow_run?.id !== evidence.runId || artifact.workflow_run.head_sha !== evidence.headSha || `refs/heads/${String(artifact.workflow_run.head_branch)}` !== evidence.headRef) throw new Error("GitHub artifact response does not bind exact run ownership and archive digest");
-  return { [VERIFIED_GITHUB_RELEASE]: true, evidence, archiveSha256: observedArchiveSha256, apiResponseSha256: responseDigests };
+  const verified = Object.freeze({ [VERIFIED_GITHUB_RELEASE]: true as const, evidence: structuredClone(evidence), archiveSha256: observedArchiveSha256, apiResponseSha256: Object.freeze({ ...responseDigests }) }); verifiedGitHubReleases.add(verified); return verified;
 }
 
 export interface GitHubReleaseRetrievalRequest { runId: number; artifactId: number; deploymentId: number; archiveBytes: Uint8Array; token: string }
@@ -447,6 +448,8 @@ export function extractDeterministicReleaseBundle(archiveBytes: Uint8Array, poli
 }
 
 const VERIFIED_RELEASE_MANIFEST = Symbol("verified-release-manifest");
+const verifiedReleaseManifests = new WeakSet<object>();
+const releasePrivate = new WeakMap<object, { bundle: ExtractedReleaseBundle; policyBytes: Uint8Array; capabilityBytes: Uint8Array }>();
 export interface VerifiedReleaseManifest {
   readonly [VERIFIED_RELEASE_MANIFEST]: true;
   manifest: Record<string, unknown>;
@@ -456,8 +459,10 @@ export interface VerifiedReleaseManifest {
   memberSha256: Readonly<Record<string, string>>;
 }
 
-export function verifyReleaseManifest(bundle: ExtractedReleaseBundle, verifiedRelease: VerifiedGitHubRelease, policy: RuntimeImagePolicy): VerifiedReleaseManifest {
-  if (verifiedRelease[VERIFIED_GITHUB_RELEASE] !== true) throw new Error("release manifest requires authenticated GitHub release evidence");
+export function verifyReleaseManifest(archiveBytes: Uint8Array, verifiedRelease: VerifiedGitHubRelease, policy: RuntimeImagePolicy): VerifiedReleaseManifest {
+  if (verifiedRelease[VERIFIED_GITHUB_RELEASE] !== true || !verifiedGitHubReleases.has(verifiedRelease)) throw new Error("release manifest requires authenticated GitHub release evidence");
+  if (sha256(archiveBytes) !== verifiedRelease.archiveSha256) throw new Error("release archive bytes do not match authenticated GitHub artifact digest");
+  const bundle = extractDeterministicReleaseBundle(Uint8Array.from(archiveBytes), policy);
   const authority = verifiedRelease.evidence;
   if (bundle.index.archiveSha256 !== verifiedRelease.archiveSha256 || verifiedRelease.archiveSha256 !== authority.downloadedArchiveSha256) throw new Error("extraction index is not bound to authenticated archive bytes");
   const member = (path: string): Uint8Array => {
@@ -551,14 +556,15 @@ export function verifyReleaseManifest(bundle: ExtractedReleaseBundle, verifiedRe
     || manifest.workloadSha256 !== expected.workloadSha256
     || manifest.hostWitnessBundleSha256 !== expected.hostWitnessBundleSha256
   ) throw new Error("release manifest member hashes do not join exact extracted bytes and reviewed policy");
-  return {
-    [VERIFIED_RELEASE_MANIFEST]: true,
-    manifest,
-    manifestBytes,
-    sourceLockBytes,
-    artifactManifestBytes: artifactBytes,
-    memberSha256: Object.fromEntries([...bundle.members.entries()].map(([path, bytes]) => [path, sha256(bytes)])),
-  };
+  const verified = Object.freeze({
+    [VERIFIED_RELEASE_MANIFEST]: true as const,
+    manifest: structuredClone(manifest),
+    manifestBytes: Uint8Array.from(manifestBytes),
+    sourceLockBytes: Uint8Array.from(sourceLockBytes),
+    artifactManifestBytes: Uint8Array.from(artifactBytes),
+    memberSha256: Object.freeze(Object.fromEntries([...bundle.members.entries()].map(([path, bytes]) => [path, sha256(bytes)]))),
+  });
+  verifiedReleaseManifests.add(verified); releasePrivate.set(verified, { bundle, policyBytes: Uint8Array.from(archivedPolicyBytes), capabilityBytes: Uint8Array.from(member(policy.archiveMembers.capability)) }); return verified;
 }
 
 interface ArtifactMeasurement {
@@ -596,7 +602,15 @@ function validateSourceLock(sourceLock: Record<string, unknown>, policy: Runtime
   const repositories = sourceLock.repositories as Array<Record<string, unknown>>;
   const byRepository = new Map(repositories.map((repository) => [String(repository.repository), repository]));
   if (byRepository.size !== repositories.length) throw new Error("source lock contains duplicate repositories");
-  if (canonicalJson([...byRepository.keys()].sort()) !== canonicalJson([...policy.sourceRepositories].sort())) throw new Error("source lock repository coverage does not exactly match reviewed runtime policy");
+  const policyRepositories = new Map(policy.sourceRepositories.map((entry) => [entry.repository, entry]));
+  if (policyRepositories.size !== policy.sourceRepositories.length) throw new Error("runtime policy contains duplicate source repositories");
+  if (canonicalJson([...byRepository.keys()].sort()) !== canonicalJson([...policyRepositories.keys()].sort())) throw new Error("source lock repository coverage does not exactly match reviewed runtime policy");
+  for (const [repository, reviewed] of policyRepositories) {
+    const observed = byRepository.get(repository)!;
+    if (reviewed.kind === "dependency" && observed.headSha !== reviewed.headSha) throw new Error(`dependency ${repository} head diverges from reviewed full SHA`);
+    if (reviewed.kind === "dependency" && reviewed.treeSha !== undefined && observed.treeSha !== reviewed.treeSha) throw new Error(`dependency ${repository} tree diverges from reviewed tree SHA`);
+    if (reviewed.kind === "dependency" && reviewed.tag !== undefined && (observed.tag !== reviewed.tag || observed.tagCommitSha !== reviewed.headSha)) throw new Error(`dependency ${repository} tag does not resolve to reviewed commit`);
+  }
   return byRepository;
 }
 
@@ -680,10 +694,7 @@ export interface CampaignAdmissionBindings {
   activeCampaign: VerifiedActiveCampaignMarker;
   githubEvidenceBytes: Uint8Array;
   verifiedGitHubRelease: VerifiedGitHubRelease;
-  extractionIndexBytes: Uint8Array;
-  extractedBundle: ExtractedReleaseBundle;
   verifiedReleaseManifest: VerifiedReleaseManifest;
-  runtimePolicyBytes: Uint8Array;
   valuesVariant: string;
   networkCompilerInputBytes: Uint8Array;
   networkAllowlistBytes: Uint8Array;
@@ -707,31 +718,30 @@ export function verifyCampaignProvenanceAdmission(value: unknown, bindings: Camp
   if (payload.campaignId !== marker.campaignId) throw new Error("campaign provenance admission does not match active expected campaign identity");
   const githubEvidence = parseExactJson(bindings.githubEvidenceBytes, "chaos.github-release-evidence/v1", "GitHub release evidence");
   if (canonicalJson(githubEvidence) !== canonicalJson(bindings.verifiedGitHubRelease.evidence)) throw new Error("campaign binding GitHub evidence bytes do not match verified release evidence");
-  const extractionIndex = JSON.parse(new TextDecoder().decode(bindings.extractionIndexBytes)) as unknown;
-  validateVersionedDocument(extractionIndex, "chaos.extraction-index/v1");
-  if (canonicalJson(extractionIndex) !== canonicalJson(bindings.extractedBundle.index)) throw new Error("campaign extraction-index bytes do not match verified extraction");
   const release = bindings.verifiedReleaseManifest;
-  if (release[VERIFIED_RELEASE_MANIFEST] !== true) throw new Error("campaign admission requires a transitively archive-bound release manifest");
+  if (release[VERIFIED_RELEASE_MANIFEST] !== true || !verifiedReleaseManifests.has(release)) throw new Error("campaign admission requires a transitively archive-bound release manifest");
+  const privateRelease = releasePrivate.get(release); if (privateRelease === undefined) throw new Error("campaign release token has no private archive authority");
+  const extractionIndexBytes = Buffer.from(canonicalJson(privateRelease.bundle.index));
   const releaseManifest = release.manifest;
   const runtimeImage = releaseManifest.runtimeImage as Record<string, unknown>;
   const pauseImage = releaseManifest.pauseImage as Record<string, unknown>;
-  const policy = parseExactJson(bindings.runtimePolicyBytes, "chaos.runtime-image-policy/v1", "campaign runtime policy") as unknown as RuntimeImagePolicy;
-  const archivedReleaseManifest = bindings.extractedBundle.members.get(policy.archiveMembers.releaseManifest);
+  const policy = parseExactJson(privateRelease.policyBytes, "chaos.runtime-image-policy/v1", "campaign runtime policy") as unknown as RuntimeImagePolicy;
+  const archivedReleaseManifest = privateRelease.bundle.members.get(policy.archiveMembers.releaseManifest);
   if (archivedReleaseManifest === undefined || sha256(archivedReleaseManifest) !== sha256(release.manifestBytes)) throw new Error("campaign verified release manifest does not join the authenticated extracted bundle");
   const valuesPath = policy.archiveMembers.valuesVariants[bindings.valuesVariant];
   if (valuesPath === undefined) throw new Error("campaign values variant is not reviewed by runtime policy");
   const compilerInput = JSON.parse(new TextDecoder().decode(bindings.networkCompilerInputBytes)) as unknown;
   const allowlist = JSON.parse(new TextDecoder().decode(bindings.networkAllowlistBytes)) as unknown;
   const forbidden = JSON.parse(new TextDecoder().decode(bindings.networkForbiddenBytes)) as unknown;
-  const capabilityBytes = bindings.extractedBundle.members.get(policy.archiveMembers.capability); if (capabilityBytes === undefined) throw new Error("campaign release lacks capability manifest");
+  const capabilityBytes = privateRelease.capabilityBytes; if (capabilityBytes === undefined) throw new Error("campaign release lacks capability manifest");
   const capabilities = validateCapabilityManifest(parseVersionedText(new TextDecoder().decode(capabilityBytes), "chaos.capability-manifest/v1"));
   validateCompiledNetworkContract(compilerInput, capabilities, allowlist, forbidden);
   const expected: Omit<CampaignProvenancePayload, "schemaVersion" | "campaignId"> = {
     githubReleaseEvidenceSha256: sha256(bindings.githubEvidenceBytes),
     archiveSha256: bindings.verifiedGitHubRelease.archiveSha256,
-    extractionIndexSha256: sha256(bindings.extractionIndexBytes),
+    extractionIndexSha256: sha256(extractionIndexBytes),
     releaseManifestSha256: sha256(release.manifestBytes),
-    runtimeImagePolicySha256: sha256(bindings.runtimePolicyBytes),
+    runtimeImagePolicySha256: sha256(privateRelease.policyBytes),
     sourceLockSha256: sha256(release.sourceLockBytes),
     artifactManifestSha256: sha256(release.artifactManifestBytes),
     runtimeImageManifestDigest: String(runtimeImage.manifestDigest),
@@ -749,7 +759,7 @@ export function verifyCampaignProvenanceAdmission(value: unknown, bindings: Camp
     admissionSignerSpkiSha256: spkiDigest,
   };
   for (const [field, expectedValue] of Object.entries(expected)) if (payload[field as keyof typeof expected] !== expectedValue) throw new Error(`campaign provenance admission binding mismatch for ${field}`);
-  if (marker.runtimeImagePolicySha256 !== sha256(bindings.runtimePolicyBytes) || marker.releaseManifestSha256 !== sha256(release.manifestBytes)) throw new Error("active campaign marker does not bind verified release and policy identity");
+  if (marker.runtimeImagePolicySha256 !== sha256(privateRelease.policyBytes) || marker.releaseManifestSha256 !== sha256(release.manifestBytes)) throw new Error("active campaign marker does not bind verified release and policy identity");
   const publicKey = createPublicKey({ key: Buffer.from(bindings.activeCampaign.admissionSignerSpkiDer), format: "der", type: "spki" });
   if (publicKey.asymmetricKeyType !== "ed25519") throw new Error("campaign admission signer must be Ed25519");
   const signature = Buffer.from(admission.signatureBase64, "base64");
