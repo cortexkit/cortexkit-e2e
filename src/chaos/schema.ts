@@ -20,6 +20,10 @@ export const APPROVED_SCENARIO_IDS = [
 const SIGNING_DOMAIN = Buffer.from("cortexkit-chaos-control-envelope/v2\0", "utf8");
 export const GENERATION_GRANT_TOKEN_AUDIENCE = "chaos.cortexkit.dev/generation-grant";
 export const EAD_TOKEN_AUDIENCE = "chaos.cortexkit.dev/executor";
+export const CANONICAL_RFC3339_GRAMMAR = "YYYY-MM-DDTHH:mm:ss[.1-9 digits](Z|+HH:MM|-HH:MM), uppercase T/Z, years 0001-9999, seconds 00-59, offsets 00:00-23:59";
+const CANONICAL_RFC3339_PATTERN = /^(?<year>[0-9]{4})-(?<month>0[1-9]|1[0-2])-(?<day>0[1-9]|[12][0-9]|3[01])T(?<hour>[01][0-9]|2[0-3]):(?<minute>[0-5][0-9]):(?<second>[0-5][0-9])(?:\.(?<fraction>[0-9]{1,9}))?(?<offset>Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$/;
+const NANOSECONDS_PER_SECOND = 1_000_000_000n;
+const SECONDS_PER_DAY = 86_400n;
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 const APPROVED_CHECKER_CONTRACT_SHA256 = "b26020c92c182a9c2540bb343bef576f282f073f4b1bb8105cd5004404f70ce1";
 const APPROVED_CAPABILITY_CONTRACT_SHA256 = "4bf24bd4273113559238bf5e33494b287799151875de9ce3ff1ba7e88a118080";
@@ -339,6 +343,51 @@ function requireRecord(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+function requireExactFields(value: unknown, fields: readonly string[], label: string): Record<string, unknown> {
+  const record = requireRecord(value);
+  const actual = Object.keys(record).sort();
+  const expected = [...fields].sort();
+  if (actual.length !== expected.length || actual.some((field, index) => field !== expected[index])) throw new Error(`${label} must contain exactly the approved fields`);
+  return record;
+}
+
+function requireNonemptyString(value: unknown, field: string): string {
+  if (typeof value !== "string" || value.length === 0) throw new Error(`${field} must be a nonempty string`);
+  return value;
+}
+
+function daysBeforeYear(year: number): number {
+  const prior = year - 1;
+  return 365 * prior + Math.floor(prior / 4) - Math.floor(prior / 100) + Math.floor(prior / 400);
+}
+
+function isGregorianLeapYear(year: number): boolean {
+  return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+}
+
+export function parseCanonicalRfc3339Instant(value: string): bigint {
+  const match = CANONICAL_RFC3339_PATTERN.exec(value);
+  if (match?.groups === undefined) throw new Error(`timestamp does not match ${CANONICAL_RFC3339_GRAMMAR}`);
+  const year = Number(match.groups.year); const month = Number(match.groups.month); const day = Number(match.groups.day);
+  const hour = Number(match.groups.hour); const minute = Number(match.groups.minute); const second = Number(match.groups.second);
+  if (year === 0) throw new Error("RFC3339 year 0000 is outside the canonical authority range");
+  const monthLengths = [31, isGregorianLeapYear(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (day > monthLengths[month - 1]!) throw new Error("timestamp contains an impossible Gregorian date");
+  const daysBeforeMonth = monthLengths.slice(0, month - 1).reduce((sum, length) => sum + length, 0);
+  const localSeconds = (BigInt(daysBeforeYear(year) + daysBeforeMonth + day - 1) * SECONDS_PER_DAY) + BigInt(hour * 3600 + minute * 60 + second);
+  const offset = match.groups.offset!;
+  let offsetSeconds = 0;
+  if (offset !== "Z") {
+    const magnitude = Number(offset.slice(1, 3)) * 3600 + Number(offset.slice(4, 6)) * 60;
+    offsetSeconds = offset[0] === "+" ? magnitude : -magnitude;
+  }
+  const fraction = BigInt((match.groups.fraction ?? "").padEnd(9, "0") || "0");
+  const instant = (localSeconds - BigInt(offsetSeconds)) * NANOSECONDS_PER_SECOND + fraction;
+  const endExclusive = BigInt(daysBeforeYear(10_000)) * SECONDS_PER_DAY * NANOSECONDS_PER_SECOND;
+  if (instant < 0n || instant >= endExclusive) throw new Error("timestamp offset normalizes outside years 0001-9999");
+  return instant;
+}
+
 function assertUniqueField(values: readonly unknown[], field: string, label: string): void {
   const seen = new Set<string>();
   for (const value of values) {
@@ -583,7 +632,25 @@ function parseJsonPayload<T>(payloadBytes: Uint8Array, expectedVersion: KnownSch
   return payload as T;
 }
 
+function assertSpawnLeasePayloadSemantics(spawn: SpawnLeasePayload): void {
+  const freshness = spawn.freshnessLease; const root = spawn.executableRootLease;
+  if (freshness.policy !== "MustBeFreshAtConsume" || root.policy !== "FinalExecutableRoot" || freshness.clockId !== spawn.monotonicClockId || root.clockId !== spawn.monotonicClockId || freshness.bootId !== spawn.bootId || root.bootId !== spawn.bootId || freshness.consumeEpoch !== spawn.consumeEpoch || root.consumeEpoch !== spawn.consumeEpoch || spawn.issuedPosition.executorTerm !== spawn.executorTerm) {
+    throw new Error("spawn lease fields do not bind one policy, clock, boot, consume epoch, and executor term");
+  }
+}
+
+export function validateSpawnLeasePayload(value: unknown): SpawnLeasePayload {
+  validateVersionedDocument(value, "chaos.spawn-lease/v1");
+  const spawn = value as SpawnLeasePayload;
+  assertSpawnLeasePayloadSemantics(spawn);
+  return spawn;
+}
+
 function assertControlPayloadSemantics(payloadType: SignedControlEnvelope["payloadType"], payload: ValidatedControlPayload): void {
+  if (payloadType === "spawn-lease") {
+    assertSpawnLeasePayloadSemantics(payload as SpawnLeasePayload);
+    return;
+  }
   if (payloadType !== "action-identity") return;
   const action = payload as ActionIdentityPayload;
   if (action.episode < 1 || action.phaseTuple.scenarioId !== action.scenarioId || action.phaseTuple.universe !== action.universe || action.phaseTuple.episode !== action.episode || action.phaseTuple.phase !== action.phase) {
@@ -889,32 +956,51 @@ export function validateGenerationGrantResponseLifecycle(responseValue: unknown,
   return response;
 }
 
+const SERVICE_ACCOUNT_TOKEN_REVIEW_FIELDS = ["tokenSha256", "audience", "podUid", "namespace", "serviceAccountName", "containerName", "expiresAt", "reviewUid", "reviewResourceVersion", "reviewedAt", "validAtReview", "freshnessVerified", "observedBeforeExpiry"] as const;
+
+export function validateServiceAccountTokenReviewAuthority(value: unknown): NativeServiceAccountTokenReviewAuthority {
+  const review = requireExactFields(value, SERVICE_ACCOUNT_TOKEN_REVIEW_FIELDS, "service-account TokenReview authority");
+  if (typeof review.tokenSha256 !== "string" || !/^[a-f0-9]{64}$/.test(review.tokenSha256)) throw new Error("TokenReview tokenSha256 must be one lowercase SHA-256 digest");
+  if (review.audience !== GENERATION_GRANT_TOKEN_AUDIENCE) throw new Error("TokenReview audience is not approved for generation grants");
+  for (const field of ["podUid", "namespace", "serviceAccountName", "containerName", "reviewUid", "reviewResourceVersion"] as const) requireNonemptyString(review[field], `TokenReview ${field}`);
+  if (typeof review.reviewedAt !== "string" || typeof review.expiresAt !== "string") throw new Error("TokenReview timestamps must be strings");
+  const reviewedAt = parseCanonicalRfc3339Instant(review.reviewedAt); const expiresAt = parseCanonicalRfc3339Instant(review.expiresAt);
+  if (review.validAtReview !== true || review.freshnessVerified !== true || review.observedBeforeExpiry !== true || reviewedAt >= expiresAt) throw new Error("TokenReview lacks validity, freshness, observed-before-expiry, or strict review/expiry ordering");
+  return structuredClone(review) as unknown as NativeServiceAccountTokenReviewAuthority;
+}
+
 const VERIFIED_SERVICE_ACCOUNT_TOKEN_REVIEW = Symbol("verified-service-account-token-review");
 export interface VerifiedServiceAccountTokenReview { readonly [VERIFIED_SERVICE_ACCOUNT_TOKEN_REVIEW]: true }
 const verifiedServiceAccountTokenReviews = new WeakMap<object, NativeServiceAccountTokenReviewAuthority>();
 export function loadVerifiedServiceAccountTokenReview(nativeProof: never): VerifiedServiceAccountTokenReview {
-  const authority = verifyServiceAccountTokenReviewAuthority(nativeProof);
+  const authority = validateServiceAccountTokenReviewAuthority(verifyServiceAccountTokenReviewAuthority(nativeProof));
   const token = Object.freeze({ [VERIFIED_SERVICE_ACCOUNT_TOKEN_REVIEW]: true as const });
-  verifiedServiceAccountTokenReviews.set(token, structuredClone(authority));
+  verifiedServiceAccountTokenReviews.set(token, authority);
   return token;
 }
 
 const VERIFIED_GRANT_REQUEST = Symbol("verified-grant-request");
 export interface VerifiedGrantRequest { readonly [VERIFIED_GRANT_REQUEST]: true }
 const verifiedGrantRequests = new WeakMap<object, { envelope: VerifiedSignedEnvelope; payload: GenerationGrantRequestPayload; rawSha256: string }>();
-export function verifyGrantRequest(token: VerifiedSignedEnvelope, tokenReviewToken: VerifiedServiceAccountTokenReview): VerifiedGrantRequest {
+export function verifyGrantRequestAuthorityShape(token: VerifiedSignedEnvelope, value: unknown): void {
   const state = verifiedSignedEnvelopes.get(token);
-  const review = verifiedServiceAccountTokenReviews.get(tokenReviewToken);
   if (state === undefined || state.envelope.payloadType !== "generation-grant-request") throw new Error("grant request authority requires raw-byte-verified ephemeral proof-of-possession envelope");
-  if (review === undefined) throw new Error("grant request requires opaque native Kubernetes TokenReview authority");
+  const review = validateServiceAccountTokenReviewAuthority(value);
   const payload = state.payload as GenerationGrantRequestPayload;
   const bindings: Array<[unknown, unknown, string]> = [
     [payload.serviceAccountTokenSha256, review.tokenSha256, "token digest"], [payload.serviceAccountTokenAudience, review.audience, "audience"],
     [payload.podUid, review.podUid, "Pod UID"], [payload.namespace, review.namespace, "namespace"], [payload.serviceAccountName, review.serviceAccountName, "service account"], [payload.containerName, review.containerName, "container"],
   ];
   for (const [observed, expected, field] of bindings) if (observed !== expected) throw new Error(`grant request does not bind verified TokenReview ${field}`);
-  const reviewedAt = Date.parse(review.reviewedAt); const expiresAt = Date.parse(review.expiresAt);
-  if (review.audience !== GENERATION_GRANT_TOKEN_AUDIENCE || review.reviewUid.length === 0 || review.reviewResourceVersion.length === 0 || !review.validAtReview || !review.freshnessVerified || !review.observedBeforeExpiry || !Number.isFinite(reviewedAt) || !Number.isFinite(expiresAt) || expiresAt <= reviewedAt) throw new Error("grant request TokenReview lacks approved audience, source-verified freshness, valid observation/expiry ordering, UID, or resourceVersion");
+}
+
+export function verifyGrantRequest(token: VerifiedSignedEnvelope, tokenReviewToken: VerifiedServiceAccountTokenReview): VerifiedGrantRequest {
+  const state = verifiedSignedEnvelopes.get(token);
+  const review = verifiedServiceAccountTokenReviews.get(tokenReviewToken);
+  if (review === undefined) throw new Error("grant request requires opaque native Kubernetes TokenReview authority");
+  verifyGrantRequestAuthorityShape(token, review);
+  if (state === undefined || state.envelope.payloadType !== "generation-grant-request") throw new Error("grant request authority requires raw-byte-verified ephemeral proof-of-possession envelope");
+  const payload = state.payload as GenerationGrantRequestPayload;
   const verified = Object.freeze({ [VERIFIED_GRANT_REQUEST]: true as const });
   verifiedGrantRequests.set(verified, { envelope: token, payload: structuredClone(payload), rawSha256: state.rawSha256 });
   return verified;
@@ -980,6 +1066,7 @@ export function validateCredentialUnsealLease(value: unknown): CredentialUnsealL
   const lease = validateVersionedDocument(value, "chaos.credential-unseal-lease/v1");
   if (lease.tokenPodUid !== lease.executorPodUid) throw new Error("credential unseal token Pod UID must equal executor Pod UID");
   if (lease.tokenAudience !== EAD_TOKEN_AUDIENCE) throw new Error("credential unseal token audience is not the approved TokenRequest audience");
+  parseCanonicalRfc3339Instant(requireNonemptyString(lease.tokenExpiresAt, "credential unseal tokenExpiresAt"));
   const admission = requireRecord(lease.executorEpochAdmissionPosition); const issued = requireRecord(lease.issuedPosition);
   const consume = lease.consumePosition === null ? null : requireRecord(lease.consumePosition); const release = lease.releasePosition === null ? null : requireRecord(lease.releasePosition);
   const positions = [admission, issued, ...(consume === null ? [] : [consume]), ...(release === null ? [] : [release])];
@@ -996,17 +1083,41 @@ export function validateCredentialUnsealLease(value: unknown): CredentialUnsealL
   return lease as unknown as CredentialUnsealLeasePayload;
 }
 
+const TOKEN_REQUEST_RESPONSE_FIELDS = ["tokenResponseSha256", "audience", "podUid", "expiresAt", "requestUid", "requestResourceVersion"] as const;
+
+export function validateTokenRequestResponseAuthority(value: unknown): NativeTokenRequestResponseAuthority {
+  const authority = requireExactFields(value, TOKEN_REQUEST_RESPONSE_FIELDS, "TokenRequest response authority");
+  if (typeof authority.tokenResponseSha256 !== "string" || !/^[a-f0-9]{64}$/.test(authority.tokenResponseSha256)) throw new Error("TokenRequest response digest must be one lowercase SHA-256 digest");
+  if (authority.audience !== EAD_TOKEN_AUDIENCE) throw new Error("TokenRequest response audience is not approved for executor credentials");
+  for (const field of ["podUid", "requestUid", "requestResourceVersion"] as const) requireNonemptyString(authority[field], `TokenRequest response ${field}`);
+  if (typeof authority.expiresAt !== "string") throw new Error("TokenRequest response expiry must be a string");
+  parseCanonicalRfc3339Instant(authority.expiresAt);
+  return structuredClone(authority) as unknown as NativeTokenRequestResponseAuthority;
+}
+
+export function verifyCredentialUnsealAuthorityShape(value: unknown, responseValue: unknown): CredentialUnsealLeasePayload {
+  const lease = validateCredentialUnsealLease(value); const authority = validateTokenRequestResponseAuthority(responseValue);
+  if (lease.tokenResponseSha256 !== authority.tokenResponseSha256 || lease.tokenAudience !== authority.audience || lease.tokenPodUid !== authority.podUid || lease.tokenExpiresAt !== authority.expiresAt) throw new Error("credential unseal requires exact TokenRequest response digest, audience, Pod UID, and expiry");
+  if (lease.credentialState !== "Consumed" || lease.receiveGateState !== "Released" || lease.releasePosition === null) throw new Error("credential unseal authority requires Consumed+Released durable state");
+  return lease;
+}
+
 const VERIFIED_TOKEN_REQUEST_RESPONSE = Symbol("verified-token-request-response");
 export interface VerifiedTokenRequestResponse { readonly [VERIFIED_TOKEN_REQUEST_RESPONSE]: true }
 const verifiedTokenRequestResponses = new WeakMap<object, NativeTokenRequestResponseAuthority>();
-export function loadVerifiedTokenRequestResponse(nativeProof: never): VerifiedTokenRequestResponse { const authority = verifyTokenRequestResponseAuthority(nativeProof); const token = Object.freeze({ [VERIFIED_TOKEN_REQUEST_RESPONSE]: true as const }); verifiedTokenRequestResponses.set(token, structuredClone(authority)); return token; }
+export function loadVerifiedTokenRequestResponse(nativeProof: never): VerifiedTokenRequestResponse {
+  let authority: NativeTokenRequestResponseAuthority;
+  try { authority = validateTokenRequestResponseAuthority(verifyTokenRequestResponseAuthority(nativeProof)); } catch (error) { throw new Error(`credential unseal requires exact opaque verified TokenRequest response authority: ${error instanceof Error ? error.message : String(error)}`); }
+  const token = Object.freeze({ [VERIFIED_TOKEN_REQUEST_RESPONSE]: true as const }); verifiedTokenRequestResponses.set(token, authority); return token;
+}
 const VERIFIED_CREDENTIAL_UNSEAL_LEASE = Symbol("verified-credential-unseal-lease");
 export interface VerifiedCredentialUnsealLease { readonly [VERIFIED_CREDENTIAL_UNSEAL_LEASE]: true }
 const verifiedCredentialUnsealLeases = new WeakMap<object, { lease: CredentialUnsealLeasePayload; digest: string }>();
 export function verifyCredentialUnsealLease(value: unknown, tokenResponse: VerifiedTokenRequestResponse): VerifiedCredentialUnsealLease {
-  const lease = validateCredentialUnsealLease(value); const authority = verifiedTokenRequestResponses.get(tokenResponse);
-  if (authority === undefined || lease.tokenResponseSha256 !== authority.tokenResponseSha256 || lease.tokenAudience !== authority.audience || lease.tokenPodUid !== authority.podUid || lease.tokenExpiresAt !== authority.expiresAt || authority.requestUid.length === 0 || authority.requestResourceVersion.length === 0) throw new Error("credential unseal requires exact opaque verified TokenRequest response, digest, identity, and expiry");
-  if (lease.credentialState !== "Consumed" || lease.receiveGateState !== "Released" || lease.releasePosition === null) throw new Error("credential unseal authority requires Consumed+Released durable state");
+  const authority = verifiedTokenRequestResponses.get(tokenResponse);
+  if (authority === undefined) throw new Error("credential unseal requires exact opaque verified TokenRequest response authority");
+  let lease: CredentialUnsealLeasePayload;
+  try { lease = verifyCredentialUnsealAuthorityShape(value, authority); } catch (error) { throw new Error(`credential unseal requires exact opaque verified TokenRequest response, digest, identity, and expiry: ${error instanceof Error ? error.message : String(error)}`); }
   const token = Object.freeze({ [VERIFIED_CREDENTIAL_UNSEAL_LEASE]: true as const });
   verifiedCredentialUnsealLeases.set(token, { lease: structuredClone(lease), digest: createHash("sha256").update(canonicalJson(lease)).digest("hex") });
   return token;

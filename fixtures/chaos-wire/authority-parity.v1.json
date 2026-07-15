@@ -1,0 +1,198 @@
+{
+  "schemaVersion": "chaos.authority-parity-corpus/v1",
+  "rfc3339Policy": "YYYY-MM-DDTHH:mm:ss[.1-9 digits](Z|+HH:MM|-HH:MM), uppercase T/Z, years 0001-9999, seconds 00-59, offsets 00:00-23:59",
+  "tokenReview": {
+    "requestEnvelope": "signed-envelope.generation-grant-request.valid.json",
+    "base": {
+      "tokenSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "audience": "chaos.cortexkit.dev/generation-grant",
+      "podUid": "pod-1",
+      "namespace": "chaos-system",
+      "serviceAccountName": "stackd",
+      "containerName": "stackd",
+      "expiresAt": "2026-07-12T01:00:00Z",
+      "reviewUid": "token-review-1",
+      "reviewResourceVersion": "42",
+      "reviewedAt": "2026-07-12T00:00:00Z",
+      "validAtReview": true,
+      "freshnessVerified": true,
+      "observedBeforeExpiry": true
+    },
+    "vectors": [
+      { "name": "valid-z", "accepted": true, "mutations": [] },
+      { "name": "valid-positive-offset-and-nine-digit-fraction", "accepted": true, "mutations": [
+        { "op": "set", "path": ["reviewedAt"], "value": "2026-07-12T01:00:00.123456789+01:00" },
+        { "op": "set", "path": ["expiresAt"], "value": "2026-07-11T19:30:01.123456790-04:30" }
+      ] },
+      { "name": "valid-negative-offset-and-one-digit-fraction", "accepted": true, "mutations": [
+        { "op": "set", "path": ["reviewedAt"], "value": "2026-07-11T20:00:00-04:00" },
+        { "op": "set", "path": ["expiresAt"], "value": "2026-07-12T00:00:00.1Z" }
+      ] },
+      { "name": "valid-gregorian-leap-day", "accepted": true, "mutations": [
+        { "op": "set", "path": ["reviewedAt"], "value": "2024-02-29T23:59:59.999999999Z" },
+        { "op": "set", "path": ["expiresAt"], "value": "2024-03-01T00:00:00Z" }
+      ] },
+      { "name": "reject-exact-expiry", "accepted": false, "mutations": [
+        { "op": "set", "path": ["reviewedAt"], "value": "2026-07-12T01:00:00Z" }
+      ] },
+      { "name": "reject-equivalent-instants-with-different-offsets", "accepted": false, "mutations": [
+        { "op": "set", "path": ["reviewedAt"], "value": "2026-07-12T01:00:00+01:00" },
+        { "op": "set", "path": ["expiresAt"], "value": "2026-07-12T00:00:00Z" }
+      ] },
+      { "name": "reject-reversed-instants", "accepted": false, "mutations": [
+        { "op": "set", "path": ["reviewedAt"], "value": "2026-07-12T01:00:00.000000001Z" },
+        { "op": "set", "path": ["expiresAt"], "value": "2026-07-12T01:00:00Z" }
+      ] },
+      { "name": "reject-observed-after-expiry-flag", "accepted": false, "mutations": [
+        { "op": "set", "path": ["observedBeforeExpiry"], "value": false }
+      ] },
+      { "name": "reject-invalid-at-review-flag", "accepted": false, "mutations": [
+        { "op": "set", "path": ["validAtReview"], "value": false }
+      ] },
+      { "name": "reject-unverified-freshness-flag", "accepted": false, "mutations": [
+        { "op": "set", "path": ["freshnessVerified"], "value": false }
+      ] },
+      { "name": "reject-lowercase-zone", "accepted": false, "mutations": [
+        { "op": "set", "path": ["expiresAt"], "value": "2026-07-12T01:00:00z" }
+      ] },
+      { "name": "reject-space-separator", "accepted": false, "mutations": [
+        { "op": "set", "path": ["expiresAt"], "value": "2026-07-12 01:00:00Z" }
+      ] },
+      { "name": "reject-impossible-day", "accepted": false, "mutations": [
+        { "op": "set", "path": ["expiresAt"], "value": "2026-04-31T01:00:00Z" }
+      ] },
+      { "name": "reject-nonleap-february-29", "accepted": false, "mutations": [
+        { "op": "set", "path": ["expiresAt"], "value": "2026-02-29T01:00:00Z" }
+      ] },
+      { "name": "reject-leap-second", "accepted": false, "mutations": [
+        { "op": "set", "path": ["expiresAt"], "value": "2026-07-12T00:00:60Z" }
+      ] },
+      { "name": "reject-ten-digit-fraction", "accepted": false, "mutations": [
+        { "op": "set", "path": ["expiresAt"], "value": "2026-07-12T01:00:00.1234567890Z" }
+      ] },
+      { "name": "reject-missing-zone", "accepted": false, "mutations": [
+        { "op": "set", "path": ["expiresAt"], "value": "2026-07-12T01:00:00" }
+      ] },
+      { "name": "reject-offset-hour-24", "accepted": false, "mutations": [
+        { "op": "set", "path": ["expiresAt"], "value": "2026-07-12T01:00:00+24:00" }
+      ] },
+      { "name": "reject-normalized-lower-bound-overflow", "accepted": false, "mutations": [
+        { "op": "set", "path": ["reviewedAt"], "value": "0001-01-01T00:00:00+00:01" },
+        { "op": "set", "path": ["expiresAt"], "value": "0001-01-01T00:01:00Z" }
+      ] },
+      { "name": "reject-normalized-upper-bound-overflow", "accepted": false, "mutations": [
+        { "op": "set", "path": ["reviewedAt"], "value": "9999-12-31T23:58:00Z" },
+        { "op": "set", "path": ["expiresAt"], "value": "9999-12-31T23:59:59-00:01" }
+      ] },
+      { "name": "reject-year-zero", "accepted": false, "mutations": [
+        { "op": "set", "path": ["reviewedAt"], "value": "0000-01-01T00:00:00Z" }
+      ] },
+      { "name": "reject-unapproved-audience", "accepted": false, "mutations": [
+        { "op": "set", "path": ["audience"], "value": "other" }
+      ] },
+      { "name": "reject-pod-uid-join-drift", "accepted": false, "mutations": [
+        { "op": "set", "path": ["podUid"], "value": "other" }
+      ] },
+      { "name": "reject-namespace-join-drift", "accepted": false, "mutations": [
+        { "op": "set", "path": ["namespace"], "value": "other" }
+      ] },
+      { "name": "reject-service-account-join-drift", "accepted": false, "mutations": [
+        { "op": "set", "path": ["serviceAccountName"], "value": "other" }
+      ] },
+      { "name": "reject-container-join-drift", "accepted": false, "mutations": [
+        { "op": "set", "path": ["containerName"], "value": "other" }
+      ] },
+      { "name": "reject-empty-review-uid", "accepted": false, "mutations": [
+        { "op": "set", "path": ["reviewUid"], "value": "" }
+      ] },
+      { "name": "reject-empty-review-resource-version", "accepted": false, "mutations": [
+        { "op": "set", "path": ["reviewResourceVersion"], "value": "" }
+      ] },
+      { "name": "reject-uppercase-token-digest", "accepted": false, "mutations": [
+        { "op": "set", "path": ["tokenSha256"], "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }
+      ] },
+      { "name": "reject-missing-reviewed-at", "accepted": false, "mutations": [
+        { "op": "remove", "path": ["reviewedAt"] }
+      ] },
+      { "name": "reject-extra-field", "accepted": false, "mutations": [
+        { "op": "set", "path": ["authenticated"], "value": true }
+      ] },
+      { "name": "reject-wrong-flag-type", "accepted": false, "mutations": [
+        { "op": "set", "path": ["validAtReview"], "value": "true" }
+      ] }
+    ]
+  },
+  "credentialUnseal": {
+    "baseLease": {
+      "schemaVersion": "chaos.credential-unseal-lease/v1",
+      "leaseId": "lease-1",
+      "campaignId": "campaign-1",
+      "eadEvidenceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "executorPodUid": "pod-1",
+      "canonicalContainerId": "containerd://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "rootGeneration": 1,
+      "admissionHeadSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "freshnessLeaseSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "credentiallessAttestationSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "executorEpochAdmissionSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "executorEpochAdmissionPosition": { "sourceId": "executor-wal", "fileId": "executor.db-wal", "executorTerm": 7, "sequence": 0, "offset": 0, "recordSha256": "0000000000000000000000000000000000000000000000000000000000000000" },
+      "tokenAudience": "chaos.cortexkit.dev/executor",
+      "tokenPodUid": "pod-1",
+      "tokenExpiresAt": "2026-07-12T01:00:00Z",
+      "tokenResponseSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "generationKeyFingerprintSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "credentialState": "Consumed",
+      "receiveGateState": "Released",
+      "casTransition": "Issued->Consumed",
+      "issuedPosition": { "sourceId": "executor-wal", "fileId": "executor.db-wal", "executorTerm": 7, "sequence": 1, "offset": 0, "recordSha256": "1111111111111111111111111111111111111111111111111111111111111111" },
+      "consumePosition": { "sourceId": "executor-wal", "fileId": "executor.db-wal", "executorTerm": 7, "sequence": 2, "offset": 0, "recordSha256": "2222222222222222222222222222222222222222222222222222222222222222" },
+      "releasePosition": { "sourceId": "executor-wal", "fileId": "executor.db-wal", "executorTerm": 7, "sequence": 3, "offset": 0, "recordSha256": "3333333333333333333333333333333333333333333333333333333333333333" },
+      "acknowledgementState": "Unknown",
+      "ackPolicy": "NoRetransmit",
+      "crashAfterConsumeOutcome": "InfrastructureFailed",
+      "executorReplacementAllowed": false
+    },
+    "baseResponse": {
+      "tokenResponseSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "audience": "chaos.cortexkit.dev/executor",
+      "podUid": "pod-1",
+      "expiresAt": "2026-07-12T01:00:00Z",
+      "requestUid": "request-1",
+      "requestResourceVersion": "7"
+    },
+    "vectors": [
+      { "name": "valid-exact-credential-authority", "accepted": true, "mutations": [] },
+      { "name": "reject-token-pod-executor-pod-mismatch", "accepted": false, "mutations": [{ "target": "lease", "op": "set", "path": ["tokenPodUid"], "value": "other" }] },
+      { "name": "reject-executor-pod-response-pod-mismatch", "accepted": false, "mutations": [{ "target": "lease", "op": "set", "path": ["executorPodUid"], "value": "other" }] },
+      { "name": "reject-lease-audience", "accepted": false, "mutations": [{ "target": "lease", "op": "set", "path": ["tokenAudience"], "value": "other" }] },
+      { "name": "reject-lease-response-digest", "accepted": false, "mutations": [{ "target": "lease", "op": "set", "path": ["tokenResponseSha256"], "value": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }] },
+      { "name": "reject-lease-response-expiry", "accepted": false, "mutations": [{ "target": "lease", "op": "set", "path": ["tokenExpiresAt"], "value": "2026-07-12T02:00:00Z" }] },
+      { "name": "reject-response-digest", "accepted": false, "mutations": [{ "target": "response", "op": "set", "path": ["tokenResponseSha256"], "value": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }] },
+      { "name": "reject-response-audience", "accepted": false, "mutations": [{ "target": "response", "op": "set", "path": ["audience"], "value": "other" }] },
+      { "name": "reject-response-pod", "accepted": false, "mutations": [{ "target": "response", "op": "set", "path": ["podUid"], "value": "other" }] },
+      { "name": "reject-response-expiry", "accepted": false, "mutations": [{ "target": "response", "op": "set", "path": ["expiresAt"], "value": "2026-07-12T02:00:00Z" }] },
+      { "name": "reject-empty-response-uid", "accepted": false, "mutations": [{ "target": "response", "op": "set", "path": ["requestUid"], "value": "" }] },
+      { "name": "reject-empty-response-resource-version", "accepted": false, "mutations": [{ "target": "response", "op": "set", "path": ["requestResourceVersion"], "value": "" }] },
+      { "name": "reject-missing-response-uid", "accepted": false, "mutations": [{ "target": "response", "op": "remove", "path": ["requestUid"] }] },
+      { "name": "reject-extra-response-field", "accepted": false, "mutations": [{ "target": "response", "op": "set", "path": ["token"], "value": "secret" }] },
+      { "name": "reject-wrong-response-resource-version-type", "accepted": false, "mutations": [{ "target": "response", "op": "set", "path": ["requestResourceVersion"], "value": 7 }] },
+      { "name": "reject-impossible-response-expiry", "accepted": false, "mutations": [{ "target": "response", "op": "set", "path": ["expiresAt"], "value": "2026-02-30T01:00:00Z" }] },
+      { "name": "reject-impossible-lease-expiry", "accepted": false, "mutations": [{ "target": "lease", "op": "set", "path": ["tokenExpiresAt"], "value": "2026-02-30T01:00:00Z" }] }
+    ]
+  },
+  "spawnLease": {
+    "baseEnvelope": "signed-envelope.spawn-lease.valid.json",
+    "vectors": [
+      { "name": "valid-typed-spawn-lease", "accepted": true, "mutations": [] },
+      { "name": "reject-missing-field", "accepted": false, "mutations": [{ "op": "remove", "path": ["monotonicClockId"] }] },
+      { "name": "reject-extra-field", "accepted": false, "mutations": [{ "op": "set", "path": ["maxLeaseSeconds"], "value": 60 }] },
+      { "name": "reject-wrong-top-level-type", "accepted": false, "mutations": [{ "op": "set", "path": ["consumeEpoch"], "value": "11" }] },
+      { "name": "reject-wrong-nested-type", "accepted": false, "mutations": [{ "op": "set", "path": ["freshnessLease", "expiresAtTicks"], "value": "5000" }] },
+      { "name": "reject-wrong-freshness-policy", "accepted": false, "mutations": [{ "op": "set", "path": ["freshnessLease", "policy"], "value": "FinalExecutableRoot" }] },
+      { "name": "reject-clock-semantic-drift", "accepted": false, "mutations": [{ "op": "set", "path": ["freshnessLease", "clockId"], "value": "other-clock" }] },
+      { "name": "reject-boot-semantic-drift", "accepted": false, "mutations": [{ "op": "set", "path": ["executableRootLease", "bootId"], "value": "other-boot" }] },
+      { "name": "reject-consume-epoch-semantic-drift", "accepted": false, "mutations": [{ "op": "set", "path": ["freshnessLease", "consumeEpoch"], "value": 12 }] },
+      { "name": "reject-issued-executor-term-semantic-drift", "accepted": false, "mutations": [{ "op": "set", "path": ["issuedPosition", "executorTerm"], "value": 5 }] }
+    ]
+  }
+}

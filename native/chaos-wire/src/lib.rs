@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 pub const SIGNING_DOMAIN: &[u8] = b"cortexkit-chaos-control-envelope/v2\0";
 pub const GENERATION_GRANT_TOKEN_AUDIENCE: &str = "chaos.cortexkit.dev/generation-grant";
 pub const EAD_TOKEN_AUDIENCE: &str = "chaos.cortexkit.dev/executor";
+pub const CANONICAL_RFC3339_GRAMMAR: &str = "YYYY-MM-DDTHH:mm:ss[.1-9 digits](Z|+HH:MM|-HH:MM), uppercase T/Z, years 0001-9999, seconds 00-59, offsets 00:00-23:59";
 const HOST_WITNESS_DOMAIN: &[u8] = b"cortexkit-chaos-host-witness\0";
 const MAX_SIGNED_PAYLOAD_BYTES: usize = 1024 * 1024;
 const MAX_PAYLOAD_BASE64_LENGTH: usize = 1_398_104;
@@ -235,7 +236,7 @@ pub enum GrantState {
     Consumed,
 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DurablePosition {
     pub source_id: String,
@@ -246,7 +247,67 @@ pub struct DurablePosition {
     pub record_sha256: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpawnLeaseClockBinding {
+    pub lease_id: String,
+    pub digest_sha256: String,
+    pub clock_id: String,
+    pub boot_id: String,
+    pub consume_epoch: u64,
+    pub expires_at_ticks: u64,
+    pub policy: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpawnLeaseFileDescriptor {
+    pub fd: u64,
+    pub identity: String,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpawnLeaseSingleUseRow {
+    pub row_key: String,
+    pub expected_state: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpawnLeasePayload {
+    pub schema_version: String,
+    pub campaign_id: String,
+    pub grant_id: String,
+    pub spawn_lease_id: String,
+    pub grant_consumed_sha256: String,
+    pub release_manifest_sha256: String,
+    pub machine_id: String,
+    pub boot_id: String,
+    pub node_id: String,
+    pub host_incarnation: String,
+    pub enrollment_epoch: u64,
+    pub host_witness_signer_spki_sha256: String,
+    pub freshness_lease: SpawnLeaseClockBinding,
+    pub admission_head_sha256: String,
+    pub witness_validity_epoch: u64,
+    pub root_generation: u64,
+    pub storage_generation: Option<u64>,
+    pub executor_term: u64,
+    pub monotonic_clock_id: String,
+    pub consume_epoch: u64,
+    pub executable_root_lease: SpawnLeaseClockBinding,
+    pub container_id: String,
+    pub launcher_fd: SpawnLeaseFileDescriptor,
+    pub executable_fd: SpawnLeaseFileDescriptor,
+    pub intended_child_identity: String,
+    pub issued_position: DurablePosition,
+    pub expires_at_ticks: u64,
+    pub single_use_row: SpawnLeaseSingleUseRow,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CredentialUnsealLeasePayload {
     pub schema_version: String,
@@ -360,7 +421,7 @@ pub enum ValidatedPayload {
     GenerationGrantRequest(GenerationGrantRequestPayload),
     GenerationGrantResponse(GenerationGrantResponsePayload),
     ReceiverAttestation(ReceiverAttestationPayload),
-    SpawnLease(Value),
+    SpawnLease(Box<SpawnLeasePayload>),
 }
 
 #[derive(Debug)]
@@ -405,6 +466,133 @@ impl Display for WireError {
 }
 
 impl Error for WireError {}
+
+fn parse_decimal(bytes: &[u8], start: usize, end: usize) -> Result<u32, WireError> {
+    let digits = bytes.get(start..end).ok_or_else(|| {
+        WireError(format!(
+            "timestamp does not match {CANONICAL_RFC3339_GRAMMAR}"
+        ))
+    })?;
+    if digits.iter().any(|byte| !byte.is_ascii_digit()) {
+        return Err(WireError(format!(
+            "timestamp does not match {CANONICAL_RFC3339_GRAMMAR}"
+        )));
+    }
+    Ok(digits
+        .iter()
+        .fold(0_u32, |value, digit| value * 10 + u32::from(digit - b'0')))
+}
+
+fn is_gregorian_leap_year(year: u32) -> bool {
+    year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
+}
+
+fn days_before_year(year: u32) -> i128 {
+    let prior = i128::from(year - 1);
+    365 * prior + prior / 4 - prior / 100 + prior / 400
+}
+
+pub fn parse_canonical_rfc3339_instant(value: &str) -> Result<i128, WireError> {
+    let bytes = value.as_bytes();
+    if bytes.len() < 20
+        || bytes.get(4) != Some(&b'-')
+        || bytes.get(7) != Some(&b'-')
+        || bytes.get(10) != Some(&b'T')
+        || bytes.get(13) != Some(&b':')
+        || bytes.get(16) != Some(&b':')
+    {
+        return Err(WireError(format!(
+            "timestamp does not match {CANONICAL_RFC3339_GRAMMAR}"
+        )));
+    }
+    let year = parse_decimal(bytes, 0, 4)?;
+    let month = parse_decimal(bytes, 5, 7)?;
+    let day = parse_decimal(bytes, 8, 10)?;
+    let hour = parse_decimal(bytes, 11, 13)?;
+    let minute = parse_decimal(bytes, 14, 16)?;
+    let second = parse_decimal(bytes, 17, 19)?;
+    if year == 0 || month == 0 || month > 12 || hour > 23 || minute > 59 || second > 59 {
+        return Err(WireError(format!(
+            "timestamp does not match {CANONICAL_RFC3339_GRAMMAR}"
+        )));
+    }
+    let month_lengths = [
+        31_u32,
+        if is_gregorian_leap_year(year) { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if day == 0 || day > month_lengths[(month - 1) as usize] {
+        return Err(WireError(
+            "timestamp contains an impossible Gregorian date".to_owned(),
+        ));
+    }
+
+    let mut cursor = 19;
+    let mut fraction_nanoseconds = 0_i128;
+    if bytes.get(cursor) == Some(&b'.') {
+        cursor += 1;
+        let fraction_start = cursor;
+        while bytes.get(cursor).is_some_and(u8::is_ascii_digit) {
+            cursor += 1;
+        }
+        let fraction_length = cursor - fraction_start;
+        if !(1..=9).contains(&fraction_length) {
+            return Err(WireError(format!(
+                "timestamp does not match {CANONICAL_RFC3339_GRAMMAR}"
+            )));
+        }
+        fraction_nanoseconds = i128::from(parse_decimal(bytes, fraction_start, cursor)?)
+            * 10_i128.pow((9 - fraction_length) as u32);
+    }
+
+    let offset_seconds = match bytes.get(cursor) {
+        Some(b'Z') if cursor + 1 == bytes.len() => 0_i128,
+        Some(sign @ (b'+' | b'-')) if cursor + 6 == bytes.len() => {
+            if bytes.get(cursor + 3) != Some(&b':') {
+                return Err(WireError(format!(
+                    "timestamp does not match {CANONICAL_RFC3339_GRAMMAR}"
+                )));
+            }
+            let offset_hour = parse_decimal(bytes, cursor + 1, cursor + 3)?;
+            let offset_minute = parse_decimal(bytes, cursor + 4, cursor + 6)?;
+            if offset_hour > 23 || offset_minute > 59 {
+                return Err(WireError(format!(
+                    "timestamp does not match {CANONICAL_RFC3339_GRAMMAR}"
+                )));
+            }
+            let magnitude = i128::from(offset_hour * 3600 + offset_minute * 60);
+            if *sign == b'+' { magnitude } else { -magnitude }
+        }
+        _ => {
+            return Err(WireError(format!(
+                "timestamp does not match {CANONICAL_RFC3339_GRAMMAR}"
+            )));
+        }
+    };
+    let days_before_month: i128 = month_lengths[..(month - 1) as usize]
+        .iter()
+        .map(|days| i128::from(*days))
+        .sum();
+    let local_seconds = (days_before_year(year) + days_before_month + i128::from(day - 1)) * 86_400
+        + i128::from(hour * 3600 + minute * 60 + second);
+    let instant = (local_seconds - offset_seconds) * 1_000_000_000 + fraction_nanoseconds;
+    let end_exclusive = days_before_year(10_000) * 86_400 * 1_000_000_000;
+    if instant < 0 || instant >= end_exclusive {
+        return Err(WireError(
+            "timestamp offset normalizes outside years 0001-9999".to_owned(),
+        ));
+    }
+    Ok(instant)
+}
 
 fn validate_schema(schema_source: &str, instance: &Value, label: &str) -> Result<(), WireError> {
     let schema: Value = serde_json::from_str(schema_source)
@@ -691,6 +879,25 @@ fn reject_noncanonical_json_numbers(bytes: &[u8]) -> Result<(), WireError> {
     Ok(())
 }
 
+fn assert_spawn_lease_payload_semantics(spawn: &SpawnLeasePayload) -> Result<(), WireError> {
+    if spawn.freshness_lease.policy != "MustBeFreshAtConsume"
+        || spawn.executable_root_lease.policy != "FinalExecutableRoot"
+        || spawn.freshness_lease.clock_id != spawn.monotonic_clock_id
+        || spawn.executable_root_lease.clock_id != spawn.monotonic_clock_id
+        || spawn.freshness_lease.boot_id != spawn.boot_id
+        || spawn.executable_root_lease.boot_id != spawn.boot_id
+        || spawn.freshness_lease.consume_epoch != spawn.consume_epoch
+        || spawn.executable_root_lease.consume_epoch != spawn.consume_epoch
+        || spawn.issued_position.executor_term != spawn.executor_term
+    {
+        return Err(WireError(
+            "spawn lease fields do not bind one policy, clock, boot, consume epoch, and executor term"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn parse_payload_value(
     payload_type: PayloadType,
     bytes: &[u8],
@@ -723,7 +930,12 @@ fn parse_payload_value(
                 ))
             })?,
         ),
-        PayloadType::SpawnLease => ValidatedPayload::SpawnLease(value.clone()),
+        PayloadType::SpawnLease => {
+            let spawn: SpawnLeasePayload = serde_json::from_value(value.clone())
+                .map_err(|error| WireError(format!("spawn-lease typed parsing failed: {error}")))?;
+            assert_spawn_lease_payload_semantics(&spawn)?;
+            ValidatedPayload::SpawnLease(Box::new(spawn))
+        }
         PayloadType::ReceiverAttestation => ValidatedPayload::ReceiverAttestation(
             serde_json::from_value(value.clone()).map_err(|error| {
                 WireError(format!(
@@ -1095,20 +1307,61 @@ pub struct VerifiedGrantLifecycle {
 pub struct VerifiedSpawnLifecycle {
     value: Value,
 }
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceAccountTokenReviewAuthority {
+    pub token_sha256: String,
+    pub audience: String,
+    pub pod_uid: String,
+    pub namespace: String,
+    pub service_account_name: String,
+    pub container_name: String,
+    pub expires_at: String,
+    pub review_uid: String,
+    pub review_resource_version: String,
+    pub reviewed_at: String,
+    pub valid_at_review: bool,
+    pub freshness_verified: bool,
+    pub observed_before_expiry: bool,
+}
+
 pub struct VerifiedServiceAccountTokenReview {
-    token_sha256: String,
-    audience: String,
-    pod_uid: String,
-    namespace: String,
-    service_account_name: String,
-    container_name: String,
-    expires_at: String,
-    reviewed_at: String,
-    valid_at_review: bool,
-    freshness_verified: bool,
-    observed_before_expiry: bool,
-    review_uid: String,
-    review_resource_version: String,
+    authority: ServiceAccountTokenReviewAuthority,
+}
+
+pub fn verify_service_account_token_review_authority(
+    value: &Value,
+) -> Result<VerifiedServiceAccountTokenReview, WireError> {
+    let authority: ServiceAccountTokenReviewAuthority = serde_json::from_value(value.clone())
+        .map_err(|error| {
+            WireError(format!(
+                "TokenReview authority typed parsing failed: {error}"
+            ))
+        })?;
+    let reviewed_at = parse_canonical_rfc3339_instant(&authority.reviewed_at)?;
+    let expires_at = parse_canonical_rfc3339_instant(&authority.expires_at)?;
+    if authority.token_sha256.len() != 64
+        || !authority
+            .token_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        || authority.audience != GENERATION_GRANT_TOKEN_AUDIENCE
+        || authority.pod_uid.is_empty()
+        || authority.namespace.is_empty()
+        || authority.service_account_name.is_empty()
+        || authority.container_name.is_empty()
+        || authority.review_uid.is_empty()
+        || authority.review_resource_version.is_empty()
+        || !authority.valid_at_review
+        || !authority.freshness_verified
+        || !authority.observed_before_expiry
+        || reviewed_at >= expires_at
+    {
+        return Err(WireError(
+            "TokenReview lacks exact shape, approved audience, identity, freshness, or strict review/expiry ordering".to_owned(),
+        ));
+    }
+    Ok(VerifiedServiceAccountTokenReview { authority })
 }
 
 pub struct VerifiedGrantRequest<'a> {
@@ -1127,20 +1380,22 @@ pub fn verify_grant_request<'a>(
             ));
         }
     };
-    if request.service_account_token_sha256 != token_review.token_sha256
-        || request.service_account_token_audience != token_review.audience
-        || request.pod_uid != token_review.pod_uid
-        || request.namespace != token_review.namespace
-        || request.service_account_name != token_review.service_account_name
-        || request.container_name != token_review.container_name
-        || token_review.audience != GENERATION_GRANT_TOKEN_AUDIENCE
-        || token_review.expires_at.is_empty()
-        || token_review.reviewed_at.is_empty()
-        || !token_review.valid_at_review
-        || !token_review.freshness_verified
-        || !token_review.observed_before_expiry
-        || token_review.review_uid.is_empty()
-        || token_review.review_resource_version.is_empty()
+    let review = &token_review.authority;
+    let reviewed_at = parse_canonical_rfc3339_instant(&review.reviewed_at)?;
+    let expires_at = parse_canonical_rfc3339_instant(&review.expires_at)?;
+    if request.service_account_token_sha256 != review.token_sha256
+        || request.service_account_token_audience != review.audience
+        || request.pod_uid != review.pod_uid
+        || request.namespace != review.namespace
+        || request.service_account_name != review.service_account_name
+        || request.container_name != review.container_name
+        || review.audience != GENERATION_GRANT_TOKEN_AUDIENCE
+        || !review.valid_at_review
+        || !review.freshness_verified
+        || !review.observed_before_expiry
+        || review.review_uid.is_empty()
+        || review.review_resource_version.is_empty()
+        || reviewed_at >= expires_at
     {
         return Err(WireError(
             "grant request does not bind exact verified TokenReview authority".to_owned(),
@@ -1257,7 +1512,7 @@ pub fn validate_spawn_lease_eligibility(
     consume_context: &VerifiedSpawnConsumeContext,
 ) -> Result<(), WireError> {
     let spawn = match signed_spawn.payload() {
-        ValidatedPayload::SpawnLease(value) => value,
+        ValidatedPayload::SpawnLease(payload) => payload,
         _ => {
             return Err(WireError(
                 "spawn lease requires raw verified spawn-lease payload".to_owned(),
@@ -1289,26 +1544,31 @@ pub fn validate_spawn_lease_eligibility(
         &SPAWN_STATES,
         "spawn lease lifecycle",
     )?;
-    if spawn["grantConsumedSha256"] != grant.envelope_sha256
-        || spawn["campaignId"] != grant.response.campaign_id
-        || spawn["grantId"] != grant.response.grant_id
-        || spawn["executorTerm"] != grant.response.executor_term
-        || spawn["containerId"] != grant.canonical_container_id
+    if spawn.grant_consumed_sha256 != grant.envelope_sha256
+        || spawn.campaign_id != grant.response.campaign_id
+        || spawn.grant_id != grant.response.grant_id
+        || spawn.executor_term != grant.response.executor_term
+        || spawn.container_id != grant.canonical_container_id
     {
         return Err(WireError(
             "spawn lease does not bind exact consumed grant authority".to_owned(),
         ));
     }
     let raw_sha = hex::encode(Sha256::digest(signed_spawn.raw_bytes()));
+    let issued_position = serde_json::to_value(&spawn.issued_position).map_err(|error| {
+        WireError(format!(
+            "spawn issued position serialization failed: {error}"
+        ))
+    })?;
     if lifecycle.value["signedSpawnLeaseSha256"] != raw_sha
-        || lifecycle.value["campaignId"] != spawn["campaignId"]
-        || lifecycle.value["grantId"] != spawn["grantId"]
-        || lifecycle.value["spawnLeaseId"] != spawn["spawnLeaseId"]
-        || lifecycle.value["executorTerm"] != spawn["executorTerm"]
-        || lifecycle.value["rowKey"] != spawn["singleUseRow"]["rowKey"]
+        || lifecycle.value["campaignId"] != spawn.campaign_id
+        || lifecycle.value["grantId"] != spawn.grant_id
+        || lifecycle.value["spawnLeaseId"] != spawn.spawn_lease_id
+        || lifecycle.value["executorTerm"] != spawn.executor_term
+        || lifecycle.value["rowKey"] != spawn.single_use_row.row_key
         || lifecycle.value["entries"].as_array().map_or(0, Vec::len) != SPAWN_STATES.len()
-        || lifecycle.value["entries"][0]["position"] != spawn["issuedPosition"]
-        || lifecycle.value["singleUseCas"]["rowKey"] != spawn["singleUseRow"]["rowKey"]
+        || lifecycle.value["entries"][0]["position"] != issued_position
+        || lifecycle.value["singleUseCas"]["rowKey"] != spawn.single_use_row.row_key
         || lifecycle.value["singleUseCas"]["from"] != "Issued"
         || lifecycle.value["singleUseCas"]["to"] != "Consumed"
         || lifecycle.value["singleUseCas"]["affectedRows"] != 1
@@ -1318,48 +1578,43 @@ pub fn validate_spawn_lease_eligibility(
             "spawn lifecycle does not bind issued payload and exact CAS position".to_owned(),
         ));
     }
-    if spawn["campaignId"] != enrollment.campaign_id
-        || spawn["releaseManifestSha256"] != enrollment.release_manifest_sha256
-        || spawn["machineId"] != enrollment.machine_id
-        || spawn["bootId"] != enrollment.boot_id
-        || spawn["nodeId"] != enrollment.node_id
-        || spawn["hostIncarnation"] != enrollment.host_incarnation
-        || spawn["enrollmentEpoch"] != enrollment.enrollment_epoch
-        || spawn["hostWitnessSignerSpkiSha256"] != enrollment.signer_spki_sha256
-        || spawn["admissionHeadSha256"] != enrollment.admission_head_sha256
-        || spawn["rootGeneration"] != enrollment.root_generation
-        || spawn["witnessValidityEpoch"] != enrollment.validity_epoch
+    if spawn.campaign_id != enrollment.campaign_id
+        || spawn.release_manifest_sha256 != enrollment.release_manifest_sha256
+        || spawn.machine_id != enrollment.machine_id
+        || spawn.boot_id != enrollment.boot_id
+        || spawn.node_id != enrollment.node_id
+        || spawn.host_incarnation != enrollment.host_incarnation
+        || spawn.enrollment_epoch != enrollment.enrollment_epoch
+        || spawn.host_witness_signer_spki_sha256 != enrollment.signer_spki_sha256
+        || spawn.admission_head_sha256 != enrollment.admission_head_sha256
+        || spawn.root_generation != enrollment.root_generation
+        || spawn.witness_validity_epoch != enrollment.validity_epoch
     {
         return Err(WireError(
             "spawn lease does not bind every enrolled witness identity/epoch".to_owned(),
         ));
     }
-    let witness_epoch = spawn["witnessValidityEpoch"]
-        .as_u64()
-        .ok_or_else(|| WireError("spawn lease witness validity epoch missing".to_owned()))?;
-    if witness_epoch < enrollment.valid_from_epoch
-        || witness_epoch >= enrollment.valid_through_epoch
+    if spawn.witness_validity_epoch < enrollment.valid_from_epoch
+        || spawn.witness_validity_epoch >= enrollment.valid_through_epoch
         || enrollment
             .revocation_epoch
-            .is_some_and(|epoch| witness_epoch >= epoch)
+            .is_some_and(|epoch| spawn.witness_validity_epoch >= epoch)
     {
         return Err(WireError(
             "spawn lease witness epoch is outside nonrevoked enrollment validity bounds".to_owned(),
         ));
     }
-    let freshness = &spawn["freshnessLease"];
-    let executable_root = &spawn["executableRootLease"];
-    if freshness["policy"] != "MustBeFreshAtConsume"
-        || executable_root["policy"] != "FinalExecutableRoot"
-        || spawn["monotonicClockId"] != consume_context.clock_id
-        || spawn["bootId"] != consume_context.boot_id
-        || spawn["consumeEpoch"] != consume_context.consume_epoch
-        || freshness["clockId"] != consume_context.clock_id
-        || executable_root["clockId"] != consume_context.clock_id
-        || freshness["bootId"] != consume_context.boot_id
-        || executable_root["bootId"] != consume_context.boot_id
-        || freshness["consumeEpoch"] != consume_context.consume_epoch
-        || executable_root["consumeEpoch"] != consume_context.consume_epoch
+    if spawn.freshness_lease.policy != "MustBeFreshAtConsume"
+        || spawn.executable_root_lease.policy != "FinalExecutableRoot"
+        || spawn.monotonic_clock_id != consume_context.clock_id
+        || spawn.boot_id != consume_context.boot_id
+        || spawn.consume_epoch != consume_context.consume_epoch
+        || spawn.freshness_lease.clock_id != consume_context.clock_id
+        || spawn.executable_root_lease.clock_id != consume_context.clock_id
+        || spawn.freshness_lease.boot_id != consume_context.boot_id
+        || spawn.executable_root_lease.boot_id != consume_context.boot_id
+        || spawn.freshness_lease.consume_epoch != consume_context.consume_epoch
+        || spawn.executable_root_lease.consume_epoch != consume_context.consume_epoch
     {
         return Err(WireError(
             "spawn lease does not bind exact policies and one native monotonic clock/boot/epoch"
@@ -1367,11 +1622,11 @@ pub fn validate_spawn_lease_eligibility(
         ));
     }
     for expiration in [
-        spawn["expiresAtTicks"].as_u64(),
-        freshness["expiresAtTicks"].as_u64(),
-        executable_root["expiresAtTicks"].as_u64(),
+        spawn.expires_at_ticks,
+        spawn.freshness_lease.expires_at_ticks,
+        spawn.executable_root_lease.expires_at_ticks,
     ] {
-        if expiration.is_none_or(|ticks| ticks <= consume_context.consume_ticks) {
+        if expiration <= consume_context.consume_ticks {
             return Err(WireError(
                 "spawn lease is expired at native monotonic consume position".to_owned(),
             ));
@@ -1436,13 +1691,46 @@ pub fn verify_action_receiver_attestation(
     Ok(())
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TokenRequestResponseAuthority {
+    pub token_response_sha256: String,
+    pub audience: String,
+    pub pod_uid: String,
+    pub expires_at: String,
+    pub request_uid: String,
+    pub request_resource_version: String,
+}
+
 pub struct VerifiedTokenRequestResponse {
-    token_response_sha256: String,
-    audience: String,
-    pod_uid: String,
-    expires_at: String,
-    request_uid: String,
-    request_resource_version: String,
+    authority: TokenRequestResponseAuthority,
+}
+
+pub fn verify_token_request_response_authority(
+    value: &Value,
+) -> Result<VerifiedTokenRequestResponse, WireError> {
+    let authority: TokenRequestResponseAuthority =
+        serde_json::from_value(value.clone()).map_err(|error| {
+            WireError(format!(
+                "TokenRequest response typed parsing failed: {error}"
+            ))
+        })?;
+    parse_canonical_rfc3339_instant(&authority.expires_at)?;
+    if authority.token_response_sha256.len() != 64
+        || !authority
+            .token_response_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        || authority.audience != EAD_TOKEN_AUDIENCE
+        || authority.pod_uid.is_empty()
+        || authority.request_uid.is_empty()
+        || authority.request_resource_version.is_empty()
+    {
+        return Err(WireError(
+            "TokenRequest response lacks exact digest, audience, Pod UID, expiry, UID, or resourceVersion".to_owned(),
+        ));
+    }
+    Ok(VerifiedTokenRequestResponse { authority })
 }
 
 pub struct VerifiedCredentialUnsealLease {
@@ -1472,8 +1760,15 @@ fn same_durable_stream(left: &Value, right: &Value) -> bool {
 
 pub fn validate_credential_unseal_lifecycle(lease: &Value) -> Result<(), WireError> {
     validate_schema(CREDENTIAL_UNSEAL_SCHEMA, lease, "credential unseal lease")?;
-    serde_json::from_value::<CredentialUnsealLeasePayload>(lease.clone())
+    let typed = serde_json::from_value::<CredentialUnsealLeasePayload>(lease.clone())
         .map_err(|error| WireError(format!("credential unseal typed parsing failed: {error}")))?;
+    if typed.token_pod_uid != typed.executor_pod_uid || typed.token_audience != EAD_TOKEN_AUDIENCE {
+        return Err(WireError(
+            "credential unseal requires executor Pod UID equality and the approved EAD audience"
+                .to_owned(),
+        ));
+    }
+    parse_canonical_rfc3339_instant(&typed.token_expires_at)?;
     let admission = &lease["executorEpochAdmissionPosition"];
     let issued = &lease["issuedPosition"];
     let consume = &lease["consumePosition"];
@@ -1527,14 +1822,17 @@ pub fn verify_credential_unseal_lease(
     token_response: &VerifiedTokenRequestResponse,
 ) -> Result<VerifiedCredentialUnsealLease, WireError> {
     validate_credential_unseal_lifecycle(lease)?;
-    if lease["tokenPodUid"] != lease["executorPodUid"]
-        || lease["tokenAudience"] != EAD_TOKEN_AUDIENCE
-        || lease["tokenResponseSha256"] != token_response.token_response_sha256
-        || lease["tokenAudience"] != token_response.audience
-        || lease["tokenPodUid"] != token_response.pod_uid
-        || lease["tokenExpiresAt"] != token_response.expires_at
-        || token_response.request_uid.is_empty()
-        || token_response.request_resource_version.is_empty()
+    let typed = serde_json::from_value::<CredentialUnsealLeasePayload>(lease.clone())
+        .map_err(|error| WireError(format!("credential unseal typed parsing failed: {error}")))?;
+    let response = &token_response.authority;
+    if typed.token_pod_uid != typed.executor_pod_uid
+        || typed.token_audience != EAD_TOKEN_AUDIENCE
+        || typed.token_response_sha256 != response.token_response_sha256
+        || typed.token_audience != response.audience
+        || typed.token_pod_uid != response.pod_uid
+        || typed.token_expires_at != response.expires_at
+        || response.request_uid.is_empty()
+        || response.request_resource_version.is_empty()
     {
         return Err(WireError(
             "credential unseal requires exact opaque verified TokenRequest response authority"
@@ -1812,21 +2110,12 @@ mod authority_tests {
             },
             spawn_lifecycle,
             enrollment,
-            token_review: VerifiedServiceAccountTokenReview {
-                token_sha256: "a".repeat(64),
-                audience: GENERATION_GRANT_TOKEN_AUDIENCE.to_owned(),
-                pod_uid: "pod-1".to_owned(),
-                namespace: "chaos-system".to_owned(),
-                service_account_name: "stackd".to_owned(),
-                container_name: "stackd".to_owned(),
-                expires_at: "2026-07-12T01:00:00Z".to_owned(),
-                reviewed_at: "2026-07-12T00:00:00Z".to_owned(),
-                valid_at_review: true,
-                freshness_verified: true,
-                observed_before_expiry: true,
-                review_uid: "review-1".to_owned(),
-                review_resource_version: "42".to_owned(),
-            },
+            token_review: verify_service_account_token_review_authority(&json!({
+                "tokenSha256":"a".repeat(64),"audience":GENERATION_GRANT_TOKEN_AUDIENCE,
+                "podUid":"pod-1","namespace":"chaos-system","serviceAccountName":"stackd","containerName":"stackd",
+                "expiresAt":"2026-07-12T01:00:00Z","reviewUid":"review-1","reviewResourceVersion":"42",
+                "reviewedAt":"2026-07-12T00:00:00Z","validAtReview":true,"freshnessVerified":true,"observedBeforeExpiry":true
+            })).expect("valid TokenReview authority"),
             consume_context: VerifiedSpawnConsumeContext {
                 clock_id: "linux-boottime".to_owned(),
                 boot_id: "boot".to_owned(),
@@ -1879,21 +2168,12 @@ mod authority_tests {
             &keyring,
         )
         .expect("verify shared request");
-        let review = VerifiedServiceAccountTokenReview {
-            token_sha256: "a".repeat(64),
-            audience: GENERATION_GRANT_TOKEN_AUDIENCE.to_owned(),
-            pod_uid: "pod-1".to_owned(),
-            namespace: "chaos-system".to_owned(),
-            service_account_name: "stackd".to_owned(),
-            container_name: "stackd".to_owned(),
-            expires_at: "2026-07-12T01:00:00Z".to_owned(),
-            reviewed_at: "2026-07-12T00:00:00Z".to_owned(),
-            valid_at_review: true,
-            freshness_verified: true,
-            observed_before_expiry: true,
-            review_uid: "review-1".to_owned(),
-            review_resource_version: "42".to_owned(),
-        };
+        let review = verify_service_account_token_review_authority(&json!({
+            "tokenSha256":"a".repeat(64),"audience":GENERATION_GRANT_TOKEN_AUDIENCE,
+            "podUid":"pod-1","namespace":"chaos-system","serviceAccountName":"stackd","containerName":"stackd",
+            "expiresAt":"2026-07-12T01:00:00Z","reviewUid":"review-1","reviewResourceVersion":"42",
+            "reviewedAt":"2026-07-12T00:00:00Z","validAtReview":true,"freshnessVerified":true,"observedBeforeExpiry":true
+        })).expect("valid TokenReview authority");
         let request = verify_grant_request(&request, &review).expect("shared request authority");
         let response = parse_signed_envelope(
             &std::fs::read(fixture_path(
@@ -1977,14 +2257,11 @@ mod authority_tests {
         consumed_held["receiveGateState"] = json!("Held");
         consumed_held["releasePosition"] = Value::Null;
         validate_credential_unseal_lifecycle(&consumed_held).expect("Consumed+Held ordering");
-        let mut authority = VerifiedTokenRequestResponse {
-            token_response_sha256: digest.clone(),
-            audience: EAD_TOKEN_AUDIENCE.to_owned(),
-            pod_uid: "pod-1".to_owned(),
-            expires_at: "2026-07-12T01:00:00Z".to_owned(),
-            request_uid: "request-1".to_owned(),
-            request_resource_version: "7".to_owned(),
-        };
+        let mut authority = verify_token_request_response_authority(&json!({
+            "tokenResponseSha256":digest,"audience":EAD_TOKEN_AUDIENCE,"podUid":"pod-1",
+            "expiresAt":"2026-07-12T01:00:00Z","requestUid":"request-1","requestResourceVersion":"7"
+        }))
+        .expect("valid TokenRequest response authority");
         for invalid in [
             {
                 let mut value = lease.clone();
@@ -2076,7 +2353,7 @@ mod authority_tests {
             wrong_decision.durable_decision_position = final_position;
             assert!(verify_campaign_ead(&credential, &wrong_decision).is_err());
         }
-        authority.pod_uid = "other".to_owned();
+        authority.authority.pod_uid = "other".to_owned();
         assert!(verify_credential_unseal_lease(&lease, &authority).is_err());
         let mut wrong_pod = lease.clone();
         wrong_pod["tokenPodUid"] = json!("other");
@@ -2090,18 +2367,18 @@ mod authority_tests {
             parse_signed_envelope(&fixture.request_bytes, &fixture.keyring).expect("request");
         verify_grant_request(&request, &fixture.token_review)
             .expect("verified TokenReview request");
-        fixture.token_review.pod_uid = "other-pod".to_owned();
+        fixture.token_review.authority.pod_uid = "other-pod".to_owned();
         assert!(verify_grant_request(&request, &fixture.token_review).is_err());
-        fixture.token_review.pod_uid = "pod-1".to_owned();
-        fixture.token_review.valid_at_review = false;
+        fixture.token_review.authority.pod_uid = "pod-1".to_owned();
+        fixture.token_review.authority.valid_at_review = false;
         assert!(verify_grant_request(&request, &fixture.token_review).is_err());
-        fixture.token_review.valid_at_review = true;
-        fixture.token_review.freshness_verified = false;
+        fixture.token_review.authority.valid_at_review = true;
+        fixture.token_review.authority.freshness_verified = false;
         assert!(verify_grant_request(&request, &fixture.token_review).is_err());
-        fixture.token_review.freshness_verified = true;
-        fixture.token_review.observed_before_expiry = false;
+        fixture.token_review.authority.freshness_verified = true;
+        fixture.token_review.authority.observed_before_expiry = false;
         assert!(verify_grant_request(&request, &fixture.token_review).is_err());
-        fixture.token_review.observed_before_expiry = true;
+        fixture.token_review.authority.observed_before_expiry = true;
         let verified_spawn =
             parse_signed_envelope(&fixture.spawn_bytes, &fixture.keyring).expect("spawn");
         validate_spawn_lease_eligibility(
@@ -2114,7 +2391,7 @@ mod authority_tests {
         .expect("eligible");
 
         let spawn_payload = match verified_spawn.payload() {
-            ValidatedPayload::SpawnLease(value) => value.clone(),
+            ValidatedPayload::SpawnLease(payload) => serde_json::to_value(payload).unwrap(),
             _ => unreachable!(),
         };
         for invalid in [
@@ -2182,22 +2459,23 @@ mod authority_tests {
                 &fixture.host_key,
                 &payload,
             );
-            let spawn = parse_signed_envelope(&bytes, &fixture.keyring)
-                .expect("schema-valid freshness adverse");
-            let mut lifecycle = VerifiedSpawnLifecycle {
-                value: fixture.spawn_lifecycle.value.clone(),
-            };
-            lifecycle.value["signedSpawnLeaseSha256"] = json!(hex::encode(Sha256::digest(&bytes)));
-            assert!(
-                validate_spawn_lease_eligibility(
-                    &grant(&fixture),
-                    &spawn,
-                    &lifecycle,
-                    &fixture.enrollment,
-                    &fixture.consume_context,
-                )
-                .is_err()
-            );
+            if let Ok(spawn) = parse_signed_envelope(&bytes, &fixture.keyring) {
+                let mut lifecycle = VerifiedSpawnLifecycle {
+                    value: fixture.spawn_lifecycle.value.clone(),
+                };
+                lifecycle.value["signedSpawnLeaseSha256"] =
+                    json!(hex::encode(Sha256::digest(&bytes)));
+                assert!(
+                    validate_spawn_lease_eligibility(
+                        &grant(&fixture),
+                        &spawn,
+                        &lifecycle,
+                        &fixture.enrollment,
+                        &fixture.consume_context,
+                    )
+                    .is_err()
+                );
+            }
         }
         fixture.consume_context.consume_position = position(4);
         assert!(
@@ -2335,6 +2613,155 @@ mod authority_tests {
                 )
                 .is_err()
             );
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct AuthorityParityCorpus {
+        rfc3339_policy: String,
+        token_review: TokenReviewCorpus,
+        credential_unseal: CredentialCorpus,
+        spawn_lease: SpawnCorpus,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct TokenReviewCorpus {
+        request_envelope: String,
+        base: Value,
+        vectors: Vec<AuthorityVector>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CredentialCorpus {
+        base_lease: Value,
+        base_response: Value,
+        vectors: Vec<AuthorityVector>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct SpawnCorpus {
+        base_envelope: String,
+        vectors: Vec<AuthorityVector>,
+    }
+
+    #[derive(Deserialize)]
+    struct AuthorityVector {
+        name: String,
+        accepted: bool,
+        mutations: Vec<AuthorityMutation>,
+    }
+
+    #[derive(Deserialize)]
+    struct AuthorityMutation {
+        op: String,
+        path: Vec<String>,
+        value: Option<Value>,
+        target: Option<String>,
+    }
+
+    fn apply_authority_mutation(value: &mut Value, mutation: &AuthorityMutation) {
+        let (field, parents) = mutation.path.split_last().expect("nonempty mutation path");
+        let mut parent = value;
+        for segment in parents {
+            parent = parent
+                .as_object_mut()
+                .and_then(|object| object.get_mut(segment))
+                .expect("mutation parent exists");
+        }
+        let object = parent.as_object_mut().expect("mutation parent is object");
+        if mutation.op == "remove" {
+            object.remove(field);
+        } else {
+            object.insert(
+                field.clone(),
+                mutation.value.clone().expect("set mutation value"),
+            );
+        }
+    }
+
+    #[test]
+    fn shared_authority_parity_corpus_runs_real_rust_validators() {
+        let fixture_path = |name: &str| {
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/chaos-wire")
+                .join(name)
+        };
+        let corpus: AuthorityParityCorpus = serde_json::from_slice(
+            &std::fs::read(fixture_path("authority-parity.v1.json")).expect("authority corpus"),
+        )
+        .expect("parse authority corpus");
+        assert_eq!(corpus.rfc3339_policy, CANONICAL_RFC3339_GRAMMAR);
+        let keyring: TrustedKeyring = serde_json::from_slice(
+            &std::fs::read(fixture_path("trusted-keyring.valid.json")).expect("shared keyring"),
+        )
+        .expect("parse shared keyring");
+        let request = parse_signed_envelope(
+            &std::fs::read(fixture_path(&corpus.token_review.request_envelope))
+                .expect("shared request"),
+            &keyring,
+        )
+        .expect("real signed grant request");
+        for vector in &corpus.token_review.vectors {
+            let mut review = corpus.token_review.base.clone();
+            for mutation in &vector.mutations {
+                apply_authority_mutation(&mut review, mutation);
+            }
+            let accepted = verify_service_account_token_review_authority(&review)
+                .and_then(|authority| verify_grant_request(&request, &authority).map(|_| ()))
+                .is_ok();
+            assert_eq!(accepted, vector.accepted, "{}", vector.name);
+        }
+
+        for vector in &corpus.credential_unseal.vectors {
+            let mut lease = corpus.credential_unseal.base_lease.clone();
+            let mut response = corpus.credential_unseal.base_response.clone();
+            for mutation in &vector.mutations {
+                apply_authority_mutation(
+                    if mutation.target.as_deref() == Some("response") {
+                        &mut response
+                    } else {
+                        &mut lease
+                    },
+                    mutation,
+                );
+            }
+            let accepted = verify_token_request_response_authority(&response)
+                .and_then(|authority| {
+                    verify_credential_unseal_lease(&lease, &authority).map(|_| ())
+                })
+                .is_ok();
+            assert_eq!(accepted, vector.accepted, "{}", vector.name);
+        }
+
+        let source: SignedControlEnvelope = serde_json::from_slice(
+            &std::fs::read(fixture_path(&corpus.spawn_lease.base_envelope))
+                .expect("shared spawn envelope"),
+        )
+        .expect("parse shared spawn envelope");
+        let base_payload: Value = serde_json::from_slice(
+            &BASE64
+                .decode(source.payload_base64)
+                .expect("decode shared spawn payload"),
+        )
+        .expect("parse shared spawn payload");
+        let host_key = SigningKey::from_bytes(
+            &hex::decode("c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7")
+                .expect("fixture seed")
+                .try_into()
+                .expect("32-byte fixture seed"),
+        );
+        for vector in &corpus.spawn_lease.vectors {
+            let mut payload = base_payload.clone();
+            for mutation in &vector.mutations {
+                apply_authority_mutation(&mut payload, mutation);
+            }
+            let bytes = sign_envelope(PayloadType::SpawnLease, "host-rfc8032", &host_key, &payload);
+            let accepted = parse_signed_envelope(&bytes, &keyring).is_ok();
+            assert_eq!(accepted, vector.accepted, "{}", vector.name);
         }
     }
 }
