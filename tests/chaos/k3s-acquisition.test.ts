@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 
 import {
   downloadAndVerifyAndPublishK3sBinary,
+  readChecksumRecord,
   verifyAndPublishK3sBinary,
   verifyOfficialK3sChecksumRecord,
   type K3sNetworkDownloadOptions,
@@ -95,10 +96,42 @@ describe("pinned k3s acquisition", () => {
     writeFileSync(source, Buffer.from("mutated\n"), { mode: 0o700 });
     await expect(verifyAndPublishK3sBinary(source, join(directory, "mutated-output"), pin, checksum)).rejects.toThrow("SHA-256 mismatch");
 
-    const symlink = join(directory, "source-link");
-    symlinkSync(source, symlink);
-    await expect(verifyAndPublishK3sBinary(symlink, join(directory, "link-output"), pin, checksum)).rejects.toThrow("non-symlink");
     await expect(verifyAndPublishK3sBinary(output, output, pin, checksum)).rejects.toThrow();
+  });
+
+  test("rejects symlinked local binary and checksum inputs without following them", async () => {
+    const directory = root();
+    const source = join(directory, "k3s.source");
+    const checksumPath = join(directory, "sha256sum-amd64.txt");
+    const output = join(directory, "k3s");
+    const bytes = Buffer.from("fixture k3s binary\n");
+    const pin = pinFor(bytes);
+    writeFileSync(source, bytes, { mode: 0o700 });
+    writeFileSync(checksumPath, checksumRecord(pin));
+    const sourceLink = join(directory, "source-link");
+    const checksumLink = join(directory, "checksum-link");
+    symlinkSync(source, sourceLink);
+    symlinkSync(checksumPath, checksumLink);
+
+    await expect(verifyAndPublishK3sBinary(sourceLink, output, pin, checksumRecord(pin))).rejects.toThrow("non-symlink");
+    await expect(readChecksumRecord(checksumLink)).rejects.toThrow("non-symlink");
+    expect(existsSync(output)).toBe(false);
+    expect(k3sTemporaryEntries(directory)).toEqual([]);
+  });
+
+  test("rejects source metadata and size drift before publication", async () => {
+    const directory = root();
+    const source = join(directory, "k3s.source");
+    const output = join(directory, "k3s");
+    const bytes = Buffer.alloc(2 * 1024 * 1024, "a");
+    writeFileSync(source, bytes, { mode: 0o700 });
+    const pin = pinFor(bytes, bytes.byteLength + 1);
+    const verification = verifyAndPublishK3sBinary(source, output, pin, checksumRecord(pin));
+    appendFileSync(source, "!");
+
+    await expect(verification).rejects.toThrow("metadata changed");
+    expect(existsSync(output)).toBe(false);
+    expect(k3sTemporaryEntries(directory)).toEqual([]);
   });
 
   test("rejects a local source above its reviewed maxBytes policy", async () => {

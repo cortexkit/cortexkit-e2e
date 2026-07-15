@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
+  constants as fsConstants,
   createReadStream,
   createWriteStream,
   fstatSync,
   linkSync,
-  lstatSync,
   openSync,
   readSync,
   unlinkSync,
@@ -124,6 +124,85 @@ function temporaryPath(output: string, prefix: string): string {
   return resolve(dirname(output), `.${prefix}-${randomUUID()}.tmp`);
 }
 
+interface StableLocalFileMetadata {
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+}
+
+interface StableLocalFile {
+  path: string;
+  descriptor: number;
+  metadata: StableLocalFileMetadata;
+}
+
+function stableLocalFileMetadata(stats: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }): StableLocalFileMetadata {
+  return {
+    dev: stats.dev,
+    ino: stats.ino,
+    size: stats.size,
+    mtimeNs: stats.mtimeNs,
+    ctimeNs: stats.ctimeNs,
+  };
+}
+
+function openStableLocalFile(path: string, maxBytes: number, label: string): StableLocalFile {
+  const source = resolve(path);
+  let descriptor: number;
+  try {
+    descriptor = openSync(source, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ELOOP") throw new Error(`${label} must be a regular non-symlink file`);
+    throw error;
+  }
+  try {
+    const stats = fstatSync(descriptor, { bigint: true });
+    if (!stats.isFile()) throw new Error(`${label} must be a regular file`);
+    const metadata = stableLocalFileMetadata(stats);
+    if (metadata.size > BigInt(maxBytes)) throw new Error(`${label} exceeds its ${maxBytes}-byte maxBytes policy`);
+    return { path: source, descriptor, metadata };
+  } catch (error) {
+    closeSync(descriptor);
+    throw error;
+  }
+}
+
+function assertStableLocalFileMetadata(expected: StableLocalFileMetadata, observed: StableLocalFileMetadata, label: string): void {
+  const fields = ["dev", "ino", "size", "mtimeNs", "ctimeNs"] as const;
+  if (fields.some((field) => expected[field] !== observed[field])) throw new Error(`${label} metadata changed while it was being verified`);
+}
+
+async function consumeStableLocalFile<T>(
+  path: string,
+  maxBytes: number,
+  label: string,
+  consume: (source: StableLocalFile) => T | Promise<T>,
+): Promise<T> {
+  const source = openStableLocalFile(path, maxBytes, label);
+  let result: T | undefined;
+  let operationError: unknown;
+  try {
+    result = await consume(source);
+  } catch (error) {
+    operationError = error;
+  }
+  let driftError: unknown;
+  try {
+    const after = fstatSync(source.descriptor, { bigint: true });
+    if (!after.isFile()) throw new Error(`${label} opened descriptor stopped being a regular file`);
+    assertStableLocalFileMetadata(source.metadata, stableLocalFileMetadata(after), label);
+  } catch (error) {
+    driftError = error;
+  } finally {
+    closeSync(source.descriptor);
+  }
+  if (driftError !== undefined) throw driftError;
+  if (operationError !== undefined) throw operationError;
+  return result!;
+}
+
 function openExclusiveRegularTemporary(path: string): number {
   const descriptor = openSync(path, "wx", 0o700);
   try {
@@ -221,29 +300,31 @@ export async function verifyAndPublishK3sBinary(
 ): Promise<void> {
   const maxBytes = requiredMaxBytes(pin);
   verifyOfficialK3sChecksumRecord(officialChecksumRecord, pin);
-  const source = resolve(sourcePath);
-  const sourceStat = lstatSync(source);
-  if (!sourceStat.isFile() || sourceStat.isSymbolicLink()) throw new Error("k3s source must be a regular non-symlink file");
-  if (sourceStat.size > maxBytes) throw new Error(`k3s source exceeds its ${maxBytes}-byte maxBytes policy`);
-
   const output = resolve(outputPath);
   const temporary = temporaryPath(output, "k3s-verified");
-  const hash = createHash("sha256");
-  let copiedBytes = 0;
-  const hashingStream = new Transform({
-    transform(chunk: Buffer, _encoding, callback) {
-      try {
-        copiedBytes = nextBoundedByteCount(copiedBytes, chunk, maxBytes, "k3s source");
-        hash.update(chunk);
-        callback(null, chunk);
-      } catch (error) {
-        callback(asError(error));
-      }
-    },
-  });
   try {
-    await pipeline(createReadStream(source), hashingStream, createWriteStream(temporary, { flags: "wx", mode: 0o700 }));
-    const observed = hash.digest("hex");
+    const observed = await consumeStableLocalFile(sourcePath, maxBytes, "k3s source", async (source) => {
+      const hash = createHash("sha256");
+      let copiedBytes = 0;
+      const hashingStream = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          try {
+            copiedBytes = nextBoundedByteCount(copiedBytes, chunk, maxBytes, "k3s source");
+            hash.update(chunk);
+            callback(null, chunk);
+          } catch (error) {
+            callback(asError(error));
+          }
+        },
+      });
+      // Supplying the descriptor makes createReadStream read the checked file without reopening its path.
+      await pipeline(
+        createReadStream(source.path, { fd: source.descriptor, autoClose: false }),
+        hashingStream,
+        createWriteStream(temporary, { flags: "wx", mode: 0o700 }),
+      );
+      return hash.digest("hex");
+    });
     if (observed !== pin.sha256) throw new Error(`k3s binary SHA-256 mismatch: expected ${pin.sha256}, observed ${observed}`);
     linkSync(temporary, output);
   } finally {
@@ -289,25 +370,18 @@ export async function downloadAndVerifyAndPublishK3sBinary(
   }
 }
 
-export function readChecksumRecord(path: string): string {
-  const source = resolve(path);
-  const sourceStat = lstatSync(source);
-  if (!sourceStat.isFile() || sourceStat.isSymbolicLink()) throw new Error("k3s checksum source must be a regular non-symlink file");
-  if (sourceStat.size > MAX_K3S_CHECKSUM_BYTES) throw new Error(`k3s checksum source exceeds its ${MAX_K3S_CHECKSUM_BYTES}-byte limit`);
-  const descriptor = openSync(source, "r");
-  const chunks: Buffer[] = [];
-  let total = 0;
-  try {
-    if (!fstatSync(descriptor).isFile()) throw new Error("k3s checksum source must be a regular file");
-    const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, MAX_K3S_CHECKSUM_BYTES + 1));
-    for (;;) {
-      const read = readSync(descriptor, chunk, 0, Math.min(chunk.byteLength, MAX_K3S_CHECKSUM_BYTES - total + 1), null);
-      if (read === 0) break;
+export async function readChecksumRecord(path: string): Promise<string> {
+  return consumeStableLocalFile(path, MAX_K3S_CHECKSUM_BYTES, "k3s checksum source", (source) => {
+    const expectedSize = Number(source.metadata.size);
+    const chunk = Buffer.allocUnsafe(Math.max(1, Math.min(64 * 1024, expectedSize)));
+    const chunks: Buffer[] = [];
+    let total = 0;
+    while (total < expectedSize) {
+      const read = readSync(source.descriptor, chunk, 0, Math.min(chunk.byteLength, expectedSize - total), null);
+      if (read === 0) throw new Error("k3s checksum source has a short read");
       total = nextBoundedByteCount(total, chunk.subarray(0, read), MAX_K3S_CHECKSUM_BYTES, "k3s checksum source");
       chunks.push(Buffer.from(chunk.subarray(0, read)));
     }
-  } finally {
-    closeSync(descriptor);
-  }
-  return Buffer.concat(chunks, total).toString("utf8");
+    return Buffer.concat(chunks, total).toString("utf8");
+  });
 }

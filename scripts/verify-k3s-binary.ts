@@ -25,6 +25,6 @@ if (network) {
 } else {
   const checksumPath = argument("--checksum-file");
   if (sourcePath === undefined || checksumPath === undefined) throw new Error("local verification requires --source and --checksum-file");
-  await verifyAndPublishK3sBinary(sourcePath, outputPath, pin, readChecksumRecord(checksumPath));
+  await verifyAndPublishK3sBinary(sourcePath, outputPath, pin, await readChecksumRecord(checksumPath));
 }
 console.log(`verified k3s binary published at ${resolve(outputPath)}`);
