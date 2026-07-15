@@ -31,7 +31,10 @@ test("local C03 template validates its ordering references and honest unknown-he
   for (const ordering of spec.orderings ?? []) {
     expect(assertionIds.has(ordering.beforeAssertionId)).toBe(true);
     expect(assertionIds.has(ordering.afterAssertionId)).toBe(true);
+    expect(ordering.authority?.sourceId).toBe("causal-order");
+    expect(spec.assertions.some((assertion) => assertion.id === `causal-${ordering.id}`)).toBe(true);
   }
+  expect(spec.sources).toContainEqual({ id: "causal-order", path: "causal-order.jsonl", format: "jsonl" });
 
   const supervisorHealthClauses = spec.assertions
     .filter((assertion) => assertion.sourceId === "supervisor")

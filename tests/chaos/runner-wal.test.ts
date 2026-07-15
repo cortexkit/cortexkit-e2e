@@ -1,10 +1,15 @@
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 
-import { decodeRunnerWal, summarizeRunnerWal } from "../../src/chaos/runner-wal.js";
+import {
+  decodeRunnerWal,
+  MAX_RUNNER_WAL_BYTES,
+  MAX_RUNNER_WAL_FRAMES,
+  MAX_RUNNER_WAL_PAYLOAD_BYTES,
+  summarizeRunnerWal,
+} from "../../src/chaos/runner-wal.js";
 
-function frame(seq: bigint, fence: bigint, record: Record<string, unknown>): Buffer {
-  const payload = Buffer.from(JSON.stringify(record));
+function framePayload(seq: bigint, fence: bigint, payload: Buffer): Buffer {
   const header = Buffer.alloc(53);
   header.writeUInt32LE(payload.length, 0);
   header[4] = 1;
@@ -20,23 +25,46 @@ function frame(seq: bigint, fence: bigint, record: Record<string, unknown>): Buf
   return Buffer.concat([header, payload]);
 }
 
+function frame(seq: bigint, fence: bigint, record: Record<string, unknown>): Buffer {
+  return framePayload(seq, fence, Buffer.from(JSON.stringify(record)));
+}
+
+function settled(runId = "run-1"): Buffer {
+  return Buffer.concat([
+    frame(1n, 7n, { type: "run_started", run_id: runId }),
+    frame(2n, 7n, { type: "model_step_finished", run_id: runId }),
+    frame(3n, 7n, { type: "run_finished", run_id: runId, reason: "completed" }),
+  ]);
+}
+
 describe("runner WAL decoder", () => {
-  test("verifies frames and derives run cardinality", () => {
-    const bytes = Buffer.concat([
-      frame(1n, 7n, { type: "run_started", run_id: "run-1" }),
-      frame(2n, 7n, { type: "model_step_finished" }),
-      frame(3n, 7n, { type: "run_finished", reason: "completed" }),
-    ]);
+  test("verifies frames and derives one same-run settlement", () => {
+    const bytes = settled();
     expect(decodeRunnerWal(bytes)).toHaveLength(3);
     expect(summarizeRunnerWal(bytes)).toMatchObject({
       frameCount: 3,
       firstSeq: "1",
       lastSeq: "3",
+      fence: "7",
       runStartedCount: 1,
       runFinishedCount: 1,
       runIds: ["run-1"],
       runFinishReasons: ["completed"],
     });
+  });
+
+  test("accepts an explicitly active lifecycle without a finish", () => {
+    const bytes = Buffer.concat([
+      frame(1n, 7n, { type: "run_started", run_id: "run-1" }),
+      frame(2n, 7n, { type: "model_step_started", run_id: "run-1" }),
+    ]);
+    expect(summarizeRunnerWal(bytes, "active")).toMatchObject({
+      runStartedCount: 1,
+      runFinishedCount: 0,
+      runIds: ["run-1"],
+      runFinishReasons: [],
+    });
+    expect(() => summarizeRunnerWal(bytes)).toThrow("settled WAL must contain exactly one run_finished");
   });
 
   test("rejects a corrupt payload and a torn tail", () => {
@@ -45,5 +73,89 @@ describe("runner WAL decoder", () => {
     corrupt[corrupt.length - 1] = corrupt[corrupt.length - 1]! ^ 1;
     expect(() => decodeRunnerWal(corrupt)).toThrow("digest mismatch");
     expect(() => decodeRunnerWal(bytes.subarray(0, bytes.length - 1))).toThrow("torn WAL payload");
+  });
+
+  test("rejects total, per-payload, and frame-count max plus one", () => {
+    expect(() => decodeRunnerWal(Buffer.alloc(MAX_RUNNER_WAL_BYTES + 1))).toThrow("WAL size");
+
+    const oversizedHeader = Buffer.alloc(53);
+    oversizedHeader.writeUInt32LE(MAX_RUNNER_WAL_PAYLOAD_BYTES + 1, 0);
+    oversizedHeader[4] = 1;
+    expect(() => decodeRunnerWal(oversizedHeader)).toThrow("WAL payload length");
+
+    const frames = Array.from({ length: MAX_RUNNER_WAL_FRAMES + 1 }, (_, index) =>
+      frame(BigInt(index + 1), 7n, { type: "event" }),
+    );
+    expect(() => decodeRunnerWal(Buffer.concat(frames))).toThrow("WAL frame count exceeds");
+  });
+
+  test("rejects malformed UTF-8 before JSON parsing", () => {
+    expect(() => decodeRunnerWal(framePayload(1n, 7n, Buffer.from([0x7b, 0x22, 0xc3, 0x28, 0x22, 0x7d])))).toThrow(
+      "not valid UTF-8",
+    );
+  });
+
+  test("rejects non-contiguous, duplicate, reordered, and mixed-fence frames", () => {
+    expect(() => decodeRunnerWal(Buffer.concat([
+      frame(1n, 7n, { type: "event" }),
+      frame(3n, 7n, { type: "event" }),
+    ]))).toThrow("expected 2");
+    expect(() => decodeRunnerWal(Buffer.concat([
+      frame(1n, 7n, { type: "event" }),
+      frame(1n, 7n, { type: "event" }),
+    ]))).toThrow("expected 2");
+    expect(() => decodeRunnerWal(Buffer.concat([
+      frame(2n, 7n, { type: "event" }),
+      frame(1n, 7n, { type: "event" }),
+    ]))).toThrow("expected 1");
+    expect(() => decodeRunnerWal(Buffer.concat([
+      frame(1n, 7n, { type: "event" }),
+      frame(2n, 8n, { type: "event" }),
+    ]))).toThrow("WAL fence changed");
+  });
+
+  test("rejects missing lifecycle IDs and malformed settlement fields", () => {
+    expect(() => summarizeRunnerWal(frame(1n, 7n, { type: "run_started" }), "active")).toThrow("invalid run_id");
+    expect(() => summarizeRunnerWal(Buffer.concat([
+      frame(1n, 7n, { type: "run_started", run_id: "run-1" }),
+      frame(2n, 7n, { type: "run_finished", reason: "completed" }),
+    ]))).toThrow("invalid run_id");
+    expect(() => summarizeRunnerWal(Buffer.concat([
+      frame(1n, 7n, { type: "run_started", run_id: " run-1" }),
+      frame(2n, 7n, { type: "run_finished", run_id: " run-1", reason: "completed" }),
+    ]))).toThrow("invalid run_id");
+    expect(() => decodeRunnerWal(frame(1n, 7n, { type: 42 }))).toThrow("invalid type");
+  });
+
+  test("rejects an unrelated finish before any start", () => {
+    expect(() => summarizeRunnerWal(frame(1n, 7n, {
+      type: "run_finished",
+      run_id: "run-2",
+      reason: "completed",
+    }))).toThrow("run_finished precedes run_started");
+  });
+
+  test("rejects duplicate lifecycle records and post-finish lifecycle records", () => {
+    expect(() => summarizeRunnerWal(Buffer.concat([
+      frame(1n, 7n, { type: "run_started", run_id: "run-1" }),
+      frame(2n, 7n, { type: "run_started", run_id: "run-1" }),
+      frame(3n, 7n, { type: "run_finished", run_id: "run-1", reason: "completed" }),
+    ]))).toThrow("more than one run_started");
+    expect(() => summarizeRunnerWal(Buffer.concat([
+      settled(),
+      frame(4n, 7n, { type: "run_finished", run_id: "run-1", reason: "completed" }),
+    ]))).toThrow("post-finish lifecycle");
+  });
+
+  test("rejects mixed runs and an unrelated finish", () => {
+    expect(() => summarizeRunnerWal(Buffer.concat([
+      frame(1n, 7n, { type: "run_started", run_id: "run-1" }),
+      frame(2n, 7n, { type: "model_step_finished", run_id: "run-2" }),
+      frame(3n, 7n, { type: "run_finished", run_id: "run-1", reason: "completed" }),
+    ]))).toThrow("mixes run IDs");
+    expect(() => summarizeRunnerWal(Buffer.concat([
+      frame(1n, 7n, { type: "run_started", run_id: "run-1" }),
+      frame(2n, 7n, { type: "run_finished", run_id: "run-2", reason: "completed" }),
+    ]))).toThrow("does not match started run");
   });
 });

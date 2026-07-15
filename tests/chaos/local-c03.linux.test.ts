@@ -2,11 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import {
   closeSync,
+  constants,
   existsSync,
+  fstatSync,
   fsyncSync,
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   readdirSync,
   statSync,
 } from "node:fs";
@@ -14,10 +17,19 @@ import { join, relative } from "node:path";
 
 import { aftBin, binExists, ckBin, brocaContract, subcCoreBin } from "../../src/bin.js";
 import { ChaosAimock } from "../../src/chaos/aimock.js";
-import { DurableJournal, fileSha256, sha256, writeDurableBytes, writeDurableJson, type JsonRecord } from "../../src/chaos/durable.js";
+import {
+  canonicalJson,
+  DurableJournal,
+  fileSha256,
+  sha256,
+  writeDurableBytes,
+  writeDurableJson,
+  type JournalRecord,
+  type JsonRecord,
+} from "../../src/chaos/durable.js";
 import { ChaosEvidence } from "../../src/chaos/evidence.js";
 import { InjectionGuard } from "../../src/chaos/injection-guard.js";
-import { summarizeRunnerWal } from "../../src/chaos/runner-wal.js";
+import { MAX_RUNNER_WAL_BYTES, summarizeRunnerWal } from "../../src/chaos/runner-wal.js";
 import {
   freezeProcessTree,
   isTerminalProcessState,
@@ -75,8 +87,27 @@ const enabled = process.platform === "linux" && process.env.CKE2E_CHAOS === "1";
 const available = enabled && required.every(binExists);
 const budgetMs = 120_000;
 
-function recordProcess(journal: DurableJournal, role: string, identity: ProcessIdentity): void {
-  journal.append("ProcessSnapshot", { role, identity });
+function recordProcess(journal: DurableJournal, role: string, identity: ProcessIdentity): JournalRecord {
+  return journal.append("ProcessSnapshot", { role, identity });
+}
+
+function causalPosition(sourceId: string, record: JournalRecord): JsonRecord {
+  return { sourceId, ordinal: record.seq, digest: sha256(canonicalJson(record)) };
+}
+
+function recordCausalOrder(
+  journal: DurableJournal,
+  orderingId: string,
+  beforeSourceId: string,
+  before: JournalRecord,
+  afterSourceId: string,
+  after: JournalRecord,
+): void {
+  journal.append("CausalOrder", {
+    orderingId,
+    before: causalPosition(beforeSourceId, before),
+    after: causalPosition(afterSourceId, after),
+  });
 }
 
 function recordDeath(journal: DurableJournal, role: string, proof: ProcessDeathProof): void {
@@ -111,6 +142,65 @@ async function waitForWal(root: string, timeoutMs: number): Promise<string> {
   throw new Error(`one nonempty WAL did not appear under ${root} within ${timeoutMs}ms`);
 }
 
+interface StableWalMetadata {
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  mode: bigint;
+  nlink: bigint;
+}
+
+function stableWalMetadata(fd: number, wal: string): StableWalMetadata {
+  const stat = fstatSync(fd, { bigint: true });
+  if (!stat.isFile()) throw new Error(`session WAL is not a regular file: ${wal}`);
+  return {
+    dev: stat.dev,
+    ino: stat.ino,
+    size: stat.size,
+    mtimeNs: stat.mtimeNs,
+    ctimeNs: stat.ctimeNs,
+    mode: stat.mode,
+    nlink: stat.nlink,
+  };
+}
+
+function sameWalMetadata(left: StableWalMetadata, right: StableWalMetadata): boolean {
+  return (
+    left.dev === right.dev &&
+    left.ino === right.ino &&
+    left.size === right.size &&
+    left.mtimeNs === right.mtimeNs &&
+    left.ctimeNs === right.ctimeNs &&
+    left.mode === right.mode &&
+    left.nlink === right.nlink
+  );
+}
+
+function readStableWalSnapshot(wal: string): Buffer {
+  const fd = openSync(wal, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const before = stableWalMetadata(fd, wal);
+    if (before.size > BigInt(MAX_RUNNER_WAL_BYTES)) {
+      throw new Error(`session WAL size ${before.size} exceeds ${MAX_RUNNER_WAL_BYTES}`);
+    }
+    fsyncSync(fd);
+    const bytes = Buffer.alloc(Number(before.size));
+    let offset = 0;
+    while (offset < bytes.byteLength) {
+      const count = readSync(fd, bytes, offset, bytes.byteLength - offset, offset);
+      if (count === 0) throw new Error(`session WAL ended during snapshot: ${wal}`);
+      offset += count;
+    }
+    const after = stableWalMetadata(fd, wal);
+    if (!sameWalMetadata(before, after)) throw new Error(`session WAL changed during snapshot: ${wal}`);
+    return bytes;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 async function snapshotWal(
   specimenRoot: string,
   journal: DurableJournal,
@@ -118,14 +208,8 @@ async function snapshotWal(
   phase: "pre-fault" | "guard-cut" | "post-heal",
 ): Promise<JsonRecord> {
   const wal = await waitForWal(walRoot, 5_000);
-  const fd = openSync(wal, "r+");
-  try {
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
+  const bytes = readStableWalSnapshot(wal);
   const destination = join(specimenRoot, "runtime", `wal-${phase}.bin`);
-  const bytes = readFileSync(wal);
   writeDurableBytes(destination, bytes);
   const record = {
     phase,
@@ -133,7 +217,7 @@ async function snapshotWal(
     path: relative(specimenRoot, destination),
     sha256: sha256(bytes),
     size: bytes.byteLength,
-    ...summarizeRunnerWal(bytes),
+    ...summarizeRunnerWal(bytes, phase === "post-heal" ? "settled" : "active"),
   };
   journal.append("WalSnapshot", record);
   return record;
@@ -431,6 +515,7 @@ describe.if(available)("local Linux chaos spike C03", () => {
     const walJournal = evidence.openSourceJournal("wal");
     const supervisorJournal = evidence.openSourceJournal("supervisor");
     const observerJournal = evidence.openSourceJournal("observer");
+    const causalOrderJournal = evidence.openSourceJournal("causal-order");
     const containmentJournal = evidence.openSourceJournal("containment");
     const runtimeJournal = evidence.openSourceJournal("runtime");
     recordRuntimeArtifact(specimenRoot, runtimeJournal, "project-input", inputPath, "runtime/project-input.txt");
@@ -624,7 +709,7 @@ describe.if(available)("local Linux chaos spike C03", () => {
       await guard.resumeParticipants();
       replacement = await waitForDirectChildHandle(rig.daemonPid, target.identity.executableSha256, 10_000, target.identity);
       registerKnownProcess(knownProcesses, allHandles, "target-replacement", replacement);
-      recordProcess(processJournal, "target-replacement", replacement.identity);
+      const replacementRecord = recordProcess(processJournal, "target-replacement", replacement.identity);
       await waitForSupervisorLifecycle(
         supervisorJournal,
         ckBin(),
@@ -634,6 +719,18 @@ describe.if(available)("local Linux chaos spike C03", () => {
         "unknown",
         15_000,
       );
+      const supervisorPostRecord = supervisorJournal.records().at(-1);
+      if (supervisorPostRecord?.kind !== "SupervisorSnapshot" || supervisorPostRecord.phase !== "post-heal") {
+        throw new Error("post-heal supervisor success did not leave an exact journal record");
+      }
+      recordCausalOrder(
+        causalOrderJournal,
+        "replacement-before-supervisor-post",
+        "process",
+        replacementRecord,
+        "supervisor",
+        supervisorPostRecord,
+      );
       evidence.transition("HealProven");
       evidence.transition("Reconciling");
 
@@ -641,6 +738,19 @@ describe.if(available)("local Linux chaos spike C03", () => {
       if (redrive.state !== "active" || redrive.run_id !== runId) {
         throw new Error(`same-send redrive did not recover the same active run: ${JSON.stringify(redrive)}`);
       }
+      const redriveRecords = DurableJournal.read(evidence.sourcePath("workload")).filter(
+        (record) => record.kind === "CommandResult" && record.commandId === 3,
+      );
+      if (redriveRecords.length !== 1) throw new Error(`redrive produced ${redriveRecords.length} journal results`);
+      const redriveRecord = redriveRecords[0]!;
+      recordCausalOrder(
+        causalOrderJournal,
+        "supervisor-post-before-redrive",
+        "supervisor",
+        supervisorPostRecord,
+        "workload",
+        redriveRecord,
+      );
       await mock.waitHeld(actionId, 1, 10_000);
       observer = await startObserver(rig.connectionFile, projectRoot, session);
       registerKnownProcess(knownProcesses, allHandles, "observer", observer.handle);
@@ -673,8 +783,16 @@ describe.if(available)("local Linux chaos spike C03", () => {
       const workloadPost = readProcessIdentity(workload.handle.identity.pid);
       recordProcess(processJournal, "daemon-post", daemonPost);
       recordProcess(processJournal, "neighbor-post", neighborPost);
-      recordProcess(processJournal, "target-post", targetPost);
+      const targetPostRecord = recordProcess(processJournal, "target-post", targetPost);
       recordProcess(processJournal, "workload-post", workloadPost);
+      recordCausalOrder(
+        causalOrderJournal,
+        "redrive-before-target-post",
+        "workload",
+        redriveRecord,
+        "process",
+        targetPostRecord,
+      );
       await snapshotWal(specimenRoot, walJournal, stateRoot, "post-heal");
 
       const toolResults = observed.events.filter((event) => event.event === "tool_result");
@@ -701,6 +819,7 @@ describe.if(available)("local Linux chaos spike C03", () => {
       walJournal.close();
       supervisorJournal.close();
       observerJournal.close();
+      causalOrderJournal.close();
       containmentJournal.close();
       runtimeJournal.close();
       evidence.actions.close();
@@ -807,6 +926,7 @@ describe.if(available)("local Linux chaos spike C03", () => {
           walJournal.close();
           supervisorJournal.close();
           observerJournal.close();
+          causalOrderJournal.close();
           containmentJournal.close();
           runtimeJournal.close();
           const sourceAvailability = evidence.sealAvailableSources();

@@ -293,6 +293,14 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       eq("event.reason", "Completed"),
     ], { reusable: true }),
 
+    ...[
+      "replacement-before-supervisor-post",
+      "supervisor-post-before-redrive",
+      "redrive-before-target-post",
+    ].map((orderingId) =>
+      assertion(`causal-${orderingId}`, "causal-order", [eq("kind", "CausalOrder"), eq("orderingId", orderingId)]),
+    ),
+
     ...["started", "isolated", "killed", "reaped"].map((phase) =>
       assertion(`containment-phase-${phase}`, "containment", [eq("kind", "ContainmentPhase"), eq("phase", phase)]),
     ),
@@ -360,6 +368,7 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       { id: "wal", path: "wal-snapshots.jsonl", format: "jsonl" },
       { id: "supervisor", path: "supervisor.jsonl", format: "jsonl" },
       { id: "observer", path: "observer-events.jsonl", format: "jsonl" },
+      { id: "causal-order", path: "causal-order.jsonl", format: "jsonl" },
       { id: "containment", path: "containment.jsonl", format: "jsonl" },
       { id: "runtime", path: "runtime-artifacts.jsonl", format: "jsonl" },
     ],
@@ -378,18 +387,30 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
         beforeAssertionId: "target-replacement-rec",
         afterAssertionId: "supervisor-post-lifecycle-honest",
         checkerId: "HH",
+        authority: {
+          sourceId: "causal-order",
+          predicate: predicate(eq("kind", "CausalOrder"), eq("orderingId", "replacement-before-supervisor-post")),
+        },
       },
       {
         id: "supervisor-post-before-redrive",
         beforeAssertionId: "supervisor-post-lifecycle-honest",
         afterAssertionId: "same-send-redrive-hh",
         checkerId: "HH",
+        authority: {
+          sourceId: "causal-order",
+          predicate: predicate(eq("kind", "CausalOrder"), eq("orderingId", "supervisor-post-before-redrive")),
+        },
       },
       {
         id: "redrive-before-target-post",
         beforeAssertionId: "same-send-redrive-hh",
         afterAssertionId: "target-post",
         checkerId: "HH",
+        authority: {
+          sourceId: "causal-order",
+          predicate: predicate(eq("kind", "CausalOrder"), eq("orderingId", "redrive-before-target-post")),
+        },
       },
     ],
     artifacts,

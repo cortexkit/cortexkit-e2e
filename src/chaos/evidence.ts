@@ -1,4 +1,15 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  statSync,
+} from "node:fs";
 import { join, normalize, relative, resolve } from "node:path";
 
 import { canonicalJson, DurableJournal, fileSha256, sha256, writeDurableJson, type JsonRecord, type JournalRecord } from "./durable.js";
@@ -45,11 +56,17 @@ export interface EvidenceAssertionSpec {
   reusable?: boolean;
 }
 
+export interface EvidenceOrderingAuthoritySpec {
+  sourceId: string;
+  predicate: RecordPredicate;
+}
+
 export interface EvidenceOrderingSpec {
   id: string;
   beforeAssertionId: string;
   afterAssertionId: string;
   checkerId?: string;
+  authority?: EvidenceOrderingAuthoritySpec;
 }
 
 export interface ArtifactResolverSpec {
@@ -108,6 +125,34 @@ interface ClosedSource {
   size: number;
   recordCount: number;
 }
+
+interface StableFileMetadata {
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  mode: bigint;
+  nlink: bigint;
+}
+
+interface ExactSourceSnapshot {
+  bytes: Buffer;
+  records: readonly unknown[];
+  metadata: StableFileMetadata;
+}
+
+interface SealedSource {
+  evidence: ClosedSource;
+  snapshot: ExactSourceSnapshot;
+}
+
+interface CapturedBoundary {
+  evidence: SourceBoundary;
+  snapshot: ExactSourceSnapshot;
+}
+
+export const MAX_EVIDENCE_SOURCE_BYTES = 64 * 1024 * 1024;
 
 const SUCCESS_TRANSITIONS: Record<string, string[]> = {
   Declared: ["PreflightPassed"],
@@ -193,10 +238,110 @@ function matchesPredicate(record: unknown, predicate: RecordPredicate, bindings:
   });
 }
 
-function sourceRecords(root: string, source: EvidenceSourceSpec): unknown[] {
-  const path = join(root, source.path);
-  if (source.format === "jsonl") return DurableJournal.read(path);
-  return [JSON.parse(readFileSync(path, "utf8")) as unknown];
+const strictUtf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+function deepFreeze<T>(value: T, seen = new WeakSet<object>()): T {
+  if (value === null || typeof value !== "object" || seen.has(value)) return value;
+  seen.add(value);
+  for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child, seen);
+  return Object.freeze(value);
+}
+
+function templateBytes(template: EvidenceTemplateSpec): Buffer {
+  return Buffer.from(`${JSON.stringify(template, null, 2)}\n`, "utf8");
+}
+
+function sameMetadata(left: StableFileMetadata, right: StableFileMetadata): boolean {
+  return (
+    left.dev === right.dev &&
+    left.ino === right.ino &&
+    left.size === right.size &&
+    left.mtimeNs === right.mtimeNs &&
+    left.ctimeNs === right.ctimeNs &&
+    left.mode === right.mode &&
+    left.nlink === right.nlink
+  );
+}
+
+function metadataForFd(fd: number, label: string): StableFileMetadata {
+  const stat = fstatSync(fd, { bigint: true });
+  if (!stat.isFile()) throw new Error(`${label} is not a regular file`);
+  return {
+    dev: stat.dev,
+    ino: stat.ino,
+    size: stat.size,
+    mtimeNs: stat.mtimeNs,
+    ctimeNs: stat.ctimeNs,
+    mode: stat.mode,
+    nlink: stat.nlink,
+  };
+}
+
+function parseSourceBytes(bytes: Buffer, format: EvidenceSourceSpec["format"], label: string): readonly unknown[] {
+  let text: string;
+  try {
+    text = strictUtf8Decoder.decode(bytes);
+  } catch {
+    throw new Error(`${label} is not valid UTF-8`);
+  }
+
+  if (format === "json") {
+    try {
+      return deepFreeze([JSON.parse(text) as unknown]);
+    } catch {
+      throw new Error(`${label} is not valid JSON`);
+    }
+  }
+  if (text.length === 0) return deepFreeze([]);
+  if (!text.endsWith("\n")) throw new Error(`truncated JSONL source: ${label}`);
+  const records = text
+    .slice(0, -1)
+    .split("\n")
+    .map((line, index) => {
+      if (line.length === 0) throw new Error(`invalid JSONL record ${index + 1}: ${label}`);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line) as unknown;
+      } catch {
+        throw new Error(`invalid JSONL record ${index + 1}: ${label}`);
+      }
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error(`invalid JSONL record ${index + 1}: ${label}`);
+      }
+      const record = parsed as Partial<JournalRecord>;
+      if (record.seq !== index + 1 || typeof record.at !== "string" || typeof record.kind !== "string" || record.kind.length === 0) {
+        throw new Error(`invalid durable journal record ${index + 1}: ${label}`);
+      }
+      return parsed;
+    });
+  return deepFreeze(records);
+}
+
+function readExactSourceSnapshot(path: string, source: EvidenceSourceSpec): ExactSourceSnapshot {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    throw new Error(`cannot open evidence source ${source.id} without following links: ${(error as Error).message}`);
+  }
+  try {
+    const before = metadataForFd(fd, `evidence source ${source.id}`);
+    if (before.size > BigInt(MAX_EVIDENCE_SOURCE_BYTES)) {
+      throw new Error(`evidence source ${source.id} size ${before.size} exceeds ${MAX_EVIDENCE_SOURCE_BYTES}`);
+    }
+    const bytes = Buffer.alloc(Number(before.size));
+    let offset = 0;
+    while (offset < bytes.byteLength) {
+      const count = readSync(fd, bytes, offset, bytes.byteLength - offset, offset);
+      if (count === 0) throw new Error(`evidence source ${source.id} ended during snapshot`);
+      offset += count;
+    }
+    const after = metadataForFd(fd, `evidence source ${source.id}`);
+    if (!sameMetadata(before, after)) throw new Error(`evidence source ${source.id} changed during snapshot`);
+    return { bytes, records: parseSourceBytes(bytes, source.format, `evidence source ${source.id}`), metadata: after };
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function bounds(assertion: EvidenceAssertionSpec): { min: number; max: number } {
@@ -230,18 +375,19 @@ export class ChaosEvidence {
 
   private readonly template: EvidenceTemplateSpec;
   private readonly sourceSpecs: Map<string, EvidenceSourceSpec>;
-  private readonly closedSources = new Map<string, ClosedSource>();
-  private readonly capturedBoundaries = new Map<string, SourceBoundary>();
+  private readonly closedSources = new Map<string, SealedSource>();
+  private readonly capturedBoundaries = new Map<string, CapturedBoundary>();
   private state = "Declared";
 
   constructor(root: string, template: EvidenceTemplateSpec) {
     this.root = root;
-    this.validateTemplate(template);
-    this.template = template;
-    this.sourceSpecs = new Map(template.sources.map((source) => [source.id, source]));
+    const immutableTemplate = deepFreeze(structuredClone(template) as EvidenceTemplateSpec);
+    this.validateTemplate(immutableTemplate);
+    this.template = immutableTemplate;
+    this.sourceSpecs = new Map(immutableTemplate.sources.map((source) => [source.id, source]));
     mkdirSync(root, { recursive: true });
-    writeDurableJson(join(root, "expected-evidence.json"), template);
-    this.templateDigest = fileSha256(join(root, "expected-evidence.json"));
+    writeDurableJson(join(root, "expected-evidence.json"), immutableTemplate);
+    this.templateDigest = sha256(templateBytes(immutableTemplate));
 
     this.scenario = new DurableJournal(join(root, "scenario-states.jsonl"));
     this.failure = new DurableJournal(join(root, "failure-events.jsonl"));
@@ -311,19 +457,16 @@ export class ChaosEvidence {
     const boundarySpec = this.template.boundaries?.find((candidate) => candidate.id === boundaryId);
     if (!boundarySpec) throw new Error(`unknown evidence boundary: ${boundaryId}`);
     const source = this.sourceSpecs.get(boundarySpec.sourceId)!;
-    const path = join(this.root, source.path);
-    if (!existsSync(path)) throw new Error(`boundary source is missing: ${boundarySpec.sourceId}`);
-    const bytes = readFileSync(path);
-    const recordCount = sourceRecords(this.root, source).length;
+    const snapshot = readExactSourceSnapshot(join(this.root, source.path), source);
     const boundary: SourceBoundary = {
       boundaryId,
       sourceId: source.id,
-      sha256: sha256(bytes),
-      size: bytes.byteLength,
-      recordCount,
+      sha256: sha256(snapshot.bytes),
+      size: snapshot.bytes.byteLength,
+      recordCount: snapshot.records.length,
     };
     this.sourceIntervals.append("SourceBoundaryCaptured", { ...boundary });
-    this.capturedBoundaries.set(boundaryId, boundary);
+    this.capturedBoundaries.set(boundaryId, { evidence: boundary, snapshot });
     return boundary;
   }
 
@@ -331,21 +474,18 @@ export class ChaosEvidence {
     if (this.closedSources.has(sourceId)) throw new Error(`evidence source already sealed: ${sourceId}`);
     const source = this.sourceSpecs.get(sourceId);
     if (!source) throw new Error(`unknown evidence source: ${sourceId}`);
-    const path = join(this.root, source.path);
-    if (!existsSync(path)) throw new Error(`evidence source is missing: ${sourceId} @ ${path}`);
-    const records = sourceRecords(this.root, source);
-    if (!source.allowEmpty && records.length === 0) throw new Error(`evidence source is empty: ${sourceId}`);
-    const stat = statSync(path);
+    const snapshot = readExactSourceSnapshot(join(this.root, source.path), source);
+    if (!source.allowEmpty && snapshot.records.length === 0) throw new Error(`evidence source is empty: ${sourceId}`);
     const closed: ClosedSource = {
       sourceId,
       relativePath: source.path,
       format: source.format,
-      sha256: fileSha256(path),
-      size: stat.size,
-      recordCount: records.length,
+      sha256: sha256(snapshot.bytes),
+      size: snapshot.bytes.byteLength,
+      recordCount: snapshot.records.length,
     };
     this.sourceIntervals.append("SourceClosed", { ...closed });
-    this.closedSources.set(sourceId, closed);
+    this.closedSources.set(sourceId, { evidence: closed, snapshot });
     return closed;
   }
 
@@ -353,26 +493,43 @@ export class ChaosEvidence {
     if (this.state !== "PostHealProven") {
       throw new Error(`cannot finalize evidence from scenario state ${this.state}`);
     }
+    if (
+      sha256(templateBytes(this.template)) !== this.templateDigest ||
+      fileSha256(join(this.root, "expected-evidence.json")) !== this.templateDigest
+    ) {
+      throw new Error("evidence template changed after construction");
+    }
     for (const source of this.template.sources) {
       const closed = this.closedSources.get(source.id);
       if (!closed) throw new Error(`unsealed evidence source: ${source.id}`);
-      const path = join(this.root, source.path);
-      if (fileSha256(path) !== closed.sha256 || statSync(path).size !== closed.size) {
+      let current: ExactSourceSnapshot;
+      try {
+        current = readExactSourceSnapshot(join(this.root, source.path), source);
+      } catch (error) {
+        throw new Error(`evidence source changed after closure: ${source.id}: ${(error as Error).message}`);
+      }
+      if (
+        !sameMetadata(current.metadata, closed.snapshot.metadata) ||
+        sha256(current.bytes) !== closed.evidence.sha256 ||
+        current.records.length !== closed.evidence.recordCount
+      ) {
         throw new Error(`evidence source changed after closure: ${source.id}`);
       }
     }
     for (const boundarySpec of this.template.boundaries ?? []) {
       const boundary = this.capturedBoundaries.get(boundarySpec.id);
       if (!boundary) throw new Error(`uncaptured evidence boundary: ${boundarySpec.id}`);
-      const source = this.sourceSpecs.get(boundary.sourceId)!;
-      const bytes = readFileSync(join(this.root, source.path));
-      if (bytes.byteLength < boundary.size || sha256(bytes.subarray(0, boundary.size)) !== boundary.sha256) {
-        throw new Error(`evidence source prefix changed after boundary ${boundary.boundaryId}`);
+      const closed = this.closedSources.get(boundary.evidence.sourceId)!;
+      if (
+        closed.snapshot.bytes.byteLength < boundary.evidence.size ||
+        sha256(closed.snapshot.bytes.subarray(0, boundary.evidence.size)) !== boundary.evidence.sha256
+      ) {
+        throw new Error(`evidence source prefix changed after boundary ${boundary.evidence.boundaryId}`);
       }
     }
 
     const recordsBySource = new Map(
-      this.template.sources.map((source) => [source.id, sourceRecords(this.root, source)]),
+      this.template.sources.map((source) => [source.id, this.closedSources.get(source.id)!.snapshot.records]),
     );
     const resolvedBindings = new Map<string, unknown>();
     for (const resolver of this.template.bindings) {
@@ -428,7 +585,7 @@ export class ChaosEvidence {
 
     for (const assertion of this.template.assertions.filter((candidate) => candidate.boundaryId !== undefined)) {
       const boundary = this.capturedBoundaries.get(assertion.boundaryId!)!;
-      const records = recordsBySource.get(assertion.sourceId)!.slice(0, boundary.recordCount);
+      const records = boundary.snapshot.records;
       records.forEach((record, index) => {
         if (!matchesPredicate(record, assertion.predicate, resolvedBindings)) return;
         matchedByAssertion.set(assertion.id, (matchedByAssertion.get(assertion.id) ?? 0) + 1);
@@ -464,19 +621,40 @@ export class ChaosEvidence {
       }
       const before = beforeMatches[0]!;
       const after = afterMatches[0]!;
-      const beforeAt = getPath(before.record, "at");
-      const afterAt = getPath(after.record, "at");
-      const sameSourceOrdered = before.sourceId === after.sourceId && before.ordinal < after.ordinal;
-      const crossSourceOrdered =
-        before.sourceId !== after.sourceId &&
-        typeof beforeAt === "string" &&
-        typeof afterAt === "string" &&
-        Number.isFinite(Date.parse(beforeAt)) &&
-        Number.isFinite(Date.parse(afterAt)) &&
-        Date.parse(beforeAt) < Date.parse(afterAt);
-      if (!sameSourceOrdered && !crossSourceOrdered) {
+      const crossSource = before.sourceId !== after.sourceId;
+      const sameSourceOrdered = !crossSource && before.ordinal < after.ordinal;
+      let authorityMatch: AssertionRecordMatch | undefined;
+      if (crossSource && ordering.authority) {
+        if (ordering.authority.sourceId === before.sourceId || ordering.authority.sourceId === after.sourceId) {
+          throw new Error(`ordering ${ordering.id} authority must be a distinct ordering journal`);
+        }
+        const authorityRecords = recordsBySource.get(ordering.authority.sourceId)!;
+        const matches = authorityRecords
+          .map((record, index) => ({ sourceId: ordering.authority!.sourceId, ordinal: index + 1, record }))
+          .filter(({ record }) => matchesPredicate(record, ordering.authority!.predicate, resolvedBindings));
+        if (matches.length !== 1) {
+          throw new Error(`ordering ${ordering.id} authority matched ${matches.length} records, expected 1`);
+        }
+        const candidate = matches[0]!;
+        const expectedBefore = {
+          sourceId: before.sourceId,
+          ordinal: before.ordinal,
+          digest: sha256(canonicalJson(before.record)),
+        };
+        const expectedAfter = {
+          sourceId: after.sourceId,
+          ordinal: after.ordinal,
+          digest: sha256(canonicalJson(after.record)),
+        };
+        if (!equals(getPath(candidate.record, "before"), expectedBefore) || !equals(getPath(candidate.record, "after"), expectedAfter)) {
+          throw new Error(`ordering ${ordering.id} authority does not bind the asserted record positions and digests`);
+        }
+        authorityMatch = candidate;
+      }
+      if (!sameSourceOrdered && !authorityMatch) {
         throw new Error(
-          `ordering ${ordering.id} was not proven: ${before.sourceId}#${before.ordinal} !< ${after.sourceId}#${after.ordinal}`,
+          `ordering ${ordering.id} was not proven: ${before.sourceId}#${before.ordinal} !< ${after.sourceId}#${after.ordinal}; ` +
+            "cross-source order requires an authoritative causal record",
         );
       }
       if (ordering.checkerId) matchedCheckers.add(ordering.checkerId);
@@ -491,6 +669,9 @@ export class ChaosEvidence {
         afterSourceId: after.sourceId,
         afterOrdinal: after.ordinal,
         afterDigest: sha256(canonicalJson(after.record)),
+        authoritySourceId: authorityMatch?.sourceId,
+        authorityOrdinal: authorityMatch?.ordinal,
+        authorityDigest: authorityMatch === undefined ? undefined : sha256(canonicalJson(authorityMatch.record)),
       });
     }
     for (const checkerId of this.template.requiredCheckerIds) {
@@ -528,8 +709,8 @@ export class ChaosEvidence {
     const preparedManifest = {
       evidenceScope: "local-posix-c03-only" as const,
       templateDigest: this.templateDigest,
-      sourceIntervals: [...this.closedSources.values()],
-      sourceBoundaries: [...this.capturedBoundaries.values()],
+      sourceIntervals: [...this.closedSources.values()].map(({ evidence }) => evidence),
+      sourceBoundaries: [...this.capturedBoundaries.values()].map(({ evidence }) => evidence),
       bindingRoot: fileSha256(this.bindings.path),
       assertionRoot: fileSha256(this.assertions.path),
       scenarioPrefixRoot: sha256(canonicalJson(scenarioPrefix)),
@@ -596,6 +777,12 @@ export class ChaosEvidence {
     if (this.state !== "FailureHealProven" && this.state !== "QuarantineProven") {
       throw new Error(`cannot finalize failure from scenario state ${this.state}`);
     }
+    if (
+      sha256(templateBytes(this.template)) !== this.templateDigest ||
+      fileSha256(join(this.root, "expected-evidence.json")) !== this.templateDigest
+    ) {
+      throw new Error("evidence template changed after construction");
+    }
     this.failure.append("FailureSummary", {
       error: error instanceof Error ? { name: error.name, message: error.message, stack: error.stack } : String(error),
       lastState: this.state,
@@ -605,7 +792,7 @@ export class ChaosEvidence {
     const prepared = {
       templateDigest: this.templateDigest,
       failureRoot: fileSha256(this.failure.path),
-      availableSourceIntervals: [...this.closedSources.values()],
+      availableSourceIntervals: [...this.closedSources.values()].map(({ evidence }) => evidence),
       degraded,
       details,
     };
@@ -687,6 +874,13 @@ export class ChaosEvidence {
       }
       if (ordering.beforeAssertionId === ordering.afterAssertionId) {
         throw new Error(`ordering ${ordering.id} must reference two different assertions`);
+      }
+      if (ordering.authority) {
+        const authoritySource = template.sources.find((source) => source.id === ordering.authority!.sourceId);
+        if (!authoritySource) throw new Error(`ordering ${ordering.id} uses unknown authority source ${ordering.authority.sourceId}`);
+        if (authoritySource.format !== "jsonl") {
+          throw new Error(`ordering ${ordering.id} authority source must be a durable JSONL journal`);
+        }
       }
     }
     for (const artifact of template.artifacts ?? []) {
