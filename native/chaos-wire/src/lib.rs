@@ -286,6 +286,7 @@ pub struct HostWitnessPayload {
     pub universe: u64,
     pub pod_uid: String,
     pub container_name: String,
+    pub agent_incarnation_id: String,
     pub canonical_container_id: String,
     pub init_pid: u64,
     pub init_start_time_ticks: u64,
@@ -1761,7 +1762,7 @@ mod authority_tests {
         parse_signed_envelope(&request_bytes, &keyring).expect("real signed grant request");
         let request_sha256 = hex::encode(Sha256::digest(&request_bytes));
         let grant_lifecycle_value = json!({"schemaVersion":"chaos.generation-grant-lifecycle/v1","campaignId":"campaign-1","grantId":"grant-1","executorTerm":1,"entries": GRANT_STATES.iter().enumerate().map(|(index,state)| json!({"state":state,"position":position(index as u64 + 1)})).collect::<Vec<_>>()});
-        let witness_payload = json!({"schemaVersion":"chaos.host-witness/v1","campaignId":"campaign-1","universe":0,"podUid":"pod-1","containerName":"stackd","canonicalContainerId":format!("containerd://{}", "a".repeat(64)),"initPid":10,"initStartTimeTicks":20,"bootNonceBase64":boot_nonce,"ephemeralPublicKeyBase64":ephemeral_public_key,"podResourceVersion":"12","containerStartedAt":"2026-07-12T00:00:00Z","generationEpoch":1,"executorTerm":1,"leaseHolderIncarnation":"lease-holder","leaseAcquisitionId":"lease","leaseAcquisitionTokenSha256":"b".repeat(64),"requestSha256":request_sha256,"witnessedAt":"2026-07-12T00:00:01Z"});
+        let witness_payload = json!({"schemaVersion":"chaos.host-witness/v1","campaignId":"campaign-1","universe":0,"podUid":"pod-1","containerName":"stackd","agentIncarnationId":"agent-1-boot-1","canonicalContainerId":format!("containerd://{}", "a".repeat(64)),"initPid":10,"initStartTimeTicks":20,"bootNonceBase64":boot_nonce,"ephemeralPublicKeyBase64":ephemeral_public_key,"podResourceVersion":"12","containerStartedAt":"2026-07-12T00:00:00Z","generationEpoch":1,"executorTerm":1,"leaseHolderIncarnation":"lease-holder","leaseAcquisitionId":"lease","leaseAcquisitionTokenSha256":"b".repeat(64),"requestSha256":request_sha256,"witnessedAt":"2026-07-12T00:00:01Z"});
         let response = json!({"schemaVersion":"chaos.generation-grant-response/v1","campaignId":"campaign-1","universe":0,"grantId":"grant-1","requestId":"request-1","podUid":"pod-1","containerName":"stackd","ephemeralPublicKeyBase64":ephemeral_public_key,"bootNonceBase64":boot_nonce,"generationEpoch":1,"executorTerm":1,"leaseHolderIncarnation":"lease-holder","leaseAcquisitionId":"lease","leaseAcquisitionTokenSha256":"b".repeat(64),"requestSha256":request_sha256,"grantLifecycleSha256":hex::encode(Sha256::digest(canonical_value(&grant_lifecycle_value).as_bytes())),"releaseAuthorizedPosition":position(3),"state":"Consumed","hostWitness":nested_witness(&host_key, &witness_payload)});
         let response_bytes = sign_envelope(
             PayloadType::GenerationGrantResponse,

@@ -14,7 +14,7 @@ export async function routeOpenWithRetry(
   target: RouteTarget,
   identity: BindIdentity,
   opts: { attempts?: number; delayMs?: number } = {},
-): Promise<number> {
+): Promise<Awaited<ReturnType<SubcClient["routeOpen"]>>> {
   const attempts = opts.attempts ?? 8;
   const delayMs = opts.delayMs ?? 400;
   let lastErr: unknown;

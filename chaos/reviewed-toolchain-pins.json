@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "chaos.reviewed-toolchain-pins/v1",
+  "bun": {
+    "version": "1.3.14",
+    "revision": "1.3.14+0d9b296af",
+    "target": "linux-x64",
+    "archiveUrl": "https://github.com/oven-sh/bun/releases/download/bun-v1.3.14/bun-linux-x64.zip",
+    "archiveSha256": "951ee2aee855f08595aeec6225226a298d3fea83a3dcd6465c09cbccdf7e848f",
+    "archiveMember": "bun-linux-x64/bun",
+    "binarySha256": "9fd36f87e4b90b07632b987a2e4ec81ca15a62c81bf983190cea6d715be2ad74",
+    "maxArchiveBytes": 67108864,
+    "maxBinaryBytes": 134217728
+  }
+}

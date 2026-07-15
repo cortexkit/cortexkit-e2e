@@ -20,6 +20,7 @@ export interface ProcessIdentity {
   executableInode: string;
   executableSize: number;
   executableSha256: string;
+  verifiedContainerId: string;
 }
 
 export interface ProcessState {
@@ -144,7 +145,22 @@ export function readProcessState(pid: number): ProcessState | null {
   }
 }
 
-function readExecutableIdentity(pid: number, startTicks: string): ProcessIdentity {
+function readVerifiedContainerId(pid: number): string {
+  const cgroup = readFileSync(`/proc/${pid}/cgroup`, "utf8");
+  const containerId = cgroup.match(/(?:^|[-/:])([a-f0-9]{64})(?:\.scope)?(?:$|\n)/m)?.[1];
+  if (!containerId) throw new Error(`process ${pid} has no verified container identity in /proc/${pid}/cgroup`);
+  const runtime = /(?:cri-containerd|containerd)/.test(cgroup)
+    ? "containerd"
+    : /(?:crio|cri-o)/.test(cgroup)
+      ? "cri-o"
+      : /(?:docker)/.test(cgroup)
+        ? "docker"
+        : undefined;
+  if (!runtime) throw new Error(`process ${pid} container identity has an unrecognized runtime`);
+  return `${runtime}://${containerId}`;
+}
+
+function readExecutableIdentity(pid: number, startTicks: string, verifiedContainerId: string): ProcessIdentity {
   const procPath = `/proc/${pid}/exe`;
   const descriptor = openSync(procPath, "r");
   try {
@@ -186,6 +202,7 @@ function readExecutableIdentity(pid: number, startTicks: string): ProcessIdentit
       executableInode: after.ino.toString(),
       executableSize: Number(after.size),
       executableSha256: hash.digest("hex"),
+      verifiedContainerId,
     };
   } finally {
     closeSync(descriptor);
@@ -198,16 +215,18 @@ function sameProcessIdentity(left: ProcessIdentity, right: ProcessIdentity): boo
     left.executableDevice === right.executableDevice &&
     left.executableInode === right.executableInode &&
     left.executableSize === right.executableSize &&
-    left.executableSha256 === right.executableSha256;
+    left.executableSha256 === right.executableSha256 &&
+    left.verifiedContainerId === right.verifiedContainerId;
 }
 
 export function readProcessIdentity(pid: number): ProcessIdentity {
   const before = readProcessState(pid);
   if (!before) throw new Error(`process ${pid} does not exist`);
-  const identity = readExecutableIdentity(pid, before.startTicks);
+  const verifiedContainerId = readVerifiedContainerId(pid);
+  const identity = readExecutableIdentity(pid, before.startTicks, verifiedContainerId);
   const after = readProcessState(pid);
-  if (!after || after.startTicks !== before.startTicks) {
-    throw new Error(`process ${pid} changed while reading executable identity`);
+  if (!after || after.startTicks !== before.startTicks || readVerifiedContainerId(pid) !== verifiedContainerId) {
+    throw new Error(`process ${pid} changed while reading executable or container identity`);
   }
   return identity;
 }

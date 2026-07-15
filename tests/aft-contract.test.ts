@@ -14,7 +14,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { SubcClient } from "@cortexkit/subc-client";
+import { SubcClient, type RouteHandle } from "@cortexkit/subc-client";
 
 import { Rig } from "../src/rig.js";
 import { routeOpenWithRetry } from "../src/route.js";
@@ -27,6 +27,29 @@ if (!available) {
   // eslint-disable-next-line no-console
   console.warn(`[aft-contract] skipping: ${AFT_BIN} not built (cargo build --bin aft)`);
 }
+
+const ROUTE_API_METHODS = ["request", "subscribe", "closeRoute", "closeManagedRoute"] as const satisfies readonly (keyof SubcClient)[];
+const ROUTE_HANDLE_TYPE_ASSERTIONS: readonly [
+  RouteHandle extends { channel: number; epoch: number } ? true : false,
+  Parameters<SubcClient["request"]>[0] extends RouteHandle ? true : false,
+  Parameters<SubcClient["subscribe"]>[0] extends RouteHandle ? true : false,
+  Parameters<SubcClient["closeRoute"]>[0] extends RouteHandle ? true : false,
+] = [true, true, true, true];
+
+function resolvedSubcClientVersion(): string {
+  const packagePath = join(import.meta.dir, "../node_modules/@cortexkit/subc-client/package.json");
+  const parsed: unknown = JSON.parse(readFileSync(packagePath, "utf8"));
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed) || typeof (parsed as { version?: unknown }).version !== "string") {
+    throw new Error(`resolved @cortexkit/subc-client package is missing a string version: ${packagePath}`);
+  }
+  return (parsed as { version: string }).version;
+}
+
+test("resolved sibling subc-client is wire-v2 and exposes handle-based routes", () => {
+  expect(resolvedSubcClientVersion()).toBe("0.5.0");
+  for (const method of ROUTE_API_METHODS) expect(typeof SubcClient.prototype[method]).toBe("function");
+  expect(ROUTE_HANDLE_TYPE_ASSERTIONS).toEqual([true, true, true, true]);
+});
 
 interface ManifestTool {
   name: string;
@@ -56,7 +79,7 @@ describe.if(available)("real AFT #294 contract through subc", () => {
   let projectRoot: string;
   let tools: ManifestTool[];
 
-  let routeChannel: number;
+  let routeChannel: Awaited<ReturnType<SubcClient["routeOpen"]>>;
 
   beforeAll(async () => {
     projectRoot = mkdtempSync(join(tmpdir(), "cke2e-proj-"));

@@ -4,7 +4,7 @@ import { isAbsolute, posix, resolve, sep } from "node:path";
 import { inflateRawSync } from "node:zlib";
 
 import { canonicalJson } from "./durable.js";
-import { APPROVED_SCENARIO_IDS, parseVersionedText, validateCapabilityManifest, validateVersionedDocument } from "./schema.js";
+import { APPROVED_SCENARIO_IDS, parseVersionedText, validateCapabilityManifest, validateReviewedSourcePins, validateVersionedDocument, type ReviewedSourcePins } from "./schema.js";
 import { validateCompiledNetworkContract } from "./network-compiler.js";
 
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
@@ -36,6 +36,15 @@ export function loadVerifiedActiveCampaignMarker(_exclusiveHostLeaseProof: never
 }
 const MAX_ADMISSION_PAYLOAD_BYTES = 1024 * 1024;
 
+export interface RuntimeArtifactPolicy {
+  id: string;
+  kind: "source-built-binary" | "released-binary" | "model";
+  runtimeRelativePath: string;
+  maxBytes: number;
+  probe: { argv: ["--version"]; timeoutMs: number } | null;
+  join: Record<string, unknown>;
+}
+
 export interface RuntimeImagePolicy {
   schemaVersion: "chaos.runtime-image-policy/v1";
   release: {
@@ -50,14 +59,7 @@ export interface RuntimeImagePolicy {
   recipeSha256: string;
   sourceRepositories: Array<{ kind: "harness-self"; repository: string } | { kind: "dependency"; repository: string; headSha: string; treeSha?: string; tag?: string }>;
   toolchains: Record<string, string>;
-  runtimeArtifacts: Array<{
-    id: string;
-    kind: "source-built-binary" | "released-binary" | "model";
-    runtimeRelativePath: string;
-    maxBytes: number;
-    probe: { argv: ["--version"]; timeoutMs: number } | null;
-    join: Record<string, unknown>;
-  }>;
+  runtimeArtifacts: RuntimeArtifactPolicy[];
   archiveMembers: {
     runtimePolicy: string; releaseManifest: string; sourceLock: string; checkoutProvenance: string; brocaProvenance: string; artifacts: string; chart: string;
     valuesVariants: Record<string, string>; valuesDescriptors: Record<string, string>; capability: string; scenario: string; scenarioTemplates: Record<string, string>; workload: string; workloadCommands: Record<string, string>; hostWitnessBundle: string;
@@ -74,6 +76,16 @@ export interface RuntimeImagePolicy {
     workloadSha256: string;
     hostWitnessBundleSha256: string;
   };
+}
+
+export interface SourceLock {
+  schemaVersion: "chaos.source-lock/v1";
+  runtimeImagePolicySha256: string;
+  recipeSha256: string;
+  checkoutRecordSha256: string;
+  sourceProvenance: ReviewedSourcePins;
+  repositories: Array<{ repository: string; headSha: string; treeSha: string; clean: true; tag?: string; tagCommitSha?: string }>;
+  toolchains: Record<string, string>;
 }
 
 export interface GitHubReleaseEvidence {
@@ -834,9 +846,37 @@ function parseExactJson(bytes: Uint8Array, schemaVersion: KnownProvenanceSchema,
 
 type KnownProvenanceSchema = "chaos.checkout-record/v1" | "chaos.source-lock/v1" | "chaos.artifact-manifest/v1" | "chaos.runtime-image-policy/v1" | "chaos.github-release-evidence/v1";
 
-function validateSourceLock(sourceLock: Record<string, unknown>, policy: RuntimeImagePolicy, policySha256: string): Map<string, Record<string, unknown>> {
+const HARNESS_SOURCE_REPOSITORY = "https://github.com/cortexkit/cortexkit-e2e";
+
+function requireExactReviewedSourceRepositories(sourceLock: SourceLock, reviewedPins: ReviewedSourcePins): void {
+  const expectedRepositories = [HARNESS_SOURCE_REPOSITORY, ...reviewedPins.repositories.map((pin) => pin.repository)];
+  if (canonicalJson(sourceLock.repositories.map((entry) => entry.repository)) !== canonicalJson(expectedRepositories)) {
+    throw new Error("sourceLock repositories must exactly match the reviewed source pins plus the harness");
+  }
+  for (const [index, pin] of reviewedPins.repositories.entries()) {
+    const observed = sourceLock.repositories[index + 1]!;
+    if (observed.headSha !== pin.headSha || (observed.tag ?? null) !== (pin.tag ?? null) || (pin.tag !== undefined && observed.tagCommitSha !== pin.headSha)) {
+      throw new Error(`sourceLock repository ${pin.repository} does not match the reviewed source pin`);
+    }
+  }
+}
+
+export function compileSourceLock(value: unknown, reviewedSourcePins: unknown): SourceLock {
+  const sourceLock = validateVersionedDocument(value, "chaos.source-lock/v1") as unknown as SourceLock;
+  const reviewedPins = validateReviewedSourcePins(reviewedSourcePins);
+  const embeddedPins = validateReviewedSourcePins(sourceLock.sourceProvenance);
+  if (canonicalJson(embeddedPins) !== canonicalJson(reviewedPins)) {
+    throw new Error("sourceLock sourceProvenance does not match the reviewed source pins");
+  }
+  requireExactReviewedSourceRepositories(sourceLock, reviewedPins);
+  return structuredClone(sourceLock);
+}
+
+function validateSourceLock(sourceLockValue: Record<string, unknown>, policy: RuntimeImagePolicy, policySha256: string): Map<string, Record<string, unknown>> {
+  const sourceLock = compileSourceLock(sourceLockValue, sourceLockValue.sourceProvenance);
   if (sourceLock.runtimeImagePolicySha256 !== policySha256 || sourceLock.recipeSha256 !== policy.recipeSha256) throw new Error("source lock does not bind exact runtime policy bytes and recipe");
   if (canonicalJson(sourceLock.toolchains) !== canonicalJson(policy.toolchains)) throw new Error("source lock toolchains do not match reviewed runtime policy");
+  const reviewedPins = new Map(sourceLock.sourceProvenance.repositories.map((pin) => [pin.repository, pin]));
   const repositories = sourceLock.repositories as Array<Record<string, unknown>>;
   const byRepository = new Map(repositories.map((repository) => [String(repository.repository), repository]));
   if (byRepository.size !== repositories.length) throw new Error("source lock contains duplicate repositories");
@@ -848,6 +888,10 @@ function validateSourceLock(sourceLock: Record<string, unknown>, policy: Runtime
     if (reviewed.kind === "dependency" && observed.headSha !== reviewed.headSha) throw new Error(`dependency ${repository} head diverges from reviewed full SHA`);
     if (reviewed.kind === "dependency" && reviewed.treeSha !== undefined && observed.treeSha !== reviewed.treeSha) throw new Error(`dependency ${repository} tree diverges from reviewed tree SHA`);
     if (reviewed.kind === "dependency" && reviewed.tag !== undefined && (observed.tag !== reviewed.tag || observed.tagCommitSha !== reviewed.headSha)) throw new Error(`dependency ${repository} tag does not resolve to reviewed commit`);
+    if (reviewed.kind === "dependency") {
+      const pin = reviewedPins.get(repository);
+      if (pin === undefined || pin.headSha !== observed.headSha || (pin.tag ?? null) !== (observed.tag ?? null)) throw new Error(`source provenance pin for ${repository} diverges from source lock`);
+    }
   }
   return byRepository;
 }

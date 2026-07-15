@@ -13,6 +13,8 @@ const EXPECTED_SOURCES: readonly ExpectedSource[] = [
   { outputName: "broca", repository: "https://github.com/cortexkit/broca", requiresTag: true },
   { outputName: "synapse", repository: "https://github.com/cortexkit/synapse" },
   { outputName: "subc_federation", repository: "https://github.com/cortexkit/subc-federation" },
+  { outputName: "commons", repository: "https://github.com/cortexkit/commons" },
+  { outputName: "magic_context", repository: "https://github.com/cortexkit/magic-context" },
 ];
 const FULL_LOWERCASE_GIT_SHA = /^[a-f0-9]{40}$/;
 const RELEASE_TAG = /^v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$/;

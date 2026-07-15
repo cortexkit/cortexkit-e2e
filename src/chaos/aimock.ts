@@ -135,6 +135,7 @@ const PROCESS_IDENTITY_KEYS = [
   "executableInode",
   "executableSha256",
   "executableSize",
+  "verifiedContainerId",
   "pid",
   "startTicks",
 ] as const;
@@ -174,7 +175,9 @@ function parseProcessIdentity(value: unknown, recordSequence: number): ProcessId
     pathBytes > MAX_EXECUTABLE_DISPLAY_PATH_BYTES ||
     candidate.executable.includes("\0") ||
     typeof candidate.executableSha256 !== "string" ||
-    !/^[a-f0-9]{64}$/.test(candidate.executableSha256)
+    !/^[a-f0-9]{64}$/.test(candidate.executableSha256) ||
+    typeof candidate.verifiedContainerId !== "string" ||
+    !/^(?:containerd|cri-o|docker):\/\/[a-f0-9]{64}$/.test(candidate.verifiedContainerId)
   ) {
     throw new Error(`invalid expectedTarget at journal record ${recordSequence}`);
   }
@@ -188,7 +191,8 @@ function sameIdentity(left: ProcessIdentity, right: ProcessIdentity): boolean {
     left.executableDevice === right.executableDevice &&
     left.executableInode === right.executableInode &&
     left.executableSize === right.executableSize &&
-    left.executableSha256 === right.executableSha256
+    left.executableSha256 === right.executableSha256 &&
+    left.verifiedContainerId === right.verifiedContainerId
   );
 }
 

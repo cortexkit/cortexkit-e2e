@@ -457,7 +457,7 @@ describe("signed control envelope golden fixtures", () => {
     const trustedKeyring = JSON.parse(readFileSync("fixtures/chaos-wire/trusted-keyring.valid.json", "utf8")) as TrustedEd25519Keyring;
     const validated = inspectVerifiedSignedEnvelope(validateFixtureEnvelope(envelope, trustedKeyring));
     expect(validated.payload).toMatchObject({ schemaVersion: "chaos.generation-grant-response/v1", grantId: "grant-1" });
-    expect(validated.hostWitness).toMatchObject({ schemaVersion: "chaos.host-witness/v1", canonicalContainerId: `containerd://${"a".repeat(64)}` });
+    expect(validated.hostWitness).toMatchObject({ schemaVersion: "chaos.host-witness/v1", agentIncarnationId: "agent-1-boot-1", canonicalContainerId: `containerd://${"a".repeat(64)}` });
   });
 
   test("rejects noncanonical JSON integer lexemes identically before typed parsing", () => {

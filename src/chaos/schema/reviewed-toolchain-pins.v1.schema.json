@@ -1,0 +1,27 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cortexkit.dev/chaos/reviewed-toolchain-pins.v1.schema.json",
+  "title": "Reviewed toolchain pins v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "bun"],
+  "properties": {
+    "schemaVersion": { "const": "chaos.reviewed-toolchain-pins/v1" },
+    "bun": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "revision", "target", "archiveUrl", "archiveSha256", "archiveMember", "binarySha256", "maxArchiveBytes", "maxBinaryBytes"],
+      "properties": {
+        "version": { "const": "1.3.14" },
+        "revision": { "const": "1.3.14+0d9b296af" },
+        "target": { "const": "linux-x64" },
+        "archiveUrl": { "const": "https://github.com/oven-sh/bun/releases/download/bun-v1.3.14/bun-linux-x64.zip" },
+        "archiveSha256": { "const": "951ee2aee855f08595aeec6225226a298d3fea83a3dcd6465c09cbccdf7e848f" },
+        "archiveMember": { "const": "bun-linux-x64/bun" },
+        "binarySha256": { "const": "9fd36f87e4b90b07632b987a2e4ec81ca15a62c81bf983190cea6d715be2ad74" },
+        "maxArchiveBytes": { "const": 67108864 },
+        "maxBinaryBytes": { "const": 134217728 }
+      }
+    }
+  }
+}

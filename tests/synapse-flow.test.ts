@@ -84,7 +84,7 @@ interface OnnxFixtures {
 interface StartedSynapse {
   rig: Rig;
   client: SubcClient;
-  routeChannel: number;
+  routeChannel: Awaited<ReturnType<SubcClient["routeOpen"]>>;
 }
 
 type JsonObject = Record<string, any>;

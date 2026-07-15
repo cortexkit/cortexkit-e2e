@@ -13,10 +13,12 @@
     "src/chaos/schema.ts",
     "tests/chaos/checkout-provenance.test.ts",
     "tests/chaos/foundation-workflow.test.ts",
+    "tests/chaos/github-release-provenance.test.ts",
     "tests/chaos/k3s-acquisition.test.ts",
     "tests/chaos/network-compiler.test.ts",
     "tests/chaos/provenance.test.ts",
     "tests/chaos/reviewed-source-pins.test.ts",
+    "tests/chaos/reviewed-toolchain-pins.test.ts",
     "tests/chaos/schema.test.ts"
   ]
 }

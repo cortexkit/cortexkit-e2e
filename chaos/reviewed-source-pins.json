@@ -3,7 +3,7 @@
   "repositories": [
     {
       "repository": "https://github.com/cortexkit/subconscious",
-      "headSha": "b6af2df8f7bd25acaca65813068605d2476f932d"
+      "headSha": "7b1359fc1749bcf30275d1c2266ede292709fff2"
     },
     {
       "repository": "https://github.com/cortexkit/broca",
@@ -12,11 +12,19 @@
     },
     {
       "repository": "https://github.com/cortexkit/synapse",
-      "headSha": "31cc0f31cc9203b522b24be482c9573715d9fabd"
+      "headSha": "6a231be945ef4549b231c13cb92706bfb30d006a"
     },
     {
       "repository": "https://github.com/cortexkit/subc-federation",
       "headSha": "9a3bff87c015ff08f09d090d759e0fe84a78a330"
+    },
+    {
+      "repository": "https://github.com/cortexkit/commons",
+      "headSha": "16aed47fbeb5ebbd650a519dde6cf5e741b5092c"
+    },
+    {
+      "repository": "https://github.com/cortexkit/magic-context",
+      "headSha": "0fe7be90a13c26e0d3b59694697b0b3ce642db12"
     }
   ]
 }

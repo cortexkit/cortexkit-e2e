@@ -64,13 +64,13 @@ jobs:
       # The sibling repos are checked out at the workspace root because the cargo
       # path-deps resolve that way: Broca's subc path-deps ../../../subconscious
       # and core path-deps ../../../commons, and cortexkit-e2e's package.json deps
-      # `@cortexkit/subc-client` at file:../subconscious/clients/subc-client. Each checkout
-      # takes its default branch (master), so the Broca push must land before this run
-      # for the gate to validate the shipped commits.
+      # `@cortexkit/subc-client` at file:../subconscious/clients/subc-client. Every source
+      # checkout is detached at the reviewed full SHA used by the foundation provenance gate.
       - name: Checkout subconscious
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: cortexkit/subconscious
+          ref: 7b1359fc1749bcf30275d1c2266ede292709fff2
           path: subconscious
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
@@ -79,6 +79,7 @@ jobs:
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: cortexkit/commons
+          ref: 16aed47fbeb5ebbd650a519dde6cf5e741b5092c
           path: commons
           persist-credentials: false
 
@@ -86,6 +87,7 @@ jobs:
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: cortexkit/broca
+          ref: e11bab4de091afcf9fce954dead91ef280b89b05
           path: llm-runner
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
@@ -94,6 +96,7 @@ jobs:
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: cortexkit/magic-context
+          ref: 0fe7be90a13c26e0d3b59694697b0b3ce642db12
           path: magic-context
           persist-credentials: false
 
@@ -101,6 +104,7 @@ jobs:
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: cortexkit/synapse
+          ref: 6a231be945ef4549b231c13cb92706bfb30d006a
           path: synapse
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
@@ -152,10 +156,8 @@ jobs:
           chmod +x aft-bin
           ls -l aft-bin
 
-      - name: Set up Bun 1.4.0
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.0
+      - name: Set up reviewed Bun 1.3.14
+        uses: ./cortexkit-e2e/.github/actions/setup-reviewed-bun
 
       # The file dependency exports dist/. Build it before Bun snapshots the package into
       # node_modules, otherwise a fresh runner can install source-only files and fail before

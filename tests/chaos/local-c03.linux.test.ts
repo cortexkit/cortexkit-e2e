@@ -237,7 +237,7 @@ interface ContainmentResult extends JsonRecord {
 }
 
 function identityKey(identity: ProcessIdentity): string {
-  return `${identity.pid}/${identity.startTicks}/${identity.executableDevice}/${identity.executableInode}/${identity.executableSha256}`;
+  return `${identity.pid}/${identity.startTicks}/${identity.executableDevice}/${identity.executableInode}/${identity.executableSha256}/${identity.verifiedContainerId}`;
 }
 
 async function isolateUniverse(

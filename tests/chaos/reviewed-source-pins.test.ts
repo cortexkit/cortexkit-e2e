@@ -16,8 +16,18 @@ const EXPECTED_SOURCES: readonly ExpectedSource[] = [
   { outputName: "broca", repository: "https://github.com/cortexkit/broca", requiresTag: true },
   { outputName: "synapse", repository: "https://github.com/cortexkit/synapse" },
   { outputName: "subc_federation", repository: "https://github.com/cortexkit/subc-federation" },
+  { outputName: "commons", repository: "https://github.com/cortexkit/commons" },
+  { outputName: "magic_context", repository: "https://github.com/cortexkit/magic-context" },
 ];
 const FULL_LOWERCASE_GIT_SHA = /^[a-f0-9]{40}$/;
+const EXPECTED_SOURCE_PINS = {
+  "https://github.com/cortexkit/subconscious": "7b1359fc1749bcf30275d1c2266ede292709fff2",
+  "https://github.com/cortexkit/broca": "e11bab4de091afcf9fce954dead91ef280b89b05",
+  "https://github.com/cortexkit/synapse": "6a231be945ef4549b231c13cb92706bfb30d006a",
+  "https://github.com/cortexkit/subc-federation": "9a3bff87c015ff08f09d090d759e0fe84a78a330",
+  "https://github.com/cortexkit/commons": "16aed47fbeb5ebbd650a519dde6cf5e741b5092c",
+  "https://github.com/cortexkit/magic-context": "0fe7be90a13c26e0d3b59694697b0b3ce642db12",
+} as const;
 const roots: string[] = [];
 
 afterEach(() => {
@@ -79,6 +89,9 @@ function provenanceWith(root: string, headSha: string, tag: string): string {
 test("validates the committed reviewed source pins and actual Broca join", () => {
   const pins = sourcePins();
   const validated = validateReviewedSourcePins(pins);
+  for (const [repository, headSha] of Object.entries(EXPECTED_SOURCE_PINS)) {
+    expect(pin(pins, repository).headSha).toBe(headSha);
+  }
   expect(validated.repositories.map((source) => source.repository)).toEqual(EXPECTED_SOURCES.map((source) => source.repository));
   expect(validated.repositories.every((source) => FULL_LOWERCASE_GIT_SHA.test(source.headSha))).toBe(true);
   const { result, outputPath } = emit(temporaryRoot(), pins);
@@ -105,7 +118,7 @@ test("accepts a valid non-Broca source policy update and emits its changed SHA",
 test("rejects malformed, duplicate, missing, reordered, and extra source-pin structure", () => {
   const mutations: Array<{ name: string; mutate: (value: Record<string, unknown>) => void }> = [
     { name: "malformed SHA", mutate: (value) => { pin(value, "https://github.com/cortexkit/subconscious").headSha = "A".repeat(40); } },
-    { name: "duplicate repository", mutate: (value) => { repositories(value)[3] = structuredClone(repositories(value)[0]!); } },
+    { name: "duplicate repository", mutate: (value) => { repositories(value)[5] = structuredClone(repositories(value)[0]!); } },
     { name: "missing repository", mutate: (value) => { repositories(value).pop(); } },
     { name: "reordered repository", mutate: (value) => { repositories(value).reverse(); } },
     { name: "document extra field", mutate: (value) => { value.unreviewed = true; } },

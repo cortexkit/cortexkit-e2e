@@ -49,6 +49,7 @@ const SCHEMA_FILES = {
   "chaos.platform-dependencies/v1": "platform-dependencies.v1.schema.json",
   "chaos.reviewed-dependency-provenance/v1": "reviewed-dependency-provenance.v1.schema.json",
   "chaos.reviewed-source-pins/v1": "reviewed-source-pins.v1.schema.json",
+  "chaos.reviewed-toolchain-pins/v1": "reviewed-toolchain-pins.v1.schema.json",
   "chaos.release-manifest/v1": "release-manifest.v1.schema.json",
   "chaos.runtime-artifact-report/v1": "runtime-artifact-report.v1.schema.json",
   "chaos.runtime-image-policy/v1": "runtime-image-policy.v1.schema.json",
@@ -79,6 +80,8 @@ const REVIEWED_SOURCE_REPOSITORY_ORDER = [
   "https://github.com/cortexkit/broca",
   "https://github.com/cortexkit/synapse",
   "https://github.com/cortexkit/subc-federation",
+  "https://github.com/cortexkit/commons",
+  "https://github.com/cortexkit/magic-context",
 ] as const;
 
 export interface ActionIdentityPayload {
@@ -138,6 +141,7 @@ export interface HostWitnessPayload {
   universe: number;
   podUid: string;
   containerName: string;
+  agentIncarnationId: string;
   canonicalContainerId: string;
   initPid: number;
   initStartTimeTicks: number;

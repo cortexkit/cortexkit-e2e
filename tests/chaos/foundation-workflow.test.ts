@@ -58,9 +58,11 @@ test("uses an exact privileged reusable bridge without manual source inputs", ()
   expect(checkouts.get("Checkout broca at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.broca_sha }}");
   expect(checkouts.get("Checkout synapse at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.synapse_sha }}");
   expect(checkouts.get("Checkout subc-federation at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.subc_federation_sha }}");
+  expect(checkouts.get("Checkout commons at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.commons_sha }}");
+  expect(checkouts.get("Checkout Magic Context at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.magic_context_sha }}");
   const provenanceRun = String(steps.find((step) => step.name === "Record and verify immutable checkout provenance")?.run);
-  for (const output of ["subconscious_repository", "subconscious_sha", "broca_repository", "broca_sha", "broca_tag", "synapse_repository", "synapse_sha", "subc_federation_repository", "subc_federation_sha"]) expect(provenanceRun).toContain(`steps.reviewed-source-pins.outputs.${output}`);
-  for (const manualInput of ["subconscious_sha", "broca_sha", "synapse_sha", "subc_federation_sha"]) expect(JSON.stringify(foundation)).not.toContain(`inputs.${manualInput}`);
+  for (const output of ["subconscious_repository", "subconscious_sha", "broca_repository", "broca_sha", "broca_tag", "synapse_repository", "synapse_sha", "subc_federation_repository", "subc_federation_sha", "commons_repository", "commons_sha", "magic_context_repository", "magic_context_sha"]) expect(provenanceRun).toContain(`steps.reviewed-source-pins.outputs.${output}`);
+  for (const manualInput of ["subconscious_sha", "broca_sha", "synapse_sha", "subc_federation_sha", "commons_sha", "magic_context_sha"]) expect(JSON.stringify(foundation)).not.toContain(`inputs.${manualInput}`);
 
   const e2e = workflow(".github/workflows/e2e.yml");
   const bridge = record(record(e2e.jobs, "E2E jobs")["chaos-foundation"], "E2E chaos foundation bridge");
@@ -72,6 +74,21 @@ test("uses an exact privileged reusable bridge without manual source inputs", ()
   const e2eConcurrency = record(e2e.concurrency, "E2E concurrency");
   expect(foundationConcurrency.group).toBe("chaos-foundation-${{ github.event_name }}-${{ github.ref }}");
   expect(foundationConcurrency.group).not.toBe(e2eConcurrency.group);
+});
+
+test("pins every E2E sibling checkout to the reviewed source authority", () => {
+  const pins = JSON.parse(readFileSync("chaos/reviewed-source-pins.json", "utf8")) as { repositories: Array<{ repository: string; headSha: string }> };
+  const byRepository = new Map(pins.repositories.map((pin) => [pin.repository, pin.headSha]));
+  const e2e = workflow(".github/workflows/e2e.yml");
+  const shipGate = record(record(e2e.jobs, "E2E jobs")["ship-gate"], "ship gate");
+  const checkouts = (shipGate.steps as Array<Record<string, unknown>>).filter((step) => typeof step.name === "string" && step.name.startsWith("Checkout "));
+  const siblingCheckouts = checkouts.filter((step) => record(step.with, `${String(step.name)} inputs`).repository !== undefined);
+  expect(siblingCheckouts).toHaveLength(5);
+  for (const checkout of siblingCheckouts) {
+    const inputs = record(checkout.with, `${String(checkout.name)} inputs`);
+    const repository = `https://github.com/${String(inputs.repository)}`;
+    expect(inputs.ref, repository).toBe(byRepository.get(repository));
+  }
 });
 
 test("records the detached harness revision required by the foundation workflow", () => {

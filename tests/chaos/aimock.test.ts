@@ -211,6 +211,7 @@ describe("chaos aimock", () => {
       executableInode: "456",
       executableSize: 1_024,
       executableSha256: "a".repeat(64),
+      verifiedContainerId: "containerd://" + "b".repeat(64),
     };
     const validRoot = freshRoot();
     appendEpisodeHistory(validRoot, "valid-target", [["Armed", undefined]], target);

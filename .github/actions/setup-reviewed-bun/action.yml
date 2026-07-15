@@ -1,0 +1,10 @@
+name: Set up reviewed Bun
+
+description: Install the reviewed Bun release only after verifying its archive and binary.
+
+runs:
+  using: composite
+  steps:
+    - name: Install reviewed Bun
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/install.sh"
