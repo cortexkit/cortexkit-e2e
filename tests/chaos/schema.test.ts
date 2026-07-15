@@ -14,6 +14,7 @@ import {
   validateSignedEnvelopeBytes,
   validateGenerationGrantResponseLifecycle,
   verifyGrantConsumed,
+  verifyActionReceiverAttestation,
   validateGenerationGrantLifecycle,
   validateSpawnLeaseEligibility,
   validateSpecimenDeclaration,
@@ -194,10 +195,12 @@ describe("versioned chaos schemas", () => {
       campaignId: "campaign-1",
       universe: 2,
       podUid: "pod-uid",
+      namespace: "chaos-system",
+      serviceAccountName: "stackd",
       containerName: "stackd",
       ephemeralPublicKeyBase64: publicKey,
       bootNonceBase64: bootNonce,
-      serviceAccountTokenAudience: "chaos.cortexkit.dev",
+      serviceAccountTokenAudience: "chaos.cortexkit.dev/generation-grant",
       serviceAccountTokenSha256: digest,
       requestId: "request-1",
     };
@@ -238,11 +241,20 @@ describe("versioned chaos schemas", () => {
     const attestation = {
       schemaVersion: "chaos.receiver-attestation/v1",
       campaignId: "campaign-1",
+      scenarioId: "C03",
       universe: 2,
-      actionId: "action-1",
-      actionType: "process-signal",
       episode: 4,
+      phase: "effect",
+      actionId: "action-1",
+      actionEnvelopeSha256: digest,
+      actionType: "process-signal",
       executorTerm: 3,
+      admissionHeadSha256: digest,
+      rootGeneration: 1,
+      storageGeneration: null,
+      freshnessLeaseId: "fresh-1",
+      freshnessLeaseSha256: digest,
+      witnessValidityEpoch: 1,
       expectedReceiver: { role: "agent", id: "agent-1" },
       receiverRole: "agent",
       receiverId: "agent-1",
@@ -283,7 +295,7 @@ function signedActionEnvelopeWithPayloadSize(payloadSize: number): unknown {
     campaignAdmissionSha256: digest,
     phaseTuple: { scenarioId: "C03", universe: 0, episode: 1, phase: "effect" },
     actionType: "process-signal",
-    expectedReceiver: { role: "agent", id: "agent-1" },
+    expectedReceiver: { role: "agent", id: "agent-1", incarnation: "agent-1-boot-1" },
     executorTerm: 1,
     universe: 0,
     target: "",
@@ -300,8 +312,8 @@ function signedActionEnvelopeWithPayloadSize(payloadSize: number): unknown {
   const payloadBytes = Buffer.from(JSON.stringify({ ...base, target: "x".repeat(paddingLength) }));
   if (payloadBytes.byteLength !== payloadSize) throw new Error("payload fixture size calculation drifted");
   const envelope = {
-    schemaVersion: "chaos.signed-control-envelope/v1" as const,
-    protocolVersion: 1 as const,
+    schemaVersion: "chaos.signed-control-envelope/v2" as const,
+    protocolVersion: 2 as const,
     payloadType: "action-identity" as const,
     payloadBase64: payloadBytes.toString("base64"),
     payloadSha256: createHash("sha256").update(payloadBytes).digest("hex"),
@@ -323,7 +335,7 @@ describe("campaign authority boundary", () => {
     const position = (sequence: number) => ({ sourceId: "runner", fileId: "campaign.wal", executorTerm: 1, sequence, offset: 0, recordSha256: String(sequence).repeat(64).slice(0, 64) });
     const lifecycle = { schemaVersion: "chaos.campaign-lifecycle/v1", campaignId: "campaign-1", admissionHeadSha256: "b".repeat(64), entries: [{ state: "Declared", position: position(1), eadEvidenceSha256: null }, { state: "CampaignAdmitted", position: position(2), eadEvidenceSha256: "a".repeat(64) }] };
     expect(() => validateCampaignLifecycle(lifecycle)).not.toThrow();
-    expect(() => loadVerifiedCampaignEad(undefined as never)).toThrow("native verifier");
+    expect(() => loadVerifiedCampaignEad(undefined as never, undefined as never)).toThrow("opaque verified credential");
     expect(() => validateSpecimenDeclaration({ evidenceScope: "local-posix-c03-only" }, capabilities)).toThrow("cannot be promoted");
   });
 });
@@ -331,22 +343,29 @@ describe("campaign authority boundary", () => {
 describe("credential-unseal durable gate", () => {
   const digest = "a".repeat(64);
   const base = {
-    schemaVersion: "chaos.credential-unseal-lease/v1", leaseId: "lease-1", executorPodUid: "pod-1", canonicalContainerId: `containerd://${"b".repeat(64)}`,
-    rootGeneration: 1, admissionHeadSha256: digest, freshnessLeaseSha256: digest, executorEpochAdmissionSha256: digest,
-    tokenAudience: "executor", tokenPodUid: "pod-1", tokenExpiresAt: "2026-07-11T00:00:00Z", tokenResponseSha256: digest, generationKeyFingerprintSha256: digest,
+    schemaVersion: "chaos.credential-unseal-lease/v1", leaseId: "lease-1", campaignId: "campaign-1", eadEvidenceSha256: digest, executorPodUid: "pod-1", canonicalContainerId: `containerd://${"b".repeat(64)}`,
+    rootGeneration: 1, admissionHeadSha256: digest, freshnessLeaseSha256: digest, credentiallessAttestationSha256: "c".repeat(64), executorEpochAdmissionSha256: "d".repeat(64),
+    tokenAudience: "chaos.cortexkit.dev/executor", tokenPodUid: "pod-1", tokenExpiresAt: "2026-07-11T00:00:00Z", tokenResponseSha256: digest, generationKeyFingerprintSha256: digest,
     casTransition: "Issued->Consumed", acknowledgementState: "Unknown", ackPolicy: "NoRetransmit", crashAfterConsumeOutcome: "InfrastructureFailed", executorReplacementAllowed: false,
   };
   const position = (sequence: number, offset: number, record: string) => ({ sourceId: "executor-wal", fileId: "executor.db-wal", executorTerm: 7, sequence, offset, recordSha256: record.repeat(64) });
+  const admission = position(9, 0, "0");
   test("represents Issued/Held, Consumed/Held crash window, then Released", () => {
-    const issued = { ...base, credentialState: "Issued", receiveGateState: "Held", issuedPosition: position(10, 100, "1"), consumePosition: null, releasePosition: null };
-    const consumedHeld = { ...base, credentialState: "Consumed", receiveGateState: "Held", issuedPosition: position(10, 100, "1"), consumePosition: position(11, 20, "2"), releasePosition: null };
-    const released = { ...base, credentialState: "Consumed", receiveGateState: "Released", issuedPosition: position(10, 100, "1"), consumePosition: position(11, 20, "2"), releasePosition: position(12, 4, "3") };
+    const issued = { ...base, executorEpochAdmissionPosition: admission, credentialState: "Issued", receiveGateState: "Held", issuedPosition: position(10, 100, "1"), consumePosition: null, releasePosition: null };
+    const consumedHeld = { ...base, executorEpochAdmissionPosition: admission, credentialState: "Consumed", receiveGateState: "Held", issuedPosition: position(10, 100, "1"), consumePosition: position(11, 20, "2"), releasePosition: null };
+    const released = { ...base, executorEpochAdmissionPosition: admission, credentialState: "Consumed", receiveGateState: "Released", issuedPosition: position(10, 100, "1"), consumePosition: position(11, 20, "2"), releasePosition: position(12, 4, "3") };
     for (const state of [issued, consumedHeld, released]) expect(() => validateCredentialUnsealLease(state)).not.toThrow();
     expect(() => validateCredentialUnsealLease({ ...issued, receiveGateState: "Released" })).toThrow();
-    expect(() => validateCredentialUnsealLease({ ...consumedHeld, consumePosition: position(9, 200, "2") })).toThrow("later durable CAS position");
-    expect(() => validateCredentialUnsealLease({ ...consumedHeld, consumePosition: { ...position(11, 20, "2"), executorTerm: 8 } })).toThrow("same sealed source");
-    expect(() => validateCredentialUnsealLease({ ...released, releasePosition: position(11, 10, "3") })).toThrow("later position");
-    expect(() => validateCredentialUnsealLease({ ...released, releasePosition: { ...position(12, 4, "3"), sourceId: "other" } })).toThrow("same sealed source");
+    expect(() => validateCredentialUnsealLease({ ...issued, executorEpochAdmissionPosition: position(10, 100, "0") })).toThrow("admission");
+    expect(() => validateCredentialUnsealLease({ ...issued, executorEpochAdmissionPosition: position(11, 0, "0") })).toThrow("admission");
+    expect(() => validateCredentialUnsealLease({ ...issued, executorEpochAdmissionPosition: { ...admission, fileId: "other" } })).toThrow("exact sourceId");
+    expect(() => validateCredentialUnsealLease({ ...issued, executorEpochAdmissionPosition: { ...admission, executorTerm: 8 } })).toThrow("exact sourceId");
+    expect(() => validateCredentialUnsealLease({ ...consumedHeld, consumePosition: position(10, 100, "2") })).toThrow("exact consume position");
+    expect(() => validateCredentialUnsealLease({ ...consumedHeld, consumePosition: position(9, 200, "2") })).toThrow("exact consume position");
+    expect(() => validateCredentialUnsealLease({ ...consumedHeld, consumePosition: { ...position(11, 20, "2"), executorTerm: 8 } })).toThrow("exact sourceId");
+    expect(() => validateCredentialUnsealLease({ ...released, releasePosition: position(11, 20, "3") })).toThrow("strictly follow");
+    expect(() => validateCredentialUnsealLease({ ...released, releasePosition: position(11, 10, "3") })).toThrow("strictly follow");
+    expect(() => validateCredentialUnsealLease({ ...released, releasePosition: { ...position(12, 4, "3"), sourceId: "other" } })).toThrow("exact sourceId");
     expect(() => validateCredentialUnsealLease({ ...released, acknowledgementState: "Acknowledged" })).toThrow();
     expect(() => validateCredentialUnsealLease({ ...released, ackPolicy: "Retransmit" })).toThrow();
     expect(() => validateCredentialUnsealLease({ ...released, executorReplacementAllowed: true })).toThrow();
@@ -379,6 +398,46 @@ describe("signed control envelope golden fixtures", () => {
       receiverRole: "agent",
       receiverId: "agent-1",
     });
+  });
+
+  test("joins every signed action field to an exactly enrolled receiver identity", () => {
+    const trustedKeyring = JSON.parse(readFileSync("fixtures/chaos-wire/trusted-keyring.valid.json", "utf8")) as TrustedEd25519Keyring;
+    const action = validateSignedEnvelopeBytes(readFileSync("fixtures/chaos-wire/signed-envelope.valid.json"), trustedKeyring);
+    const receiverSource = JSON.parse(readFileSync("fixtures/chaos-wire/signed-envelope.receiver-attestation.valid.json", "utf8")) as SignedControlEnvelope;
+    const validReceiver = validateSignedEnvelopeBytes(Buffer.from(canonicalJson(receiverSource)), trustedKeyring);
+    expect(() => verifyActionReceiverAttestation(action, validReceiver)).not.toThrow();
+    const seed = Buffer.alloc(32, 1); const privateKey = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]), format: "der", type: "pkcs8" });
+    const mutations: Array<(payload: Record<string, unknown>) => void> = [
+      (payload) => { payload.campaignId = "other"; }, (payload) => { payload.scenarioId = "C04"; }, (payload) => { payload.universe = 1; },
+      (payload) => { payload.episode = 2; }, (payload) => { payload.phase = "heal"; }, (payload) => { payload.actionId = "other"; },
+      (payload) => { payload.actionEnvelopeSha256 = "0".repeat(64); }, (payload) => { payload.admissionHeadSha256 = "0".repeat(64); },
+      (payload) => { payload.rootGeneration = 2; }, (payload) => { payload.freshnessLeaseId = "other"; }, (payload) => { payload.freshnessLeaseSha256 = "0".repeat(64); },
+      (payload) => { payload.witnessValidityEpoch = 2; }, (payload) => { payload.leaseAcquisitionId = "other"; }, (payload) => { payload.requestSha256 = "0".repeat(64); },
+    ];
+    for (const mutate of mutations) {
+      const payload = JSON.parse(Buffer.from(receiverSource.payloadBase64, "base64").toString("utf8")) as Record<string, unknown>; mutate(payload); const payloadBytes = Buffer.from(canonicalJson(payload));
+      const envelope: SignedControlEnvelope = { ...receiverSource, payloadBase64: payloadBytes.toString("base64"), payloadSha256: createHash("sha256").update(payloadBytes).digest("hex"), signatureBase64: "" };
+      envelope.signatureBase64 = sign(null, signedEnvelopePreimage(envelope, payloadBytes), privateKey).toString("base64");
+      const receiver = validateSignedEnvelopeBytes(Buffer.from(canonicalJson(envelope)), trustedKeyring);
+      expect(() => verifyActionReceiverAttestation(action, receiver)).toThrow("exact action");
+    }
+    const receiverIncarnationPayload = JSON.parse(Buffer.from(receiverSource.payloadBase64, "base64").toString("utf8")) as Record<string, unknown>; receiverIncarnationPayload.receiverIncarnation = "other";
+    const receiverIncarnationBytes = Buffer.from(canonicalJson(receiverIncarnationPayload)); const receiverIncarnationEnvelope: SignedControlEnvelope = { ...receiverSource, payloadBase64: receiverIncarnationBytes.toString("base64"), payloadSha256: createHash("sha256").update(receiverIncarnationBytes).digest("hex"), signatureBase64: "" };
+    receiverIncarnationEnvelope.signatureBase64 = sign(null, signedEnvelopePreimage(receiverIncarnationEnvelope, receiverIncarnationBytes), privateKey).toString("base64");
+    const otherEnrollment: TrustedEd25519Keyring = { ...trustedKeyring, "agent-fixture": { ...trustedKeyring["agent-fixture"]!, receiverIncarnation: "other" } };
+    const otherReceiver = validateSignedEnvelopeBytes(Buffer.from(canonicalJson(receiverIncarnationEnvelope)), otherEnrollment);
+    expect(() => verifyActionReceiverAttestation(action, otherReceiver)).toThrow("receiverIncarnation");
+
+    const actionSource = JSON.parse(readFileSync("fixtures/chaos-wire/signed-envelope.valid.json", "utf8")) as SignedControlEnvelope; const actionPayload = JSON.parse(Buffer.from(actionSource.payloadBase64, "base64").toString("utf8")) as Record<string, unknown>;
+    (actionPayload.expectedReceiver as Record<string, unknown>).incarnation = "other"; const actionBytes = Buffer.from(canonicalJson(actionPayload)); const changedActionEnvelope: SignedControlEnvelope = { ...actionSource, payloadBase64: actionBytes.toString("base64"), payloadSha256: createHash("sha256").update(actionBytes).digest("hex"), signatureBase64: "" };
+    const controllerSeed = Buffer.from("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", "hex"); const controllerKey = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), controllerSeed]), format: "der", type: "pkcs8" });
+    changedActionEnvelope.signatureBase64 = sign(null, signedEnvelopePreimage(changedActionEnvelope, actionBytes), controllerKey).toString("base64"); const changedAction = validateSignedEnvelopeBytes(Buffer.from(canonicalJson(changedActionEnvelope)), trustedKeyring);
+    const matchingDigestPayload = JSON.parse(Buffer.from(receiverSource.payloadBase64, "base64").toString("utf8")) as Record<string, unknown>; matchingDigestPayload.actionEnvelopeSha256 = createHash("sha256").update(canonicalJson(changedActionEnvelope)).digest("hex"); const matchingDigestBytes = Buffer.from(canonicalJson(matchingDigestPayload)); const matchingDigestEnvelope: SignedControlEnvelope = { ...receiverSource, payloadBase64: matchingDigestBytes.toString("base64"), payloadSha256: createHash("sha256").update(matchingDigestBytes).digest("hex"), signatureBase64: "" };
+    matchingDigestEnvelope.signatureBase64 = sign(null, signedEnvelopePreimage(matchingDigestEnvelope, matchingDigestBytes), privateKey).toString("base64"); const matchingDigestReceiver = validateSignedEnvelopeBytes(Buffer.from(canonicalJson(matchingDigestEnvelope)), trustedKeyring);
+    expect(() => verifyActionReceiverAttestation(changedAction, matchingDigestReceiver)).toThrow("receiverIncarnation");
+
+    const wrongEnrollment: TrustedEd25519Keyring = { ...trustedKeyring, "agent-fixture": { ...trustedKeyring["agent-fixture"]!, receiverIncarnation: "other" } };
+    expect(() => validateSignedEnvelopeBytes(Buffer.from(canonicalJson(receiverSource)), wrongEnrollment)).toThrow("exact receiverId and incarnationId");
   });
 
   test("rejects pre-authorization grants and invalid durable grant transitions", () => {

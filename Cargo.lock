@@ -108,6 +108,7 @@ name = "chaos-wire"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "curve25519-dalek",
  "ed25519-dalek",
  "hex",
  "jsonschema",

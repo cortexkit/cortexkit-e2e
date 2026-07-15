@@ -1,18 +1,20 @@
 {
+  "agent-fixture": {
+    "publicKeyBase64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+    "receiverId": "agent-1",
+    "receiverIncarnation": "agent-1-boot-1",
+    "role": "agent"
+  },
   "controller-rfc8032": {
-    "role": "controller",
-    "publicKeyBase64": "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+    "publicKeyBase64": "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
+    "role": "controller"
   },
   "effect-rfc8032": {
-    "role": "effect-executor",
-    "publicKeyBase64": "PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw="
+    "publicKeyBase64": "PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=",
+    "role": "effect-executor"
   },
   "host-rfc8032": {
-    "role": "host-witness",
-    "publicKeyBase64": "/FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU="
-  },
-  "agent-fixture": {
-    "role": "agent",
-    "publicKeyBase64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+    "publicKeyBase64": "/FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU=",
+    "role": "host-witness"
   }
 }
