@@ -101,16 +101,23 @@ describe("versioned chaos schemas", () => {
     expect(scenarioRows).toEqual(EXPECTED_SCENARIO_ROWS);
     expect(capabilities.checkers.map((checker) => checker.id)).toEqual(["EAD", "ACT", "DUR", "DS", "HH", "SET", "ISO", "BUD", "REC", "BYT", "FEN", "FED", "WDG"]);
     const platform = loadVersionedFile("chaos/platform-versions.yaml", "chaos.platform-dependencies/v1");
-    const binary = (platform.k3s as { binary: { assetUrl: string; target: string; sha256: string; checksumUrl: string } }).binary;
+    const binary = (platform.k3s as { binary: { assetUrl: string; target: string; sha256: string; maxBytes: number; checksumUrl: string } }).binary;
     expect(binary).toEqual({
       assetUrl: "https://github.com/k3s-io/k3s/releases/download/v1.35.6%2Bk3s1/k3s",
       target: "x86_64-unknown-linux-gnu",
       sha256: "2b52a2c1ca6eb502e2a0ffa1a4cf79eef94875926577c1e43347ed292cc92432",
+      maxBytes: 209715200,
       checksumUrl: "https://github.com/k3s-io/k3s/releases/download/v1.35.6%2Bk3s1/sha256sum-amd64.txt",
     });
     const missingDigest = clone(platform);
     delete ((missingDigest.k3s as { binary: Record<string, unknown> }).binary).sha256;
     expect(() => validateVersionedDocument(missingDigest, "chaos.platform-dependencies/v1")).toThrow("validation failed");
+    const missingMaxBytes = clone(platform);
+    delete ((missingMaxBytes.k3s as { binary: Record<string, unknown> }).binary).maxBytes;
+    expect(() => validateVersionedDocument(missingMaxBytes, "chaos.platform-dependencies/v1")).toThrow("validation failed");
+    const unreviewedMaxBytes = clone(platform);
+    ((unreviewedMaxBytes.k3s as { binary: { maxBytes: number } }).binary).maxBytes = 536870913;
+    expect(() => validateVersionedDocument(unreviewedMaxBytes, "chaos.platform-dependencies/v1")).toThrow("validation failed");
   });
 
   test("rejects unknown versions, duplicate IDs, and undeclared capabilities", () => {

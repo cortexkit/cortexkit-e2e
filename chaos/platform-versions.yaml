@@ -7,6 +7,7 @@ k3s:
     target: x86_64-unknown-linux-gnu
     assetUrl: https://github.com/k3s-io/k3s/releases/download/v1.35.6%2Bk3s1/k3s
     sha256: 2b52a2c1ca6eb502e2a0ffa1a4cf79eef94875926577c1e43347ed292cc92432
+    maxBytes: 209715200
     checksumUrl: https://github.com/k3s-io/k3s/releases/download/v1.35.6%2Bk3s1/sha256sum-amd64.txt
 chaosMesh:
   version: v2.8.3

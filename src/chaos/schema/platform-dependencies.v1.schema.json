@@ -14,11 +14,12 @@
         "kubernetesVersion": { "type": "string", "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$" },
         "releaseUrl": { "type": "string", "pattern": "^https://" },
         "binary": {
-          "type": "object", "additionalProperties": false, "required": ["target", "assetUrl", "sha256", "checksumUrl"],
+          "type": "object", "additionalProperties": false, "required": ["target", "assetUrl", "sha256", "maxBytes", "checksumUrl"],
           "properties": {
             "target": { "const": "x86_64-unknown-linux-gnu" },
             "assetUrl": { "type": "string", "pattern": "^https://github\\.com/k3s-io/k3s/releases/download/" },
             "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "maxBytes": { "type": "integer", "minimum": 1, "maximum": 536870912 },
             "checksumUrl": { "type": "string", "pattern": "/sha256sum-amd64\\.txt$" }
           }
         }
