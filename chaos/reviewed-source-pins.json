@@ -12,7 +12,7 @@
     },
     {
       "repository": "https://github.com/cortexkit/synapse",
-      "headSha": "6a231be945ef4549b231c13cb92706bfb30d006a"
+      "headSha": "5f58df48cdd7ccfecde3d0bb7a6288231dcf220e"
     },
     {
       "repository": "https://github.com/cortexkit/subc-federation",
@@ -20,11 +20,11 @@
     },
     {
       "repository": "https://github.com/cortexkit/commons",
-      "headSha": "16aed47fbeb5ebbd650a519dde6cf5e741b5092c"
+      "headSha": "16aed47fde0f12deac3340bd140fbbbe6fd3bd0d"
     },
     {
       "repository": "https://github.com/cortexkit/magic-context",
-      "headSha": "0fe7be90a13c26e0d3b59694697b0b3ce642db12"
+      "headSha": "4dc23a9101395ffc65b7a0432a391cefd3c2e1f1"
     }
   ]
 }

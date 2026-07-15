@@ -79,7 +79,7 @@ jobs:
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: cortexkit/commons
-          ref: 16aed47fbeb5ebbd650a519dde6cf5e741b5092c
+          ref: 16aed47fde0f12deac3340bd140fbbbe6fd3bd0d
           path: commons
           persist-credentials: false
 
@@ -96,7 +96,7 @@ jobs:
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: cortexkit/magic-context
-          ref: 0fe7be90a13c26e0d3b59694697b0b3ce642db12
+          ref: 4dc23a9101395ffc65b7a0432a391cefd3c2e1f1
           path: magic-context
           persist-credentials: false
 
@@ -104,7 +104,7 @@ jobs:
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: cortexkit/synapse
-          ref: 6a231be945ef4549b231c13cb92706bfb30d006a
+          ref: 5f58df48cdd7ccfecde3d0bb7a6288231dcf220e
           path: synapse
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
