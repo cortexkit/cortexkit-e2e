@@ -127,15 +127,17 @@ describe.if(process.platform === "linux")("Linux InjectionGuard", () => {
     if (!child.pid) throw new Error("forged identity fixture has no PID");
     const handle = openProcessHandle(child.pid);
     children.push({ child, handle });
-    const forged: ProcessHandle = {
-      ...handle,
-      identity: {
+    const forged = Object.create(Object.getPrototypeOf(handle));
+    Object.defineProperty(forged, "identity", {
+      value: {
         ...handle.identity,
         verifiedContainerId: handle.identity.verifiedContainerId === null ? `docker://${"f".repeat(64)}` : null,
       },
-    };
+    });
 
-    expect(() => signalHandle(forged, "SIGKILL")).toThrow("process identity changed");
+    expect(() => Reflect.apply(signalHandle, undefined, [forged, "SIGKILL"])).toThrow(
+      "unknown process handle capability",
+    );
     const current = readProcessState(handle.identity.pid);
     expect(current?.startTicks).toBe(handle.identity.startTicks);
     expect(current && isTerminalProcessState(current)).toBe(false);

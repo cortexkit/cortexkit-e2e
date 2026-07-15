@@ -1,10 +1,22 @@
 import { describe, expect, test } from "bun:test";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { readdirSync, readlinkSync } from "node:fs";
 
 import {
+  isTerminalProcessState,
+  openProcessHandle,
   parseVerifiedContainerId,
   processIdentityKey,
+  readProcessState,
   readVerifiedContainerId,
+  signalHandle,
+  signalStoppedHandle,
   verifyStableProcessContext,
+  verifyStoppedProcess,
+  waitForDead,
+  waitForStopped,
+  ProcessHandle,
+  StoppedProcessHandle,
   type ProcessIdentity,
   type ProcessState,
 } from "../../src/chaos/linux-process.js";
@@ -12,6 +24,52 @@ import {
 const CONTAINERD_ID = "a".repeat(64);
 const CRIO_ID = "b".repeat(64);
 const DOCKER_ID = "c".repeat(64);
+const REQUIRE_LINUX = process.env.CKE2E_CHAOS_FOUNDATION_LINUX === "required";
+
+function spawnVictim(): ChildProcessWithoutNullStreams {
+  return spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+}
+
+function assertVictimAlive(handle: ProcessHandle): void {
+  const current = readProcessState(handle.identity.pid);
+  expect(current?.startTicks).toBe(handle.identity.startTicks);
+  expect(current && isTerminalProcessState(current)).toBe(false);
+}
+
+async function killAndClose(child: ChildProcessWithoutNullStreams, handle: ProcessHandle): Promise<void> {
+  try {
+    const current = readProcessState(handle.identity.pid);
+    if (current?.startTicks === handle.identity.startTicks && !isTerminalProcessState(current)) {
+      signalHandle(handle, "SIGKILL");
+    }
+    await waitForDead(handle, 2_000);
+  } finally {
+    try {
+      handle.close();
+    } finally {
+      child.kill("SIGKILL");
+    }
+  }
+}
+
+function openPidfds(): Set<number> {
+  const descriptors = new Set<number>();
+  for (const name of readdirSync("/proc/self/fd")) {
+    if (!/^\d+$/.test(name)) continue;
+    try {
+      if (readlinkSync(`/proc/self/fd/${name}`) === "anon_inode:[pidfd]") descriptors.add(Number(name));
+    } catch {
+      // The directory scan itself briefly owns an FD that may disappear before readlink.
+    }
+  }
+  return descriptors;
+}
+
+test("foundation Linux contract is explicit when CI requires Linux conformance", () => {
+  if (REQUIRE_LINUX) expect(process.platform).toBe("linux");
+});
 
 function processIdentity(verifiedContainerId: string | null): ProcessIdentity {
   return {
@@ -107,5 +165,109 @@ describe("process context identity", () => {
     expect(nullKey).not.toBe(stringKey);
     expect(JSON.parse(nullKey).at(-1)).toBeNull();
     expect(JSON.parse(stringKey).at(-1)).toBe(`docker://${DOCKER_ID}`);
+  });
+});
+
+
+describe.if(process.platform === "linux")("opaque pidfd capabilities", () => {
+  test("rejects a prototype-perfect fake without signaling its victim", async () => {
+    const child = spawnVictim();
+    if (!child.pid) throw new Error("fake-handle fixture has no PID");
+    const handle = openProcessHandle(child.pid);
+    try {
+      expect("pidfd" in handle).toBe(false);
+      expect(Reflect.ownKeys(handle)).toEqual([]);
+      expect(() => Reflect.construct(ProcessHandle, [handle.identity, 3])).toThrow("without pidfd authority");
+      const fake = Object.create(Object.getPrototypeOf(handle));
+      expect(() => Reflect.apply(signalHandle, undefined, [fake, "SIGKILL"])).toThrow(
+        "unknown process handle capability",
+      );
+      assertVictimAlive(handle);
+    } finally {
+      await killAndClose(child, handle);
+    }
+  });
+
+  test("rejects fake and cross-process stopped proofs without signaling either victim", async () => {
+    const childA = spawnVictim();
+    const childB = spawnVictim();
+    if (!childA.pid || !childB.pid) throw new Error("stopped-proof fixture has no PID");
+    const handleA = openProcessHandle(childA.pid);
+    const handleB = openProcessHandle(childB.pid);
+    let resumedA = false;
+    try {
+      signalHandle(handleA, "SIGSTOP");
+      await waitForStopped(handleA, 2_000);
+      const stoppedA = verifyStoppedProcess(handleA);
+      expect(Reflect.ownKeys(stoppedA)).toEqual([]);
+      expect(() => Reflect.construct(StoppedProcessHandle, [handleA, handleB])).toThrow(
+        "without stopped proof authority",
+      );
+
+      const mixed = Object.create(Object.getPrototypeOf(stoppedA));
+      Object.defineProperties(mixed, {
+        handle: { value: handleB },
+        identity: { value: handleA.identity },
+      });
+      expect(() => Reflect.apply(signalStoppedHandle, undefined, [mixed, "SIGKILL"])).toThrow(
+        "unknown stopped-process capability",
+      );
+      expect(readProcessState(handleA.identity.pid)?.state).toMatch(/T|t/);
+      assertVictimAlive(handleB);
+
+      signalHandle(handleA, "SIGCONT");
+      resumedA = true;
+    } finally {
+      if (!resumedA && readProcessState(handleA.identity.pid)?.state.match(/T|t/)) {
+        signalHandle(handleA, "SIGCONT");
+      }
+      await killAndClose(childA, handleA);
+      await killAndClose(childB, handleB);
+    }
+  });
+
+  test("rejects reuse of a destructive stopped-process capability", async () => {
+    const child = spawnVictim();
+    if (!child.pid) throw new Error("single-use stopped-proof fixture has no PID");
+    const handle = openProcessHandle(child.pid);
+    try {
+      signalHandle(handle, "SIGSTOP");
+      await waitForStopped(handle, 2_000);
+      const stopped = verifyStoppedProcess(handle);
+      signalStoppedHandle(stopped, "SIGKILL");
+      expect(() => signalStoppedHandle(stopped, "SIGKILL")).toThrow("already used");
+      await waitForDead(handle, 2_000);
+    } finally {
+      handle.close();
+      child.kill("SIGKILL");
+    }
+  });
+
+  test("a closed token cannot signal after its numeric FD is reused", async () => {
+    const childA = spawnVictim();
+    const childB = spawnVictim();
+    if (!childA.pid || !childB.pid) throw new Error("fd-reuse fixture has no PID");
+
+    const before = openPidfds();
+    const closedHandle = openProcessHandle(childA.pid);
+    const openedA = [...openPidfds()].filter((descriptor) => !before.has(descriptor));
+    expect(openedA).toHaveLength(1);
+    const reusedDescriptor = openedA[0]!;
+    closedHandle.close();
+    expect(() => closedHandle.close()).toThrow("already closed");
+
+    const beforeB = openPidfds();
+    const handleB = openProcessHandle(childB.pid);
+    const openedB = [...openPidfds()].filter((descriptor) => !beforeB.has(descriptor));
+    expect(openedB).toEqual([reusedDescriptor]);
+    const handleA = openProcessHandle(childA.pid);
+    try {
+      expect(() => signalHandle(closedHandle, "SIGKILL")).toThrow("capability is closed");
+      assertVictimAlive(handleA);
+      assertVictimAlive(handleB);
+    } finally {
+      await killAndClose(childA, handleA);
+      await killAndClose(childB, handleB);
+    }
   });
 });

@@ -15,14 +15,14 @@ import { dlopen, FFIType, read, type Pointer } from "bun:ffi";
 import { canonicalJson } from "./durable.js";
 
 export interface ProcessIdentity {
-  pid: number;
-  startTicks: string;
-  executable: string;
-  executableDevice: string;
-  executableInode: string;
-  executableSize: number;
-  executableSha256: string;
-  verifiedContainerId: string | null;
+  readonly pid: number;
+  readonly startTicks: string;
+  readonly executable: string;
+  readonly executableDevice: string;
+  readonly executableInode: string;
+  readonly executableSize: number;
+  readonly executableSha256: string;
+  readonly verifiedContainerId: string | null;
 }
 
 export interface ProcessState {
@@ -33,7 +33,6 @@ export interface ProcessState {
 }
 
 const deathProofBrand: unique symbol = Symbol("ProcessDeathProof");
-const stoppedProcessBrand: unique symbol = Symbol("StoppedProcessHandle");
 
 /** Process executables larger than this reviewed ceiling are rejected instead of hashing without bound. */
 export const MAX_PROCESS_EXECUTABLE_BYTES = 512 * 1024 * 1024;
@@ -74,16 +73,105 @@ export interface ProcessDeathProof {
   readonly [deathProofBrand]: true;
 }
 
-export interface ProcessHandle {
+interface ProcessHandleState {
+  readonly descriptor: number;
   readonly identity: ProcessIdentity;
-  readonly pidfd: number;
-  close(): void;
+  closed: boolean;
+  killIssued: boolean;
 }
 
-export interface StoppedProcessHandle {
+interface StoppedProcessHandleState {
   readonly handle: ProcessHandle;
-  readonly identity: ProcessIdentity;
-  readonly [stoppedProcessBrand]: true;
+  readonly token: ProcessHandleState;
+  used: boolean;
+}
+
+const processHandleConstructionToken = Symbol("ProcessHandle construction");
+const stoppedProcessHandleConstructionToken = Symbol("StoppedProcessHandle construction");
+const processHandleStates = new WeakMap<ProcessHandle, ProcessHandleState>();
+const stoppedProcessHandleStates = new WeakMap<StoppedProcessHandle, StoppedProcessHandleState>();
+let createProcessHandle!: (identity: ProcessIdentity, descriptor: number) => ProcessHandle;
+let createStoppedProcessHandle!: (handle: ProcessHandle, token: ProcessHandleState) => StoppedProcessHandle;
+
+/** An opaque pidfd capability. Its descriptor and authorization state never leave this module. */
+export class ProcessHandle {
+  declare private readonly opaqueProcessHandle: void;
+
+  private constructor(token: symbol, identity: ProcessIdentity, descriptor: number) {
+    if (token !== processHandleConstructionToken) throw new Error("cannot construct process handle without pidfd authority");
+    processHandleStates.set(this, {
+      descriptor,
+      identity: Object.freeze({ ...identity }),
+      closed: false,
+      killIssued: false,
+    });
+    Object.freeze(this);
+  }
+
+  static {
+    createProcessHandle = (identity, descriptor) =>
+      new ProcessHandle(processHandleConstructionToken, identity, descriptor);
+  }
+
+  get identity(): ProcessIdentity {
+    return knownProcessHandleState(this, "read identity").identity;
+  }
+
+  close(): void {
+    const state = knownProcessHandleState(this, "close");
+    if (state.closed) throw new Error("cannot close process handle: pidfd capability is already closed");
+    state.closed = true;
+    if (linuxLibc().symbols.close(state.descriptor) !== 0) {
+      throw errnoMessage(`close(pidfd ${state.descriptor})`);
+    }
+  }
+}
+
+/** Proof that the exact process capability was stopped while its identity was revalidated. */
+export class StoppedProcessHandle {
+  declare private readonly opaqueStoppedProcessHandle: void;
+
+  private constructor(constructionToken: symbol, handle: ProcessHandle, token: ProcessHandleState) {
+    if (constructionToken !== stoppedProcessHandleConstructionToken) {
+      throw new Error("cannot construct stopped-process handle without stopped proof authority");
+    }
+    stoppedProcessHandleStates.set(this, { handle, token, used: false });
+    Object.freeze(this);
+  }
+
+  static {
+    createStoppedProcessHandle = (handle, token) =>
+      new StoppedProcessHandle(stoppedProcessHandleConstructionToken, handle, token);
+  }
+
+  get handle(): ProcessHandle {
+    return knownStoppedProcessHandleState(this, "read stopped handle").handle;
+  }
+
+  get identity(): ProcessIdentity {
+    return knownStoppedProcessHandleState(this, "read stopped identity").token.identity;
+  }
+}
+
+function knownProcessHandleState(handle: ProcessHandle, operation: string): ProcessHandleState {
+  const state = processHandleStates.get(handle);
+  if (!state) throw new Error(`cannot ${operation}: unknown process handle capability`);
+  return state;
+}
+
+function activeProcessHandleState(handle: ProcessHandle, operation: string): ProcessHandleState {
+  const state = knownProcessHandleState(handle, operation);
+  if (state.closed) throw new Error(`cannot ${operation}: process handle capability is closed`);
+  return state;
+}
+
+function knownStoppedProcessHandleState(
+  stopped: StoppedProcessHandle,
+  operation: string,
+): StoppedProcessHandleState {
+  const state = stoppedProcessHandleStates.get(stopped);
+  if (!state) throw new Error(`cannot ${operation}: unknown stopped-process capability`);
+  return state;
 }
 
 const SIGNAL_NUMBERS: Record<"SIGKILL" | "SIGSTOP" | "SIGCONT" | "SIGTERM", number> = {
@@ -335,9 +423,9 @@ export function readProcessIdentity(pid: number): ProcessIdentity {
   return identity;
 }
 
-function assertCurrentIdentity(handle: ProcessHandle, operation: string): ProcessIdentity {
-  const current = readProcessIdentity(handle.identity.pid);
-  if (!sameProcessIdentity(current, handle.identity)) {
+function assertCurrentIdentity(state: ProcessHandleState, operation: string): ProcessIdentity {
+  const current = readProcessIdentity(state.identity.pid);
+  if (!sameProcessIdentity(current, state.identity)) {
     throw new Error(`cannot ${operation}: process identity changed`);
   }
   return current;
@@ -364,29 +452,22 @@ export function openProcessHandle(pid: number): ProcessHandle {
     throw error;
   }
 
-  let closed = false;
-  return {
-    identity,
-    pidfd: descriptor,
-    close(): void {
-      if (closed) return;
-      if (linuxLibc().symbols.close(descriptor) !== 0) throw errnoMessage(`close(pidfd ${descriptor})`);
-      closed = true;
-    },
-  };
+  return createProcessHandle(identity, descriptor);
 }
 
 export function verifyStoppedProcess(handle: ProcessHandle): StoppedProcessHandle {
-  const before = readProcessState(handle.identity.pid);
-  if (!before || before.startTicks !== handle.identity.startTicks || (before.state !== "T" && before.state !== "t")) {
-    throw new Error(`process ${handle.identity.pid}/${handle.identity.startTicks} is not stopped`);
+  const token = activeProcessHandleState(handle, "verify stopped process");
+  const { identity } = token;
+  const before = readProcessState(identity.pid);
+  if (!before || before.startTicks !== identity.startTicks || (before.state !== "T" && before.state !== "t")) {
+    throw new Error(`process ${identity.pid}/${identity.startTicks} is not stopped`);
   }
-  const current = assertCurrentIdentity(handle, "verify stopped process");
-  const after = readProcessState(handle.identity.pid);
+  const current = assertCurrentIdentity(token, "verify stopped process");
+  const after = readProcessState(identity.pid);
   if (!after || after.startTicks !== current.startTicks || (after.state !== "T" && after.state !== "t")) {
-    throw new Error(`process ${handle.identity.pid}/${handle.identity.startTicks} drifted while verifying stopped identity`);
+    throw new Error(`process ${identity.pid}/${identity.startTicks} drifted while verifying stopped identity`);
   }
-  return { handle, identity: handle.identity, [stoppedProcessBrand]: true };
+  return createStoppedProcessHandle(handle, token);
 }
 
 export function isProcessDeathProof(value: unknown): value is ProcessDeathProof {
@@ -430,7 +511,12 @@ export function readProcessGroupStates(processGroup: number): ProcessState[] {
 }
 
 export function snapshotProcessGroup(processGroup: number, existing: ProcessHandle[] = []): ProcessHandle[] {
-  const handles = new Map(existing.map((handle) => [processIdentityKey(handle.identity), handle]));
+  const handles = new Map(
+    existing.map((handle) => [
+      processIdentityKey(activeProcessHandleState(handle, "snapshot process group").identity),
+      handle,
+    ]),
+  );
   for (const state of readProcessGroupStates(processGroup)) {
     const alreadyKnown = [...handles.values()].some(
       (handle) => handle.identity.pid === state.pid && handle.identity.startTicks === state.startTicks,
@@ -462,8 +548,11 @@ export function processIdentityKey(identity: ProcessIdentity): string {
 
 
 export async function freezeProcessTree(root: ProcessHandle, existing: ProcessHandle[] = []): Promise<ProcessHandle[]> {
-  const handles = new Map<number, ProcessHandle>(existing.map((handle) => [handle.identity.pid, handle]));
-  handles.set(root.identity.pid, root);
+  const rootIdentity = activeProcessHandleState(root, "freeze process tree").identity;
+  const handles = new Map<number, ProcessHandle>(
+    existing.map((handle) => [activeProcessHandleState(handle, "freeze process tree").identity.pid, handle]),
+  );
+  handles.set(rootIdentity.pid, root);
   const stopped = new Set<number>();
 
   for (;;) {
@@ -551,34 +640,38 @@ export async function waitForDirectChildHandle(
   throw new Error(`matching child did not appear within ${timeoutMs}ms: ${last}`);
 }
 
-function sendPidfdSignal(handle: ProcessHandle, signal: keyof typeof SIGNAL_NUMBERS): void {
-  const result = linuxLibc().symbols.pidfd_send_signal(handle.pidfd, SIGNAL_NUMBERS[signal], null, 0);
-  if (result !== 0) throw errnoMessage(`pidfd_send_signal(${handle.pidfd}, ${signal})`);
+function sendPidfdSignal(state: ProcessHandleState, signal: keyof typeof SIGNAL_NUMBERS): void {
+  if (signal === "SIGKILL") {
+    if (state.killIssued) throw new Error("cannot SIGKILL: destructive signal was already issued for this capability");
+    state.killIssued = true;
+  }
+  const result = linuxLibc().symbols.pidfd_send_signal(state.descriptor, SIGNAL_NUMBERS[signal], null, 0);
+  if (result !== 0) throw errnoMessage(`pidfd_send_signal(${state.descriptor}, ${signal})`);
 }
 
 export function signalHandle(handle: ProcessHandle, signal: keyof typeof SIGNAL_NUMBERS): void {
-  if (signal === "SIGSTOP") {
-    const current = readProcessState(handle.identity.pid);
-    if (!current || current.startTicks !== handle.identity.startTicks) {
-      throw new Error(`cannot ${signal}: process ${handle.identity.pid}/${handle.identity.startTicks} is no longer current`);
-    }
-  } else {
-    assertCurrentIdentity(handle, signal);
-  }
-  sendPidfdSignal(handle, signal);
+  const state = activeProcessHandleState(handle, signal);
+  assertCurrentIdentity(state, signal);
+  sendPidfdSignal(state, signal);
 }
 
 export function signalStoppedHandle(stopped: StoppedProcessHandle, signal: "SIGKILL"): void {
-  verifyStoppedProcess(stopped.handle);
-  sendPidfdSignal(stopped.handle, signal);
+  const stoppedState = knownStoppedProcessHandleState(stopped, signal);
+  if (stoppedState.used) throw new Error(`cannot ${signal}: stopped-process capability was already used`);
+  const state = activeProcessHandleState(stoppedState.handle, signal);
+  if (state !== stoppedState.token) throw new Error(`cannot ${signal}: stopped-process capability token mismatch`);
+  verifyStoppedProcess(stoppedState.handle);
+  stoppedState.used = true;
+  sendPidfdSignal(state, signal);
 }
 
 export async function waitForStopped(handle: ProcessHandle, timeoutMs: number): Promise<ProcessState> {
-  return waitForState(handle.identity, timeoutMs, (state) => state.state === "T" || state.state === "t", "stopped");
+  const identity = activeProcessHandleState(handle, "wait for stopped process").identity;
+  return waitForState(identity, timeoutMs, (state) => state.state === "T" || state.state === "t", "stopped");
 }
 
 export async function waitForDead(handle: ProcessHandle, timeoutMs: number): Promise<ProcessDeathProof> {
-  const identity = handle.identity;
+  const identity = activeProcessHandleState(handle, "wait for process death").identity;
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const current = readProcessState(identity.pid);
@@ -595,7 +688,7 @@ export async function waitForDead(handle: ProcessHandle, timeoutMs: number): Pro
 }
 
 export async function waitForGone(handle: ProcessHandle, timeoutMs: number): Promise<void> {
-  const identity = handle.identity;
+  const identity = activeProcessHandleState(handle, "wait for process removal").identity;
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const current = readProcessState(identity.pid);

@@ -424,10 +424,10 @@ async function containUniverse(
     if (residualCount !== 0) throw new Error(`containment left ${residualCount} exact processes alive`);
     return result;
   } finally {
-    const knownDescriptors = new Set(known.map((process) => process.handle.pidfd));
-    if (daemon) knownDescriptors.add(daemon.pidfd);
+    const retainedHandles = new Set(known.map((process) => process.handle));
+    if (daemon) retainedHandles.add(daemon);
     for (const handle of handles.values()) {
-      if (knownDescriptors.has(handle.pidfd)) continue;
+      if (retainedHandles.has(handle)) continue;
       try {
         handle.close();
       } catch {
@@ -446,16 +446,16 @@ function registerKnownProcess(
   if (!known.some((process) => processIdentityKey(process.handle.identity) === processIdentityKey(handle.identity))) {
     known.push({ role, handle });
     allHandles.push(handle);
-  } else if (!allHandles.some((candidate) => candidate?.pidfd === handle.pidfd)) {
+  } else if (!allHandles.includes(handle)) {
     allHandles.push(handle);
   }
 }
 
 function closeHandles(handles: Array<ProcessHandle | undefined>): void {
-  const descriptors = new Set<number>();
+  const closedHandles = new Set<ProcessHandle>();
   for (const handle of handles) {
-    if (!handle || descriptors.has(handle.pidfd)) continue;
-    descriptors.add(handle.pidfd);
+    if (!handle || closedHandles.has(handle)) continue;
+    closedHandles.add(handle);
     try {
       handle.close();
     } catch {

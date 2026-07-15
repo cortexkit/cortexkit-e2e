@@ -5,6 +5,28 @@ import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 
 const roots: string[] = [];
+const foundationTestInventory = [
+  "tests/chaos/schema.test.ts",
+  "tests/chaos/schema-authority-chain.test.ts",
+  "tests/chaos/provenance.test.ts",
+  "tests/chaos/github-release-provenance.test.ts",
+  "tests/chaos/reviewed-source-pins.test.ts",
+  "tests/chaos/reviewed-toolchain-pins.test.ts",
+  "tests/chaos/checkout-provenance.test.ts",
+  "tests/chaos/foundation-workflow.test.ts",
+  "tests/chaos/k3s-acquisition.test.ts",
+  "tests/chaos/network-compiler.test.ts",
+  "tests/chaos/evidence.test.ts",
+  "tests/chaos/aimock.test.ts",
+  "tests/chaos/preflight.test.ts",
+  "tests/chaos/runner-wire.test.ts",
+  "tests/chaos/runner-wal.test.ts",
+  "tests/chaos/local-c03-template.test.ts",
+  "tests/chaos/linux-process.test.ts",
+  "tests/chaos/injection-guard.linux.test.ts",
+] as const;
+const rustFoundationCommands =
+  "cargo metadata --locked --format-version 1 > /dev/null && cargo fmt --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace";
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -107,6 +129,37 @@ test("records the detached harness revision required by the foundation workflow"
   const result = Bun.spawnSync(["bun", "scripts/record-checkout-provenance.ts", output, `${repository},${head},${root}`]);
   expect(result.exitCode).toBe(0);
   expect(JSON.parse(readFileSync(output, "utf8"))).toMatchObject({ schemaVersion: "chaos.checkout-record/v1", checkouts: [{ sourceRepository: repository, expectedGitSha: head, observedGitSha: head, detachedHead: true }] });
+});
+
+test("canonical foundation gate has the exact secret-free inventory and required Linux contract", () => {
+  const packageJson = JSON.parse(readFileSync("package.json", "utf8")) as {
+    scripts: Record<string, string>;
+  };
+  const expectedCommand =
+    `bun test --max-concurrency 1 ${foundationTestInventory.join(" ")} && ${rustFoundationCommands}`;
+  expect(packageJson.scripts["test:chaos:foundation"]).toBe(expectedCommand);
+  expect(expectedCommand).not.toContain("tests/chaos/local-c03.linux.test.ts");
+  expect(expectedCommand).not.toContain("chaos:verify-manifest");
+  expect(expectedCommand).not.toMatch(/(?:^|\s)aft(?:\s|$)|\.\.\/subconscious/);
+
+  const foundation = workflow(".github/workflows/chaos-foundation.yml");
+  const validation = record(record(foundation.jobs, "foundation jobs").validation, "validation job");
+  expect(validation["runs-on"]).toBe("blacksmith-2vcpu-ubuntu-2404");
+  expect(record(validation.env, "validation environment")).toEqual({
+    CKE2E_CHAOS_FOUNDATION_LINUX: "required",
+  });
+  const canonicalStep = (validation.steps as Array<Record<string, unknown>>).find(
+    (step) => step.name === "Run canonical foundation gate",
+  );
+  expect(canonicalStep?.run).toBe(
+    ".github/chaos-foundation/node_modules/.bin/tsc --noEmit -p tsconfig.chaos-foundation.json\nbun run test:chaos:foundation\n",
+  );
+
+  const linuxProcessTest = readFileSync("tests/chaos/linux-process.test.ts", "utf8");
+  const injectionGuardTest = readFileSync("tests/chaos/injection-guard.linux.test.ts", "utf8");
+  expect(linuxProcessTest).toContain('process.env.CKE2E_CHAOS_FOUNDATION_LINUX === "required"');
+  expect(linuxProcessTest).toContain('describe.if(process.platform === "linux")');
+  expect(injectionGuardTest).toContain('describe.if(process.platform === "linux")');
 });
 
 test("every foundation job runs on blacksmith-2vcpu-ubuntu-2404", () => {
