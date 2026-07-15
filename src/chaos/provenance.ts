@@ -192,8 +192,8 @@ function exactObjectDigest(value: unknown): string {
 interface ReviewedBrocaProvenance {
   schemaVersion: "chaos.reviewed-dependency-provenance/v1";
   repository: "https://github.com/cortexkit/broca";
-  tag: "v0.1.0";
-  headSha: "e11bab4de091afcf9fce954dead91ef280b89b05";
+  tag: "v0.2.0";
+  headSha: "1d82ae2d9538684d6d40a2f56c0d22f75400b621";
   expectedVersionProbes: Record<"ck-broca" | "broca-run" | "broca-session", string>;
   requiredReleaseBuildInputs: ["ck-broca.sha256", "broca-run.sha256", "broca-session.sha256"];
 }

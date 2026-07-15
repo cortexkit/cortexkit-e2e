@@ -54,7 +54,7 @@ function sha256(bytes: Uint8Array | string): string { return createHash("sha256"
 function jsonBytes(value: unknown): Buffer { return Buffer.from(`${JSON.stringify(value)}\n`); }
 function signingKey() { return createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from(SEED, "hex")]), format: "der", type: "pkcs8" }); }
 
-const BROCA_OUTPUTS = { "ck-broca": "ck-broca 0.1.0", "broca-run": "broca-run 0.1.0", "broca-session": "broca-session 0.1.0" } as const;
+const BROCA_OUTPUTS = { "ck-broca": "ck-broca 0.2.0", "broca-run": "broca-run 0.2.0", "broca-session": "broca-session 0.2.0" } as const;
 const brocaPolicyArtifacts: RuntimeImagePolicy["runtimeArtifacts"] = Object.keys(BROCA_OUTPUTS).map((id, index) => ({
   id,
   kind: "source-built-binary",
@@ -87,7 +87,7 @@ function artifactManifest(policyBytes: Uint8Array, policy: RuntimeImagePolicy, s
   const artifacts = policy.runtimeArtifacts.map((declared, index) => {
     if (declared.kind === "model") return { id: declared.id, kind: declared.kind, runtimeRelativePath: declared.runtimeRelativePath, sha256: sha256(CONTENT.model), size: CONTENT.model.byteLength, mode: 0o444, ...declared.join };
     const digest = String(index + 3).repeat(64);
-    return { id: declared.id, kind: declared.kind, runtimeRelativePath: declared.runtimeRelativePath, sha256: digest, size: 100 + index, mode: 0o755, ...declared.join, sourceHeadSha: "e11bab4de091afcf9fce954dead91ef280b89b05", probe: { argv: ["--version"], timeoutMs: declared.probe!.timeoutMs, measuredOutput: BROCA_OUTPUTS[declared.id as keyof typeof BROCA_OUTPUTS] } };
+    return { id: declared.id, kind: declared.kind, runtimeRelativePath: declared.runtimeRelativePath, sha256: digest, size: 100 + index, mode: 0o755, ...declared.join, sourceHeadSha: "1d82ae2d9538684d6d40a2f56c0d22f75400b621", probe: { argv: ["--version"], timeoutMs: declared.probe!.timeoutMs, measuredOutput: BROCA_OUTPUTS[declared.id as keyof typeof BROCA_OUTPUTS] } };
   }).sort((left, right) => left.id.localeCompare(right.id));
   return { schemaVersion: "chaos.artifact-manifest/v1", runtimeImagePolicySha256: sha256(policyBytes), sourceLockSha256: sha256(sourceLockBytes), recipeSha256: policy.recipeSha256, platform: "linux/amd64", releaseBuildInputs: Object.fromEntries(Object.keys(BROCA_OUTPUTS).map((id) => [`${id}.sha256`, { artifactId: id, sha256: (artifacts.find((artifact) => artifact.id === id) as Record<string, unknown>).sha256 }])), artifacts };
 }

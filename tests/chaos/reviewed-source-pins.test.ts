@@ -22,7 +22,7 @@ const EXPECTED_SOURCES: readonly ExpectedSource[] = [
 const FULL_LOWERCASE_GIT_SHA = /^[a-f0-9]{40}$/;
 const EXPECTED_SOURCE_PINS = {
   "https://github.com/cortexkit/subconscious": "7b1359fc1749bcf30275d1c2266ede292709fff2",
-  "https://github.com/cortexkit/broca": "e11bab4de091afcf9fce954dead91ef280b89b05",
+  "https://github.com/cortexkit/broca": "1d82ae2d9538684d6d40a2f56c0d22f75400b621",
   "https://github.com/cortexkit/synapse": "5f58df48cdd7ccfecde3d0bb7a6288231dcf220e",
   "https://github.com/cortexkit/subc-federation": "9a3bff87c015ff08f09d090d759e0fe84a78a330",
   "https://github.com/cortexkit/commons": "16aed47fde0f12deac3340bd140fbbbe6fd3bd0d",

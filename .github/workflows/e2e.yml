@@ -87,7 +87,7 @@ jobs:
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: cortexkit/broca
-          ref: e11bab4de091afcf9fce954dead91ef280b89b05
+          ref: 1d82ae2d9538684d6d40a2f56c0d22f75400b621
           path: llm-runner
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
