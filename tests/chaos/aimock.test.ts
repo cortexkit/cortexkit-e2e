@@ -48,14 +48,15 @@ async function start(marker: string): Promise<{ root: string; mock: ChaosAimock 
 function appendEpisodeHistory(
   root: string,
   marker: string,
-  states: Array<[string, string | undefined]>,
+  states: Array<[string, string | undefined, unknown?]>,
   expectedTarget?: unknown,
 ): void {
   const actionId = "replayed-action";
   const episode = 0;
   const actionIdentityDigest = sha256(canonicalJson({ actionId, episode, promptMarker: marker }));
   const journal = new DurableJournal(join(root, "aimock", "aimock-episodes.jsonl"));
-  for (const [kind, previous] of states) {
+  for (const state of states) {
+    const [kind, previous, stateTarget] = state;
     journal.append(kind, {
       actionId,
       episode,
@@ -63,7 +64,7 @@ function appendEpisodeHistory(
       actionIdentityDigest,
       previous,
       requestDigest: kind === "Armed" ? undefined : "request-digest",
-      expectedTarget,
+      expectedTarget: state.length === 3 ? stateTarget : expectedTarget,
     });
   }
   journal.close();
@@ -202,7 +203,28 @@ describe("chaos aimock", () => {
     }
   });
 
-  test("validates complete canonical replay target identities and rejects partial targets", async () => {
+  test("replays complete identities with explicit null container evidence", async () => {
+    const target = {
+      pid: 42,
+      startTicks: "123",
+      executable: "/tmp/runner (deleted)",
+      executableDevice: "0",
+      executableInode: "456",
+      executableSize: 1_024,
+      executableSha256: "a".repeat(64),
+      verifiedContainerId: null,
+    };
+    const root = freshRoot();
+    appendEpisodeHistory(root, "null-target", [["Armed", undefined]], target);
+    const raw = readFileSync(join(root, "aimock", "aimock-episodes.jsonl"), "utf8");
+    expect(raw).toContain('"verifiedContainerId":null');
+
+    const replayed = await ChaosAimock.start(root, "null-target", "/tmp/input.json");
+    mocks.push(replayed);
+    expect(replayed.state("replayed-action", 0)).toMatchObject({ state: "Disarmed", expectedTarget: target });
+  });
+
+  test("accepts canonical container strings and rejects incomplete or invalid journal identities", async () => {
     const target = {
       pid: 42,
       startTicks: "123",
@@ -219,11 +241,44 @@ describe("chaos aimock", () => {
     mocks.push(valid);
     expect(valid.state("replayed-action", 0)).toMatchObject({ state: "Disarmed", expectedTarget: target });
 
-    const malformedRoot = freshRoot();
-    const { executableInode: _, ...partialTarget } = target;
-    appendEpisodeHistory(malformedRoot, "partial-target", [["Armed", undefined]], partialTarget);
-    await expect(ChaosAimock.start(malformedRoot, "partial-target", "/tmp/input.json")).rejects.toThrow(
-      "incomplete expectedTarget",
+    const { verifiedContainerId: _, ...missingContainer } = target;
+    const invalidTargets: Array<[string, unknown]> = [
+      ["missing", missingContainer],
+      ["undefined", { ...target, verifiedContainerId: undefined }],
+      ["empty", { ...target, verifiedContainerId: "" }],
+      ["sentinel", { ...target, verifiedContainerId: "host" }],
+      ["null-string", { ...target, verifiedContainerId: "null" }],
+      ["short", { ...target, verifiedContainerId: "docker://" + "c".repeat(63) }],
+      ["uppercase", { ...target, verifiedContainerId: "docker://" + "C".repeat(64) }],
+    ];
+    for (const [name, invalidTarget] of invalidTargets) {
+      const root = freshRoot();
+      appendEpisodeHistory(root, `${name}-target`, [["Armed", undefined]], invalidTarget);
+      await expect(ChaosAimock.start(root, `${name}-target`, "/tmp/input.json")).rejects.toThrow(
+        name === "missing" || name === "undefined" ? "incomplete expectedTarget" : "invalid expectedTarget",
+      );
+    }
+  });
+
+  test("rejects null-to-string identity drift during replay", async () => {
+    const nullTarget = {
+      pid: 42,
+      startTicks: "123",
+      executable: "/tmp/runner",
+      executableDevice: "0",
+      executableInode: "456",
+      executableSize: 1_024,
+      executableSha256: "a".repeat(64),
+      verifiedContainerId: null,
+    };
+    const stringTarget = { ...nullTarget, verifiedContainerId: "docker://" + "c".repeat(64) };
+    const root = freshRoot();
+    appendEpisodeHistory(root, "drift-target", [
+      ["Armed", undefined, nullTarget],
+      ["Matched", "Armed", stringTarget],
+    ]);
+    await expect(ChaosAimock.start(root, "drift-target", "/tmp/input.json")).rejects.toThrow(
+      "episode identity drift",
     );
   });
 

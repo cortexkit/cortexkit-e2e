@@ -176,8 +176,9 @@ function parseProcessIdentity(value: unknown, recordSequence: number): ProcessId
     candidate.executable.includes("\0") ||
     typeof candidate.executableSha256 !== "string" ||
     !/^[a-f0-9]{64}$/.test(candidate.executableSha256) ||
-    typeof candidate.verifiedContainerId !== "string" ||
-    !/^(?:containerd|cri-o|docker):\/\/[a-f0-9]{64}$/.test(candidate.verifiedContainerId)
+    (candidate.verifiedContainerId !== null &&
+      (typeof candidate.verifiedContainerId !== "string" ||
+        !/^(?:containerd|cri-o|docker):\/\/[a-f0-9]{64}$/.test(candidate.verifiedContainerId)))
   ) {
     throw new Error(`invalid expectedTarget at journal record ${recordSequence}`);
   }

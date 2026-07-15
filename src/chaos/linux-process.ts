@@ -12,6 +12,8 @@ import {
 
 import { dlopen, FFIType, read, type Pointer } from "bun:ffi";
 
+import { canonicalJson } from "./durable.js";
+
 export interface ProcessIdentity {
   pid: number;
   startTicks: string;
@@ -20,7 +22,7 @@ export interface ProcessIdentity {
   executableInode: string;
   executableSize: number;
   executableSha256: string;
-  verifiedContainerId: string;
+  verifiedContainerId: string | null;
 }
 
 export interface ProcessState {
@@ -145,22 +147,113 @@ export function readProcessState(pid: number): ProcessState | null {
   }
 }
 
-function readVerifiedContainerId(pid: number): string {
-  const cgroup = readFileSync(`/proc/${pid}/cgroup`, "utf8");
-  const containerId = cgroup.match(/(?:^|[-/:])([a-f0-9]{64})(?:\.scope)?(?:$|\n)/m)?.[1];
-  if (!containerId) throw new Error(`process ${pid} has no verified container identity in /proc/${pid}/cgroup`);
-  const runtime = /(?:cri-containerd|containerd)/.test(cgroup)
-    ? "containerd"
-    : /(?:crio|cri-o)/.test(cgroup)
-      ? "cri-o"
-      : /(?:docker)/.test(cgroup)
-        ? "docker"
-        : undefined;
-  if (!runtime) throw new Error(`process ${pid} container identity has an unrecognized runtime`);
-  return `${runtime}://${containerId}`;
+type ContainerRuntime = "containerd" | "cri-o" | "docker";
+
+const RUNTIME_MARKERS: ReadonlyArray<{ marker: string; runtime: ContainerRuntime }> = [
+  { marker: "cri-containerd", runtime: "containerd" },
+  { marker: "containerd", runtime: "containerd" },
+  { marker: "cri-o", runtime: "cri-o" },
+  { marker: "crio", runtime: "cri-o" },
+  { marker: "docker", runtime: "docker" },
+];
+
+function parseCgroupRecord(record: string, index: number): string {
+  const match = record.match(/^(0|[1-9]\d*):([^:]*):(\/[^\0\r]*)$/);
+  if (!match) throw new Error(`malformed cgroup record ${index + 1}`);
+
+  const hierarchy = Number(match[1]);
+  const controllers = match[2]!;
+  const path = match[3]!;
+  if (!Number.isSafeInteger(hierarchy) || hierarchy > 2_147_483_647) {
+    throw new Error(`invalid cgroup hierarchy at record ${index + 1}`);
+  }
+  if (hierarchy === 0) {
+    if (controllers !== "") throw new Error(`cgroup v2 record ${index + 1} has controllers`);
+  } else {
+    const controllerList = controllers.split(",");
+    if (
+      controllers === "" ||
+      controllerList.some((controller) => !/^(?:[A-Za-z0-9_.-]+|name=[A-Za-z0-9_.-]+)$/.test(controller)) ||
+      new Set(controllerList).size !== controllerList.length
+    ) {
+      throw new Error(`invalid controllers at cgroup record ${index + 1}`);
+    }
+  }
+  return path;
 }
 
-function readExecutableIdentity(pid: number, startTicks: string, verifiedContainerId: string): ProcessIdentity {
+function runtimeMarker(segment: string, recordIndex: number): ContainerRuntime | undefined {
+  const recognized = RUNTIME_MARKERS.find(({ marker }) =>
+    segment === marker ||
+    segment.startsWith(`${marker}-`) ||
+    segment.startsWith(`${marker}.`) ||
+    segment.startsWith(`${marker}:`)
+  );
+  const lower = segment.toLowerCase();
+  if (!recognized) {
+    if (RUNTIME_MARKERS.some(({ marker }) => lower.includes(marker))) {
+      throw new Error(`runtime marker substring spoof at cgroup record ${recordIndex + 1}`);
+    }
+    return undefined;
+  }
+
+  const remainder = lower.slice(recognized.marker.length);
+  if (RUNTIME_MARKERS.some(({ marker }) => remainder.includes(marker))) {
+    throw new Error(`ambiguous runtime marker at cgroup record ${recordIndex + 1}`);
+  }
+  return recognized.runtime;
+}
+
+/** Parse one complete /proc/<pid>/cgroup view without combining evidence across records. */
+export function parseVerifiedContainerId(cgroup: string): string | null {
+  if (cgroup.length === 0) throw new Error("empty cgroup data");
+  const records = cgroup.split("\n");
+  if (records.at(-1) === "") records.pop();
+  if (records.length === 0 || records.some((record) => record.length === 0)) {
+    throw new Error("empty cgroup record");
+  }
+
+  const candidates: string[] = [];
+  records.forEach((record, recordIndex) => {
+    const path = parseCgroupRecord(record, recordIndex);
+    const runtimes: ContainerRuntime[] = [];
+    const containerIds: string[] = [];
+    for (const segment of path.split("/")) {
+      const runtime = runtimeMarker(segment, recordIndex);
+      if (runtime) runtimes.push(runtime);
+      const idToken = segment.match(/(?:^|[-:])([A-Fa-f0-9]{64})(?:\.scope)?$/)?.[1];
+      if (idToken && !/^[a-f0-9]{64}$/.test(idToken)) {
+        throw new Error(`noncanonical container ID at cgroup record ${recordIndex + 1}`);
+      }
+      if (idToken) containerIds.push(idToken);
+    }
+
+    if (runtimes.length === 0 && containerIds.length === 0) return;
+    if (runtimes.length === 0) {
+      throw new Error(`canonical container ID has no recognized runtime at cgroup record ${recordIndex + 1}`);
+    }
+    if (containerIds.length === 0) {
+      throw new Error(`recognized runtime has no canonical container ID at cgroup record ${recordIndex + 1}`);
+    }
+    if (runtimes.length !== 1 || containerIds.length !== 1) {
+      throw new Error(`ambiguous container identity at cgroup record ${recordIndex + 1}`);
+    }
+    candidates.push(`${runtimes[0]}://${containerIds[0]}`);
+  });
+
+  if (candidates.length === 0) return null;
+  const candidate = candidates[0]!;
+  if (candidates.some((current) => current !== candidate)) {
+    throw new Error("conflicting container identities across cgroup records");
+  }
+  return candidate;
+}
+
+export function readVerifiedContainerId(pid: number): string | null {
+  return parseVerifiedContainerId(readFileSync(`/proc/${pid}/cgroup`, "utf8"));
+}
+
+function readExecutableIdentity(pid: number, startTicks: string, verifiedContainerId: string | null): ProcessIdentity {
   const procPath = `/proc/${pid}/exe`;
   const descriptor = openSync(procPath, "r");
   try {
@@ -219,22 +312,33 @@ function sameProcessIdentity(left: ProcessIdentity, right: ProcessIdentity): boo
     left.verifiedContainerId === right.verifiedContainerId;
 }
 
+export function verifyStableProcessContext(
+  pid: number,
+  startTicks: string,
+  beforeContainerId: string | null,
+  after: ProcessState | null,
+  afterContainerId: string | null,
+): void {
+  if (!after || after.startTicks !== startTicks || afterContainerId !== beforeContainerId) {
+    throw new Error(`process ${pid} changed while reading executable or container identity`);
+  }
+}
+
 export function readProcessIdentity(pid: number): ProcessIdentity {
   const before = readProcessState(pid);
   if (!before) throw new Error(`process ${pid} does not exist`);
   const verifiedContainerId = readVerifiedContainerId(pid);
   const identity = readExecutableIdentity(pid, before.startTicks, verifiedContainerId);
+  const afterContainerId = readVerifiedContainerId(pid);
   const after = readProcessState(pid);
-  if (!after || after.startTicks !== before.startTicks || readVerifiedContainerId(pid) !== verifiedContainerId) {
-    throw new Error(`process ${pid} changed while reading executable or container identity`);
-  }
+  verifyStableProcessContext(pid, before.startTicks, verifiedContainerId, after, afterContainerId);
   return identity;
 }
 
 function assertCurrentIdentity(handle: ProcessHandle, operation: string): ProcessIdentity {
   const current = readProcessIdentity(handle.identity.pid);
   if (!sameProcessIdentity(current, handle.identity)) {
-    throw new Error(`cannot ${operation}: process executable identity changed`);
+    throw new Error(`cannot ${operation}: process identity changed`);
   }
   return current;
 }
@@ -326,7 +430,7 @@ export function readProcessGroupStates(processGroup: number): ProcessState[] {
 }
 
 export function snapshotProcessGroup(processGroup: number, existing: ProcessHandle[] = []): ProcessHandle[] {
-  const handles = new Map(existing.map((handle) => [identityKey(handle.identity), handle]));
+  const handles = new Map(existing.map((handle) => [processIdentityKey(handle.identity), handle]));
   for (const state of readProcessGroupStates(processGroup)) {
     const alreadyKnown = [...handles.values()].some(
       (handle) => handle.identity.pid === state.pid && handle.identity.startTicks === state.startTicks,
@@ -334,7 +438,7 @@ export function snapshotProcessGroup(processGroup: number, existing: ProcessHand
     if (alreadyKnown || isTerminalProcessState(state)) continue;
     try {
       const handle = openProcessHandle(state.pid);
-      handles.set(identityKey(handle.identity), handle);
+      handles.set(processIdentityKey(handle.identity), handle);
     } catch (error) {
       const current = readProcessState(state.pid);
       if (current?.processGroup === processGroup && !isTerminalProcessState(current)) throw error;
@@ -343,8 +447,16 @@ export function snapshotProcessGroup(processGroup: number, existing: ProcessHand
   return [...handles.values()];
 }
 
-function identityKey(identity: ProcessIdentity): string {
-  return `${identity.pid}/${identity.startTicks}/${identity.executableDevice}/${identity.executableInode}/${identity.executableSha256}`;
+export function processIdentityKey(identity: ProcessIdentity): string {
+  return canonicalJson([
+    identity.pid,
+    identity.startTicks,
+    identity.executableDevice,
+    identity.executableInode,
+    identity.executableSize,
+    identity.executableSha256,
+    identity.verifiedContainerId,
+  ]);
 }
 
 

@@ -120,6 +120,27 @@ describe("process executable identity", () => {
 });
 
 describe.if(process.platform === "linux")("Linux InjectionGuard", () => {
+  test("rejects a forged stored container identity before a destructive signal", () => {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    if (!child.pid) throw new Error("forged identity fixture has no PID");
+    const handle = openProcessHandle(child.pid);
+    children.push({ child, handle });
+    const forged: ProcessHandle = {
+      ...handle,
+      identity: {
+        ...handle.identity,
+        verifiedContainerId: handle.identity.verifiedContainerId === null ? `docker://${"f".repeat(64)}` : null,
+      },
+    };
+
+    expect(() => signalHandle(forged, "SIGKILL")).toThrow("process identity changed");
+    const current = readProcessState(handle.identity.pid);
+    expect(current?.startTicks).toBe(handle.identity.startTicks);
+    expect(current && isTerminalProcessState(current)).toBe(false);
+  });
+
   test("identifies and kills a deleted executable through its proc FD", async () => {
     const root = mkdtempSync(join(tmpdir(), "cke2e-deleted-executable-"));
     roots.push(root);

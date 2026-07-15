@@ -20,12 +20,13 @@ import { InjectionGuard } from "../../src/chaos/injection-guard.js";
 import { summarizeRunnerWal } from "../../src/chaos/runner-wal.js";
 import {
   freezeProcessTree,
+  isTerminalProcessState,
   killFrozenTree,
   openProcessHandle,
+  processIdentityKey,
   readProcessGroupStates,
   readProcessIdentity,
   readProcessState,
-  isTerminalProcessState,
   signalHandle,
   signalStoppedHandle,
   snapshotProcessGroup,
@@ -236,25 +237,21 @@ interface ContainmentResult extends JsonRecord {
   processes: JsonRecord[];
 }
 
-function identityKey(identity: ProcessIdentity): string {
-  return `${identity.pid}/${identity.startTicks}/${identity.executableDevice}/${identity.executableInode}/${identity.executableSha256}/${identity.verifiedContainerId}`;
-}
-
 async function isolateUniverse(
   daemon: ProcessHandle | undefined,
   processGroupId: number | undefined,
   known: KnownProcess[],
 ): Promise<ProcessHandle[]> {
   const handles = new Map<string, ProcessHandle>();
-  for (const process of known) handles.set(identityKey(process.handle.identity), process.handle);
-  if (daemon) handles.set(identityKey(daemon.identity), daemon);
+  for (const process of known) handles.set(processIdentityKey(process.handle.identity), process.handle);
+  if (daemon) handles.set(processIdentityKey(daemon.identity), daemon);
 
   if (processGroupId === undefined) {
     if (!daemon) return [...handles.values()];
     const state = readProcessState(daemon.identity.pid);
     if (state?.startTicks === daemon.identity.startTicks && !isTerminalProcessState(state)) {
       for (const handle of await freezeProcessTree(daemon, [...handles.values()])) {
-        handles.set(identityKey(handle.identity), handle);
+        handles.set(processIdentityKey(handle.identity), handle);
       }
     }
     return [...handles.values()];
@@ -263,7 +260,7 @@ async function isolateUniverse(
   const deadline = Date.now() + 10_000;
   for (;;) {
     for (const handle of snapshotProcessGroup(processGroupId, [...handles.values()])) {
-      handles.set(identityKey(handle.identity), handle);
+      handles.set(processIdentityKey(handle.identity), handle);
     }
     for (const handle of handles.values()) {
       const state = readProcessState(handle.identity.pid);
@@ -275,10 +272,10 @@ async function isolateUniverse(
       }
     }
     const discovered = snapshotProcessGroup(processGroupId, [...handles.values()]).filter(
-      (handle) => !handles.has(identityKey(handle.identity)),
+      (handle) => !handles.has(processIdentityKey(handle.identity)),
     );
     if (discovered.length === 0) return [...handles.values()];
-    for (const handle of discovered) handles.set(identityKey(handle.identity), handle);
+    for (const handle of discovered) handles.set(processIdentityKey(handle.identity), handle);
     if (Date.now() >= deadline) throw new Error("process-group isolation did not converge within 10s");
   }
 }
@@ -289,21 +286,21 @@ async function containUniverse(
   processGroupId: number | undefined,
   known: KnownProcess[],
 ): Promise<ContainmentResult> {
-  const roleByIdentity = new Map(known.map((process) => [identityKey(process.handle.identity), process.role]));
-  if (daemon) roleByIdentity.set(identityKey(daemon.identity), "daemon");
+  const roleByIdentity = new Map(known.map((process) => [processIdentityKey(process.handle.identity), process.role]));
+  if (daemon) roleByIdentity.set(processIdentityKey(daemon.identity), "daemon");
   const handles = new Map<string, ProcessHandle>();
-  for (const process of known) handles.set(identityKey(process.handle.identity), process.handle);
-  if (daemon) handles.set(identityKey(daemon.identity), daemon);
+  for (const process of known) handles.set(processIdentityKey(process.handle.identity), process.handle);
+  if (daemon) handles.set(processIdentityKey(daemon.identity), daemon);
   containment?.append("ContainmentPhase", { phase: "started", knownCount: known.length, processGroupId });
 
   try {
     const isolated = await isolateUniverse(daemon, processGroupId, known);
-    for (const handle of isolated) handles.set(identityKey(handle.identity), handle);
+    for (const handle of isolated) handles.set(processIdentityKey(handle.identity), handle);
     containment?.append("ContainmentPhase", { phase: "isolated", processCount: handles.size });
 
     const killed = await killFrozenTree([...handles.values()]);
     const proofs = new Map<string, ProcessDeathProof>();
-    [...handles.values()].forEach((handle, index) => proofs.set(identityKey(handle.identity), killed[index]!));
+    [...handles.values()].forEach((handle, index) => proofs.set(processIdentityKey(handle.identity), killed[index]!));
     containment?.append("ContainmentPhase", { phase: "killed", processCount: proofs.size });
 
     const processProofs: JsonRecord[] = [];
@@ -362,7 +359,7 @@ function registerKnownProcess(
   role: string,
   handle: ProcessHandle,
 ): void {
-  if (!known.some((process) => identityKey(process.handle.identity) === identityKey(handle.identity))) {
+  if (!known.some((process) => processIdentityKey(process.handle.identity) === processIdentityKey(handle.identity))) {
     known.push({ role, handle });
     allHandles.push(handle);
   } else if (!allHandles.some((candidate) => candidate?.pidfd === handle.pidfd)) {
