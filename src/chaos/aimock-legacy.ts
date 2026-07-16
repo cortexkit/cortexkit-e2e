@@ -38,14 +38,30 @@ const MAX_U64 = (1n << 64n) - 1n;
 function canonicalJson(value: unknown): string { if (value === null || typeof value === "string" || typeof value === "boolean") return JSON.stringify(value); if (typeof value === "number") { if (!Number.isFinite(value)) throw new Error("canonical JSON rejects non-finite numbers"); return JSON.stringify(value); } if (value === undefined || typeof value === "bigint" || typeof value === "function" || typeof value === "symbol") throw new Error("canonical JSON rejects unsupported value"); if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`; if (value === null || typeof value !== "object") throw new Error("canonical JSON rejects value"); const object = value as Record<string, unknown>; return `{${Object.keys(object).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(object[key])}`).join(",")}}`; }
 function freeze<T>(value: T): T { const copy = structuredClone(value); const walk = (current: unknown): void => { if (current === null || typeof current !== "object" || Object.isFrozen(current)) return; for (const child of Object.values(current)) walk(child); Object.freeze(current); }; walk(copy); return copy; }
 function validRef(value: unknown): value is string { return typeof value === "string" && value.length > 0 && new TextEncoder().encode(value).byteLength <= MAX_REF_BYTES; }
+function exactLegacy(value: unknown, keys: readonly string[]): boolean { if (value === null || typeof value !== "object" || Array.isArray(value)) return false; const allowed = new Set(keys); return Object.keys(value).every((key) => allowed.has(key)); }
 function validU64(value: unknown): value is string { if (typeof value !== "string" || !UNSIGNED.test(value)) return false; return BigInt(value) <= MAX_U64; }
-function validSource(source: LegacySourceFile | null): source is LegacySourceFile { return source !== null && validU64(source.sourceFileIdentity?.device) && validU64(source.sourceFileIdentity?.inode) && Number.isSafeInteger(source.sourceFileSize) && source.sourceFileSize >= 0 && source.sourceFileSize <= Number.MAX_SAFE_INTEGER && typeof source.sourceFileSha256 === "string" && SHA256.test(source.sourceFileSha256) && typeof source.sourceFinalHead === "string" && SHA256.test(source.sourceFinalHead) && (source.mappingVersion === undefined || source.mappingVersion === AIMOCK_LEGACY_MIGRATION_VERSION); }
-function binding(source: LegacySourceFile): LegacyMigrationBinding { return freeze({ ...source, mappingVersion: AIMOCK_LEGACY_MIGRATION_VERSION }); }
+function validIdentity(value: unknown): value is LegacySourceFileIdentity { return exactLegacy(value, ["device", "inode"]) && validU64((value as LegacySourceFileIdentity).device) && validU64((value as LegacySourceFileIdentity).inode); }
+function validProof(value: unknown): value is LegacyProof {
+  if (value === undefined) return true;
+  if (value === null || typeof value !== "object") return false;
+  const proof = value as Record<string, unknown>;
+  if (proof.kind === "signed-release" || proof.kind === "signed-abort") return exactLegacy(proof, ["kind", "valid", "proofRef"]) && proof.valid === true && validRef(proof.proofRef);
+  if (proof.kind === "local-direct-release") return exactLegacy(proof, ["kind", "provenanceRef"]) && validRef(proof.provenanceRef);
+  if (proof.kind === "enrolled-death") return exactLegacy(proof, ["kind", "proofRef", "enrollmentId"]) && validRef(proof.proofRef) && validRef(proof.enrollmentId);
+  if (["upstream-failure", "service-shutdown", "crash-recovery", "authority-revocation"].includes(String(proof.kind))) return exactLegacy(proof, ["kind", "proofRef"]) && validRef(proof.proofRef);
+  return proof.kind === "post-start-cause" && exactLegacy(proof, ["kind", "cause", "proofRef", "sourceRecordId"]) && ["UpstreamFailedAfterDeliveryStarted", "ClientLostAfterDeliveryStarted", "ServiceShutdownAfterDeliveryStarted", "CrashRecoveredAfterDeliveryStarted", "AuthorityRevokedAfterDeliveryStarted"].includes(String(proof.cause)) && validRef(proof.proofRef) && validRef(proof.sourceRecordId);
+}
+function validPosition(value: unknown): value is LegacySourcePosition { if (value === null || typeof value !== "object" || !exactLegacy(value, ["stream", "fileIdentity", "sequence", "startOffset", "endOffset", "framedLength", "frameDigest", "headDigest"])) return false; const position = value as LegacySourcePosition; return position.stream === "legacy.jsonl" && validIdentity(position.fileIdentity) && Number.isSafeInteger(position.sequence) && position.sequence > 0 && validU64(position.startOffset) && validU64(position.endOffset) && Number.isSafeInteger(position.framedLength) && position.framedLength > 0 && typeof position.frameDigest === "string" && typeof position.headDigest === "string" && SHA256.test(position.frameDigest) && SHA256.test(position.headDigest); }
+function validSource(source: LegacySourceFile | null): source is LegacySourceFile { return source !== null && exactLegacy(source, ["sourceFileIdentity", "sourceFileSize", "sourceFileSha256", "sourceFinalHead", "mappingVersion"]) && validIdentity(source.sourceFileIdentity) && Number.isSafeInteger(source.sourceFileSize) && source.sourceFileSize >= 0 && source.sourceFileSize <= Number.MAX_SAFE_INTEGER && typeof source.sourceFileSha256 === "string" && SHA256.test(source.sourceFileSha256) && typeof source.sourceFinalHead === "string" && SHA256.test(source.sourceFinalHead) && (source.mappingVersion === undefined || source.mappingVersion === AIMOCK_LEGACY_MIGRATION_VERSION); }
+function binding(source: LegacySourceFile): LegacyMigrationBinding { return freeze({ sourceFileIdentity: { device: source.sourceFileIdentity.device, inode: source.sourceFileIdentity.inode }, sourceFileSize: source.sourceFileSize, sourceFileSha256: source.sourceFileSha256, sourceFinalHead: source.sourceFinalHead, mappingVersion: AIMOCK_LEGACY_MIGRATION_VERSION }); }
 function same(left: LegacyMigrationBinding, right: LegacyMigrationBinding): boolean { return canonicalJson(left) === canonicalJson(right); }
 function intent(id: string, kind: AimockLegacyMigrationIntent["kind"], fields: Record<string, unknown>, stream: AimockLegacyMigrationIntent["targetStream"]): AimockLegacyMigrationIntent { const record = freeze({ schemaVersion: AIMOCK_LOCAL_RECORD_VERSION, recordId: id, kind, ...fields }); return freeze({ recordId: id, targetStream: stream, kind, record, canonicalRecord: canonicalJson(record) }); }
-function quarantine(request: AimockLegacyMigrationRequest, reason: string): AimockLegacyMigrationPlan { const head = validRef(request.legacy.source?.sourceFinalHead) ? request.legacy.source.sourceFinalHead : "unknown"; return freeze({ status: "quarantined", intents: [intent(`aimock:legacy:${head}:quarantine`, "LegacyMigrationQuarantined", { scope: request.scope, reason, source: request.legacy.source ?? null }, AIMOCK_LOCAL_QUARANTINE_STREAM)], binding: null, reason }); }
+function quarantine(request: AimockLegacyMigrationRequest, reason: string): AimockLegacyMigrationPlan { const head = validRef(request.legacy.source?.sourceFinalHead) ? request.legacy.source.sourceFinalHead : "unknown"; return freeze({ status: "quarantined", intents: [intent(`aimock:legacy:${head}:quarantine`, "LegacyMigrationQuarantined", { scope: request.scope, reason }, AIMOCK_LOCAL_QUARANTINE_STREAM)], binding: null, reason }); }
+function sanitizePosition(position: LegacySourcePosition): LegacySourcePosition { return { stream: "legacy.jsonl", fileIdentity: { device: position.fileIdentity.device, inode: position.fileIdentity.inode }, sequence: position.sequence, startOffset: position.startOffset, endOffset: position.endOffset, framedLength: position.framedLength, frameDigest: position.frameDigest, headDigest: position.headDigest }; }
+function sanitizeProof(proof: LegacyProof): LegacyProof { switch (proof.kind) { case "signed-release": return { kind: proof.kind, valid: true, proofRef: proof.proofRef }; case "signed-abort": return { kind: proof.kind, valid: true, proofRef: proof.proofRef }; case "local-direct-release": return { kind: proof.kind, provenanceRef: proof.provenanceRef }; case "enrolled-death": return { kind: proof.kind, proofRef: proof.proofRef, enrollmentId: proof.enrollmentId }; case "post-start-cause": return { kind: proof.kind, cause: proof.cause, proofRef: proof.proofRef, sourceRecordId: proof.sourceRecordId }; default: return { kind: proof.kind, proofRef: proof.proofRef }; } }
 function stateOf(record: LegacyRecord): LegacyEpisodeState | null { if (record.state !== undefined) return STATES.has(record.state) && record.kind === record.state ? record.state : null; return STATES.has(record.kind as LegacyEpisodeState) ? record.kind as LegacyEpisodeState : null; }
 function validateSourceRecords(journal: LegacyJournal): { states: Map<string, LegacyRecord[]>; audits: Map<string, string[]> } | string {
+  if (!exactLegacy(journal, ["version", "source", "records"]) || (journal.version !== undefined && journal.version !== "unversioned" && journal.version !== "legacy/v1")) return "legacy journal shape is malformed";
   if (!Array.isArray(journal.records) || journal.records.length === 0) return "legacy journal is empty";
   if (!validSource(journal.source)) return "legacy source binding is malformed";
 
@@ -55,7 +71,7 @@ function validateSourceRecords(journal: LegacyJournal): { states: Map<string, Le
   let previousEnd = "0";
 
   for (const record of journal.records) {
-    if (record === undefined || !record.position || !Number.isSafeInteger(record.sequence) || !Number.isSafeInteger(record.position.sequence) || record.sequence !== expected || record.position.sequence !== expected) return "legacy journal sequence is missing or reordered";
+    if (record === undefined || !exactLegacy(record, ["recordId", "kind", "sequence", "position", "actionId", "episode", "state", "proof", "auditRef"]) || !validPosition(record.position) || !validProof(record.proof) || !Number.isSafeInteger(record.sequence) || !Number.isSafeInteger(record.position.sequence) || record.sequence !== expected || record.position.sequence !== expected) return "legacy journal sequence is missing or reordered";
     expected += 1;
     if (!validRef(record.recordId) || !record.position.fileIdentity || !Number.isSafeInteger(record.position.framedLength) || record.position.framedLength <= 0 || record.position.stream !== "legacy.jsonl" || record.position.fileIdentity.device !== journal.source.sourceFileIdentity.device || record.position.fileIdentity.inode !== journal.source.sourceFileIdentity.inode || !validU64(record.position.startOffset) || !validU64(record.position.endOffset) || record.position.startOffset !== previousEnd || BigInt(record.position.endOffset) - BigInt(record.position.startOffset) !== BigInt(record.position.framedLength) || !SHA256.test(record.position.frameDigest) || !SHA256.test(record.position.headDigest) || record.position.frameDigest === "0".repeat(64) || record.position.headDigest === "0".repeat(64)) return "legacy record physical position is malformed or noncontiguous";
     previousEnd = record.position.endOffset;
@@ -80,7 +96,7 @@ function validateSourceRecords(journal: LegacyJournal): { states: Map<string, Le
   }
 
   const last = journal.records.at(-1);
-  if (last === undefined || last.position.headDigest !== journal.source.sourceFinalHead) return "legacy final head does not bind source";
+  if (last === undefined || last.position.endOffset !== String(journal.source.sourceFileSize) || last.position.headDigest !== journal.source.sourceFinalHead) return "legacy final head does not bind source";
   return { states, audits };
 }
 function validateChains(states: Map<string, LegacyRecord[]>): string | null {
@@ -105,7 +121,7 @@ function validateChains(states: Map<string, LegacyRecord[]>): string | null {
   return null;
 }
 function proofRef(proof: LegacyProof | undefined, kind: LegacyProof["kind"]): string | null { if (proof === undefined || proof.kind !== kind) return null; if (proof.kind === "signed-release" || proof.kind === "signed-abort") return proof.valid && validRef(proof.proofRef) ? proof.proofRef : null; if (proof.kind === "local-direct-release") return validRef(proof.provenanceRef) ? proof.provenanceRef : null; return "proofRef" in proof && validRef(proof.proofRef) ? proof.proofRef : null; }
-function mapped(record: LegacyRecord, state: string, cause: AimockTerminalCause | null, proof: LegacyProof | null, auditRecordIds: readonly string[], ordinal: number): AimockLegacyMigrationIntent { return intent(`aimock:legacy:${record.actionId}:${record.episode}:${ordinal}:${record.recordId}`, "LegacyStateMapped", { sourceRecordId: record.recordId, sourcePosition: record.position, auditRecordIds, actionId: record.actionId, episode: (record.episode ?? 0) + 1, state, cause, proof }, AIMOCK_LOCAL_EPISODE_STREAM); }
+function mapped(record: LegacyRecord, state: string, cause: AimockTerminalCause | null, proof: LegacyProof | null, auditRecordIds: readonly string[], ordinal: number, extra: Record<string, unknown> = {}): AimockLegacyMigrationIntent { return intent(`aimock:legacy:${record.actionId}:${record.episode}:${ordinal}:${record.recordId}`, "LegacyStateMapped", { sourceRecordId: record.recordId, sourcePosition: sanitizePosition(record.position), auditRecordIds: [...auditRecordIds], actionId: record.actionId, episode: (record.episode ?? 0) + 1, state, cause, proof: proof === null ? null : sanitizeProof(proof), ...extra }, AIMOCK_LOCAL_EPISODE_STREAM); }
 function mapEpisode(request: AimockLegacyMigrationRequest, rows: LegacyRecord[], auditRecordIds: readonly string[]): AimockLegacyMigrationIntent[] | string {
   const final = rows.at(-1)!;
   const state = stateOf(final)!;
@@ -124,17 +140,17 @@ function mapEpisode(request: AimockLegacyMigrationRequest, rows: LegacyRecord[],
     return output;
   }
   if (state === "DeliveryStarted") {
-    output.push(mapped(final, "DeliveryAmbiguous", "CrashRecoveredAfterDeliveryStarted", { kind: "crash-recovery", proofRef: final.recordId }, auditRecordIds, 1));
+    output.push(mapped(final, "DeliveryAmbiguous", "CrashRecoveredAfterDeliveryStarted", { kind: "crash-recovery", proofRef: final.recordId }, auditRecordIds, 1, { watermark: { sourceRecordId: final.recordId, sourcePosition: sanitizePosition(final.position), frameDigest: final.position.frameDigest, headDigest: final.position.headDigest } }));
     return output;
   }
   if (state === "DeliveryComplete") {
     if (started === undefined) return "legacy DeliveryComplete lacks prior DeliveryStarted frame";
-    output.push(mapped(final, "Delivered", "ResponseFlushed", null, auditRecordIds, 1));
+    output.push(mapped(final, "Delivered", "ResponseFlushed", null, auditRecordIds, 1, { watermark: started === undefined ? null : { sourceRecordId: started.recordId, sourcePosition: sanitizePosition(started.position), frameDigest: started.position.frameDigest, headDigest: started.position.headDigest } }));
     return output;
   }
   if (state === "DeliveryAmbiguous") {
     if (started === undefined || final.proof?.kind !== "post-start-cause" || final.proof.sourceRecordId !== final.recordId) return "legacy DeliveryAmbiguous lacks prior watermark or bound post-start cause";
-    output.push(mapped(final, "DeliveryAmbiguous", final.proof.cause, final.proof, auditRecordIds, 1));
+    output.push(mapped(final, "DeliveryAmbiguous", final.proof.cause, final.proof, auditRecordIds, 1, { watermark: { sourceRecordId: started.recordId, sourcePosition: sanitizePosition(started.position), frameDigest: started.position.frameDigest, headDigest: started.position.headDigest } }));
     return output;
   }
   if (state === "AbandonAuthorized" || state === "Abandoned") {
@@ -173,6 +189,7 @@ function mapEpisode(request: AimockLegacyMigrationRequest, rows: LegacyRecord[],
 export function planAimockLegacyMigration(request: AimockLegacyMigrationRequest): AimockLegacyMigrationPlan {
   if (request.scope === "production") return quarantine(request, "production rejects every legacy journal");
   const source = request.legacy.source;
+  if (source === null && request.existingV2Journal?.exists === true && request.existingV2Journal.migrationBinding !== undefined && validSource(request.existingV2Journal.migrationBinding)) return freeze({ status: "already-migrated", intents: [], binding: binding(request.existingV2Journal.migrationBinding), reason: null });
   if (!validSource(source)) return quarantine(request, "legacy source binding is malformed");
   const grouped = validateSourceRecords(request.legacy);
   if (typeof grouped === "string") return quarantine(request, grouped);
