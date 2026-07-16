@@ -52,6 +52,13 @@ export interface DurableJournalAppendResult {
   readonly position: DurableJournalPosition;
 }
 
+export interface DurableJournalEntry {
+  readonly record: JournalRecord;
+  readonly position: DurableJournalPosition;
+  /** True for the current v1 integrity frame; false for a record imported from the older unframed format. */
+  readonly integrityFramed: boolean;
+}
+
 const fsyncConfirmedAppendResults = new WeakSet<object>();
 
 export function assertFsyncConfirmedDurableAppendResult(result: DurableJournalAppendResult): DurableJournalAppendResult {
@@ -86,8 +93,12 @@ interface JournalFrame {
   checksum: string;
 }
 
+interface DecodedFramePosition extends Omit<DurableJournalPosition, "fileIdentity"> {}
+
 interface ReadResult {
   records: JournalRecord[];
+  framePositions: DecodedFramePosition[];
+  frameFormats: boolean[];
   headHash: string;
   size: number;
 }
@@ -429,11 +440,13 @@ function decodeJournalBytes(
   const maxJournalBytes = positiveLimit(options.maxJournalBytes, MAX_DURABLE_JOURNAL_BYTES, "maxJournalBytes");
   const maxRecordBytes = positiveLimit(options.maxRecordBytes, MAX_DURABLE_RECORD_BYTES, "maxRecordBytes");
   if (bytes.byteLength > maxJournalBytes) throw corruption(label, `journal exceeds ${maxJournalBytes} bytes`);
-  if (bytes.byteLength === 0) return { records: [], headHash: GENESIS_HASH, size: 0 };
+  if (bytes.byteLength === 0) return { records: [], framePositions: [], frameFormats: [], headHash: GENESIS_HASH, size: 0 };
 
   const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (buffer.at(-1) !== 0x0a) throw corruption(label, "torn or truncated final record");
   const records: JournalRecord[] = [];
+  const framePositions: DecodedFramePosition[] = [];
+  const frameFormats: boolean[] = [];
   let lineStart = 0;
   let headHash = GENESIS_HASH;
   let sawFramed = false;
@@ -449,10 +462,21 @@ function decodeJournalBytes(
     if (sawFramed && !parsed.framed) throw corruption(label, "legacy record follows integrity-framed data", recordNumber);
     sawFramed ||= parsed.framed;
     headHash = parsed.headHash;
+    const endOffset = offset + 1;
+    const framedBytes = buffer.subarray(lineStart, endOffset);
     records.push(parsed.record);
-    lineStart = offset + 1;
+    frameFormats.push(parsed.framed);
+    framePositions.push(Object.freeze({
+      sequence: recordNumber,
+      startOffset: lineStart,
+      endOffset,
+      frameDigest: sha256(framedBytes),
+      headDigest: parsed.headHash,
+      framedLength: framedBytes.byteLength,
+    }));
+    lineStart = endOffset;
   }
-  return { records, headHash, size: buffer.byteLength };
+  return { records, framePositions, frameFormats, headHash, size: buffer.byteLength };
 }
 
 /** Decode an exact journal snapshot without trusting external chain state or path metadata. */
@@ -725,6 +749,57 @@ export class DurableJournal {
     const result = Object.freeze({ record, position });
     fsyncConfirmedAppendResults.add(result);
     return result;
+  }
+
+  /** Return each record with byte offsets and digests measured from this open journal file. */
+  entries(): DurableJournalEntry[] {
+    if (this.closed) throw new Error(`journal is closed: ${this.path}`);
+    if (this.poisonReason !== undefined) {
+      throw new Error(`journal writer is poisoned after ${this.poisonReason}: ${this.path}`);
+    }
+    try {
+      const before = fstatSync(this.fd, { bigint: true });
+      validateJournalMetadata(this.path, before);
+      if (metadataChanged(this.currentMetadata, before)) {
+        throw corruption(this.path, "journal identity or metadata changed outside the active writer");
+      }
+      assertJournalPathBinding(this.path, before);
+      const result = readJournalFromFd(this.fd, this.path, {
+        maxJournalBytes: this.maxJournalBytes,
+        maxRecordBytes: this.maxRecordBytes,
+      });
+      if (
+        metadataChanged(before, result.metadata) ||
+        result.size !== this.currentSize ||
+        result.headHash !== this.headHash ||
+        result.records.length + 1 !== this.nextSeq ||
+        result.framePositions.length !== result.records.length ||
+        result.frameFormats.length !== result.records.length
+      ) {
+        throw corruption(this.path, "journal changed while positioned records were read");
+      }
+      const fileIdentity = Object.freeze({ device: before.dev.toString(), inode: before.ino.toString() });
+      return result.records.map((record, index) => {
+        const frame = result.framePositions[index];
+        if (frame === undefined) throw corruption(this.path, "journal frame position is missing", index + 1);
+        const integrityFramed = result.frameFormats[index];
+        if (integrityFramed === undefined) throw corruption(this.path, "journal frame format is missing", index + 1);
+        return Object.freeze({ record, position: Object.freeze({ ...frame, fileIdentity }), integrityFramed });
+      });
+    } catch (error) {
+      this.poisonReason = "journal identity or metadata changed";
+      throw error;
+    }
+  }
+
+  /** Return this journal file's device and inode, including when the file is newly created and empty. */
+  fileIdentity(): JournalFileIdentity {
+    if (this.closed) throw new Error(`journal is closed: ${this.path}`);
+    const metadata = fstatSync(this.fd, { bigint: true });
+    validateJournalMetadata(this.path, metadata);
+    if (metadataChanged(this.currentMetadata, metadata)) throw corruption(this.path, "journal identity changed");
+    assertJournalPathBinding(this.path, metadata);
+    return Object.freeze({ device: metadata.dev.toString(), inode: metadata.ino.toString() });
   }
 
   records(): JournalRecord[] {
