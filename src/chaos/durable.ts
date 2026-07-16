@@ -458,6 +458,7 @@ function readStableJournalBytes(
   const maxJournalBytes = positiveLimit(options.maxJournalBytes, MAX_DURABLE_JOURNAL_BYTES, "maxJournalBytes");
   const before = fstatSync(fd, { bigint: true });
   if (!before.isFile()) throw corruption(path, "journal is not a regular file");
+  if (before.nlink !== 1n) throw corruption(path, "journal must have exactly one hard link");
   if (before.size > BigInt(maxJournalBytes)) throw corruption(path, `journal exceeds ${maxJournalBytes} bytes`);
 
   const bytes = Buffer.alloc(Number(before.size));
@@ -468,7 +469,9 @@ function readStableJournalBytes(
     offset += count;
   }
   const after = fstatSync(fd, { bigint: true });
-  if (!after.isFile() || metadataChanged(before, after)) throw corruption(path, "journal changed while being read");
+  if (!after.isFile() || after.nlink !== 1n || metadataChanged(before, after)) {
+    throw corruption(path, "journal changed while being read");
+  }
   return bytes;
 }
 
@@ -589,6 +592,21 @@ export class DurableJournal {
     };
     const payload = JSON.stringify({ ...record, [FORMAT_KEY]: FRAME_VERSION });
     if (payload === undefined) throw new Error("journal record is not JSON serializable");
+    const decodedPayload = JSON.parse(payload) as unknown;
+    if (decodedPayload === null || typeof decodedPayload !== "object" || Array.isArray(decodedPayload)) {
+      throw new Error("journal serialization must produce a JSON object");
+    }
+    const { [FORMAT_KEY]: format, ...persistedFields } = decodedPayload as Record<string, unknown>;
+    if (
+      format !== FRAME_VERSION ||
+      FRAME_KEY in persistedFields ||
+      persistedFields.seq !== record.seq ||
+      persistedFields.at !== record.at ||
+      persistedFields.kind !== record.kind
+    ) {
+      throw new Error("journal serialization changed seq, at, kind, or integrity format");
+    }
+    const persistedRecord = persistedFields as JournalRecord;
     const checksum = framedChecksum(this.headHash, Buffer.from(payload));
     const frame: JournalFrame = { version: FRAME_VERSION, previous: this.headHash, checksum };
     const line = Buffer.from(`${payload.slice(0, -1)},${JSON.stringify(FRAME_KEY)}:${JSON.stringify(frame)}}\n`);
@@ -609,7 +627,7 @@ export class DurableJournal {
     this.nextSeq += 1;
     this.headHash = checksum;
     this.currentSize += line.byteLength;
-    return record;
+    return persistedRecord;
   }
 
   records(): JournalRecord[] {

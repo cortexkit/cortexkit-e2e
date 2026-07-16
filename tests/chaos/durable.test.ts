@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   appendFileSync,
   fsyncSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -55,6 +56,31 @@ describe("durable journal hardening", () => {
     expect(writes).toBeGreaterThan(1);
     expect(readFileSync(path, "utf8")).toContain('"_journal":{"version":1');
     expect(DurableJournal.read(path)).toMatchObject([{ seq: 1, kind: "Alpha", value: "complete" }]);
+  });
+
+  test("returns the exact plain record represented by persisted JSON", () => {
+    const path = freshPath();
+    const journal = new DurableJournal(path);
+    const appended = journal.append("Serialized", {
+      nonFinite: Number.NaN,
+      omitted: undefined,
+      transformed: {
+        original: true,
+        toJSON() {
+          return { persisted: true };
+        },
+      },
+    });
+    const persisted = journal.records().at(-1)!;
+
+    expect(appended).toEqual(persisted);
+    expect(appended).toMatchObject({
+      kind: "Serialized",
+      nonFinite: null,
+      transformed: { persisted: true },
+    });
+    expect("omitted" in appended).toBe(false);
+    journal.close();
   });
 
   test("rejects torn tails and same-length bit flips without modifying the evidence", () => {
@@ -140,6 +166,18 @@ describe("durable journal hardening", () => {
     expect(() => decodeDurableJournalBytes(mutated, "mutated journal snapshot")).toThrow("checksum mismatch");
     writeFileSync(path, mutated);
     expect(() => DurableJournal.read(path)).toThrow("checksum mismatch");
+  });
+
+  test("rejects journals with alternate hard-link paths", () => {
+    const path = freshPath();
+    const journal = new DurableJournal(path);
+    journal.append("Linked");
+    journal.close();
+    const alias = `${path}.alias`;
+    linkSync(path, alias);
+
+    expect(() => DurableJournal.read(path)).toThrow("exactly one hard link");
+    expect(() => new DurableJournal(alias)).toThrow("exactly one hard link");
   });
 
   test("rejects symlinks and keeps using the validated descriptor after path substitution", () => {
