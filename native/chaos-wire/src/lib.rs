@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 pub const SIGNING_DOMAIN: &[u8] = b"cortexkit-chaos-control-envelope/v2\0";
 pub const GENERATION_GRANT_TOKEN_AUDIENCE: &str = "chaos.cortexkit.dev/generation-grant";
 pub const EAD_TOKEN_AUDIENCE: &str = "chaos.cortexkit.dev/executor";
-pub const CANONICAL_RFC3339_GRAMMAR: &str = "YYYY-MM-DDTHH:mm:ss[.1-9 digits](Z|+HH:MM|-HH:MM), uppercase T/Z, years 0001-9999, seconds 00-59, offsets 00:00-23:59";
+pub const CANONICAL_RFC3339_GRAMMAR: &str = "YYYY-MM-DDTHH:mm:ss[.1-9 digits](Z|+HH:MM|-HH:MM), uppercase T/Z, years 0001-9999, seconds 00-59, offsets 00:00-23:59, excluding -00:00 (unknown offset)";
 const HOST_WITNESS_DOMAIN: &[u8] = b"cortexkit-chaos-host-witness\0";
 const MAX_SIGNED_PAYLOAD_BYTES: usize = 1024 * 1024;
 const MAX_PAYLOAD_BASE64_LENGTH: usize = 1_398_104;
@@ -570,6 +570,12 @@ pub fn parse_canonical_rfc3339_instant(value: &str) -> Result<i128, WireError> {
                 )));
             }
             let magnitude = i128::from(offset_hour * 3600 + offset_minute * 60);
+            if *sign == b'-' && magnitude == 0 {
+                return Err(WireError(
+                    "RFC3339 -00:00 denotes an unknown offset and cannot identify an authority instant"
+                        .to_owned(),
+                ));
+            }
             if *sign == b'+' { magnitude } else { -magnitude }
         }
         _ => {

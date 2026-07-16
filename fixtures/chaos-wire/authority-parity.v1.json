@@ -1,6 +1,6 @@
 {
   "schemaVersion": "chaos.authority-parity-corpus/v1",
-  "rfc3339Policy": "YYYY-MM-DDTHH:mm:ss[.1-9 digits](Z|+HH:MM|-HH:MM), uppercase T/Z, years 0001-9999, seconds 00-59, offsets 00:00-23:59",
+  "rfc3339Policy": "YYYY-MM-DDTHH:mm:ss[.1-9 digits](Z|+HH:MM|-HH:MM), uppercase T/Z, years 0001-9999, seconds 00-59, offsets 00:00-23:59, excluding -00:00 (unknown offset)",
   "tokenReview": {
     "requestEnvelope": "signed-envelope.generation-grant-request.valid.json",
     "base": {
@@ -20,6 +20,9 @@
     },
     "vectors": [
       { "name": "valid-z", "accepted": true, "mutations": [] },
+      { "name": "valid-plus-zero-utc-offset", "accepted": true, "mutations": [
+        { "op": "set", "path": ["reviewedAt"], "value": "2026-07-12T00:00:00+00:00" }
+      ] },
       { "name": "valid-positive-offset-and-nine-digit-fraction", "accepted": true, "mutations": [
         { "op": "set", "path": ["reviewedAt"], "value": "2026-07-12T01:00:00.123456789+01:00" },
         { "op": "set", "path": ["expiresAt"], "value": "2026-07-11T19:30:01.123456790-04:30" }
@@ -75,6 +78,9 @@
       ] },
       { "name": "reject-offset-hour-24", "accepted": false, "mutations": [
         { "op": "set", "path": ["expiresAt"], "value": "2026-07-12T01:00:00+24:00" }
+      ] },
+      { "name": "reject-negative-zero-unknown-offset", "accepted": false, "mutations": [
+        { "op": "set", "path": ["expiresAt"], "value": "2026-07-12T01:00:00-00:00" }
       ] },
       { "name": "reject-normalized-lower-bound-overflow", "accepted": false, "mutations": [
         { "op": "set", "path": ["reviewedAt"], "value": "0001-01-01T00:00:00+00:01" },

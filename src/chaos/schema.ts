@@ -20,7 +20,7 @@ export const APPROVED_SCENARIO_IDS = [
 const SIGNING_DOMAIN = Buffer.from("cortexkit-chaos-control-envelope/v2\0", "utf8");
 export const GENERATION_GRANT_TOKEN_AUDIENCE = "chaos.cortexkit.dev/generation-grant";
 export const EAD_TOKEN_AUDIENCE = "chaos.cortexkit.dev/executor";
-export const CANONICAL_RFC3339_GRAMMAR = "YYYY-MM-DDTHH:mm:ss[.1-9 digits](Z|+HH:MM|-HH:MM), uppercase T/Z, years 0001-9999, seconds 00-59, offsets 00:00-23:59";
+export const CANONICAL_RFC3339_GRAMMAR = "YYYY-MM-DDTHH:mm:ss[.1-9 digits](Z|+HH:MM|-HH:MM), uppercase T/Z, years 0001-9999, seconds 00-59, offsets 00:00-23:59, excluding -00:00 (unknown offset)";
 const CANONICAL_RFC3339_PATTERN = /^(?<year>[0-9]{4})-(?<month>0[1-9]|1[0-2])-(?<day>0[1-9]|[12][0-9]|3[01])T(?<hour>[01][0-9]|2[0-3]):(?<minute>[0-5][0-9]):(?<second>[0-5][0-9])(?:\.(?<fraction>[0-9]{1,9}))?(?<offset>Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$/;
 const NANOSECONDS_PER_SECOND = 1_000_000_000n;
 const SECONDS_PER_DAY = 86_400n;
@@ -379,6 +379,7 @@ export function parseCanonicalRfc3339Instant(value: string): bigint {
   let offsetSeconds = 0;
   if (offset !== "Z") {
     const magnitude = Number(offset.slice(1, 3)) * 3600 + Number(offset.slice(4, 6)) * 60;
+    if (offset[0] === "-" && magnitude === 0) throw new Error("RFC3339 -00:00 denotes an unknown offset and cannot identify an authority instant");
     offsetSeconds = offset[0] === "+" ? magnitude : -magnitude;
   }
   const fraction = BigInt((match.groups.fraction ?? "").padEnd(9, "0") || "0");
