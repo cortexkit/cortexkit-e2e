@@ -1,3 +1,5 @@
+import type { ChaosAimockJournalPosition } from "./schema.js";
+
 export const AIMOCK_EPISODE_STREAM = "aimock-episodes.v2.jsonl" as const;
 export const AIMOCK_STATES = ["NoEpisode", "Armed", "Held", "ReleaseAuthorized", "AbortAuthorized", "DeliveryStarted", "Delivered", "Aborted", "Abandoned", "DeliveryAmbiguous"] as const;
 export type AimockState = (typeof AIMOCK_STATES)[number];
@@ -12,11 +14,9 @@ const MAX_REF_BYTES = 512;
 
 declare const REDUCTION_TOKEN: unique symbol;
 
-export interface AimockPosition {
+export interface AimockPosition extends ChaosAimockJournalPosition {
   readonly journalId: typeof AIMOCK_EPISODE_STREAM;
   readonly recordId: string;
-  readonly sequence: number;
-  readonly state: AimockState;
 }
 
 export interface AimockArmReferences {
@@ -77,11 +77,14 @@ export interface AimockHandlerAttempt {
   readonly deathProof: AimockDeathProof | null;
 }
 
-export interface AimockDeliveryWatermark {
-  readonly recordId: string;
-  readonly attempt: 1 | 2;
-}
+export interface AimockDeliveryWatermark { readonly recordId: string; readonly position: AimockPosition; readonly attempt: 1 | 2; }
 export interface AimockDeliveryState { readonly attempt: 1 | 2 | null; readonly watermark: AimockDeliveryWatermark | null; }
+export interface AimockPendingPosition { readonly kind: "pending-position"; readonly recordId: string; readonly episodeState: AimockState; readonly expectedSequence: number; }
+export interface AimockPendingWatermark { readonly kind: "pending-watermark"; readonly recordId: string; readonly position: AimockPendingPosition; readonly attempt: 1 | 2; }
+export type AimockDraftPosition = AimockPosition | AimockPendingPosition;
+export type AimockDraftWatermark = AimockDeliveryWatermark | AimockPendingWatermark;
+export interface AimockDraftAttempt extends Omit<AimockHandlerAttempt, "closedAtPosition"> { readonly closedAtPosition: AimockPosition | AimockPendingPosition | null; }
+export interface AimockDraftDeliveryState { readonly attempt: 1 | 2 | null; readonly watermark: AimockDraftWatermark | null; }
 export type AimockTerminalProofKind = "response-flush" | "signed-abort" | "enrolled-death" | "upstream-failure" | "service-shutdown" | "crash-recovery" | "authority-revocation";
 export interface AimockTerminalProof { readonly cause: AimockTerminalCause; readonly proofKind: AimockTerminalProofKind; readonly proofRef: string; }
 export interface AimockCommandRefs { readonly arm: AimockCommandRef | null; readonly release: AimockCommandRef | null; readonly abort: AimockCommandRef | null; }
@@ -102,7 +105,7 @@ export interface AimockSnapshot {
   readonly terminal: AimockTerminalProof | null;
   readonly diagnosticDetail: string | null;
 }
-export interface AimockDraft extends Omit<AimockSnapshot, "position"> { readonly position: null; }
+export interface AimockDraft extends Omit<AimockSnapshot, "position" | "attempts" | "delivery"> { readonly position: AimockDraftPosition; readonly attempts: readonly AimockDraftAttempt[]; readonly delivery: AimockDraftDeliveryState; }
 
 interface FactBase { readonly factId: string; readonly diagnosticDetail?: string; }
 export interface ArmAuthorizedFact extends FactBase { readonly kind: "ArmAuthorized"; readonly command: AimockCommandRef; readonly arm: AimockArmReferences; }
@@ -139,16 +142,23 @@ function sha(value: unknown, label: string): asserts value is string { ref(value
 function integer(value: unknown, label: string, minimum = 0): asserts value is number { if (typeof value !== "number" || !Number.isSafeInteger(value) || value < minimum) throw new AimockReducerCorruptionError(`${label} is invalid`); }
 function equal(left: unknown, right: unknown): boolean { return canonicalJson(left) === canonicalJson(right); }
 function providerIdentityEqual(left: AimockProviderIdentity | null, right: AimockProviderIdentity): boolean { return left !== null && equal(left, right); }
-function logicalNext(snapshot: AimockSnapshot, recordId: string, state: AimockState): AimockPosition { return { journalId: AIMOCK_EPISODE_STREAM, recordId, sequence: snapshot.position.sequence + 1, state }; }
+function pendingPosition(snapshot: AimockSnapshot, recordId: string, episodeState: AimockState): AimockPendingPosition { return { kind: "pending-position", recordId, episodeState, expectedSequence: snapshot.position.sequence + 1 }; }
+function pendingWatermark(recordId: string, attempt: 1 | 2, position: AimockPendingPosition): AimockPendingWatermark { return { kind: "pending-watermark", recordId, position, attempt }; }
 
 function validatePosition(position: AimockPosition, expectedState?: AimockState): void {
-  exact(position, "position", ["journalId", "recordId", "sequence", "state"]);
-  if (position.journalId !== AIMOCK_EPISODE_STREAM) throw new AimockReducerCorruptionError("position is not the logical episode journal");
+  exact(position, "position", ["journalId", "recordId", "sequence", "episodeState", "fileIdentity", "startOffset", "endOffset", "framedLength", "frameDigest", "headDigest"]);
+  if (position.journalId !== AIMOCK_EPISODE_STREAM) throw new AimockReducerCorruptionError("position is not the episode journal");
   ref(position.recordId, "position.recordId"); integer(position.sequence, "position.sequence");
-  if (!AIMOCK_STATES.includes(position.state)) throw new AimockReducerCorruptionError("position state is invalid");
-  if (expectedState !== undefined && position.state !== expectedState) throw new AimockReducerCorruptionError("position state disagrees with snapshot");
-  if (position.sequence === 0 && (position.recordId !== "genesis" || position.state !== "NoEpisode")) throw new AimockReducerCorruptionError("genesis position is malformed");
-  if (position.sequence > 0 && position.recordId === "genesis") throw new AimockReducerCorruptionError("non-genesis position uses genesis record");
+  exact(position.fileIdentity, "position.fileIdentity", ["device", "inode"]);
+  for (const value of [position.fileIdentity.device, position.fileIdentity.inode, position.startOffset, position.endOffset]) { if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/.test(value) || BigInt(value) > ((1n << 64n) - 1n)) throw new AimockReducerCorruptionError("position integer field is not canonical u64"); }
+  integer(position.framedLength, "position.framedLength"); if (BigInt(position.framedLength) > ((1n << 64n) - 1n)) throw new AimockReducerCorruptionError("position frame length exceeds u64");
+  sha(position.frameDigest, "position.frameDigest"); sha(position.headDigest, "position.headDigest");
+  if (!AIMOCK_STATES.includes(position.episodeState)) throw new AimockReducerCorruptionError("position state is invalid");
+  if (expectedState !== undefined && position.episodeState !== expectedState) throw new AimockReducerCorruptionError("position state disagrees with snapshot");
+  const start = BigInt(position.startOffset); const end = BigInt(position.endOffset);
+  if (end < start || end - start !== BigInt(position.framedLength)) throw new AimockReducerCorruptionError("position offsets disagree with frame length");
+  if (position.sequence === 0) { if (position.recordId !== "genesis" || position.episodeState !== "NoEpisode" || position.startOffset !== "0" || position.endOffset !== "0" || position.framedLength !== 0 || position.frameDigest !== ZERO_SHA256 || position.headDigest !== ZERO_SHA256) throw new AimockReducerCorruptionError("genesis position is malformed"); }
+  else if (position.recordId === "genesis" || position.framedLength <= 0 || position.frameDigest === ZERO_SHA256 || position.headDigest === ZERO_SHA256) throw new AimockReducerCorruptionError("non-genesis position is malformed");
 }
 function validateProvider(value: AimockProviderIdentity, label: string): void { exact(value, label, ["method", "target", "normalizedHeadersDigest", "bodyDigest", "identityDigest"]); ref(value.method, `${label}.method`); ref(value.target, `${label}.target`); sha(value.normalizedHeadersDigest, `${label}.normalizedHeadersDigest`); sha(value.bodyDigest, `${label}.bodyDigest`); sha(value.identityDigest, `${label}.identityDigest`); }
 function validateArm(value: AimockArmReferences, label: string): void { exact(value, label, ["matcherRef", "matcherDigest", "scriptRef", "scriptDigest", "boundClientRef", "clientBindingId"]); ref(value.matcherRef, `${label}.matcherRef`); sha(value.matcherDigest, `${label}.matcherDigest`); ref(value.scriptRef, `${label}.scriptRef`); sha(value.scriptDigest, `${label}.scriptDigest`); ref(value.boundClientRef, `${label}.boundClientRef`); ref(value.clientBindingId, `${label}.clientBindingId`); }
@@ -161,7 +171,7 @@ export function validateAimockSnapshot(snapshot: AimockSnapshot): void {
   ref(snapshot.actionId, "actionId"); integer(snapshot.episode, "episode", 1); ref(snapshot.scenarioId, "scenarioId"); integer(snapshot.universe, "universe"); if (!AIMOCK_STATES.includes(snapshot.state)) throw new AimockReducerCorruptionError("state is invalid"); if (snapshot.deathPolicy !== "ordinary" && snapshot.deathPolicy !== "c12") throw new AimockReducerCorruptionError("death policy is invalid"); validatePosition(snapshot.position, snapshot.state); if (snapshot.diagnosticDetail !== null) ref(snapshot.diagnosticDetail, "diagnosticDetail");
   if (!Array.isArray(snapshot.attempts) || snapshot.attempts.length > 2) throw new AimockReducerCorruptionError("attempt list is invalid"); for (const [index, attempt] of snapshot.attempts.entries()) validateAttempt(attempt, index, snapshot);
   exact(snapshot.commands, "commands", ["arm", "release", "abort"]); for (const command of [snapshot.commands.arm, snapshot.commands.release, snapshot.commands.abort]) if (command !== null) validateCommand(command, "command");
-  exact(snapshot.delivery, "delivery", ["attempt", "watermark"]); if (snapshot.delivery.attempt !== null && snapshot.delivery.attempt !== 1 && snapshot.delivery.attempt !== 2) throw new AimockReducerCorruptionError("delivery attempt is invalid"); if (snapshot.delivery.watermark !== null) { exact(snapshot.delivery.watermark, "watermark", ["recordId", "attempt"]); ref(snapshot.delivery.watermark.recordId, "watermark.recordId"); if (snapshot.delivery.attempt !== snapshot.delivery.watermark.attempt) throw new AimockReducerCorruptionError("watermark attempt disagrees"); } else if (snapshot.delivery.attempt !== null) throw new AimockReducerCorruptionError("delivery attempt lacks watermark");
+  exact(snapshot.delivery, "delivery", ["attempt", "watermark"]); if (snapshot.delivery.attempt !== null && snapshot.delivery.attempt !== 1 && snapshot.delivery.attempt !== 2) throw new AimockReducerCorruptionError("delivery attempt is invalid"); if (snapshot.delivery.watermark !== null) { exact(snapshot.delivery.watermark, "watermark", ["recordId", "position", "attempt"]); ref(snapshot.delivery.watermark.recordId, "watermark.recordId"); validatePosition(snapshot.delivery.watermark.position, "DeliveryStarted"); if (snapshot.delivery.watermark.recordId !== snapshot.delivery.watermark.position.recordId || snapshot.delivery.attempt !== snapshot.delivery.watermark.attempt) throw new AimockReducerCorruptionError("watermark attempt disagrees"); } else if (snapshot.delivery.attempt !== null) throw new AimockReducerCorruptionError("delivery attempt lacks watermark");
   if (snapshot.arm !== null) validateArm(snapshot.arm, "arm"); if (snapshot.lockedProviderIdentity !== null) validateProvider(snapshot.lockedProviderIdentity, "lockedProviderIdentity");
   if (snapshot.state === "NoEpisode") { if (snapshot.arm !== null || snapshot.lockedProviderIdentity !== null || snapshot.attempts.length !== 0 || snapshot.commands.arm !== null || snapshot.commands.release !== null || snapshot.commands.abort !== null || snapshot.delivery.attempt !== null || snapshot.delivery.watermark !== null || snapshot.terminal !== null) throw new AimockReducerCorruptionError("NoEpisode is not empty"); return; }
   if (snapshot.arm === null || snapshot.commands.arm === null) throw new AimockReducerCorruptionError("episode lacks arm references");
@@ -177,24 +187,178 @@ function factCheck(fact: AimockFact): void { ref(fact.factId, "factId"); if (fac
 function factDetail(fact: AimockFact): string | null { return fact.diagnosticDetail ?? null; }
 function recordId(snapshot: AimockSnapshot, fact: AimockFact, state: AimockState): string { return `aimock:${snapshot.actionId}:${snapshot.episode}:${snapshot.position.recordId}:${fact.factId}:${state}`; }
 function makeRecord(snapshot: AimockSnapshot, fact: AimockFact, state: AimockState, recordClass: AimockRecordClass, fields: Record<string, unknown>): AimockRecordIntent { const id = recordId(snapshot, fact, state); const record = cloneFrozen({ recordId: id, actionId: snapshot.actionId, episode: snapshot.episode, factId: fact.factId, state, ...fields }); return cloneFrozen({ recordId: id, recordClass, record, canonicalRecord: canonicalJson(record) }); }
-function draft(snapshot: AimockSnapshot, changes: Partial<Omit<AimockSnapshot, "position">> & { state: AimockState }): AimockDraft { return cloneFrozen({ ...snapshot, ...changes, position: null }); }
-function accepted(snapshot: AimockSnapshot, fact: AimockFact, changes: Partial<Omit<AimockSnapshot, "position">> & { state: AimockState }, fields: Record<string, unknown>, effectIntent: AimockEffectIntent | null = null): AimockReductionView { const record = makeRecord(snapshot, fact, changes.state, "episode", fields); return cloneFrozen({ nextDraft: draft(snapshot, changes), recordIntent: record, expectedPriorPosition: snapshot.position, effectIntent }); }
-function rejected(snapshot: AimockSnapshot, fact: AimockFact, reason: string): AimockReductionView { return cloneFrozen({ nextDraft: draft(snapshot, { state: snapshot.state }), recordIntent: makeRecord(snapshot, fact, snapshot.state, "audit", { reason, diagnosticDetail: factDetail(fact) }), expectedPriorPosition: snapshot.position, effectIntent: null }); }
-function noOp(snapshot: AimockSnapshot): AimockReductionView { return cloneFrozen({ nextDraft: draft(snapshot, { state: snapshot.state }), recordIntent: null, expectedPriorPosition: snapshot.position, effectIntent: null }); }
+function draft(snapshot: AimockSnapshot, changes: Partial<Omit<AimockSnapshot, "position" | "attempts" | "delivery">> & { state: AimockState; attempts?: readonly AimockDraftAttempt[]; delivery?: AimockDraftDeliveryState }, position: AimockDraftPosition): AimockDraft {
+  return cloneFrozen({ ...snapshot, ...changes, attempts: changes.attempts ?? snapshot.attempts, delivery: changes.delivery ?? snapshot.delivery, position });
+}
+function accepted(snapshot: AimockSnapshot, fact: AimockFact, changes: Partial<Omit<AimockSnapshot, "position" | "attempts" | "delivery">> & { state: AimockState; attempts?: readonly AimockDraftAttempt[]; delivery?: AimockDraftDeliveryState }, fields: Record<string, unknown>, effectIntent: AimockEffectIntent | null = null): AimockReductionView {
+  const record = makeRecord(snapshot, fact, changes.state, "episode", fields);
+  const pending = pendingPosition(snapshot, record.recordId, changes.state);
+  const delivery = changes.delivery ?? snapshot.delivery;
+  const draftDelivery = changes.state === "DeliveryStarted" && delivery.attempt !== null ? { attempt: delivery.attempt, watermark: pendingWatermark(record.recordId, delivery.attempt, pending) } : delivery;
+  return cloneFrozen({ nextDraft: draft(snapshot, { ...changes, delivery: draftDelivery }, pending), recordIntent: record, expectedPriorPosition: snapshot.position, effectIntent });
+}
+function rejected(snapshot: AimockSnapshot, fact: AimockFact, reason: string): AimockReductionView { return cloneFrozen({ nextDraft: draft(snapshot, { state: snapshot.state }, snapshot.position), recordIntent: makeRecord(snapshot, fact, snapshot.state, "audit", { reason, diagnosticDetail: factDetail(fact) }), expectedPriorPosition: snapshot.position, effectIntent: null }); }
+function noOp(snapshot: AimockSnapshot): AimockReductionView { return cloneFrozen({ nextDraft: draft(snapshot, { state: snapshot.state }, snapshot.position), recordIntent: null, expectedPriorPosition: snapshot.position, effectIntent: null }); }
 function commandAtCurrent(snapshot: AimockSnapshot, command: AimockCommandRef): boolean { return equal(command.expectedPriorPosition, snapshot.position); }
 function closure(fact: UpstreamFailedFact | ClientDeathFact | ServiceShutdownFact | CrashRecoveredFact | AuthorityRevokedFact, after: boolean): AimockTerminalProof { if (fact.kind === "ClientDeath") return { cause: after ? "ClientLostAfterDeliveryStarted" : "ClientLostBeforeDelivery", proofKind: "enrolled-death", proofRef: fact.proof.proofId }; const suffix = after ? "AfterDeliveryStarted" : "BeforeDelivery"; const map = { UpstreamFailed: ["UpstreamFailed", "upstream-failure"], ServiceShutdown: ["ServiceShutdown", "service-shutdown"], CrashRecovered: ["CrashRecovered", "crash-recovery"], AuthorityRevoked: ["AuthorityRevoked", "authority-revocation"] } as const; const [name, proofKind] = map[fact.kind]; return { cause: `${name}${suffix}` as AimockTerminalCause, proofKind, proofRef: fact.proofRef } as AimockTerminalProof; }
 function isClosure(fact: AimockFact): fact is UpstreamFailedFact | ClientDeathFact | ServiceShutdownFact | CrashRecoveredFact | AuthorityRevokedFact { return ["UpstreamFailed", "ClientDeath", "ServiceShutdown", "CrashRecovered", "AuthorityRevoked"].includes(fact.kind); }
 function deathMatches(snapshot: AimockSnapshot, proof: AimockDeathProof): boolean { if (proof.actionId !== snapshot.actionId || proof.episode !== snapshot.episode || !equal(proof.expectedPriorPosition, snapshot.position) || snapshot.arm === null || proof.boundClientRef !== snapshot.arm.boundClientRef || proof.clientBindingId !== snapshot.arm.clientBindingId) return false; if (proof.attempt === 0) return snapshot.state === "Armed" || snapshot.state === "AbortAuthorized"; const current = snapshot.attempts[proof.attempt - 1]; return current !== undefined && current.status === "open" && proof.handlerRef === current.handlerRef && proof.clientRef === current.clientRef && proof.processRef === current.processRef && proof.clientIncarnationRef === current.clientIncarnationRef && proof.handlerIncarnationRef === current.handlerIncarnationRef && proof.lockedProviderIdentityDigest === current.providerIdentity.identityDigest; }
-function closeAttempt(snapshot: AimockSnapshot, proof: AimockDeathProof, recordIdValue: string, state: AimockState): readonly AimockHandlerAttempt[] { const closedAt = logicalNext(snapshot, recordIdValue, state); return snapshot.attempts.map((attempt) => attempt.attempt === proof.attempt ? { ...attempt, status: "closed", closedByRecordId: recordIdValue, closedAtPosition: closedAt, deathProof: proof } : attempt); }
+function closeAttempt(snapshot: AimockSnapshot, proof: AimockDeathProof, closedAt: AimockPendingPosition, recordIdValue: string): readonly AimockDraftAttempt[] { return snapshot.attempts.map((attempt) => attempt.attempt === proof.attempt ? { ...attempt, status: "closed", closedByRecordId: recordIdValue, closedAtPosition: closedAt, deathProof: proof } : attempt); }
+function replacementEligible(snapshot: AimockSnapshot, fact: C12ReplacementReadyFact, old: AimockHandlerAttempt | undefined): old is AimockHandlerAttempt {
+  return snapshot.deathPolicy === "c12" && old !== undefined && old.status === "closed" && old.deathProof !== null && snapshot.arm !== null && fact.expectedPriorPosition.episodeState === "ReleaseAuthorized" && equal(fact.expectedPriorPosition, snapshot.position) && fact.clientBindingId === snapshot.arm.clientBindingId && fact.oldAttempt === 1 && fact.oldHandlerRef === old.handlerRef && fact.oldHandlerIncarnationRef === old.handlerIncarnationRef && fact.oldClientRef === old.clientRef && fact.oldProcessRef === old.processRef && fact.oldClientIncarnationRef === old.clientIncarnationRef && fact.oldDeathProofRef === old.deathProof.proofId && fact.oldDeathProofDigest === old.deathProof.proofDigest && providerIdentityEqual(snapshot.lockedProviderIdentity, fact.providerIdentity) && fact.replacementAttempt === 2 && fact.handlerIncarnationRef !== old.handlerIncarnationRef && fact.clientIncarnationRef !== old.clientIncarnationRef && fact.processRef !== old.processRef;
+}
 
 function reduceInternal(snapshot: AimockSnapshot, fact: AimockFact): AimockReductionView {
-  if (snapshot.state === "NoEpisode") { if (fact.kind === "ServiceShutdown" || fact.kind === "CrashRecovered") return noOp(snapshot); if (fact.kind === "ArmAuthorized" && commandAtCurrent(snapshot, fact.command)) return accepted(snapshot, fact, { ...snapshot, state: "Armed", arm: fact.arm, commands: { arm: fact.command, release: null, abort: null }, diagnosticDetail: factDetail(fact) }, { arm: fact.arm }); return rejected(snapshot, fact, "fact is not legal for NoEpisode"); }
-  if (snapshot.state === "Armed") { if (fact.kind === "InitialHandlerEntered" && snapshot.arm !== null && equal(snapshot.arm, fact.arm) && fact.clientRef === snapshot.arm.boundClientRef && fact.clientBindingId === snapshot.arm.clientBindingId) { const attempt: AimockHandlerAttempt = { attempt: 1, handlerRef: fact.handlerRef, handlerIncarnationRef: fact.handlerIncarnationRef, clientRef: fact.clientRef, processRef: fact.processRef, clientIncarnationRef: fact.clientIncarnationRef, clientBindingId: fact.clientBindingId, providerIdentity: fact.providerIdentity, status: "open", closedByRecordId: null, closedAtPosition: null, deathProof: null }; return accepted(snapshot, fact, { ...snapshot, state: "Held", lockedProviderIdentity: fact.providerIdentity, attempts: [attempt], diagnosticDetail: factDetail(fact) }, { attempt }); } if (fact.kind === "AbortAuthorized" && commandAtCurrent(snapshot, fact.command)) return accepted(snapshot, fact, { ...snapshot, state: "AbortAuthorized", commands: { ...snapshot.commands, abort: fact.command }, diagnosticDetail: factDetail(fact) }, { command: fact.command }); if (isClosure(fact)) { if (fact.kind === "ClientDeath" && (!deathMatches(snapshot, fact.proof) || fact.proof.attempt !== 0)) return rejected(snapshot, fact, "death target mismatch"); return accepted(snapshot, fact, { ...snapshot, state: "Abandoned", terminal: closure(fact, false), diagnosticDetail: factDetail(fact) }, { terminal: closure(fact, false) }); } return rejected(snapshot, fact, "fact is not legal for Armed"); }
-  if (snapshot.state === "Held") { if (fact.kind === "ReleaseAuthorized" && commandAtCurrent(snapshot, fact.command)) return accepted(snapshot, fact, { ...snapshot, state: "ReleaseAuthorized", commands: { ...snapshot.commands, release: fact.command }, diagnosticDetail: factDetail(fact) }, { command: fact.command }); if (fact.kind === "AbortAuthorized" && commandAtCurrent(snapshot, fact.command)) return accepted(snapshot, fact, { ...snapshot, state: "AbortAuthorized", commands: { ...snapshot.commands, abort: fact.command }, diagnosticDetail: factDetail(fact) }, { command: fact.command }); if (fact.kind === "ClientDeath") { if (!deathMatches(snapshot, fact.proof) || fact.proof.attempt !== 1) return rejected(snapshot, fact, "death target mismatch"); if (snapshot.deathPolicy === "c12") { const id = recordId(snapshot, fact, "Held"); return cloneFrozen({ nextDraft: draft(snapshot, { ...snapshot, state: "Held", attempts: closeAttempt(snapshot, fact.proof, id, "Held") }), recordIntent: makeRecord(snapshot, fact, "Held", "episode", { attempt: 1, deathProof: fact.proof }), expectedPriorPosition: snapshot.position, effectIntent: { kind: "close-handler-attempt", attempt: 1 } }); } const terminal = closure(fact, false); return accepted(snapshot, fact, { ...snapshot, state: "Abandoned", attempts: closeAttempt(snapshot, fact.proof, recordId(snapshot, fact, "Abandoned"), "Abandoned"), terminal, diagnosticDetail: factDetail(fact) }, { terminal }); } if (isClosure(fact)) return accepted(snapshot, fact, { ...snapshot, state: "Abandoned", terminal: closure(fact, false), diagnosticDetail: factDetail(fact) }, { terminal: closure(fact, false) }); return rejected(snapshot, fact, "fact is not legal for Held"); }
-  if (snapshot.state === "ReleaseAuthorized") { if (fact.kind === "AbortAuthorized" && commandAtCurrent(snapshot, fact.command)) return accepted(snapshot, fact, { ...snapshot, state: "AbortAuthorized", commands: { ...snapshot.commands, abort: fact.command } }, { command: fact.command }); if (fact.kind === "OriginalHandlerReady") { const current = snapshot.attempts[0]; if (current !== undefined && current.status === "open" && current.handlerRef === fact.handlerRef && current.handlerIncarnationRef === fact.handlerIncarnationRef && current.clientRef === fact.clientRef && current.processRef === fact.processRef && current.clientIncarnationRef === fact.clientIncarnationRef && providerIdentityEqual(snapshot.lockedProviderIdentity, fact.providerIdentity)) return accepted(snapshot, fact, { ...snapshot, state: "DeliveryStarted", delivery: { attempt: 1, watermark: { recordId: recordId(snapshot, fact, "DeliveryStarted"), attempt: 1 } } }, { attempt: 1, providerIdentity: fact.providerIdentity }, { kind: "deliver-response-attempt", attempt: 1, scriptRef: snapshot.arm!.scriptRef, scriptDigest: snapshot.arm!.scriptDigest, providerIdentity: fact.providerIdentity }); return rejected(snapshot, fact, "original handler mismatch"); } if (fact.kind === "C12ReplacementReady") { const old = snapshot.attempts[0]; const eligible = snapshot.deathPolicy === "c12" && old !== undefined && old.status === "closed" && old.deathProof !== null && snapshot.arm !== null && fact.expectedPriorPosition.state === "ReleaseAuthorized" && equal(fact.expectedPriorPosition, snapshot.position) && fact.clientBindingId === snapshot.arm.clientBindingId && fact.oldAttempt === 1 && fact.oldHandlerRef === old.handlerRef && fact.oldHandlerIncarnationRef === old.handlerIncarnationRef && fact.oldClientRef === old.clientRef && fact.oldProcessRef === old.processRef && fact.oldClientIncarnationRef === old.clientIncarnationRef && fact.oldDeathProofRef === old.deathProof.proofId && fact.oldDeathProofDigest === old.deathProof.proofDigest && providerIdentityEqual(snapshot.lockedProviderIdentity, fact.providerIdentity) && fact.replacementAttempt === 2 && fact.handlerIncarnationRef !== old.handlerIncarnationRef && fact.clientIncarnationRef !== old.clientIncarnationRef && fact.processRef !== old.processRef; if (!eligible) return rejected(snapshot, fact, "replacement identity or closed death does not match"); const replacement: AimockHandlerAttempt = { attempt: 2, handlerRef: fact.handlerRef, handlerIncarnationRef: fact.handlerIncarnationRef, clientRef: fact.clientRef, processRef: fact.processRef, clientIncarnationRef: fact.clientIncarnationRef, clientBindingId: fact.clientBindingId, providerIdentity: fact.providerIdentity, status: "open", closedByRecordId: null, closedAtPosition: null, deathProof: null }; return accepted(snapshot, fact, { ...snapshot, state: "DeliveryStarted", attempts: [old, replacement], delivery: { attempt: 2, watermark: { recordId: recordId(snapshot, fact, "DeliveryStarted"), attempt: 2 } } }, { attempt: 2, replacement }, { kind: "deliver-response-attempt", attempt: 2, scriptRef: snapshot.arm.scriptRef, scriptDigest: snapshot.arm.scriptDigest, providerIdentity: fact.providerIdentity }); } if (isClosure(fact)) { if (fact.kind === "ClientDeath" && !deathMatches(snapshot, fact.proof)) return rejected(snapshot, fact, "death target mismatch"); return accepted(snapshot, fact, { ...snapshot, state: "Abandoned", terminal: closure(fact, false), diagnosticDetail: factDetail(fact) }, { terminal: closure(fact, false) }); } return rejected(snapshot, fact, "fact is not legal for ReleaseAuthorized"); }
-  if (snapshot.state === "AbortAuthorized") { if (fact.kind === "CompleteAuthorizedAbort" && snapshot.commands.abort !== null && fact.commandId === snapshot.commands.abort.commandId) { const terminal = { cause: "SignedAbortBeforeDelivery" as const, proofKind: "signed-abort" as const, proofRef: fact.proofRef }; return accepted(snapshot, fact, { ...snapshot, state: "Aborted", terminal }, { terminal }); } if (isClosure(fact)) { if (fact.kind === "ClientDeath" && !deathMatches(snapshot, fact.proof)) return rejected(snapshot, fact, "death target mismatch"); return accepted(snapshot, fact, { ...snapshot, state: "Aborted", terminal: { cause: "SignedAbortBeforeDelivery", proofKind: "signed-abort", proofRef: fact.kind === "ClientDeath" ? fact.proof.proofId : fact.proofRef } }, { terminal: { cause: "SignedAbortBeforeDelivery", proofKind: "signed-abort", proofRef: fact.kind === "ClientDeath" ? fact.proof.proofId : fact.proofRef } }); } return rejected(snapshot, fact, "fact is not legal for AbortAuthorized"); }
-  if (snapshot.state === "DeliveryStarted") { if (fact.kind === "ConfirmedResponseFlush" && snapshot.delivery.attempt === fact.attempt) { const terminal = { cause: "ResponseFlushed" as const, proofKind: "response-flush" as const, proofRef: fact.proofRef }; return accepted(snapshot, fact, { ...snapshot, state: "Delivered", terminal }, { terminal }); } if (isClosure(fact)) { if (fact.kind === "ClientDeath" && (!deathMatches(snapshot, fact.proof) || fact.proof.attempt !== snapshot.delivery.attempt)) return rejected(snapshot, fact, "death target mismatch"); return accepted(snapshot, fact, { ...snapshot, state: "DeliveryAmbiguous", terminal: closure(fact, true) }, { terminal: closure(fact, true) }); } return rejected(snapshot, fact, "fact is not legal for DeliveryStarted"); }
-  return rejected(snapshot, fact, "terminal states are immutable");
+  switch (snapshot.state) {
+    case "NoEpisode":
+      return reduceNoEpisode(snapshot, fact);
+    case "Armed":
+      return reduceArmed(snapshot, fact);
+    case "Held":
+      return reduceHeld(snapshot, fact);
+    case "ReleaseAuthorized":
+      return reduceReleaseAuthorized(snapshot, fact);
+    case "AbortAuthorized":
+      return reduceAbortAuthorized(snapshot, fact);
+    case "DeliveryStarted":
+      return reduceDeliveryStarted(snapshot, fact);
+    default:
+      return rejected(snapshot, fact, "terminal states are immutable");
+  }
+}
+
+function reduceNoEpisode(snapshot: AimockSnapshot, fact: AimockFact): AimockReductionView {
+  if (fact.kind === "ServiceShutdown" || fact.kind === "CrashRecovered") return noOp(snapshot);
+  if (fact.kind === "ArmAuthorized" && commandAtCurrent(snapshot, fact.command)) {
+    return accepted(snapshot, fact, {
+      ...snapshot,
+      state: "Armed",
+      arm: fact.arm,
+      commands: { arm: fact.command, release: null, abort: null },
+      diagnosticDetail: factDetail(fact),
+    }, { arm: fact.arm });
+  }
+  return rejected(snapshot, fact, "fact is not legal for NoEpisode");
+}
+
+function reduceArmed(snapshot: AimockSnapshot, fact: AimockFact): AimockReductionView {
+  if (fact.kind === "InitialHandlerEntered" && snapshot.arm !== null && equal(snapshot.arm, fact.arm) && fact.clientRef === snapshot.arm.boundClientRef && fact.clientBindingId === snapshot.arm.clientBindingId) {
+    const attempt: AimockHandlerAttempt = {
+      attempt: 1,
+      handlerRef: fact.handlerRef,
+      handlerIncarnationRef: fact.handlerIncarnationRef,
+      clientRef: fact.clientRef,
+      processRef: fact.processRef,
+      clientIncarnationRef: fact.clientIncarnationRef,
+      clientBindingId: fact.clientBindingId,
+      providerIdentity: fact.providerIdentity,
+      status: "open",
+      closedByRecordId: null,
+      closedAtPosition: null,
+      deathProof: null,
+    };
+    return accepted(snapshot, fact, {
+      ...snapshot,
+      state: "Held",
+      lockedProviderIdentity: fact.providerIdentity,
+      attempts: [attempt],
+      diagnosticDetail: factDetail(fact),
+    }, { attempt });
+  }
+  if (fact.kind === "AbortAuthorized" && commandAtCurrent(snapshot, fact.command)) {
+    return accepted(snapshot, fact, {
+      ...snapshot,
+      state: "AbortAuthorized",
+      commands: { ...snapshot.commands, abort: fact.command },
+      diagnosticDetail: factDetail(fact),
+    }, { command: fact.command });
+  }
+  if (isClosure(fact)) {
+    if (fact.kind === "ClientDeath" && (!deathMatches(snapshot, fact.proof) || fact.proof.attempt !== 0)) return rejected(snapshot, fact, "death target mismatch");
+    const terminal = closure(fact, false);
+    return accepted(snapshot, fact, { ...snapshot, state: "Abandoned", terminal, diagnosticDetail: factDetail(fact) }, { terminal });
+  }
+  return rejected(snapshot, fact, "fact is not legal for Armed");
+}
+
+function reduceHeld(snapshot: AimockSnapshot, fact: AimockFact): AimockReductionView {
+  if (fact.kind === "ReleaseAuthorized" && commandAtCurrent(snapshot, fact.command)) {
+    return accepted(snapshot, fact, { ...snapshot, state: "ReleaseAuthorized", commands: { ...snapshot.commands, release: fact.command }, diagnosticDetail: factDetail(fact) }, { command: fact.command });
+  }
+  if (fact.kind === "AbortAuthorized" && commandAtCurrent(snapshot, fact.command)) {
+    return accepted(snapshot, fact, { ...snapshot, state: "AbortAuthorized", commands: { ...snapshot.commands, abort: fact.command }, diagnosticDetail: factDetail(fact) }, { command: fact.command });
+  }
+  if (fact.kind === "ClientDeath") {
+    if (!deathMatches(snapshot, fact.proof) || fact.proof.attempt !== 1) return rejected(snapshot, fact, "death target mismatch");
+    const id = recordId(snapshot, fact, snapshot.deathPolicy === "c12" ? "Held" : "Abandoned");
+    if (snapshot.deathPolicy === "c12") {
+      const pending = pendingPosition(snapshot, id, "Held");
+      return cloneFrozen({
+        nextDraft: draft(snapshot, { ...snapshot, state: "Held", attempts: closeAttempt(snapshot, fact.proof, pending, id) }, pending),
+        recordIntent: makeRecord(snapshot, fact, "Held", "episode", { attempt: 1, deathProof: fact.proof }),
+        expectedPriorPosition: snapshot.position,
+        effectIntent: { kind: "close-handler-attempt", attempt: 1 },
+      });
+    }
+    const terminal = closure(fact, false);
+    const pending = pendingPosition(snapshot, id, "Abandoned");
+    return accepted(snapshot, fact, { ...snapshot, state: "Abandoned", attempts: closeAttempt(snapshot, fact.proof, pending, id), terminal, diagnosticDetail: factDetail(fact) }, { terminal });
+  }
+  if (isClosure(fact)) {
+    const terminal = closure(fact, false);
+    return accepted(snapshot, fact, { ...snapshot, state: "Abandoned", terminal, diagnosticDetail: factDetail(fact) }, { terminal });
+  }
+  return rejected(snapshot, fact, "fact is not legal for Held");
+}
+
+function reduceReleaseAuthorized(snapshot: AimockSnapshot, fact: AimockFact): AimockReductionView {
+  if (fact.kind === "AbortAuthorized" && commandAtCurrent(snapshot, fact.command)) {
+    return accepted(snapshot, fact, { ...snapshot, state: "AbortAuthorized", commands: { ...snapshot.commands, abort: fact.command } }, { command: fact.command });
+  }
+  if (fact.kind === "OriginalHandlerReady") {
+    const current = snapshot.attempts[0];
+    const matches = current !== undefined && current.status === "open" && current.handlerRef === fact.handlerRef && current.handlerIncarnationRef === fact.handlerIncarnationRef && current.clientRef === fact.clientRef && current.processRef === fact.processRef && current.clientIncarnationRef === fact.clientIncarnationRef && providerIdentityEqual(snapshot.lockedProviderIdentity, fact.providerIdentity);
+    if (!matches) return rejected(snapshot, fact, "original handler mismatch");
+    return accepted(snapshot, fact, { ...snapshot, state: "DeliveryStarted", delivery: { attempt: 1, watermark: null } }, { attempt: 1, providerIdentity: fact.providerIdentity }, { kind: "deliver-response-attempt", attempt: 1, scriptRef: snapshot.arm!.scriptRef, scriptDigest: snapshot.arm!.scriptDigest, providerIdentity: fact.providerIdentity });
+  }
+  if (fact.kind === "C12ReplacementReady") {
+    const old = snapshot.attempts[0];
+    if (!replacementEligible(snapshot, fact, old)) return rejected(snapshot, fact, "replacement identity or closed death does not match");
+    const replacement: AimockHandlerAttempt = { attempt: 2, handlerRef: fact.handlerRef, handlerIncarnationRef: fact.handlerIncarnationRef, clientRef: fact.clientRef, processRef: fact.processRef, clientIncarnationRef: fact.clientIncarnationRef, clientBindingId: fact.clientBindingId, providerIdentity: fact.providerIdentity, status: "open", closedByRecordId: null, closedAtPosition: null, deathProof: null };
+    return accepted(snapshot, fact, { ...snapshot, state: "DeliveryStarted", attempts: [old, replacement], delivery: { attempt: 2, watermark: null } }, { attempt: 2, replacement }, { kind: "deliver-response-attempt", attempt: 2, scriptRef: snapshot.arm!.scriptRef, scriptDigest: snapshot.arm!.scriptDigest, providerIdentity: fact.providerIdentity });
+  }
+  if (isClosure(fact)) {
+    if (fact.kind === "ClientDeath" && !deathMatches(snapshot, fact.proof)) return rejected(snapshot, fact, "death target mismatch");
+    const terminal = closure(fact, false);
+    return accepted(snapshot, fact, { ...snapshot, state: "Abandoned", terminal, diagnosticDetail: factDetail(fact) }, { terminal });
+  }
+  return rejected(snapshot, fact, "fact is not legal for ReleaseAuthorized");
+}
+
+function reduceAbortAuthorized(snapshot: AimockSnapshot, fact: AimockFact): AimockReductionView {
+  if (fact.kind === "CompleteAuthorizedAbort" && snapshot.commands.abort !== null && fact.commandId === snapshot.commands.abort.commandId) {
+    const terminal = { cause: "SignedAbortBeforeDelivery" as const, proofKind: "signed-abort" as const, proofRef: fact.proofRef };
+    return accepted(snapshot, fact, { ...snapshot, state: "Aborted", terminal }, { terminal });
+  }
+  if (isClosure(fact)) {
+    if (fact.kind === "ClientDeath" && !deathMatches(snapshot, fact.proof)) return rejected(snapshot, fact, "death target mismatch");
+    const terminal = { cause: "SignedAbortBeforeDelivery" as const, proofKind: "signed-abort" as const, proofRef: fact.kind === "ClientDeath" ? fact.proof.proofId : fact.proofRef };
+    return accepted(snapshot, fact, { ...snapshot, state: "Aborted", terminal }, { terminal });
+  }
+  return rejected(snapshot, fact, "fact is not legal for AbortAuthorized");
+}
+
+function reduceDeliveryStarted(snapshot: AimockSnapshot, fact: AimockFact): AimockReductionView {
+  if (fact.kind === "ConfirmedResponseFlush" && snapshot.delivery.attempt === fact.attempt) {
+    const terminal = { cause: "ResponseFlushed" as const, proofKind: "response-flush" as const, proofRef: fact.proofRef };
+    return accepted(snapshot, fact, { ...snapshot, state: "Delivered", terminal }, { terminal });
+  }
+  if (isClosure(fact)) {
+    if (fact.kind === "ClientDeath" && (!deathMatches(snapshot, fact.proof) || fact.proof.attempt !== snapshot.delivery.attempt)) return rejected(snapshot, fact, "death target mismatch");
+    const terminal = closure(fact, true);
+    return accepted(snapshot, fact, { ...snapshot, state: "DeliveryAmbiguous", terminal }, { terminal });
+  }
+  return rejected(snapshot, fact, "fact is not legal for DeliveryStarted");
 }
 
 export function reduceAimock(snapshot: AimockSnapshot, fact: AimockFact): AimockReduction { validateAimockSnapshot(snapshot); factCheck(fact); const view = reduceInternal(cloneFrozen(snapshot), cloneFrozen(fact)); const token = Object.freeze({}) as AimockReduction; reductionViews.set(token, view); return token; }
