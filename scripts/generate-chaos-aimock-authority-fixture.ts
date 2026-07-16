@@ -1,0 +1,395 @@
+import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
+
+import { canonicalJson } from "../src/chaos/durable.js";
+import { signedEnvelopePreimage, type SignedControlEnvelope } from "../src/chaos/schema.js";
+
+const fixtureUrl = new URL("../fixtures/chaos-wire/aimock-authority.v2.json", import.meta.url);
+const fixture = await Bun.file(fixtureUrl).json() as Record<string, unknown>;
+const keyIds = {
+  controller: "controller-fixture",
+  admission: "admission-fixture",
+  witness: "witness-fixture",
+  witnessOther: "witness-other",
+  aimock: "aimock-fixture",
+  other: "aimock-other",
+} as const;
+const seeds = { controller: 11, admission: 12, witness: 13, witnessOther: 16, aimock: 14, other: 15 } as const;
+type KeyName = keyof typeof seeds;
+const privateKeys = Object.fromEntries(Object.entries(seeds).map(([name, byte]) => [
+  name,
+  createPrivateKey({
+    key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.alloc(32, byte)]),
+    format: "der",
+    type: "pkcs8",
+  }),
+])) as Record<KeyName, ReturnType<typeof createPrivateKey>>;
+
+const canonicalBytes = (value: unknown): Buffer => Buffer.from(canonicalJson(value));
+const digest = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
+const encode = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base64");
+const decode = (value: unknown): Buffer => Buffer.from(String(value), "base64");
+const record = (value: unknown, label: string): Record<string, unknown> => {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error(`${label} must be an object`);
+  return value as Record<string, unknown>;
+};
+const decodeEnvelope = (bytes: Uint8Array): SignedControlEnvelope => JSON.parse(Buffer.from(bytes).toString("utf8")) as SignedControlEnvelope;
+const decodePayload = (bytes: Uint8Array): Record<string, unknown> => {
+  const envelope = decodeEnvelope(bytes);
+  return record(JSON.parse(Buffer.from(envelope.payloadBase64, "base64").toString("utf8")), "signed payload");
+};
+const publicKeyBase64 = (name: KeyName): string => {
+  const der = createPublicKey(privateKeys[name]).export({ format: "der", type: "spki" });
+  return Buffer.from(der).subarray(-32).toString("base64");
+};
+const spkiSha256 = (name: KeyName): string => digest(createPublicKey(privateKeys[name]).export({ format: "der", type: "spki" }));
+
+function signPayload(payloadType: SignedControlEnvelope["payloadType"], payload: unknown, keyName: KeyName): Buffer {
+  const payloadBytes = canonicalBytes(payload);
+  const envelope: SignedControlEnvelope = {
+    schemaVersion: "chaos.signed-control-envelope/v2",
+    protocolVersion: 2,
+    payloadType,
+    payloadBase64: encode(payloadBytes),
+    payloadSha256: digest(payloadBytes),
+    keyId: keyIds[keyName],
+    signatureBase64: "",
+  };
+  envelope.signatureBase64 = sign(null, signedEnvelopePreimage(envelope, payloadBytes), privateKeys[keyName]).toString("base64");
+  return canonicalBytes(envelope);
+}
+
+function preimageSha256(envelopeBytes: Uint8Array): string {
+  const envelope = decodeEnvelope(envelopeBytes);
+  return digest(signedEnvelopePreimage(envelope, Buffer.from(envelope.payloadBase64, "base64")));
+}
+
+function boundClient(index: number): Record<string, unknown> {
+  const containerId = `containerd://${(index % 10).toString().repeat(64)}`;
+  return {
+    role: "broca",
+    clientIncarnation: index === 22 ? "broca-client-incarnation-22-😀-𝄞" : `broca-client-incarnation-${index}`,
+    podUid: `stack-pod-uid-${index}`,
+    canonicalContainerId: containerId,
+    processIdentity: {
+      pid: 4200 + index,
+      startTicks: String(100_000 + index),
+      executable: "/opt/cortexkit/bin/broca",
+      executableDevice: "2049",
+      executableInode: String(918_273_645 + index),
+      executableSize: "1048576",
+      executableSha256: (index % 2 === 0 ? "9" : "8").repeat(64),
+      verifiedContainerId: containerId,
+    },
+  };
+}
+
+function armSpec(index: number): Record<string, unknown> {
+  const matcherBytes = canonicalBytes({
+    bodySha256: "4".repeat(64),
+    headers: { "content-type": "application/json" },
+    method: "POST",
+    rawTarget: "/v1/chat/completions",
+  });
+  const responseScriptBytes = canonicalBytes({
+    chunks: [{ bytesBase64: Buffer.from(`fixture-response-${index}`).toString("base64"), delayMs: 0 }],
+    headers: { "content-type": "application/json" },
+    status: 200,
+  });
+  return {
+    matcherBytesBase64: encode(matcherBytes),
+    matcherSha256: digest(matcherBytes),
+    responseScriptBytesBase64: encode(responseScriptBytes),
+    responseScriptSha256: digest(responseScriptBytes),
+    boundClient: boundClient(index),
+  };
+}
+
+interface ExistingGolden {
+  name: string;
+  operation: "ArmLatch" | "ReleaseLatch" | "AbortLatch";
+  actionEnvelopeBase64: string;
+  controlRequestBase64: string;
+  witnessEnvelopeBase64: string;
+  freshnessLeaseEnvelopeBase64: string;
+  commandRecordBase64: string;
+  persistedResultBase64: string;
+  attestationEnvelopeBase64: string;
+}
+
+function regenerateGolden(golden: ExistingGolden, index: number): Record<string, unknown> {
+  const oldActionBytes = decode(golden.actionEnvelopeBase64);
+  const oldWitnessBytes = decode(golden.witnessEnvelopeBase64);
+  const freshnessBytes = decode(golden.freshnessLeaseEnvelopeBase64);
+  const resultBytes = decode(golden.persistedResultBase64);
+  const action = decodePayload(oldActionBytes);
+  const witness = decodePayload(oldWitnessBytes);
+  const attestation = decodePayload(decode(golden.attestationEnvelopeBase64));
+  const commandRecord = record(JSON.parse(decode(golden.commandRecordBase64).toString("utf8")), "command record");
+  const controlRequest = record(JSON.parse(decode(golden.controlRequestBase64).toString("utf8")), "control request");
+  const exactArmSpec = golden.operation === "ArmLatch" ? armSpec(index + 1) : null;
+  const exactArmSpecSha256 = exactArmSpec === null ? null : digest(canonicalBytes(exactArmSpec));
+
+  controlRequest.schemaVersion = "chaos.aimock-control-request/v2";
+  controlRequest.armSpec = exactArmSpec;
+  const controlBytes = canonicalBytes(controlRequest);
+
+  witness.armSpecSha256 = exactArmSpecSha256;
+  witness.boundClient = exactArmSpec === null ? null : exactArmSpec.boundClient;
+  const witnessBytes = signPayload("aimock-witness", witness, "witness");
+  const witnessEnvelope = decodeEnvelope(witnessBytes);
+
+  const witnessIdentity = record(action.witness, "action witness identity");
+  witnessIdentity.armSpecSha256 = exactArmSpecSha256;
+  witnessIdentity.envelopeSha256 = digest(witnessBytes);
+  witnessIdentity.payloadSha256 = witnessEnvelope.payloadSha256;
+  action.controlRequestSha256 = digest(controlBytes);
+  const actionBytes = signPayload("action-identity", action, "controller");
+  const actionEnvelope = decodeEnvelope(actionBytes);
+
+  commandRecord.actionIdentitySha256 = actionEnvelope.payloadSha256;
+  commandRecord.actionEnvelopeSha256 = digest(actionBytes);
+  commandRecord.controlRequestSha256 = digest(controlBytes);
+  commandRecord.witnessEnvelopeSha256 = digest(witnessBytes);
+  const commandRecordBytes = canonicalBytes(commandRecord);
+
+  attestation.actionIdentitySha256 = actionEnvelope.payloadSha256;
+  attestation.actionEnvelopeSha256 = digest(actionBytes);
+  attestation.controlRequestSha256 = digest(controlBytes);
+  attestation.witnessEnvelopeSha256 = digest(witnessBytes);
+  attestation.commandRecordSha256 = digest(commandRecordBytes);
+  const attestationBytes = signPayload("receiver-attestation", attestation, "aimock");
+
+  return {
+    name: golden.name,
+    operation: golden.operation,
+    actionEnvelopeBase64: encode(actionBytes),
+    controlRequestBase64: encode(controlBytes),
+    witnessEnvelopeBase64: encode(witnessBytes),
+    freshnessLeaseEnvelopeBase64: encode(freshnessBytes),
+    commandRecordBase64: encode(commandRecordBytes),
+    persistedResultBase64: encode(resultBytes),
+    attestationEnvelopeBase64: encode(attestationBytes),
+    actionSigningPreimageSha256: preimageSha256(actionBytes),
+    witnessSigningPreimageSha256: preimageSha256(witnessBytes),
+    freshnessSigningPreimageSha256: preimageSha256(freshnessBytes),
+    attestationSigningPreimageSha256: preimageSha256(attestationBytes),
+  };
+}
+
+const existingGoldens = (fixture.goldens as ExistingGolden[]);
+const goldens = existingGoldens.map(regenerateGolden);
+const firstArmSpec = record(record(JSON.parse(decode(record(goldens[0], "first golden").controlRequestBase64).toString("utf8")), "first control request").armSpec, "first armSpec");
+
+const mandatoryArmAdverse = [
+  { name: "mandatory-arm-matcher-bytes-digest-drift", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.matcherBytesBase64", replacement: "e30=", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-arm-matcher-digest-drift", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.matcherSha256", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-arm-script-bytes-digest-drift", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.responseScriptBytesBase64", replacement: "W10=", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-arm-script-digest-drift", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.responseScriptSha256", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-arm-matcher-size-cap", goldenIndex: 0, artifact: "oversizedMatcherBytes", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-arm-bound-client-pid", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.processIdentity.pid", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-arm-bound-client-pid-unsafe-integer", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.processIdentity.pid", replacement: 9007199254740992, expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-arm-bound-client-start", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.processIdentity.startTicks", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-arm-bound-client-start-u64-overflow", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.processIdentity.startTicks", replacement: "18446744073709551616", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-arm-bound-client-executable", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.processIdentity.executableSha256", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-arm-bound-client-container", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.canonicalContainerId", replacement: `containerd://${"f".repeat(64)}`, expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-arm-bound-client-pod", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.podUid", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-arm-bound-client-incarnation", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.clientIncarnation", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-arm-witness-spec-digest", goldenIndex: 0, artifact: "witnessPayload", path: "armSpecSha256", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-arm-witness-client-pid", goldenIndex: 0, artifact: "witnessPayload", path: "boundClient.processIdentity.pid", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-arm-null-spec", goldenIndex: 0, artifact: "nullArmSpec", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-release-nonnull-spec", goldenIndex: 1, artifact: "controlRequest", path: "armSpec", replacement: firstArmSpec, expectedParity: "rejected", expectedProduction: "rejected" },
+];
+
+interface ClientDeathFixture {
+  name: string;
+  priorState: "Held" | "DeliveryStarted";
+  deathEnvelopeBase64: string;
+  freshnessLeaseEnvelopeBase64: string;
+  deathProofBase64: string;
+  deathSigningPreimageSha256: string;
+}
+
+function clientDeathFixture(name: string, state: "Held" | "DeliveryStarted", attemptOrdinal: number): ClientDeathFixture {
+  const release = record(goldens[1], "release golden");
+  const action = decodePayload(decode(release.actionEnvelopeBase64));
+  const freshnessBytes = decode(release.freshnessLeaseEnvelopeBase64);
+  const expectedPriorJournal = structuredClone(record(action.expectedPriorJournal, "release prior journal"));
+  expectedPriorJournal.episodeState = state;
+  if (state === "DeliveryStarted") {
+    expectedPriorJournal.sequence = 102;
+    expectedPriorJournal.startOffset = "10272";
+    expectedPriorJournal.endOffset = "10416";
+    expectedPriorJournal.framedLength = 144;
+    expectedPriorJournal.frameDigest = "4".repeat(64);
+    expectedPriorJournal.headDigest = "5".repeat(64);
+  }
+  const client = boundClient(state === "Held" ? 21 : 22);
+  const attemptIdentity = `provider-attempt-${attemptOrdinal}`;
+  const handlerIdentity = `held-handler-${attemptOrdinal}`;
+  const deathOutcome = state === "Held" ? "gone" : "zombie";
+  const proof = {
+    schemaVersion: "chaos.aimock-client-death-proof/v1",
+    campaignId: action.campaignId,
+    scenarioId: action.scenarioId,
+    universe: action.universe,
+    phaseAdmission: action.phaseAdmission,
+    generations: action.generations,
+    executorFence: action.executorFence,
+    actionId: action.actionId,
+    episode: action.episode,
+    expectedPriorJournal,
+    deathOutcome,
+    attemptOrdinal,
+    attemptIdentity,
+    handlerIdentity,
+    providerRequestIdentitySha256: action.providerRequestIdentitySha256,
+    boundClient: client,
+    freshness: action.freshness,
+    expectedReceiver: action.expectedReceiver,
+  };
+  const proofBytes = canonicalBytes(proof);
+  const actionWitness = record(action.witness, "action witness");
+  const payload = {
+    schemaVersion: "chaos.aimock-client-death/v1",
+    campaignId: action.campaignId,
+    scenarioId: action.scenarioId,
+    universe: action.universe,
+    phaseAdmission: action.phaseAdmission,
+    generations: action.generations,
+    executorFence: action.executorFence,
+    actionId: action.actionId,
+    episode: action.episode,
+    expectedPriorJournal,
+    attemptOrdinal,
+    attemptIdentity,
+    handlerIdentity,
+    providerRequestIdentitySha256: action.providerRequestIdentitySha256,
+    boundClient: client,
+    deathOutcome,
+    deathProofBase64: encode(proofBytes),
+    deathProofSha256: digest(proofBytes),
+    witnessSigner: {
+      signerId: actionWitness.signerId,
+      keyId: keyIds.witness,
+      signerSpkiSha256: spkiSha256("witness"),
+      enrollmentId: actionWitness.enrollmentId,
+      incarnation: actionWitness.incarnation,
+      validityEpoch: actionWitness.validityEpoch,
+    },
+    freshness: action.freshness,
+    expectedReceiver: action.expectedReceiver,
+  };
+  const deathBytes = signPayload("aimock-client-death", payload, "witness");
+  return {
+    name,
+    priorState: state,
+    deathEnvelopeBase64: encode(deathBytes),
+    freshnessLeaseEnvelopeBase64: encode(freshnessBytes),
+    deathProofBase64: encode(proofBytes),
+    deathSigningPreimageSha256: preimageSha256(deathBytes),
+  };
+}
+
+const clientDeaths = [
+  clientDeathFixture("held-attempt-1", "Held", 1),
+  clientDeathFixture("delivery-started-attempt", "DeliveryStarted", 2),
+];
+
+interface GeneratedAdverse {
+  name: string;
+  goldenIndex: number;
+  artifact: string;
+  path?: string;
+  replacement?: unknown;
+  expectedParity: "accepted" | "rejected";
+  expectedProduction: "accepted" | "rejected";
+}
+
+const deathAdverse: GeneratedAdverse[] = [
+  ["campaign", "campaignId"],
+  ["scenario", "scenarioId"],
+  ["universe", "universe"],
+  ["action", "actionId"],
+  ["episode", "episode"],
+  ["prior-position", "expectedPriorJournal.headDigest"],
+  ["prior-state", "expectedPriorJournal.episodeState"],
+  ["attempt-ordinal", "attemptOrdinal"],
+  ["attempt-identity", "attemptIdentity"],
+  ["handler-identity", "handlerIdentity"],
+  ["provider-digest", "providerRequestIdentitySha256"],
+  ["bound-client-pid", "boundClient.processIdentity.pid"],
+  ["bound-client-start", "boundClient.processIdentity.startTicks"],
+  ["bound-client-executable-device", "boundClient.processIdentity.executableDevice"],
+  ["bound-client-executable-inode", "boundClient.processIdentity.executableInode"],
+  ["bound-client-executable-size", "boundClient.processIdentity.executableSize"],
+  ["bound-client-executable-path", "boundClient.processIdentity.executable"],
+  ["bound-client-executable-hash", "boundClient.processIdentity.executableSha256"],
+  ["bound-client-container", "boundClient.canonicalContainerId"],
+  ["bound-client-process-container", "boundClient.processIdentity.verifiedContainerId"],
+  ["bound-client-pod", "boundClient.podUid"],
+  ["bound-client-incarnation", "boundClient.clientIncarnation"],
+  ["death-outcome", "deathOutcome"],
+  ["death-proof-digest", "deathProofSha256"],
+  ["freshness-head-id", "freshness.headId"],
+  ["freshness-head", "freshness.headSha256"],
+  ["freshness-lease-id", "freshness.leaseId"],
+  ["freshness-lease-envelope", "freshness.leaseEnvelopeSha256"],
+  ["freshness-position", "freshness.persistedHeadPosition.headDigest"],
+  ["witness-signer", "witnessSigner.signerId"],
+  ["witness-enrollment", "witnessSigner.enrollmentId"],
+  ["witness-epoch", "witnessSigner.validityEpoch"],
+  ["witness-key", "witnessSigner.keyId"],
+  ["witness-spki", "witnessSigner.signerSpkiSha256"],
+  ["witness-incarnation", "witnessSigner.incarnation"],
+  ["receiver-id", "expectedReceiver.id"],
+  ["receiver", "expectedReceiver.incarnation"],
+  ["receiver-key", "expectedReceiver.keyId"],
+  ["receiver-spki", "expectedReceiver.spkiSha256"],
+  ["fence-term", "executorFence.executorTerm"],
+  ["fence", "executorFence.fenceSha256"],
+  ["root-generation", "generations.rootGeneration"],
+  ["storage-generation", "generations.storageGeneration"],
+  ["generation", "generations.receiverGeneration"],
+  ["revocation", "generations.revocationEpoch"],
+] .map(([name, path]) => ({ name: `mandatory-client-death-${name}`, goldenIndex: 0, artifact: "deathPayload", path, expectedParity: "rejected", expectedProduction: "rejected" }));
+deathAdverse.push(
+  { name: "mandatory-client-death-proof-bytes", goldenIndex: 0, artifact: "deathProofBytes", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-client-death-size-cap", goldenIndex: 0, artifact: "oversizedDeathProof", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-client-death-wrong-role", goldenIndex: 0, artifact: "wrongDeathSigner", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-client-death-wrapper", goldenIndex: 0, artifact: "deathWrapper", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-client-death-missing-attempt", goldenIndex: 0, artifact: "removeDeathPayload", path: "attemptIdentity", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-client-death-unknown-field", goldenIndex: 0, artifact: "deathPayload", path: "unknownAuthority", replacement: "forbidden", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-client-death-null-provider", goldenIndex: 0, artifact: "nullDeathProvider", expectedParity: "rejected", expectedProduction: "rejected" },
+);
+
+const keyring = record(fixture.keyring, "fixture keyring");
+const firstAction = decodePayload(decode(record(goldens[0], "first golden").actionEnvelopeBase64));
+const firstWitness = record(firstAction.witness, "first action witness");
+const witnessKey = record(keyring[keyIds.witness], "witness key");
+witnessKey.witnessId = firstWitness.signerId;
+witnessKey.witnessEnrollmentId = firstWitness.enrollmentId;
+witnessKey.witnessIncarnation = firstWitness.incarnation;
+witnessKey.witnessValidityEpoch = firstWitness.validityEpoch;
+keyring[keyIds.witnessOther] = {
+  role: "host-witness",
+  publicKeyBase64: publicKeyBase64("witnessOther"),
+  witnessId: "host-witness-other",
+  witnessEnrollmentId: "host-enrollment-other",
+  witnessIncarnation: "host-witness-incarnation-other",
+  witnessValidityEpoch: 18,
+};
+
+const priorAdverse = (fixture.adverse as Array<Record<string, unknown>>).filter((vector) => {
+  const name = String(vector.name);
+  return !name.startsWith("mandatory-arm-") && name !== "mandatory-release-nonnull-spec";
+});
+const output = {
+  schemaVersion: "chaos.aimock-authority-corpus/v4",
+  keyring,
+  goldens,
+  adverse: [...priorAdverse, ...mandatoryArmAdverse],
+  clientDeaths,
+  clientDeathAdverse: deathAdverse,
+};
+await Bun.write(fixtureUrl, `${JSON.stringify(output, null, 2)}\n`);
+console.log(`wrote ${goldens.length} latch goldens, ${output.adverse.length} latch adverse, ${clientDeaths.length} death goldens, and ${deathAdverse.length} death adverse vectors`);

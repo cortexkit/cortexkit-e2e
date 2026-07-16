@@ -5,8 +5,9 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use chaos_wire::{
     ChaosAimockFreshnessLeasePayload, PayloadType, SignedControlEnvelope, SignerRole,
     TrustedKeyEntry, TrustedKeyring, ValidatedChaosAimockActionForParity,
-    ValidatedChaosAimockReceiverAttestationForParity, chaos_aimock_signing_preimage,
-    signing_preimage, validate_chaos_aimock_action_for_parity,
+    ValidatedChaosAimockClientDeathForParity, ValidatedChaosAimockReceiverAttestationForParity,
+    chaos_aimock_signing_preimage, signing_preimage, validate_chaos_aimock_action_for_parity,
+    validate_chaos_aimock_client_death_for_parity,
     validate_chaos_aimock_receiver_attestation_for_parity,
 };
 use ed25519_dalek::{Signer, SigningKey};
@@ -21,6 +22,8 @@ struct Corpus {
     keyring: TrustedKeyring,
     goldens: Vec<Golden>,
     adverse: Vec<Adverse>,
+    client_deaths: Vec<ClientDeathGolden>,
+    client_death_adverse: Vec<Adverse>,
 }
 
 #[derive(Deserialize)]
@@ -39,6 +42,17 @@ struct Golden {
     witness_signing_preimage_sha256: String,
     freshness_signing_preimage_sha256: String,
     attestation_signing_preimage_sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClientDeathGolden {
+    name: String,
+    prior_state: String,
+    death_envelope_base64: String,
+    freshness_lease_envelope_base64: String,
+    death_proof_base64: String,
+    death_signing_preimage_sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -146,6 +160,7 @@ fn key_id(name: &str) -> &'static str {
 fn payload_type(name: &str) -> PayloadType {
     match name {
         "action-identity" => PayloadType::ActionIdentity,
+        "aimock-client-death" => PayloadType::AimockClientDeath,
         "aimock-freshness-lease" => PayloadType::AimockFreshnessLease,
         "aimock-witness" => PayloadType::AimockWitness,
         "receiver-attestation" => PayloadType::ReceiverAttestation,
@@ -304,6 +319,19 @@ fn apply_adverse(corpus: &Corpus, vector: &Adverse) -> (FixtureBytes, TrustedKey
             );
             *target = canonical_bytes(&value);
         }
+        "nullArmSpec" => {
+            let mut value: Value = serde_json::from_slice(&changed.control).expect("control JSON");
+            value["armSpec"] = Value::Null;
+            changed.control = canonical_bytes(&value);
+        }
+        "oversizedMatcherBytes" => {
+            let mut value: Value = serde_json::from_slice(&changed.control).expect("control JSON");
+            let oversized = vec![b' '; 128 * 1024 + 1];
+            value["armSpec"]["matcherBytesBase64"] = Value::String(BASE64.encode(&oversized));
+            value["armSpec"]["matcherSha256"] =
+                Value::String(hex::encode(Sha256::digest(&oversized)));
+            changed.control = canonical_bytes(&value);
+        }
         "actionWrapper" => changed.action.push(b'\n'),
         "freshnessWrapper" => changed.freshness.push(b'\n'),
         "witnessWrapper" => changed.witness.push(b'\n'),
@@ -351,6 +379,10 @@ fn apply_adverse(corpus: &Corpus, vector: &Adverse) -> (FixtureBytes, TrustedKey
                     public_key_base64: BASE64.encode(public_key),
                     receiver_id: None,
                     receiver_incarnation: None,
+                    witness_id: None,
+                    witness_enrollment_id: None,
+                    witness_incarnation: None,
+                    witness_validity_epoch: None,
                 },
             );
         }
@@ -437,6 +469,103 @@ fn apply_adverse(corpus: &Corpus, vector: &Adverse) -> (FixtureBytes, TrustedKey
     (changed, keyring)
 }
 
+#[derive(Clone)]
+struct ClientDeathBytes {
+    death: Vec<u8>,
+    freshness: Vec<u8>,
+    proof: Vec<u8>,
+}
+
+fn client_death_bytes(golden: &ClientDeathGolden) -> ClientDeathBytes {
+    ClientDeathBytes {
+        death: BASE64
+            .decode(&golden.death_envelope_base64)
+            .expect("death envelope base64"),
+        freshness: BASE64
+            .decode(&golden.freshness_lease_envelope_base64)
+            .expect("death freshness base64"),
+        proof: BASE64
+            .decode(&golden.death_proof_base64)
+            .expect("death proof base64"),
+    }
+}
+
+fn remove_path(root: &mut Value, path: &str) {
+    let segments = path.split('.').collect::<Vec<_>>();
+    let mut current = root;
+    for segment in &segments[..segments.len() - 1] {
+        current = current
+            .as_object_mut()
+            .and_then(|object| object.get_mut(*segment))
+            .unwrap_or_else(|| panic!("invalid removal path {path}"));
+    }
+    current
+        .as_object_mut()
+        .expect("removal parent object")
+        .remove(*segments.last().expect("removal field"));
+}
+
+fn apply_client_death_adverse(
+    corpus: &Corpus,
+    vector: &Adverse,
+) -> (ClientDeathBytes, TrustedKeyring) {
+    let mut changed = client_death_bytes(&corpus.client_deaths[vector.golden_index]);
+    let keyring = corpus.keyring.clone();
+    match vector.artifact.as_str() {
+        "deathPayload" | "removeDeathPayload" => {
+            let mut value = payload(&changed.death);
+            if vector.artifact == "removeDeathPayload" {
+                remove_path(&mut value, vector.path.as_deref().expect("removal path"));
+            } else {
+                mutate_path(
+                    &mut value,
+                    vector.path.as_deref().expect("death mutation path"),
+                    vector.replacement.as_ref(),
+                );
+            }
+            changed.death = sign_payload("aimock-client-death", &value, "witness");
+        }
+        "deathProofBytes" => {
+            let mut value = payload(&changed.death);
+            let mut proof: Value =
+                serde_json::from_slice(&changed.proof).expect("death proof JSON");
+            proof["deathOutcome"] = Value::String("pid_reused".to_owned());
+            changed.proof = canonical_bytes(&proof);
+            value["deathProofBase64"] = Value::String(BASE64.encode(&changed.proof));
+            changed.death = sign_payload("aimock-client-death", &value, "witness");
+        }
+        "oversizedDeathProof" => {
+            let mut value = payload(&changed.death);
+            let oversized = vec![b' '; 256 * 1024 + 1];
+            value["deathProofBase64"] = Value::String(BASE64.encode(&oversized));
+            value["deathProofSha256"] = Value::String(hex::encode(Sha256::digest(&oversized)));
+            changed.death = sign_payload("aimock-client-death", &value, "witness");
+        }
+        "nullDeathProvider" => {
+            let mut value = payload(&changed.death);
+            value["providerRequestIdentitySha256"] = Value::Null;
+            changed.death = sign_payload("aimock-client-death", &value, "witness");
+        }
+        "wrongDeathSigner" => {
+            changed.death = sign_payload(
+                "aimock-client-death",
+                &payload(&changed.death),
+                "controller",
+            );
+        }
+        "deathWrapper" => changed.death.push(b'\n'),
+        other => panic!("unknown client-death adverse artifact {other}"),
+    }
+    (changed, keyring)
+}
+
+fn validate_client_death(
+    bytes: &ClientDeathBytes,
+    keyring: &TrustedKeyring,
+) -> Result<ValidatedChaosAimockClientDeathForParity, chaos_wire::WireError> {
+    validate_chaos_aimock_client_death_for_parity(&bytes.death, &bytes.freshness, keyring)
+}
+
 fn validate_all(
     bytes: &FixtureBytes,
     keyring: &TrustedKeyring,
@@ -467,7 +596,7 @@ fn validate_all(
 #[test]
 fn validates_shared_real_signatures_and_stable_preimages() {
     let corpus = corpus();
-    assert_eq!(corpus.schema_version, "chaos.aimock-authority-corpus/v3");
+    assert_eq!(corpus.schema_version, "chaos.aimock-authority-corpus/v4");
     assert_eq!(
         corpus
             .goldens
@@ -541,7 +670,7 @@ fn validates_shared_real_signatures_and_stable_preimages() {
 #[test]
 fn every_shared_adverse_vector_has_declared_parity_outcome() {
     let corpus = corpus();
-    assert_eq!(corpus.adverse.len(), 269);
+    assert_eq!(corpus.adverse.len(), 286);
     for vector in &corpus.adverse {
         assert!(matches!(
             vector.expected_production.as_str(),
@@ -566,6 +695,56 @@ fn every_shared_adverse_vector_has_declared_parity_outcome() {
         } else {
             assert!(result.is_err(), "{} unexpectedly validated", vector.name);
         }
+    }
+}
+
+#[test]
+fn validates_shared_enrolled_client_death_facts_and_stable_preimages() {
+    let corpus = corpus();
+    assert_eq!(corpus.client_deaths.len(), 2);
+    assert_eq!(corpus.client_deaths[0].name, "held-attempt-1");
+    assert_eq!(corpus.client_deaths[1].name, "delivery-started-attempt");
+    for golden in &corpus.client_deaths {
+        let bytes = client_death_bytes(golden);
+        let validated = validate_client_death(&bytes, &corpus.keyring)
+            .expect("shared client-death golden validates");
+        assert_eq!(
+            format!(
+                "{:?}",
+                validated.payload().expected_prior_journal.episode_state
+            ),
+            golden.prior_state
+        );
+        assert_eq!(validated.death_proof_bytes(), bytes.proof);
+        if golden.prior_state == "DeliveryStarted" {
+            assert_eq!(
+                validated.payload().bound_client.client_incarnation,
+                "broca-client-incarnation-22-😀-𝄞"
+            );
+        }
+        assert_eq!(
+            validated.signing_preimage_sha256(),
+            golden.death_signing_preimage_sha256
+        );
+        let duplicate = validate_client_death(&bytes, &corpus.keyring)
+            .expect("parity duplicate parses without minting production authority");
+        assert!(validated.is_exact_duplicate_of(&duplicate));
+    }
+}
+
+#[test]
+fn every_shared_client_death_mutation_rejects_in_the_real_parity_validator() {
+    let corpus = corpus();
+    assert_eq!(corpus.client_death_adverse.len(), 52);
+    for vector in &corpus.client_death_adverse {
+        assert_eq!(vector.expected_parity, "rejected", "{}", vector.name);
+        assert_eq!(vector.expected_production, "rejected", "{}", vector.name);
+        let (bytes, keyring) = apply_client_death_adverse(&corpus, vector);
+        assert!(
+            validate_client_death(&bytes, &keyring).is_err(),
+            "{} unexpectedly validated",
+            vector.name
+        );
     }
 }
 

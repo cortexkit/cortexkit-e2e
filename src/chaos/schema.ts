@@ -31,6 +31,8 @@ const APPROVED_CAPABILITY_CONTRACT_SHA256 = "4bf24bd4273113559238bf5e33494b28779
 const SCHEMA_FILES = {
   "chaos.action-identity/v1": "action-identity.v1.schema.json",
   "chaos.action-identity/v2": "action-identity.v2.schema.json",
+  "chaos.aimock-client-death/v1": "aimock-client-death.v1.schema.json",
+  "chaos.aimock-control-request/v2": "aimock-control-request.v2.schema.json",
   "chaos.aimock-freshness-lease/v1": "aimock-freshness-lease.v1.schema.json",
   "chaos.aimock-witness/v2": "aimock-witness.v2.schema.json",
   "chaos.active-campaign-marker/v1": "active-campaign-marker.v1.schema.json",
@@ -122,6 +124,9 @@ export interface ActionIdentityPayload {
 }
 
 export type ChaosAimockOperation = "ArmLatch" | "ReleaseLatch" | "AbortLatch";
+export const MAX_CHAOS_AIMOCK_MATCHER_BYTES = 128 * 1024;
+export const MAX_CHAOS_AIMOCK_RESPONSE_SCRIPT_BYTES = 512 * 1024;
+export const MAX_CHAOS_AIMOCK_DEATH_PROOF_BYTES = 256 * 1024;
 export type ChaosAimockEpisodeState = "NoEpisode" | "Armed" | "Held" | "ReleaseAuthorized" | "AbortAuthorized" | "DeliveryStarted" | "Delivered" | "Aborted" | "Abandoned" | "DeliveryAmbiguous";
 export type ChaosAimockTerminalCause = "ResponseFlushed" | "SignedAbortBeforeDelivery" | "UpstreamFailedBeforeDelivery" | "ClientLostBeforeDelivery" | "ServiceShutdownBeforeDelivery" | "CrashRecoveredBeforeDelivery" | "AuthorityRevokedBeforeDelivery" | "UpstreamFailedAfterDeliveryStarted" | "ClientLostAfterDeliveryStarted" | "ServiceShutdownAfterDeliveryStarted" | "CrashRecoveredAfterDeliveryStarted" | "AuthorityRevokedAfterDeliveryStarted";
 
@@ -153,6 +158,46 @@ export interface ChaosAimockPhaseAdmission {
   readonly capabilityManifestSha256: string;
 }
 
+export interface ChaosAimockWireProcessIdentity {
+  readonly pid: number;
+  readonly startTicks: string;
+  readonly executable: string;
+  readonly executableDevice: string;
+  readonly executableInode: string;
+  readonly executableSize: string;
+  readonly executableSha256: string;
+  readonly verifiedContainerId: string;
+}
+
+/** Signed production identity; local ProcessDeathProof is deliberately not assignable or accepted here. */
+export interface ChaosAimockBoundClientIdentity {
+  readonly role: "broca";
+  readonly clientIncarnation: string;
+  readonly podUid: string;
+  readonly canonicalContainerId: string;
+  readonly processIdentity: ChaosAimockWireProcessIdentity;
+}
+
+export interface ChaosAimockArmSpec {
+  readonly matcherBytesBase64: string;
+  readonly matcherSha256: string;
+  readonly responseScriptBytesBase64: string;
+  readonly responseScriptSha256: string;
+  readonly boundClient: ChaosAimockBoundClientIdentity;
+}
+
+export interface ChaosAimockControlRequestV2 {
+  readonly schemaVersion: "chaos.aimock-control-request/v2";
+  readonly actionId: string;
+  readonly episode: number;
+  readonly operation: ChaosAimockOperation;
+  readonly nonce: string;
+  readonly commandOrdinal: number;
+  readonly providerRequestIdentitySha256: string | null;
+  readonly expectedPriorJournal: ChaosAimockJournalPosition;
+  readonly armSpec: ChaosAimockArmSpec | null;
+}
+
 export interface ChaosAimockGenerations {
   readonly rootGeneration: number;
   readonly phaseGeneration: number;
@@ -160,6 +205,7 @@ export interface ChaosAimockGenerations {
   readonly networkGeneration: number;
   readonly storageGeneration: number | null;
   readonly receiverGeneration: number;
+  /** Stable wire name for exactly the runner admission-head revocationSequence, never a second counter. */
   readonly revocationEpoch: number;
 }
 
@@ -184,6 +230,7 @@ export interface ChaosAimockWitnessIdentity {
   readonly incarnation: string;
   readonly validityEpoch: number;
   readonly proofType: "ArmLatchWitness" | "ReleaseLatchWitness" | "AbortLatchWitness";
+  readonly armSpecSha256: string | null;
 }
 
 export interface ChaosAimockReceiverIdentity {
@@ -202,6 +249,7 @@ export interface ChaosAimockFreshnessBinding {
   readonly leasePayloadSha256: string;
   readonly witnessValidityEpoch: number;
   readonly rootGeneration: number;
+  /** Stable wire name for exactly the runner admission-head revocationSequence, never a second counter. */
   readonly revocationEpoch: number;
   readonly receiverIncarnation: string;
   readonly receiverBootId: string;
@@ -216,6 +264,7 @@ export interface ChaosAimockFreshnessLeasePayload {
   readonly headSha256: string;
   readonly admissionHeadSha256: string;
   readonly rootGeneration: number;
+  /** Stable wire name for exactly the runner admission-head revocationSequence, never a second counter. */
   readonly revocationEpoch: number;
   readonly witnessValidityEpoch: number;
   readonly receiver: ChaosAimockReceiverIdentity;
@@ -270,6 +319,42 @@ export interface ChaosAimockWitnessPayload {
   readonly signerIncarnation: string;
   readonly validityEpoch: number;
   readonly evidenceSha256: string;
+  readonly armSpecSha256: string | null;
+  readonly boundClient: ChaosAimockBoundClientIdentity | null;
+}
+
+export interface ChaosAimockClientDeathWitnessSigner {
+  readonly signerId: string;
+  readonly keyId: string;
+  readonly signerSpkiSha256: string;
+  readonly enrollmentId: string;
+  readonly incarnation: string;
+  readonly validityEpoch: number;
+}
+
+/** A signed host-witness attempt fact. It is not a latch command and has no nonce or command ordinal. */
+export interface ChaosAimockClientDeathPayload {
+  readonly schemaVersion: "chaos.aimock-client-death/v1";
+  readonly campaignId: string;
+  readonly scenarioId: string;
+  readonly universe: number;
+  readonly phaseAdmission: ChaosAimockPhaseAdmission;
+  readonly generations: ChaosAimockGenerations;
+  readonly executorFence: ChaosAimockExecutorFence;
+  readonly actionId: string;
+  readonly episode: number;
+  readonly expectedPriorJournal: ChaosAimockJournalPosition;
+  readonly attemptOrdinal: number;
+  readonly attemptIdentity: string;
+  readonly handlerIdentity: string;
+  readonly providerRequestIdentitySha256: string;
+  readonly boundClient: ChaosAimockBoundClientIdentity;
+  readonly deathOutcome: "gone" | "zombie" | "pid_reused";
+  readonly deathProofBase64: string;
+  readonly deathProofSha256: string;
+  readonly witnessSigner: ChaosAimockClientDeathWitnessSigner;
+  readonly freshness: ChaosAimockFreshnessBinding;
+  readonly expectedReceiver: ChaosAimockReceiverIdentity;
 }
 
 export interface GenerationGrantRequestPayload {
@@ -418,13 +503,13 @@ export interface SpawnLeasePayload {
   executableRootLease: { leaseId: string; digestSha256: string; clockId: string; bootId: string; consumeEpoch: number; expiresAtTicks: number; policy: "FinalExecutableRoot" }; containerId: string; launcherFd: { fd: number; identity: string; sha256: string }; executableFd: { fd: number; identity: string; sha256: string }; intendedChildIdentity: string; issuedPosition: DurablePosition; expiresAtTicks: number; singleUseRow: { rowKey: string; expectedState: "Issued" };
 }
 
-export type ValidatedControlPayload = ActionIdentityPayload | ActionIdentityPayloadV2 | ChaosAimockFreshnessLeasePayload | ChaosAimockWitnessPayload | GenerationGrantRequestPayload | GenerationGrantResponsePayload | ReceiverAttestationPayload | ReceiverAttestationPayloadV2 | SpawnLeasePayload;
+export type ValidatedControlPayload = ActionIdentityPayload | ActionIdentityPayloadV2 | ChaosAimockClientDeathPayload | ChaosAimockFreshnessLeasePayload | ChaosAimockWitnessPayload | GenerationGrantRequestPayload | GenerationGrantResponsePayload | ReceiverAttestationPayload | ReceiverAttestationPayloadV2 | SpawnLeasePayload;
 export type SignerRole = "controller" | "effect-executor" | "stackd" | "host-witness" | "agent" | "chaos-aimock" | "admission-signer";
 
 export interface SignedControlEnvelope {
   schemaVersion: "chaos.signed-control-envelope/v2";
   protocolVersion: 2;
-  payloadType: "action-identity" | "aimock-freshness-lease" | "aimock-witness" | "generation-grant-request" | "generation-grant-response" | "receiver-attestation" | "spawn-lease";
+  payloadType: "action-identity" | "aimock-client-death" | "aimock-freshness-lease" | "aimock-witness" | "generation-grant-request" | "generation-grant-response" | "receiver-attestation" | "spawn-lease";
   payloadBase64: string;
   payloadSha256: string;
   keyId: string;
@@ -729,6 +814,10 @@ export interface TrustedEd25519Key {
   publicKeyBase64: string;
   receiverId?: string;
   receiverIncarnation?: string;
+  witnessId?: string;
+  witnessEnrollmentId?: string;
+  witnessIncarnation?: string;
+  witnessValidityEpoch?: number;
 }
 
 export type TrustedEd25519Keyring = Readonly<Record<string, TrustedEd25519Key>>;
@@ -828,7 +917,7 @@ export function signedEnvelopePreimage(envelope: SignedControlEnvelope, payloadB
 }
 
 export function chaosAimockSigningPreimage(envelope: SignedControlEnvelope, payloadBytes: Uint8Array): Buffer {
-  if (!["action-identity", "aimock-freshness-lease", "aimock-witness", "receiver-attestation"].includes(envelope.payloadType)) {
+  if (!["action-identity", "aimock-client-death", "aimock-freshness-lease", "aimock-witness", "receiver-attestation"].includes(envelope.payloadType)) {
     throw new Error("chaos-aimock signing preimages are defined only for registered chaos-aimock signed-control payloads");
   }
   return signedEnvelopePreimage(envelope, payloadBytes);
@@ -836,6 +925,7 @@ export function chaosAimockSigningPreimage(envelope: SignedControlEnvelope, payl
 
 const PAYLOAD_SCHEMA_BY_TYPE = {
   "action-identity": "chaos.action-identity/v1",
+  "aimock-client-death": "chaos.aimock-client-death/v1",
   "aimock-freshness-lease": "chaos.aimock-freshness-lease/v1",
   "aimock-witness": "chaos.aimock-witness/v2",
   "generation-grant-request": "chaos.generation-grant-request/v1",
@@ -875,7 +965,7 @@ function parseJsonPayload<T>(payloadBytes: Uint8Array, expectedVersion: KnownSch
     throw new Error(`${label} is not strict UTF-8 JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
   assertWellFormedJsonStrings(payload, label);
-  if (["chaos.action-identity/v2", "chaos.aimock-freshness-lease/v1", "chaos.aimock-witness/v2", "chaos.receiver-attestation/v2"].includes(expectedVersion) && canonicalJson(payload) !== text) throw new Error(`${label} must be exact canonical JSON bytes`);
+  if (["chaos.action-identity/v2", "chaos.aimock-client-death/v1", "chaos.aimock-freshness-lease/v1", "chaos.aimock-witness/v2", "chaos.receiver-attestation/v2"].includes(expectedVersion) && canonicalJson(payload) !== text) throw new Error(`${label} must be exact canonical JSON bytes`);
   try {
     validateVersionedDocument(payload, expectedVersion);
   } catch (error) {
@@ -896,7 +986,8 @@ const AIMOCK_RESULT_STATE_BY_OPERATION = {
   ReleaseLatch: "ReleaseAuthorized",
   AbortLatch: "AbortAuthorized",
 } as const satisfies Record<ChaosAimockOperation, ChaosAimockEpisodeState>;
-const AIMOCK_CONTROL_REQUEST_FIELDS = ["schemaVersion", "actionId", "episode", "operation", "nonce", "commandOrdinal", "providerRequestIdentitySha256", "expectedPriorJournal"] as const;
+const AIMOCK_CONTROL_REQUEST_FIELDS = ["schemaVersion", "actionId", "episode", "operation", "nonce", "commandOrdinal", "providerRequestIdentitySha256", "expectedPriorJournal", "armSpec"] as const;
+const AIMOCK_CLIENT_DEATH_PROOF_FIELDS = ["schemaVersion", "campaignId", "scenarioId", "universe", "phaseAdmission", "generations", "executorFence", "actionId", "episode", "expectedPriorJournal", "deathOutcome", "attemptOrdinal", "attemptIdentity", "handlerIdentity", "providerRequestIdentitySha256", "boundClient", "freshness", "expectedReceiver"] as const;
 const AIMOCK_COMMAND_RECORD_FIELDS = ["schemaVersion", "actionIdentitySha256", "actionEnvelopeSha256", "controlRequestSha256", "providerRequestIdentitySha256", "witnessEnvelopeSha256", "freshnessLeaseEnvelopeSha256", "nonce", "commandOrdinal", "operation", "episode", "disposition", "priorJournal", "committedJournal", "resultingState", "terminalCause", "persistedResultSha256"] as const;
 const AIMOCK_RESULT_FIELDS = ["schemaVersion", "actionId", "operation", "episode", "resultingState", "terminalCause"] as const;
 
@@ -912,6 +1003,56 @@ function parseU64Decimal(value: string, field: string): bigint {
   const parsed = BigInt(value);
   if (parsed > U64_MAX) throw new Error(`${field} exceeds uint64`);
   return parsed;
+}
+
+function assertBoundClientIdentity(identity: ChaosAimockBoundClientIdentity, label: string): void {
+  const process = identity.processIdentity;
+  parseU64Decimal(process.startTicks, `${label}.processIdentity.startTicks`);
+  parseU64Decimal(process.executableDevice, `${label}.processIdentity.executableDevice`);
+  parseU64Decimal(process.executableInode, `${label}.processIdentity.executableInode`);
+  parseU64Decimal(process.executableSize, `${label}.processIdentity.executableSize`);
+  if (process.verifiedContainerId !== identity.canonicalContainerId) {
+    throw new Error(`${label} process and Pod binding must use the same exact canonical container identity`);
+  }
+}
+
+function parseCanonicalEmbeddedJson(bytes: Uint8Array, label: string): unknown {
+  let value: unknown;
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    value = JSON.parse(text) as unknown;
+  } catch {
+    throw new Error(`${label} is not strict UTF-8 JSON`);
+  }
+  assertWellFormedJsonStrings(value, label);
+  if (canonicalJson(value) !== text) throw new Error(`${label} must be exact canonical JSON bytes`);
+  return value;
+}
+
+function decodeBoundCanonicalJson(value: string, digest: string, label: string, maximumDecodedBytes: number): Buffer {
+  const maximumEncodedLength = 4 * Math.ceil(maximumDecodedBytes / 3);
+  const bytes = decodeCanonicalBase64(value, `${label}Base64`, maximumEncodedLength);
+  if (bytes.byteLength > maximumDecodedBytes) throw new Error(`${label} exceeds its decoded size limit`);
+  if (createHash("sha256").update(bytes).digest("hex") !== digest) throw new Error(`${label} digest does not match its exact decoded bytes`);
+  parseCanonicalEmbeddedJson(bytes, label);
+  return bytes;
+}
+
+function assertArmSpecSemantics(request: ChaosAimockControlRequestV2): void {
+  if (request.operation !== "ArmLatch") {
+    if (request.armSpec !== null) throw new Error("ReleaseLatch and AbortLatch armSpec must be null");
+    return;
+  }
+  if (request.armSpec === null) throw new Error("ArmLatch requires an exact armSpec");
+  const armSpec = request.armSpec;
+  decodeBoundCanonicalJson(armSpec.matcherBytesBase64, armSpec.matcherSha256, "armSpec.matcherBytes", MAX_CHAOS_AIMOCK_MATCHER_BYTES);
+  decodeBoundCanonicalJson(armSpec.responseScriptBytesBase64, armSpec.responseScriptSha256, "armSpec.responseScriptBytes", MAX_CHAOS_AIMOCK_RESPONSE_SCRIPT_BYTES);
+  assertBoundClientIdentity(armSpec.boundClient, "armSpec.boundClient");
+}
+
+function armSpecSha256(armSpec: ChaosAimockArmSpec): string {
+  return createHash("sha256").update(canonicalJson(armSpec)).digest("hex");
 }
 
 function assertAimockPosition(position: ChaosAimockDurablePosition, label: string, allowGenesis: boolean): void {
@@ -1019,6 +1160,7 @@ function assertActionIdentityV2Semantics(action: ActionIdentityPayloadV2): void 
   assertAimockPosition(action.expectedPriorJournal, "expectedPriorJournal", true);
   assertFreshnessBinding(action.freshness, action);
   if (action.witness.proofType !== AIMOCK_PROOF_BY_OPERATION[action.operation]) throw new Error("witness proofType must match the exact latch operation");
+  if ((action.operation === "ArmLatch") !== (action.witness.armSpecSha256 !== null)) throw new Error("action witness armSpec digest must be non-null exactly for ArmLatch");
   if (action.witness.validityEpoch !== action.freshness.witnessValidityEpoch) throw new Error("witness validity epoch must match the direct-runner freshness lease");
   assertAimockPriorState(action.operation, action.expectedPriorJournal.episodeState, action.providerRequestIdentitySha256);
 }
@@ -1027,7 +1169,44 @@ function assertWitnessPayloadSemantics(witness: ChaosAimockWitnessPayload): void
   assertAimockPosition(witness.expectedPriorJournal, "witness.expectedPriorJournal", true);
   assertFreshnessBinding(witness.freshness, { generations: witness.generations, expectedReceiver: witness.expectedReceiver });
   if (witness.proofType !== AIMOCK_PROOF_BY_OPERATION[witness.operation] || witness.validityEpoch !== witness.freshness.witnessValidityEpoch) throw new Error("witness proof and validity epoch must match its exact operation and freshness lease");
+  const armWitness = witness.operation === "ArmLatch";
+  if (armWitness !== (witness.armSpecSha256 !== null) || armWitness !== (witness.boundClient !== null)) throw new Error("ArmLatch witness alone must bind non-null armSpec digest and bound client identity");
+  if (witness.boundClient !== null) assertBoundClientIdentity(witness.boundClient, "witness.boundClient");
   assertAimockPriorState(witness.operation, witness.expectedPriorJournal.episodeState, witness.providerRequestIdentitySha256);
+}
+
+function assertClientDeathPayloadSemantics(death: ChaosAimockClientDeathPayload): void {
+  assertAimockPosition(death.expectedPriorJournal, "client death expectedPriorJournal", false);
+  if (!["Held", "ReleaseAuthorized", "DeliveryStarted"].includes(death.expectedPriorJournal.episodeState)) throw new Error("client death requires a live held, release-authorized, or delivery-started attempt position");
+  assertFreshnessBinding(death.freshness, { generations: death.generations, expectedReceiver: death.expectedReceiver });
+  if (death.witnessSigner.validityEpoch !== death.freshness.witnessValidityEpoch) throw new Error("client death witness validity epoch must match direct-runner freshness");
+  assertBoundClientIdentity(death.boundClient, "clientDeath.boundClient");
+  const proofBytes = decodeBoundCanonicalJson(death.deathProofBase64, death.deathProofSha256, "clientDeath.deathProof", MAX_CHAOS_AIMOCK_DEATH_PROOF_BYTES);
+  const proof = parseCanonicalRecord(proofBytes, "canonical chaos-aimock client-death proof", AIMOCK_CLIENT_DEATH_PROOF_FIELDS);
+  if (proof.schemaVersion !== "chaos.aimock-client-death-proof/v1") throw new Error("client-death proof has the wrong schemaVersion");
+  const scalarBindings: Array<[unknown, unknown, string]> = [
+    [proof.campaignId, death.campaignId, "campaignId"],
+    [proof.scenarioId, death.scenarioId, "scenarioId"],
+    [proof.universe, death.universe, "universe"],
+    [proof.actionId, death.actionId, "actionId"],
+    [proof.episode, death.episode, "episode"],
+    [proof.deathOutcome, death.deathOutcome, "deathOutcome"],
+    [proof.attemptOrdinal, death.attemptOrdinal, "attemptOrdinal"],
+    [proof.attemptIdentity, death.attemptIdentity, "attemptIdentity"],
+    [proof.handlerIdentity, death.handlerIdentity, "handlerIdentity"],
+    [proof.providerRequestIdentitySha256, death.providerRequestIdentitySha256, "providerRequestIdentitySha256"],
+  ];
+  for (const [observed, expected, field] of scalarBindings) if (observed !== expected) throw new Error(`client-death proof does not bind exact ${field}`);
+  const objectBindings: Array<[unknown, unknown, string]> = [
+    [proof.phaseAdmission, death.phaseAdmission, "phaseAdmission"],
+    [proof.generations, death.generations, "generations"],
+    [proof.executorFence, death.executorFence, "executorFence"],
+    [proof.expectedPriorJournal, death.expectedPriorJournal, "expectedPriorJournal"],
+    [proof.boundClient, death.boundClient, "boundClient"],
+    [proof.freshness, death.freshness, "freshness"],
+    [proof.expectedReceiver, death.expectedReceiver, "expectedReceiver"],
+  ];
+  for (const [observed, expected, field] of objectBindings) if (!sameCanonicalValue(observed, expected)) throw new Error(`client-death proof does not bind exact ${field}`);
 }
 
 function assertTerminalCause(state: ChaosAimockEpisodeState, cause: ChaosAimockTerminalCause | null): void {
@@ -1063,6 +1242,13 @@ export function validateActionIdentityPayloadV2(value: unknown): Readonly<Action
   const action = structuredClone(value) as ActionIdentityPayloadV2;
   assertActionIdentityV2Semantics(action);
   return deepFreezePlain(action);
+}
+
+export function validateChaosAimockClientDeathPayload(value: unknown): Readonly<ChaosAimockClientDeathPayload> {
+  validateVersionedDocument(value, "chaos.aimock-client-death/v1");
+  const death = structuredClone(value) as ChaosAimockClientDeathPayload;
+  assertClientDeathPayloadSemantics(death);
+  return deepFreezePlain(death);
 }
 
 export function validateChaosAimockFreshnessLeasePayload(value: unknown): Readonly<ChaosAimockFreshnessLeasePayload> {
@@ -1118,6 +1304,10 @@ export function validateSpawnLeasePayload(value: unknown): SpawnLeasePayload {
 }
 
 function assertControlPayloadSemantics(payloadType: SignedControlEnvelope["payloadType"], payload: ValidatedControlPayload): void {
+  if (payloadType === "aimock-client-death") {
+    assertClientDeathPayloadSemantics(payload as ChaosAimockClientDeathPayload);
+    return;
+  }
   if (payloadType === "aimock-freshness-lease") {
     assertFreshnessLeaseSemantics(payload as ChaosAimockFreshnessLeasePayload);
     return;
@@ -1145,7 +1335,7 @@ function assertControlPayloadSemantics(payloadType: SignedControlEnvelope["paylo
   }
 }
 
-type PreparedKey = { role: SignerRole; publicKey: ReturnType<typeof createPublicKey>; spkiSha256: string; receiverId?: string; receiverIncarnation?: string };
+type PreparedKey = { role: SignerRole; publicKey: ReturnType<typeof createPublicKey>; spkiSha256: string; receiverId?: string; receiverIncarnation?: string; witnessId?: string; witnessEnrollmentId?: string; witnessIncarnation?: string; witnessValidityEpoch?: number };
 type PreparedKeyring = Map<string, PreparedKey>;
 
 function prepareTrustedKeyring(trustedKeyring: TrustedEd25519Keyring): PreparedKeyring {
@@ -1166,6 +1356,10 @@ function prepareTrustedKeyring(trustedKeyring: TrustedEd25519Keyring): PreparedK
         spkiSha256: createHash("sha256").update(Buffer.concat([ED25519_SPKI_PREFIX, keyBytes])).digest("hex"),
         ...(entry.receiverId === undefined ? {} : { receiverId: entry.receiverId }),
         ...(entry.receiverIncarnation === undefined ? {} : { receiverIncarnation: entry.receiverIncarnation }),
+        ...(entry.witnessId === undefined ? {} : { witnessId: entry.witnessId }),
+        ...(entry.witnessEnrollmentId === undefined ? {} : { witnessEnrollmentId: entry.witnessEnrollmentId }),
+        ...(entry.witnessIncarnation === undefined ? {} : { witnessIncarnation: entry.witnessIncarnation }),
+        ...(entry.witnessValidityEpoch === undefined ? {} : { witnessValidityEpoch: entry.witnessValidityEpoch }),
       });
     } catch (error) {
       throw new Error(`trusted public key ${keyId} is invalid: ${error instanceof Error ? error.message : String(error)}`);
@@ -1210,6 +1404,7 @@ function verifyGrantRequestProofOfPossession(envelope: SignedControlEnvelope, pa
 
 function requiredSignerRole(payloadType: SignedControlEnvelope["payloadType"], payload: ValidatedControlPayload): SignerRole {
   if (payloadType === "action-identity") return "controller";
+  if (payloadType === "aimock-client-death") return "host-witness";
   if (payloadType === "aimock-freshness-lease") return "admission-signer";
   if (payloadType === "aimock-witness") return "host-witness";
   if (payloadType === "generation-grant-request") return "stackd";
@@ -1330,6 +1525,21 @@ function validateSignedEnvelope(
   return { envelope, payloadBytes, payload, signerSpkiSha256, ...(hostWitness === undefined ? {} : { hostWitness: hostWitness.payload, nestedHostWitnessSignerSpkiSha256: hostWitness.signerSpkiSha256 }) };
 }
 
+const VALIDATED_CHAOS_AIMOCK_CLIENT_DEATH_FOR_PARITY = Symbol("validated-chaos-aimock-client-death-for-parity");
+export interface ValidatedChaosAimockClientDeathForParity { readonly [VALIDATED_CHAOS_AIMOCK_CLIENT_DEATH_FOR_PARITY]: true }
+interface ValidatedChaosAimockClientDeathForParityState {
+  envelope: SignedControlEnvelope;
+  payload: ChaosAimockClientDeathPayload;
+  envelopeBytes: Uint8Array;
+  payloadBytes: Uint8Array;
+  deathProofBytes: Uint8Array;
+  freshnessLeaseEnvelopeBytes: Uint8Array;
+  envelopeSha256: string;
+  payloadSha256: string;
+  signingPreimageSha256: string;
+}
+const validatedChaosAimockClientDeathsForParity = new WeakMap<object, ValidatedChaosAimockClientDeathForParityState>();
+
 const VALIDATED_CHAOS_AIMOCK_ACTION_FOR_PARITY = Symbol("validated-chaos-aimock-action-for-parity");
 export interface ValidatedChaosAimockActionForParity { readonly [VALIDATED_CHAOS_AIMOCK_ACTION_FOR_PARITY]: true }
 interface ValidatedChaosAimockActionForParityState {
@@ -1366,11 +1576,13 @@ const VERIFIED_CHAOS_AIMOCK_CURRENT_FRESHNESS = Symbol("verified-chaos-aimock-cu
 const VERIFIED_CHAOS_AIMOCK_ACTION_AUTHORITY = Symbol("verified-chaos-aimock-action-authority");
 const VERIFIED_CHAOS_AIMOCK_COMMITTED_APPEND = Symbol("verified-chaos-aimock-committed-append");
 const VERIFIED_CHAOS_AIMOCK_RECEIVER_ATTESTATION = Symbol("verified-chaos-aimock-receiver-attestation");
+const VERIFIED_CHAOS_AIMOCK_CLIENT_DEATH = Symbol("verified-chaos-aimock-client-death");
 export interface VerifiedChaosAimockCampaignContext { readonly [VERIFIED_CHAOS_AIMOCK_CAMPAIGN_CONTEXT]: true }
 export interface VerifiedChaosAimockCurrentFreshness { readonly [VERIFIED_CHAOS_AIMOCK_CURRENT_FRESHNESS]: true }
 export interface VerifiedChaosAimockActionAuthority { readonly [VERIFIED_CHAOS_AIMOCK_ACTION_AUTHORITY]: true }
 export interface VerifiedChaosAimockCommittedAppend { readonly [VERIFIED_CHAOS_AIMOCK_COMMITTED_APPEND]: true }
 export interface VerifiedChaosAimockReceiverAttestation { readonly [VERIFIED_CHAOS_AIMOCK_RECEIVER_ATTESTATION]: true }
+export interface VerifiedChaosAimockClientDeath { readonly [VERIFIED_CHAOS_AIMOCK_CLIENT_DEATH]: true }
 
 function requireAimockActionParityState(token: ValidatedChaosAimockActionForParity): ValidatedChaosAimockActionForParityState {
   const state = validatedChaosAimockActionsForParity.get(token);
@@ -1378,9 +1590,11 @@ function requireAimockActionParityState(token: ValidatedChaosAimockActionForPari
   return state;
 }
 
-function assertControlRequestMatchesAction(controlRequestBytes: Uint8Array, action: ActionIdentityPayloadV2): void {
-  const request = parseCanonicalRecord(controlRequestBytes, "canonical chaos-aimock control request", AIMOCK_CONTROL_REQUEST_FIELDS);
-  if (request.schemaVersion !== "chaos.aimock-control-request/v1") throw new Error("canonical control request has the wrong schemaVersion");
+function assertControlRequestMatchesAction(controlRequestBytes: Uint8Array, action: ActionIdentityPayloadV2, witness: ChaosAimockWitnessPayload): void {
+  const requestRecord = parseCanonicalRecord(controlRequestBytes, "canonical chaos-aimock control request", AIMOCK_CONTROL_REQUEST_FIELDS);
+  validateVersionedDocument(requestRecord, "chaos.aimock-control-request/v2");
+  const request = requestRecord as unknown as ChaosAimockControlRequestV2;
+  assertArmSpecSemantics(request);
   const bindings: Array<[unknown, unknown, string]> = [
     [request.actionId, action.actionId, "actionId"],
     [request.episode, action.episode, "episode"],
@@ -1391,9 +1605,17 @@ function assertControlRequestMatchesAction(controlRequestBytes: Uint8Array, acti
   ];
   for (const [observed, expected, field] of bindings) if (observed !== expected) throw new Error(`canonical control request does not bind exact ${field}`);
   if (!sameCanonicalValue(request.expectedPriorJournal, action.expectedPriorJournal)) throw new Error("canonical control request does not bind the exact expected prior journal position and state");
+  if (request.armSpec === null) {
+    if (action.witness.armSpecSha256 !== null || witness.armSpecSha256 !== null || witness.boundClient !== null) throw new Error("non-arm authority cannot carry an armSpec binding");
+  } else {
+    const digest = armSpecSha256(request.armSpec);
+    if (action.witness.armSpecSha256 !== digest || witness.armSpecSha256 !== digest || !sameCanonicalValue(witness.boundClient, request.armSpec.boundClient)) {
+      throw new Error("Arm witness does not independently bind the exact canonical armSpec digest and bound client identity");
+    }
+  }
 }
 
-function assertExpectedReceiverEnrollmentForParity(action: ActionIdentityPayloadV2, trustedKeyring: TrustedEd25519Keyring): void {
+function assertExpectedReceiverEnrollmentForParity(action: Pick<ActionIdentityPayloadV2, "expectedReceiver">, trustedKeyring: TrustedEd25519Keyring): void {
   const receiver = action.expectedReceiver;
   const enrolled = prepareTrustedKeyring(trustedKeyring).get(receiver.keyId);
   if (enrolled === undefined || enrolled.role !== "chaos-aimock" || enrolled.receiverId !== receiver.id || enrolled.receiverIncarnation !== receiver.incarnation || enrolled.spkiSha256 !== receiver.spkiSha256) {
@@ -1401,10 +1623,29 @@ function assertExpectedReceiverEnrollmentForParity(action: ActionIdentityPayload
   }
 }
 
+function assertExpectedHostWitnessEnrollmentForParity(
+  signer: ChaosAimockClientDeathWitnessSigner,
+  verified: VerifiedSignedEnvelopeState,
+  trustedKeyring: TrustedEd25519Keyring,
+): void {
+  const enrolled = prepareTrustedKeyring(trustedKeyring).get(signer.keyId);
+  if (enrolled === undefined
+    || enrolled.role !== "host-witness"
+    || verified.envelope.keyId !== signer.keyId
+    || verified.signerSpkiSha256 !== signer.signerSpkiSha256
+    || enrolled.spkiSha256 !== signer.signerSpkiSha256
+    || enrolled.witnessId !== signer.signerId
+    || enrolled.witnessEnrollmentId !== signer.enrollmentId
+    || enrolled.witnessIncarnation !== signer.incarnation
+    || enrolled.witnessValidityEpoch !== signer.validityEpoch) {
+    throw new Error("parity keyring does not contain the exact enrolled host-witness role, SPKI, identity, incarnation, and validity epoch");
+  }
+}
+
 function requireAimockEnvelope(
   bytes: Uint8Array,
   trustedKeyring: TrustedEd25519Keyring,
-  payloadType: "action-identity" | "aimock-freshness-lease" | "aimock-witness" | "receiver-attestation",
+  payloadType: "action-identity" | "aimock-client-death" | "aimock-freshness-lease" | "aimock-witness" | "receiver-attestation",
 ): VerifiedSignedEnvelopeState {
   const token = validateSignedEnvelopeBytesWithSchemas(bytes, trustedKeyring, AIMOCK_PRODUCTION_SCHEMA_BY_TYPE);
   const state = verifiedSignedEnvelopes.get(token);
@@ -1460,6 +1701,7 @@ function assertWitnessBindsAction(verified: VerifiedSignedEnvelopeState, action:
     [witness.enrollmentId, identity.enrollmentId, "enrollmentId"],
     [witness.signerIncarnation, identity.incarnation, "signer incarnation"],
     [witness.validityEpoch, identity.validityEpoch, "validityEpoch"],
+    [witness.armSpecSha256, identity.armSpecSha256, "armSpecSha256"],
   ];
   for (const [observed, expected, field] of scalarBindings) if (observed !== expected) throw new Error(`witness does not bind exact action ${field}`);
   const objectBindings: Array<[unknown, unknown, string]> = [
@@ -1471,6 +1713,83 @@ function assertWitnessBindsAction(verified: VerifiedSignedEnvelopeState, action:
     [witness.freshness, action.freshness, "freshness lease and persisted head"],
   ];
   for (const [observed, expected, field] of objectBindings) if (!sameCanonicalValue(observed, expected)) throw new Error(`witness does not bind exact action ${field}`);
+}
+
+function assertFreshnessLeaseBindsClientDeath(
+  verified: VerifiedSignedEnvelopeState,
+  death: ChaosAimockClientDeathPayload,
+): void {
+  if (verified.payload.schemaVersion !== "chaos.aimock-freshness-lease/v1") throw new Error("parity client-death validation accepts only aimock-freshness-lease/v1");
+  const lease = verified.payload;
+  const freshness = death.freshness;
+  const scalarBindings: Array<[unknown, unknown, string]> = [
+    [lease.campaignId, death.campaignId, "campaignId"],
+    [lease.headId, freshness.headId, "headId"],
+    [lease.headSha256, freshness.headSha256, "headSha256"],
+    [lease.admissionHeadSha256, death.phaseAdmission.admissionHeadSha256, "admissionHeadSha256"],
+    [lease.rootGeneration, death.generations.rootGeneration, "rootGeneration"],
+    [lease.revocationEpoch, death.generations.revocationEpoch, "revocationSequence"],
+    [lease.witnessValidityEpoch, death.witnessSigner.validityEpoch, "witnessValidityEpoch"],
+    [lease.receiverBootId, freshness.receiverBootId, "receiverBootId"],
+    [lease.leaseId, freshness.leaseId, "leaseId"],
+    [lease.maxAgeNs, freshness.maxAgeNs, "maxAgeNs"],
+    [verified.rawSha256, freshness.leaseEnvelopeSha256, "exact lease envelope bytes digest"],
+    [verified.envelope.payloadSha256, freshness.leasePayloadSha256, "lease payload bytes digest"],
+  ];
+  for (const [observed, expected, field] of scalarBindings) if (observed !== expected) throw new Error(`freshness lease does not bind exact client-death ${field}`);
+  if (!sameCanonicalValue(lease.receiver, death.expectedReceiver) || !sameCanonicalValue(lease.persistedHeadPosition, freshness.persistedHeadPosition)) {
+    throw new Error("freshness lease does not bind the exact client-death receiver enrollment and persisted head position");
+  }
+}
+
+/** Plain-keyring parser for TS/Rust parity only; this token is not production death authority. */
+export function validateChaosAimockClientDeathForParity(
+  deathEnvelopeBytes: Uint8Array,
+  freshnessLeaseEnvelopeBytes: Uint8Array,
+  trustedKeyring: TrustedEd25519Keyring,
+): ValidatedChaosAimockClientDeathForParity {
+  const verified = requireAimockEnvelope(deathEnvelopeBytes, trustedKeyring, "aimock-client-death");
+  if (verified.payload.schemaVersion !== "chaos.aimock-client-death/v1") throw new Error("parity chaos-aimock client-death validation accepts only aimock-client-death/v1");
+  const payload = verified.payload;
+  const freshness = requireAimockEnvelope(freshnessLeaseEnvelopeBytes, trustedKeyring, "aimock-freshness-lease");
+  assertFreshnessLeaseBindsClientDeath(freshness, payload);
+  assertExpectedHostWitnessEnrollmentForParity(payload.witnessSigner, verified, trustedKeyring);
+  assertExpectedReceiverEnrollmentForParity(payload, trustedKeyring);
+  const deathProofBytes = decodeCanonicalBase64(payload.deathProofBase64, "clientDeath.deathProofBase64", 4 * Math.ceil(MAX_CHAOS_AIMOCK_DEATH_PROOF_BYTES / 3));
+  const token = Object.freeze({ [VALIDATED_CHAOS_AIMOCK_CLIENT_DEATH_FOR_PARITY]: true as const });
+  validatedChaosAimockClientDeathsForParity.set(token, {
+    envelope: structuredClone(verified.envelope),
+    payload: structuredClone(payload),
+    envelopeBytes: Uint8Array.from(verified.rawBytes),
+    payloadBytes: Uint8Array.from(verified.payloadBytes),
+    deathProofBytes: Uint8Array.from(deathProofBytes),
+    freshnessLeaseEnvelopeBytes: Uint8Array.from(freshnessLeaseEnvelopeBytes),
+    envelopeSha256: verified.rawSha256,
+    payloadSha256: verified.envelope.payloadSha256,
+    signingPreimageSha256: verified.signingPreimageSha256,
+  });
+  return token;
+}
+
+export function inspectValidatedChaosAimockClientDeathForParity(token: ValidatedChaosAimockClientDeathForParity): ValidatedChaosAimockClientDeathForParityState {
+  const state = validatedChaosAimockClientDeathsForParity.get(token);
+  if (state === undefined) throw new Error("unrecognized parity-only chaos-aimock client-death validation");
+  return {
+    ...structuredClone(state),
+    envelopeBytes: Uint8Array.from(state.envelopeBytes),
+    payloadBytes: Uint8Array.from(state.payloadBytes),
+    deathProofBytes: Uint8Array.from(state.deathProofBytes),
+    freshnessLeaseEnvelopeBytes: Uint8Array.from(state.freshnessLeaseEnvelopeBytes),
+  };
+}
+
+export function areExactChaosAimockClientDeathParityBytesEqual(left: ValidatedChaosAimockClientDeathForParity, right: ValidatedChaosAimockClientDeathForParity): boolean {
+  const leftState = validatedChaosAimockClientDeathsForParity.get(left);
+  const rightState = validatedChaosAimockClientDeathsForParity.get(right);
+  if (leftState === undefined || rightState === undefined) throw new Error("unrecognized parity-only chaos-aimock client-death validation");
+  return Buffer.from(leftState.envelopeBytes).equals(rightState.envelopeBytes)
+    && Buffer.from(leftState.deathProofBytes).equals(rightState.deathProofBytes)
+    && Buffer.from(leftState.freshnessLeaseEnvelopeBytes).equals(rightState.freshnessLeaseEnvelopeBytes);
 }
 
 export function validateChaosAimockActionForParity(
@@ -1487,7 +1806,9 @@ export function validateChaosAimockActionForParity(
   const witness = requireAimockEnvelope(witnessEnvelopeBytes, trustedKeyring, "aimock-witness");
   assertFreshnessLeaseBindsAction(freshness, payload);
   assertWitnessBindsAction(witness, payload);
-  assertControlRequestMatchesAction(controlRequestBytes, payload);
+  assertExpectedHostWitnessEnrollmentForParity(payload.witness, witness, trustedKeyring);
+  if (witness.payload.schemaVersion !== "chaos.aimock-witness/v2") throw new Error("parity action validation accepts only aimock-witness/v2");
+  assertControlRequestMatchesAction(controlRequestBytes, payload, witness.payload);
   assertExpectedReceiverEnrollmentForParity(payload, trustedKeyring);
   const controlRequestSha256 = createHash("sha256").update(controlRequestBytes).digest("hex");
   if (controlRequestSha256 !== payload.controlRequestSha256) throw new Error("canonical control request digest does not match the signed action identity");
@@ -1591,6 +1912,7 @@ function assertCommittedCommandRecord(attestation: ReceiverAttestationPayloadV2,
     [record.persistedResultSha256, attestation.persistedResultSha256, "persistedResultSha256"],
   ];
   for (const [observed, expected, field] of scalarBindings) if (observed !== expected) throw new Error(`committed command record does not bind exact ${field}`);
+  // The nonce-table command artifact is created after the episode-state append. It records that append's position but is not the state-journal frame, so committedJournal cannot self-hash.
   if (!sameCanonicalValue(record.priorJournal, attestation.priorJournal) || !sameCanonicalValue(record.committedJournal, attestation.committedJournal)) {
     throw new Error("committed command record does not bind exact prior and committed journal positions");
   }
@@ -1659,6 +1981,15 @@ export function loadVerifiedChaosAimockCurrentFreshness(_nativeProof: never): Ve
 }
 
 export function loadVerifiedChaosAimockCommittedAppend(_nativeProof: never): VerifiedChaosAimockCommittedAppend {
+  return unavailableNativeAimockAuthority();
+}
+
+export function verifyChaosAimockClientDeathAuthority(
+  _context: VerifiedChaosAimockCampaignContext,
+  _currentFreshness: VerifiedChaosAimockCurrentFreshness,
+  _deathEnvelopeBytes: Uint8Array,
+  _freshnessLeaseEnvelopeBytes: Uint8Array,
+): VerifiedChaosAimockClientDeath {
   return unavailableNativeAimockAuthority();
 }
 

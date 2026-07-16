@@ -102,7 +102,8 @@
       "$ref": "#/definitions/journalPosition"
     },
     "committedJournal": {
-      "$ref": "#/definitions/journalPosition"
+      "$ref": "#/definitions/journalPosition",
+      "$comment": "This position identifies the episode-state append that completed before the nonce-table command artifact was created. The command artifact is not the state-journal frame, so committedJournal never self-hashes."
     },
     "resultingState": {
       "$ref": "#/definitions/episodeState"
@@ -363,7 +364,8 @@
           "$ref": "#/definitions/positiveSafeInteger"
         },
         "revocationEpoch": {
-          "$ref": "#/definitions/positiveSafeInteger"
+          "$ref": "#/definitions/positiveSafeInteger",
+          "$comment": "Wire name retained for stability. This is exactly the monotonically increasing runner admission-head revocationSequence, never a second counter."
         }
       }
     },
@@ -477,7 +479,8 @@
           "$ref": "#/definitions/positiveSafeInteger"
         },
         "revocationEpoch": {
-          "$ref": "#/definitions/positiveSafeInteger"
+          "$ref": "#/definitions/positiveSafeInteger",
+          "$comment": "Wire name retained for stability. This is exactly the monotonically increasing runner admission-head revocationSequence, never a second counter."
         },
         "receiverIncarnation": {
           "$ref": "#/definitions/identity"

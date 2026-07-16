@@ -42,7 +42,8 @@
       "$ref": "#/definitions/positiveSafeInteger"
     },
     "revocationEpoch": {
-      "$ref": "#/definitions/positiveSafeInteger"
+      "$ref": "#/definitions/positiveSafeInteger",
+      "$comment": "Wire name retained for stability. This is exactly the monotonically increasing runner admission-head revocationSequence, never a second counter."
     },
     "witnessValidityEpoch": {
       "$ref": "#/definitions/positiveSafeInteger"

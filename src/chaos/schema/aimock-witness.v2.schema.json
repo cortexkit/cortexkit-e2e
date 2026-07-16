@@ -24,7 +24,9 @@
     "enrollmentId",
     "signerIncarnation",
     "validityEpoch",
-    "evidenceSha256"
+    "evidenceSha256",
+    "armSpecSha256",
+    "boundClient"
   ],
   "properties": {
     "schemaVersion": {
@@ -97,6 +99,18 @@
     },
     "evidenceSha256": {
       "$ref": "#/definitions/sha256"
+    },
+    "armSpecSha256": {
+      "oneOf": [
+        { "$ref": "#/definitions/sha256" },
+        { "type": "null" }
+      ]
+    },
+    "boundClient": {
+      "oneOf": [
+        { "$ref": "#/definitions/boundClient" },
+        { "type": "null" }
+      ]
     }
   },
   "definitions": {
@@ -335,7 +349,8 @@
           "$ref": "#/definitions/positiveSafeInteger"
         },
         "revocationEpoch": {
-          "$ref": "#/definitions/positiveSafeInteger"
+          "$ref": "#/definitions/positiveSafeInteger",
+          "$comment": "Wire name retained for stability. This is exactly the monotonically increasing runner admission-head revocationSequence, never a second counter."
         }
       }
     },
@@ -449,7 +464,8 @@
           "$ref": "#/definitions/positiveSafeInteger"
         },
         "revocationEpoch": {
-          "$ref": "#/definitions/positiveSafeInteger"
+          "$ref": "#/definitions/positiveSafeInteger",
+          "$comment": "Wire name retained for stability. This is exactly the monotonically increasing runner admission-head revocationSequence, never a second counter."
         },
         "receiverIncarnation": {
           "$ref": "#/definitions/identity"
@@ -466,6 +482,39 @@
         }
       }
     },
+    "canonicalContainerId": {
+      "type": "string",
+      "pattern": "^(?:containerd|docker|cri-o)://[a-f0-9]{64}$",
+      "maxLength": 80
+    },
+    "processIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "$comment": "Signed production identity is structurally separate from local ProcessDeathProof while preserving PID/start-ticks and executable inode/hash race checks.",
+      "required": ["pid", "startTicks", "executable", "executableDevice", "executableInode", "executableSize", "executableSha256", "verifiedContainerId"],
+      "properties": {
+        "pid": { "$ref": "#/definitions/positiveSafeInteger" },
+        "startTicks": { "$ref": "#/definitions/u64Decimal" },
+        "executable": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "executableDevice": { "$ref": "#/definitions/u64Decimal" },
+        "executableInode": { "$ref": "#/definitions/u64Decimal" },
+        "executableSize": { "$ref": "#/definitions/u64Decimal" },
+        "executableSha256": { "$ref": "#/definitions/sha256" },
+        "verifiedContainerId": { "$ref": "#/definitions/canonicalContainerId" }
+      }
+    },
+    "boundClient": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "clientIncarnation", "podUid", "canonicalContainerId", "processIdentity"],
+      "properties": {
+        "role": { "const": "broca" },
+        "clientIncarnation": { "$ref": "#/definitions/identity" },
+        "podUid": { "$ref": "#/definitions/identity" },
+        "canonicalContainerId": { "$ref": "#/definitions/canonicalContainerId" },
+        "processIdentity": { "$ref": "#/definitions/processIdentity" }
+      }
+    },
     "witnessIdentity": {
       "type": "object",
       "additionalProperties": false,
@@ -478,7 +527,8 @@
         "enrollmentId",
         "incarnation",
         "validityEpoch",
-        "proofType"
+        "proofType",
+        "armSpecSha256"
       ],
       "properties": {
         "envelopeSha256": {
@@ -510,6 +560,12 @@
             "ArmLatchWitness",
             "ReleaseLatchWitness",
             "AbortLatchWitness"
+          ]
+        },
+        "armSpecSha256": {
+          "oneOf": [
+            { "$ref": "#/definitions/sha256" },
+            { "type": "null" }
           ]
         }
       }
