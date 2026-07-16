@@ -1,7 +1,18 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { openProcessHandle, signalHandle, waitForDead, type ProcessDeathProof, type ProcessHandle } from "./linux-process.js";
+import {
+  isTerminalProcessState,
+  openProcessHandle,
+  readProcessState,
+  signalHandle,
+  signalStoppedHandle,
+  verifyStoppedProcess,
+  waitForDead,
+  waitForStopped,
+  type ProcessDeathProof,
+  type ProcessHandle,
+} from "./linux-process.js";
 
 interface DriverMessage {
   event: "ready" | "result" | "error";
@@ -15,6 +26,27 @@ interface PendingCommand {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
+}
+
+async function stopAndKillExactProcess(handle: ProcessHandle): Promise<ProcessDeathProof> {
+  const identity = handle.identity;
+  const before = readProcessState(identity.pid);
+  if (!before || before.startTicks !== identity.startTicks || isTerminalProcessState(before)) {
+    return waitForDead(handle, 2_000);
+  }
+
+  try {
+    signalHandle(handle, "SIGSTOP");
+    await waitForStopped(handle, 2_000);
+    signalStoppedHandle(verifyStoppedProcess(handle), "SIGKILL");
+  } catch (error) {
+    const after = readProcessState(identity.pid);
+    if (!after || after.startTicks !== identity.startTicks || isTerminalProcessState(after)) {
+      return waitForDead(handle, 2_000);
+    }
+    throw error;
+  }
+  return waitForDead(handle, 2_000);
 }
 
 export interface ChaosWorkloadOptions {
@@ -83,14 +115,14 @@ export class ChaosWorkloadDriver {
     );
 
     if (!child.pid) {
-      child.kill("SIGKILL");
+      child.stdin.end();
       throw new Error("chaos workload process has no PID");
     }
     let handle: ProcessHandle;
     try {
       handle = openProcessHandle(child.pid);
     } catch (error) {
-      child.kill("SIGKILL");
+      child.stdin.end();
       await Promise.race([
         new Promise<void>((resolve) => child.once("close", () => resolve())),
         new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
@@ -109,8 +141,7 @@ export class ChaosWorkloadDriver {
       return driver;
     } catch (error) {
       try {
-        signalHandle(handle, "SIGKILL");
-        await waitForDead(handle, 2_000);
+        await stopAndKillExactProcess(handle);
       } finally {
         handle.close();
       }

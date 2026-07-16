@@ -65,7 +65,14 @@ async function fixture(name: string): Promise<{
 
 async function killIfAlive(handle: ProcessHandle): Promise<void> {
   const current = readProcessState(handle.identity.pid);
-  if (current?.startTicks === handle.identity.startTicks) signalHandle(handle, "SIGKILL");
+  if (
+    current?.startTicks === handle.identity.startTicks &&
+    !isTerminalProcessState(current)
+  ) {
+    signalHandle(handle, "SIGSTOP");
+    await waitForStopped(handle, 2_000);
+    signalStoppedHandle(verifyStoppedProcess(handle), "SIGKILL");
+  }
   await waitForDead(handle, 2_000);
 }
 

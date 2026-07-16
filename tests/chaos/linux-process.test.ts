@@ -25,6 +25,7 @@ const CONTAINERD_ID = "a".repeat(64);
 const CRIO_ID = "b".repeat(64);
 const DOCKER_ID = "c".repeat(64);
 const REQUIRE_LINUX = process.env.CKE2E_CHAOS_FOUNDATION_LINUX === "required";
+const SIGKILL_EXCLUDED_FROM_SIGNAL_HANDLE: "SIGKILL" extends Parameters<typeof signalHandle>[1] ? false : true = true;
 
 function spawnVictim(): ChildProcessWithoutNullStreams {
   return spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
@@ -42,15 +43,16 @@ async function killAndClose(child: ChildProcessWithoutNullStreams, handle: Proce
   try {
     const current = readProcessState(handle.identity.pid);
     if (current?.startTicks === handle.identity.startTicks && !isTerminalProcessState(current)) {
-      signalHandle(handle, "SIGKILL");
+      signalHandle(handle, "SIGSTOP");
+      await waitForStopped(handle, 2_000);
+      signalStoppedHandle(verifyStoppedProcess(handle), "SIGKILL");
     }
     await waitForDead(handle, 2_000);
+  } catch {
+    child.kill("SIGKILL");
+    await waitForDead(handle, 2_000);
   } finally {
-    try {
-      handle.close();
-    } finally {
-      child.kill("SIGKILL");
-    }
+    handle.close();
   }
 }
 
@@ -177,6 +179,11 @@ describe.if(process.platform === "linux")("opaque pidfd capabilities", () => {
     try {
       expect("pidfd" in handle).toBe(false);
       expect(Reflect.ownKeys(handle)).toEqual([]);
+      expect(SIGKILL_EXCLUDED_FROM_SIGNAL_HANDLE).toBe(true);
+      expect(() => Reflect.apply(signalHandle, undefined, [handle, "SIGKILL"])).toThrow(
+        "only supports SIGSTOP and SIGCONT",
+      );
+      assertVictimAlive(handle);
       expect(() => Reflect.construct(ProcessHandle, [handle.identity, 3])).toThrow("without pidfd authority");
       const fake = Object.create(Object.getPrototypeOf(handle));
       expect(() => Reflect.apply(signalHandle, undefined, [fake, "SIGKILL"])).toThrow(
@@ -238,8 +245,7 @@ describe.if(process.platform === "linux")("opaque pidfd capabilities", () => {
       expect(() => signalStoppedHandle(stopped, "SIGKILL")).toThrow("already used");
       await waitForDead(handle, 2_000);
     } finally {
-      handle.close();
-      child.kill("SIGKILL");
+      await killAndClose(child, handle);
     }
   });
 
@@ -254,7 +260,8 @@ describe.if(process.platform === "linux")("opaque pidfd capabilities", () => {
     expect(openedA).toHaveLength(1);
     const reusedDescriptor = openedA[0]!;
     closedHandle.close();
-    expect(() => closedHandle.close()).toThrow("already closed");
+    expect(() => closedHandle.close()).not.toThrow();
+    await expect(waitForDead(closedHandle, 10)).rejects.toThrow("capability is closed");
 
     const beforeB = openPidfds();
     const handleB = openProcessHandle(childB.pid);
@@ -262,7 +269,7 @@ describe.if(process.platform === "linux")("opaque pidfd capabilities", () => {
     expect(openedB).toEqual([reusedDescriptor]);
     const handleA = openProcessHandle(childA.pid);
     try {
-      expect(() => signalHandle(closedHandle, "SIGKILL")).toThrow("capability is closed");
+      expect(() => signalHandle(closedHandle, "SIGSTOP")).toThrow("capability is closed");
       assertVictimAlive(handleA);
       assertVictimAlive(handleB);
     } finally {

@@ -119,7 +119,7 @@ export class ProcessHandle {
 
   close(): void {
     const state = knownProcessHandleState(this, "close");
-    if (state.closed) throw new Error("cannot close process handle: pidfd capability is already closed");
+    if (state.closed) return;
     state.closed = true;
     if (linuxLibc().symbols.close(state.descriptor) !== 0) {
       throw errnoMessage(`close(pidfd ${state.descriptor})`);
@@ -174,9 +174,12 @@ function knownStoppedProcessHandleState(
   return state;
 }
 
-const SIGNAL_NUMBERS: Record<"SIGKILL" | "SIGSTOP" | "SIGCONT" | "SIGTERM", number> = {
+export type ProcessControlSignal = "SIGSTOP" | "SIGCONT";
+type ProcessSignal = ProcessControlSignal | "SIGKILL";
+
+const CONTROL_SIGNALS: ReadonlySet<string> = new Set(["SIGSTOP", "SIGCONT"]);
+const SIGNAL_NUMBERS: Record<ProcessSignal, number> = {
   SIGKILL: 9,
-  SIGTERM: 15,
   SIGCONT: 18,
   SIGSTOP: 19,
 };
@@ -640,7 +643,7 @@ export async function waitForDirectChildHandle(
   throw new Error(`matching child did not appear within ${timeoutMs}ms: ${last}`);
 }
 
-function sendPidfdSignal(state: ProcessHandleState, signal: keyof typeof SIGNAL_NUMBERS): void {
+function sendPidfdSignal(state: ProcessHandleState, signal: ProcessSignal): void {
   if (signal === "SIGKILL") {
     if (state.killIssued) throw new Error("cannot SIGKILL: destructive signal was already issued for this capability");
     state.killIssued = true;
@@ -649,8 +652,11 @@ function sendPidfdSignal(state: ProcessHandleState, signal: keyof typeof SIGNAL_
   if (result !== 0) throw errnoMessage(`pidfd_send_signal(${state.descriptor}, ${signal})`);
 }
 
-export function signalHandle(handle: ProcessHandle, signal: keyof typeof SIGNAL_NUMBERS): void {
+export function signalHandle(handle: ProcessHandle, signal: ProcessControlSignal): void {
   const state = activeProcessHandleState(handle, signal);
+  if (!CONTROL_SIGNALS.has(signal)) {
+    throw new Error("public process signaling only supports SIGSTOP and SIGCONT");
+  }
   assertCurrentIdentity(state, signal);
   sendPidfdSignal(state, signal);
 }
