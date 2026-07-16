@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createHash, createPrivateKey, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { CANONICAL_RFC3339_GRAMMAR, type SignedControlEnvelope, type TrustedEd25519Keyring, signedEnvelopePreimage, validateSignedEnvelopeBytes, verifyCredentialUnsealAuthorityShape, verifyGrantRequestAuthorityShape } from "../../src/chaos/schema.js";
+import { CANONICAL_RFC3339_GRAMMAR, type SignedControlEnvelope, type TrustedEd25519Keyring, signedEnvelopePreimage, validateSignedEnvelopeBytes, validateCredentialUnsealAuthorityShape, assertGrantRequestAuthorityShape } from "../../src/chaos/schema.js";
 import { canonicalJson } from "../../src/chaos/durable.js";
 
 type Mutation = { op: "set" | "remove"; path: string[]; value?: unknown; target?: "lease" | "response" };
@@ -61,7 +61,7 @@ describe("shared TypeScript/Rust authority parity corpus", () => {
     for (const vector of corpus.tokenReview.vectors) {
       const review = clone(corpus.tokenReview.base);
       for (const mutation of vector.mutations) mutate(review, mutation);
-      expectAdmission(vector, () => verifyGrantRequestAuthorityShape(request, review));
+      expectAdmission(vector, () => assertGrantRequestAuthorityShape(request, review));
     }
   });
 
@@ -70,7 +70,7 @@ describe("shared TypeScript/Rust authority parity corpus", () => {
       const lease = clone(corpus.credentialUnseal.baseLease);
       const response = clone(corpus.credentialUnseal.baseResponse);
       for (const mutation of vector.mutations) mutate(mutation.target === "response" ? response : lease, mutation);
-      expectAdmission(vector, () => { verifyCredentialUnsealAuthorityShape(lease, response); });
+      expectAdmission(vector, () => { validateCredentialUnsealAuthorityShape(lease, response); });
     }
   });
 

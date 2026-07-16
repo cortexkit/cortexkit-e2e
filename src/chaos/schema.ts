@@ -982,7 +982,7 @@ export function loadVerifiedServiceAccountTokenReview(nativeProof: never): Verif
 const VERIFIED_GRANT_REQUEST = Symbol("verified-grant-request");
 export interface VerifiedGrantRequest { readonly [VERIFIED_GRANT_REQUEST]: true }
 const verifiedGrantRequests = new WeakMap<object, { envelope: VerifiedSignedEnvelope; payload: GenerationGrantRequestPayload; rawSha256: string }>();
-export function verifyGrantRequestAuthorityShape(token: VerifiedSignedEnvelope, value: unknown): void {
+export function assertGrantRequestAuthorityShape(token: VerifiedSignedEnvelope, value: unknown): void {
   const state = verifiedSignedEnvelopes.get(token);
   if (state === undefined || state.envelope.payloadType !== "generation-grant-request") throw new Error("grant request authority requires raw-byte-verified ephemeral proof-of-possession envelope");
   const review = validateServiceAccountTokenReviewAuthority(value);
@@ -998,7 +998,7 @@ export function verifyGrantRequest(token: VerifiedSignedEnvelope, tokenReviewTok
   const state = verifiedSignedEnvelopes.get(token);
   const review = verifiedServiceAccountTokenReviews.get(tokenReviewToken);
   if (review === undefined) throw new Error("grant request requires opaque native Kubernetes TokenReview authority");
-  verifyGrantRequestAuthorityShape(token, review);
+  assertGrantRequestAuthorityShape(token, review);
   if (state === undefined || state.envelope.payloadType !== "generation-grant-request") throw new Error("grant request authority requires raw-byte-verified ephemeral proof-of-possession envelope");
   const payload = state.payload as GenerationGrantRequestPayload;
   const verified = Object.freeze({ [VERIFIED_GRANT_REQUEST]: true as const });
@@ -1095,7 +1095,7 @@ export function validateTokenRequestResponseAuthority(value: unknown): NativeTok
   return structuredClone(authority) as unknown as NativeTokenRequestResponseAuthority;
 }
 
-export function verifyCredentialUnsealAuthorityShape(value: unknown, responseValue: unknown): CredentialUnsealLeasePayload {
+export function validateCredentialUnsealAuthorityShape(value: unknown, responseValue: unknown): CredentialUnsealLeasePayload {
   const lease = validateCredentialUnsealLease(value); const authority = validateTokenRequestResponseAuthority(responseValue);
   if (lease.tokenResponseSha256 !== authority.tokenResponseSha256 || lease.tokenAudience !== authority.audience || lease.tokenPodUid !== authority.podUid || lease.tokenExpiresAt !== authority.expiresAt) throw new Error("credential unseal requires exact TokenRequest response digest, audience, Pod UID, and expiry");
   if (lease.credentialState !== "Consumed" || lease.receiveGateState !== "Released" || lease.releasePosition === null) throw new Error("credential unseal authority requires Consumed+Released durable state");
@@ -1117,7 +1117,7 @@ export function verifyCredentialUnsealLease(value: unknown, tokenResponse: Verif
   const authority = verifiedTokenRequestResponses.get(tokenResponse);
   if (authority === undefined) throw new Error("credential unseal requires exact opaque verified TokenRequest response authority");
   let lease: CredentialUnsealLeasePayload;
-  try { lease = verifyCredentialUnsealAuthorityShape(value, authority); } catch (error) { throw new Error(`credential unseal requires exact opaque verified TokenRequest response, digest, identity, and expiry: ${error instanceof Error ? error.message : String(error)}`); }
+  try { lease = validateCredentialUnsealAuthorityShape(value, authority); } catch (error) { throw new Error(`credential unseal requires exact opaque verified TokenRequest response, digest, identity, and expiry: ${error instanceof Error ? error.message : String(error)}`); }
   const token = Object.freeze({ [VERIFIED_CREDENTIAL_UNSEAL_LEASE]: true as const });
   verifiedCredentialUnsealLeases.set(token, { lease: structuredClone(lease), digest: createHash("sha256").update(canonicalJson(lease)).digest("hex") });
   return token;

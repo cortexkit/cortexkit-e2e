@@ -1309,29 +1309,36 @@ pub struct VerifiedSpawnLifecycle {
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ServiceAccountTokenReviewAuthority {
-    pub token_sha256: String,
-    pub audience: String,
-    pub pod_uid: String,
-    pub namespace: String,
-    pub service_account_name: String,
-    pub container_name: String,
-    pub expires_at: String,
-    pub review_uid: String,
-    pub review_resource_version: String,
-    pub reviewed_at: String,
-    pub valid_at_review: bool,
-    pub freshness_verified: bool,
-    pub observed_before_expiry: bool,
+struct ServiceAccountTokenReviewAuthority {
+    token_sha256: String,
+    audience: String,
+    pod_uid: String,
+    namespace: String,
+    service_account_name: String,
+    container_name: String,
+    expires_at: String,
+    review_uid: String,
+    review_resource_version: String,
+    reviewed_at: String,
+    valid_at_review: bool,
+    freshness_verified: bool,
+    observed_before_expiry: bool,
 }
 
 pub struct VerifiedServiceAccountTokenReview {
     authority: ServiceAccountTokenReviewAuthority,
 }
 
-pub fn verify_service_account_token_review_authority(
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "reserved for a native Kubernetes TokenReview adapter"
+    )
+)]
+fn validate_service_account_token_review_authority_shape(
     value: &Value,
-) -> Result<VerifiedServiceAccountTokenReview, WireError> {
+) -> Result<ServiceAccountTokenReviewAuthority, WireError> {
     let authority: ServiceAccountTokenReviewAuthority = serde_json::from_value(value.clone())
         .map_err(|error| {
             WireError(format!(
@@ -1361,7 +1368,7 @@ pub fn verify_service_account_token_review_authority(
             "TokenReview lacks exact shape, approved audience, identity, freshness, or strict review/expiry ordering".to_owned(),
         ));
     }
-    Ok(VerifiedServiceAccountTokenReview { authority })
+    Ok(authority)
 }
 
 pub struct VerifiedGrantRequest<'a> {
@@ -1693,22 +1700,29 @@ pub fn verify_action_receiver_attestation(
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct TokenRequestResponseAuthority {
-    pub token_response_sha256: String,
-    pub audience: String,
-    pub pod_uid: String,
-    pub expires_at: String,
-    pub request_uid: String,
-    pub request_resource_version: String,
+struct TokenRequestResponseAuthority {
+    token_response_sha256: String,
+    audience: String,
+    pod_uid: String,
+    expires_at: String,
+    request_uid: String,
+    request_resource_version: String,
 }
 
 pub struct VerifiedTokenRequestResponse {
     authority: TokenRequestResponseAuthority,
 }
 
-pub fn verify_token_request_response_authority(
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "reserved for a native Kubernetes TokenRequest adapter"
+    )
+)]
+fn validate_token_request_response_authority_shape(
     value: &Value,
-) -> Result<VerifiedTokenRequestResponse, WireError> {
+) -> Result<TokenRequestResponseAuthority, WireError> {
     let authority: TokenRequestResponseAuthority =
         serde_json::from_value(value.clone()).map_err(|error| {
             WireError(format!(
@@ -1730,7 +1744,7 @@ pub fn verify_token_request_response_authority(
             "TokenRequest response lacks exact digest, audience, Pod UID, expiry, UID, or resourceVersion".to_owned(),
         ));
     }
-    Ok(VerifiedTokenRequestResponse { authority })
+    Ok(authority)
 }
 
 pub struct VerifiedCredentialUnsealLease {
@@ -2110,12 +2124,14 @@ mod authority_tests {
             },
             spawn_lifecycle,
             enrollment,
-            token_review: verify_service_account_token_review_authority(&json!({
-                "tokenSha256":"a".repeat(64),"audience":GENERATION_GRANT_TOKEN_AUDIENCE,
-                "podUid":"pod-1","namespace":"chaos-system","serviceAccountName":"stackd","containerName":"stackd",
-                "expiresAt":"2026-07-12T01:00:00Z","reviewUid":"review-1","reviewResourceVersion":"42",
-                "reviewedAt":"2026-07-12T00:00:00Z","validAtReview":true,"freshnessVerified":true,"observedBeforeExpiry":true
-            })).expect("valid TokenReview authority"),
+            token_review: VerifiedServiceAccountTokenReview {
+                authority: validate_service_account_token_review_authority_shape(&json!({
+                    "tokenSha256":"a".repeat(64),"audience":GENERATION_GRANT_TOKEN_AUDIENCE,
+                    "podUid":"pod-1","namespace":"chaos-system","serviceAccountName":"stackd","containerName":"stackd",
+                    "expiresAt":"2026-07-12T01:00:00Z","reviewUid":"review-1","reviewResourceVersion":"42",
+                    "reviewedAt":"2026-07-12T00:00:00Z","validAtReview":true,"freshnessVerified":true,"observedBeforeExpiry":true
+                })).expect("valid TokenReview authority"),
+            },
             consume_context: VerifiedSpawnConsumeContext {
                 clock_id: "linux-boottime".to_owned(),
                 boot_id: "boot".to_owned(),
@@ -2168,12 +2184,14 @@ mod authority_tests {
             &keyring,
         )
         .expect("verify shared request");
-        let review = verify_service_account_token_review_authority(&json!({
-            "tokenSha256":"a".repeat(64),"audience":GENERATION_GRANT_TOKEN_AUDIENCE,
-            "podUid":"pod-1","namespace":"chaos-system","serviceAccountName":"stackd","containerName":"stackd",
-            "expiresAt":"2026-07-12T01:00:00Z","reviewUid":"review-1","reviewResourceVersion":"42",
-            "reviewedAt":"2026-07-12T00:00:00Z","validAtReview":true,"freshnessVerified":true,"observedBeforeExpiry":true
-        })).expect("valid TokenReview authority");
+        let review = VerifiedServiceAccountTokenReview {
+            authority: validate_service_account_token_review_authority_shape(&json!({
+                "tokenSha256":"a".repeat(64),"audience":GENERATION_GRANT_TOKEN_AUDIENCE,
+                "podUid":"pod-1","namespace":"chaos-system","serviceAccountName":"stackd","containerName":"stackd",
+                "expiresAt":"2026-07-12T01:00:00Z","reviewUid":"review-1","reviewResourceVersion":"42",
+                "reviewedAt":"2026-07-12T00:00:00Z","validAtReview":true,"freshnessVerified":true,"observedBeforeExpiry":true
+            })).expect("valid TokenReview authority"),
+        };
         let request = verify_grant_request(&request, &review).expect("shared request authority");
         let response = parse_signed_envelope(
             &std::fs::read(fixture_path(
@@ -2257,11 +2275,13 @@ mod authority_tests {
         consumed_held["receiveGateState"] = json!("Held");
         consumed_held["releasePosition"] = Value::Null;
         validate_credential_unseal_lifecycle(&consumed_held).expect("Consumed+Held ordering");
-        let mut authority = verify_token_request_response_authority(&json!({
-            "tokenResponseSha256":digest,"audience":EAD_TOKEN_AUDIENCE,"podUid":"pod-1",
-            "expiresAt":"2026-07-12T01:00:00Z","requestUid":"request-1","requestResourceVersion":"7"
-        }))
-        .expect("valid TokenRequest response authority");
+        let mut authority = VerifiedTokenRequestResponse {
+            authority: validate_token_request_response_authority_shape(&json!({
+                "tokenResponseSha256":digest,"audience":EAD_TOKEN_AUDIENCE,"podUid":"pod-1",
+                "expiresAt":"2026-07-12T01:00:00Z","requestUid":"request-1","requestResourceVersion":"7"
+            }))
+            .expect("valid TokenRequest response authority"),
+        };
         for invalid in [
             {
                 let mut value = lease.clone();
@@ -2710,8 +2730,11 @@ mod authority_tests {
             for mutation in &vector.mutations {
                 apply_authority_mutation(&mut review, mutation);
             }
-            let accepted = verify_service_account_token_review_authority(&review)
-                .and_then(|authority| verify_grant_request(&request, &authority).map(|_| ()))
+            let accepted = validate_service_account_token_review_authority_shape(&review)
+                .and_then(|authority| {
+                    let verified = VerifiedServiceAccountTokenReview { authority };
+                    verify_grant_request(&request, &verified).map(|_| ())
+                })
                 .is_ok();
             assert_eq!(accepted, vector.accepted, "{}", vector.name);
         }
@@ -2729,9 +2752,10 @@ mod authority_tests {
                     mutation,
                 );
             }
-            let accepted = verify_token_request_response_authority(&response)
+            let accepted = validate_token_request_response_authority_shape(&response)
                 .and_then(|authority| {
-                    verify_credential_unseal_lease(&lease, &authority).map(|_| ())
+                    let verified = VerifiedTokenRequestResponse { authority };
+                    verify_credential_unseal_lease(&lease, &verified).map(|_| ())
                 })
                 .is_ok();
             assert_eq!(accepted, vector.accepted, "{}", vector.name);
