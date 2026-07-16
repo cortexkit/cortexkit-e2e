@@ -112,7 +112,7 @@ export interface ArmAuthorizedFact extends FactBase { readonly kind: "ArmAuthori
 export interface InitialHandlerEnteredFact extends FactBase { readonly kind: "InitialHandlerEntered"; readonly arm: AimockArmReferences; readonly handlerRef: string; readonly handlerIncarnationRef: string; readonly clientRef: string; readonly processRef: string; readonly clientIncarnationRef: string; readonly clientBindingId: string; readonly providerIdentity: AimockProviderIdentity; }
 export interface ReleaseAuthorizedFact extends FactBase { readonly kind: "ReleaseAuthorized"; readonly command: AimockCommandRef; }
 export interface AbortAuthorizedFact extends FactBase { readonly kind: "AbortAuthorized"; readonly command: AimockCommandRef; }
-export interface CompleteAuthorizedAbortFact extends FactBase { readonly kind: "CompleteAuthorizedAbort"; readonly commandId: string; readonly proofRef: string; }
+export interface CompleteAuthorizedAbortFact extends FactBase { readonly kind: "CompleteAuthorizedAbort"; readonly commandId: string; }
 export interface OriginalHandlerReadyFact extends FactBase { readonly kind: "OriginalHandlerReady"; readonly attempt: 1; readonly handlerRef: string; readonly handlerIncarnationRef: string; readonly clientRef: string; readonly processRef: string; readonly clientIncarnationRef: string; readonly clientBindingId: string; readonly providerIdentity: AimockProviderIdentity; }
 export interface C12ReplacementReadyFact extends FactBase { readonly kind: "C12ReplacementReady"; readonly authorityEnvelopeRef: string; readonly authorityEnvelopeDigest: string; readonly expectedPriorPosition: AimockPosition; readonly clientBindingId: string; readonly oldAttempt: 1; readonly oldHandlerRef: string; readonly oldHandlerIncarnationRef: string; readonly oldClientRef: string; readonly oldProcessRef: string; readonly oldClientIncarnationRef: string; readonly oldDeathProofRef: string; readonly oldDeathProofDigest: string; readonly providerIdentity: AimockProviderIdentity; readonly replacementAttempt: 2; readonly handlerRef: string; readonly handlerIncarnationRef: string; readonly clientRef: string; readonly processRef: string; readonly clientIncarnationRef: string; }
 export interface ClientDeathFact extends FactBase { readonly kind: "ClientDeath"; readonly proof: AimockDeathProof; }
@@ -215,15 +215,15 @@ function factCheck(fact: AimockFact): void {
       exactFact(fact, ["command", "arm"]);
       validateArm(fact.arm, "arm fact"); validateCommand(fact.command, "command fact"); return;
     case "InitialHandlerEntered":
-      exactFact(fact, ["arm", "handlerRef", "handlerIncarnationRef", "clientRef", "processRef", "clientIncarnationRef", "clientBindingId", "processRef", "providerIdentity"]);
-      validateArm(fact.arm, "entry arm"); for (const value of [fact.handlerRef, fact.handlerIncarnationRef, fact.clientRef, fact.processRef, fact.clientIncarnationRef, fact.clientBindingId, fact.processRef]) ref(value, "entry identity"); validateProvider(fact.providerIdentity, "entry provider"); return;
+      exactFact(fact, ["arm", "handlerRef", "handlerIncarnationRef", "clientRef", "processRef", "clientIncarnationRef", "clientBindingId", "providerIdentity"]);
+      validateArm(fact.arm, "entry arm"); for (const value of [fact.handlerRef, fact.handlerIncarnationRef, fact.clientRef, fact.processRef, fact.clientIncarnationRef, fact.clientBindingId]) ref(value, "entry identity"); validateProvider(fact.providerIdentity, "entry provider"); return;
     case "ReleaseAuthorized":
     case "AbortAuthorized":
       exactFact(fact, ["command"]);
       validateCommand(fact.command, "command fact"); return;
     case "CompleteAuthorizedAbort":
-      exactFact(fact, ["commandId", "proofRef"]);
-      ref(fact.commandId, "abort command"); ref(fact.proofRef, "abort proof"); return;
+      exactFact(fact, ["commandId"]);
+      ref(fact.commandId, "abort command"); return;
     case "OriginalHandlerReady":
       exactFact(fact, ["attempt", "handlerRef", "handlerIncarnationRef", "clientRef", "processRef", "clientIncarnationRef", "clientBindingId", "providerIdentity"]);
       if (fact.attempt !== 1) throw new AimockReducerCorruptionError("OriginalHandlerReady attempt is not one"); for (const value of [fact.handlerRef, fact.handlerIncarnationRef, fact.clientRef, fact.processRef, fact.clientIncarnationRef, fact.clientBindingId]) ref(value, "ready identity"); validateProvider(fact.providerIdentity, "ready provider"); return;
@@ -242,6 +242,7 @@ function factCheck(fact: AimockFact): void {
 }
 function factDetail(fact: AimockFact): string | null { return fact.diagnosticDetail ?? null; }
 function recordId(snapshot: AimockSnapshot, fact: AimockFact, state: AimockState): string { return `aimock:${snapshot.actionId}:${snapshot.episode}:${snapshot.position.recordId}:${fact.factId}:${state}`; }
+function deathRecordFields(proof: AimockDeathProof): Record<string, unknown> { return { deathProof: proof, attempt: proof.attempt, handlerRef: proof.handlerRef, clientRef: proof.clientRef, processRef: proof.processRef, clientIncarnationRef: proof.clientIncarnationRef, handlerIncarnationRef: proof.handlerIncarnationRef, lockedProviderIdentityDigest: proof.lockedProviderIdentityDigest }; }
 function makeRecord(snapshot: AimockSnapshot, fact: AimockFact, state: AimockState, recordClass: AimockRecordClass, fields: Record<string, unknown>): AimockRecordIntent { const id = recordId(snapshot, fact, state); const record = cloneFrozen({ recordId: id, actionId: snapshot.actionId, episode: snapshot.episode, factId: fact.factId, state, ...fields }); return cloneFrozen({ recordId: id, recordClass, record, canonicalRecord: canonicalJson(record) }); }
 function draft(snapshot: AimockSnapshot, changes: Partial<Omit<AimockSnapshot, "position" | "attempts" | "delivery">> & { state: AimockState; attempts?: readonly AimockDraftAttempt[]; delivery?: AimockDraftDeliveryState }, position: AimockDraftPosition): AimockDraft {
   return cloneFrozen({ ...snapshot, ...changes, attempts: changes.attempts ?? snapshot.attempts, delivery: changes.delivery ?? snapshot.delivery, position });
@@ -333,7 +334,7 @@ function reduceArmed(snapshot: AimockSnapshot, fact: AimockFact): AimockReductio
   if (isClosure(fact)) {
     if (fact.kind === "ClientDeath" && (!deathMatches(snapshot, fact.proof) || fact.proof.attempt !== 0)) return rejected(snapshot, fact, "death target mismatch");
     const terminal = closure(fact, false);
-    return accepted(snapshot, fact, { ...snapshot, state: "Abandoned", terminal, diagnosticDetail: factDetail(fact) }, { terminal });
+    return accepted(snapshot, fact, { ...snapshot, state: "Abandoned", terminal, diagnosticDetail: factDetail(fact) }, fact.kind === "ClientDeath" ? { terminal, ...deathRecordFields(fact.proof) } : { terminal });
   }
   return rejected(snapshot, fact, "fact is not legal for Armed");
 }
@@ -352,14 +353,14 @@ function reduceHeld(snapshot: AimockSnapshot, fact: AimockFact): AimockReduction
       const pending = pendingPosition(snapshot, id, "Held");
       return cloneFrozen({
         nextDraft: draft(snapshot, { ...snapshot, state: "Held", attempts: closeAttempt(snapshot, fact.proof, pending, id) }, pending),
-        recordIntent: makeRecord(snapshot, fact, "Held", "episode", { attempt: 1, deathProof: fact.proof }),
+        recordIntent: makeRecord(snapshot, fact, "Held", "episode", { ...deathRecordFields(fact.proof) }),
         expectedPriorPosition: snapshot.position,
         effectIntent: { kind: "close-handler-attempt", attempt: 1 },
       });
     }
     const terminal = closure(fact, false);
     const pending = pendingPosition(snapshot, id, "Abandoned");
-    return accepted(snapshot, fact, { ...snapshot, state: "Abandoned", attempts: closeAttempt(snapshot, fact.proof, pending, id), terminal, diagnosticDetail: factDetail(fact) }, { terminal });
+    return accepted(snapshot, fact, { ...snapshot, state: "Abandoned", attempts: closeAttempt(snapshot, fact.proof, pending, id), terminal, diagnosticDetail: factDetail(fact) }, { terminal, ...deathRecordFields(fact.proof) }, { kind: "close-handler-attempt", attempt: 1 });
   }
   if (isClosure(fact)) {
     const terminal = closure(fact, false);
@@ -389,10 +390,10 @@ function reduceReleaseAuthorized(snapshot: AimockSnapshot, fact: AimockFact): Ai
     if (snapshot.deathPolicy === "c12") {
       const id = recordId(snapshot, fact, "ReleaseAuthorized");
       const pending = pendingPosition(snapshot, id, "ReleaseAuthorized");
-      return cloneFrozen({ nextDraft: draft(snapshot, { ...snapshot, state: "ReleaseAuthorized", attempts: closeAttempt(snapshot, fact.proof, pending, id) }, pending), recordIntent: makeRecord(snapshot, fact, "ReleaseAuthorized", "episode", { attempt: 1, deathProof: fact.proof }), expectedPriorPosition: snapshot.position, effectIntent: { kind: "close-handler-attempt", attempt: 1 } });
+      return cloneFrozen({ nextDraft: draft(snapshot, { ...snapshot, state: "ReleaseAuthorized", attempts: closeAttempt(snapshot, fact.proof, pending, id) }, pending), recordIntent: makeRecord(snapshot, fact, "ReleaseAuthorized", "episode", { ...deathRecordFields(fact.proof) }), expectedPriorPosition: snapshot.position, effectIntent: { kind: "close-handler-attempt", attempt: 1 } });
     }
     const terminal = closure(fact, false);
-    return accepted(snapshot, fact, { ...snapshot, state: "Abandoned", terminal }, { terminal });
+    const id = recordId(snapshot, fact, "Abandoned"); const pending = pendingPosition(snapshot, id, "Abandoned"); return accepted(snapshot, fact, { ...snapshot, state: "Abandoned", attempts: closeAttempt(snapshot, fact.proof, pending, id), terminal }, { terminal, ...deathRecordFields(fact.proof) }, { kind: "close-handler-attempt", attempt: 1 });
   }
   if (isClosure(fact)) {
     const terminal = closure(fact, false);
@@ -406,8 +407,17 @@ function reduceAbortAuthorized(snapshot: AimockSnapshot, fact: AimockFact): Aimo
     const terminal = { cause: "SignedAbortBeforeDelivery" as const, proofKind: "signed-abort" as const, proofRef: snapshot.commands.abort?.authorityRef ?? "" };
     return accepted(snapshot, fact, { ...snapshot, state: "Aborted", terminal }, { terminal });
   }
+  if (fact.kind === "ClientDeath") {
+    if (!deathMatches(snapshot, fact.proof)) return rejected(snapshot, fact, "death target mismatch");
+    const terminal = { cause: "SignedAbortBeforeDelivery" as const, proofKind: "signed-abort" as const, proofRef: snapshot.commands.abort?.authorityRef ?? "" };
+    if (fact.proof.attempt > 0) {
+      const id = recordId(snapshot, fact, "Aborted");
+      const pending = pendingPosition(snapshot, id, "Aborted");
+      return accepted(snapshot, fact, { ...snapshot, state: "Aborted", attempts: closeAttempt(snapshot, fact.proof, pending, id), terminal }, { terminal, ...deathRecordFields(fact.proof) }, { kind: "close-handler-attempt", attempt: fact.proof.attempt as 1 | 2 });
+    }
+    return accepted(snapshot, fact, { ...snapshot, state: "Aborted", terminal }, { terminal, ...deathRecordFields(fact.proof) });
+  }
   if (isClosure(fact)) {
-    if (fact.kind === "ClientDeath" && !deathMatches(snapshot, fact.proof)) return rejected(snapshot, fact, "death target mismatch");
     const terminal = { cause: "SignedAbortBeforeDelivery" as const, proofKind: "signed-abort" as const, proofRef: snapshot.commands.abort?.authorityRef ?? "" };
     return accepted(snapshot, fact, { ...snapshot, state: "Aborted", terminal }, { terminal });
   }
@@ -419,8 +429,14 @@ function reduceDeliveryStarted(snapshot: AimockSnapshot, fact: AimockFact): Aimo
     const terminal = { cause: "ResponseFlushed" as const, proofKind: "response-flush" as const, proofRef: fact.proofRef };
     return accepted(snapshot, fact, { ...snapshot, state: "Delivered", terminal }, { terminal });
   }
+  if (fact.kind === "ClientDeath") {
+    if (!deathMatches(snapshot, fact.proof) || fact.proof.attempt !== snapshot.delivery.attempt) return rejected(snapshot, fact, "death target mismatch");
+    const terminal = closure(fact, true);
+    const id = recordId(snapshot, fact, "DeliveryAmbiguous");
+    const pending = pendingPosition(snapshot, id, "DeliveryAmbiguous");
+    return accepted(snapshot, fact, { ...snapshot, state: "DeliveryAmbiguous", attempts: closeAttempt(snapshot, fact.proof, pending, id), terminal }, { terminal, ...deathRecordFields(fact.proof) }, { kind: "close-handler-attempt", attempt: fact.proof.attempt as 1 | 2 });
+  }
   if (isClosure(fact)) {
-    if (fact.kind === "ClientDeath" && (!deathMatches(snapshot, fact.proof) || fact.proof.attempt !== snapshot.delivery.attempt)) return rejected(snapshot, fact, "death target mismatch");
     const terminal = closure(fact, true);
     return accepted(snapshot, fact, { ...snapshot, state: "DeliveryAmbiguous", terminal }, { terminal });
   }
