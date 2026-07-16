@@ -2535,6 +2535,186 @@
       "expectedProduction": "rejected"
     },
     {
+      "name": "mandatory-position-u64-expectedPriorJournal-fileIdentity-device-0",
+      "goldenIndex": 1,
+      "artifact": "actionPayload",
+      "path": "expectedPriorJournal.fileIdentity.device",
+      "replacement": "-1",
+      "expectedParity": "rejected",
+      "expectedProduction": "rejected"
+    },
+    {
+      "name": "mandatory-position-u64-expectedPriorJournal-fileIdentity-inode-0",
+      "goldenIndex": 1,
+      "artifact": "actionPayload",
+      "path": "expectedPriorJournal.fileIdentity.inode",
+      "replacement": "-1",
+      "expectedParity": "rejected",
+      "expectedProduction": "rejected"
+    },
+    {
+      "name": "mandatory-position-u64-expectedPriorJournal-startOffset-0",
+      "goldenIndex": 1,
+      "artifact": "actionPayload",
+      "path": "expectedPriorJournal.startOffset",
+      "replacement": "-1",
+      "expectedParity": "rejected",
+      "expectedProduction": "rejected"
+    },
+    {
+      "name": "mandatory-position-u64-expectedPriorJournal-endOffset-0",
+      "goldenIndex": 1,
+      "artifact": "actionPayload",
+      "path": "expectedPriorJournal.endOffset",
+      "replacement": "-1",
+      "expectedParity": "rejected",
+      "expectedProduction": "rejected"
+    },
+    {
+      "name": "mandatory-position-u64-expectedPriorJournal-fileIdentity-device-1",
+      "goldenIndex": 1,
+      "artifact": "actionPayload",
+      "path": "expectedPriorJournal.fileIdentity.device",
+      "replacement": "+1",
+      "expectedParity": "rejected",
+      "expectedProduction": "rejected"
+    },
+    {
+      "name": "mandatory-position-u64-expectedPriorJournal-fileIdentity-inode-1",
+      "goldenIndex": 1,
+      "artifact": "actionPayload",
+      "path": "expectedPriorJournal.fileIdentity.inode",
+      "replacement": "+1",
+      "expectedParity": "rejected",
+      "expectedProduction": "rejected"
+    },
+    {
+      "name": "mandatory-position-u64-expectedPriorJournal-startOffset-1",
+      "goldenIndex": 1,
+      "artifact": "actionPayload",
+      "path": "expectedPriorJournal.startOffset",
+      "replacement": "+1",
+      "expectedParity": "rejected",
+      "expectedProduction": "rejected"
+    },
+    {
+      "name": "mandatory-position-u64-expectedPriorJournal-endOffset-1",
+      "goldenIndex": 1,
+      "artifact": "actionPayload",
+      "path": "expectedPriorJournal.endOffset",
+      "replacement": "+1",
+      "expectedParity": "rejected",
+      "expectedProduction": "rejected"
+    },
+    {
+      "name": "mandatory-position-u64-expectedPriorJournal-fileIdentity-device-2",
+      "goldenIndex": 1,
+      "artifact": "actionPayload",
+      "path": "expectedPriorJournal.fileIdentity.device",
+      "replacement": "01",
+      "expectedParity": "rejected",
+      "expectedProduction": "rejected"
+    },
+    {
+      "name": "mandatory-position-u64-expectedPriorJournal-fileIdentity-inode-2",
+      "goldenIndex": 1,
+      "artifact": "actionPayload",
+      "path": "expectedPriorJournal.fileIdentity.inode",
+      "replacement": "01",
+      "expectedParity": "rejected",
+      "expectedProduction": "rejected"
+    },
+    {
+      "name": "mandatory-position-u64-expectedPriorJournal-startOffset-2",
+      "goldenIndex": 1,
+      "artifact": "actionPayload",
+      "path": "expectedPriorJournal.startOffset",
+      "replacement": "01",
+      "expectedParity": "rejected",
+      "expectedProduction": "rejected"
+    },
+    {
+      "name": "mandatory-position-u64-expectedPriorJournal-endOffset-2",
+      "goldenIndex": 1,
+      "artifact": "actionPayload",
+      "path": "expectedPriorJournal.endOffset",
+      "replacement": "01",
+      "expectedParity": "rejected",
+      "expectedProduction": "rejected"
+    },
+    {
+      "name": "mandatory-position-u64-expectedPriorJournal-fileIdentity-device-3",
+      "goldenIndex": 1,
+      "artifact": "actionPayload",
+      "path": "expectedPriorJournal.fileIdentity.device",
+      "replacement": " 1",
+      "expectedParity": "rejected",
+      "expectedProduction": "rejected"
+    },
+    {
+      "name": "mandatory-position-u64-expectedPriorJournal-fileIdentity-inode-3",
+      "goldenIndex": 1,
+      "artifact": "actionPayload",
+      "path": "expectedPriorJournal.fileIdentity.inode",
+      "replacement": " 1",
+      "expectedParity": "rejected",
+      "expectedProduction": "rejected"
+    },
+    {
+      "name": "mandatory-position-u64-expectedPriorJournal-startOffset-3",
+      "goldenIndex": 1,
+      "artifact": "actionPayload",
+      "path": "expectedPriorJournal.startOffset",
+      "replacement": " 1",
+      "expectedParity": "rejected",
+      "expectedProduction": "rejected"
+    },
+    {
+      "name": "mandatory-position-u64-expectedPriorJournal-endOffset-3",
+      "goldenIndex": 1,
+      "artifact": "actionPayload",
+      "path": "expectedPriorJournal.endOffset",
+      "replacement": " 1",
+      "expectedParity": "rejected",
+      "expectedProduction": "rejected"
+    },
+    {
+      "name": "mandatory-position-u64-expectedPriorJournal-fileIdentity-device-4",
+      "goldenIndex": 1,
+      "artifact": "actionPayload",
+      "path": "expectedPriorJournal.fileIdentity.device",
+      "replacement": "18446744073709551616",
+      "expectedParity": "rejected",
+      "expectedProduction": "rejected"
+    },
+    {
+      "name": "mandatory-position-u64-expectedPriorJournal-fileIdentity-inode-4",
+      "goldenIndex": 1,
+      "artifact": "actionPayload",
+      "path": "expectedPriorJournal.fileIdentity.inode",
+      "replacement": "18446744073709551616",
+      "expectedParity": "rejected",
+      "expectedProduction": "rejected"
+    },
+    {
+      "name": "mandatory-position-u64-expectedPriorJournal-startOffset-4",
+      "goldenIndex": 1,
+      "artifact": "actionPayload",
+      "path": "expectedPriorJournal.startOffset",
+      "replacement": "18446744073709551616",
+      "expectedParity": "rejected",
+      "expectedProduction": "rejected"
+    },
+    {
+      "name": "mandatory-position-u64-expectedPriorJournal-endOffset-4",
+      "goldenIndex": 1,
+      "artifact": "actionPayload",
+      "path": "expectedPriorJournal.endOffset",
+      "replacement": "18446744073709551616",
+      "expectedParity": "rejected",
+      "expectedProduction": "rejected"
+    },
+    {
       "name": "mandatory-embedded-number-rawNumberMatcher-0",
       "goldenIndex": 0,
       "artifact": "rawNumberMatcher",

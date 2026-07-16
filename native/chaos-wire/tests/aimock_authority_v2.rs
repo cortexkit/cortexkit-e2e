@@ -877,7 +877,15 @@ fn shared_canonicalization_uses_utf16_code_unit_key_order() {
 #[test]
 fn every_shared_adverse_vector_has_declared_parity_outcome() {
     let corpus = corpus();
-    assert_eq!(corpus.adverse.len(), 333);
+    assert_eq!(corpus.adverse.len(), 353);
+    assert_eq!(
+        corpus
+            .adverse
+            .iter()
+            .filter(|vector| vector.name.starts_with("mandatory-position-u64-"))
+            .count(),
+        20
+    );
     for vector in &corpus.adverse {
         assert!(matches!(
             vector.expected_production.as_str(),

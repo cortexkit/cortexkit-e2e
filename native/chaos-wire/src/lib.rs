@@ -1428,6 +1428,14 @@ enum PayloadSchemaMode {
 }
 
 fn parse_u64_decimal(value: &str, field: &str) -> Result<u64, WireError> {
+    let canonical = !value.is_empty()
+        && value.bytes().all(|byte| byte.is_ascii_digit())
+        && (value == "0" || !value.starts_with('0'));
+    if !canonical {
+        return Err(WireError(format!(
+            "{field} must be an exact canonical unsigned decimal"
+        )));
+    }
     value
         .parse::<u64>()
         .map_err(|_| WireError(format!("{field} exceeds uint64")))
@@ -5191,6 +5199,24 @@ mod authority_tests {
             assert!(reject_noncanonical_json_numbers(bytes).is_err());
         }
         assert!(reject_noncanonical_json_numbers(br#"{"value":1}"#).is_ok());
+    }
+
+    #[test]
+    fn journal_u64_decimals_reject_normalizing_or_overflowing_forms() {
+        for value in ["-1", "+1", "01", " 1", "", "18446744073709551616"] {
+            assert!(
+                parse_u64_decimal(value, "journal position").is_err(),
+                "{value:?}"
+            );
+        }
+        assert_eq!(
+            parse_u64_decimal("0", "journal position").expect("canonical zero"),
+            0
+        );
+        assert_eq!(
+            parse_u64_decimal("18446744073709551615", "journal position").expect("u64 maximum"),
+            u64::MAX
+        );
     }
 
     #[test]

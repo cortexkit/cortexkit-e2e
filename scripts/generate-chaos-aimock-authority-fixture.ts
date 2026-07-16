@@ -318,6 +318,27 @@ function rawNumberMutationBytes(artifact: string, lexeme: string): Buffer {
   return canonicalBytes(control);
 }
 
+const malformedU64Decimals = ["-1", "+1", "01", " 1", "18446744073709551616"];
+const journalU64Paths = [
+  "expectedPriorJournal.fileIdentity.device",
+  "expectedPriorJournal.fileIdentity.inode",
+  "expectedPriorJournal.startOffset",
+  "expectedPriorJournal.endOffset",
+];
+for (const [formIndex, replacement] of malformedU64Decimals.entries()) {
+  for (const path of journalU64Paths) {
+    mandatoryCommandChainAdverse.push({
+      name: `mandatory-position-u64-${path.replaceAll(".", "-")}-${formIndex}`,
+      goldenIndex: 1,
+      artifact: "actionPayload",
+      path,
+      replacement,
+      expectedParity: "rejected",
+      expectedProduction: "rejected",
+    });
+  }
+}
+
 const rawNumberLexemes = ["0.0", "1e0", "-0", "9007199254740992", "9007199254740993", "-9007199254740992"];
 const rawNumberArtifacts = ["rawNumberMatcher", "rawNumberResponseScript", "rawNumberControl", "rawNumberBundle", "rawNumberCommandRecord", "rawNumberPersistedResult"];
 for (const [lexemeIndex, lexeme] of rawNumberLexemes.entries()) {
@@ -678,7 +699,7 @@ const removedNoOpProductionArtifacts = new Set([
 const priorAdverse = (fixture.adverse as Array<Record<string, unknown>>).filter((vector) => {
   const name = String(vector.name);
   const artifact = String(vector.artifact);
-  return !removedNoOpProductionArtifacts.has(artifact) && !name.startsWith("mandatory-arm-") && !name.startsWith("mandatory-command-chain-") && !name.startsWith("mandatory-embedded-number-") && name !== "mandatory-release-nonnull-spec" && name !== "mandatory-control-request-total-size-cap";
+  return !removedNoOpProductionArtifacts.has(artifact) && !name.startsWith("mandatory-arm-") && !name.startsWith("mandatory-command-chain-") && !name.startsWith("mandatory-embedded-number-") && !name.startsWith("mandatory-position-u64-") && name !== "mandatory-release-nonnull-spec" && name !== "mandatory-control-request-total-size-cap";
 });
 const utf16OrderingBytes = canonicalBytes({ "\uE000": 1, "😀": 2 });
 const output = {

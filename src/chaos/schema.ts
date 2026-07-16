@@ -1126,6 +1126,7 @@ function deepFreezePlain<T>(value: T): T {
 }
 
 function parseU64Decimal(value: string, field: string): bigint {
+  if (!/^(0|[1-9][0-9]*)$/.test(value)) throw new Error(`${field} must be an exact canonical unsigned decimal`);
   const parsed = BigInt(value);
   if (parsed > U64_MAX) throw new Error(`${field} exceeds uint64`);
   return parsed;

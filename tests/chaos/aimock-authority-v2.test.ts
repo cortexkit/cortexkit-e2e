@@ -428,8 +428,11 @@ describe("production chaos-aimock v2 authority foundation", () => {
   });
 
   test("every shared adverse vector has the declared parity outcome", () => {
-    expect(corpus.adverse.length).toBe(333);
+    expect(corpus.adverse.length).toBe(353);
     const names = corpus.adverse.map(vector => vector.name);
+    const malformedPositionVectors = corpus.adverse.filter(vector => vector.name.startsWith("mandatory-position-u64-"));
+    expect(malformedPositionVectors).toHaveLength(20);
+    expect([...new Set(malformedPositionVectors.map(vector => vector.replacement))].sort()).toEqual([" 1", "+1", "-1", "01", "18446744073709551616"].sort());
     for (const required of [
       "mandatory-command-chain-v1-record",
       "mandatory-command-chain-wrong-journal-id",
