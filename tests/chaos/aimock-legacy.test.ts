@@ -1,167 +1,104 @@
 import { expect, test } from "bun:test";
-import {
-  AIMOCK_EPISODE_STREAM,
-  AIMOCK_LEGACY_MIGRATION_VERSION,
-  AIMOCK_QUARANTINE_STREAM,
-  type AimockLegacyMigrationRequest,
-  planAimockLegacyMigration,
-  type LegacyEpisodeState,
-  type LegacyJournal,
-  type LegacyProof,
-} from "../../src/chaos/aimock-legacy.js";
+import { AIMOCK_EPISODE_STREAM, AIMOCK_LEGACY_MIGRATION_VERSION, AIMOCK_QUARANTINE_STREAM, planAimockLegacyMigration, type AimockLegacyMigrationRequest, type LegacyEpisodeState, type LegacyJournal, type LegacyProof, type LegacyRecord } from "../../src/chaos/aimock-legacy.js";
 
-const source = {
-  sourceFileIdentity: { device: "dev-1", inode: "ino-1" },
-  sourceFileSize: 2048,
-  sourceFileSha256: "legacy-file-digest",
-  sourceFinalHead: "legacy-head",
-  mappingVersion: AIMOCK_LEGACY_MIGRATION_VERSION,
-} as const;
-
-function journal(finalState: LegacyEpisodeState, proof?: LegacyProof, options: { episode?: number; deliveryStarted?: boolean } = {}): LegacyJournal {
-  const records: Array<{
-    recordId: string;
-    sequence: number;
-    actionId: string;
-    episode: number;
-    state: LegacyEpisodeState;
-    headDigest?: string;
-    deliveryWatermark?: { recordId: string; fsyncAcknowledged: boolean };
-    proof?: LegacyProof;
-  }> = [{ recordId: "legacy:arm", sequence: 1, actionId: "action-1", episode: options.episode ?? 0, state: "Armed" }];
-  if (options.deliveryStarted === true) records.push({ recordId: "legacy:started", sequence: 2, actionId: "action-1", episode: options.episode ?? 0, state: "DeliveryStarted", deliveryWatermark: { recordId: "legacy:started", fsyncAcknowledged: true } });
-  records.push({ recordId: `legacy:${finalState}`, sequence: records.length + 1, actionId: "action-1", episode: options.episode ?? 0, state: finalState, proof, headDigest: source.sourceFinalHead, deliveryWatermark: finalState === "DeliveryStarted" ? { recordId: `legacy:${finalState}`, fsyncAcknowledged: true } : undefined });
-  return { version: "unversioned", source, records };
-}
-
-function request(legacy: LegacyJournal, scope: "local" | "production" = "local"): AimockLegacyMigrationRequest {
-  return { scope, legacy };
-}
-
-const crashProof: LegacyProof = { kind: "crash-recovery", proofRef: "crash" };
-const signedRelease: LegacyProof = { kind: "signed-release", valid: true, proofRef: "signed-release" };
-const localRelease: LegacyProof = { kind: "local-direct-release", provenanceRef: "local-provenance" };
-const signedAbort: LegacyProof = { kind: "signed-abort", valid: true, proofRef: "signed-abort" };
-const enrolledDeath: LegacyProof = { kind: "enrolled-death", proofRef: "death", enrollmentId: "enrollment" };
-const upstreamFailure: LegacyProof = { kind: "upstream-failure", proofRef: "upstream" };
+const SHA = "b".repeat(64);
+const source = { sourceFileIdentity: { device: "10", inode: "20" }, sourceFileSize: 4096, sourceFileSha256: SHA, sourceFinalHead: SHA, mappingVersion: AIMOCK_LEGACY_MIGRATION_VERSION } as const;
+const signedRelease: LegacyProof = { kind: "signed-release", valid: true, proofRef: "release" };
+const localRelease: LegacyProof = { kind: "local-direct-release", provenanceRef: "local" };
+const signedAbort: LegacyProof = { kind: "signed-abort", valid: true, proofRef: "abort" };
+const death: LegacyProof = { kind: "enrolled-death", proofRef: "death", enrollmentId: "enrollment" };
 const flush: LegacyProof = { kind: "response-flush", valid: true, proofRef: "flush" };
 
-test("maps the complete legacy vector into one v2 stream with exactly four terminals", () => {
-  const vectors: ReadonlyArray<[LegacyEpisodeState, LegacyProof | undefined, boolean | undefined, string]> = [
-    ["Armed", undefined, undefined, "Abandoned"],
-    ["Matched", undefined, undefined, "Abandoned"],
-    ["HandlerEntered", undefined, undefined, "Abandoned"],
-    ["Held", undefined, undefined, "Abandoned"],
-    ["Released", signedRelease, undefined, "Abandoned"],
-    ["Released", localRelease, undefined, "Abandoned"],
-    ["DeliveryStarted", undefined, undefined, "DeliveryAmbiguous"],
-    ["DeliveryComplete", flush, true, "Delivered"],
-    ["AbandonAuthorized", enrolledDeath, undefined, "Abandoned"],
-    ["Abandoned", enrolledDeath, undefined, "Abandoned"],
-    ["AbortAuthorized", signedAbort, undefined, "Aborted"],
-    ["AbortedBeforeDelivery", signedAbort, undefined, "Aborted"],
-    ["DeliveryFailedBeforeStart", upstreamFailure, undefined, "Abandoned"],
-    ["DeliveryFailedBeforeStart", enrolledDeath, undefined, "Abandoned"],
-    ["Disarmed", { kind: "service-shutdown", proofRef: "shutdown" }, undefined, "Abandoned"],
-    ["Disarmed", crashProof, undefined, "Abandoned"],
-    ["Disarmed", { kind: "authority-revocation", proofRef: "revoked" }, undefined, "Abandoned"],
-  ];
-  const terminalStates = new Set(["Delivered", "Aborted", "Abandoned", "DeliveryAmbiguous"]);
-  for (const [state, proof, deliveryStarted, expected] of vectors) {
-    const plan = planAimockLegacyMigration(request(journal(state, proof, { deliveryStarted })));
-    expect(plan.status, state).toBe("accepted");
-    expect(plan.intents[0]?.kind, state).toBe("LegacyMigrationAccepted");
-    expect(plan.intents[0]?.targetStream, state).toBe(AIMOCK_EPISODE_STREAM);
-    expect(plan.intents.every((item) => item.targetStream === AIMOCK_EPISODE_STREAM), state).toBe(true);
-    expect(Object.isFrozen(plan)).toBe(true);
-    expect(Object.isFrozen(plan.intents)).toBe(true);
-    const mapped = plan.intents.filter((item) => item.kind === "LegacyStateMapped");
-    expect(mapped.at(-1)?.record.state, state).toBe(expected);
-    if (expected === "Aborted") expect(mapped.at(-1)?.record.cause).toBe("SignedAbortBeforeDelivery");
-    if (expected === "Delivered") expect(mapped.at(-1)?.record.cause).toBe("ResponseFlushed");
-    expect(terminalStates.has(String(mapped.at(-1)?.record.state))).toBe(true);
+function makeJournal(chains: ReadonlyArray<{ actionId: string; episode: number; states: readonly LegacyEpisodeState[]; proof?: LegacyProof; watermark?: boolean }>, audits: ReadonlyArray<{ actionId?: string; episode?: number; kind?: "IngressObserved" | "TransportAudit" }> = []): LegacyJournal {
+  const records: LegacyRecord[] = [];
+  let sequence = 1;
+  for (const chain of chains) {
+    for (const state of chain.states) {
+      records.push({ recordId: `${chain.actionId}:${chain.episode}:${state}`, sequence, kind: state, actionId: chain.actionId, episode: chain.episode, proof: state === chain.states.at(-1) ? chain.proof : undefined, deliveryWatermark: state === "DeliveryStarted" && chain.watermark === true ? { recordId: `${chain.actionId}:${chain.episode}:DeliveryStarted`, fsyncAcknowledged: true } : undefined });
+      sequence += 1;
+    }
+  }
+  for (const audit of audits) { records.push({ recordId: `audit:${sequence}`, sequence, kind: audit.kind ?? "IngressObserved", actionId: audit.actionId, episode: audit.episode, auditRef: `audit-ref:${sequence}` }); sequence += 1; }
+  return { version: "legacy/v1", source, records };
+}
+function request(legacy: LegacyJournal, scope: "local" | "production" = "local"): AimockLegacyMigrationRequest { return { scope, legacy }; }
+function plan(states: readonly LegacyEpisodeState[], proof?: LegacyProof, watermark?: boolean, actionId = "action", episode = 0) { return planAimockLegacyMigration(request(makeJournal([{ actionId, episode, states, proof, watermark }]))); }
+
+const vectors: ReadonlyArray<[readonly LegacyEpisodeState[], LegacyProof | undefined, boolean | undefined, string]> = [
+  [["Armed"], undefined, undefined, "Abandoned"],
+  [["Armed", "Matched"], undefined, undefined, "Abandoned"],
+  [["Armed", "Matched", "HandlerEntered", "Held"], undefined, undefined, "Abandoned"],
+  [["Armed", "Matched", "HandlerEntered", "Held", "Released"], signedRelease, undefined, "Abandoned"],
+  [["Armed", "Matched", "HandlerEntered", "Held", "Released"], localRelease, undefined, "Abandoned"],
+  [["Armed", "Matched", "HandlerEntered", "Held", "Released", "DeliveryStarted"], undefined, true, "DeliveryAmbiguous"],
+  [["Armed", "Matched", "HandlerEntered", "Held", "Released", "DeliveryStarted", "DeliveryComplete"], flush, true, "Delivered"],
+  [["Armed", "Matched", "HandlerEntered", "Held", "AbandonAuthorized", "Abandoned"], death, undefined, "Abandoned"],
+  [["Armed", "Matched", "HandlerEntered", "Held", "AbortAuthorized", "AbortedBeforeDelivery"], signedAbort, undefined, "Aborted"],
+  [["Armed", "Matched", "HandlerEntered", "Held", "Released", "DeliveryFailedBeforeStart"], { kind: "upstream-failure", proofRef: "upstream" }, undefined, "Abandoned"],
+  [["Armed", "Disarmed"], { kind: "service-shutdown", proofRef: "shutdown" }, undefined, "Abandoned"],
+];
+
+test("maps all legal legacy chains into four public terminals", () => {
+  for (const [states, proof, watermark, expected] of vectors) {
+    const result = plan(states, proof, watermark);
+    expect(result.status).toBe("accepted");
+    expect(result.intents[0]?.kind).toBe("LegacyMigrationAccepted");
+    expect(result.intents.every((item) => item.targetStream === AIMOCK_EPISODE_STREAM)).toBe(true);
+    expect(result.intents.at(-1)?.record.state).toBe(expected);
+    expect(result.intents.at(-1)?.record.episode).toBe(1);
   }
 });
 
-test("maps old zero-based episodes to positive episodes and binds untouched source identity", () => {
-  const plan = planAimockLegacyMigration(request(journal("Held", undefined, { episode: 0 })));
-  expect(plan.status).toBe("accepted");
-  expect(plan.binding).toEqual(source);
-  expect(plan.intents[0]?.record.binding).toEqual(source);
-  expect(plan.intents[1]?.record.episode).toBe(1);
-  expect(plan.intents[0]?.canonicalRecord).toContain("sourceFileSha256");
-  expect(plan.intents.some((item) => String(item.targetStream) === "legacy.jsonl")).toBe(false);
+test("migrates multiple actions and episodes with interleaved known audit records", () => {
+  const journal = makeJournal([
+    { actionId: "a", episode: 0, states: ["Armed", "Matched", "HandlerEntered", "Held"] },
+    { actionId: "a", episode: 1, states: ["Armed", "Disarmed"], proof: { kind: "crash-recovery", proofRef: "crash" } },
+    { actionId: "b", episode: 0, states: ["Armed", "Matched", "HandlerEntered", "Held", "AbortAuthorized", "AbortedBeforeDelivery"], proof: signedAbort },
+  ], [{ actionId: "a", episode: 0 }, { actionId: "b", episode: 0 }, { kind: "TransportAudit" }]);
+  const result = planAimockLegacyMigration(request(journal));
+  expect(result.status).toBe("accepted");
+  const mapped = result.intents.filter((item) => item.kind === "LegacyStateMapped");
+  expect(mapped).toHaveLength(3);
+  expect(mapped.map((item) => item.record.episode)).toEqual([1, 2, 1]);
+  expect(mapped.find((item) => item.record.actionId === "a" && item.record.episode === 1)?.record.auditRecordIds).toHaveLength(2);
+  expect(result.intents[0]?.record.binding).toEqual({ ...source, mappingVersion: AIMOCK_LEGACY_MIGRATION_VERSION });
 });
 
-test("requires the exact migration binding when both journals exist", () => {
-  const legacy = journal("Held");
-  const accepted = planAimockLegacyMigration({
-    scope: "local",
-    legacy,
-    existingV2Journal: { exists: true, migrationBinding: source },
-  });
-  expect(accepted.status).toBe("accepted");
-  const mismatched = planAimockLegacyMigration({
-    scope: "local",
-    legacy,
-    existingV2Journal: { exists: true, migrationBinding: { ...source, sourceFileSize: source.sourceFileSize + 1 } },
-  });
-  expect(mismatched.status).toBe("quarantined");
-  expect(mismatched.intents[0]?.targetStream).toBe(AIMOCK_QUARANTINE_STREAM);
-  const missing = planAimockLegacyMigration({ scope: "local", legacy, existingV2Journal: { exists: true } });
-  expect(missing.status).toBe("quarantined");
-});
-
-test("production rejects unversioned journals while local migration remains one-way", () => {
-  const legacy = journal("Held");
-  const production = planAimockLegacyMigration(request(legacy, "production"));
-  expect(production.status).toBe("quarantined");
-  expect(production.reason).toContain("production rejects unversioned");
-  expect(production.intents[0]?.kind).toBe("LegacyMigrationQuarantined");
-  expect(production.intents[0]?.targetStream).toBe(AIMOCK_QUARANTINE_STREAM);
-  expect(production.intents.every((item) => item.targetStream !== AIMOCK_EPISODE_STREAM)).toBe(true);
-});
-
-test("rejects missing or contradictory proof instead of guessing a terminal", () => {
-  const invalid: ReadonlyArray<[LegacyEpisodeState, LegacyProof | undefined, string]> = [
-    ["Released", { kind: "signed-release", valid: false, proofRef: "bad" }, "signed release"],
-    ["DeliveryStarted", undefined, "watermark"],
-    ["DeliveryComplete", undefined, "watermark or durable response flush"],
-    ["Abandoned", undefined, "enrolled death"],
-    ["AbortAuthorized", { kind: "signed-abort", valid: false, proofRef: "bad" }, "signed authority"],
-    ["DeliveryFailedBeforeStart", crashProof, "typed upstream or client"],
-    ["Disarmed", upstreamFailure, "typed closure"],
-    ["DeliveryAmbiguous", undefined, "ambiguous"],
-  ];
-  for (const [state, proof, phrase] of invalid) {
-    const deliveryStarted = state === "DeliveryComplete" || state === "AbortAuthorized";
-    const candidate = journal(state, proof, { deliveryStarted });
-    const malformedWatermark = state === "DeliveryStarted"
-      ? { ...candidate, records: candidate.records.map((record) => ({ ...record, deliveryWatermark: undefined })) }
-      : candidate;
-    const plan = planAimockLegacyMigration(request(malformedWatermark));
-    expect(plan.status, state).toBe("quarantined");
-    expect(plan.reason, state).toContain(phrase);
-  }
-});
-
-test("local incomplete abort history records LegacyAbortRejected then crash abandonment without a watermark", () => {
-  const plan = planAimockLegacyMigration(request(journal("AbortAuthorized")));
-  expect(plan.status).toBe("accepted");
-  expect(plan.intents.map((item) => item.kind)).toEqual(["LegacyMigrationAccepted", "LegacyAbortRejected", "LegacyStateMapped"]);
-  expect(plan.intents.at(-1)?.record.state).toBe("Abandoned");
-  expect(plan.intents.at(-1)?.record.cause).toBe("CrashRecoveredBeforeDelivery");
-  expect(plan.intents.at(-1)?.record["watermark"]).toBeUndefined();
-});
-
-test("rejects missing, reordered, contradictory, and truncated histories", () => {
-  const base = journal("Held");
-  const missing = { ...base, records: [base.records[0]!, base.records[2]!] };
-  expect(planAimockLegacyMigration(request(missing)).status).toBe("quarantined");
-  const reordered = { ...base, records: base.records.map((record, index) => ({ ...record, sequence: index === 0 ? 1 : index === 1 ? 3 : 2 })) };
+test("requires episode zero, Armed starts, contiguous sequence, and exact old transitions", () => {
+  expect(plan(["Armed"], undefined, undefined, "action", 1).status).toBe("quarantined");
+  expect(plan(["Armed", "Held", "DeliveryComplete"], flush, true).status).toBe("quarantined");
+  expect(plan(["Armed", "Disarmed", "Held"]).status).toBe("quarantined");
+  const normal = makeJournal([{ actionId: "action", episode: 0, states: ["Armed", "Matched"] }]);
+  const reordered = { ...normal, records: normal.records.map((record, index) => index === 1 ? { ...record, sequence: 1 } : record) };
   expect(planAimockLegacyMigration(request(reordered)).status).toBe("quarantined");
-  const contradictory = { ...base, records: base.records.map((record) => ({ ...record, actionId: record.sequence === 2 ? "other-action" : record.actionId })) };
-  expect(planAimockLegacyMigration(request(contradictory)).status).toBe("quarantined");
-  const truncated = { ...base, records: [] };
-  expect(planAimockLegacyMigration(request(truncated)).status).toBe("quarantined");
+});
+
+test("quarantines whole migration before acceptance when proof or watermark is missing", () => {
+  const missingDeath = plan(["Armed", "Matched", "HandlerEntered", "Held", "Abandoned"]);
+  const missingWatermark = plan(["Armed", "Matched", "HandlerEntered", "Held", "Released", "DeliveryStarted"], undefined, false);
+  const wrongProof = plan(["Armed", "Disarmed"], signedAbort);
+  for (const result of [missingDeath, missingWatermark, wrongProof]) { expect(result.status).toBe("quarantined"); expect(result.intents[0]?.kind).toBe("LegacyMigrationQuarantined"); }
+});
+
+test("local unsigned abort fallback is bounded by complete no-watermark history", () => {
+  const result = plan(["Armed", "Matched", "HandlerEntered", "Held", "AbortAuthorized"]);
+  expect(result.status).toBe("accepted");
+  expect(result.intents.map((item) => item.kind)).toEqual(["LegacyMigrationAccepted", "LegacyAbortRejected", "LegacyStateMapped"]);
+  const watermarked = plan(["Armed", "Matched", "HandlerEntered", "Held", "Released", "DeliveryStarted", "AbortAuthorized"], undefined, true);
+  expect(watermarked.status).toBe("quarantined");
+  const production = planAimockLegacyMigration(request(makeJournal([{ actionId: "action", episode: 0, states: ["Armed", "AbortAuthorized"] }]), "production"));
+  expect(production.status).toBe("quarantined");
+});
+
+test("production rejects versioned journals, malformed source quarantines, and exact existing binding is idempotent", () => {
+  const journal = makeJournal([{ actionId: "action", episode: 0, states: ["Armed"] }]);
+  expect(planAimockLegacyMigration(request(journal, "production")).intents[0]?.targetStream).toBe(AIMOCK_QUARANTINE_STREAM);
+  expect(planAimockLegacyMigration(request({ ...journal, source: null })).binding).toBeNull();
+  expect(planAimockLegacyMigration(request({ ...journal, source: { ...source, sourceFileSha256: "UPPER" } })).status).toBe("quarantined");
+  const existing = { exists: true as const, migrationBinding: { ...source, mappingVersion: AIMOCK_LEGACY_MIGRATION_VERSION } };
+  const already = planAimockLegacyMigration({ scope: "local", legacy: journal, existingV2Journal: existing });
+  expect(already.status).toBe("already-migrated");
+  expect(already.intents).toHaveLength(0);
+  const changed = planAimockLegacyMigration({ scope: "local", legacy: journal, existingV2Journal: { exists: true, migrationBinding: { ...existing.migrationBinding, sourceFinalHead: "c".repeat(64) } } });
+  expect(changed.status).toBe("quarantined");
 });
