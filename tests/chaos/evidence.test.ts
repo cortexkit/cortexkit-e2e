@@ -179,9 +179,9 @@ function writeCrossSourceSources(specimen: ChaosEvidence, proof: "valid" | "reve
 
   if (proof !== "none") {
     const causal = specimen.openSourceJournal("causal");
-    const before = position("runtime", death);
-    const after = position("terminal", settled);
-    if (proof === "spliced") before.ordinal = death.seq + 1;
+    const before = position("runtime", death.record);
+    const after = position("terminal", settled.record);
+    if (proof === "spliced") before.ordinal = death.record.seq + 1;
     causal.append("CausalOrder", {
       orderingId: "death-before-terminal",
       before: proof === "reversed" ? after : before,

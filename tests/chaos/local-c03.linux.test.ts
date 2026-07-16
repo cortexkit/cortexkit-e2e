@@ -88,7 +88,7 @@ const available = enabled && required.every(binExists);
 const budgetMs = 120_000;
 
 function recordProcess(journal: DurableJournal, role: string, identity: ProcessIdentity): JournalRecord {
-  return journal.append("ProcessSnapshot", { role, identity });
+  return journal.append("ProcessSnapshot", { role, identity }).record;
 }
 
 function causalPosition(sourceId: string, record: JournalRecord): JsonRecord {

@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -11,19 +11,45 @@ import {
   readFileSync,
   readSync,
   renameSync,
-  unlinkSync,
   writeSync,
 } from "node:fs";
 import type { BigIntStats } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
+
+import { dlopen, FFIType, read, type Pointer } from "bun:ffi";
 
 export type JsonRecord = Record<string, unknown>;
 
 export interface JournalRecord extends JsonRecord {
-  seq: number;
-  at: string;
-  kind: string;
+  readonly seq: number;
+  readonly at: string;
+  readonly kind: string;
+}
+
+export interface JournalFileIdentity {
+  /** Canonical unsigned decimal device identifier from fstat(2). */
+  readonly device: string;
+  /** Canonical unsigned decimal inode identifier from fstat(2). */
+  readonly inode: string;
+}
+
+export interface DurableJournalPosition {
+  readonly fileIdentity: JournalFileIdentity;
+  readonly sequence: number;
+  /** Inclusive byte offset of the committed frame. */
+  readonly startOffset: number;
+  /** Exclusive byte offset immediately after the committed frame. */
+  readonly endOffset: number;
+  /** SHA-256 of the exact framed bytes, including the trailing newline. */
+  readonly frameDigest: string;
+  /** Integrity-chain digest committed inside the frame. */
+  readonly headDigest: string;
+  readonly framedLength: number;
+}
+
+export interface DurableJournalAppendResult {
+  readonly record: JournalRecord;
+  readonly position: DurableJournalPosition;
 }
 
 /** Reviewed hard limits keep corrupt or hostile journals from exhausting the harness. */
@@ -34,8 +60,9 @@ const FRAME_KEY = "_journal";
 const FORMAT_KEY = "_journalFormat";
 const FRAME_VERSION = 1;
 const GENESIS_HASH = "0".repeat(64);
-const LOCK_ROOT = join(tmpdir(), "cortexkit-durable-journal-locks");
-const ACTIVE_JOURNALS = new Set<string>();
+const LOCK_EX = 2;
+const LOCK_NB = 4;
+const EINTR = 4;
 
 type WriteOperation = (fd: number, bytes: Uint8Array, offset: number, length: number) => number;
 type SyncOperation = (fd: number) => void;
@@ -62,17 +89,18 @@ interface ReadResult {
   size: number;
 }
 
-interface Ownership {
-  key: string;
-  lockPath: string;
-  token: string;
+interface OpenReadResult extends ReadResult {
+  metadata: BigIntStats;
 }
 
-interface LockOwner {
-  version: 1;
-  pid: number;
-  token: string;
-  path: string;
+interface StableJournalBytes {
+  bytes: Buffer;
+  metadata: BigIntStats;
+}
+
+interface PosixLocking {
+  flock(fd: number, operation: number): number;
+  errno(): number;
 }
 
 export class DurableJournalCorruptionError extends Error {
@@ -115,6 +143,17 @@ function writeAll(fd: number, bytes: Uint8Array, write: WriteOperation = writeSy
     }
     offset += written;
   }
+}
+
+function readExact(fd: number, length: number, position: number): Buffer {
+  const bytes = Buffer.alloc(length);
+  let offset = 0;
+  while (offset < length) {
+    const count = readSync(fd, bytes, offset, length - offset, position + offset);
+    if (count <= 0) throw new Error("durable read did not return the expected committed bytes");
+    offset += count;
+  }
+  return bytes;
 }
 
 function syncDirectory(path: string): void {
@@ -174,123 +213,81 @@ export function writeDurableJson(path: string, value: unknown): void {
   writeDurableBytes(path, Buffer.from(`${JSON.stringify(value, null, 2)}\n`));
 }
 
-function ensureLockRoot(): void {
-  mkdirSync(LOCK_ROOT, { recursive: true, mode: 0o700 });
-  const root = lstatSync(LOCK_ROOT);
-  const wrongOwner = typeof process.getuid === "function" && root.uid !== process.getuid();
-  if (root.isSymbolicLink() || !root.isDirectory() || wrongOwner || (root.mode & 0o077) !== 0) {
-    throw new Error(`durable journal lock root is not a private real directory: ${LOCK_ROOT}`);
-  }
+let locking: PosixLocking | undefined;
+
+function unsupportedPlatform(): Error {
+  return new Error(`DurableJournal requires POSIX flock ownership on Linux or macOS, got ${process.platform}`);
 }
 
-function readLockOwner(lockPath: string, expectedPath: string): LockOwner | undefined {
-  let fd: number | undefined;
-  try {
-    fd = openSync(lockPath, constants.O_RDONLY | constants.O_NOFOLLOW);
-    const before = fstatSync(fd, { bigint: true });
-    const wrongOwner = typeof process.getuid === "function" && before.uid !== BigInt(process.getuid());
-    if (
-      !before.isFile() ||
-      before.nlink !== 1n ||
-      wrongOwner ||
-      (before.mode & 0o077n) !== 0n ||
-      before.size <= 0n ||
-      before.size > 4_096n
-    ) return undefined;
-    const bytes = Buffer.alloc(Number(before.size));
-    let offset = 0;
-    while (offset < bytes.byteLength) {
-      const count = readSync(fd, bytes, offset, bytes.byteLength - offset, offset);
-      if (count === 0) return undefined;
-      offset += count;
+function linuxLocking(): PosixLocking {
+  const libraries = process.arch === "arm64"
+    ? ["libc.so.6", "libc.musl-aarch64.so.1"]
+    : ["libc.so.6", "libc.musl-x86_64.so.1"];
+  let failure: unknown;
+  for (const library of libraries) {
+    try {
+      const handle = dlopen(library, {
+        flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+        __errno_location: { args: [], returns: FFIType.ptr },
+      });
+      return {
+        flock: (fd, operation) => handle.symbols.flock(fd, operation),
+        errno: () => read.i32(handle.symbols.__errno_location() as Pointer, 0),
+      };
+    } catch (error) {
+      failure = error;
     }
-    const after = fstatSync(fd, { bigint: true });
-    if (
-      before.dev !== after.dev ||
-      before.ino !== after.ino ||
-      before.mode !== after.mode ||
-      before.nlink !== after.nlink ||
-      before.size !== after.size ||
-      before.mtimeNs !== after.mtimeNs ||
-      before.ctimeNs !== after.ctimeNs
-    ) {
-      return undefined;
-    }
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    const parsed = JSON.parse(text) as unknown;
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed) || JSON.stringify(parsed) !== text) {
-      return undefined;
-    }
-    const owner = parsed as Record<string, unknown>;
-    if (
-      Object.keys(owner).sort().join(",") !== "path,pid,token,version" ||
-      owner.version !== 1 ||
-      !Number.isSafeInteger(owner.pid) ||
-      (owner.pid as number) <= 0 ||
-      (owner.pid as number) > 2_147_483_647 ||
-      owner.path !== expectedPath ||
-      typeof owner.token !== "string" ||
-      !new RegExp(`^${String(owner.pid)}-[a-f0-9]{32}$`).test(owner.token)
-    ) {
-      return undefined;
-    }
-    return owner as unknown as LockOwner;
-  } catch {
-    return undefined;
-  } finally {
-    if (fd !== undefined) closeSync(fd);
   }
+  throw new Error("DurableJournal could not load Linux libc flock(2)", { cause: failure });
 }
 
-function acquireOwnership(path: string): Ownership {
-  const key = resolve(path);
-  if (ACTIVE_JOURNALS.has(key)) throw new DurableJournalOwnershipError(path);
-  ensureLockRoot();
-  const lockPath = join(LOCK_ROOT, `${sha256(key)}.lock`);
-
-  const token = `${process.pid}-${randomBytes(16).toString("hex")}`;
-  let fd: number | undefined;
+function darwinLocking(): PosixLocking {
   try {
-    fd = openSync(
-      lockPath,
-      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-      0o600,
-    );
-    const owner: LockOwner = { version: 1, pid: process.pid, token, path: key };
-    writeAll(fd, Buffer.from(JSON.stringify(owner)));
-    fsyncSync(fd);
-    closeSync(fd);
-    fd = undefined;
-    ensureLockRoot();
-    ACTIVE_JOURNALS.add(key);
-    return { key, lockPath, token };
+    const handle = dlopen("/usr/lib/libSystem.B.dylib", {
+      flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+      __error: { args: [], returns: FFIType.ptr },
+    });
+    return {
+      flock: (fd, operation) => handle.symbols.flock(fd, operation),
+      errno: () => read.i32(handle.symbols.__error() as Pointer, 0),
+    };
   } catch (error) {
-    if (fd !== undefined) {
-      closeSync(fd);
-      try {
-        unlinkSync(lockPath);
-      } catch {
-        // A malformed ownership file remains fail-closed if cleanup cannot remove it.
-      }
-    }
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-      readLockOwner(lockPath, key);
-      throw new DurableJournalOwnershipError(path);
-    }
-    throw error;
+    throw new Error("DurableJournal could not load macOS flock(2)", { cause: error });
   }
 }
 
-function releaseOwnership(ownership: Ownership): void {
-  ACTIVE_JOURNALS.delete(ownership.key);
-  ensureLockRoot();
-  const owner = readLockOwner(ownership.lockPath, ownership.key);
-  if (owner?.token !== ownership.token) return;
-  try {
-    unlinkSync(ownership.lockPath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+function posixLocking(): PosixLocking {
+  if (locking !== undefined) return locking;
+  if (process.platform === "linux") locking = linuxLocking();
+  else if (process.platform === "darwin") locking = darwinLocking();
+  else throw unsupportedPlatform();
+  return locking;
+}
+
+function closeOnExecFlag(): number {
+  if (process.platform === "linux") return 0x8_0000;
+  if (process.platform === "darwin") return 0x100_0000;
+  throw unsupportedPlatform();
+}
+
+function acquireKernelOwnership(fd: number, path: string): void {
+  const kernel = posixLocking();
+  for (;;) {
+    if (kernel.flock(fd, LOCK_EX | LOCK_NB) === 0) return;
+    const errno = kernel.errno();
+    if (errno === EINTR) continue;
+    const busy = process.platform === "linux" ? errno === 11 : errno === 35;
+    if (busy) throw new DurableJournalOwnershipError(path);
+    throw new Error(`flock(LOCK_EX | LOCK_NB) failed for durable journal ${path} with errno ${errno}`);
   }
+}
+
+function deepFreezeJson<T>(value: T): T {
+  if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
+    for (const child of Object.values(value)) deepFreezeJson(child);
+    Object.freeze(value);
+  }
+  return value;
 }
 
 function corruption(path: string, reason: string, recordNumber?: number, cause?: unknown): DurableJournalCorruptionError {
@@ -450,15 +447,32 @@ function metadataChanged(before: BigIntStats, after: BigIntStats): boolean {
   );
 }
 
+function validateJournalMetadata(path: string, metadata: BigIntStats): void {
+  if (!metadata.isFile()) throw corruption(path, "journal is not a regular file");
+  if (metadata.nlink !== 1n) throw corruption(path, "journal must have exactly one hard link");
+}
+
+function assertJournalPathBinding(path: string, expected: BigIntStats): void {
+  let current: BigIntStats;
+  try {
+    current = lstatSync(path, { bigint: true });
+  } catch (error) {
+    throw corruption(path, "journal path no longer resolves to the opened file", undefined, error);
+  }
+  validateJournalMetadata(path, current);
+  if (current.isSymbolicLink() || metadataChanged(expected, current)) {
+    throw corruption(path, "journal path no longer resolves to the opened file");
+  }
+}
+
 function readStableJournalBytes(
   fd: number,
   path: string,
   options: DurableJournalDecodeOptions,
-): Buffer {
+): StableJournalBytes {
   const maxJournalBytes = positiveLimit(options.maxJournalBytes, MAX_DURABLE_JOURNAL_BYTES, "maxJournalBytes");
   const before = fstatSync(fd, { bigint: true });
-  if (!before.isFile()) throw corruption(path, "journal is not a regular file");
-  if (before.nlink !== 1n) throw corruption(path, "journal must have exactly one hard link");
+  validateJournalMetadata(path, before);
   if (before.size > BigInt(maxJournalBytes)) throw corruption(path, `journal exceeds ${maxJournalBytes} bytes`);
 
   const bytes = Buffer.alloc(Number(before.size));
@@ -469,51 +483,29 @@ function readStableJournalBytes(
     offset += count;
   }
   const after = fstatSync(fd, { bigint: true });
-  if (!after.isFile() || after.nlink !== 1n || metadataChanged(before, after)) {
-    throw corruption(path, "journal changed while being read");
-  }
-  return bytes;
+  validateJournalMetadata(path, after);
+  if (metadataChanged(before, after)) throw corruption(path, "journal changed while being read");
+  return { bytes, metadata: after };
 }
 
-function validatedHeadHash(bytes: Buffer): string {
-  if (bytes.byteLength === 0) return GENESIS_HASH;
-  const lastStart = bytes.lastIndexOf(0x0a, bytes.byteLength - 2) + 1;
-  const lastLine = bytes.subarray(lastStart, bytes.byteLength - 1);
-  const last = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(lastLine)) as Record<string, unknown>;
-  const frame = last[FRAME_KEY] as JournalFrame | undefined;
-  if (frame) return frame.checksum;
-
-  let headHash = GENESIS_HASH;
-  let lineStart = 0;
-  for (let offset = 0; offset < bytes.byteLength; offset += 1) {
-    if (bytes[offset] !== 0x0a) continue;
-    headHash = legacyHead(headHash, bytes.subarray(lineStart, offset));
-    lineStart = offset + 1;
-  }
-  return headHash;
-}
-
-function readJournalFromFd(fd: number, path: string, options: DurableJournalDecodeOptions = {}): ReadResult {
-  const bytes = readStableJournalBytes(fd, path, options);
-  const records = decodeDurableJournalBytes(bytes, path, options);
-  return { records, headHash: validatedHeadHash(bytes), size: bytes.byteLength };
+function readJournalFromFd(
+  fd: number,
+  path: string,
+  options: DurableJournalDecodeOptions = {},
+): OpenReadResult {
+  const stable = readStableJournalBytes(fd, path, options);
+  const decoded = decodeJournalBytes(stable.bytes, path, options);
+  return { ...decoded, metadata: stable.metadata };
 }
 
 function openJournalForAppend(path: string): number {
-  const baseFlags = constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      return openSync(path, baseFlags | constants.O_EXCL, 0o600);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      try {
-        return openSync(path, baseFlags, 0o600);
-      } catch (openError) {
-        if ((openError as NodeJS.ErrnoException).code !== "ENOENT") throw openError;
-      }
-    }
-  }
-  throw new Error(`journal path did not remain stable while opening: ${path}`);
+  const flags =
+    constants.O_RDWR |
+    constants.O_APPEND |
+    constants.O_CREAT |
+    constants.O_NOFOLLOW |
+    closeOnExecFlag();
+  return openSync(path, flags, 0o600);
 }
 
 function readJournalPath(path: string, options: DurableJournalDecodeOptions = {}): JournalRecord[] {
@@ -525,18 +517,17 @@ function readJournalPath(path: string, options: DurableJournalDecodeOptions = {}
     throw error;
   }
   try {
-    const bytes = readStableJournalBytes(fd, path, options);
-    return decodeDurableJournalBytes(bytes, path, options);
+    const stable = readStableJournalBytes(fd, path, options);
+    return decodeDurableJournalBytes(stable.bytes, path, options);
   } finally {
     closeSync(fd);
   }
 }
 
-/** Append-only JSONL where every returned record is already on stable storage. */
+/** Append-only JSONL with kernel-exclusive ownership and fsync-confirmed append positions. */
 export class DurableJournal {
   readonly path: string;
   private readonly fd: number;
-  private readonly ownership: Ownership;
   private readonly maxJournalBytes: number;
   private readonly maxRecordBytes: number;
   private readonly write: WriteOperation;
@@ -544,8 +535,9 @@ export class DurableJournal {
   private nextSeq: number;
   private headHash: string;
   private currentSize: number;
+  private currentMetadata: BigIntStats;
   private closed = false;
-  private poisoned = false;
+  private poisonReason: string | undefined;
 
   constructor(path: string, options: DurableJournalOptions = {}) {
     this.path = path;
@@ -553,44 +545,75 @@ export class DurableJournal {
     this.maxRecordBytes = positiveLimit(options.maxRecordBytes, MAX_DURABLE_RECORD_BYTES, "maxRecordBytes");
     this.write = options.write ?? writeSync;
     this.sync = options.sync ?? fsyncSync;
+    closeOnExecFlag();
     mkdirSync(dirname(path), { recursive: true });
-    this.ownership = acquireOwnership(path);
 
     let fd: number | undefined;
     try {
       fd = openJournalForAppend(path);
+      acquireKernelOwnership(fd, path);
       const result = readJournalFromFd(fd, path, {
         maxJournalBytes: this.maxJournalBytes,
         maxRecordBytes: this.maxRecordBytes,
       });
+      assertJournalPathBinding(path, result.metadata);
+      this.sync(fd);
+      const synced = fstatSync(fd, { bigint: true });
+      validateJournalMetadata(path, synced);
+      if (metadataChanged(result.metadata, synced)) {
+        throw corruption(path, "journal metadata changed while initial contents were synced");
+      }
+      syncDirectory(dirname(path));
+      const stable = fstatSync(fd, { bigint: true });
+      validateJournalMetadata(path, stable);
+      if (metadataChanged(synced, stable)) throw corruption(path, "journal changed while ownership was established");
+      assertJournalPathBinding(path, stable);
+
       this.nextSeq = result.records.length + 1;
       this.headHash = result.headHash;
       this.currentSize = result.size;
-      this.sync(fd);
-      syncDirectory(dirname(path));
+      this.currentMetadata = stable;
       this.fd = fd;
     } catch (error) {
       if (fd !== undefined) closeSync(fd);
-      releaseOwnership(this.ownership);
       throw error;
     }
   }
 
-  append(kind: string, fields: JsonRecord = {}): JournalRecord {
+  append(kind: string, fields: JsonRecord = {}): DurableJournalAppendResult {
     if (this.closed) throw new Error(`journal is closed: ${this.path}`);
-    if (this.poisoned) throw new Error(`journal writer is poisoned after an uncertain persistence outcome: ${this.path}`);
+    if (this.poisonReason !== undefined) {
+      throw new Error(`journal writer is poisoned after ${this.poisonReason}: ${this.path}`);
+    }
     if (typeof kind !== "string" || kind.length === 0) throw new Error("journal kind must be a non-empty string");
+    if (fields === null || typeof fields !== "object" || Array.isArray(fields)) {
+      throw new Error("journal fields must be a JSON object");
+    }
     if ("seq" in fields || "at" in fields || "kind" in fields || FRAME_KEY in fields || FORMAT_KEY in fields) {
       throw new Error(`journal fields may not override seq, at, kind, ${FORMAT_KEY}, or ${FRAME_KEY}`);
     }
 
-    const record: JournalRecord = {
-      seq: this.nextSeq,
-      at: new Date().toISOString(),
-      kind,
-      ...fields,
-    };
-    const payload = JSON.stringify({ ...record, [FORMAT_KEY]: FRAME_VERSION });
+    let before: BigIntStats;
+    try {
+      before = fstatSync(this.fd, { bigint: true });
+      validateJournalMetadata(this.path, before);
+      if (metadataChanged(this.currentMetadata, before) || before.size !== BigInt(this.currentSize)) {
+        throw corruption(this.path, "journal identity or metadata changed outside the active writer");
+      }
+      assertJournalPathBinding(this.path, before);
+    } catch (error) {
+      this.poisonReason = "journal identity or metadata changed";
+      throw error;
+    }
+
+    const sequence = this.nextSeq;
+    const at = new Date().toISOString();
+    const candidate: JsonRecord = { seq: sequence, at, kind, ...fields };
+    candidate.seq = sequence;
+    candidate.at = at;
+    candidate.kind = kind;
+    candidate[FORMAT_KEY] = FRAME_VERSION;
+    const payload = JSON.stringify(candidate);
     if (payload === undefined) throw new Error("journal record is not JSON serializable");
     const decodedPayload = JSON.parse(payload) as unknown;
     if (decodedPayload === null || typeof decodedPayload !== "object" || Array.isArray(decodedPayload)) {
@@ -600,9 +623,9 @@ export class DurableJournal {
     if (
       format !== FRAME_VERSION ||
       FRAME_KEY in persistedFields ||
-      persistedFields.seq !== record.seq ||
-      persistedFields.at !== record.at ||
-      persistedFields.kind !== record.kind
+      persistedFields.seq !== sequence ||
+      persistedFields.at !== at ||
+      persistedFields.kind !== kind
     ) {
       throw new Error("journal serialization changed seq, at, kind, or integrity format");
     }
@@ -613,49 +636,113 @@ export class DurableJournal {
     if (line.byteLength - 1 > this.maxRecordBytes) {
       throw new Error(`durable journal record exceeds ${this.maxRecordBytes} bytes: ${this.path}`);
     }
-    if (this.currentSize + line.byteLength > this.maxJournalBytes) {
+    const startOffset = this.currentSize;
+    const endOffset = startOffset + line.byteLength;
+    if (endOffset > this.maxJournalBytes) {
       throw new Error(`durable journal exceeds ${this.maxJournalBytes} bytes: ${this.path}`);
     }
 
+    const writeBytes = Buffer.from(line);
+    let committedMetadata: BigIntStats;
+    let committedFrame: Buffer;
     try {
-      writeAll(this.fd, line, this.write);
+      writeAll(this.fd, writeBytes, this.write);
       this.sync(this.fd);
+      const afterSync = fstatSync(this.fd, { bigint: true });
+      validateJournalMetadata(this.path, afterSync);
+      if (
+        afterSync.dev !== before.dev ||
+        afterSync.ino !== before.ino ||
+        afterSync.mode !== before.mode ||
+        afterSync.nlink !== before.nlink ||
+        afterSync.size !== BigInt(endOffset) ||
+        afterSync.mtimeNs < before.mtimeNs ||
+        afterSync.ctimeNs < before.ctimeNs
+      ) {
+        throw corruption(this.path, "fsync-confirmed journal metadata does not match the committed frame");
+      }
+      committedFrame = readExact(this.fd, line.byteLength, startOffset);
+      if (!committedFrame.equals(line)) {
+        throw corruption(this.path, "fsync-confirmed frame bytes differ from the requested append");
+      }
+      committedMetadata = fstatSync(this.fd, { bigint: true });
+      validateJournalMetadata(this.path, committedMetadata);
+      if (metadataChanged(afterSync, committedMetadata)) {
+        throw corruption(this.path, "journal metadata did not remain stable after fsync");
+      }
+      assertJournalPathBinding(this.path, committedMetadata);
     } catch (error) {
-      this.poisoned = true;
+      this.poisonReason = "an uncertain persistence outcome";
       throw new Error(`durable journal append persistence became uncertain: ${this.path}`, { cause: error });
     }
-    this.nextSeq += 1;
+
+    this.nextSeq = sequence + 1;
     this.headHash = checksum;
-    this.currentSize += line.byteLength;
-    return persistedRecord;
+    this.currentSize = endOffset;
+    this.currentMetadata = committedMetadata;
+
+    const record = deepFreezeJson(persistedRecord);
+    const fileIdentity = Object.freeze({
+      device: committedMetadata.dev.toString(),
+      inode: committedMetadata.ino.toString(),
+    });
+    const position: DurableJournalPosition = Object.freeze({
+      fileIdentity,
+      sequence,
+      startOffset,
+      endOffset,
+      frameDigest: sha256(committedFrame),
+      headDigest: checksum,
+      framedLength: line.byteLength,
+    });
+    return Object.freeze({ record, position });
   }
 
   records(): JournalRecord[] {
-    return readJournalFromFd(this.fd, this.path, {
-      maxJournalBytes: this.maxJournalBytes,
-      maxRecordBytes: this.maxRecordBytes,
-    }).records;
+    if (this.closed) throw new Error(`journal is closed: ${this.path}`);
+    if (this.poisonReason !== undefined) {
+      throw new Error(`journal writer is poisoned after ${this.poisonReason}: ${this.path}`);
+    }
+    try {
+      const before = fstatSync(this.fd, { bigint: true });
+      validateJournalMetadata(this.path, before);
+      if (metadataChanged(this.currentMetadata, before)) {
+        throw corruption(this.path, "journal identity or metadata changed outside the active writer");
+      }
+      assertJournalPathBinding(this.path, before);
+      const result = readJournalFromFd(this.fd, this.path, {
+        maxJournalBytes: this.maxJournalBytes,
+        maxRecordBytes: this.maxRecordBytes,
+      });
+      if (
+        metadataChanged(before, result.metadata) ||
+        result.size !== this.currentSize ||
+        result.headHash !== this.headHash ||
+        result.records.length + 1 !== this.nextSeq
+      ) {
+        throw corruption(this.path, "journal changed while records were read");
+      }
+      return result.records;
+    } catch (error) {
+      this.poisonReason = "journal identity or metadata changed";
+      throw error;
+    }
   }
 
   close(): void {
     if (this.closed) return;
     this.closed = true;
     const errors: unknown[] = [];
-    if (!this.poisoned) {
+    if (this.poisonReason === undefined) {
       try {
         this.sync(this.fd);
       } catch (error) {
-        this.poisoned = true;
+        this.poisonReason = "an uncertain persistence outcome";
         errors.push(error);
       }
     }
     try {
       closeSync(this.fd);
-    } catch (error) {
-      errors.push(error);
-    }
-    try {
-      releaseOwnership(this.ownership);
     } catch (error) {
       errors.push(error);
     }
