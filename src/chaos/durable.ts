@@ -63,19 +63,15 @@ const GENESIS_HASH = "0".repeat(64);
 const LOCK_EX = 2;
 const LOCK_NB = 4;
 const EINTR = 4;
-
-type WriteOperation = (fd: number, bytes: Uint8Array, offset: number, length: number) => number;
-type SyncOperation = (fd: number) => void;
+const F_GETFD = 1;
+const FD_CLOEXEC = 1;
 
 export interface DurableJournalDecodeOptions {
   maxJournalBytes?: number;
   maxRecordBytes?: number;
 }
 
-export interface DurableJournalOptions extends DurableJournalDecodeOptions {
-  write?: WriteOperation;
-  sync?: SyncOperation;
-}
+export type DurableJournalOptions = DurableJournalDecodeOptions;
 
 interface JournalFrame {
   version: number;
@@ -100,6 +96,7 @@ interface StableJournalBytes {
 
 interface PosixLocking {
   flock(fd: number, operation: number): number;
+  fcntl(fd: number, command: number): number;
   errno(): number;
 }
 
@@ -134,10 +131,15 @@ function positiveLimit(value: number | undefined, fallback: number, label: strin
   return selected;
 }
 
-function writeAll(fd: number, bytes: Uint8Array, write: WriteOperation = writeSync): void {
+function validateJournalOptions(options: DurableJournalOptions): void {
+  const unexpected = Object.keys(options).filter((key) => key !== "maxJournalBytes" && key !== "maxRecordBytes");
+  if (unexpected.length > 0) throw new Error(`unsupported DurableJournal option: ${unexpected.join(", ")}`);
+}
+
+function writeAll(fd: number, bytes: Uint8Array): void {
   let offset = 0;
   while (offset < bytes.byteLength) {
-    const written = write(fd, bytes, offset, bytes.byteLength - offset);
+    const written = writeSync(fd, bytes, offset, bytes.byteLength - offset);
     if (!Number.isSafeInteger(written) || written <= 0 || written > bytes.byteLength - offset) {
       throw new Error("durable write made invalid progress");
     }
@@ -228,10 +230,12 @@ function linuxLocking(): PosixLocking {
     try {
       const handle = dlopen(library, {
         flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+        fcntl: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
         __errno_location: { args: [], returns: FFIType.ptr },
       });
       return {
         flock: (fd, operation) => handle.symbols.flock(fd, operation),
+        fcntl: (fd, command) => handle.symbols.fcntl(fd, command),
         errno: () => read.i32(handle.symbols.__errno_location() as Pointer, 0),
       };
     } catch (error) {
@@ -245,10 +249,12 @@ function darwinLocking(): PosixLocking {
   try {
     const handle = dlopen("/usr/lib/libSystem.B.dylib", {
       flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+      fcntl: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
       __error: { args: [], returns: FFIType.ptr },
     });
     return {
       flock: (fd, operation) => handle.symbols.flock(fd, operation),
+      fcntl: (fd, command) => handle.symbols.fcntl(fd, command),
       errno: () => read.i32(handle.symbols.__error() as Pointer, 0),
     };
   } catch (error) {
@@ -268,6 +274,22 @@ function closeOnExecFlag(): number {
   if (process.platform === "linux") return 0x8_0000;
   if (process.platform === "darwin") return 0x100_0000;
   throw unsupportedPlatform();
+}
+
+function requireCloseOnExec(fd: number, path: string): void {
+  const kernel = posixLocking();
+  for (;;) {
+    const flags = kernel.fcntl(fd, F_GETFD);
+    if (flags >= 0) {
+      if ((flags & FD_CLOEXEC) === 0) {
+        throw new Error(`durable journal descriptor is missing FD_CLOEXEC: ${path}`);
+      }
+      return;
+    }
+    const errno = kernel.errno();
+    if (errno === EINTR) continue;
+    throw new Error(`fcntl(F_GETFD) failed for durable journal ${path} with errno ${errno}`);
+  }
 }
 
 function acquireKernelOwnership(fd: number, path: string): void {
@@ -530,8 +552,6 @@ export class DurableJournal {
   private readonly fd: number;
   private readonly maxJournalBytes: number;
   private readonly maxRecordBytes: number;
-  private readonly write: WriteOperation;
-  private readonly sync: SyncOperation;
   private nextSeq: number;
   private headHash: string;
   private currentSize: number;
@@ -541,23 +561,23 @@ export class DurableJournal {
 
   constructor(path: string, options: DurableJournalOptions = {}) {
     this.path = path;
+    validateJournalOptions(options);
     this.maxJournalBytes = positiveLimit(options.maxJournalBytes, MAX_DURABLE_JOURNAL_BYTES, "maxJournalBytes");
     this.maxRecordBytes = positiveLimit(options.maxRecordBytes, MAX_DURABLE_RECORD_BYTES, "maxRecordBytes");
-    this.write = options.write ?? writeSync;
-    this.sync = options.sync ?? fsyncSync;
     closeOnExecFlag();
     mkdirSync(dirname(path), { recursive: true });
 
     let fd: number | undefined;
     try {
       fd = openJournalForAppend(path);
+      requireCloseOnExec(fd, path);
       acquireKernelOwnership(fd, path);
       const result = readJournalFromFd(fd, path, {
         maxJournalBytes: this.maxJournalBytes,
         maxRecordBytes: this.maxRecordBytes,
       });
       assertJournalPathBinding(path, result.metadata);
-      this.sync(fd);
+      fsyncSync(fd);
       const synced = fstatSync(fd, { bigint: true });
       validateJournalMetadata(path, synced);
       if (metadataChanged(result.metadata, synced)) {
@@ -646,8 +666,8 @@ export class DurableJournal {
     let committedMetadata: BigIntStats;
     let committedFrame: Buffer;
     try {
-      writeAll(this.fd, writeBytes, this.write);
-      this.sync(this.fd);
+      writeAll(this.fd, writeBytes);
+      fsyncSync(this.fd);
       const afterSync = fstatSync(this.fd, { bigint: true });
       validateJournalMetadata(this.path, afterSync);
       if (
@@ -735,7 +755,7 @@ export class DurableJournal {
     const errors: unknown[] = [];
     if (this.poisonReason === undefined) {
       try {
-        this.sync(this.fd);
+        fsyncSync(this.fd);
       } catch (error) {
         this.poisonReason = "an uncertain persistence outcome";
         errors.push(error);

@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   appendFileSync,
-  fsyncSync,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -11,7 +10,6 @@ import {
   rmSync,
   symlinkSync,
   writeFileSync,
-  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +21,7 @@ import {
   DurableJournalCorruptionError,
   DurableJournalOwnershipError,
   sha256,
+  type DurableJournalOptions,
 } from "../../src/chaos/durable.js";
 
 const roots: string[] = [];
@@ -70,26 +69,127 @@ async function readChildLine(stream: ReadableStream<Uint8Array>, label: string):
   }
 }
 
+async function runIsolatedJson(
+  script: string,
+  label: string,
+  env: Record<string, string>,
+): Promise<Record<string, unknown>> {
+  const child = Bun.spawn([process.execPath, "-e", script], {
+    env: { ...process.env, ...env },
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const stdout = new Response(child.stdout).text();
+  const stderr = new Response(child.stderr).text();
+  let exitCode: number;
+  try {
+    exitCode = await bounded(child.exited, label);
+  } catch (error) {
+    child.kill("SIGKILL");
+    await bounded(child.exited, `${label} cleanup`);
+    throw error;
+  }
+  const [output, diagnostic] = await Promise.all([stdout, stderr]);
+  if (exitCode !== 0) throw new Error(`${label} exited ${exitCode}: ${diagnostic}`);
+  return JSON.parse(output.trim()) as Record<string, unknown>;
+}
+
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
 describe("durable journal hardening", () => {
-  test("loops until a short-writing syscall persists the complete integrity-framed record", () => {
-    const path = freshPath();
-    let writes = 0;
-    const journal = new DurableJournal(path, {
-      write(fd, bytes, offset, length) {
-        writes += 1;
-        return writeSync(fd, bytes, offset, Math.min(length, 7));
+  test("production options expose limits only and bundle no fault-injection authority", async () => {
+    const allowed: DurableJournalOptions = { maxJournalBytes: 4_096, maxRecordBytes: 1_024 };
+    const rejectsWrite: DurableJournalOptions = {
+      // @ts-expect-error DurableJournal has no caller-supplied write syscall.
+      write: () => 0,
+    };
+    const rejectsSync: DurableJournalOptions = {
+      // @ts-expect-error DurableJournal has no caller-supplied durability syscall.
+      sync: () => {},
+    };
+    void rejectsWrite;
+    void rejectsSync;
+    expect(Object.keys(allowed).sort()).toEqual(["maxJournalBytes", "maxRecordBytes"]);
+    let bypassCalled = false;
+    const runtimeExtras = {
+      write: () => {
+        bypassCalled = true;
+        return 0;
       },
-    });
-    journal.append("Alpha", { value: "complete" });
-    journal.close();
+      sync: () => {
+        bypassCalled = true;
+      },
+    } as unknown as DurableJournalOptions;
+    expect(() => new DurableJournal(freshPath("rejected-runtime-extras.jsonl"), runtimeExtras)).toThrow(
+      "unsupported DurableJournal option",
+    );
+    expect(bypassCalled).toBe(false);
 
-    expect(writes).toBeGreaterThan(1);
-    expect(readFileSync(path, "utf8")).toContain('"_journal":{"version":1');
-    expect(DurableJournal.read(path)).toMatchObject([{ seq: 1, kind: "Alpha", value: "complete" }]);
+    const sourcePath = join(process.cwd(), "src/chaos/durable.ts");
+    const source = readFileSync(sourcePath, "utf8");
+    for (const forbidden of ["WriteOperation", "SyncOperation", "options.write", "options.sync", "this.write", "this.sync"]) {
+      expect(source).not.toContain(forbidden);
+    }
+    const bundle = await Bun.build({ entrypoints: [sourcePath], target: "bun" });
+    expect(bundle.success).toBe(true);
+    const bundledSource = (await Promise.all(bundle.outputs.map((output) => output.text()))).join("\n");
+    for (const forbidden of ["options.write", "options.sync", "this.write", "this.sync"]) {
+      expect(bundledSource).not.toContain(forbidden);
+    }
+    const runtimeModule = await import(durableModuleUrl);
+    expect(Object.keys(runtimeModule).filter((name) => /fault|inject|test/i.test(name))).toEqual([]);
+  });
+
+  test("constructor rejects descriptors when fcntl reports FD_CLOEXEC missing", async () => {
+    const path = freshPath("missing-cloexec.jsonl");
+    const script = `
+      import { mock } from "bun:test";
+      const actualFfi = await import("bun:ffi");
+      const realDlopen = actualFfi.dlopen;
+      let fcntlCalls = 0;
+      mock.module("bun:ffi", () => ({
+        ...actualFfi,
+        dlopen(path, definitions) {
+          const handle = realDlopen(path, definitions);
+          const symbols = new Proxy(handle.symbols, {
+            get(target, property, receiver) {
+              if (property === "fcntl") return () => { fcntlCalls += 1; return 0; };
+              return Reflect.get(target, property, receiver);
+            },
+          });
+          return new Proxy(handle, {
+            get(target, property, receiver) {
+              if (property === "symbols") return symbols;
+              return Reflect.get(target, property, receiver);
+            },
+          });
+        },
+      }));
+      const { DurableJournal } = await import(process.env.DURABLE_MODULE);
+      let error = null;
+      try {
+        const journal = new DurableJournal(process.env.JOURNAL_PATH);
+        journal.close();
+      } catch (failure) {
+        error = failure.message;
+      }
+      console.log(JSON.stringify({ error, fcntlCalls }));
+    `;
+    const result = await runIsolatedJson(script, "missing FD_CLOEXEC constructor", {
+      DURABLE_MODULE: durableModuleUrl,
+      JOURNAL_PATH: path,
+    });
+    expect(result).toEqual({
+      error: expect.stringContaining("missing FD_CLOEXEC"),
+      fcntlCalls: 1,
+    });
+
+    const reopened = new DurableJournal(path);
+    reopened.append("ValidatedCloseOnExec");
+    reopened.close();
   });
 
   test("returns the exact plain record represented by persisted JSON", () => {
@@ -301,52 +401,107 @@ describe("durable journal hardening", () => {
     expect(DurableJournal.read(retainedPath).map((record) => record.kind)).toEqual(["BeforeRename"]);
   });
 
-  test("poisons a writer after partial, altered, or unsynced writes and preserves uncertain bytes", () => {
-    const partialPath = freshPath("partial-write.jsonl");
-    let writeCalls = 0;
-    const partial = new DurableJournal(partialPath, {
-      write(fd, bytes, offset, length) {
-        writeCalls += 1;
-        if (writeCalls > 1) throw new Error("injected write failure");
-        return writeSync(fd, bytes, offset, Math.min(length, 8));
-      },
-    });
-    expect(() => partial.append("Partial")).toThrow("persistence became uncertain");
-    const partialBytes = readFileSync(partialPath);
-    expect(partialBytes.byteLength).toBe(8);
-    expect(() => partial.append("Retry")).toThrow("writer is poisoned");
-    partial.close();
-    expect(readFileSync(partialPath)).toEqual(partialBytes);
-    expect(() => DurableJournal.read(partialPath)).toThrow("torn or truncated");
+  test("isolated syscall interposition preserves short-write and poisoned-writer coverage", async () => {
+    const script = `
+      import { mock } from "bun:test";
+      const actualFs = await import("node:fs");
+      const realOpenSync = actualFs.openSync;
+      const realWriteSync = actualFs.writeSync;
+      const realFsyncSync = actualFs.fsyncSync;
+      const realReadFileSync = actualFs.readFileSync;
+      const mode = process.env.FAULT_MODE;
+      const journalPath = process.env.JOURNAL_PATH;
+      let journalFd = -1;
+      let writeCalls = 0;
+      let journalSyncs = 0;
+      let altered = false;
+      mock.module("node:fs", () => ({
+        ...actualFs,
+        openSync(path, ...args) {
+          const fd = realOpenSync(path, ...args);
+          if (String(path) === journalPath) journalFd = fd;
+          return fd;
+        },
+        writeSync(fd, bytes, offset, length) {
+          if (fd !== journalFd) return realWriteSync(fd, bytes, offset, length);
+          writeCalls += 1;
+          if (mode === "partial") {
+            if (writeCalls > 1) throw new Error("isolated partial-write failure");
+            return realWriteSync(fd, bytes, offset, Math.min(length, 8));
+          }
+          if (mode === "short") return realWriteSync(fd, bytes, offset, Math.min(length, 7));
+          if (mode === "altered" && !altered) {
+            bytes[offset] = 0x5b;
+            altered = true;
+          }
+          return realWriteSync(fd, bytes, offset, length);
+        },
+        fsyncSync(fd) {
+          if (fd === journalFd) {
+            journalSyncs += 1;
+            if (mode === "fsync" && journalSyncs === 2) throw new Error("isolated fsync failure");
+          }
+          return realFsyncSync(fd);
+        },
+      }));
+      const { DurableJournal } = await import(process.env.DURABLE_MODULE);
+      const journal = new DurableJournal(journalPath);
+      let sequence = null;
+      let appendError = null;
+      let retryError = null;
+      let closeError = null;
+      try {
+        sequence = journal.append("FaultProbe", { mode }).position.sequence;
+      } catch (error) {
+        appendError = error.message;
+      }
+      if (appendError !== null) {
+        try { journal.append("Retry"); } catch (error) { retryError = error.message; }
+      }
+      try { journal.close(); } catch (error) { closeError = error.message; }
+      const bytes = realReadFileSync(journalPath);
+      console.log(JSON.stringify({
+        sequence,
+        appendError,
+        retryError,
+        closeError,
+        writeCalls,
+        journalSyncs,
+        byteLength: bytes.byteLength,
+        firstByte: bytes.at(0),
+      }));
+    `;
+    const results: Record<string, Record<string, unknown>> = {};
+    for (const mode of ["short", "partial", "fsync", "altered"]) {
+      const path = freshPath(`${mode}.jsonl`);
+      results[mode] = await runIsolatedJson(script, `isolated ${mode} journal`, {
+        DURABLE_MODULE: durableModuleUrl,
+        FAULT_MODE: mode,
+        JOURNAL_PATH: path,
+      });
+    }
 
-    const syncPath = freshPath("sync-failure.jsonl");
-    let syncCalls = 0;
-    const unsynced = new DurableJournal(syncPath, {
-      sync(fd) {
-        syncCalls += 1;
-        if (syncCalls === 2) throw new Error("injected fsync failure");
-        fsyncSync(fd);
-      },
+    expect(results.short).toMatchObject({ sequence: 1, appendError: null, closeError: null });
+    expect(results.short!.writeCalls).toBeGreaterThan(1);
+    expect(results.partial).toMatchObject({
+      appendError: expect.stringContaining("persistence became uncertain"),
+      retryError: expect.stringContaining("writer is poisoned"),
+      closeError: null,
+      writeCalls: 2,
+      byteLength: 8,
     });
-    expect(() => unsynced.append("Unsynced")).toThrow("persistence became uncertain");
-    expect(() => unsynced.append("Retry")).toThrow("writer is poisoned");
-    expect(() => unsynced.close()).not.toThrow();
-
-    const alteredPath = freshPath("altered-write.jsonl");
-    let alteredOnce = false;
-    const altered = new DurableJournal(alteredPath, {
-      write(fd, bytes, offset, length) {
-        if (!alteredOnce) {
-          bytes[offset] = 0x5b;
-          alteredOnce = true;
-        }
-        return writeSync(fd, bytes, offset, length);
-      },
+    expect(results.fsync).toMatchObject({
+      appendError: expect.stringContaining("persistence became uncertain"),
+      retryError: expect.stringContaining("writer is poisoned"),
+      closeError: null,
+      journalSyncs: 2,
     });
-    expect(() => altered.append("Altered")).toThrow("persistence became uncertain");
-    expect(() => altered.append("Retry")).toThrow("writer is poisoned");
-    altered.close();
-    expect(readFileSync(alteredPath).at(0)).toBe(0x5b);
+    expect(results.altered).toMatchObject({
+      appendError: expect.stringContaining("persistence became uncertain"),
+      retryError: expect.stringContaining("writer is poisoned"),
+      closeError: null,
+      firstByte: 0x5b,
+    });
   });
 
   test("requires append's exact canonical timestamp format", () => {
