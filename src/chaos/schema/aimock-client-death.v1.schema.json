@@ -39,10 +39,25 @@
     "actionId": { "$ref": "#/definitions/identity" },
     "episode": { "$ref": "#/definitions/positiveSafeInteger" },
     "expectedPriorJournal": { "$ref": "#/definitions/deathJournalPosition" },
-    "attemptOrdinal": { "$ref": "#/definitions/positiveSafeInteger" },
-    "attemptIdentity": { "$ref": "#/definitions/identity" },
-    "handlerIdentity": { "$ref": "#/definitions/identity" },
-    "providerRequestIdentitySha256": { "$ref": "#/definitions/sha256" },
+    "attemptOrdinal": { "$ref": "#/definitions/nonnegativeSafeInteger" },
+    "attemptIdentity": {
+      "oneOf": [
+        { "$ref": "#/definitions/identity" },
+        { "type": "null" }
+      ]
+    },
+    "handlerIdentity": {
+      "oneOf": [
+        { "$ref": "#/definitions/identity" },
+        { "type": "null" }
+      ]
+    },
+    "providerRequestIdentitySha256": {
+      "oneOf": [
+        { "$ref": "#/definitions/sha256" },
+        { "type": "null" }
+      ]
+    },
     "boundClient": { "$ref": "#/definitions/boundClient" },
     "deathOutcome": { "enum": ["gone", "zombie", "pid_reused"] },
     "deathProofBase64": {
@@ -56,6 +71,37 @@
     "freshness": { "$ref": "#/definitions/freshnessBinding" },
     "expectedReceiver": { "$ref": "#/definitions/receiverIdentity" }
   },
+  "allOf": [
+    {
+      "if": {
+        "type": "object",
+        "properties": {
+          "expectedPriorJournal": {
+            "type": "object",
+            "properties": { "episodeState": { "const": "Armed" } }
+          }
+        }
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "attemptOrdinal": { "const": 0 },
+          "attemptIdentity": { "type": "null" },
+          "handlerIdentity": { "type": "null" },
+          "providerRequestIdentitySha256": { "type": "null" }
+        }
+      },
+      "else": {
+        "type": "object",
+        "properties": {
+          "attemptOrdinal": { "$ref": "#/definitions/positiveSafeInteger" },
+          "attemptIdentity": { "$ref": "#/definitions/identity" },
+          "handlerIdentity": { "$ref": "#/definitions/identity" },
+          "providerRequestIdentitySha256": { "$ref": "#/definitions/sha256" }
+        }
+      }
+    }
+  ],
   "definitions": {
     "identity": {
       "type": "string",
@@ -143,7 +189,7 @@
         "framedLength": { "$ref": "#/definitions/positiveSafeInteger" },
         "frameDigest": { "$ref": "#/definitions/sha256" },
         "headDigest": { "$ref": "#/definitions/sha256" },
-        "episodeState": { "enum": ["Held", "ReleaseAuthorized", "DeliveryStarted"] }
+        "episodeState": { "enum": ["Armed", "Held", "ReleaseAuthorized", "DeliveryStarted"] }
       }
     },
     "phaseAdmission": {
@@ -234,7 +280,6 @@
       "required": [
         "pid",
         "startTicks",
-        "executable",
         "executableDevice",
         "executableInode",
         "executableSize",
@@ -244,7 +289,6 @@
       "properties": {
         "pid": { "$ref": "#/definitions/positiveSafeInteger" },
         "startTicks": { "$ref": "#/definitions/u64Decimal" },
-        "executable": { "type": "string", "minLength": 1, "maxLength": 4096 },
         "executableDevice": { "$ref": "#/definitions/u64Decimal" },
         "executableInode": { "$ref": "#/definitions/u64Decimal" },
         "executableSize": { "$ref": "#/definitions/u64Decimal" },
@@ -255,8 +299,10 @@
     "boundClient": {
       "type": "object",
       "additionalProperties": false,
+      "$comment": "clientBindingId is the stable logical Arm target; clientIncarnation and process identity are exact replaceable signed facts.",
       "required": [
         "role",
+        "clientBindingId",
         "clientIncarnation",
         "podUid",
         "canonicalContainerId",
@@ -264,6 +310,7 @@
       ],
       "properties": {
         "role": { "const": "broca" },
+        "clientBindingId": { "$ref": "#/definitions/identity" },
         "clientIncarnation": { "$ref": "#/definitions/identity" },
         "podUid": { "$ref": "#/definitions/identity" },
         "canonicalContainerId": { "$ref": "#/definitions/canonicalContainerId" },

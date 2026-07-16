@@ -491,11 +491,10 @@
       "type": "object",
       "additionalProperties": false,
       "$comment": "Signed production identity is structurally separate from local ProcessDeathProof while preserving PID/start-ticks and executable inode/hash race checks.",
-      "required": ["pid", "startTicks", "executable", "executableDevice", "executableInode", "executableSize", "executableSha256", "verifiedContainerId"],
+      "required": ["pid", "startTicks", "executableDevice", "executableInode", "executableSize", "executableSha256", "verifiedContainerId"],
       "properties": {
         "pid": { "$ref": "#/definitions/positiveSafeInteger" },
         "startTicks": { "$ref": "#/definitions/u64Decimal" },
-        "executable": { "type": "string", "minLength": 1, "maxLength": 4096 },
         "executableDevice": { "$ref": "#/definitions/u64Decimal" },
         "executableInode": { "$ref": "#/definitions/u64Decimal" },
         "executableSize": { "$ref": "#/definitions/u64Decimal" },
@@ -506,9 +505,11 @@
     "boundClient": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["role", "clientIncarnation", "podUid", "canonicalContainerId", "processIdentity"],
+      "$comment": "clientBindingId is the stable logical Arm target; clientIncarnation and process identity are exact replaceable signed facts.",
+      "required": ["role", "clientBindingId", "clientIncarnation", "podUid", "canonicalContainerId", "processIdentity"],
       "properties": {
         "role": { "const": "broca" },
+        "clientBindingId": { "$ref": "#/definitions/identity" },
         "clientIncarnation": { "$ref": "#/definitions/identity" },
         "podUid": { "$ref": "#/definitions/identity" },
         "canonicalContainerId": { "$ref": "#/definitions/canonicalContainerId" },

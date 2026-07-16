@@ -9,27 +9,33 @@ import { DurableJournal, canonicalJson } from "../../src/chaos/durable.js";
 import {
   areExactChaosAimockActionParityBytesEqual,
   areExactChaosAimockClientDeathParityBytesEqual,
+  areExactChaosAimockClientReplacementParityBytesEqual,
   areExactChaosAimockReceiverAttestationParityBytesEqual,
   chaosAimockGenesisPosition,
   chaosAimockPositionFromAppend,
   chaosAimockSigningPreimage,
   inspectValidatedChaosAimockActionForParity,
   inspectValidatedChaosAimockClientDeathForParity,
+  inspectValidatedChaosAimockClientReplacementForParity,
   inspectValidatedChaosAimockReceiverAttestationForParity,
   loadVerifiedChaosAimockCampaignContext,
   loadVerifiedChaosAimockCommittedAppend,
   loadVerifiedChaosAimockCurrentFreshness,
+  loadVerifiedChaosAimockEpisodeCut,
   signedEnvelopePreimage,
   validateActionIdentityPayloadV2,
   validateChaosAimockActionForParity,
   validateChaosAimockClientDeathForParity,
   validateChaosAimockClientDeathPayload,
+  validateChaosAimockClientReplacementForParity,
+  validateChaosAimockClientReplacementPayload,
   validateChaosAimockFreshnessLeasePayload,
   validateChaosAimockReceiverAttestationForParity,
   validateChaosAimockWitnessPayload,
   validateReceiverAttestationPayloadV2,
   validateVersionedDocument,
   verifyChaosAimockClientDeathAuthority,
+  verifyChaosAimockClientReplacementAuthority,
   type SignedControlEnvelope,
   type TrustedEd25519Key,
   type TrustedEd25519Keyring,
@@ -61,7 +67,7 @@ interface Adverse {
 }
 interface ClientDeathGolden {
   name: string;
-  priorState: "Held" | "DeliveryStarted";
+  priorState: "Armed" | "Held" | "DeliveryStarted";
   deathEnvelopeBase64: string;
   freshnessLeaseEnvelopeBase64: string;
   deathProofBase64: string;
@@ -76,6 +82,14 @@ interface ClientDeathAdverse {
   expectedParity: "accepted" | "rejected";
   expectedProduction: "accepted" | "rejected";
 }
+interface ClientReplacementGolden {
+  name: string;
+  replacementEnvelopeBase64: string;
+  oldClientDeathEnvelopeBase64: string;
+  oldClientDeathFreshnessLeaseEnvelopeBase64: string;
+  freshnessLeaseEnvelopeBase64: string;
+  replacementSigningPreimageSha256: string;
+}
 interface Corpus {
   schemaVersion: string;
   keyring: TrustedEd25519Keyring;
@@ -83,6 +97,8 @@ interface Corpus {
   adverse: Adverse[];
   clientDeaths: ClientDeathGolden[];
   clientDeathAdverse: ClientDeathAdverse[];
+  clientReplacements: ClientReplacementGolden[];
+  clientReplacementAdverse: ClientDeathAdverse[];
 }
 
 const corpus = (await Bun.file(new URL("../../fixtures/chaos-wire/aimock-authority.v2.json", import.meta.url)).json()) as Corpus;
@@ -193,6 +209,8 @@ function applyAdverse(vector: Adverse): { bytes: ReturnType<typeof bytesFor>; ke
     const value = JSON.parse(original.control.toString("utf8")) as Record<string, unknown>;
     value.armSpec = null;
     changed.control = canonicalBytes(value);
+  } else if (vector.artifact === "oversizedControlRequest") {
+    changed.control = Buffer.alloc(1024 * 1024 + 1, 0x20);
   } else if (vector.artifact === "oversizedMatcherBytes") {
     const value = JSON.parse(original.control.toString("utf8")) as Record<string, unknown>;
     const armSpec = value.armSpec as Record<string, unknown>;
@@ -275,6 +293,34 @@ function applyClientDeathAdverse(vector: ClientDeathAdverse) {
 function validateClientDeath(bytes: ReturnType<typeof clientDeathBytes>, keyring: TrustedEd25519Keyring) {
   return validateChaosAimockClientDeathForParity(bytes.death, bytes.freshness, keyring);
 }
+function clientReplacementBytes(golden: ClientReplacementGolden) {
+  return {
+    replacement: fromBase64(golden.replacementEnvelopeBase64),
+    oldDeath: fromBase64(golden.oldClientDeathEnvelopeBase64),
+    oldDeathFreshness: fromBase64(golden.oldClientDeathFreshnessLeaseEnvelopeBase64),
+    freshness: fromBase64(golden.freshnessLeaseEnvelopeBase64),
+  };
+}
+function validateClientReplacement(bytes: ReturnType<typeof clientReplacementBytes>, keyring: TrustedEd25519Keyring) {
+  return validateChaosAimockClientReplacementForParity(bytes.replacement, bytes.oldDeath, bytes.oldDeathFreshness, bytes.freshness, keyring);
+}
+function applyClientReplacementAdverse(vector: ClientDeathAdverse) {
+  const original = clientReplacementBytes(corpus.clientReplacements[vector.goldenIndex]!);
+  const changed = { ...original };
+  const keyring: Record<string, TrustedEd25519Key> = structuredClone(corpus.keyring);
+  if (!["replacementPayload", "replacementPayloadUnsignedMutation"].includes(vector.artifact)) throw new Error(`unknown client-replacement adverse artifact ${vector.artifact}`);
+  const payload = decodePayload(original.replacement);
+  mutatePath(payload, vector.path!, vector.replacement);
+  if (vector.artifact === "replacementPayload") changed.replacement = signPayload("aimock-client-replacement", payload, "witness");
+  else {
+    const envelope = decodeEnvelope(original.replacement);
+    const payloadBytes = canonicalBytes(payload);
+    envelope.payloadBase64 = payloadBytes.toString("base64");
+    envelope.payloadSha256 = digest(payloadBytes);
+    changed.replacement = canonicalBytes(envelope);
+  }
+  return { bytes: changed, keyring };
+}
 function validateAll(bytes: ReturnType<typeof bytesFor>, keyring: TrustedEd25519Keyring) {
   const action = validateChaosAimockActionForParity(bytes.action, bytes.control, bytes.witness, bytes.freshness, keyring);
   const attestation = validateChaosAimockReceiverAttestationForParity(action, bytes.attestation, bytes.record, bytes.result, keyring);
@@ -283,7 +329,7 @@ function validateAll(bytes: ReturnType<typeof bytesFor>, keyring: TrustedEd25519
 
 describe("production chaos-aimock v2 authority foundation", () => {
   test("shared real signatures validate Arm, Release, Abort and stable registered preimages", () => {
-    expect(corpus.schemaVersion).toBe("chaos.aimock-authority-corpus/v4");
+    expect(corpus.schemaVersion).toBe("chaos.aimock-authority-corpus/v5");
     expect(corpus.goldens.map(golden => golden.operation)).toEqual(["ArmLatch", "ReleaseLatch", "AbortLatch", "ArmLatch", "AbortLatch", "AbortLatch"]);
     for (const golden of corpus.goldens) {
       const bytes = bytesFor(golden);
@@ -310,7 +356,7 @@ describe("production chaos-aimock v2 authority foundation", () => {
   });
 
   test("every shared adverse vector has the declared parity outcome", () => {
-    expect(corpus.adverse.length).toBe(286);
+    expect(corpus.adverse.length).toBe(288);
     for (const vector of corpus.adverse) {
       const { bytes, keyring } = applyAdverse(vector);
       if (vector.expectedParity === "accepted") expect(() => validateAll(bytes, keyring), vector.name).not.toThrow();
@@ -327,13 +373,33 @@ describe("production chaos-aimock v2 authority foundation", () => {
     }
   }, 120_000);
 
-  test("shared enrolled client-death facts validate Held attempt 1 and DeliveryStarted delivery attempt", () => {
-    expect(corpus.clientDeaths.map(golden => golden.priorState)).toEqual(["Held", "DeliveryStarted"]);
+  test("shared enrolled client-death facts validate Armed, Held attempt 1, and DeliveryStarted attempt 2", () => {
+    expect(corpus.clientDeaths.map(golden => golden.priorState)).toEqual(["Armed", "Held", "DeliveryStarted"]);
+    const armBoundClient = ((JSON.parse(bytesFor(corpus.goldens[0]!).control.toString("utf8")) as Record<string, unknown>).armSpec as Record<string, unknown>).boundClient;
     for (const golden of corpus.clientDeaths) {
       const bytes = clientDeathBytes(golden);
       const validated = validateClientDeath(bytes, corpus.keyring);
       const state = inspectValidatedChaosAimockClientDeathForParity(validated);
       expect(state.payload.expectedPriorJournal.episodeState).toBe(golden.priorState);
+      if (golden.priorState === "Armed") {
+        const proof = JSON.parse(Buffer.from(state.deathProofBytes).toString("utf8")) as Record<string, unknown>;
+        expect(proof.attemptOrdinal).toBe(0);
+        expect(proof.attemptIdentity).toBeNull();
+        expect(proof.handlerIdentity).toBeNull();
+        expect(proof.providerRequestIdentitySha256).toBeNull();
+        expect(state.payload.attemptOrdinal).toBe(0);
+        expect(state.payload.attemptIdentity).toBeNull();
+        expect(state.payload.handlerIdentity).toBeNull();
+        expect(state.payload.providerRequestIdentitySha256).toBeNull();
+        expect(state.payload.boundClient as unknown).toEqual(armBoundClient);
+      } else {
+        expect(state.payload.attemptOrdinal).toBeGreaterThan(0);
+        expect(state.payload.attemptIdentity).not.toBeNull();
+        expect(state.payload.handlerIdentity).not.toBeNull();
+        expect(state.payload.providerRequestIdentitySha256).not.toBeNull();
+      }
+      expect(state.payload.boundClient.clientBindingId).toBe("broca-arm-binding-1");
+      expect("executable" in state.payload.boundClient.processIdentity).toBe(false);
       if (golden.priorState === "DeliveryStarted") expect(state.payload.boundClient.clientIncarnation).toBe("broca-client-incarnation-22-😀-𝄞");
       expect(state.deathProofBytes).toEqual(bytes.proof);
       expect(state.signingPreimageSha256).toBe(golden.deathSigningPreimageSha256);
@@ -347,10 +413,40 @@ describe("production chaos-aimock v2 authority foundation", () => {
   });
 
   test("every shared client-death mutation rejects while holding the signer role and unrelated fields constant", () => {
-    expect(corpus.clientDeathAdverse.length).toBe(52);
+    expect(corpus.clientDeathAdverse.length).toBe(61);
     for (const vector of corpus.clientDeathAdverse) {
       const { bytes, keyring } = applyClientDeathAdverse(vector);
       expect(() => validateClientDeath(bytes, keyring), vector.name).toThrow();
+    }
+  });
+
+  test("shared client replacement binds closed attempt 1 and complete attempt 2 under one stable Arm binding", () => {
+    expect(corpus.clientReplacements).toHaveLength(1);
+    const golden = corpus.clientReplacements[0]!;
+    const bytes = clientReplacementBytes(golden);
+    const validated = validateClientReplacement(bytes, corpus.keyring);
+    const state = inspectValidatedChaosAimockClientReplacementForParity(validated);
+    expect(state.payload.expectedPriorJournal.episodeState).toBe("ReleaseAuthorized");
+    expect(state.payload.oldAttemptOrdinal).toBe(1);
+    expect(state.payload.replacementAttemptOrdinal).toBe(2);
+    expect(state.payload.clientBindingId).toBe(state.payload.oldBoundClient.clientBindingId);
+    expect(state.payload.clientBindingId).toBe(state.payload.newBoundClient.clientBindingId);
+    expect(state.payload.oldBoundClient.clientIncarnation).not.toBe(state.payload.newBoundClient.clientIncarnation);
+    expect(state.payload.oldBoundClient.processIdentity).not.toEqual(state.payload.newBoundClient.processIdentity);
+    expect(state.signingPreimageSha256).toBe(golden.replacementSigningPreimageSha256);
+    expect(digest(chaosAimockSigningPreimage(decodeEnvelope(bytes.replacement), Buffer.from(decodeEnvelope(bytes.replacement).payloadBase64, "base64")))).toBe(golden.replacementSigningPreimageSha256);
+    expect(validateChaosAimockClientReplacementPayload(state.payload)).toEqual(state.payload);
+    expect("nonce" in state.payload).toBe(false);
+    expect("commandOrdinal" in state.payload).toBe(false);
+    const duplicate = validateClientReplacement(bytes, corpus.keyring);
+    expect(areExactChaosAimockClientReplacementParityBytesEqual(validated, duplicate)).toBe(true);
+  });
+
+  test("every shared client-replacement mutation rejects while retaining the enrolled host-witness role", () => {
+    expect(corpus.clientReplacementAdverse).toHaveLength(30);
+    for (const vector of corpus.clientReplacementAdverse) {
+      const { bytes, keyring } = applyClientReplacementAdverse(vector);
+      expect(() => validateClientReplacement(bytes, keyring), vector.name).toThrow();
     }
   });
 
@@ -371,6 +467,7 @@ describe("production chaos-aimock v2 authority foundation", () => {
     const schemaNames = [
       "action-identity.v2.schema.json",
       "aimock-client-death.v1.schema.json",
+      "aimock-client-replacement.v1.schema.json",
       "aimock-freshness-lease.v1.schema.json",
       "aimock-witness.v2.schema.json",
       "receiver-attestation.v2.schema.json",
@@ -404,6 +501,16 @@ describe("production chaos-aimock v2 authority foundation", () => {
     journal.close();
   });
 
+  test("native static context has no volatile accepted set and uses a separate private episode cut", async () => {
+    const rust = await Bun.file(new URL("../../native/chaos-wire/src/lib.rs", import.meta.url)).text();
+    expect(rust).toContain("pub struct VerifiedChaosAimockCampaignContext");
+    expect(rust).toContain("pub struct VerifiedChaosAimockEpisodeCut");
+    expect(rust).toContain("assert_send_sync::<VerifiedChaosAimockCampaignContext>()");
+    expect(rust).not.toContain("accepted_client_death_attempts");
+    expect(rust).not.toContain("client_death_cut");
+    expect(rust).not.toContain("RefCell<HashSet");
+  });
+
   test("caller keyrings are parity-only and the production native bridge remains fail-closed", () => {
     const goldenBytes = bytesFor(corpus.goldens[0]!);
     const validated = validateAll(goldenBytes, corpus.keyring);
@@ -413,9 +520,14 @@ describe("production chaos-aimock v2 authority foundation", () => {
     const deathBytes = clientDeathBytes(corpus.clientDeaths[0]!);
     const parityDeath = validateClientDeath(deathBytes, corpus.keyring);
     expect(inspectValidatedChaosAimockClientDeathForParity(parityDeath).payload.schemaVersion).toBe("chaos.aimock-client-death/v1");
-    expect(() => verifyChaosAimockClientDeathAuthority(undefined as never, undefined as never, deathBytes.death, deathBytes.freshness)).toThrow("unavailable native opaque authority bridge");
+    expect(() => verifyChaosAimockClientDeathAuthority(undefined as never, undefined as never, undefined as never, deathBytes.death, deathBytes.freshness)).toThrow("unavailable native opaque authority bridge");
+    const replacementBytes = clientReplacementBytes(corpus.clientReplacements[0]!);
+    const parityReplacement = validateClientReplacement(replacementBytes, corpus.keyring);
+    expect(inspectValidatedChaosAimockClientReplacementForParity(parityReplacement).payload.schemaVersion).toBe("chaos.aimock-client-replacement/v1");
+    expect(() => verifyChaosAimockClientReplacementAuthority(undefined as never, undefined as never, undefined as never, replacementBytes.replacement, replacementBytes.oldDeath, replacementBytes.oldDeathFreshness, replacementBytes.freshness)).toThrow("unavailable native opaque authority bridge");
     expect(() => loadVerifiedChaosAimockCampaignContext(undefined as never)).toThrow("unavailable native opaque authority bridge");
     expect(() => loadVerifiedChaosAimockCurrentFreshness(undefined as never)).toThrow("unavailable native opaque authority bridge");
+    expect(() => loadVerifiedChaosAimockEpisodeCut(undefined as never)).toThrow("unavailable native opaque authority bridge");
     expect(() => loadVerifiedChaosAimockCommittedAppend(undefined as never)).toThrow("unavailable native opaque authority bridge");
   });
 });

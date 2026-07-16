@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://cortexkit.dev/chaos/aimock-control-request.v2.schema.json",
   "title": "Canonical production chaos-aimock control request v2",
-  "$comment": "The controller signature binds the SHA-256 of these exact canonical JSON bytes. armSpec is mandatory and non-null only for ArmLatch; there is no v1 or implicit-arm interpretation.",
+  "$comment": "The controller signature binds the SHA-256 of these exact canonical JSON bytes, whose total length is capped at 1048576 bytes by both TS and Rust authority validators. armSpec is mandatory and non-null only for ArmLatch; there is no v1 or implicit-arm interpretation.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -131,7 +131,6 @@
       "required": [
         "pid",
         "startTicks",
-        "executable",
         "executableDevice",
         "executableInode",
         "executableSize",
@@ -141,7 +140,6 @@
       "properties": {
         "pid": { "$ref": "#/definitions/positiveSafeInteger" },
         "startTicks": { "$ref": "#/definitions/u64Decimal" },
-        "executable": { "type": "string", "minLength": 1, "maxLength": 4096 },
         "executableDevice": { "$ref": "#/definitions/u64Decimal" },
         "executableInode": { "$ref": "#/definitions/u64Decimal" },
         "executableSize": { "$ref": "#/definitions/u64Decimal" },
@@ -157,8 +155,10 @@
     "boundClient": {
       "type": "object",
       "additionalProperties": false,
+      "$comment": "clientBindingId is the stable logical Arm target; clientIncarnation and process identity are exact replaceable signed facts.",
       "required": [
         "role",
+        "clientBindingId",
         "clientIncarnation",
         "podUid",
         "canonicalContainerId",
@@ -166,6 +166,7 @@
       ],
       "properties": {
         "role": { "const": "broca" },
+        "clientBindingId": { "$ref": "#/definitions/identity" },
         "clientIncarnation": { "$ref": "#/definitions/identity" },
         "podUid": { "$ref": "#/definitions/identity" },
         "canonicalContainerId": { "$ref": "#/definitions/canonicalContainerId" },
