@@ -12,6 +12,7 @@ const foundationTestInventory = [
   "tests/chaos/aimock-authority-v2.test.ts",
   "tests/chaos/aimock-reducer.test.ts",
   "tests/chaos/aimock-legacy.test.ts",
+  "tests/chaos/aft-release-acquisition.test.ts",
   "tests/chaos/provenance.test.ts",
   "tests/chaos/github-release-provenance.test.ts",
   "tests/chaos/reviewed-source-pins.test.ts",
@@ -144,7 +145,8 @@ test("canonical foundation gate has the exact secret-free inventory and required
     `bun test --max-concurrency 1 ${foundationTestInventory.join(" ")} && ${rustFoundationCommands}`;
   expect(packageJson.scripts["test:chaos:foundation"]).toBe(expectedCommand);
   expect(new Set(foundationTestInventory).size).toBe(foundationTestInventory.length);
-  expect(foundationTestInventory).toHaveLength(23);
+  expect(foundationTestInventory).toHaveLength(24);
+  expect(foundationTestInventory).toContain("tests/chaos/aft-release-acquisition.test.ts");
   expect(foundationTestInventory).toContain("tests/chaos/aimock-authority-v2.test.ts");
   expect(foundationTestInventory).toContain("tests/chaos/aimock-reducer.test.ts");
   expect(foundationTestInventory).toContain("tests/chaos/aimock-legacy.test.ts");
@@ -181,4 +183,20 @@ test("every foundation job runs on blacksmith-2vcpu-ubuntu-2404", () => {
     const job = record(jobVal, `job ${jobId}`);
     expect(job["runs-on"]).toBe("blacksmith-2vcpu-ubuntu-2404");
   }
+});
+
+test("invokes the reviewed authenticated AFT acquisition outside the private App scope", () => {
+  const e2e = workflow(".github/workflows/e2e.yml");
+  const jobs = record(e2e.jobs, "E2E jobs");
+  const shipGate = record(jobs["ship-gate"], "ship gate");
+  const steps = shipGate.steps as Array<Record<string, unknown>>;
+  const acquisition = steps.find((step) => step.name === "Acquire reviewed AFT v0.47.0 binary");
+  expect(acquisition).toMatchObject({
+    "working-directory": "cortexkit-e2e",
+    env: { GH_TOKEN: "${{ github.token }}" },
+    run: "bun scripts/acquire-aft.ts --pin chaos/aft-release-pin.json --output aft-bin",
+  });
+  expect(JSON.stringify(acquisition)).not.toContain("steps.app-token.outputs.token");
+  expect(JSON.stringify(e2e)).not.toContain("gh release download");
+  expect(readFileSync(".github/workflows/e2e.yml", "utf8")).not.toContain("latest");
 });

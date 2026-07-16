@@ -104,10 +104,9 @@ describe.if(available)("real AFT #294 contract through subc", () => {
 
   test("manifest: core tools present with real schemas and execution_mode", () => {
     const byName = new Map(tools.map((t) => [t.name, t]));
-    // The gate floats to the latest aft release, whose tool surface GROWS over
-    // time (8 → 21 with the full-manifest expansion). Growth is not a contract
-    // break, so assert the core set is PRESENT rather than pinning the exact
-    // list; the per-tool schema/execution_mode checks below are the contract.
+    // The test uses the exact AFT v0.47.0 release binary and checks that its tool
+    // manifest exposes every required core tool with the expected schemas and
+    // execution modes.
     for (const name of ["edit", "grep", "inspect", "outline", "read", "search", "status", "write"]) {
       expect(byName.has(name), `core tool '${name}' in manifest`).toBe(true);
     }

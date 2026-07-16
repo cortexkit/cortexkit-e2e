@@ -1,0 +1,108 @@
+{
+  "schemaVersion": "chaos.aft-release-pin/v1",
+  "repository": "cortexkit/aft",
+  "tag": "v0.47.0",
+  "tagRef": {
+    "ref": "refs/tags/v0.47.0",
+    "objectType": "commit",
+    "commitSha": "5c528172d23ff4042ffcbdc3f570d9056c678bbf"
+  },
+  "release": {
+    "id": 355319001,
+    "createdAt": "2026-07-16T19:14:59Z",
+    "publishedAt": "2026-07-16T19:37:34Z",
+    "immutable": false,
+    "draft": false,
+    "prerelease": false
+  },
+  "workflowRun": {
+    "id": 29527256366,
+    "event": "push",
+    "headBranch": "v0.47.0",
+    "headSha": "5c528172d23ff4042ffcbdc3f570d9056c678bbf",
+    "runAttempt": 1,
+    "workflowId": 246463540,
+    "path": ".github/workflows/release.yml",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  "assets": [
+    {
+      "name": "checksums.sha256",
+      "id": 479557645,
+      "size": 496,
+      "sha256": "5b341cc602e65c52e30b6603a7b3e00645c30db24d18e164f106103ae51136e8",
+      "apiUrl": "https://api.github.com/repos/cortexkit/aft/releases/assets/479557645"
+    },
+    {
+      "name": "aft-darwin-arm64",
+      "id": 479557646,
+      "size": 71285680,
+      "sha256": "083a34d4057125f2299ccc72a5642d81298c693683a9bb6e9eaa4870bc222f89",
+      "apiUrl": "https://api.github.com/repos/cortexkit/aft/releases/assets/479557646"
+    },
+    {
+      "name": "aft-darwin-x64",
+      "id": 479557650,
+      "size": 73231368,
+      "sha256": "a84ddd7fa4f385206bfad4cfb0bb8c16e8279aa30f98a46b54569947b7e730f5",
+      "apiUrl": "https://api.github.com/repos/cortexkit/aft/releases/assets/479557650"
+    },
+    {
+      "name": "aft-linux-arm64",
+      "id": 479557649,
+      "size": 73146144,
+      "sha256": "bd38d907883ad8cdbf92b2393a9a9bf6a4ddaa166f222fe169227a77a84662e0",
+      "apiUrl": "https://api.github.com/repos/cortexkit/aft/releases/assets/479557649"
+    },
+    {
+      "name": "aft-linux-x64",
+      "id": 479557647,
+      "size": 77111008,
+      "sha256": "944a16b7d90899721f2e758f634a76939c042cd2bcf7832bea421eebf7203d42",
+      "apiUrl": "https://api.github.com/repos/cortexkit/aft/releases/assets/479557647"
+    },
+    {
+      "name": "aft-win32-arm64.exe",
+      "id": 479557648,
+      "size": 75605504,
+      "sha256": "5010d0aa78036aabae827c922a9af4bfca66b5ab9e5d9bc034151509ec5f088c",
+      "apiUrl": "https://api.github.com/repos/cortexkit/aft/releases/assets/479557648"
+    },
+    {
+      "name": "aft-win32-x64.exe",
+      "id": 479557651,
+      "size": 80279040,
+      "sha256": "5df19e7e763b8c7b46a6ca5b8c121040893ebede47f4fbea254f6f1eef330cb7",
+      "apiUrl": "https://api.github.com/repos/cortexkit/aft/releases/assets/479557651"
+    }
+  ],
+  "checksumAssetName": "checksums.sha256",
+  "platforms": {
+    "darwin-arm64": { "assetName": "aft-darwin-arm64", "assetId": 479557646 },
+    "darwin-x64": { "assetName": "aft-darwin-x64", "assetId": 479557650 },
+    "linux-arm64": { "assetName": "aft-linux-arm64", "assetId": 479557649 },
+    "linux-x64": { "assetName": "aft-linux-x64", "assetId": 479557647 },
+    "win32-arm64": { "assetName": "aft-win32-arm64.exe", "assetId": 479557648 },
+    "win32-x64": { "assetName": "aft-win32-x64.exe", "assetId": 479557651 }
+  },
+  "allowedRedirectOrigins": [
+    "https://github.com",
+    "https://objects.githubusercontent.com",
+    "https://release-assets.githubusercontent.com"
+  ],
+  "limits": {
+    "deadlineMs": 120000,
+    "maxMetadataBytes": 131072,
+    "maxChecksumBytes": 65536,
+    "maxBinaryBytes": 134217728,
+    "maxRedirects": 3
+  },
+  "probe": {
+    "argv": ["--version"],
+    "stdout": "aft 0.47.0\n",
+    "stderr": "",
+    "exitCode": 0,
+    "maxOutputBytes": 4096
+  }
+}

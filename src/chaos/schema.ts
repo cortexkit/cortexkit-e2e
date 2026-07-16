@@ -30,6 +30,7 @@ const APPROVED_CAPABILITY_CONTRACT_SHA256 = "4bf24bd4273113559238bf5e33494b28779
 
 const SCHEMA_FILES = {
   "chaos.action-identity/v1": "action-identity.v1.schema.json",
+  "chaos.aft-release-pin/v1": "aft-release-pin.v1.schema.json",
   "chaos.action-identity/v2": "action-identity.v2.schema.json",
   "chaos.aimock-client-death/v1": "aimock-client-death.v1.schema.json",
   "chaos.aimock-client-replacement/v1": "aimock-client-replacement.v1.schema.json",
@@ -76,6 +77,32 @@ const SCHEMA_FILES = {
 } as const;
 
 export type KnownSchemaVersion = keyof typeof SCHEMA_FILES;
+
+export interface AftReleaseAssetPin {
+  name: string;
+  id: number;
+  size: number;
+  sha256: string;
+  apiUrl: string;
+}
+
+export interface AftReleasePin {
+  schemaVersion: "chaos.aft-release-pin/v1";
+  repository: "cortexkit/aft";
+  tag: string;
+  tagRef: { ref: string; objectType: "commit"; commitSha: string };
+  release: { id: number; createdAt: string; publishedAt: string; immutable: boolean; draft: false; prerelease: false };
+  workflowRun: { id: number; event: "push"; headBranch: string; headSha: string; runAttempt: 1; workflowId: number; path: ".github/workflows/release.yml"; status: "completed"; conclusion: "success" };
+  assets: AftReleaseAssetPin[];
+  checksumAssetName: "checksums.sha256";
+  platforms: Record<"darwin-arm64" | "darwin-x64" | "linux-arm64" | "linux-x64" | "win32-arm64" | "win32-x64", { assetName: string; assetId: number }>;
+  allowedRedirectOrigins: string[];
+  limits: { deadlineMs: number; maxMetadataBytes: number; maxChecksumBytes: number; maxBinaryBytes: number; maxRedirects: number };
+  probe: { argv: ["--version"]; stdout: "aft 0.47.0\n"; stderr: ""; exitCode: 0; maxOutputBytes: number };
+}
+
+const AFT_ASSET_NAMES = ["checksums.sha256", "aft-darwin-arm64", "aft-darwin-x64", "aft-linux-arm64", "aft-linux-x64", "aft-win32-arm64.exe", "aft-win32-x64.exe"] as const;
+const AFT_PLATFORM_NAMES = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"] as const;
 
 export interface ReviewedSourcePin {
   repository: string;
@@ -885,6 +912,29 @@ export function validateVersionedDocument(value: unknown, expectedVersion?: Know
     assertUniqueIds(record.checkers as unknown[], "checkers");
     assertUniqueIds(record.capabilities as unknown[], "capabilities");
     assertUniqueIds(record.scenarios as unknown[], "scenarios");
+  } else if (version === "chaos.aft-release-pin/v1") {
+    const assets = record.assets as Array<Record<string, unknown>>;
+    assertUniqueField(assets, "name", "reviewed AFT release asset names");
+    const assetIds = assets.map((asset) => asset.id);
+    if (new Set(assetIds).size !== assetIds.length) throw new Error("reviewed AFT release asset IDs must be unique");
+    if (canonicalAuthorityJson(assets.map((asset) => asset.name)) !== canonicalAuthorityJson(AFT_ASSET_NAMES)) {
+      throw new Error("reviewed AFT release assets must exactly cover the canonical platform asset set");
+    }
+    const assetByName = new Map(assets.map((asset) => [String(asset.name), asset]));
+    const platforms = requireRecord(record.platforms);
+    if (canonicalAuthorityJson(Object.keys(platforms)) !== canonicalAuthorityJson(AFT_PLATFORM_NAMES)) {
+      throw new Error("reviewed AFT release platforms must exactly cover the supported platform mapping");
+    }
+    for (const platform of AFT_PLATFORM_NAMES) {
+      const mapping = requireRecord(platforms[platform]);
+      const asset = assetByName.get(String(mapping.assetName));
+      if (asset === undefined || mapping.assetId !== asset.id) throw new Error(`reviewed AFT platform ${platform} does not map to its exact asset identity`);
+    }
+    const checksum = assetByName.get("checksums.sha256");
+    if (checksum === undefined) throw new Error("reviewed AFT release is missing its checksum asset");
+    for (const asset of assets) {
+      if (asset.apiUrl !== `https://api.github.com/repos/cortexkit/aft/releases/assets/${String(asset.id)}`) throw new Error(`reviewed AFT asset ${String(asset.name)} has a non-canonical API URL`);
+    }
   } else if (version === "chaos.reviewed-source-pins/v1") {
     const repositories = record.repositories as Array<Record<string, unknown>>;
     assertUniqueField(repositories, "repository", "reviewed source pin repositories");
@@ -895,6 +945,10 @@ export function validateVersionedDocument(value: unknown, expectedVersion?: Know
     assertUniqueIds(record.assertions as unknown[], "assertions");
   }
   return record;
+}
+
+export function validateAftReleasePin(value: unknown): AftReleasePin {
+  return validateVersionedDocument(value, "chaos.aft-release-pin/v1") as unknown as AftReleasePin;
 }
 
 export function validateReviewedSourcePins(value: unknown): ReviewedSourcePins {
