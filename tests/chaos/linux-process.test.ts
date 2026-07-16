@@ -20,6 +20,7 @@ import {
   type ProcessIdentity,
   type ProcessState,
 } from "../../src/chaos/linux-process.js";
+import { stopAndKillExactProcess } from "../../src/chaos/workload.js";
 
 const CONTAINERD_ID = "a".repeat(64);
 const CRIO_ID = "b".repeat(64);
@@ -244,6 +245,32 @@ describe.if(process.platform === "linux")("opaque pidfd capabilities", () => {
       signalStoppedHandle(stopped, "SIGKILL");
       expect(() => signalStoppedHandle(stopped, "SIGKILL")).toThrow("already used");
       await waitForDead(handle, 2_000);
+    } finally {
+      await killAndClose(child, handle);
+    }
+  });
+
+  test("reconciles an owned workload exiting after stdin closes", async () => {
+    const child = spawn(
+      process.execPath,
+      [
+        "-e",
+        'process.stdout.write("ready\\n"); process.stdin.resume(); process.stdin.on("end", () => process.exit(0)); setInterval(() => {}, 1000)',
+      ],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
+    await new Promise<void>((resolve, reject) => {
+      child.stdout.once("data", () => resolve());
+      child.once("error", reject);
+    });
+    if (!child.pid) throw new Error("stdin-close reconciliation fixture has no PID");
+    const handle = openProcessHandle(child.pid);
+    try {
+      child.stdin.end();
+      const proof = await stopAndKillExactProcess(handle);
+      expect(proof.outcome).toMatch(/gone|zombie/);
+      const current = readProcessState(handle.identity.pid);
+      expect(current === null || isTerminalProcessState(current)).toBe(true);
     } finally {
       await killAndClose(child, handle);
     }

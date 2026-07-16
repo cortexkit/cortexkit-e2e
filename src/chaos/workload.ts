@@ -12,6 +12,8 @@ import {
   waitForStopped,
   type ProcessDeathProof,
   type ProcessHandle,
+  type ProcessIdentity,
+  type ProcessState,
 } from "./linux-process.js";
 
 interface DriverMessage {
@@ -28,25 +30,102 @@ interface PendingCommand {
   timer: ReturnType<typeof setTimeout>;
 }
 
-async function stopAndKillExactProcess(handle: ProcessHandle): Promise<ProcessDeathProof> {
+const CLEANUP_TIMEOUT_MS = 2_000;
+
+class AmbiguousWorkloadCleanupError extends Error {
+  constructor(
+    readonly retainedIdentity: ProcessIdentity,
+    readonly observedState: ProcessState,
+    errors: unknown[],
+  ) {
+    super(
+      `workload cleanup is ambiguous for retained identity ${JSON.stringify(retainedIdentity)}; ` +
+        `process remains in state ${observedState.state}`,
+      { cause: new AggregateError(errors, "exact workload cleanup attempts failed") },
+    );
+  }
+}
+
+function isEndedIdentity(identity: ProcessIdentity, state: ProcessState | null): boolean {
+  return !state || state.startTicks !== identity.startTicks || isTerminalProcessState(state);
+}
+
+async function proveEndedIdentity(
+  handle: ProcessHandle,
+  identity: ProcessIdentity,
+): Promise<ProcessDeathProof | undefined> {
+  if (!isEndedIdentity(identity, readProcessState(identity.pid))) return undefined;
+  return waitForDead(handle, CLEANUP_TIMEOUT_MS);
+}
+
+export async function stopAndKillExactProcess(handle: ProcessHandle): Promise<ProcessDeathProof> {
   const identity = handle.identity;
-  const before = readProcessState(identity.pid);
-  if (!before || before.startTicks !== identity.startTicks || isTerminalProcessState(before)) {
-    return waitForDead(handle, 2_000);
+  const endedBeforeStop = await proveEndedIdentity(handle, identity);
+  if (endedBeforeStop) return endedBeforeStop;
+
+  const errors: unknown[] = [];
+  try {
+    signalHandle(handle, "SIGSTOP");
+    await waitForStopped(handle, CLEANUP_TIMEOUT_MS);
+    signalStoppedHandle(verifyStoppedProcess(handle), "SIGKILL");
+    return await waitForDead(handle, CLEANUP_TIMEOUT_MS);
+  } catch (error) {
+    errors.push(error);
+  }
+
+  const endedAfterFailure = await proveEndedIdentity(handle, identity);
+  if (endedAfterFailure) return endedAfterFailure;
+
+  let current = readProcessState(identity.pid);
+  if (isEndedIdentity(identity, current)) return waitForDead(handle, CLEANUP_TIMEOUT_MS);
+  if (!current) return waitForDead(handle, CLEANUP_TIMEOUT_MS);
+  if (current.state === "T" || current.state === "t") {
+    try {
+      signalStoppedHandle(verifyStoppedProcess(handle), "SIGKILL");
+      return await waitForDead(handle, CLEANUP_TIMEOUT_MS);
+    } catch (error) {
+      errors.push(error);
+    }
+    const endedAfterRetry = await proveEndedIdentity(handle, identity);
+    if (endedAfterRetry) return endedAfterRetry;
+    current = readProcessState(identity.pid);
+    if (isEndedIdentity(identity, current)) return waitForDead(handle, CLEANUP_TIMEOUT_MS);
+    if (!current) return waitForDead(handle, CLEANUP_TIMEOUT_MS);
   }
 
   try {
-    signalHandle(handle, "SIGSTOP");
-    await waitForStopped(handle, 2_000);
-    signalStoppedHandle(verifyStoppedProcess(handle), "SIGKILL");
+    signalHandle(handle, "SIGCONT");
   } catch (error) {
-    const after = readProcessState(identity.pid);
-    if (!after || after.startTicks !== identity.startTicks || isTerminalProcessState(after)) {
-      return waitForDead(handle, 2_000);
-    }
-    throw error;
+    errors.push(error);
+    const endedBeforeNaturalWait = await proveEndedIdentity(handle, identity);
+    if (endedBeforeNaturalWait) return endedBeforeNaturalWait;
   }
-  return waitForDead(handle, 2_000);
+
+  try {
+    return await waitForDead(handle, CLEANUP_TIMEOUT_MS);
+  } catch (error) {
+    errors.push(error);
+  }
+
+  const endedAfterNaturalWait = await proveEndedIdentity(handle, identity);
+  if (endedAfterNaturalWait) return endedAfterNaturalWait;
+  current = readProcessState(identity.pid);
+  if (isEndedIdentity(identity, current)) return waitForDead(handle, CLEANUP_TIMEOUT_MS);
+  if (!current) return waitForDead(handle, CLEANUP_TIMEOUT_MS);
+  if (current.state === "T" || current.state === "t") {
+    try {
+      signalHandle(handle, "SIGCONT");
+      return await waitForDead(handle, CLEANUP_TIMEOUT_MS);
+    } catch (error) {
+      errors.push(error);
+    }
+    const endedAfterFinalResume = await proveEndedIdentity(handle, identity);
+    if (endedAfterFinalResume) return endedAfterFinalResume;
+    current = readProcessState(identity.pid);
+    if (isEndedIdentity(identity, current)) return waitForDead(handle, CLEANUP_TIMEOUT_MS);
+    if (!current) return waitForDead(handle, CLEANUP_TIMEOUT_MS);
+  }
+  throw new AmbiguousWorkloadCleanupError(identity, current, errors);
 }
 
 export interface ChaosWorkloadOptions {
@@ -139,13 +218,28 @@ export class ChaosWorkloadDriver {
       ]);
       if (child.pid !== ready) throw new Error(`chaos workload reported PID ${ready}, spawned PID is ${child.pid}`);
       return driver;
-    } catch (error) {
+    } catch (readinessError) {
+      const cleanupErrors: unknown[] = [];
+      try {
+        child.stdin.end();
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
       try {
         await stopAndKillExactProcess(handle);
+      } catch (error) {
+        cleanupErrors.push(error);
       } finally {
         handle.close();
       }
-      throw error;
+      if (cleanupErrors.length > 0) {
+        throw new AggregateError(
+          [readinessError, ...cleanupErrors],
+          "chaos workload readiness failed and exact cleanup did not complete",
+          { cause: readinessError },
+        );
+      }
+      throw readinessError;
     }
   }
 
