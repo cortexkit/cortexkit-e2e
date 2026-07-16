@@ -52,6 +52,13 @@ export interface DurableJournalAppendResult {
   readonly position: DurableJournalPosition;
 }
 
+const fsyncConfirmedAppendResults = new WeakSet<object>();
+
+export function assertFsyncConfirmedDurableAppendResult(result: DurableJournalAppendResult): DurableJournalAppendResult {
+  if (result === null || typeof result !== "object" || !fsyncConfirmedAppendResults.has(result)) throw new Error("durable append result is not an issued fsync-confirmed result");
+  return result;
+}
+
 /** Reviewed hard limits keep corrupt or hostile journals from exhausting the harness. */
 export const MAX_DURABLE_JOURNAL_BYTES = 64 * 1024 * 1024;
 export const MAX_DURABLE_RECORD_BYTES = 1024 * 1024;
@@ -715,7 +722,9 @@ export class DurableJournal {
       headDigest: checksum,
       framedLength: line.byteLength,
     });
-    return Object.freeze({ record, position });
+    const result = Object.freeze({ record, position });
+    fsyncConfirmedAppendResults.add(result);
+    return result;
   }
 
   records(): JournalRecord[] {
