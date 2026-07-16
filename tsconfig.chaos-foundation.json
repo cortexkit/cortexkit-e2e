@@ -21,6 +21,7 @@
     "src/chaos/schema.ts",
     "tests/chaos/aimock.test.ts",
     "tests/chaos/checkout-provenance.test.ts",
+    "tests/chaos/durable.test.ts",
     "tests/chaos/evidence.test.ts",
     "tests/chaos/foundation-workflow.test.ts",
     "tests/chaos/github-release-provenance.test.ts",
@@ -36,6 +37,7 @@
     "tests/chaos/runner-wal.test.ts",
     "tests/chaos/runner-wire.test.ts",
     "tests/chaos/schema-authority-chain.test.ts",
+    "tests/chaos/schema-authority-parity.test.ts",
     "tests/chaos/schema.test.ts"
   ]
 }

@@ -8,6 +8,7 @@ const roots: string[] = [];
 const foundationTestInventory = [
   "tests/chaos/schema.test.ts",
   "tests/chaos/schema-authority-chain.test.ts",
+  "tests/chaos/schema-authority-parity.test.ts",
   "tests/chaos/provenance.test.ts",
   "tests/chaos/github-release-provenance.test.ts",
   "tests/chaos/reviewed-source-pins.test.ts",
@@ -16,6 +17,7 @@ const foundationTestInventory = [
   "tests/chaos/foundation-workflow.test.ts",
   "tests/chaos/k3s-acquisition.test.ts",
   "tests/chaos/network-compiler.test.ts",
+  "tests/chaos/durable.test.ts",
   "tests/chaos/evidence.test.ts",
   "tests/chaos/aimock.test.ts",
   "tests/chaos/preflight.test.ts",
@@ -138,6 +140,9 @@ test("canonical foundation gate has the exact secret-free inventory and required
   const expectedCommand =
     `bun test --max-concurrency 1 ${foundationTestInventory.join(" ")} && ${rustFoundationCommands}`;
   expect(packageJson.scripts["test:chaos:foundation"]).toBe(expectedCommand);
+  expect(new Set(foundationTestInventory).size).toBe(foundationTestInventory.length);
+  expect(foundationTestInventory).toContain("tests/chaos/durable.test.ts");
+  expect(foundationTestInventory).toContain("tests/chaos/schema-authority-parity.test.ts");
   expect(expectedCommand).not.toContain("tests/chaos/local-c03.linux.test.ts");
   expect(expectedCommand).not.toContain("chaos:verify-manifest");
   expect(expectedCommand).not.toMatch(/(?:^|\s)aft(?:\s|$)|\.\.\/subconscious/);
