@@ -12,7 +12,17 @@ import {
 } from "node:fs";
 import { join, normalize, relative, resolve } from "node:path";
 
-import { canonicalJson, DurableJournal, fileSha256, sha256, writeDurableJson, type JsonRecord, type JournalRecord } from "./durable.js";
+import {
+  canonicalJson,
+  decodeDurableJournalBytes,
+  DurableJournal,
+  fileSha256,
+  MAX_DURABLE_RECORD_BYTES,
+  sha256,
+  writeDurableJson,
+  type JsonRecord,
+  type JournalRecord,
+} from "./durable.js";
 
 export type PredicateOperator = "eq" | "neq" | "present" | "absent" | "contains" | "gte" | "lte" | "oneOf" | "matches";
 
@@ -278,43 +288,26 @@ function metadataForFd(fd: number, label: string): StableFileMetadata {
 }
 
 function parseSourceBytes(bytes: Buffer, format: EvidenceSourceSpec["format"], label: string): readonly unknown[] {
+  if (format === "jsonl") {
+    return deepFreeze(
+      decodeDurableJournalBytes(bytes, label, {
+        maxJournalBytes: MAX_EVIDENCE_SOURCE_BYTES,
+        maxRecordBytes: MAX_DURABLE_RECORD_BYTES,
+      }),
+    );
+  }
+
   let text: string;
   try {
     text = strictUtf8Decoder.decode(bytes);
   } catch {
     throw new Error(`${label} is not valid UTF-8`);
   }
-
-  if (format === "json") {
-    try {
-      return deepFreeze([JSON.parse(text) as unknown]);
-    } catch {
-      throw new Error(`${label} is not valid JSON`);
-    }
+  try {
+    return deepFreeze([JSON.parse(text) as unknown]);
+  } catch {
+    throw new Error(`${label} is not valid JSON`);
   }
-  if (text.length === 0) return deepFreeze([]);
-  if (!text.endsWith("\n")) throw new Error(`truncated JSONL source: ${label}`);
-  const records = text
-    .slice(0, -1)
-    .split("\n")
-    .map((line, index) => {
-      if (line.length === 0) throw new Error(`invalid JSONL record ${index + 1}: ${label}`);
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line) as unknown;
-      } catch {
-        throw new Error(`invalid JSONL record ${index + 1}: ${label}`);
-      }
-      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new Error(`invalid JSONL record ${index + 1}: ${label}`);
-      }
-      const record = parsed as Partial<JournalRecord>;
-      if (record.seq !== index + 1 || typeof record.at !== "string" || typeof record.kind !== "string" || record.kind.length === 0) {
-        throw new Error(`invalid durable journal record ${index + 1}: ${label}`);
-      }
-      return parsed;
-    });
-  return deepFreeze(records);
 }
 
 function readExactSourceSnapshot(path: string, source: EvidenceSourceSpec): ExactSourceSnapshot {
@@ -756,13 +749,13 @@ export class ChaosEvidence {
     this.failure.close();
     this.transition("SpecimenFinalized", { preparedDigest });
     this.transition("Passed", { preparedDigest });
+    const finalScenario = this.scenario.records();
     this.scenario.close();
     const fileCoverage = files.map((path) => {
       const owner = coverage.get(path)!;
       const absolute = join(this.root, path);
       return { path, ...owner, sha256: fileSha256(absolute), size: statSync(absolute).size };
     });
-    const finalScenario = this.scenario.records();
     writeDurableJson(join(this.root, "specimen-manifest.json"), {
       ...preparedManifest,
       preparedDigest,

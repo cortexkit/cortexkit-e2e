@@ -162,6 +162,10 @@ function position(sourceId: string, record: JournalRecord): Record<string, unkno
   return { sourceId, ordinal: record.seq, digest: sha256(canonicalJson(record)) };
 }
 
+function legacyRecord(seq: number, kind: string, fields: Record<string, unknown> = {}): string {
+  return JSON.stringify({ seq, at: `2026-01-01T00:00:0${seq}.000Z`, kind, ...fields });
+}
+
 function writeCrossSourceSources(specimen: ChaosEvidence, proof: "valid" | "reversed" | "spliced" | "none"): void {
   specimen.actions.append("Action", { actionId: "kill-0" });
   const runtime = specimen.openSourceJournal("runtime");
@@ -222,6 +226,73 @@ describe("compiled chaos evidence", () => {
       expect.objectContaining({ path: "scenario-states.jsonl", category: "evidence-internal" }),
     );
     specimen.close();
+  });
+
+  test("evaluates integrity-framed bytes as plain records while retaining exact file evidence", () => {
+    const framedTemplate = template();
+    const baseline = framedTemplate.assertions.find((assertion) => assertion.id === "baseline-classification")!;
+    baseline.predicate.all.push(
+      { path: "_journal", op: "absent" },
+      { path: "_journalFormat", op: "absent" },
+    );
+    const root = mkdtempSync(join(tmpdir(), "cke2e-chaos-framed-source-"));
+    roots.push(root);
+    const specimen = new ChaosEvidence(root, framedTemplate);
+    writeCompleteSources(specimen);
+    const runtimeBytes = readFileSync(specimen.sourcePath("runtime"));
+    expect(runtimeBytes.toString("utf8")).toContain('"_journal":{"version":1');
+    closeScenario(specimen);
+    specimen.finalize();
+
+    const manifest = specimen.specimenManifest() as {
+      sourceIntervals: Array<{
+        sourceId: string;
+        relativePath: string;
+        format: string;
+        sha256: string;
+        size: number;
+        recordCount: number;
+      }>;
+    };
+    expect(manifest.sourceIntervals).toContainEqual({
+      sourceId: "runtime",
+      relativePath: "runtime.jsonl",
+      format: "jsonl",
+      sha256: sha256(runtimeBytes),
+      size: runtimeBytes.byteLength,
+      recordCount: 3,
+    });
+    specimen.close();
+  });
+
+  test("accepts canonical legacy journals only through durable decoder rules", () => {
+    const root = mkdtempSync(join(tmpdir(), "cke2e-chaos-legacy-source-"));
+    roots.push(root);
+    const specimen = new ChaosEvidence(root, template());
+    const identity = { pid: 10, startTicks: "20", executableSha256: "abc" };
+    specimen.actions.append("Action", { actionId: "kill-0" });
+    writeFileSync(specimen.sourcePath("runtime"), `${[
+      legacyRecord(1, "TargetBaseline", { identity }),
+      legacyRecord(2, "TargetDead", { identity, signal: "SIGKILL", state: "Z" }),
+      legacyRecord(3, "RunTerminal", { runId: "run-1", terminal: "completed" }),
+    ].join("\n")}\n`);
+    specimen.actions.close();
+    specimen.sealSource("actions");
+    expect(specimen.sealSource("runtime")).toMatchObject({ recordCount: 3 });
+    closeScenario(specimen);
+    specimen.finalize();
+    expect(specimen.specimenManifest()).toMatchObject({ terminalState: "Passed" });
+    specimen.close();
+
+    const invalidRoot = mkdtempSync(join(tmpdir(), "cke2e-chaos-invalid-legacy-source-"));
+    roots.push(invalidRoot);
+    const invalid = new ChaosEvidence(invalidRoot, template());
+    writeFileSync(
+      invalid.sourcePath("runtime"),
+      `{ "seq":1,"at":"2026-01-01T00:00:01.000Z","kind":"TargetBaseline"}\n`,
+    );
+    expect(() => invalid.sealSource("runtime")).toThrow("legacy record encoding is not canonical");
+    invalid.close();
   });
 
   test("rejects a reversed ordering even when both source records exist", () => {
@@ -310,7 +381,7 @@ describe("compiled chaos evidence", () => {
     specimen.close();
   });
 
-  test("rejects mutation of bytes covered by a captured boundary", () => {
+  test("rejects an integrity-framed bit flip before sealing a captured source", () => {
     const bounded = template();
     bounded.boundaries = [{ id: "runtime-cut", sourceId: "runtime" }];
     const root = mkdtempSync(join(tmpdir(), "cke2e-chaos-boundary-mutation-"));
@@ -326,9 +397,7 @@ describe("compiled chaos evidence", () => {
     runtime.close();
     specimen.actions.close();
     specimen.sealSource("actions");
-    specimen.sealSource("runtime");
-    closeScenario(specimen);
-    expect(() => specimen.finalize()).toThrow("source prefix changed");
+    expect(() => specimen.sealSource("runtime")).toThrow("checksum mismatch");
     specimen.close();
   });
 
@@ -338,6 +407,19 @@ describe("compiled chaos evidence", () => {
     appendFileSync(specimen.sourcePath("runtime"), `${JSON.stringify({ seq: 4, at: new Date().toISOString(), kind: "RunTerminal" })}\n`);
     closeScenario(specimen);
     expect(() => specimen.finalize()).toThrow("changed after closure");
+    specimen.close();
+  });
+
+  test("rejects a persisted hash-chain predecessor mutation after sealing", () => {
+    const specimen = evidence();
+    writeCompleteSources(specimen);
+    const runtimePath = specimen.sourcePath("runtime");
+    const lines = readFileSync(runtimePath, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+    const secondFrame = lines[1]!._journal as { previous: string };
+    secondFrame.previous = "0".repeat(64);
+    writeFileSync(runtimePath, `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+    closeScenario(specimen);
+    expect(() => specimen.finalize()).toThrow("hash-chain predecessor mismatch");
     specimen.close();
   });
 
@@ -391,11 +473,11 @@ describe("compiled chaos evidence", () => {
         },
         error: "exceeds",
       },
-      { name: "invalid UTF-8", prepare: (path) => writeFileSync(path, Buffer.from([0xc3, 0x28, 0x0a])), error: "not valid UTF-8" },
+      { name: "invalid UTF-8", prepare: (path) => writeFileSync(path, Buffer.from([0xc3, 0x28, 0x0a])), error: "strict UTF-8 JSON" },
       {
         name: "torn JSONL",
         prepare: (path) => writeFileSync(path, JSON.stringify({ seq: 1, at: new Date().toISOString(), kind: "TargetBaseline" })),
-        error: "truncated JSONL source",
+        error: "torn or truncated final record",
       },
     ];
 
@@ -419,11 +501,13 @@ describe("compiled chaos evidence", () => {
     specimen.close();
   });
 
-  test("accepts one causal record that binds both cross-source positions and digests", () => {
+  test("matches appended causal digests to decoder-returned persisted records", () => {
     const root = mkdtempSync(join(tmpdir(), "cke2e-chaos-causal-order-"));
     roots.push(root);
     const specimen = new ChaosEvidence(root, crossSourceTemplate(true));
     writeCrossSourceSources(specimen, "valid");
+    expect(readFileSync(specimen.sourcePath("runtime"), "utf8")).toContain('"_journal":{"version":1');
+    expect(readFileSync(specimen.sourcePath("causal"), "utf8")).toContain('"_journal":{"version":1');
     closeScenario(specimen);
     specimen.finalize();
     expect(specimen.specimenManifest()).toMatchObject({ terminalState: "Passed" });
