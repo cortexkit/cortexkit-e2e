@@ -102,7 +102,8 @@
       "$ref": "#/definitions/journalPosition"
     },
     "committedJournal": {
-      "$ref": "#/definitions/journalPosition"
+      "$ref": "#/definitions/journalPosition",
+      "$comment": "This is the aimock-episodes.v2.jsonl initial CommandApplied episode-frame position (T1) created before CommandCommitted wraps command-record/v2. The command artifact is not the episode frame, so committedJournal never self-hashes."
     },
     "resultingState": {
       "$ref": "#/definitions/episodeState"
@@ -268,7 +269,7 @@
       ],
       "properties": {
         "journalId": {
-          "$ref": "#/definitions/identity"
+          "const": "aimock-episodes.v2.jsonl"
         },
         "fileIdentity": {
           "$ref": "#/definitions/fileIdentity"
@@ -363,7 +364,8 @@
           "$ref": "#/definitions/positiveSafeInteger"
         },
         "revocationEpoch": {
-          "$ref": "#/definitions/positiveSafeInteger"
+          "$ref": "#/definitions/positiveSafeInteger",
+          "$comment": "Wire name retained for stability. This is exactly the monotonically increasing runner admission-head revocationSequence, never a second counter."
         }
       }
     },
@@ -477,7 +479,8 @@
           "$ref": "#/definitions/positiveSafeInteger"
         },
         "revocationEpoch": {
-          "$ref": "#/definitions/positiveSafeInteger"
+          "$ref": "#/definitions/positiveSafeInteger",
+          "$comment": "Wire name retained for stability. This is exactly the monotonically increasing runner admission-head revocationSequence, never a second counter."
         },
         "receiverIncarnation": {
           "$ref": "#/definitions/identity"

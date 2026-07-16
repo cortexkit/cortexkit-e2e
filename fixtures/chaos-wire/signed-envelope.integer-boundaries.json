@@ -19,7 +19,7 @@
         "schemaVersion": "chaos.signed-control-envelope/v2",
         "signatureBase64": "GTViBzFcNAnn5HedrBztYln++3uLofnjc2p2joJMDdMCkEuJY4Yoh3n6+j6Edui/IpcY5Ay9pTYeT6lG9X2GBg=="
       },
-      "errorContains": "executorTerm",
+      "errorContains": "safe-integer range",
       "name": "2^53"
     },
     {
@@ -32,7 +32,7 @@
         "schemaVersion": "chaos.signed-control-envelope/v2",
         "signatureBase64": "GTViBzFcNAnn5HedrBztYln++3uLofnjc2p2joJMDdMCkEuJY4Yoh3n6+j6Edui/IpcY5Ay9pTYeT6lG9X2GBg=="
       },
-      "errorContains": "executorTerm",
+      "errorContains": "safe-integer range",
       "name": "2^53+1"
     }
   ],
