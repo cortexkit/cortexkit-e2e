@@ -19,6 +19,7 @@
     "src/chaos/runner-wal.ts",
     "src/chaos/runner-wire.ts",
     "src/chaos/schema.ts",
+    "tests/chaos/aimock-authority-v2.test.ts",
     "tests/chaos/aimock.test.ts",
     "tests/chaos/checkout-provenance.test.ts",
     "tests/chaos/durable.test.ts",

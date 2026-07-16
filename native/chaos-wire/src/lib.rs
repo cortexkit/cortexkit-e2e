@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::fmt::{Display, Formatter};
+use std::time::Instant;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -23,19 +24,29 @@ const ENVELOPE_SCHEMA: &str =
     include_str!("../../../src/chaos/schema/signed-control-envelope.v2.schema.json");
 const ACTION_SCHEMA: &str =
     include_str!("../../../src/chaos/schema/action-identity.v1.schema.json");
+const AIMOCK_ACTION_SCHEMA: &str =
+    include_str!("../../../src/chaos/schema/action-identity.v2.schema.json");
+const AIMOCK_FRESHNESS_SCHEMA: &str =
+    include_str!("../../../src/chaos/schema/aimock-freshness-lease.v1.schema.json");
+const AIMOCK_WITNESS_SCHEMA: &str =
+    include_str!("../../../src/chaos/schema/aimock-witness.v2.schema.json");
 const REQUEST_SCHEMA: &str =
     include_str!("../../../src/chaos/schema/generation-grant-request.v1.schema.json");
 const RESPONSE_SCHEMA: &str =
     include_str!("../../../src/chaos/schema/generation-grant-response.v1.schema.json");
 const RECEIVER_SCHEMA: &str =
     include_str!("../../../src/chaos/schema/receiver-attestation.v1.schema.json");
+const AIMOCK_RECEIVER_SCHEMA: &str =
+    include_str!("../../../src/chaos/schema/receiver-attestation.v2.schema.json");
 const HOST_WITNESS_SCHEMA: &str =
     include_str!("../../../src/chaos/schema/host-witness.v1.schema.json");
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub enum PayloadType {
     ActionIdentity,
+    AimockFreshnessLease,
+    AimockWitness,
     GenerationGrantRequest,
     GenerationGrantResponse,
     ReceiverAttestation,
@@ -46,6 +57,8 @@ impl PayloadType {
     fn wire_name(self) -> &'static str {
         match self {
             Self::ActionIdentity => "action-identity",
+            Self::AimockFreshnessLease => "aimock-freshness-lease",
+            Self::AimockWitness => "aimock-witness",
             Self::GenerationGrantRequest => "generation-grant-request",
             Self::GenerationGrantResponse => "generation-grant-response",
             Self::ReceiverAttestation => "receiver-attestation",
@@ -56,6 +69,8 @@ impl PayloadType {
     fn schema(self) -> &'static str {
         match self {
             Self::ActionIdentity => ACTION_SCHEMA,
+            Self::AimockFreshnessLease => AIMOCK_FRESHNESS_SCHEMA,
+            Self::AimockWitness => AIMOCK_WITNESS_SCHEMA,
             Self::GenerationGrantRequest => REQUEST_SCHEMA,
             Self::GenerationGrantResponse => RESPONSE_SCHEMA,
             Self::ReceiverAttestation => RECEIVER_SCHEMA,
@@ -64,7 +79,7 @@ impl PayloadType {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SignerRole {
     Controller,
@@ -72,6 +87,8 @@ pub enum SignerRole {
     Stackd,
     HostWitness,
     Agent,
+    ChaosAimock,
+    AdmissionSigner,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -131,6 +148,222 @@ pub struct PhaseTuple {
     pub universe: u64,
     pub episode: u64,
     pub phase: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ChaosAimockOperation {
+    ArmLatch,
+    ReleaseLatch,
+    AbortLatch,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ChaosAimockEpisodeState {
+    NoEpisode,
+    Armed,
+    Held,
+    ReleaseAuthorized,
+    AbortAuthorized,
+    DeliveryStarted,
+    Delivered,
+    Aborted,
+    Abandoned,
+    DeliveryAmbiguous,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ChaosAimockTerminalCause {
+    ResponseFlushed,
+    SignedAbortBeforeDelivery,
+    UpstreamFailedBeforeDelivery,
+    ClientLostBeforeDelivery,
+    ServiceShutdownBeforeDelivery,
+    CrashRecoveredBeforeDelivery,
+    AuthorityRevokedBeforeDelivery,
+    UpstreamFailedAfterDeliveryStarted,
+    ClientLostAfterDeliveryStarted,
+    ServiceShutdownAfterDeliveryStarted,
+    CrashRecoveredAfterDeliveryStarted,
+    AuthorityRevokedAfterDeliveryStarted,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChaosAimockJournalFileIdentity {
+    pub device: String,
+    pub inode: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChaosAimockDurablePosition {
+    pub journal_id: String,
+    pub file_identity: ChaosAimockJournalFileIdentity,
+    pub sequence: u64,
+    pub start_offset: String,
+    pub end_offset: String,
+    pub framed_length: u64,
+    pub frame_digest: String,
+    pub head_digest: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChaosAimockJournalPosition {
+    pub journal_id: String,
+    pub file_identity: ChaosAimockJournalFileIdentity,
+    pub sequence: u64,
+    pub start_offset: String,
+    pub end_offset: String,
+    pub framed_length: u64,
+    pub frame_digest: String,
+    pub head_digest: String,
+    pub episode_state: ChaosAimockEpisodeState,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChaosAimockPhaseAdmission {
+    pub phase: String,
+    pub campaign_admission_sha256: String,
+    pub phase_admission_sha256: String,
+    pub admission_head_sha256: String,
+    pub capability_manifest_sha256: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChaosAimockGenerations {
+    pub root_generation: u64,
+    pub phase_generation: u64,
+    pub mutation_generation: u64,
+    pub network_generation: u64,
+    pub storage_generation: Option<u64>,
+    pub receiver_generation: u64,
+    pub revocation_epoch: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChaosAimockExecutorFence {
+    pub executor_term: u64,
+    pub lease_uid: String,
+    pub holder_identity: String,
+    pub lease_transitions: u64,
+    pub observed_resource_version: String,
+    pub acquisition_id: String,
+    pub acquisition_token_sha256: String,
+    pub fence_sha256: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChaosAimockWitnessIdentity {
+    pub envelope_sha256: String,
+    pub payload_sha256: String,
+    pub signer_id: String,
+    pub key_id: String,
+    pub signer_spki_sha256: String,
+    pub enrollment_id: String,
+    pub incarnation: String,
+    pub validity_epoch: u64,
+    pub proof_type: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChaosAimockReceiverIdentity {
+    pub role: SignerRole,
+    pub id: String,
+    pub incarnation: String,
+    pub key_id: String,
+    pub spki_sha256: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChaosAimockFreshnessBinding {
+    pub head_id: String,
+    pub head_sha256: String,
+    pub lease_id: String,
+    pub lease_envelope_sha256: String,
+    pub lease_payload_sha256: String,
+    pub witness_validity_epoch: u64,
+    pub root_generation: u64,
+    pub revocation_epoch: u64,
+    pub receiver_incarnation: String,
+    pub receiver_boot_id: String,
+    pub max_age_ns: String,
+    pub persisted_head_position: ChaosAimockDurablePosition,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChaosAimockFreshnessLeasePayload {
+    pub schema_version: String,
+    pub campaign_id: String,
+    pub head_id: String,
+    pub head_sha256: String,
+    pub admission_head_sha256: String,
+    pub root_generation: u64,
+    pub revocation_epoch: u64,
+    pub witness_validity_epoch: u64,
+    pub receiver: ChaosAimockReceiverIdentity,
+    pub receiver_boot_id: String,
+    pub lease_id: String,
+    pub monotonic_clock_id: String,
+    pub issued_at_monotonic_ns: String,
+    pub deadline_monotonic_ns: String,
+    pub max_age_ns: String,
+    pub persisted_head_position: ChaosAimockDurablePosition,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActionIdentityPayloadV2 {
+    pub schema_version: String,
+    pub campaign_id: String,
+    pub scenario_id: String,
+    pub universe: u64,
+    pub phase_admission: ChaosAimockPhaseAdmission,
+    pub generations: ChaosAimockGenerations,
+    pub executor_fence: ChaosAimockExecutorFence,
+    pub action_id: String,
+    pub episode: u64,
+    pub operation: ChaosAimockOperation,
+    pub nonce: String,
+    pub command_ordinal: u64,
+    pub control_request_sha256: String,
+    pub provider_request_identity_sha256: Option<String>,
+    pub witness: ChaosAimockWitnessIdentity,
+    pub expected_receiver: ChaosAimockReceiverIdentity,
+    pub freshness: ChaosAimockFreshnessBinding,
+    pub expected_prior_journal: ChaosAimockJournalPosition,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChaosAimockWitnessPayload {
+    pub schema_version: String,
+    pub campaign_id: String,
+    pub scenario_id: String,
+    pub universe: u64,
+    pub phase_admission: ChaosAimockPhaseAdmission,
+    pub generations: ChaosAimockGenerations,
+    pub executor_fence: ChaosAimockExecutorFence,
+    pub action_id: String,
+    pub episode: u64,
+    pub operation: ChaosAimockOperation,
+    pub provider_request_identity_sha256: Option<String>,
+    pub expected_prior_journal: ChaosAimockJournalPosition,
+    pub expected_receiver: ChaosAimockReceiverIdentity,
+    pub freshness: ChaosAimockFreshnessBinding,
+    pub proof_type: String,
+    pub signer_id: String,
+    pub enrollment_id: String,
+    pub signer_incarnation: String,
+    pub validity_epoch: u64,
+    pub evidence_sha256: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -415,12 +648,47 @@ pub enum ReceiverStatus {
     Rejected,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReceiverAttestationPayloadV2 {
+    pub schema_version: String,
+    pub campaign_id: String,
+    pub scenario_id: String,
+    pub universe: u64,
+    pub phase_admission: ChaosAimockPhaseAdmission,
+    pub generations: ChaosAimockGenerations,
+    pub executor_fence: ChaosAimockExecutorFence,
+    pub receiver: ChaosAimockReceiverIdentity,
+    pub action_id: String,
+    pub action_identity_sha256: String,
+    pub action_envelope_sha256: String,
+    pub control_request_sha256: String,
+    pub provider_request_identity_sha256: Option<String>,
+    pub witness_envelope_sha256: String,
+    pub nonce: String,
+    pub command_ordinal: u64,
+    pub operation: ChaosAimockOperation,
+    pub episode: u64,
+    pub disposition: String,
+    pub prior_journal: ChaosAimockJournalPosition,
+    pub committed_journal: ChaosAimockJournalPosition,
+    pub resulting_state: ChaosAimockEpisodeState,
+    pub terminal_cause: Option<ChaosAimockTerminalCause>,
+    pub persisted_result_sha256: String,
+    pub command_record_sha256: String,
+    pub freshness: ChaosAimockFreshnessBinding,
+}
+
 #[derive(Debug)]
 pub enum ValidatedPayload {
     ActionIdentity(ActionIdentityPayload),
+    ChaosAimockActionIdentity(Box<ActionIdentityPayloadV2>),
+    ChaosAimockFreshnessLease(Box<ChaosAimockFreshnessLeasePayload>),
+    ChaosAimockWitness(Box<ChaosAimockWitnessPayload>),
     GenerationGrantRequest(GenerationGrantRequestPayload),
     GenerationGrantResponse(GenerationGrantResponsePayload),
     ReceiverAttestation(ReceiverAttestationPayload),
+    ChaosAimockReceiverAttestation(Box<ReceiverAttestationPayloadV2>),
     SpawnLease(Box<SpawnLeasePayload>),
 }
 
@@ -666,6 +934,34 @@ pub fn signing_preimage(
     preimage
 }
 
+pub fn chaos_aimock_signing_preimage(
+    schema_version: &str,
+    protocol_version: u32,
+    payload_type: PayloadType,
+    key_id: &str,
+    payload_bytes: &[u8],
+) -> Result<Vec<u8>, WireError> {
+    if !matches!(
+        payload_type,
+        PayloadType::ActionIdentity
+            | PayloadType::AimockFreshnessLease
+            | PayloadType::AimockWitness
+            | PayloadType::ReceiverAttestation
+    ) {
+        return Err(WireError(
+            "chaos-aimock signing preimages are defined only for registered chaos-aimock signed-control payloads"
+                .to_owned(),
+        ));
+    }
+    Ok(signing_preimage(
+        schema_version,
+        protocol_version,
+        payload_type,
+        key_id,
+        payload_bytes,
+    ))
+}
+
 fn assert_prime_order_point(encoded: &[u8], label: &str) -> Result<(), WireError> {
     let bytes: [u8; 32] = encoded
         .try_into()
@@ -904,9 +1200,367 @@ fn assert_spawn_lease_payload_semantics(spawn: &SpawnLeasePayload) -> Result<(),
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum PayloadSchemaMode {
+    Legacy,
+    ProductionAimock,
+}
+
+fn parse_u64_decimal(value: &str, field: &str) -> Result<u64, WireError> {
+    value
+        .parse::<u64>()
+        .map_err(|_| WireError(format!("{field} exceeds uint64")))
+}
+
+trait AimockPosition {
+    fn file_identity(&self) -> &ChaosAimockJournalFileIdentity;
+    fn sequence(&self) -> u64;
+    fn start_offset(&self) -> &str;
+    fn end_offset(&self) -> &str;
+    fn framed_length(&self) -> u64;
+    fn frame_digest(&self) -> &str;
+    fn head_digest(&self) -> &str;
+    fn episode_state(&self) -> Option<ChaosAimockEpisodeState> {
+        None
+    }
+}
+
+impl AimockPosition for ChaosAimockDurablePosition {
+    fn file_identity(&self) -> &ChaosAimockJournalFileIdentity {
+        &self.file_identity
+    }
+    fn sequence(&self) -> u64 {
+        self.sequence
+    }
+    fn start_offset(&self) -> &str {
+        &self.start_offset
+    }
+    fn end_offset(&self) -> &str {
+        &self.end_offset
+    }
+    fn framed_length(&self) -> u64 {
+        self.framed_length
+    }
+    fn frame_digest(&self) -> &str {
+        &self.frame_digest
+    }
+    fn head_digest(&self) -> &str {
+        &self.head_digest
+    }
+}
+
+impl AimockPosition for ChaosAimockJournalPosition {
+    fn file_identity(&self) -> &ChaosAimockJournalFileIdentity {
+        &self.file_identity
+    }
+    fn sequence(&self) -> u64 {
+        self.sequence
+    }
+    fn start_offset(&self) -> &str {
+        &self.start_offset
+    }
+    fn end_offset(&self) -> &str {
+        &self.end_offset
+    }
+    fn framed_length(&self) -> u64 {
+        self.framed_length
+    }
+    fn frame_digest(&self) -> &str {
+        &self.frame_digest
+    }
+    fn head_digest(&self) -> &str {
+        &self.head_digest
+    }
+    fn episode_state(&self) -> Option<ChaosAimockEpisodeState> {
+        Some(self.episode_state)
+    }
+}
+
+fn assert_aimock_position(
+    position: &impl AimockPosition,
+    label: &str,
+    allow_genesis: bool,
+) -> Result<(), WireError> {
+    parse_u64_decimal(
+        &position.file_identity().device,
+        &format!("{label}.fileIdentity.device"),
+    )?;
+    parse_u64_decimal(
+        &position.file_identity().inode,
+        &format!("{label}.fileIdentity.inode"),
+    )?;
+    let start = parse_u64_decimal(position.start_offset(), &format!("{label}.startOffset"))?;
+    let end = parse_u64_decimal(position.end_offset(), &format!("{label}.endOffset"))?;
+    if position.sequence() == 0 {
+        if !allow_genesis
+            || start != 0
+            || end != 0
+            || position.framed_length() != 0
+            || position.frame_digest() != "0".repeat(64)
+            || position.head_digest() != "0".repeat(64)
+            || matches!(position.episode_state(), Some(state) if state != ChaosAimockEpisodeState::NoEpisode)
+        {
+            return Err(WireError(format!(
+                "{label} has an invalid genesis position"
+            )));
+        }
+        return Ok(());
+    }
+    if position.framed_length() == 0 || end <= start || end - start != position.framed_length() {
+        return Err(WireError(format!(
+            "{label} offsets must satisfy endOffset - startOffset = framedLength"
+        )));
+    }
+    Ok(())
+}
+
+fn same_aimock_stream(
+    left: &ChaosAimockJournalPosition,
+    right: &ChaosAimockJournalPosition,
+) -> bool {
+    left.journal_id == right.journal_id && left.file_identity == right.file_identity
+}
+
+fn assert_contiguous_aimock_append(
+    prior: &ChaosAimockJournalPosition,
+    committed: &ChaosAimockJournalPosition,
+) -> Result<(), WireError> {
+    assert_aimock_position(prior, "priorJournal", true)?;
+    assert_aimock_position(committed, "committedJournal", false)?;
+    if !same_aimock_stream(prior, committed)
+        || committed.sequence
+            != prior.sequence.checked_add(1).ok_or_else(|| {
+                WireError("prior journal sequence cannot advance without overflow".to_owned())
+            })?
+        || committed.start_offset != prior.end_offset
+    {
+        return Err(WireError(
+            "committed journal position must be the next contiguous append on the exact configured device/inode stream"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn assert_freshness_binding(
+    freshness: &ChaosAimockFreshnessBinding,
+    generations: &ChaosAimockGenerations,
+    receiver: &ChaosAimockReceiverIdentity,
+) -> Result<(), WireError> {
+    assert_aimock_position(
+        &freshness.persisted_head_position,
+        "freshness.persistedHeadPosition",
+        false,
+    )?;
+    parse_u64_decimal(&freshness.max_age_ns, "freshness.maxAgeNs")?;
+    if freshness.root_generation != generations.root_generation
+        || freshness.revocation_epoch != generations.revocation_epoch
+        || freshness.receiver_incarnation != receiver.incarnation
+    {
+        return Err(WireError(
+            "freshness binding must match the exact root, revocation, and receiver incarnation"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn assert_freshness_lease_semantics(
+    lease: &ChaosAimockFreshnessLeasePayload,
+) -> Result<(), WireError> {
+    let issued = parse_u64_decimal(
+        &lease.issued_at_monotonic_ns,
+        "freshness lease issuedAtMonotonicNs",
+    )?;
+    let deadline = parse_u64_decimal(
+        &lease.deadline_monotonic_ns,
+        "freshness lease deadlineMonotonicNs",
+    )?;
+    let max_age = parse_u64_decimal(&lease.max_age_ns, "freshness lease maxAgeNs")?;
+    assert_aimock_position(
+        &lease.persisted_head_position,
+        "freshness lease persistedHeadPosition",
+        false,
+    )?;
+    if max_age == 0 || deadline <= issued || deadline - issued > max_age {
+        return Err(WireError(
+            "freshness lease deadline must be positive and bounded by maxAgeNs".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn assert_aimock_prior_state(
+    operation: ChaosAimockOperation,
+    prior_state: ChaosAimockEpisodeState,
+    provider_request_identity_sha256: Option<&str>,
+) -> Result<(), WireError> {
+    let legal = match operation {
+        ChaosAimockOperation::ArmLatch => prior_state == ChaosAimockEpisodeState::NoEpisode,
+        ChaosAimockOperation::ReleaseLatch => prior_state == ChaosAimockEpisodeState::Held,
+        ChaosAimockOperation::AbortLatch => matches!(
+            prior_state,
+            ChaosAimockEpisodeState::Armed
+                | ChaosAimockEpisodeState::Held
+                | ChaosAimockEpisodeState::ReleaseAuthorized
+        ),
+    };
+    if !legal {
+        return Err(WireError(format!(
+            "{operation:?} is not legal from prior episode state {prior_state:?}"
+        )));
+    }
+    let provider_known = matches!(
+        prior_state,
+        ChaosAimockEpisodeState::Held | ChaosAimockEpisodeState::ReleaseAuthorized
+    );
+    if provider_known != provider_request_identity_sha256.is_some() {
+        return Err(WireError(
+            "provider request identity must be non-null if and only if the exact prior state has locked it"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn expected_aimock_proof(operation: ChaosAimockOperation) -> &'static str {
+    match operation {
+        ChaosAimockOperation::ArmLatch => "ArmLatchWitness",
+        ChaosAimockOperation::ReleaseLatch => "ReleaseLatchWitness",
+        ChaosAimockOperation::AbortLatch => "AbortLatchWitness",
+    }
+}
+
+fn assert_action_identity_v2_semantics(action: &ActionIdentityPayloadV2) -> Result<(), WireError> {
+    assert_aimock_position(&action.expected_prior_journal, "expectedPriorJournal", true)?;
+    assert_freshness_binding(
+        &action.freshness,
+        &action.generations,
+        &action.expected_receiver,
+    )?;
+    if action.witness.proof_type != expected_aimock_proof(action.operation) {
+        return Err(WireError(
+            "witness proofType must match the exact latch operation".to_owned(),
+        ));
+    }
+    if action.witness.validity_epoch != action.freshness.witness_validity_epoch {
+        return Err(WireError(
+            "witness validity epoch must match the direct-runner freshness lease".to_owned(),
+        ));
+    }
+    assert_aimock_prior_state(
+        action.operation,
+        action.expected_prior_journal.episode_state,
+        action.provider_request_identity_sha256.as_deref(),
+    )
+}
+
+fn assert_aimock_witness_semantics(witness: &ChaosAimockWitnessPayload) -> Result<(), WireError> {
+    assert_aimock_position(
+        &witness.expected_prior_journal,
+        "witness.expectedPriorJournal",
+        true,
+    )?;
+    assert_freshness_binding(
+        &witness.freshness,
+        &witness.generations,
+        &witness.expected_receiver,
+    )?;
+    if witness.proof_type != expected_aimock_proof(witness.operation)
+        || witness.validity_epoch != witness.freshness.witness_validity_epoch
+    {
+        return Err(WireError(
+            "witness proof and validity epoch must match its exact operation and freshness lease"
+                .to_owned(),
+        ));
+    }
+    assert_aimock_prior_state(
+        witness.operation,
+        witness.expected_prior_journal.episode_state,
+        witness.provider_request_identity_sha256.as_deref(),
+    )
+}
+
+fn assert_terminal_cause(
+    state: ChaosAimockEpisodeState,
+    cause: Option<ChaosAimockTerminalCause>,
+) -> Result<(), WireError> {
+    let legal = match state {
+        ChaosAimockEpisodeState::Delivered => {
+            cause == Some(ChaosAimockTerminalCause::ResponseFlushed)
+        }
+        ChaosAimockEpisodeState::Aborted => {
+            cause == Some(ChaosAimockTerminalCause::SignedAbortBeforeDelivery)
+        }
+        ChaosAimockEpisodeState::Abandoned => matches!(
+            cause,
+            Some(
+                ChaosAimockTerminalCause::UpstreamFailedBeforeDelivery
+                    | ChaosAimockTerminalCause::ClientLostBeforeDelivery
+                    | ChaosAimockTerminalCause::ServiceShutdownBeforeDelivery
+                    | ChaosAimockTerminalCause::CrashRecoveredBeforeDelivery
+                    | ChaosAimockTerminalCause::AuthorityRevokedBeforeDelivery
+            )
+        ),
+        ChaosAimockEpisodeState::DeliveryAmbiguous => matches!(
+            cause,
+            Some(
+                ChaosAimockTerminalCause::UpstreamFailedAfterDeliveryStarted
+                    | ChaosAimockTerminalCause::ClientLostAfterDeliveryStarted
+                    | ChaosAimockTerminalCause::ServiceShutdownAfterDeliveryStarted
+                    | ChaosAimockTerminalCause::CrashRecoveredAfterDeliveryStarted
+                    | ChaosAimockTerminalCause::AuthorityRevokedAfterDeliveryStarted
+            )
+        ),
+        _ => cause.is_none(),
+    };
+    if !legal {
+        return Err(WireError(
+            "terminal cause does not match the resulting episode state".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn assert_receiver_attestation_v2_semantics(
+    attestation: &ReceiverAttestationPayloadV2,
+) -> Result<(), WireError> {
+    assert_freshness_binding(
+        &attestation.freshness,
+        &attestation.generations,
+        &attestation.receiver,
+    )?;
+    assert_aimock_prior_state(
+        attestation.operation,
+        attestation.prior_journal.episode_state,
+        attestation.provider_request_identity_sha256.as_deref(),
+    )?;
+    assert_contiguous_aimock_append(&attestation.prior_journal, &attestation.committed_journal)?;
+    if attestation.disposition != "CommittedNew" {
+        return Err(WireError(
+            "receiver attestation disposition must identify the original committed command"
+                .to_owned(),
+        ));
+    }
+    let expected_state = match attestation.operation {
+        ChaosAimockOperation::ArmLatch => ChaosAimockEpisodeState::Armed,
+        ChaosAimockOperation::ReleaseLatch => ChaosAimockEpisodeState::ReleaseAuthorized,
+        ChaosAimockOperation::AbortLatch => ChaosAimockEpisodeState::AbortAuthorized,
+    };
+    if attestation.resulting_state != expected_state
+        || attestation.committed_journal.episode_state != attestation.resulting_state
+    {
+        return Err(WireError(
+            "receiver result and committed journal state must match the latch operation".to_owned(),
+        ));
+    }
+    assert_terminal_cause(attestation.resulting_state, attestation.terminal_cause)
+}
+
 fn parse_payload_value(
     payload_type: PayloadType,
     bytes: &[u8],
+    mode: PayloadSchemaMode,
 ) -> Result<(Value, ValidatedPayload), WireError> {
     reject_noncanonical_json_numbers(bytes)?;
     let value: Value = serde_json::from_slice(bytes).map_err(|error| {
@@ -915,34 +1569,98 @@ fn parse_payload_value(
             payload_type.wire_name()
         ))
     })?;
-    validate_schema(payload_type.schema(), &value, payload_type.wire_name())?;
-    let typed = match payload_type {
-        PayloadType::ActionIdentity => {
+    if (matches!(mode, PayloadSchemaMode::ProductionAimock)
+        || matches!(
+            payload_type,
+            PayloadType::AimockFreshnessLease | PayloadType::AimockWitness
+        ))
+        && matches!(
+            payload_type,
+            PayloadType::ActionIdentity
+                | PayloadType::AimockFreshnessLease
+                | PayloadType::AimockWitness
+                | PayloadType::ReceiverAttestation
+        )
+        && canonical_value(&value).as_bytes() != bytes
+    {
+        return Err(WireError(format!(
+            "{} payload must be exact canonical JSON bytes",
+            payload_type.wire_name()
+        )));
+    }
+    let schema = match (mode, payload_type) {
+        (PayloadSchemaMode::ProductionAimock, PayloadType::ActionIdentity) => AIMOCK_ACTION_SCHEMA,
+        (_, PayloadType::AimockFreshnessLease) => AIMOCK_FRESHNESS_SCHEMA,
+        (_, PayloadType::AimockWitness) => AIMOCK_WITNESS_SCHEMA,
+        (PayloadSchemaMode::ProductionAimock, PayloadType::ReceiverAttestation) => {
+            AIMOCK_RECEIVER_SCHEMA
+        }
+        _ => payload_type.schema(),
+    };
+    validate_schema(schema, &value, payload_type.wire_name())?;
+    let typed = match (mode, payload_type) {
+        (PayloadSchemaMode::ProductionAimock, PayloadType::ActionIdentity) => {
+            let action: ActionIdentityPayloadV2 =
+                serde_json::from_value(value.clone()).map_err(|error| {
+                    WireError(format!("action-identity/v2 typed parsing failed: {error}"))
+                })?;
+            assert_action_identity_v2_semantics(&action)?;
+            ValidatedPayload::ChaosAimockActionIdentity(Box::new(action))
+        }
+        (_, PayloadType::AimockFreshnessLease) => {
+            let lease: ChaosAimockFreshnessLeasePayload = serde_json::from_value(value.clone())
+                .map_err(|error| {
+                    WireError(format!(
+                        "aimock-freshness-lease/v1 typed parsing failed: {error}"
+                    ))
+                })?;
+            assert_freshness_lease_semantics(&lease)?;
+            ValidatedPayload::ChaosAimockFreshnessLease(Box::new(lease))
+        }
+        (_, PayloadType::AimockWitness) => {
+            let witness: ChaosAimockWitnessPayload = serde_json::from_value(value.clone())
+                .map_err(|error| {
+                    WireError(format!("aimock-witness/v2 typed parsing failed: {error}"))
+                })?;
+            assert_aimock_witness_semantics(&witness)?;
+            ValidatedPayload::ChaosAimockWitness(Box::new(witness))
+        }
+        (PayloadSchemaMode::ProductionAimock, PayloadType::ReceiverAttestation) => {
+            let attestation: ReceiverAttestationPayloadV2 = serde_json::from_value(value.clone())
+                .map_err(|error| {
+                WireError(format!(
+                    "receiver-attestation/v2 typed parsing failed: {error}"
+                ))
+            })?;
+            assert_receiver_attestation_v2_semantics(&attestation)?;
+            ValidatedPayload::ChaosAimockReceiverAttestation(Box::new(attestation))
+        }
+        (_, PayloadType::ActionIdentity) => {
             ValidatedPayload::ActionIdentity(serde_json::from_value(value.clone()).map_err(
                 |error| WireError(format!("action-identity typed parsing failed: {error}")),
             )?)
         }
-        PayloadType::GenerationGrantRequest => ValidatedPayload::GenerationGrantRequest(
+        (_, PayloadType::GenerationGrantRequest) => ValidatedPayload::GenerationGrantRequest(
             serde_json::from_value(value.clone()).map_err(|error| {
                 WireError(format!(
                     "generation-grant-request typed parsing failed: {error}"
                 ))
             })?,
         ),
-        PayloadType::GenerationGrantResponse => ValidatedPayload::GenerationGrantResponse(
+        (_, PayloadType::GenerationGrantResponse) => ValidatedPayload::GenerationGrantResponse(
             serde_json::from_value(value.clone()).map_err(|error| {
                 WireError(format!(
                     "generation-grant-response typed parsing failed: {error}"
                 ))
             })?,
         ),
-        PayloadType::SpawnLease => {
+        (_, PayloadType::SpawnLease) => {
             let spawn: SpawnLeasePayload = serde_json::from_value(value.clone())
                 .map_err(|error| WireError(format!("spawn-lease typed parsing failed: {error}")))?;
             assert_spawn_lease_payload_semantics(&spawn)?;
             ValidatedPayload::SpawnLease(Box::new(spawn))
         }
-        PayloadType::ReceiverAttestation => ValidatedPayload::ReceiverAttestation(
+        (_, PayloadType::ReceiverAttestation) => ValidatedPayload::ReceiverAttestation(
             serde_json::from_value(value.clone()).map_err(|error| {
                 WireError(format!(
                     "receiver-attestation typed parsing failed: {error}"
@@ -971,25 +1689,28 @@ fn required_signer_role(
 ) -> Result<SignerRole, WireError> {
     match payload_type {
         PayloadType::ActionIdentity => Ok(SignerRole::Controller),
+        PayloadType::AimockFreshnessLease => Ok(SignerRole::AdmissionSigner),
+        PayloadType::AimockWitness => Ok(SignerRole::HostWitness),
         PayloadType::GenerationGrantRequest => Ok(SignerRole::Stackd),
         PayloadType::GenerationGrantResponse => Ok(SignerRole::EffectExecutor),
         PayloadType::SpawnLease => Ok(SignerRole::HostWitness),
-        PayloadType::ReceiverAttestation => {
-            let ValidatedPayload::ReceiverAttestation(attestation) = payload else {
-                return Err(WireError(
-                    "receiver payload type dispatch failed".to_owned(),
-                ));
-            };
-            if attestation.expected_receiver.id != attestation.receiver_id
-                || attestation.expected_receiver.role != attestation.receiver_role
-            {
-                return Err(WireError(
-                    "receiver attestation does not match its signed expected receiver identity"
-                        .to_owned(),
-                ));
+        PayloadType::ReceiverAttestation => match payload {
+            ValidatedPayload::ChaosAimockReceiverAttestation(_) => Ok(SignerRole::ChaosAimock),
+            ValidatedPayload::ReceiverAttestation(attestation) => {
+                if attestation.expected_receiver.id != attestation.receiver_id
+                    || attestation.expected_receiver.role != attestation.receiver_role
+                {
+                    return Err(WireError(
+                        "receiver attestation does not match its signed expected receiver identity"
+                            .to_owned(),
+                    ));
+                }
+                Ok(attestation.receiver_role)
             }
-            Ok(attestation.receiver_role)
-        }
+            _ => Err(WireError(
+                "receiver payload type dispatch failed".to_owned(),
+            )),
+        },
     }
 }
 
@@ -1049,6 +1770,14 @@ pub fn parse_signed_envelope(
     bytes: &[u8],
     trusted_keyring: &TrustedKeyring,
 ) -> Result<ValidatedEnvelope, WireError> {
+    parse_signed_envelope_with_mode(bytes, trusted_keyring, PayloadSchemaMode::Legacy)
+}
+
+fn parse_signed_envelope_with_mode(
+    bytes: &[u8],
+    trusted_keyring: &TrustedKeyring,
+    mode: PayloadSchemaMode,
+) -> Result<ValidatedEnvelope, WireError> {
     if bytes.len() > MAX_ENVELOPE_BYTES {
         return Err(WireError(
             "signed envelope exceeds its size limit".to_owned(),
@@ -1085,7 +1814,7 @@ pub fn parse_signed_envelope(
             envelope.payload_sha256
         )));
     }
-    let (_, payload) = parse_payload_value(envelope.payload_type, &payload_bytes)?;
+    let (_, payload) = parse_payload_value(envelope.payload_type, &payload_bytes, mode)?;
     let keyring = prepare_keyring(trusted_keyring)?;
     let signer_spki_sha256 = if let ValidatedPayload::GenerationGrantRequest(request) = &payload {
         verify_grant_request_proof_of_possession(&envelope, request, &payload_bytes)?
@@ -1105,17 +1834,32 @@ pub fn parse_signed_envelope(
             &preimage,
             &envelope.signature_base64,
         )?;
-        if let ValidatedPayload::ReceiverAttestation(attestation) = &payload {
-            let enrolled = keyring.get(&envelope.key_id).expect("verified key exists");
-            if enrolled.receiver_id.as_deref() != Some(&attestation.receiver_id)
-                || enrolled.receiver_incarnation.as_deref()
-                    != Some(&attestation.receiver_incarnation)
+        let enrolled = keyring.get(&envelope.key_id).expect("verified key exists");
+        match &payload {
+            ValidatedPayload::ReceiverAttestation(attestation) => {
+                if enrolled.receiver_id.as_deref() != Some(&attestation.receiver_id)
+                    || enrolled.receiver_incarnation.as_deref()
+                        != Some(&attestation.receiver_incarnation)
+                {
+                    return Err(WireError(
+                        "receiver signing key is not enrolled for the exact receiverId and incarnationId"
+                            .to_owned(),
+                    ));
+                }
+            }
+            ValidatedPayload::ChaosAimockReceiverAttestation(attestation)
+                if envelope.key_id != attestation.receiver.key_id
+                    || signer != attestation.receiver.spki_sha256
+                    || enrolled.receiver_id.as_deref() != Some(&attestation.receiver.id)
+                    || enrolled.receiver_incarnation.as_deref()
+                        != Some(&attestation.receiver.incarnation) =>
             {
                 return Err(WireError(
-                    "receiver signing key is not enrolled for the exact receiverId and incarnationId"
+                    "receiver signing key is not enrolled for the exact chaos-aimock receiver identity, incarnation, key ID, and SPKI"
                         .to_owned(),
                 ));
             }
+            _ => {}
         }
         signer
     };
@@ -1138,6 +1882,845 @@ pub fn parse_signed_envelope(
         raw_bytes: bytes.to_vec(),
         signer_spki_sha256,
     })
+}
+
+const AIMOCK_CONTROL_REQUEST_FIELDS: [&str; 8] = [
+    "schemaVersion",
+    "actionId",
+    "episode",
+    "operation",
+    "nonce",
+    "commandOrdinal",
+    "providerRequestIdentitySha256",
+    "expectedPriorJournal",
+];
+const AIMOCK_COMMAND_RECORD_FIELDS: [&str; 17] = [
+    "schemaVersion",
+    "actionIdentitySha256",
+    "actionEnvelopeSha256",
+    "controlRequestSha256",
+    "providerRequestIdentitySha256",
+    "witnessEnvelopeSha256",
+    "freshnessLeaseEnvelopeSha256",
+    "nonce",
+    "commandOrdinal",
+    "operation",
+    "episode",
+    "disposition",
+    "priorJournal",
+    "committedJournal",
+    "resultingState",
+    "terminalCause",
+    "persistedResultSha256",
+];
+const AIMOCK_RESULT_FIELDS: [&str; 6] = [
+    "schemaVersion",
+    "actionId",
+    "operation",
+    "episode",
+    "resultingState",
+    "terminalCause",
+];
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+fn parse_canonical_record(
+    bytes: &[u8],
+    label: &str,
+    expected_fields: &[&str],
+) -> Result<Value, WireError> {
+    if bytes.len() > MAX_SIGNED_PAYLOAD_BYTES {
+        return Err(WireError(format!("{label} exceeds 1 MiB")));
+    }
+    let value: Value = serde_json::from_slice(bytes)
+        .map_err(|error| WireError(format!("{label} is not strict JSON: {error}")))?;
+    if canonical_value(&value).as_bytes() != bytes {
+        return Err(WireError(format!(
+            "{label} must be exact canonical JSON bytes"
+        )));
+    }
+    let object = value
+        .as_object()
+        .ok_or_else(|| WireError(format!("{label} must be a JSON object")))?;
+    if object.len() != expected_fields.len()
+        || expected_fields
+            .iter()
+            .any(|field| !object.contains_key(*field))
+    {
+        return Err(WireError(format!(
+            "{label} has unexpected or missing fields"
+        )));
+    }
+    Ok(value)
+}
+
+fn require_value<'a>(value: &'a Value, field: &str, label: &str) -> Result<&'a Value, WireError> {
+    value
+        .get(field)
+        .ok_or_else(|| WireError(format!("{label} is missing {field}")))
+}
+
+fn assert_value_equals<T: Serialize>(
+    observed: &Value,
+    expected: &T,
+    label: &str,
+) -> Result<(), WireError> {
+    let expected_value = serde_json::to_value(expected)
+        .map_err(|error| WireError(format!("failed to serialize {label}: {error}")))?;
+    if observed != &expected_value {
+        return Err(WireError(format!("{label} does not bind the exact value")));
+    }
+    Ok(())
+}
+
+fn assert_record_binding<T: Serialize>(
+    record: &Value,
+    field: &str,
+    expected: &T,
+    label: &str,
+) -> Result<(), WireError> {
+    assert_value_equals(require_value(record, field, label)?, expected, label)
+}
+
+fn assert_control_request_matches_action(
+    control_request_bytes: &[u8],
+    action: &ActionIdentityPayloadV2,
+) -> Result<(), WireError> {
+    let request = parse_canonical_record(
+        control_request_bytes,
+        "canonical chaos-aimock control request",
+        &AIMOCK_CONTROL_REQUEST_FIELDS,
+    )?;
+    if require_value(&request, "schemaVersion", "control request")?
+        != "chaos.aimock-control-request/v1"
+    {
+        return Err(WireError(
+            "canonical control request has the wrong schemaVersion".to_owned(),
+        ));
+    }
+    assert_record_binding(
+        &request,
+        "actionId",
+        &action.action_id,
+        "control request actionId",
+    )?;
+    assert_record_binding(
+        &request,
+        "episode",
+        &action.episode,
+        "control request episode",
+    )?;
+    assert_record_binding(
+        &request,
+        "operation",
+        &action.operation,
+        "control request operation",
+    )?;
+    assert_record_binding(&request, "nonce", &action.nonce, "control request nonce")?;
+    assert_record_binding(
+        &request,
+        "commandOrdinal",
+        &action.command_ordinal,
+        "control request commandOrdinal",
+    )?;
+    assert_record_binding(
+        &request,
+        "providerRequestIdentitySha256",
+        &action.provider_request_identity_sha256,
+        "control request provider identity",
+    )?;
+    assert_record_binding(
+        &request,
+        "expectedPriorJournal",
+        &action.expected_prior_journal,
+        "control request prior journal",
+    )
+}
+
+fn require_payload<'a, T>(
+    envelope: &'a ValidatedEnvelope,
+    extract: impl FnOnce(&'a ValidatedPayload) -> Option<&'a T>,
+    label: &str,
+) -> Result<&'a T, WireError> {
+    extract(&envelope.payload).ok_or_else(|| {
+        WireError(format!(
+            "expected exact {label} signed-control envelope bytes"
+        ))
+    })
+}
+
+fn assert_freshness_lease_binds_action(
+    envelope: &ValidatedEnvelope,
+    lease: &ChaosAimockFreshnessLeasePayload,
+    action: &ActionIdentityPayloadV2,
+) -> Result<(), WireError> {
+    let freshness = &action.freshness;
+    if lease.campaign_id != action.campaign_id
+        || lease.head_id != freshness.head_id
+        || lease.head_sha256 != freshness.head_sha256
+        || lease.admission_head_sha256 != action.phase_admission.admission_head_sha256
+        || lease.root_generation != action.generations.root_generation
+        || lease.revocation_epoch != action.generations.revocation_epoch
+        || lease.witness_validity_epoch != freshness.witness_validity_epoch
+        || lease.receiver_boot_id != freshness.receiver_boot_id
+        || lease.lease_id != freshness.lease_id
+        || lease.max_age_ns != freshness.max_age_ns
+        || sha256_hex(envelope.raw_bytes()) != freshness.lease_envelope_sha256
+        || envelope.envelope.payload_sha256 != freshness.lease_payload_sha256
+        || lease.receiver != action.expected_receiver
+        || lease.persisted_head_position != freshness.persisted_head_position
+    {
+        return Err(WireError(
+            "freshness lease does not bind the exact action cut and receiver-local persisted head"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn assert_witness_binds_action(
+    envelope: &ValidatedEnvelope,
+    witness: &ChaosAimockWitnessPayload,
+    action: &ActionIdentityPayloadV2,
+) -> Result<(), WireError> {
+    let identity = &action.witness;
+    if sha256_hex(envelope.raw_bytes()) != identity.envelope_sha256
+        || envelope.envelope.payload_sha256 != identity.payload_sha256
+        || envelope.envelope.key_id != identity.key_id
+        || envelope.signer_spki_sha256 != identity.signer_spki_sha256
+        || witness.campaign_id != action.campaign_id
+        || witness.scenario_id != action.scenario_id
+        || witness.universe != action.universe
+        || witness.action_id != action.action_id
+        || witness.episode != action.episode
+        || witness.operation != action.operation
+        || witness.provider_request_identity_sha256 != action.provider_request_identity_sha256
+        || witness.proof_type != identity.proof_type
+        || witness.signer_id != identity.signer_id
+        || witness.enrollment_id != identity.enrollment_id
+        || witness.signer_incarnation != identity.incarnation
+        || witness.validity_epoch != identity.validity_epoch
+        || witness.phase_admission != action.phase_admission
+        || witness.generations != action.generations
+        || witness.executor_fence != action.executor_fence
+        || witness.expected_prior_journal != action.expected_prior_journal
+        || witness.expected_receiver != action.expected_receiver
+        || witness.freshness != action.freshness
+    {
+        return Err(WireError(
+            "host-witness envelope does not bind the exact action identity, authority cut, prior journal, receiver, and freshness lease"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+pub struct ValidatedChaosAimockActionForParity {
+    envelope: ValidatedEnvelope,
+    payload: ActionIdentityPayloadV2,
+    control_request_bytes: Vec<u8>,
+    witness_envelope: ValidatedEnvelope,
+    freshness_lease_envelope: ValidatedEnvelope,
+}
+
+impl ValidatedChaosAimockActionForParity {
+    pub fn payload(&self) -> &ActionIdentityPayloadV2 {
+        &self.payload
+    }
+    pub fn envelope_bytes(&self) -> &[u8] {
+        self.envelope.raw_bytes()
+    }
+    pub fn payload_bytes(&self) -> &[u8] {
+        self.envelope.payload_bytes()
+    }
+    pub fn control_request_bytes(&self) -> &[u8] {
+        &self.control_request_bytes
+    }
+    pub fn witness_envelope_bytes(&self) -> &[u8] {
+        self.witness_envelope.raw_bytes()
+    }
+    pub fn freshness_lease_envelope_bytes(&self) -> &[u8] {
+        self.freshness_lease_envelope.raw_bytes()
+    }
+    pub fn envelope_sha256(&self) -> String {
+        sha256_hex(self.envelope.raw_bytes())
+    }
+    pub fn payload_sha256(&self) -> String {
+        sha256_hex(self.envelope.payload_bytes())
+    }
+    pub fn signing_preimage_sha256(&self) -> String {
+        sha256_hex(&signing_preimage(
+            &self.envelope.envelope.schema_version,
+            self.envelope.envelope.protocol_version,
+            self.envelope.envelope.payload_type,
+            &self.envelope.envelope.key_id,
+            self.envelope.payload_bytes(),
+        ))
+    }
+    pub fn is_exact_duplicate_of(&self, other: &Self) -> bool {
+        self.envelope_bytes() == other.envelope_bytes()
+            && self.control_request_bytes == other.control_request_bytes
+            && self.witness_envelope_bytes() == other.witness_envelope_bytes()
+            && self.freshness_lease_envelope_bytes() == other.freshness_lease_envelope_bytes()
+    }
+}
+
+pub fn validate_chaos_aimock_action_for_parity(
+    envelope_bytes: &[u8],
+    control_request_bytes: &[u8],
+    witness_envelope_bytes: &[u8],
+    freshness_lease_envelope_bytes: &[u8],
+    trusted_keyring: &TrustedKeyring,
+) -> Result<ValidatedChaosAimockActionForParity, WireError> {
+    let envelope = parse_signed_envelope_with_mode(
+        envelope_bytes,
+        trusted_keyring,
+        PayloadSchemaMode::ProductionAimock,
+    )?;
+    let payload = require_payload(
+        &envelope,
+        |payload| match payload {
+            ValidatedPayload::ChaosAimockActionIdentity(action) => Some(action.as_ref()),
+            _ => None,
+        },
+        "action-identity/v2",
+    )?
+    .clone();
+    let freshness_lease_envelope = parse_signed_envelope_with_mode(
+        freshness_lease_envelope_bytes,
+        trusted_keyring,
+        PayloadSchemaMode::ProductionAimock,
+    )?;
+    let freshness_lease = require_payload(
+        &freshness_lease_envelope,
+        |payload| match payload {
+            ValidatedPayload::ChaosAimockFreshnessLease(lease) => Some(lease.as_ref()),
+            _ => None,
+        },
+        "aimock-freshness-lease/v1",
+    )?;
+    assert_freshness_lease_binds_action(&freshness_lease_envelope, freshness_lease, &payload)?;
+    let witness_envelope = parse_signed_envelope_with_mode(
+        witness_envelope_bytes,
+        trusted_keyring,
+        PayloadSchemaMode::ProductionAimock,
+    )?;
+    let witness = require_payload(
+        &witness_envelope,
+        |payload| match payload {
+            ValidatedPayload::ChaosAimockWitness(witness) => Some(witness.as_ref()),
+            _ => None,
+        },
+        "aimock-witness/v2",
+    )?;
+    assert_witness_binds_action(&witness_envelope, witness, &payload)?;
+    assert_control_request_matches_action(control_request_bytes, &payload)?;
+    if sha256_hex(control_request_bytes) != payload.control_request_sha256 {
+        return Err(WireError(
+            "canonical control request digest does not match the signed action identity".to_owned(),
+        ));
+    }
+    let keyring = prepare_keyring(trusted_keyring)?;
+    let receiver = &payload.expected_receiver;
+    let enrolled = keyring
+        .get(&receiver.key_id)
+        .ok_or_else(|| WireError("parity keyring lacks expected receiver enrollment".to_owned()))?;
+    if enrolled.role != SignerRole::ChaosAimock
+        || enrolled.receiver_id.as_deref() != Some(&receiver.id)
+        || enrolled.receiver_incarnation.as_deref() != Some(&receiver.incarnation)
+        || enrolled.spki_sha256 != receiver.spki_sha256
+    {
+        return Err(WireError(
+            "parity keyring does not contain the exact expected receiver enrollment".to_owned(),
+        ));
+    }
+    Ok(ValidatedChaosAimockActionForParity {
+        envelope,
+        payload,
+        control_request_bytes: control_request_bytes.to_vec(),
+        witness_envelope,
+        freshness_lease_envelope,
+    })
+}
+
+fn assert_attestation_binds_action(
+    attestation: &ReceiverAttestationPayloadV2,
+    action: &ValidatedChaosAimockActionForParity,
+) -> Result<(), WireError> {
+    let payload = action.payload();
+    if attestation.campaign_id != payload.campaign_id
+        || attestation.scenario_id != payload.scenario_id
+        || attestation.universe != payload.universe
+        || attestation.phase_admission != payload.phase_admission
+        || attestation.generations != payload.generations
+        || attestation.executor_fence != payload.executor_fence
+        || attestation.receiver != payload.expected_receiver
+        || attestation.action_id != payload.action_id
+        || attestation.action_identity_sha256 != action.payload_sha256()
+        || attestation.action_envelope_sha256 != action.envelope_sha256()
+        || attestation.control_request_sha256 != payload.control_request_sha256
+        || attestation.provider_request_identity_sha256 != payload.provider_request_identity_sha256
+        || attestation.witness_envelope_sha256 != payload.witness.envelope_sha256
+        || attestation.nonce != payload.nonce
+        || attestation.command_ordinal != payload.command_ordinal
+        || attestation.operation != payload.operation
+        || attestation.episode != payload.episode
+        || attestation.prior_journal != payload.expected_prior_journal
+        || attestation.freshness != payload.freshness
+    {
+        return Err(WireError(
+            "receiver attestation does not bind the exact validated action bytes and authority cut"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn assert_persisted_result(
+    attestation: &ReceiverAttestationPayloadV2,
+    persisted_result_bytes: &[u8],
+) -> Result<(), WireError> {
+    let result = parse_canonical_record(
+        persisted_result_bytes,
+        "persisted chaos-aimock result",
+        &AIMOCK_RESULT_FIELDS,
+    )?;
+    if require_value(&result, "schemaVersion", "persisted result")?
+        != "chaos.aimock-command-result/v1"
+    {
+        return Err(WireError(
+            "persisted result has the wrong schemaVersion".to_owned(),
+        ));
+    }
+    if sha256_hex(persisted_result_bytes) != attestation.persisted_result_sha256 {
+        return Err(WireError(
+            "persisted result digest does not match receiver attestation".to_owned(),
+        ));
+    }
+    assert_record_binding(
+        &result,
+        "actionId",
+        &attestation.action_id,
+        "result actionId",
+    )?;
+    assert_record_binding(
+        &result,
+        "operation",
+        &attestation.operation,
+        "result operation",
+    )?;
+    assert_record_binding(&result, "episode", &attestation.episode, "result episode")?;
+    assert_record_binding(
+        &result,
+        "resultingState",
+        &attestation.resulting_state,
+        "result state",
+    )?;
+    assert_record_binding(
+        &result,
+        "terminalCause",
+        &attestation.terminal_cause,
+        "result cause",
+    )
+}
+
+fn assert_committed_command_record(
+    attestation: &ReceiverAttestationPayloadV2,
+    command_record_bytes: &[u8],
+) -> Result<(), WireError> {
+    let record = parse_canonical_record(
+        command_record_bytes,
+        "committed chaos-aimock command record",
+        &AIMOCK_COMMAND_RECORD_FIELDS,
+    )?;
+    if require_value(&record, "schemaVersion", "command record")?
+        != "chaos.aimock-command-record/v1"
+    {
+        return Err(WireError(
+            "committed command record has the wrong schemaVersion".to_owned(),
+        ));
+    }
+    if sha256_hex(command_record_bytes) != attestation.command_record_sha256 {
+        return Err(WireError(
+            "committed command record digest does not match receiver attestation".to_owned(),
+        ));
+    }
+    assert_record_binding(
+        &record,
+        "actionIdentitySha256",
+        &attestation.action_identity_sha256,
+        "record action identity",
+    )?;
+    assert_record_binding(
+        &record,
+        "actionEnvelopeSha256",
+        &attestation.action_envelope_sha256,
+        "record action envelope",
+    )?;
+    assert_record_binding(
+        &record,
+        "controlRequestSha256",
+        &attestation.control_request_sha256,
+        "record control request",
+    )?;
+    assert_record_binding(
+        &record,
+        "providerRequestIdentitySha256",
+        &attestation.provider_request_identity_sha256,
+        "record provider identity",
+    )?;
+    assert_record_binding(
+        &record,
+        "witnessEnvelopeSha256",
+        &attestation.witness_envelope_sha256,
+        "record witness envelope",
+    )?;
+    assert_record_binding(
+        &record,
+        "freshnessLeaseEnvelopeSha256",
+        &attestation.freshness.lease_envelope_sha256,
+        "record freshness lease",
+    )?;
+    assert_record_binding(&record, "nonce", &attestation.nonce, "record nonce")?;
+    assert_record_binding(
+        &record,
+        "commandOrdinal",
+        &attestation.command_ordinal,
+        "record ordinal",
+    )?;
+    assert_record_binding(
+        &record,
+        "operation",
+        &attestation.operation,
+        "record operation",
+    )?;
+    assert_record_binding(&record, "episode", &attestation.episode, "record episode")?;
+    assert_record_binding(
+        &record,
+        "disposition",
+        &attestation.disposition,
+        "record disposition",
+    )?;
+    assert_record_binding(
+        &record,
+        "priorJournal",
+        &attestation.prior_journal,
+        "record prior journal",
+    )?;
+    assert_record_binding(
+        &record,
+        "committedJournal",
+        &attestation.committed_journal,
+        "record committed journal",
+    )?;
+    assert_record_binding(
+        &record,
+        "resultingState",
+        &attestation.resulting_state,
+        "record state",
+    )?;
+    assert_record_binding(
+        &record,
+        "terminalCause",
+        &attestation.terminal_cause,
+        "record cause",
+    )?;
+    assert_record_binding(
+        &record,
+        "persistedResultSha256",
+        &attestation.persisted_result_sha256,
+        "record result digest",
+    )
+}
+
+#[derive(Debug)]
+pub struct ValidatedChaosAimockReceiverAttestationForParity {
+    envelope: ValidatedEnvelope,
+    payload: ReceiverAttestationPayloadV2,
+    command_record_bytes: Vec<u8>,
+    persisted_result_bytes: Vec<u8>,
+}
+
+impl ValidatedChaosAimockReceiverAttestationForParity {
+    pub fn payload(&self) -> &ReceiverAttestationPayloadV2 {
+        &self.payload
+    }
+    pub fn envelope_bytes(&self) -> &[u8] {
+        self.envelope.raw_bytes()
+    }
+    pub fn payload_bytes(&self) -> &[u8] {
+        self.envelope.payload_bytes()
+    }
+    pub fn command_record_bytes(&self) -> &[u8] {
+        &self.command_record_bytes
+    }
+    pub fn persisted_result_bytes(&self) -> &[u8] {
+        &self.persisted_result_bytes
+    }
+    pub fn envelope_sha256(&self) -> String {
+        sha256_hex(self.envelope.raw_bytes())
+    }
+    pub fn payload_sha256(&self) -> String {
+        sha256_hex(self.envelope.payload_bytes())
+    }
+    pub fn signing_preimage_sha256(&self) -> String {
+        sha256_hex(&signing_preimage(
+            &self.envelope.envelope.schema_version,
+            self.envelope.envelope.protocol_version,
+            self.envelope.envelope.payload_type,
+            &self.envelope.envelope.key_id,
+            self.envelope.payload_bytes(),
+        ))
+    }
+    pub fn is_exact_duplicate_of(&self, other: &Self) -> bool {
+        self.envelope_bytes() == other.envelope_bytes()
+            && self.command_record_bytes == other.command_record_bytes
+            && self.persisted_result_bytes == other.persisted_result_bytes
+    }
+}
+
+pub fn validate_chaos_aimock_receiver_attestation_for_parity(
+    action: &ValidatedChaosAimockActionForParity,
+    attestation_envelope_bytes: &[u8],
+    command_record_bytes: &[u8],
+    persisted_result_bytes: &[u8],
+    trusted_keyring: &TrustedKeyring,
+) -> Result<ValidatedChaosAimockReceiverAttestationForParity, WireError> {
+    let envelope = parse_signed_envelope_with_mode(
+        attestation_envelope_bytes,
+        trusted_keyring,
+        PayloadSchemaMode::ProductionAimock,
+    )?;
+    let payload = require_payload(
+        &envelope,
+        |payload| match payload {
+            ValidatedPayload::ChaosAimockReceiverAttestation(attestation) => {
+                Some(attestation.as_ref())
+            }
+            _ => None,
+        },
+        "receiver-attestation/v2",
+    )?
+    .clone();
+    assert_attestation_binds_action(&payload, action)?;
+    assert_persisted_result(&payload, persisted_result_bytes)?;
+    assert_committed_command_record(&payload, command_record_bytes)?;
+    Ok(ValidatedChaosAimockReceiverAttestationForParity {
+        envelope,
+        payload,
+        command_record_bytes: command_record_bytes.to_vec(),
+        persisted_result_bytes: persisted_result_bytes.to_vec(),
+    })
+}
+
+#[derive(Clone, Debug)]
+pub struct VerifiedChaosAimockCampaignContext {
+    trusted_keyring: TrustedKeyring,
+    campaign_id: String,
+    phase_admission: ChaosAimockPhaseAdmission,
+    generations: ChaosAimockGenerations,
+    executor_fence: ChaosAimockExecutorFence,
+    receiver: ChaosAimockReceiverIdentity,
+    witness_signer_id: String,
+    witness_key_id: String,
+    witness_spki_sha256: String,
+    witness_enrollment_id: String,
+    witness_incarnation: String,
+    witness_validity_epoch: u64,
+}
+
+#[derive(Debug)]
+pub struct VerifiedChaosAimockCurrentFreshness {
+    lease: ChaosAimockFreshnessLeasePayload,
+    lease_envelope_sha256: String,
+    lease_payload_sha256: String,
+    locally_persisted_head_position: ChaosAimockDurablePosition,
+    live_deadline: Instant,
+}
+
+#[derive(Debug)]
+pub struct VerifiedChaosAimockAction {
+    parity: ValidatedChaosAimockActionForParity,
+}
+
+impl VerifiedChaosAimockAction {
+    pub fn payload(&self) -> &ActionIdentityPayloadV2 {
+        self.parity.payload()
+    }
+    pub fn envelope_bytes(&self) -> &[u8] {
+        self.parity.envelope_bytes()
+    }
+    pub fn payload_bytes(&self) -> &[u8] {
+        self.parity.payload_bytes()
+    }
+    pub fn envelope_sha256(&self) -> String {
+        self.parity.envelope_sha256()
+    }
+    pub fn payload_sha256(&self) -> String {
+        self.parity.payload_sha256()
+    }
+    pub fn signing_preimage_sha256(&self) -> String {
+        self.parity.signing_preimage_sha256()
+    }
+    pub fn control_request_bytes(&self) -> &[u8] {
+        self.parity.control_request_bytes()
+    }
+    pub fn witness_envelope_bytes(&self) -> &[u8] {
+        self.parity.witness_envelope_bytes()
+    }
+    pub fn freshness_lease_envelope_bytes(&self) -> &[u8] {
+        self.parity.freshness_lease_envelope_bytes()
+    }
+    pub fn is_exact_duplicate_of(&self, other: &Self) -> bool {
+        self.parity.is_exact_duplicate_of(&other.parity)
+    }
+}
+
+fn assert_live_freshness(current: &VerifiedChaosAimockCurrentFreshness) -> Result<(), WireError> {
+    if Instant::now() >= current.live_deadline {
+        return Err(WireError(
+            "opaque receiver-local freshness capability has reached its live monotonic deadline"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn assert_current_freshness_authorizes(
+    current: &VerifiedChaosAimockCurrentFreshness,
+    action: &ValidatedChaosAimockActionForParity,
+) -> Result<(), WireError> {
+    assert_live_freshness(current)?;
+    let binding = &action.payload().freshness;
+    let lease_value = serde_json::to_value(&current.lease).map_err(|error| {
+        WireError(format!(
+            "failed to serialize local freshness lease: {error}"
+        ))
+    })?;
+    let canonical_lease_payload_sha256 = sha256_hex(canonical_value(&lease_value).as_bytes());
+    if canonical_lease_payload_sha256 != current.lease_payload_sha256
+        || current.lease_envelope_sha256 != binding.lease_envelope_sha256
+        || current.lease_payload_sha256 != binding.lease_payload_sha256
+        || current.locally_persisted_head_position != binding.persisted_head_position
+    {
+        return Err(WireError(
+            "opaque receiver-local freshness capability is expired or does not match the exact signed lease and persisted head"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn verify_chaos_aimock_action_authority(
+    context: &VerifiedChaosAimockCampaignContext,
+    current_freshness: &VerifiedChaosAimockCurrentFreshness,
+    envelope_bytes: &[u8],
+    control_request_bytes: &[u8],
+    witness_envelope_bytes: &[u8],
+    freshness_lease_envelope_bytes: &[u8],
+) -> Result<VerifiedChaosAimockAction, WireError> {
+    assert_live_freshness(current_freshness)?;
+    let parity = validate_chaos_aimock_action_for_parity(
+        envelope_bytes,
+        control_request_bytes,
+        witness_envelope_bytes,
+        freshness_lease_envelope_bytes,
+        &context.trusted_keyring,
+    )?;
+    let action = parity.payload();
+    if action.campaign_id != context.campaign_id
+        || action.phase_admission != context.phase_admission
+        || action.generations != context.generations
+        || action.executor_fence != context.executor_fence
+        || action.expected_receiver != context.receiver
+        || action.witness.signer_id != context.witness_signer_id
+        || action.witness.key_id != context.witness_key_id
+        || action.witness.signer_spki_sha256 != context.witness_spki_sha256
+        || action.witness.enrollment_id != context.witness_enrollment_id
+        || action.witness.incarnation != context.witness_incarnation
+        || action.witness.validity_epoch != context.witness_validity_epoch
+    {
+        return Err(WireError(
+            "opaque campaign context does not authorize the exact action cut, receiver, and host-witness enrollment"
+                .to_owned(),
+        ));
+    }
+    assert_current_freshness_authorizes(current_freshness, &parity)?;
+    Ok(VerifiedChaosAimockAction { parity })
+}
+
+#[derive(Clone, Debug)]
+pub struct VerifiedChaosAimockCommittedAppend {
+    position: ChaosAimockJournalPosition,
+    command_record_sha256: String,
+}
+
+#[derive(Debug)]
+pub struct VerifiedChaosAimockReceiverAttestation {
+    parity: ValidatedChaosAimockReceiverAttestationForParity,
+}
+
+impl VerifiedChaosAimockReceiverAttestation {
+    pub fn payload(&self) -> &ReceiverAttestationPayloadV2 {
+        self.parity.payload()
+    }
+    pub fn envelope_bytes(&self) -> &[u8] {
+        self.parity.envelope_bytes()
+    }
+    pub fn payload_bytes(&self) -> &[u8] {
+        self.parity.payload_bytes()
+    }
+    pub fn envelope_sha256(&self) -> String {
+        self.parity.envelope_sha256()
+    }
+    pub fn payload_sha256(&self) -> String {
+        self.parity.payload_sha256()
+    }
+    pub fn signing_preimage_sha256(&self) -> String {
+        self.parity.signing_preimage_sha256()
+    }
+    pub fn command_record_bytes(&self) -> &[u8] {
+        self.parity.command_record_bytes()
+    }
+    pub fn persisted_result_bytes(&self) -> &[u8] {
+        self.parity.persisted_result_bytes()
+    }
+    pub fn is_exact_duplicate_of(&self, other: &Self) -> bool {
+        self.parity.is_exact_duplicate_of(&other.parity)
+    }
+}
+
+pub fn verify_chaos_aimock_receiver_attestation_authority(
+    context: &VerifiedChaosAimockCampaignContext,
+    current_freshness: &VerifiedChaosAimockCurrentFreshness,
+    action: &VerifiedChaosAimockAction,
+    committed_append: &VerifiedChaosAimockCommittedAppend,
+    attestation_envelope_bytes: &[u8],
+    command_record_bytes: &[u8],
+    persisted_result_bytes: &[u8],
+) -> Result<VerifiedChaosAimockReceiverAttestation, WireError> {
+    assert_current_freshness_authorizes(current_freshness, &action.parity)?;
+    let parity = validate_chaos_aimock_receiver_attestation_for_parity(
+        &action.parity,
+        attestation_envelope_bytes,
+        command_record_bytes,
+        persisted_result_bytes,
+        &context.trusted_keyring,
+    )?;
+    if parity.payload().committed_journal != committed_append.position
+        || parity.payload().command_record_sha256 != committed_append.command_record_sha256
+        || sha256_hex(command_record_bytes) != committed_append.command_record_sha256
+    {
+        return Err(WireError(
+            "opaque durable append capability does not match the exact committed frame position and command record bytes"
+                .to_owned(),
+        ));
+    }
+    assert_live_freshness(current_freshness)?;
+    Ok(VerifiedChaosAimockReceiverAttestation { parity })
 }
 
 const GRANT_LIFECYCLE_SCHEMA: &str = include_str!(concat!(
@@ -2707,6 +4290,248 @@ mod authority_tests {
                 mutation.value.clone().expect("set mutation value"),
             );
         }
+    }
+
+    #[test]
+    fn opaque_aimock_context_and_receiver_local_freshness_gate_production_authority() {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct AimockCorpus {
+            keyring: TrustedKeyring,
+            goldens: Vec<AimockGolden>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct AimockGolden {
+            action_envelope_base64: String,
+            control_request_base64: String,
+            witness_envelope_base64: String,
+            freshness_lease_envelope_base64: String,
+            command_record_base64: String,
+            persisted_result_base64: String,
+            attestation_envelope_base64: String,
+        }
+        let corpus: AimockCorpus = serde_json::from_str(include_str!(
+            "../../../fixtures/chaos-wire/aimock-authority.v2.json"
+        ))
+        .expect("aimock corpus");
+        let golden = &corpus.goldens[1];
+        let decode = |value: &str| BASE64.decode(value).expect("fixture base64");
+        let action_bytes = decode(&golden.action_envelope_base64);
+        let control_bytes = decode(&golden.control_request_base64);
+        let witness_bytes = decode(&golden.witness_envelope_base64);
+        let freshness_bytes = decode(&golden.freshness_lease_envelope_base64);
+        let parity = validate_chaos_aimock_action_for_parity(
+            &action_bytes,
+            &control_bytes,
+            &witness_bytes,
+            &freshness_bytes,
+            &corpus.keyring,
+        )
+        .expect("parity action");
+        let action_payload = parity.payload().clone();
+        let freshness_envelope = parse_signed_envelope_with_mode(
+            &freshness_bytes,
+            &corpus.keyring,
+            PayloadSchemaMode::ProductionAimock,
+        )
+        .expect("freshness envelope");
+        let lease = match freshness_envelope.payload {
+            ValidatedPayload::ChaosAimockFreshnessLease(lease) => *lease,
+            _ => panic!("freshness payload"),
+        };
+        let context = VerifiedChaosAimockCampaignContext {
+            trusted_keyring: corpus.keyring.clone(),
+            campaign_id: action_payload.campaign_id.clone(),
+            phase_admission: action_payload.phase_admission.clone(),
+            generations: action_payload.generations.clone(),
+            executor_fence: action_payload.executor_fence.clone(),
+            receiver: action_payload.expected_receiver.clone(),
+            witness_signer_id: action_payload.witness.signer_id.clone(),
+            witness_key_id: action_payload.witness.key_id.clone(),
+            witness_spki_sha256: action_payload.witness.signer_spki_sha256.clone(),
+            witness_enrollment_id: action_payload.witness.enrollment_id.clone(),
+            witness_incarnation: action_payload.witness.incarnation.clone(),
+            witness_validity_epoch: action_payload.witness.validity_epoch,
+        };
+        let current_with_deadline = |live_deadline: Instant| VerifiedChaosAimockCurrentFreshness {
+            lease: lease.clone(),
+            lease_envelope_sha256: sha256_hex(&freshness_bytes),
+            lease_payload_sha256: action_payload.freshness.lease_payload_sha256.clone(),
+            locally_persisted_head_position: lease.persisted_head_position.clone(),
+            live_deadline,
+        };
+        let current = current_with_deadline(
+            Instant::now()
+                .checked_add(std::time::Duration::from_secs(60))
+                .expect("future live deadline"),
+        );
+        let action = verify_chaos_aimock_action_authority(
+            &context,
+            &current,
+            &action_bytes,
+            &control_bytes,
+            &witness_bytes,
+            &freshness_bytes,
+        )
+        .expect("opaque production action authority");
+        let attestation_bytes = decode(&golden.attestation_envelope_base64);
+        let command_record_bytes = decode(&golden.command_record_base64);
+        let persisted_result_bytes = decode(&golden.persisted_result_base64);
+        let attestation_envelope = parse_signed_envelope_with_mode(
+            &attestation_bytes,
+            &corpus.keyring,
+            PayloadSchemaMode::ProductionAimock,
+        )
+        .expect("attestation envelope");
+        let attestation_payload = match attestation_envelope.payload {
+            ValidatedPayload::ChaosAimockReceiverAttestation(attestation) => *attestation,
+            _ => panic!("attestation payload"),
+        };
+        let committed_append = VerifiedChaosAimockCommittedAppend {
+            position: attestation_payload.committed_journal,
+            command_record_sha256: sha256_hex(&command_record_bytes),
+        };
+        verify_chaos_aimock_receiver_attestation_authority(
+            &context,
+            &current,
+            &action,
+            &committed_append,
+            &attestation_bytes,
+            &command_record_bytes,
+            &persisted_result_bytes,
+        )
+        .expect("opaque production receiver attestation authority");
+
+        let wrong_append = VerifiedChaosAimockCommittedAppend {
+            command_record_sha256: "f".repeat(64),
+            ..committed_append.clone()
+        };
+        assert!(
+            verify_chaos_aimock_receiver_attestation_authority(
+                &context,
+                &current,
+                &action,
+                &wrong_append,
+                &attestation_bytes,
+                &command_record_bytes,
+                &persisted_result_bytes,
+            )
+            .is_err()
+        );
+
+        let mut stale_local_freshness = current_with_deadline(
+            Instant::now()
+                .checked_add(std::time::Duration::from_secs(60))
+                .expect("future stale-token deadline"),
+        );
+        stale_local_freshness
+            .locally_persisted_head_position
+            .head_digest = "f".repeat(64);
+        assert!(
+            verify_chaos_aimock_action_authority(
+                &context,
+                &stale_local_freshness,
+                &action_bytes,
+                &control_bytes,
+                &witness_bytes,
+                &freshness_bytes,
+            )
+            .is_err()
+        );
+
+        let mut wrong_receiver_context = context.clone();
+        wrong_receiver_context.receiver.id = "other-receiver".to_owned();
+        assert!(
+            verify_chaos_aimock_action_authority(
+                &wrong_receiver_context,
+                &current,
+                &action_bytes,
+                &control_bytes,
+                &witness_bytes,
+                &freshness_bytes,
+            )
+            .is_err()
+        );
+
+        let at_deadline = current_with_deadline(Instant::now());
+        assert!(
+            verify_chaos_aimock_action_authority(
+                &context,
+                &at_deadline,
+                &action_bytes,
+                &control_bytes,
+                &witness_bytes,
+                &freshness_bytes,
+            )
+            .is_err()
+        );
+
+        let after_deadline = current_with_deadline(
+            Instant::now()
+                .checked_sub(std::time::Duration::from_nanos(1))
+                .expect("past live deadline"),
+        );
+        assert!(
+            verify_chaos_aimock_action_authority(
+                &context,
+                &after_deadline,
+                &action_bytes,
+                &control_bytes,
+                &witness_bytes,
+                &freshness_bytes,
+            )
+            .is_err()
+        );
+
+        let reusable = current_with_deadline(
+            Instant::now()
+                .checked_add(std::time::Duration::from_secs(1))
+                .expect("short live deadline"),
+        );
+        let reusable_action = verify_chaos_aimock_action_authority(
+            &context,
+            &reusable,
+            &action_bytes,
+            &control_bytes,
+            &witness_bytes,
+            &freshness_bytes,
+        )
+        .expect("fresh reusable token before live expiry");
+        std::thread::sleep(std::time::Duration::from_millis(1_100));
+        assert!(
+            verify_chaos_aimock_receiver_attestation_authority(
+                &context,
+                &reusable,
+                &reusable_action,
+                &committed_append,
+                &attestation_bytes,
+                &command_record_bytes,
+                &persisted_result_bytes,
+            )
+            .is_err()
+        );
+
+        let self_enrolled_context = VerifiedChaosAimockCampaignContext {
+            witness_enrollment_id: "caller-self-enrollment".to_owned(),
+            ..context
+        };
+        let locally_current = current_with_deadline(
+            Instant::now()
+                .checked_add(std::time::Duration::from_secs(60))
+                .expect("future self-enrollment deadline"),
+        );
+        assert!(
+            verify_chaos_aimock_action_authority(
+                &self_enrolled_context,
+                &locally_current,
+                &action_bytes,
+                &control_bytes,
+                &witness_bytes,
+                &freshness_bytes,
+            )
+            .is_err()
+        );
     }
 
     #[test]

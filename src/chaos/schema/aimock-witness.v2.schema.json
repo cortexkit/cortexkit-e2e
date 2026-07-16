@@ -1,0 +1,518 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cortexkit.dev/chaos/aimock-witness.v2.schema.json",
+  "title": "Enrolled host-witness chaos-aimock cut proof v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "campaignId",
+    "scenarioId",
+    "universe",
+    "phaseAdmission",
+    "generations",
+    "executorFence",
+    "actionId",
+    "episode",
+    "operation",
+    "providerRequestIdentitySha256",
+    "expectedPriorJournal",
+    "expectedReceiver",
+    "freshness",
+    "proofType",
+    "signerId",
+    "enrollmentId",
+    "signerIncarnation",
+    "validityEpoch",
+    "evidenceSha256"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "chaos.aimock-witness/v2"
+    },
+    "campaignId": {
+      "$ref": "#/definitions/identity"
+    },
+    "scenarioId": {
+      "$ref": "#/definitions/identity"
+    },
+    "universe": {
+      "$ref": "#/definitions/nonnegativeSafeInteger"
+    },
+    "phaseAdmission": {
+      "$ref": "#/definitions/phaseAdmission"
+    },
+    "generations": {
+      "$ref": "#/definitions/generations"
+    },
+    "executorFence": {
+      "$ref": "#/definitions/executorFence"
+    },
+    "actionId": {
+      "$ref": "#/definitions/identity"
+    },
+    "episode": {
+      "$ref": "#/definitions/positiveSafeInteger"
+    },
+    "operation": {
+      "$ref": "#/definitions/operation"
+    },
+    "providerRequestIdentitySha256": {
+      "oneOf": [
+        {
+          "$ref": "#/definitions/sha256"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "expectedPriorJournal": {
+      "$ref": "#/definitions/journalPosition"
+    },
+    "expectedReceiver": {
+      "$ref": "#/definitions/receiverIdentity"
+    },
+    "freshness": {
+      "$ref": "#/definitions/freshnessBinding"
+    },
+    "proofType": {
+      "enum": [
+        "ArmLatchWitness",
+        "ReleaseLatchWitness",
+        "AbortLatchWitness"
+      ]
+    },
+    "signerId": {
+      "$ref": "#/definitions/identity"
+    },
+    "enrollmentId": {
+      "$ref": "#/definitions/identity"
+    },
+    "signerIncarnation": {
+      "$ref": "#/definitions/identity"
+    },
+    "validityEpoch": {
+      "$ref": "#/definitions/positiveSafeInteger"
+    },
+    "evidenceSha256": {
+      "$ref": "#/definitions/sha256"
+    }
+  },
+  "definitions": {
+    "identity": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "positiveSafeInteger": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "nonnegativeSafeInteger": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "u64Decimal": {
+      "type": "string",
+      "pattern": "^(?:0|[1-9][0-9]{0,19})$"
+    },
+    "phase": {
+      "enum": [
+        "activation",
+        "effect",
+        "heal",
+        "validation"
+      ]
+    },
+    "operation": {
+      "enum": [
+        "ArmLatch",
+        "ReleaseLatch",
+        "AbortLatch"
+      ]
+    },
+    "episodeState": {
+      "enum": [
+        "NoEpisode",
+        "Armed",
+        "Held",
+        "ReleaseAuthorized",
+        "AbortAuthorized",
+        "DeliveryStarted",
+        "Delivered",
+        "Aborted",
+        "Abandoned",
+        "DeliveryAmbiguous"
+      ]
+    },
+    "terminalCause": {
+      "enum": [
+        "ResponseFlushed",
+        "SignedAbortBeforeDelivery",
+        "UpstreamFailedBeforeDelivery",
+        "ClientLostBeforeDelivery",
+        "ServiceShutdownBeforeDelivery",
+        "CrashRecoveredBeforeDelivery",
+        "AuthorityRevokedBeforeDelivery",
+        "UpstreamFailedAfterDeliveryStarted",
+        "ClientLostAfterDeliveryStarted",
+        "ServiceShutdownAfterDeliveryStarted",
+        "CrashRecoveredAfterDeliveryStarted",
+        "AuthorityRevokedAfterDeliveryStarted"
+      ]
+    },
+    "fileIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "device",
+        "inode"
+      ],
+      "properties": {
+        "device": {
+          "$ref": "#/definitions/u64Decimal"
+        },
+        "inode": {
+          "$ref": "#/definitions/u64Decimal"
+        }
+      }
+    },
+    "durablePosition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "journalId",
+        "fileIdentity",
+        "sequence",
+        "startOffset",
+        "endOffset",
+        "framedLength",
+        "frameDigest",
+        "headDigest"
+      ],
+      "properties": {
+        "journalId": {
+          "$ref": "#/definitions/identity"
+        },
+        "fileIdentity": {
+          "$ref": "#/definitions/fileIdentity"
+        },
+        "sequence": {
+          "$ref": "#/definitions/nonnegativeSafeInteger"
+        },
+        "startOffset": {
+          "$ref": "#/definitions/u64Decimal"
+        },
+        "endOffset": {
+          "$ref": "#/definitions/u64Decimal"
+        },
+        "framedLength": {
+          "$ref": "#/definitions/nonnegativeSafeInteger"
+        },
+        "frameDigest": {
+          "$ref": "#/definitions/sha256"
+        },
+        "headDigest": {
+          "$ref": "#/definitions/sha256"
+        }
+      }
+    },
+    "journalPosition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "journalId",
+        "fileIdentity",
+        "sequence",
+        "startOffset",
+        "endOffset",
+        "framedLength",
+        "frameDigest",
+        "headDigest",
+        "episodeState"
+      ],
+      "properties": {
+        "journalId": {
+          "$ref": "#/definitions/identity"
+        },
+        "fileIdentity": {
+          "$ref": "#/definitions/fileIdentity"
+        },
+        "sequence": {
+          "$ref": "#/definitions/nonnegativeSafeInteger"
+        },
+        "startOffset": {
+          "$ref": "#/definitions/u64Decimal"
+        },
+        "endOffset": {
+          "$ref": "#/definitions/u64Decimal"
+        },
+        "framedLength": {
+          "$ref": "#/definitions/nonnegativeSafeInteger"
+        },
+        "frameDigest": {
+          "$ref": "#/definitions/sha256"
+        },
+        "headDigest": {
+          "$ref": "#/definitions/sha256"
+        },
+        "episodeState": {
+          "$ref": "#/definitions/episodeState"
+        }
+      }
+    },
+    "phaseAdmission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "phase",
+        "campaignAdmissionSha256",
+        "phaseAdmissionSha256",
+        "admissionHeadSha256",
+        "capabilityManifestSha256"
+      ],
+      "properties": {
+        "phase": {
+          "$ref": "#/definitions/phase"
+        },
+        "campaignAdmissionSha256": {
+          "$ref": "#/definitions/sha256"
+        },
+        "phaseAdmissionSha256": {
+          "$ref": "#/definitions/sha256"
+        },
+        "admissionHeadSha256": {
+          "$ref": "#/definitions/sha256"
+        },
+        "capabilityManifestSha256": {
+          "$ref": "#/definitions/sha256"
+        }
+      }
+    },
+    "generations": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rootGeneration",
+        "phaseGeneration",
+        "mutationGeneration",
+        "networkGeneration",
+        "storageGeneration",
+        "receiverGeneration",
+        "revocationEpoch"
+      ],
+      "properties": {
+        "rootGeneration": {
+          "$ref": "#/definitions/positiveSafeInteger"
+        },
+        "phaseGeneration": {
+          "$ref": "#/definitions/positiveSafeInteger"
+        },
+        "mutationGeneration": {
+          "$ref": "#/definitions/positiveSafeInteger"
+        },
+        "networkGeneration": {
+          "$ref": "#/definitions/positiveSafeInteger"
+        },
+        "storageGeneration": {
+          "oneOf": [
+            {
+              "$ref": "#/definitions/positiveSafeInteger"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "receiverGeneration": {
+          "$ref": "#/definitions/positiveSafeInteger"
+        },
+        "revocationEpoch": {
+          "$ref": "#/definitions/positiveSafeInteger"
+        }
+      }
+    },
+    "executorFence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "executorTerm",
+        "leaseUid",
+        "holderIdentity",
+        "leaseTransitions",
+        "observedResourceVersion",
+        "acquisitionId",
+        "acquisitionTokenSha256",
+        "fenceSha256"
+      ],
+      "properties": {
+        "executorTerm": {
+          "$ref": "#/definitions/positiveSafeInteger"
+        },
+        "leaseUid": {
+          "$ref": "#/definitions/identity"
+        },
+        "holderIdentity": {
+          "$ref": "#/definitions/identity"
+        },
+        "leaseTransitions": {
+          "$ref": "#/definitions/nonnegativeSafeInteger"
+        },
+        "observedResourceVersion": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$",
+          "maxLength": 32
+        },
+        "acquisitionId": {
+          "$ref": "#/definitions/identity"
+        },
+        "acquisitionTokenSha256": {
+          "$ref": "#/definitions/sha256"
+        },
+        "fenceSha256": {
+          "$ref": "#/definitions/sha256"
+        }
+      }
+    },
+    "receiverIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "id",
+        "incarnation",
+        "keyId",
+        "spkiSha256"
+      ],
+      "properties": {
+        "role": {
+          "const": "chaos-aimock"
+        },
+        "id": {
+          "$ref": "#/definitions/identity"
+        },
+        "incarnation": {
+          "$ref": "#/definitions/identity"
+        },
+        "keyId": {
+          "$ref": "#/definitions/identity"
+        },
+        "spkiSha256": {
+          "$ref": "#/definitions/sha256"
+        }
+      }
+    },
+    "freshnessBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "headId",
+        "headSha256",
+        "leaseId",
+        "leaseEnvelopeSha256",
+        "leasePayloadSha256",
+        "witnessValidityEpoch",
+        "rootGeneration",
+        "revocationEpoch",
+        "receiverIncarnation",
+        "receiverBootId",
+        "maxAgeNs",
+        "persistedHeadPosition"
+      ],
+      "properties": {
+        "headId": {
+          "$ref": "#/definitions/identity"
+        },
+        "headSha256": {
+          "$ref": "#/definitions/sha256"
+        },
+        "leaseId": {
+          "$ref": "#/definitions/identity"
+        },
+        "leaseEnvelopeSha256": {
+          "$ref": "#/definitions/sha256"
+        },
+        "leasePayloadSha256": {
+          "$ref": "#/definitions/sha256"
+        },
+        "witnessValidityEpoch": {
+          "$ref": "#/definitions/positiveSafeInteger"
+        },
+        "rootGeneration": {
+          "$ref": "#/definitions/positiveSafeInteger"
+        },
+        "revocationEpoch": {
+          "$ref": "#/definitions/positiveSafeInteger"
+        },
+        "receiverIncarnation": {
+          "$ref": "#/definitions/identity"
+        },
+        "receiverBootId": {
+          "$ref": "#/definitions/identity"
+        },
+        "maxAgeNs": {
+          "$ref": "#/definitions/u64Decimal"
+        },
+        "persistedHeadPosition": {
+          "$ref": "#/definitions/durablePosition",
+          "$comment": "Identifies the pre-existing durably stored direct-runner admission head. The signed lease binds this prior head; it is not the append containing the lease itself, avoiding a self-hash cycle."
+        }
+      }
+    },
+    "witnessIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "envelopeSha256",
+        "payloadSha256",
+        "signerId",
+        "keyId",
+        "signerSpkiSha256",
+        "enrollmentId",
+        "incarnation",
+        "validityEpoch",
+        "proofType"
+      ],
+      "properties": {
+        "envelopeSha256": {
+          "$ref": "#/definitions/sha256"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/sha256"
+        },
+        "signerId": {
+          "$ref": "#/definitions/identity"
+        },
+        "keyId": {
+          "$ref": "#/definitions/identity"
+        },
+        "signerSpkiSha256": {
+          "$ref": "#/definitions/sha256"
+        },
+        "enrollmentId": {
+          "$ref": "#/definitions/identity"
+        },
+        "incarnation": {
+          "$ref": "#/definitions/identity"
+        },
+        "validityEpoch": {
+          "$ref": "#/definitions/positiveSafeInteger"
+        },
+        "proofType": {
+          "enum": [
+            "ArmLatchWitness",
+            "ReleaseLatchWitness",
+            "AbortLatchWitness"
+          ]
+        }
+      }
+    }
+  }
+}

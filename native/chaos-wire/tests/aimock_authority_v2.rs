@@ -1,0 +1,595 @@
+use std::collections::BTreeMap;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use chaos_wire::{
+    ChaosAimockFreshnessLeasePayload, PayloadType, SignedControlEnvelope, SignerRole,
+    TrustedKeyEntry, TrustedKeyring, ValidatedChaosAimockActionForParity,
+    ValidatedChaosAimockReceiverAttestationForParity, chaos_aimock_signing_preimage,
+    signing_preimage, validate_chaos_aimock_action_for_parity,
+    validate_chaos_aimock_receiver_attestation_for_parity,
+};
+use ed25519_dalek::{Signer, SigningKey};
+use serde::Deserialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Corpus {
+    schema_version: String,
+    keyring: TrustedKeyring,
+    goldens: Vec<Golden>,
+    adverse: Vec<Adverse>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Golden {
+    name: String,
+    operation: String,
+    action_envelope_base64: String,
+    control_request_base64: String,
+    witness_envelope_base64: String,
+    freshness_lease_envelope_base64: String,
+    command_record_base64: String,
+    persisted_result_base64: String,
+    attestation_envelope_base64: String,
+    action_signing_preimage_sha256: String,
+    witness_signing_preimage_sha256: String,
+    freshness_signing_preimage_sha256: String,
+    attestation_signing_preimage_sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Adverse {
+    name: String,
+    golden_index: usize,
+    artifact: String,
+    path: Option<String>,
+    replacement: Option<Value>,
+    expected_parity: String,
+    expected_production: String,
+}
+
+#[derive(Clone)]
+struct FixtureBytes {
+    action: Vec<u8>,
+    control: Vec<u8>,
+    witness: Vec<u8>,
+    freshness: Vec<u8>,
+    record: Vec<u8>,
+    result: Vec<u8>,
+    attestation: Vec<u8>,
+}
+
+fn corpus() -> Corpus {
+    serde_json::from_str(include_str!(
+        "../../../fixtures/chaos-wire/aimock-authority.v2.json"
+    ))
+    .expect("shared aimock authority corpus parses")
+}
+
+fn bytes(golden: &Golden) -> FixtureBytes {
+    let decode = |value: &str| BASE64.decode(value).expect("fixture base64");
+    FixtureBytes {
+        action: decode(&golden.action_envelope_base64),
+        control: decode(&golden.control_request_base64),
+        witness: decode(&golden.witness_envelope_base64),
+        freshness: decode(&golden.freshness_lease_envelope_base64),
+        record: decode(&golden.command_record_base64),
+        result: decode(&golden.persisted_result_base64),
+        attestation: decode(&golden.attestation_envelope_base64),
+    }
+}
+
+fn canonical_value(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_owned(),
+        Value::Bool(value) => value.to_string(),
+        Value::Number(value) => value.to_string(),
+        Value::String(value) => serde_json::to_string(value).expect("string serialization"),
+        Value::Array(values) => format!(
+            "[{}]",
+            values
+                .iter()
+                .map(canonical_value)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        Value::Object(object) => {
+            let sorted = object.iter().collect::<BTreeMap<_, _>>();
+            format!(
+                "{{{}}}",
+                sorted
+                    .into_iter()
+                    .map(|(key, value)| format!(
+                        "{}:{}",
+                        serde_json::to_string(key).expect("key serialization"),
+                        canonical_value(value)
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        }
+    }
+}
+
+fn canonical_bytes(value: &Value) -> Vec<u8> {
+    canonical_value(value).into_bytes()
+}
+
+fn signing_key(name: &str) -> SigningKey {
+    let byte = match name {
+        "controller" => 11,
+        "admission" => 12,
+        "witness" => 13,
+        "aimock" => 14,
+        "other" => 15,
+        _ => panic!("unknown fixture key"),
+    };
+    SigningKey::from_bytes(&[byte; 32])
+}
+
+fn key_id(name: &str) -> &'static str {
+    match name {
+        "controller" => "controller-fixture",
+        "admission" => "admission-fixture",
+        "witness" => "witness-fixture",
+        "aimock" => "aimock-fixture",
+        "other" => "aimock-other",
+        _ => panic!("unknown fixture key"),
+    }
+}
+
+fn payload_type(name: &str) -> PayloadType {
+    match name {
+        "action-identity" => PayloadType::ActionIdentity,
+        "aimock-freshness-lease" => PayloadType::AimockFreshnessLease,
+        "aimock-witness" => PayloadType::AimockWitness,
+        "receiver-attestation" => PayloadType::ReceiverAttestation,
+        _ => panic!("unknown payload type"),
+    }
+}
+
+fn sign_raw_payload(payload_type_name: &str, payload_bytes: &[u8], key_name: &str) -> Vec<u8> {
+    let payload_type = payload_type(payload_type_name);
+    let key_id = key_id(key_name);
+    let preimage = signing_preimage(
+        "chaos.signed-control-envelope/v2",
+        2,
+        payload_type,
+        key_id,
+        payload_bytes,
+    );
+    let envelope = serde_json::json!({
+        "schemaVersion": "chaos.signed-control-envelope/v2",
+        "protocolVersion": 2,
+        "payloadType": payload_type_name,
+        "payloadBase64": BASE64.encode(payload_bytes),
+        "payloadSha256": hex::encode(Sha256::digest(payload_bytes)),
+        "keyId": key_id,
+        "signatureBase64": BASE64.encode(signing_key(key_name).sign(&preimage).to_bytes()),
+    });
+    canonical_bytes(&envelope)
+}
+
+fn sign_payload(payload_type_name: &str, payload: &Value, key_name: &str) -> Vec<u8> {
+    sign_raw_payload(payload_type_name, &canonical_bytes(payload), key_name)
+}
+
+fn envelope(bytes: &[u8]) -> SignedControlEnvelope {
+    serde_json::from_slice(bytes).expect("fixture envelope")
+}
+
+fn payload(bytes: &[u8]) -> Value {
+    let envelope = envelope(bytes);
+    serde_json::from_slice(
+        &BASE64
+            .decode(envelope.payload_base64)
+            .expect("payload base64"),
+    )
+    .expect("payload JSON")
+}
+
+fn replace_json_string(bytes: &[u8], original: &str, escaped_surrogate: &str) -> Vec<u8> {
+    let text = std::str::from_utf8(bytes).expect("surrogate fixture UTF-8");
+    let needle = serde_json::to_string(original).expect("surrogate target string");
+    let mut matches = text.match_indices(&needle);
+    let (index, _) = matches.next().expect("surrogate fixture target");
+    assert!(
+        matches.next().is_none(),
+        "surrogate fixture target must be unique"
+    );
+    format!(
+        "{}\"{}\"{}",
+        &text[..index],
+        escaped_surrogate,
+        &text[index + needle.len()..]
+    )
+    .into_bytes()
+}
+
+fn add_escaped_surrogate_object_key(bytes: &[u8], escaped_surrogate: &str) -> Vec<u8> {
+    let text = std::str::from_utf8(bytes).expect("surrogate fixture UTF-8");
+    assert!(text.ends_with('}'));
+    format!(
+        "{},\"{}\":\"forbidden\"}}",
+        &text[..text.len() - 1],
+        escaped_surrogate
+    )
+    .into_bytes()
+}
+
+fn mutate_current(value: &Value) -> Value {
+    match value {
+        Value::Null => Value::String("f".repeat(64)),
+        Value::Number(number) => Value::Number((number.as_u64().expect("unsigned") + 1).into()),
+        Value::String(value)
+            if value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+        {
+            Value::String(format!(
+                "{}{}",
+                if value.starts_with('a') { "b" } else { "a" },
+                &value[1..]
+            ))
+        }
+        Value::String(value)
+            if value == "0"
+                || (!value.starts_with('0') && value.bytes().all(|byte| byte.is_ascii_digit())) =>
+        {
+            Value::String((value.parse::<u64>().expect("decimal") + 1).to_string())
+        }
+        Value::String(value) => Value::String(format!("{value}-mutated")),
+        _ => panic!("fixture mutation must end at scalar"),
+    }
+}
+
+fn mutate_path(root: &mut Value, path: &str, replacement: Option<&Value>) {
+    let segments = path.split('.').collect::<Vec<_>>();
+    let mut current = root;
+    for segment in &segments[..segments.len() - 1] {
+        current = current
+            .as_object_mut()
+            .and_then(|object| object.get_mut(*segment))
+            .unwrap_or_else(|| panic!("invalid mutation path {path}"));
+    }
+    let field = segments.last().expect("mutation path field");
+    let object = current.as_object_mut().expect("mutation parent object");
+    let mutated = replacement
+        .cloned()
+        .unwrap_or_else(|| mutate_current(object.get(*field).unwrap_or(&Value::Null)));
+    object.insert((*field).to_owned(), mutated);
+}
+
+fn apply_adverse(corpus: &Corpus, vector: &Adverse) -> (FixtureBytes, TrustedKeyring) {
+    let mut changed = bytes(&corpus.goldens[vector.golden_index]);
+    let mut keyring = corpus.keyring.clone();
+    let mutate_payload = |source: &[u8], payload_type: &str, key_name: &str| {
+        let mut value = payload(source);
+        mutate_path(
+            &mut value,
+            vector.path.as_deref().expect("mutation path"),
+            vector.replacement.as_ref(),
+        );
+        sign_payload(payload_type, &value, key_name)
+    };
+    match vector.artifact.as_str() {
+        "actionPayload" => {
+            changed.action = mutate_payload(&changed.action, "action-identity", "controller")
+        }
+        "freshnessPayload" => {
+            changed.freshness =
+                mutate_payload(&changed.freshness, "aimock-freshness-lease", "admission")
+        }
+        "witnessPayload" => {
+            changed.witness = mutate_payload(&changed.witness, "aimock-witness", "witness")
+        }
+        "attestationPayload" => {
+            changed.attestation =
+                mutate_payload(&changed.attestation, "receiver-attestation", "aimock")
+        }
+        "controlRequest" | "commandRecord" | "persistedResult" => {
+            let target = match vector.artifact.as_str() {
+                "controlRequest" => &mut changed.control,
+                "commandRecord" => &mut changed.record,
+                _ => &mut changed.result,
+            };
+            let mut value: Value = serde_json::from_slice(target).expect("record JSON");
+            mutate_path(
+                &mut value,
+                vector.path.as_deref().expect("path"),
+                vector.replacement.as_ref(),
+            );
+            *target = canonical_bytes(&value);
+        }
+        "actionWrapper" => changed.action.push(b'\n'),
+        "freshnessWrapper" => changed.freshness.push(b'\n'),
+        "witnessWrapper" => changed.witness.push(b'\n'),
+        "attestationWrapper" => changed.attestation.push(b'\n'),
+        "v1ActionPayload" => {
+            let mut value = payload(&changed.action);
+            value["schemaVersion"] = Value::String("chaos.action-identity/v1".to_owned());
+            changed.action = sign_payload("action-identity", &value, "controller");
+        }
+        "v1AttestationPayload" => {
+            let mut value = payload(&changed.attestation);
+            value["schemaVersion"] = Value::String("chaos.receiver-attestation/v1".to_owned());
+            changed.attestation = sign_payload("receiver-attestation", &value, "aimock");
+        }
+        "wrongActionSigner" => {
+            changed.action = sign_payload("action-identity", &payload(&changed.action), "aimock")
+        }
+        "wrongFreshnessSigner" => {
+            changed.freshness = sign_payload(
+                "aimock-freshness-lease",
+                &payload(&changed.freshness),
+                "controller",
+            )
+        }
+        "wrongWitnessSigner" => {
+            changed.witness =
+                sign_payload("aimock-witness", &payload(&changed.witness), "controller")
+        }
+        "wrongAttestationSigner" => {
+            changed.attestation = sign_payload(
+                "receiver-attestation",
+                &payload(&changed.attestation),
+                "other",
+            )
+        }
+        "weakPublicKey" | "smallOrderPublicKey" => {
+            let mut public_key = [0_u8; 32];
+            if vector.artifact == "smallOrderPublicKey" {
+                public_key[0] = 1;
+            }
+            keyring.insert(
+                "controller-fixture".to_owned(),
+                TrustedKeyEntry {
+                    role: SignerRole::Controller,
+                    public_key_base64: BASE64.encode(public_key),
+                    receiver_id: None,
+                    receiver_incarnation: None,
+                },
+            );
+        }
+        "smallOrderSignatureR" => {
+            let mut value: Value = serde_json::from_slice(&changed.action).expect("envelope JSON");
+            let mut signature = BASE64
+                .decode(value["signatureBase64"].as_str().expect("signature"))
+                .expect("signature base64");
+            signature[..32].fill(0);
+            signature[0] = 1;
+            value["signatureBase64"] = Value::String(BASE64.encode(signature));
+            changed.action = canonical_bytes(&value);
+        }
+        "oversizedPayload" => {
+            changed.action = sign_raw_payload(
+                "action-identity",
+                &vec![b' '; 1024 * 1024 + 1],
+                "controller",
+            )
+        }
+        artifact
+            if artifact.starts_with("surrogateHigh") || artifact.starts_with("surrogateLow") =>
+        {
+            let escaped = if artifact.starts_with("surrogateHigh") {
+                "\\ud800"
+            } else {
+                "\\udc00"
+            };
+            if artifact.ends_with("Wrapper") {
+                changed.action =
+                    replace_json_string(&changed.action, "controller-fixture", escaped);
+            } else if artifact.ends_with("ActionPayload") {
+                let envelope = envelope(&changed.action);
+                let payload_bytes = BASE64
+                    .decode(envelope.payload_base64)
+                    .expect("action payload");
+                changed.action = sign_raw_payload(
+                    "action-identity",
+                    &replace_json_string(&payload_bytes, "aimock-action-ReleaseLatch", escaped),
+                    "controller",
+                );
+            } else if artifact.ends_with("ObjectKey") {
+                let envelope = envelope(&changed.action);
+                let payload_bytes = BASE64
+                    .decode(envelope.payload_base64)
+                    .expect("action payload");
+                changed.action = sign_raw_payload(
+                    "action-identity",
+                    &add_escaped_surrogate_object_key(&payload_bytes, escaped),
+                    "controller",
+                );
+            } else if artifact.ends_with("Control") {
+                changed.control =
+                    replace_json_string(&changed.control, "aimock-action-ReleaseLatch", escaped);
+            } else if artifact.ends_with("Witness") {
+                let envelope = envelope(&changed.witness);
+                let payload_bytes = BASE64
+                    .decode(envelope.payload_base64)
+                    .expect("witness payload");
+                changed.witness = sign_raw_payload(
+                    "aimock-witness",
+                    &replace_json_string(&payload_bytes, "host-witness-1", escaped),
+                    "witness",
+                );
+            } else if artifact.ends_with("Command") {
+                changed.record = replace_json_string(
+                    &changed.record,
+                    "7777777777777777777777777777777777777777777777777777777777777779",
+                    escaped,
+                );
+            } else {
+                changed.result =
+                    replace_json_string(&changed.result, "aimock-action-ReleaseLatch", escaped);
+            }
+        }
+        "expiredCurrentFreshness"
+        | "callerKeyringCannotMint"
+        | "exactDuplicateNoAppend"
+        | "staleLocalFreshnessPosition"
+        | "wrongOpaqueReceiverContext"
+        | "wrongCommittedAppendCapability" => {}
+        other => panic!("unknown adverse artifact {other}"),
+    }
+    (changed, keyring)
+}
+
+fn validate_all(
+    bytes: &FixtureBytes,
+    keyring: &TrustedKeyring,
+) -> Result<
+    (
+        ValidatedChaosAimockActionForParity,
+        ValidatedChaosAimockReceiverAttestationForParity,
+    ),
+    chaos_wire::WireError,
+> {
+    let action = validate_chaos_aimock_action_for_parity(
+        &bytes.action,
+        &bytes.control,
+        &bytes.witness,
+        &bytes.freshness,
+        keyring,
+    )?;
+    let attestation = validate_chaos_aimock_receiver_attestation_for_parity(
+        &action,
+        &bytes.attestation,
+        &bytes.record,
+        &bytes.result,
+        keyring,
+    )?;
+    Ok((action, attestation))
+}
+
+#[test]
+fn validates_shared_real_signatures_and_stable_preimages() {
+    let corpus = corpus();
+    assert_eq!(corpus.schema_version, "chaos.aimock-authority-corpus/v3");
+    assert_eq!(
+        corpus
+            .goldens
+            .iter()
+            .map(|golden| golden.operation.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "ArmLatch",
+            "ReleaseLatch",
+            "AbortLatch",
+            "ArmLatch",
+            "AbortLatch",
+            "AbortLatch",
+        ]
+    );
+    for golden in &corpus.goldens {
+        let bytes = bytes(golden);
+        let (action, attestation) =
+            validate_all(&bytes, &corpus.keyring).expect("golden validates");
+        assert_eq!(
+            action.signing_preimage_sha256(),
+            golden.action_signing_preimage_sha256
+        );
+        if golden.name == "unicode" {
+            assert_eq!(action.payload().action_id, "aimock-action-valid-😀-𝄞");
+        }
+        let freshness_envelope = envelope(&bytes.freshness);
+        let freshness_lease: ChaosAimockFreshnessLeasePayload = serde_json::from_slice(
+            &BASE64
+                .decode(&freshness_envelope.payload_base64)
+                .expect("freshness payload"),
+        )
+        .expect("typed freshness payload");
+        let command_record: Value =
+            serde_json::from_slice(&bytes.record).expect("command record JSON");
+        assert_eq!(
+            action.payload().freshness.persisted_head_position,
+            freshness_lease.persisted_head_position
+        );
+        assert_eq!(
+            command_record["freshnessLeaseEnvelopeSha256"],
+            action.payload().freshness.lease_envelope_sha256
+        );
+        assert_eq!(
+            attestation.signing_preimage_sha256(),
+            golden.attestation_signing_preimage_sha256
+        );
+        for (wire, expected) in [
+            (&bytes.witness, &golden.witness_signing_preimage_sha256),
+            (&bytes.freshness, &golden.freshness_signing_preimage_sha256),
+        ] {
+            let envelope = envelope(wire);
+            let payload_bytes = BASE64.decode(&envelope.payload_base64).expect("payload");
+            assert_eq!(
+                hex::encode(Sha256::digest(
+                    chaos_aimock_signing_preimage(
+                        &envelope.schema_version,
+                        envelope.protocol_version,
+                        envelope.payload_type,
+                        &envelope.key_id,
+                        &payload_bytes,
+                    )
+                    .expect("registered aimock signing preimage")
+                )),
+                *expected
+            );
+        }
+    }
+}
+
+#[test]
+fn every_shared_adverse_vector_has_declared_parity_outcome() {
+    let corpus = corpus();
+    assert_eq!(corpus.adverse.len(), 269);
+    for vector in &corpus.adverse {
+        assert!(matches!(
+            vector.expected_production.as_str(),
+            "accepted" | "rejected"
+        ));
+        let (bytes, keyring) = apply_adverse(&corpus, vector);
+        let result = validate_all(&bytes, &keyring);
+        if vector.expected_parity == "accepted" {
+            assert!(
+                result.is_ok(),
+                "{} unexpectedly failed: {:?}",
+                vector.name,
+                result.err()
+            );
+        } else if vector.artifact.starts_with("surrogate") {
+            let error = result.expect_err("surrogate vector must fail");
+            assert!(
+                error.to_string().contains("surrogate") || error.to_string().contains("hex escape"),
+                "{} failed for the wrong reason: {error}",
+                vector.name
+            );
+        } else {
+            assert!(result.is_err(), "{} unexpectedly validated", vector.name);
+        }
+    }
+}
+
+#[test]
+fn exact_duplicate_is_the_original_bytes_without_a_second_append() {
+    let corpus = corpus();
+    let fixture_bytes = bytes(&corpus.goldens[1]);
+    let (first_action, first_attestation) =
+        validate_all(&fixture_bytes, &corpus.keyring).expect("first validation");
+    let (replay_action, replay_attestation) =
+        validate_all(&fixture_bytes, &corpus.keyring).expect("replay validation");
+    assert!(first_action.is_exact_duplicate_of(&replay_action));
+    assert!(first_attestation.is_exact_duplicate_of(&replay_attestation));
+    assert_eq!(
+        first_attestation.envelope_bytes(),
+        replay_attestation.envelope_bytes()
+    );
+    assert_eq!(
+        first_attestation.payload().committed_journal,
+        replay_attestation.payload().committed_journal
+    );
+    let distinct_bytes = bytes(&corpus.goldens[0]);
+    let (distinct_action, distinct_attestation) =
+        validate_all(&distinct_bytes, &corpus.keyring).expect("distinct validation");
+    assert!(!first_action.is_exact_duplicate_of(&distinct_action));
+    assert!(!first_attestation.is_exact_duplicate_of(&distinct_attestation));
+}

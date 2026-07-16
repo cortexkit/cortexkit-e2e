@@ -9,6 +9,7 @@ const foundationTestInventory = [
   "tests/chaos/schema.test.ts",
   "tests/chaos/schema-authority-chain.test.ts",
   "tests/chaos/schema-authority-parity.test.ts",
+  "tests/chaos/aimock-authority-v2.test.ts",
   "tests/chaos/provenance.test.ts",
   "tests/chaos/github-release-provenance.test.ts",
   "tests/chaos/reviewed-source-pins.test.ts",
@@ -141,6 +142,8 @@ test("canonical foundation gate has the exact secret-free inventory and required
     `bun test --max-concurrency 1 ${foundationTestInventory.join(" ")} && ${rustFoundationCommands}`;
   expect(packageJson.scripts["test:chaos:foundation"]).toBe(expectedCommand);
   expect(new Set(foundationTestInventory).size).toBe(foundationTestInventory.length);
+  expect(foundationTestInventory).toHaveLength(21);
+  expect(foundationTestInventory).toContain("tests/chaos/aimock-authority-v2.test.ts");
   expect(foundationTestInventory).toContain("tests/chaos/durable.test.ts");
   expect(foundationTestInventory).toContain("tests/chaos/schema-authority-parity.test.ts");
   expect(expectedCommand).not.toContain("tests/chaos/local-c03.linux.test.ts");
