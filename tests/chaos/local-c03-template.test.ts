@@ -35,6 +35,11 @@ test("local C03 template validates its ordering references and honest unknown-he
     expect(spec.assertions.some((assertion) => assertion.id === `causal-${ordering.id}`)).toBe(true);
   }
   expect(spec.sources).toContainEqual({ id: "causal-order", path: "causal-order.jsonl", format: "jsonl" });
+  expect(spec.assertions.find((assertion) => assertion.id === "post-wal")?.predicate.all).toContainEqual({
+    path: "fenceTransitionCount",
+    op: "gte",
+    value: 1,
+  });
 
   const supervisorHealthClauses = spec.assertions
     .filter((assertion) => assertion.sourceId === "supervisor")

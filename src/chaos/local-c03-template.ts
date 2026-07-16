@@ -232,6 +232,7 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       gte("size", 1),
       eq("runStartedCount", 1),
       eq("runFinishedCount", 1),
+      gte("fenceTransitionCount", 1),
       eq("runIds.0", { binding: "runId" }),
       eq("runFinishReasons.0", "completed"),
     ], { checkerId: "SET" }),

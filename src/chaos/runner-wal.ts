@@ -48,7 +48,7 @@ function validateRecord(parsed: unknown, seq: bigint): JsonRecord {
   return record;
 }
 
-/** Decode a complete WAL. Full snapshots always begin at sequence 1 and must use one stable fence. */
+/** Decode a complete WAL. Sequences start at 1; lease-epoch fences may stay equal or increase, but never decrease. */
 export function decodeRunnerWal(bytes: Buffer): DecodedWalRecord[] {
   if (bytes.byteLength > MAX_RUNNER_WAL_BYTES) {
     throw new Error(`WAL size ${bytes.byteLength} exceeds ${MAX_RUNNER_WAL_BYTES}`);
@@ -57,7 +57,7 @@ export function decodeRunnerWal(bytes: Buffer): DecodedWalRecord[] {
   const records: DecodedWalRecord[] = [];
   let offset = 0;
   let expectedSeq = 1n;
-  let stableFence: bigint | undefined;
+  let previousFence: bigint | undefined;
   while (offset < bytes.length) {
     if (records.length >= MAX_RUNNER_WAL_FRAMES) {
       throw new Error(`WAL frame count exceeds ${MAX_RUNNER_WAL_FRAMES}`);
@@ -74,8 +74,10 @@ export function decodeRunnerWal(bytes: Buffer): DecodedWalRecord[] {
     if (seq !== expectedSeq) {
       throw new Error(`WAL sequence ${seq} is not contiguous; expected ${expectedSeq}`);
     }
-    if (stableFence === undefined) stableFence = fence;
-    else if (fence !== stableFence) throw new Error(`WAL fence changed from ${stableFence} to ${fence} at sequence ${seq}`);
+    if (previousFence !== undefined && fence < previousFence) {
+      throw new Error(`WAL fence regressed from ${previousFence} to ${fence} at sequence ${seq}`);
+    }
+    previousFence = fence;
 
     const expectedDigest = bytes.subarray(offset + 21, offset + 53);
     const total = HEADER_LEN + length;
@@ -154,11 +156,27 @@ export function summarizeRunnerWal(bytes: Buffer, expected: RunnerWalLifecycle =
   const recordTypes = records.map(({ record }) => record.type as string);
   const runStarted = records.filter(({ record }) => record.type === "run_started");
   const runFinished = records.filter(({ record }) => record.type === "run_finished");
+  const fenceEpochs: string[] = [];
+  const fenceTransitions: JsonRecord[] = [];
+  let previousFence: bigint | undefined;
+  for (const { seq, fence } of records) {
+    if (previousFence === undefined || fence !== previousFence) {
+      fenceEpochs.push(fence.toString());
+      if (previousFence !== undefined) {
+        fenceTransitions.push({ sequence: seq.toString(), fromFence: previousFence.toString(), toFence: fence.toString() });
+      }
+    }
+    previousFence = fence;
+  }
   return {
     frameCount: records.length,
     firstSeq: records[0]?.seq.toString() ?? null,
     lastSeq: records.at(-1)?.seq.toString() ?? null,
-    fence: records[0]?.fence.toString() ?? null,
+    firstFence: records[0]?.fence.toString() ?? null,
+    lastFence: records.at(-1)?.fence.toString() ?? null,
+    fenceEpochs,
+    fenceTransitionCount: fenceTransitions.length,
+    fenceTransitions,
     recordTypes,
     runStartedCount: runStarted.length,
     runFinishedCount: runFinished.length,

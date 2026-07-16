@@ -45,11 +45,33 @@ describe("runner WAL decoder", () => {
       frameCount: 3,
       firstSeq: "1",
       lastSeq: "3",
-      fence: "7",
+      firstFence: "7",
+      lastFence: "7",
+      fenceEpochs: ["7"],
+      fenceTransitionCount: 0,
+      fenceTransitions: [],
       runStartedCount: 1,
       runFinishedCount: 1,
       runIds: ["run-1"],
       runFinishReasons: ["completed"],
+    });
+  });
+
+  test("accepts increasing lease epochs while preserving one run and global sequence", () => {
+    const bytes = Buffer.concat([
+      frame(1n, 7n, { type: "run_started", run_id: "run-1" }),
+      frame(2n, 7n, { type: "model_step_started", run_id: "run-1" }),
+      frame(3n, 11n, { type: "model_step_finished", run_id: "run-1" }),
+      frame(4n, 11n, { type: "run_finished", run_id: "run-1", reason: "completed" }),
+    ]);
+    expect(decodeRunnerWal(bytes).map(({ fence }) => fence)).toEqual([7n, 7n, 11n, 11n]);
+    expect(summarizeRunnerWal(bytes)).toMatchObject({
+      firstFence: "7",
+      lastFence: "11",
+      fenceEpochs: ["7", "11"],
+      fenceTransitionCount: 1,
+      fenceTransitions: [{ sequence: "3", fromFence: "7", toFence: "11" }],
+      runIds: ["run-1"],
     });
   });
 
@@ -95,7 +117,7 @@ describe("runner WAL decoder", () => {
     );
   });
 
-  test("rejects non-contiguous, duplicate, reordered, and mixed-fence frames", () => {
+  test("rejects a sequence gap, duplicate, reorder, and reset at a higher fence", () => {
     expect(() => decodeRunnerWal(Buffer.concat([
       frame(1n, 7n, { type: "event" }),
       frame(3n, 7n, { type: "event" }),
@@ -110,8 +132,20 @@ describe("runner WAL decoder", () => {
     ]))).toThrow("expected 1");
     expect(() => decodeRunnerWal(Buffer.concat([
       frame(1n, 7n, { type: "event" }),
-      frame(2n, 8n, { type: "event" }),
-    ]))).toThrow("WAL fence changed");
+      frame(1n, 8n, { type: "event" }),
+    ]))).toThrow("expected 2");
+  });
+
+  test("rejects decreasing and stale lower lease epochs", () => {
+    expect(() => decodeRunnerWal(Buffer.concat([
+      frame(1n, 8n, { type: "event" }),
+      frame(2n, 7n, { type: "event" }),
+    ]))).toThrow("fence regressed from 8 to 7");
+    expect(() => decodeRunnerWal(Buffer.concat([
+      frame(1n, 7n, { type: "event" }),
+      frame(2n, 11n, { type: "event" }),
+      frame(3n, 9n, { type: "event" }),
+    ]))).toThrow("fence regressed from 11 to 9");
   });
 
   test("rejects missing lifecycle IDs and malformed settlement fields", () => {
