@@ -1,6 +1,6 @@
-import type { ChaosAimockJournalPosition } from "./schema.js";
+import { CHAOS_AIMOCK_EPISODE_JOURNAL_ID, type ChaosAimockJournalPosition } from "./schema.js";
 
-export const AIMOCK_EPISODE_STREAM = "aimock-episodes.v2.jsonl" as const;
+export const AIMOCK_EPISODE_STREAM = CHAOS_AIMOCK_EPISODE_JOURNAL_ID;
 export const AIMOCK_STATES = ["NoEpisode", "Armed", "Held", "ReleaseAuthorized", "AbortAuthorized", "DeliveryStarted", "Delivered", "Aborted", "Abandoned", "DeliveryAmbiguous"] as const;
 export type AimockState = (typeof AIMOCK_STATES)[number];
 export const AIMOCK_TERMINAL_STATES = ["Delivered", "Aborted", "Abandoned", "DeliveryAmbiguous"] as const;

@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import Ajv, { type ErrorObject, type ValidateFunction } from "ajv";
 import { parse as parseYaml } from "yaml";
 
-import { type DurableJournalAppendResult } from "./durable.js";
+import { assertFsyncConfirmedDurableAppendResult, type DurableJournalAppendResult } from "./durable.js";
 import { type NativeExecutorEadDecisionAuthority, type NativeServiceAccountTokenReviewAuthority, type NativeSpawnConsumeAuthority, type NativeTokenRequestResponseAuthority, verifyExecutorEadDecisionAuthority, verifyGrantLifecycleAuthority, verifyHostWitnessEnrollmentAuthority, verifyServiceAccountTokenReviewAuthority, verifySpawnConsumeAuthority, verifySpawnLifecycleAuthority, verifyTokenRequestResponseAuthority } from './native-authority.js';
 
 export const CHECKER_NAMES = ["EAD", "ACT", "DUR", "DS", "HH", "SET", "ISO", "BUD", "REC", "BYT", "FEN", "FED", "WDG"] as const;
@@ -1256,6 +1256,7 @@ export function chaosAimockEpisodePositionFromAppendForParity(
   append: DurableJournalAppendResult,
   episodeState: ChaosAimockEpisodeState,
 ): Readonly<ChaosAimockJournalPosition> {
+  assertFsyncConfirmedDurableAppendResult(append);
   const position: ChaosAimockJournalPosition = {
     journalId: CHAOS_AIMOCK_EPISODE_JOURNAL_ID,
     fileIdentity: structuredClone(append.position.fileIdentity),

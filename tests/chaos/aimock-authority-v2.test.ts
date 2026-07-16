@@ -630,6 +630,8 @@ describe("production chaos-aimock v2 authority foundation", () => {
     const append = journal.append("command", { state: "Armed" });
     const mapped = chaosAimockEpisodePositionFromAppendForParity(append, "Armed");
     expect(mapped).toEqual({ journalId: CHAOS_AIMOCK_EPISODE_JOURNAL_ID, fileIdentity: append.position.fileIdentity, sequence: append.position.sequence, startOffset: String(append.position.startOffset), endOffset: String(append.position.endOffset), framedLength: append.position.framedLength, frameDigest: append.position.frameDigest, headDigest: append.position.headDigest, episodeState: "Armed" });
+    const forged = structuredClone(append);
+    expect(() => chaosAimockEpisodePositionFromAppendForParity(forged, "Armed")).toThrow("not an issued fsync-confirmed result");
     const genesis = chaosAimockEpisodeGenesisPositionForParity(append.position.fileIdentity);
     expect(genesis.sequence).toBe(0); expect(genesis.endOffset).toBe("0"); expect(genesis.headDigest).toBe("0".repeat(64));
     journal.close();
