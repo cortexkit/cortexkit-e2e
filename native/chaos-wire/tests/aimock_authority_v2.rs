@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use chaos_wire::{
@@ -28,6 +26,16 @@ struct Corpus {
     client_death_adverse: Vec<Adverse>,
     client_replacements: Vec<ClientReplacementGolden>,
     client_replacement_adverse: Vec<Adverse>,
+    embedded_canonical_vectors: Vec<EmbeddedCanonicalVector>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EmbeddedCanonicalVector {
+    name: String,
+    bytes_base64: String,
+    sha256: String,
+    expected: String,
 }
 
 #[derive(Deserialize)]
@@ -39,6 +47,7 @@ struct Golden {
     control_request_base64: String,
     witness_envelope_base64: String,
     freshness_lease_envelope_base64: String,
+    command_bundle_base64: String,
     command_record_base64: String,
     persisted_result_base64: String,
     attestation_envelope_base64: String,
@@ -78,6 +87,7 @@ struct Adverse {
     artifact: String,
     path: Option<String>,
     replacement: Option<Value>,
+    mutated_sha256: Option<String>,
     expected_parity: String,
     expected_production: String,
 }
@@ -88,6 +98,7 @@ struct FixtureBytes {
     control: Vec<u8>,
     witness: Vec<u8>,
     freshness: Vec<u8>,
+    bundle: Vec<u8>,
     record: Vec<u8>,
     result: Vec<u8>,
     attestation: Vec<u8>,
@@ -107,6 +118,7 @@ fn bytes(golden: &Golden) -> FixtureBytes {
         control: decode(&golden.control_request_base64),
         witness: decode(&golden.witness_envelope_base64),
         freshness: decode(&golden.freshness_lease_envelope_base64),
+        bundle: decode(&golden.command_bundle_base64),
         record: decode(&golden.command_record_base64),
         result: decode(&golden.persisted_result_base64),
         attestation: decode(&golden.attestation_envelope_base64),
@@ -128,7 +140,8 @@ fn canonical_value(value: &Value) -> String {
                 .join(",")
         ),
         Value::Object(object) => {
-            let sorted = object.iter().collect::<BTreeMap<_, _>>();
+            let mut sorted = object.iter().collect::<Vec<_>>();
+            sorted.sort_by(|(left, _), (right, _)| left.encode_utf16().cmp(right.encode_utf16()));
             format!(
                 "{{{}}}",
                 sorted
@@ -222,6 +235,17 @@ fn payload(bytes: &[u8]) -> Value {
             .expect("payload base64"),
     )
     .expect("payload JSON")
+}
+
+fn replace_raw_number(bytes: &[u8], field: &str, lexeme: &str) -> Vec<u8> {
+    let text = std::str::from_utf8(bytes).expect("fixture JSON UTF-8");
+    let prefix = format!("\"{field}\":");
+    let start = text.find(&prefix).expect("fixture number field") + prefix.len();
+    let end = text[start..]
+        .find([',', '}', ']'])
+        .map(|offset| start + offset)
+        .expect("fixture number delimiter");
+    format!("{}{}{}", &text[..start], lexeme, &text[end..]).into_bytes()
 }
 
 fn replace_json_string(bytes: &[u8], original: &str, escaped_surrogate: &str) -> Vec<u8> {
@@ -321,9 +345,58 @@ fn apply_adverse(corpus: &Corpus, vector: &Adverse) -> (FixtureBytes, TrustedKey
             changed.attestation =
                 mutate_payload(&changed.attestation, "receiver-attestation", "aimock")
         }
-        "controlRequest" | "commandRecord" | "persistedResult" => {
+        artifact if artifact.starts_with("rawNumber") => {
+            let lexeme = vector
+                .replacement
+                .as_ref()
+                .and_then(Value::as_str)
+                .expect("raw number lexeme");
+            match artifact {
+                "rawNumberMatcher" | "rawNumberResponseScript" => {
+                    let mut control: Value =
+                        serde_json::from_slice(&changed.control).expect("control request");
+                    let arm_spec = control["armSpec"].as_object_mut().expect("Arm spec");
+                    let (base64_field, digest_field) = if artifact == "rawNumberMatcher" {
+                        ("matcherBytesBase64", "matcherSha256")
+                    } else {
+                        ("responseScriptBytesBase64", "responseScriptSha256")
+                    };
+                    let embedded = BASE64
+                        .decode(arm_spec[base64_field].as_str().expect("embedded base64"))
+                        .expect("embedded bytes");
+                    let raw = if artifact == "rawNumberMatcher" {
+                        let text = std::str::from_utf8(&embedded).expect("matcher UTF-8");
+                        format!("{},\"numberProbe\":{lexeme}}}", &text[..text.len() - 1])
+                            .into_bytes()
+                    } else {
+                        replace_raw_number(&embedded, "delayMs", lexeme)
+                    };
+                    arm_spec.insert(base64_field.to_owned(), Value::String(BASE64.encode(&raw)));
+                    arm_spec.insert(
+                        digest_field.to_owned(),
+                        Value::String(hex::encode(Sha256::digest(&raw))),
+                    );
+                    changed.control = canonical_bytes(&control);
+                }
+                "rawNumberControl" => {
+                    changed.control = replace_raw_number(&changed.control, "commandOrdinal", lexeme)
+                }
+                "rawNumberBundle" => {
+                    changed.bundle = replace_raw_number(&changed.bundle, "commandOrdinal", lexeme)
+                }
+                "rawNumberCommandRecord" => {
+                    changed.record = replace_raw_number(&changed.record, "commandOrdinal", lexeme)
+                }
+                "rawNumberPersistedResult" => {
+                    changed.result = replace_raw_number(&changed.result, "episode", lexeme)
+                }
+                _ => panic!("unknown raw-number artifact {artifact}"),
+            }
+        }
+        "controlRequest" | "commandBundle" | "commandRecord" | "persistedResult" => {
             let target = match vector.artifact.as_str() {
                 "controlRequest" => &mut changed.control,
+                "commandBundle" => &mut changed.bundle,
                 "commandRecord" => &mut changed.record,
                 _ => &mut changed.result,
             };
@@ -341,6 +414,7 @@ fn apply_adverse(corpus: &Corpus, vector: &Adverse) -> (FixtureBytes, TrustedKey
             changed.control = canonical_bytes(&value);
         }
         "oversizedControlRequest" => changed.control = vec![b' '; 1024 * 1024 + 1],
+        "oversizedCommandBundle" => changed.bundle = vec![b' '; 10 * 1024 * 1024 + 1],
         "oversizedMatcherBytes" => {
             let mut value: Value = serde_json::from_slice(&changed.control).expect("control JSON");
             let oversized = vec![b' '; 128 * 1024 + 1];
@@ -353,6 +427,11 @@ fn apply_adverse(corpus: &Corpus, vector: &Adverse) -> (FixtureBytes, TrustedKey
         "freshnessWrapper" => changed.freshness.push(b'\n'),
         "witnessWrapper" => changed.witness.push(b'\n'),
         "attestationWrapper" => changed.attestation.push(b'\n'),
+        "v1CommandRecord" => {
+            let mut value: Value = serde_json::from_slice(&changed.record).expect("command record");
+            value["schemaVersion"] = Value::String("chaos.aimock-command-record/v1".to_owned());
+            changed.record = canonical_bytes(&value);
+        }
         "v1ActionPayload" => {
             let mut value = payload(&changed.action);
             value["schemaVersion"] = Value::String("chaos.action-identity/v1".to_owned());
@@ -475,12 +554,6 @@ fn apply_adverse(corpus: &Corpus, vector: &Adverse) -> (FixtureBytes, TrustedKey
                     replace_json_string(&changed.result, "aimock-action-ReleaseLatch", escaped);
             }
         }
-        "expiredCurrentFreshness"
-        | "callerKeyringCannotMint"
-        | "exactDuplicateNoAppend"
-        | "staleLocalFreshnessPosition"
-        | "wrongOpaqueReceiverContext"
-        | "wrongCommittedAppendCapability" => {}
         other => panic!("unknown adverse artifact {other}"),
     }
     (changed, keyring)
@@ -540,6 +613,21 @@ fn apply_client_death_adverse(
                     vector.replacement.as_ref(),
                 );
             }
+            changed.death = sign_payload("aimock-client-death", &value, "witness");
+        }
+        "rawNumberDeathProof" => {
+            let mut value = payload(&changed.death);
+            changed.proof = replace_raw_number(
+                &changed.proof,
+                "attemptOrdinal",
+                vector
+                    .replacement
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .expect("raw number lexeme"),
+            );
+            value["deathProofBase64"] = Value::String(BASE64.encode(&changed.proof));
+            value["deathProofSha256"] = Value::String(hex::encode(Sha256::digest(&changed.proof)));
             changed.death = sign_payload("aimock-client-death", &value, "witness");
         }
         "deathProofBytes" => {
@@ -619,6 +707,29 @@ fn apply_client_replacement_adverse(
     vector: &Adverse,
 ) -> (ClientReplacementBytes, TrustedKeyring) {
     let mut changed = client_replacement_bytes(&corpus.client_replacements[vector.golden_index]);
+    if vector.artifact == "rawNumberLinkedDeathProof" {
+        let mut old_death = payload(&changed.old_death);
+        let proof = BASE64
+            .decode(
+                old_death["deathProofBase64"]
+                    .as_str()
+                    .expect("death proof base64"),
+            )
+            .expect("death proof bytes");
+        let raw_proof = replace_raw_number(
+            &proof,
+            "attemptOrdinal",
+            vector
+                .replacement
+                .as_ref()
+                .and_then(Value::as_str)
+                .expect("raw number lexeme"),
+        );
+        old_death["deathProofBase64"] = Value::String(BASE64.encode(&raw_proof));
+        old_death["deathProofSha256"] = Value::String(hex::encode(Sha256::digest(&raw_proof)));
+        changed.old_death = sign_payload("aimock-client-death", &old_death, "witness");
+        return (changed, corpus.keyring.clone());
+    }
     assert!(matches!(
         vector.artifact.as_str(),
         "replacementPayload" | "replacementPayloadUnsignedMutation"
@@ -663,6 +774,7 @@ fn validate_all(
     let attestation = validate_chaos_aimock_receiver_attestation_for_parity(
         &action,
         &bytes.attestation,
+        &bytes.bundle,
         &bytes.record,
         &bytes.result,
         keyring,
@@ -673,7 +785,7 @@ fn validate_all(
 #[test]
 fn validates_shared_real_signatures_and_stable_preimages() {
     let corpus = corpus();
-    assert_eq!(corpus.schema_version, "chaos.aimock-authority-corpus/v5");
+    assert_eq!(corpus.schema_version, "chaos.aimock-authority-corpus/v6");
     assert_eq!(
         corpus
             .goldens
@@ -745,15 +857,47 @@ fn validates_shared_real_signatures_and_stable_preimages() {
 }
 
 #[test]
+fn shared_canonicalization_uses_utf16_code_unit_key_order() {
+    let corpus = corpus();
+    let vector = &corpus.embedded_canonical_vectors[0];
+    assert_eq!(vector.name, "utf16-non-bmp-key-order");
+    assert_eq!(vector.expected, "accepted");
+    let bytes = BASE64
+        .decode(&vector.bytes_base64)
+        .expect("canonical vector base64");
+    assert_eq!(
+        std::str::from_utf8(&bytes).expect("canonical vector UTF-8"),
+        "{\"😀\":2,\"\":1}"
+    );
+    let value: Value = serde_json::from_slice(&bytes).expect("canonical vector JSON");
+    assert_eq!(canonical_value(&value).as_bytes(), bytes);
+    assert_eq!(hex::encode(Sha256::digest(&bytes)), vector.sha256);
+}
+
+#[test]
 fn every_shared_adverse_vector_has_declared_parity_outcome() {
     let corpus = corpus();
-    assert_eq!(corpus.adverse.len(), 288);
+    assert_eq!(corpus.adverse.len(), 333);
     for vector in &corpus.adverse {
         assert!(matches!(
             vector.expected_production.as_str(),
             "accepted" | "rejected"
         ));
         let (bytes, keyring) = apply_adverse(&corpus, vector);
+        if let Some(expected_sha256) = &vector.mutated_sha256 {
+            let target = match vector.artifact.as_str() {
+                "rawNumberBundle" => &bytes.bundle,
+                "rawNumberCommandRecord" => &bytes.record,
+                "rawNumberPersistedResult" => &bytes.result,
+                _ => &bytes.control,
+            };
+            assert_eq!(
+                hex::encode(Sha256::digest(target)),
+                *expected_sha256,
+                "{}",
+                vector.name
+            );
+        }
         let result = validate_all(&bytes, &keyring);
         if vector.expected_parity == "accepted" {
             assert!(
@@ -761,6 +905,13 @@ fn every_shared_adverse_vector_has_declared_parity_outcome() {
                 "{} unexpectedly failed: {:?}",
                 vector.name,
                 result.err()
+            );
+        } else if vector.artifact.starts_with("rawNumber") {
+            let error = result.expect_err("raw-number vector must fail");
+            assert!(
+                error.to_string().contains("number") || error.to_string().contains("integer"),
+                "{} failed for the wrong reason: {error}",
+                vector.name
             );
         } else if vector.artifact.starts_with("surrogate") {
             let error = result.expect_err("surrogate vector must fail");
@@ -849,16 +1000,26 @@ fn validates_shared_enrolled_client_death_facts_and_stable_preimages() {
 #[test]
 fn every_shared_client_death_mutation_rejects_in_the_real_parity_validator() {
     let corpus = corpus();
-    assert_eq!(corpus.client_death_adverse.len(), 61);
+    assert_eq!(corpus.client_death_adverse.len(), 67);
     for vector in &corpus.client_death_adverse {
         assert_eq!(vector.expected_parity, "rejected", "{}", vector.name);
         assert_eq!(vector.expected_production, "rejected", "{}", vector.name);
         let (bytes, keyring) = apply_client_death_adverse(&corpus, vector);
-        assert!(
-            validate_client_death(&bytes, &keyring).is_err(),
-            "{} unexpectedly validated",
-            vector.name
-        );
+        if let Some(expected_sha256) = &vector.mutated_sha256 {
+            assert_eq!(
+                hex::encode(Sha256::digest(&bytes.proof)),
+                *expected_sha256,
+                "{}",
+                vector.name
+            );
+        }
+        let result = validate_client_death(&bytes, &keyring);
+        if vector.artifact == "rawNumberDeathProof" {
+            let error = result.expect_err("raw death-proof number must fail");
+            assert!(error.to_string().contains("number") || error.to_string().contains("integer"));
+        } else {
+            assert!(result.is_err(), "{} unexpectedly validated", vector.name);
+        }
     }
 }
 
@@ -893,15 +1054,33 @@ fn validates_shared_replacement_and_all_mutations_with_real_parity_authority() {
         .expect("exact replacement bytes revalidate before durable CAS");
     assert!(validated.is_exact_duplicate_of(&duplicate));
 
-    assert_eq!(corpus.client_replacement_adverse.len(), 30);
+    assert_eq!(corpus.client_replacement_adverse.len(), 36);
     for vector in &corpus.client_replacement_adverse {
         assert_eq!(vector.expected_parity, "rejected", "{}", vector.name);
         let (bytes, keyring) = apply_client_replacement_adverse(&corpus, vector);
-        assert!(
-            validate_client_replacement(&bytes, &keyring).is_err(),
-            "{} unexpectedly validated",
-            vector.name
-        );
+        if let Some(expected_sha256) = &vector.mutated_sha256 {
+            let linked = payload(&bytes.old_death);
+            let proof = BASE64
+                .decode(
+                    linked["deathProofBase64"]
+                        .as_str()
+                        .expect("linked proof base64"),
+                )
+                .expect("linked proof bytes");
+            assert_eq!(
+                hex::encode(Sha256::digest(&proof)),
+                *expected_sha256,
+                "{}",
+                vector.name
+            );
+        }
+        let result = validate_client_replacement(&bytes, &keyring);
+        if vector.artifact == "rawNumberLinkedDeathProof" {
+            let error = result.expect_err("raw linked death-proof number must fail");
+            assert!(error.to_string().contains("number") || error.to_string().contains("integer"));
+        } else {
+            assert!(result.is_err(), "{} unexpectedly validated", vector.name);
+        }
     }
 }
 

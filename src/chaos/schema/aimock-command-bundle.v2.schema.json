@@ -1,0 +1,89 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cortexkit.dev/chaos/aimock-command-bundle.v2.schema.json",
+  "title": "Immutable chaos-aimock command bundle v2",
+  "$comment": "These exact canonical bytes are capped at 10485760 bytes. The bundle content-addresses every immutable command input and the receiver-generated result, and intentionally contains neither its own digest nor any journal position.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "actionEnvelopeBase64",
+    "actionEnvelopeSha256",
+    "controlRequestBase64",
+    "controlRequestSha256",
+    "witnessEnvelopeBase64",
+    "witnessEnvelopeSha256",
+    "freshnessLeaseEnvelopeBase64",
+    "freshnessLeaseEnvelopeSha256",
+    "receiverResultBase64",
+    "receiverResultSha256",
+    "receiverDisposition",
+    "resultingState",
+    "terminalCause",
+    "nonce",
+    "commandOrdinal",
+    "operation",
+    "episode"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "chaos.aimock-command-bundle/v2" },
+    "actionEnvelopeBase64": { "$ref": "#/definitions/envelopeBase64" },
+    "actionEnvelopeSha256": { "$ref": "#/definitions/sha256" },
+    "controlRequestBase64": { "$ref": "#/definitions/payloadBase64" },
+    "controlRequestSha256": { "$ref": "#/definitions/sha256" },
+    "witnessEnvelopeBase64": { "$ref": "#/definitions/envelopeBase64" },
+    "witnessEnvelopeSha256": { "$ref": "#/definitions/sha256" },
+    "freshnessLeaseEnvelopeBase64": { "$ref": "#/definitions/envelopeBase64" },
+    "freshnessLeaseEnvelopeSha256": { "$ref": "#/definitions/sha256" },
+    "receiverResultBase64": { "$ref": "#/definitions/payloadBase64" },
+    "receiverResultSha256": { "$ref": "#/definitions/sha256" },
+    "receiverDisposition": { "const": "CommittedNew" },
+    "resultingState": { "$ref": "#/definitions/episodeState" },
+    "terminalCause": {
+      "oneOf": [
+        { "$ref": "#/definitions/terminalCause" },
+        { "type": "null" }
+      ]
+    },
+    "nonce": { "$ref": "#/definitions/sha256" },
+    "commandOrdinal": { "$ref": "#/definitions/positiveSafeInteger" },
+    "operation": { "enum": ["ArmLatch", "ReleaseLatch", "AbortLatch"] },
+    "episode": { "$ref": "#/definitions/positiveSafeInteger" }
+  },
+  "definitions": {
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "positiveSafeInteger": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "canonicalBase64": { "type": "string", "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$" },
+    "envelopeBase64": {
+      "allOf": [
+        { "$ref": "#/definitions/canonicalBase64" },
+        { "type": "string", "minLength": 4, "maxLength": 1869600 }
+      ]
+    },
+    "payloadBase64": {
+      "allOf": [
+        { "$ref": "#/definitions/canonicalBase64" },
+        { "type": "string", "minLength": 4, "maxLength": 1398104 }
+      ]
+    },
+    "episodeState": {
+      "enum": ["Armed", "Held", "ReleaseAuthorized", "AbortAuthorized", "DeliveryStarted", "Delivered", "Aborted", "Abandoned", "DeliveryAmbiguous"]
+    },
+    "terminalCause": {
+      "enum": [
+        "ResponseFlushed",
+        "SignedAbortBeforeDelivery",
+        "UpstreamFailedBeforeDelivery",
+        "ClientLostBeforeDelivery",
+        "ServiceShutdownBeforeDelivery",
+        "CrashRecoveredBeforeDelivery",
+        "AuthorityRevokedBeforeDelivery",
+        "UpstreamFailedAfterDeliveryStarted",
+        "ClientLostAfterDeliveryStarted",
+        "ServiceShutdownAfterDeliveryStarted",
+        "CrashRecoveredAfterDeliveryStarted",
+        "AuthorityRevokedAfterDeliveryStarted"
+      ]
+    }
+  }
+}

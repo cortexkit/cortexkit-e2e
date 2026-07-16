@@ -20,6 +20,8 @@ const MAX_SIGNED_PAYLOAD_BYTES: usize = 1024 * 1024;
 pub const MAX_CHAOS_AIMOCK_MATCHER_BYTES: usize = 128 * 1024;
 pub const MAX_CHAOS_AIMOCK_RESPONSE_SCRIPT_BYTES: usize = 512 * 1024;
 pub const MAX_CHAOS_AIMOCK_DEATH_PROOF_BYTES: usize = 256 * 1024;
+pub const MAX_CHAOS_AIMOCK_COMMAND_BUNDLE_BYTES: usize = 10 * 1024 * 1024;
+pub const CHAOS_AIMOCK_EPISODE_JOURNAL_ID: &str = "aimock-episodes.v2.jsonl";
 const MAX_PAYLOAD_BASE64_LENGTH: usize = 1_398_104;
 pub const MAX_ENVELOPE_BYTES: usize = 1_402_200;
 
@@ -33,6 +35,10 @@ const AIMOCK_CLIENT_DEATH_SCHEMA: &str =
     include_str!("../../../src/chaos/schema/aimock-client-death.v1.schema.json");
 const AIMOCK_CLIENT_REPLACEMENT_SCHEMA: &str =
     include_str!("../../../src/chaos/schema/aimock-client-replacement.v1.schema.json");
+const AIMOCK_COMMAND_BUNDLE_SCHEMA: &str =
+    include_str!("../../../src/chaos/schema/aimock-command-bundle.v2.schema.json");
+const AIMOCK_COMMAND_RECORD_SCHEMA: &str =
+    include_str!("../../../src/chaos/schema/aimock-command-record.v2.schema.json");
 const AIMOCK_CONTROL_REQUEST_SCHEMA: &str =
     include_str!("../../../src/chaos/schema/aimock-control-request.v2.schema.json");
 const AIMOCK_FRESHNESS_SCHEMA: &str =
@@ -282,6 +288,53 @@ pub struct ChaosAimockArmSpec {
     pub response_script_bytes_base64: String,
     pub response_script_sha256: String,
     pub bound_client: ChaosAimockBoundClientIdentity,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChaosAimockCommandBundleV2 {
+    pub schema_version: String,
+    pub action_envelope_base64: String,
+    pub action_envelope_sha256: String,
+    pub control_request_base64: String,
+    pub control_request_sha256: String,
+    pub witness_envelope_base64: String,
+    pub witness_envelope_sha256: String,
+    pub freshness_lease_envelope_base64: String,
+    pub freshness_lease_envelope_sha256: String,
+    pub receiver_result_base64: String,
+    pub receiver_result_sha256: String,
+    pub receiver_disposition: String,
+    pub resulting_state: ChaosAimockEpisodeState,
+    pub terminal_cause: Option<ChaosAimockTerminalCause>,
+    pub nonce: String,
+    pub command_ordinal: u64,
+    pub operation: ChaosAimockOperation,
+    pub episode: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChaosAimockCommandRecordV2 {
+    pub schema_version: String,
+    pub command_bundle_sha256: String,
+    pub action_identity_sha256: String,
+    pub action_envelope_sha256: String,
+    pub control_request_sha256: String,
+    pub provider_request_identity_sha256: Option<String>,
+    pub witness_envelope_sha256: String,
+    pub freshness_lease_envelope_sha256: String,
+    pub nonce: String,
+    pub command_ordinal: u64,
+    pub operation: ChaosAimockOperation,
+    pub episode: u64,
+    pub disposition: String,
+    pub prior_journal: ChaosAimockJournalPosition,
+    /// Exact initial CommandApplied episode-frame position, rather than the position of this containing command record.
+    pub committed_journal: ChaosAimockJournalPosition,
+    pub resulting_state: ChaosAimockEpisodeState,
+    pub terminal_cause: Option<ChaosAimockTerminalCause>,
+    pub persisted_result_sha256: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1294,6 +1347,7 @@ fn verify_grant_request_proof_of_possession(
 }
 
 fn reject_noncanonical_json_numbers(bytes: &[u8]) -> Result<(), WireError> {
+    const MAX_SAFE_INTEGER: i128 = 9_007_199_254_740_991;
     let mut index = 0;
     let mut in_string = false;
     let mut escaped = false;
@@ -1315,21 +1369,34 @@ fn reject_noncanonical_json_numbers(bytes: &[u8]) -> Result<(), WireError> {
             index += 1;
             continue;
         }
-        if byte == b'-' || byte.is_ascii_digit() {
-            let start = index;
+        if byte != b'-' && !byte.is_ascii_digit() {
             index += 1;
-            while index < bytes.len() && !b",]}: \n\r\t".contains(&bytes[index]) {
-                index += 1;
-            }
-            let token = &bytes[start..index];
-            if token == b"-0" || token.iter().any(|byte| matches!(byte, b'.' | b'e' | b'E')) {
-                return Err(WireError(
-                    "signed payload JSON numbers must use canonical integer lexical form"
-                        .to_owned(),
-                ));
-            }
-        } else {
+            continue;
+        }
+        let start = index;
+        index += 1;
+        while index < bytes.len() && !b",]}: \n\r\t".contains(&bytes[index]) {
             index += 1;
+        }
+        let token = std::str::from_utf8(&bytes[start..index])
+            .map_err(|_| WireError("authority JSON number token is not ASCII".to_owned()))?;
+        let digits = token.strip_prefix('-').unwrap_or(token);
+        let canonical_lexeme = !digits.is_empty()
+            && digits.bytes().all(|digit| digit.is_ascii_digit())
+            && (digits == "0" || !digits.starts_with('0'))
+            && token != "-0";
+        if !canonical_lexeme {
+            return Err(WireError(
+                "authority JSON numbers must use canonical integer lexical form".to_owned(),
+            ));
+        }
+        let integer = token.parse::<i128>().map_err(|_| {
+            WireError("authority JSON integer exceeds the shared safe-integer range".to_owned())
+        })?;
+        if !(-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&integer) {
+            return Err(WireError(
+                "authority JSON integers must be within the shared safe-integer range".to_owned(),
+            ));
         }
     }
     Ok(())
@@ -1468,6 +1535,20 @@ fn assert_aimock_position(
     Ok(())
 }
 
+fn assert_aimock_episode_position(
+    position: &ChaosAimockJournalPosition,
+    label: &str,
+    allow_genesis: bool,
+) -> Result<(), WireError> {
+    assert_aimock_position(position, label, allow_genesis)?;
+    if position.journal_id != CHAOS_AIMOCK_EPISODE_JOURNAL_ID {
+        return Err(WireError(format!(
+            "{label}.journalId must be {CHAOS_AIMOCK_EPISODE_JOURNAL_ID}"
+        )));
+    }
+    Ok(())
+}
+
 fn same_aimock_stream(
     left: &ChaosAimockJournalPosition,
     right: &ChaosAimockJournalPosition,
@@ -1479,8 +1560,8 @@ fn assert_contiguous_aimock_append(
     prior: &ChaosAimockJournalPosition,
     committed: &ChaosAimockJournalPosition,
 ) -> Result<(), WireError> {
-    assert_aimock_position(prior, "priorJournal", true)?;
-    assert_aimock_position(committed, "committedJournal", false)?;
+    assert_aimock_episode_position(prior, "priorJournal", true)?;
+    assert_aimock_episode_position(committed, "committedJournal", false)?;
     if !same_aimock_stream(prior, committed)
         || committed.sequence
             != prior.sequence.checked_add(1).ok_or_else(|| {
@@ -1542,6 +1623,7 @@ fn decode_bound_canonical_json(
             "{label} digest does not match its exact decoded bytes"
         )));
     }
+    reject_noncanonical_json_numbers(&bytes)?;
     let value: Value = serde_json::from_slice(&bytes)
         .map_err(|error| WireError(format!("{label} is not strict JSON: {error}")))?;
     if canonical_value(&value).as_bytes() != bytes {
@@ -1675,7 +1757,7 @@ fn expected_aimock_proof(operation: ChaosAimockOperation) -> &'static str {
 }
 
 fn assert_action_identity_v2_semantics(action: &ActionIdentityPayloadV2) -> Result<(), WireError> {
-    assert_aimock_position(&action.expected_prior_journal, "expectedPriorJournal", true)?;
+    assert_aimock_episode_position(&action.expected_prior_journal, "expectedPriorJournal", true)?;
     assert_freshness_binding(
         &action.freshness,
         &action.generations,
@@ -1706,7 +1788,7 @@ fn assert_action_identity_v2_semantics(action: &ActionIdentityPayloadV2) -> Resu
 }
 
 fn assert_aimock_witness_semantics(witness: &ChaosAimockWitnessPayload) -> Result<(), WireError> {
-    assert_aimock_position(
+    assert_aimock_episode_position(
         &witness.expected_prior_journal,
         "witness.expectedPriorJournal",
         true,
@@ -1746,7 +1828,7 @@ fn assert_aimock_witness_semantics(witness: &ChaosAimockWitnessPayload) -> Resul
 fn assert_client_death_payload_semantics(
     death: &ChaosAimockClientDeathPayload,
 ) -> Result<(), WireError> {
-    assert_aimock_position(
+    assert_aimock_episode_position(
         &death.expected_prior_journal,
         "client death expectedPriorJournal",
         false,
@@ -1919,7 +2001,7 @@ fn assert_client_death_payload_semantics(
 fn assert_client_replacement_payload_semantics(
     replacement: &ChaosAimockClientReplacementPayload,
 ) -> Result<(), WireError> {
-    assert_aimock_position(
+    assert_aimock_episode_position(
         &replacement.expected_prior_journal,
         "client replacement expectedPriorJournal",
         false,
@@ -2319,6 +2401,7 @@ fn parse_signed_envelope_with_mode(
                 .to_owned(),
         ));
     }
+    reject_noncanonical_json_numbers(bytes)?;
     let envelope_value: Value = serde_json::from_slice(bytes)
         .map_err(|error| WireError(format!("signed envelope is malformed: {error}")))?;
     if canonical_value(&envelope_value).as_bytes() != bytes {
@@ -2445,8 +2528,9 @@ const AIMOCK_CLIENT_DEATH_PROOF_FIELDS: [&str; 18] = [
     "freshness",
     "expectedReceiver",
 ];
-const AIMOCK_COMMAND_RECORD_FIELDS: [&str; 17] = [
+const AIMOCK_COMMAND_RECORD_FIELDS: [&str; 18] = [
     "schemaVersion",
+    "commandBundleSha256",
     "actionIdentitySha256",
     "actionEnvelopeSha256",
     "controlRequestSha256",
@@ -2485,6 +2569,7 @@ fn parse_canonical_record(
     if bytes.len() > MAX_SIGNED_PAYLOAD_BYTES {
         return Err(WireError(format!("{label} exceeds 1 MiB")));
     }
+    reject_noncanonical_json_numbers(bytes)?;
     let value: Value = serde_json::from_slice(bytes)
         .map_err(|error| WireError(format!("{label} is not strict JSON: {error}")))?;
     if canonical_value(&value).as_bytes() != bytes {
@@ -3049,12 +3134,26 @@ pub fn validate_chaos_aimock_client_replacement_for_parity(
     )?;
     assert_expected_receiver_enrollment_for_parity(&payload.expected_receiver, trusted_keyring)?;
     let old_death = old_client_death.payload();
+    let minimum_release_sequence = old_death
+        .expected_prior_journal
+        .sequence
+        .checked_add(2)
+        .ok_or_else(|| WireError("attempt-1 death chronology sequence overflows".to_owned()))?;
+    let old_end = parse_u64_decimal(
+        &old_death.expected_prior_journal.end_offset,
+        "old client death expectedPriorJournal.endOffset",
+    )?;
+    let release_start = parse_u64_decimal(
+        &payload.expected_prior_journal.start_offset,
+        "replacement expectedPriorJournal.startOffset",
+    )?;
     if old_death.expected_prior_journal.episode_state != ChaosAimockEpisodeState::Held
         || old_death.attempt_ordinal != 1
         || old_death.expected_prior_journal.journal_id != payload.expected_prior_journal.journal_id
         || old_death.expected_prior_journal.file_identity
             != payload.expected_prior_journal.file_identity
-        || payload.expected_prior_journal.sequence <= old_death.expected_prior_journal.sequence
+        || payload.expected_prior_journal.sequence < minimum_release_sequence
+        || release_start <= old_end
         || old_death.campaign_id != payload.campaign_id
         || old_death.scenario_id != payload.scenario_id
         || old_death.universe != payload.universe
@@ -3288,18 +3387,121 @@ fn assert_persisted_result(
     )
 }
 
+fn assert_command_bundle(
+    action: &ValidatedChaosAimockActionForParity,
+    attestation: &ReceiverAttestationPayloadV2,
+    command_bundle_bytes: &[u8],
+    persisted_result_bytes: &[u8],
+) -> Result<String, WireError> {
+    if command_bundle_bytes.len() > MAX_CHAOS_AIMOCK_COMMAND_BUNDLE_BYTES {
+        return Err(WireError(
+            "chaos-aimock command bundle exceeds its reviewed 10 MiB limit".to_owned(),
+        ));
+    }
+    reject_noncanonical_json_numbers(command_bundle_bytes)?;
+    let value: Value = serde_json::from_slice(command_bundle_bytes)
+        .map_err(|error| WireError(format!("command bundle is not strict JSON: {error}")))?;
+    if canonical_value(&value).as_bytes() != command_bundle_bytes {
+        return Err(WireError(
+            "command bundle must be exact canonical JSON bytes".to_owned(),
+        ));
+    }
+    validate_schema(
+        AIMOCK_COMMAND_BUNDLE_SCHEMA,
+        &value,
+        "chaos-aimock command bundle",
+    )?;
+    let bundle: ChaosAimockCommandBundleV2 = serde_json::from_value(value)
+        .map_err(|error| WireError(format!("command-bundle/v2 typed parsing failed: {error}")))?;
+    let components = [
+        (
+            bundle.action_envelope_base64.as_str(),
+            bundle.action_envelope_sha256.as_str(),
+            action.envelope_bytes(),
+            "action envelope",
+            MAX_ENVELOPE_BYTES,
+        ),
+        (
+            bundle.control_request_base64.as_str(),
+            bundle.control_request_sha256.as_str(),
+            action.control_request_bytes(),
+            "control request",
+            MAX_SIGNED_PAYLOAD_BYTES,
+        ),
+        (
+            bundle.witness_envelope_base64.as_str(),
+            bundle.witness_envelope_sha256.as_str(),
+            action.witness_envelope_bytes(),
+            "witness envelope",
+            MAX_ENVELOPE_BYTES,
+        ),
+        (
+            bundle.freshness_lease_envelope_base64.as_str(),
+            bundle.freshness_lease_envelope_sha256.as_str(),
+            action.freshness_lease_envelope_bytes(),
+            "freshness lease envelope",
+            MAX_ENVELOPE_BYTES,
+        ),
+        (
+            bundle.receiver_result_base64.as_str(),
+            bundle.receiver_result_sha256.as_str(),
+            persisted_result_bytes,
+            "receiver result",
+            MAX_SIGNED_PAYLOAD_BYTES,
+        ),
+    ];
+    for (encoded, digest, expected, label, maximum_bytes) in components {
+        let decoded = decode_canonical_base64(
+            encoded,
+            &format!("command bundle {label}"),
+            4 * maximum_bytes.div_ceil(3),
+        )?;
+        if decoded.len() > maximum_bytes || decoded != expected || sha256_hex(&decoded) != digest {
+            return Err(WireError(format!(
+                "command bundle does not bind exact {label} bytes and digest"
+            )));
+        }
+    }
+    let payload = action.payload();
+    if bundle.action_envelope_sha256 != action.envelope_sha256()
+        || bundle.control_request_sha256 != payload.control_request_sha256
+        || bundle.witness_envelope_sha256 != payload.witness.envelope_sha256
+        || bundle.freshness_lease_envelope_sha256 != payload.freshness.lease_envelope_sha256
+        || bundle.receiver_result_sha256 != attestation.persisted_result_sha256
+        || bundle.receiver_disposition != attestation.disposition
+        || bundle.resulting_state != attestation.resulting_state
+        || bundle.terminal_cause != attestation.terminal_cause
+        || bundle.nonce != payload.nonce
+        || bundle.command_ordinal != payload.command_ordinal
+        || bundle.operation != payload.operation
+        || bundle.episode != payload.episode
+    {
+        return Err(WireError(
+            "command bundle does not bind the exact validated command inputs, result status, nonce, ordinal, operation, and episode"
+                .to_owned(),
+        ));
+    }
+    Ok(sha256_hex(command_bundle_bytes))
+}
+
 fn assert_committed_command_record(
     attestation: &ReceiverAttestationPayloadV2,
     command_record_bytes: &[u8],
+    command_bundle_sha256: &str,
 ) -> Result<(), WireError> {
     let record = parse_canonical_record(
         command_record_bytes,
         "committed chaos-aimock command record",
         &AIMOCK_COMMAND_RECORD_FIELDS,
     )?;
-    if require_value(&record, "schemaVersion", "command record")?
-        != "chaos.aimock-command-record/v1"
-    {
+    validate_schema(
+        AIMOCK_COMMAND_RECORD_SCHEMA,
+        &record,
+        "chaos-aimock command record",
+    )?;
+    let typed_record: ChaosAimockCommandRecordV2 = serde_json::from_value(record.clone())
+        .map_err(|error| WireError(format!("command record has invalid typed fields: {error}")))?;
+    if typed_record.schema_version != "chaos.aimock-command-record/v2" {
         return Err(WireError(
             "committed command record has the wrong schemaVersion".to_owned(),
         ));
@@ -3309,6 +3511,12 @@ fn assert_committed_command_record(
             "committed command record digest does not match receiver attestation".to_owned(),
         ));
     }
+    assert_record_binding(
+        &record,
+        "commandBundleSha256",
+        &command_bundle_sha256,
+        "record command bundle",
+    )?;
     assert_record_binding(
         &record,
         "actionIdentitySha256",
@@ -3371,8 +3579,9 @@ fn assert_committed_command_record(
         &attestation.prior_journal,
         "record prior journal",
     )?;
-    // The nonce-table artifact is created only after this episode-state append. It is not
-    // the state-journal frame, so committedJournal records a prior result and never self-hashes.
+    // CommandCommitted wraps this record only after the initial CommandApplied episode frame exists.
+    // committedJournal identifies that episode frame, not this wrapping record, so neither the
+    // record nor its bundle self-hashes.
     assert_record_binding(
         &record,
         "committedJournal",
@@ -3403,6 +3612,7 @@ fn assert_committed_command_record(
 pub struct ValidatedChaosAimockReceiverAttestationForParity {
     envelope: ValidatedEnvelope,
     payload: ReceiverAttestationPayloadV2,
+    command_bundle_bytes: Vec<u8>,
     command_record_bytes: Vec<u8>,
     persisted_result_bytes: Vec<u8>,
 }
@@ -3416,6 +3626,9 @@ impl ValidatedChaosAimockReceiverAttestationForParity {
     }
     pub fn payload_bytes(&self) -> &[u8] {
         self.envelope.payload_bytes()
+    }
+    pub fn command_bundle_bytes(&self) -> &[u8] {
+        &self.command_bundle_bytes
     }
     pub fn command_record_bytes(&self) -> &[u8] {
         &self.command_record_bytes
@@ -3440,6 +3653,7 @@ impl ValidatedChaosAimockReceiverAttestationForParity {
     }
     pub fn is_exact_duplicate_of(&self, other: &Self) -> bool {
         self.envelope_bytes() == other.envelope_bytes()
+            && self.command_bundle_bytes == other.command_bundle_bytes
             && self.command_record_bytes == other.command_record_bytes
             && self.persisted_result_bytes == other.persisted_result_bytes
     }
@@ -3448,6 +3662,7 @@ impl ValidatedChaosAimockReceiverAttestationForParity {
 pub fn validate_chaos_aimock_receiver_attestation_for_parity(
     action: &ValidatedChaosAimockActionForParity,
     attestation_envelope_bytes: &[u8],
+    command_bundle_bytes: &[u8],
     command_record_bytes: &[u8],
     persisted_result_bytes: &[u8],
     trusted_keyring: &TrustedKeyring,
@@ -3470,10 +3685,17 @@ pub fn validate_chaos_aimock_receiver_attestation_for_parity(
     .clone();
     assert_attestation_binds_action(&payload, action)?;
     assert_persisted_result(&payload, persisted_result_bytes)?;
-    assert_committed_command_record(&payload, command_record_bytes)?;
+    let command_bundle_sha256 = assert_command_bundle(
+        action,
+        &payload,
+        command_bundle_bytes,
+        persisted_result_bytes,
+    )?;
+    assert_committed_command_record(&payload, command_record_bytes, &command_bundle_sha256)?;
     Ok(ValidatedChaosAimockReceiverAttestationForParity {
         envelope,
         payload,
+        command_bundle_bytes: command_bundle_bytes.to_vec(),
         command_record_bytes: command_record_bytes.to_vec(),
         persisted_result_bytes: persisted_result_bytes.to_vec(),
     })
@@ -3873,6 +4095,9 @@ impl VerifiedChaosAimockReceiverAttestation {
     pub fn signing_preimage_sha256(&self) -> String {
         self.parity.signing_preimage_sha256()
     }
+    pub fn command_bundle_bytes(&self) -> &[u8] {
+        self.parity.command_bundle_bytes()
+    }
     pub fn command_record_bytes(&self) -> &[u8] {
         self.parity.command_record_bytes()
     }
@@ -3884,26 +4109,32 @@ impl VerifiedChaosAimockReceiverAttestation {
     }
 }
 
+pub struct ChaosAimockReceiverAuthorityBytes<'a> {
+    pub attestation_envelope: &'a [u8],
+    pub command_bundle: &'a [u8],
+    pub command_record: &'a [u8],
+    pub persisted_result: &'a [u8],
+}
+
 pub fn verify_chaos_aimock_receiver_attestation_authority(
     context: &VerifiedChaosAimockCampaignContext,
     current_freshness: &VerifiedChaosAimockCurrentFreshness,
     action: &VerifiedChaosAimockAction,
     committed_append: &VerifiedChaosAimockCommittedAppend,
-    attestation_envelope_bytes: &[u8],
-    command_record_bytes: &[u8],
-    persisted_result_bytes: &[u8],
+    artifacts: ChaosAimockReceiverAuthorityBytes<'_>,
 ) -> Result<VerifiedChaosAimockReceiverAttestation, WireError> {
     assert_current_freshness_authorizes(current_freshness, &action.parity)?;
     let parity = validate_chaos_aimock_receiver_attestation_for_parity(
         &action.parity,
-        attestation_envelope_bytes,
-        command_record_bytes,
-        persisted_result_bytes,
+        artifacts.attestation_envelope,
+        artifacts.command_bundle,
+        artifacts.command_record,
+        artifacts.persisted_result,
         &context.trusted_keyring,
     )?;
     if parity.payload().committed_journal != committed_append.position
         || parity.payload().command_record_sha256 != committed_append.command_record_sha256
-        || sha256_hex(command_record_bytes) != committed_append.command_record_sha256
+        || sha256_hex(artifacts.command_record) != committed_append.command_record_sha256
     {
         return Err(WireError(
             "opaque durable append capability does not match the exact committed frame position and command record bytes"
@@ -3945,6 +4176,11 @@ const SPAWN_STATES: [&str; 4] = [
     "ChildReleased",
 ];
 
+/// Lexicographic UTF-16 code-unit order, matching ECMAScript property sorting for non-BMP keys.
+fn compare_utf16_code_units(left: &str, right: &str) -> std::cmp::Ordering {
+    left.encode_utf16().cmp(right.encode_utf16())
+}
+
 fn canonical_value(value: &Value) -> String {
     match value {
         Value::Null => "null".to_owned(),
@@ -3963,7 +4199,7 @@ fn canonical_value(value: &Value) -> String {
         ),
         Value::Object(values) => {
             let mut keys = values.keys().collect::<Vec<_>>();
-            keys.sort();
+            keys.sort_by(|left, right| compare_utf16_code_units(left, right));
             format!(
                 "{{{}}}",
                 keys.into_iter()
@@ -5510,6 +5746,7 @@ mod authority_tests {
             control_request_base64: String,
             witness_envelope_base64: String,
             freshness_lease_envelope_base64: String,
+            command_bundle_base64: String,
             command_record_base64: String,
             persisted_result_base64: String,
             attestation_envelope_base64: String,
@@ -5581,6 +5818,7 @@ mod authority_tests {
         )
         .expect("opaque production action authority");
         let attestation_bytes = decode(&golden.attestation_envelope_base64);
+        let command_bundle_bytes = decode(&golden.command_bundle_base64);
         let command_record_bytes = decode(&golden.command_record_base64);
         let persisted_result_bytes = decode(&golden.persisted_result_base64);
         let attestation_envelope = parse_signed_envelope_with_mode(
@@ -5602,9 +5840,12 @@ mod authority_tests {
             &current,
             &action,
             &committed_append,
-            &attestation_bytes,
-            &command_record_bytes,
-            &persisted_result_bytes,
+            ChaosAimockReceiverAuthorityBytes {
+                attestation_envelope: &attestation_bytes,
+                command_bundle: &command_bundle_bytes,
+                command_record: &command_record_bytes,
+                persisted_result: &persisted_result_bytes,
+            },
         )
         .expect("opaque production receiver attestation authority");
 
@@ -5618,9 +5859,12 @@ mod authority_tests {
                 &current,
                 &action,
                 &wrong_append,
-                &attestation_bytes,
-                &command_record_bytes,
-                &persisted_result_bytes,
+                ChaosAimockReceiverAuthorityBytes {
+                    attestation_envelope: &attestation_bytes,
+                    command_bundle: &command_bundle_bytes,
+                    command_record: &command_record_bytes,
+                    persisted_result: &persisted_result_bytes,
+                },
             )
             .is_err()
         );
@@ -5711,9 +5955,12 @@ mod authority_tests {
                 &reusable,
                 &reusable_action,
                 &committed_append,
-                &attestation_bytes,
-                &command_record_bytes,
-                &persisted_result_bytes,
+                ChaosAimockReceiverAuthorityBytes {
+                    attestation_envelope: &attestation_bytes,
+                    command_bundle: &command_bundle_bytes,
+                    command_record: &command_record_bytes,
+                    persisted_result: &persisted_result_bytes,
+                },
             )
             .is_err()
         );

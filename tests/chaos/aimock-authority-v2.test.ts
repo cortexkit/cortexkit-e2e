@@ -5,14 +5,16 @@ import { join } from "node:path";
 
 import { afterAll, describe, expect, test } from "bun:test";
 
-import { DurableJournal, canonicalJson } from "../../src/chaos/durable.js";
+import { DurableJournal } from "../../src/chaos/durable.js";
 import {
   areExactChaosAimockActionParityBytesEqual,
   areExactChaosAimockClientDeathParityBytesEqual,
   areExactChaosAimockClientReplacementParityBytesEqual,
   areExactChaosAimockReceiverAttestationParityBytesEqual,
-  chaosAimockGenesisPosition,
-  chaosAimockPositionFromAppend,
+  CHAOS_AIMOCK_EPISODE_JOURNAL_ID,
+  canonicalAuthorityJson,
+  chaosAimockEpisodeGenesisPositionForParity,
+  chaosAimockEpisodePositionFromAppendForParity,
   chaosAimockSigningPreimage,
   inspectValidatedChaosAimockActionForParity,
   inspectValidatedChaosAimockClientDeathForParity,
@@ -48,6 +50,7 @@ interface Golden {
   controlRequestBase64: string;
   witnessEnvelopeBase64: string;
   freshnessLeaseEnvelopeBase64: string;
+  commandBundleBase64: string;
   commandRecordBase64: string;
   persistedResultBase64: string;
   attestationEnvelopeBase64: string;
@@ -62,6 +65,7 @@ interface Adverse {
   artifact: string;
   path?: string;
   replacement?: unknown;
+  mutatedSha256?: string;
   expectedParity: "accepted" | "rejected";
   expectedProduction: "accepted" | "rejected";
 }
@@ -79,6 +83,7 @@ interface ClientDeathAdverse {
   artifact: string;
   path?: string;
   replacement?: unknown;
+  mutatedSha256?: string;
   expectedParity: "accepted" | "rejected";
   expectedProduction: "accepted" | "rejected";
 }
@@ -99,6 +104,7 @@ interface Corpus {
   clientDeathAdverse: ClientDeathAdverse[];
   clientReplacements: ClientReplacementGolden[];
   clientReplacementAdverse: ClientDeathAdverse[];
+  embeddedCanonicalVectors: Array<{ name: string; bytesBase64: string; sha256: string; expected: "accepted" }>;
 }
 
 const corpus = (await Bun.file(new URL("../../fixtures/chaos-wire/aimock-authority.v2.json", import.meta.url)).json()) as Corpus;
@@ -106,7 +112,7 @@ const roots: string[] = [];
 afterAll(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
 const fromBase64 = (value: string): Buffer => Buffer.from(value, "base64");
 const digest = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
-const canonicalBytes = (value: unknown): Buffer => Buffer.from(canonicalJson(value));
+const canonicalBytes = (value: unknown): Buffer => Buffer.from(canonicalAuthorityJson(value));
 const keyIds = { controller: "controller-fixture", admission: "admission-fixture", witness: "witness-fixture", witnessOther: "witness-other", aimock: "aimock-fixture", other: "aimock-other" } as const;
 const seeds = { controller: 11, admission: 12, witness: 13, witnessOther: 16, aimock: 14, other: 15 } as const;
 type KeyName = keyof typeof seeds;
@@ -149,6 +155,13 @@ function addEscapedSurrogateObjectKey(bytes: Uint8Array, escapedSurrogate: "\\ud
   return Buffer.from(`${text.slice(0, -1)},"${escapedSurrogate}":"forbidden"}`);
 }
 
+function replaceRawNumber(bytes: Buffer, field: string, lexeme: string): Buffer {
+  const text = bytes.toString("utf8");
+  const pattern = new RegExp(`("${field}":)-?(?:0|[1-9][0-9]*)`);
+  if (!pattern.test(text)) throw new Error(`fixture number field ${field} is absent`);
+  return Buffer.from(text.replace(pattern, `$1${lexeme}`));
+}
+
 function mutateCurrent(value: unknown): unknown {
   if (value === null) return "f".repeat(64);
   if (typeof value === "number") return value + 1;
@@ -182,6 +195,7 @@ function bytesFor(golden: Golden) {
     control: fromBase64(golden.controlRequestBase64),
     witness: fromBase64(golden.witnessEnvelopeBase64),
     freshness: fromBase64(golden.freshnessLeaseEnvelopeBase64),
+    bundle: fromBase64(golden.commandBundleBase64),
     record: fromBase64(golden.commandRecordBase64),
     result: fromBase64(golden.persistedResultBase64),
     attestation: fromBase64(golden.attestationEnvelopeBase64),
@@ -200,8 +214,27 @@ function applyAdverse(vector: Adverse): { bytes: ReturnType<typeof bytesFor>; ke
   else if (vector.artifact === "freshnessPayload") changed.freshness = mutatePayload(original.freshness, "aimock-freshness-lease", "admission");
   else if (vector.artifact === "witnessPayload") changed.witness = mutatePayload(original.witness, "aimock-witness", "witness");
   else if (vector.artifact === "attestationPayload") changed.attestation = mutatePayload(original.attestation, "receiver-attestation", "aimock");
-  else if (["controlRequest", "commandRecord", "persistedResult"].includes(vector.artifact)) {
-    const field = vector.artifact === "controlRequest" ? "control" : vector.artifact === "commandRecord" ? "record" : "result";
+  else if (vector.artifact.startsWith("rawNumber")) {
+    const lexeme = String(vector.replacement);
+    if (vector.artifact === "rawNumberMatcher" || vector.artifact === "rawNumberResponseScript") {
+      const control = JSON.parse(original.control.toString("utf8")) as Record<string, unknown>;
+      const armSpec = control.armSpec as Record<string, unknown>;
+      const base64Field = vector.artifact === "rawNumberMatcher" ? "matcherBytesBase64" : "responseScriptBytesBase64";
+      const digestField = vector.artifact === "rawNumberMatcher" ? "matcherSha256" : "responseScriptSha256";
+      const embedded = Buffer.from(String(armSpec[base64Field]), "base64");
+      const raw = vector.artifact === "rawNumberMatcher"
+        ? Buffer.from(`${embedded.toString("utf8").slice(0, -1)},"numberProbe":${lexeme}}`)
+        : replaceRawNumber(embedded, "delayMs", lexeme);
+      armSpec[base64Field] = raw.toString("base64");
+      armSpec[digestField] = digest(raw);
+      changed.control = canonicalBytes(control);
+    } else if (vector.artifact === "rawNumberControl") changed.control = replaceRawNumber(original.control, "commandOrdinal", lexeme);
+    else if (vector.artifact === "rawNumberBundle") changed.bundle = replaceRawNumber(original.bundle, "commandOrdinal", lexeme);
+    else if (vector.artifact === "rawNumberCommandRecord") changed.record = replaceRawNumber(original.record, "commandOrdinal", lexeme);
+    else changed.result = replaceRawNumber(original.result, "episode", lexeme);
+  }
+  else if (["controlRequest", "commandBundle", "commandRecord", "persistedResult"].includes(vector.artifact)) {
+    const field = vector.artifact === "controlRequest" ? "control" : vector.artifact === "commandBundle" ? "bundle" : vector.artifact === "commandRecord" ? "record" : "result";
     const value = JSON.parse(original[field].toString("utf8")) as Record<string, unknown>;
     mutatePath(value, vector.path!, vector.replacement);
     changed[field] = canonicalBytes(value);
@@ -211,6 +244,8 @@ function applyAdverse(vector: Adverse): { bytes: ReturnType<typeof bytesFor>; ke
     changed.control = canonicalBytes(value);
   } else if (vector.artifact === "oversizedControlRequest") {
     changed.control = Buffer.alloc(1024 * 1024 + 1, 0x20);
+  } else if (vector.artifact === "oversizedCommandBundle") {
+    changed.bundle = Buffer.alloc(10 * 1024 * 1024 + 1, 0x20);
   } else if (vector.artifact === "oversizedMatcherBytes") {
     const value = JSON.parse(original.control.toString("utf8")) as Record<string, unknown>;
     const armSpec = value.armSpec as Record<string, unknown>;
@@ -221,6 +256,10 @@ function applyAdverse(vector: Adverse): { bytes: ReturnType<typeof bytesFor>; ke
   } else if (["actionWrapper", "freshnessWrapper", "witnessWrapper", "attestationWrapper"].includes(vector.artifact)) {
     const field = vector.artifact === "actionWrapper" ? "action" : vector.artifact === "freshnessWrapper" ? "freshness" : vector.artifact === "witnessWrapper" ? "witness" : "attestation";
     changed[field] = Buffer.concat([original[field], Buffer.from("\n")]);
+  } else if (vector.artifact === "v1CommandRecord") {
+    const value = JSON.parse(original.record.toString("utf8")) as Record<string, unknown>;
+    value.schemaVersion = "chaos.aimock-command-record/v1";
+    changed.record = canonicalBytes(value);
   } else if (vector.artifact === "v1ActionPayload") {
     const payload = decodePayload(original.action); payload.schemaVersion = "chaos.action-identity/v1";
     changed.action = signPayload("action-identity", payload, "controller");
@@ -245,7 +284,7 @@ function applyAdverse(vector: Adverse): { bytes: ReturnType<typeof bytesFor>; ke
     else if (vector.artifact.endsWith("Command")) changed.record = replaceJsonString(original.record, "7777777777777777777777777777777777777777777777777777777777777779", escaped);
     else changed.result = replaceJsonString(original.result, "aimock-action-ReleaseLatch", escaped);
   }
-  else if (!["expiredCurrentFreshness", "callerKeyringCannotMint", "exactDuplicateNoAppend", "staleLocalFreshnessPosition", "wrongOpaqueReceiverContext", "wrongCommittedAppendCapability"].includes(vector.artifact)) throw new Error(`unknown adverse artifact ${vector.artifact}`);
+  else throw new Error(`unknown adverse artifact ${vector.artifact}`);
   return { bytes: changed, keyring };
 }
 function clientDeathBytes(golden: ClientDeathGolden) {
@@ -263,6 +302,12 @@ function applyClientDeathAdverse(vector: ClientDeathAdverse) {
     const payload = decodePayload(original.death);
     if (vector.artifact === "removeDeathPayload") removePath(payload, vector.path!);
     else mutatePath(payload, vector.path!, vector.replacement);
+    changed.death = signPayload("aimock-client-death", payload, "witness");
+  } else if (vector.artifact === "rawNumberDeathProof") {
+    const payload = decodePayload(original.death);
+    changed.proof = replaceRawNumber(original.proof, "attemptOrdinal", String(vector.replacement));
+    payload.deathProofBase64 = changed.proof.toString("base64");
+    payload.deathProofSha256 = digest(changed.proof);
     changed.death = signPayload("aimock-client-death", payload, "witness");
   } else if (vector.artifact === "deathProofBytes") {
     const proof = JSON.parse(original.proof.toString("utf8")) as Record<string, unknown>;
@@ -308,6 +353,15 @@ function applyClientReplacementAdverse(vector: ClientDeathAdverse) {
   const original = clientReplacementBytes(corpus.clientReplacements[vector.goldenIndex]!);
   const changed = { ...original };
   const keyring: Record<string, TrustedEd25519Key> = structuredClone(corpus.keyring);
+  if (vector.artifact === "rawNumberLinkedDeathProof") {
+    const oldDeathPayload = decodePayload(original.oldDeath);
+    const proof = Buffer.from(String(oldDeathPayload.deathProofBase64), "base64");
+    const rawProof = replaceRawNumber(proof, "attemptOrdinal", String(vector.replacement));
+    oldDeathPayload.deathProofBase64 = rawProof.toString("base64");
+    oldDeathPayload.deathProofSha256 = digest(rawProof);
+    changed.oldDeath = signPayload("aimock-client-death", oldDeathPayload, "witness");
+    return { bytes: changed, keyring };
+  }
   if (!["replacementPayload", "replacementPayloadUnsignedMutation"].includes(vector.artifact)) throw new Error(`unknown client-replacement adverse artifact ${vector.artifact}`);
   const payload = decodePayload(original.replacement);
   mutatePath(payload, vector.path!, vector.replacement);
@@ -323,13 +377,13 @@ function applyClientReplacementAdverse(vector: ClientDeathAdverse) {
 }
 function validateAll(bytes: ReturnType<typeof bytesFor>, keyring: TrustedEd25519Keyring) {
   const action = validateChaosAimockActionForParity(bytes.action, bytes.control, bytes.witness, bytes.freshness, keyring);
-  const attestation = validateChaosAimockReceiverAttestationForParity(action, bytes.attestation, bytes.record, bytes.result, keyring);
+  const attestation = validateChaosAimockReceiverAttestationForParity(action, bytes.attestation, bytes.bundle, bytes.record, bytes.result, keyring);
   return { action, attestation };
 }
 
 describe("production chaos-aimock v2 authority foundation", () => {
   test("shared real signatures validate Arm, Release, Abort and stable registered preimages", () => {
-    expect(corpus.schemaVersion).toBe("chaos.aimock-authority-corpus/v5");
+    expect(corpus.schemaVersion).toBe("chaos.aimock-authority-corpus/v6");
     expect(corpus.goldens.map(golden => golden.operation)).toEqual(["ArmLatch", "ReleaseLatch", "AbortLatch", "ArmLatch", "AbortLatch", "AbortLatch"]);
     for (const golden of corpus.goldens) {
       const bytes = bytesFor(golden);
@@ -349,17 +403,51 @@ describe("production chaos-aimock v2 authority foundation", () => {
       expect(validateReceiverAttestationPayloadV2(attestationState.payload)).toEqual(attestationState.payload);
       const controlRequest = JSON.parse(bytes.control.toString("utf8")) as Record<string, unknown>;
       expect(validateVersionedDocument(controlRequest, "chaos.aimock-control-request/v2")).toEqual(controlRequest);
+      const commandBundle = JSON.parse(bytes.bundle.toString("utf8")) as Record<string, unknown>;
+      expect(validateVersionedDocument(commandBundle, "chaos.aimock-command-bundle/v2")).toEqual(commandBundle);
+      expect(commandBundle).not.toHaveProperty("commandBundleSha256");
+      expect(commandBundle).not.toHaveProperty("committedJournal");
+      expect(commandRecord.schemaVersion).toBe("chaos.aimock-command-record/v2");
+      expect(commandRecord.commandBundleSha256).toBe(digest(bytes.bundle));
+      for (const position of [actionState.payload.expectedPriorJournal, attestationState.payload.priorJournal, attestationState.payload.committedJournal, controlRequest.expectedPriorJournal, commandRecord.priorJournal, commandRecord.committedJournal]) {
+        expect((position as Record<string, unknown>).journalId).toBe(CHAOS_AIMOCK_EPISODE_JOURNAL_ID);
+      }
       if (golden.operation === "ArmLatch") expect(controlRequest.armSpec).not.toBeNull();
       else expect(controlRequest.armSpec).toBeNull();
       if (golden.name === "unicode") expect(actionState.payload.actionId).toBe("aimock-action-valid-😀-𝄞");
     }
   });
 
+  test("shared canonicalization uses UTF-16 code-unit ordering for non-BMP object keys", () => {
+    const vector = corpus.embeddedCanonicalVectors[0]!;
+    const bytes = fromBase64(vector.bytesBase64);
+    const parsed = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>;
+    expect(bytes.toString("utf8")).toBe('{"😀":2,"":1}');
+    expect(canonicalAuthorityJson(parsed)).toBe(bytes.toString("utf8"));
+    expect(digest(bytes)).toBe(vector.sha256);
+  });
+
   test("every shared adverse vector has the declared parity outcome", () => {
-    expect(corpus.adverse.length).toBe(288);
+    expect(corpus.adverse.length).toBe(333);
+    const names = corpus.adverse.map(vector => vector.name);
+    for (const required of [
+      "mandatory-command-chain-v1-record",
+      "mandatory-command-chain-wrong-journal-id",
+      "mandatory-command-chain-wrong-t1-position",
+      "mandatory-command-chain-bundle-self-digest",
+      "mandatory-command-chain-bundle-future-position",
+    ]) expect(names).toContain(required);
     for (const vector of corpus.adverse) {
       const { bytes, keyring } = applyAdverse(vector);
+      if (vector.mutatedSha256 !== undefined) {
+        const target = vector.artifact === "rawNumberBundle" ? bytes.bundle
+          : vector.artifact === "rawNumberCommandRecord" ? bytes.record
+            : vector.artifact === "rawNumberPersistedResult" ? bytes.result
+              : bytes.control;
+        expect(digest(target), vector.name).toBe(vector.mutatedSha256);
+      }
       if (vector.expectedParity === "accepted") expect(() => validateAll(bytes, keyring), vector.name).not.toThrow();
+      else if (vector.artifact.startsWith("rawNumber")) expect(() => validateAll(bytes, keyring), vector.name).toThrow(/number|integer/);
       else if (vector.artifact.startsWith("surrogate")) {
         try {
           validateAll(bytes, keyring);
@@ -381,6 +469,7 @@ describe("production chaos-aimock v2 authority foundation", () => {
       const validated = validateClientDeath(bytes, corpus.keyring);
       const state = inspectValidatedChaosAimockClientDeathForParity(validated);
       expect(state.payload.expectedPriorJournal.episodeState).toBe(golden.priorState);
+      expect(state.payload.expectedPriorJournal.journalId).toBe(CHAOS_AIMOCK_EPISODE_JOURNAL_ID);
       if (golden.priorState === "Armed") {
         const proof = JSON.parse(Buffer.from(state.deathProofBytes).toString("utf8")) as Record<string, unknown>;
         expect(proof.attemptOrdinal).toBe(0);
@@ -413,10 +502,12 @@ describe("production chaos-aimock v2 authority foundation", () => {
   });
 
   test("every shared client-death mutation rejects while holding the signer role and unrelated fields constant", () => {
-    expect(corpus.clientDeathAdverse.length).toBe(61);
+    expect(corpus.clientDeathAdverse.length).toBe(67);
     for (const vector of corpus.clientDeathAdverse) {
       const { bytes, keyring } = applyClientDeathAdverse(vector);
-      expect(() => validateClientDeath(bytes, keyring), vector.name).toThrow();
+      if (vector.mutatedSha256 !== undefined) expect(digest(bytes.proof), vector.name).toBe(vector.mutatedSha256);
+      if (vector.artifact === "rawNumberDeathProof") expect(() => validateClientDeath(bytes, keyring), vector.name).toThrow(/number|integer/);
+      else expect(() => validateClientDeath(bytes, keyring), vector.name).toThrow();
     }
   });
 
@@ -427,6 +518,10 @@ describe("production chaos-aimock v2 authority foundation", () => {
     const validated = validateClientReplacement(bytes, corpus.keyring);
     const state = inspectValidatedChaosAimockClientReplacementForParity(validated);
     expect(state.payload.expectedPriorJournal.episodeState).toBe("ReleaseAuthorized");
+    expect(state.payload.expectedPriorJournal.journalId).toBe(CHAOS_AIMOCK_EPISODE_JOURNAL_ID);
+    const oldDeath = inspectValidatedChaosAimockClientDeathForParity(validateClientDeath(clientDeathBytes(corpus.clientDeaths[1]!), corpus.keyring));
+    expect(state.payload.expectedPriorJournal.sequence).toBeGreaterThanOrEqual(oldDeath.payload.expectedPriorJournal.sequence + 2);
+    expect(BigInt(state.payload.expectedPriorJournal.startOffset)).toBeGreaterThan(BigInt(oldDeath.payload.expectedPriorJournal.endOffset));
     expect(state.payload.oldAttemptOrdinal).toBe(1);
     expect(state.payload.replacementAttemptOrdinal).toBe(2);
     expect(state.payload.clientBindingId).toBe(state.payload.oldBoundClient.clientBindingId);
@@ -443,10 +538,15 @@ describe("production chaos-aimock v2 authority foundation", () => {
   });
 
   test("every shared client-replacement mutation rejects while retaining the enrolled host-witness role", () => {
-    expect(corpus.clientReplacementAdverse).toHaveLength(30);
+    expect(corpus.clientReplacementAdverse).toHaveLength(36);
     for (const vector of corpus.clientReplacementAdverse) {
       const { bytes, keyring } = applyClientReplacementAdverse(vector);
-      expect(() => validateClientReplacement(bytes, keyring), vector.name).toThrow();
+      if (vector.mutatedSha256 !== undefined) {
+        const proof = Buffer.from(String(decodePayload(bytes.oldDeath).deathProofBase64), "base64");
+        expect(digest(proof), vector.name).toBe(vector.mutatedSha256);
+      }
+      if (vector.artifact === "rawNumberLinkedDeathProof") expect(() => validateClientReplacement(bytes, keyring), vector.name).toThrow(/number|integer/);
+      else expect(() => validateClientReplacement(bytes, keyring), vector.name).toThrow();
     }
   });
 
@@ -480,12 +580,13 @@ describe("production chaos-aimock v2 authority foundation", () => {
     }
   });
 
-  test("nonce-table command artifacts record an already committed state append without self-hashing", () => {
+  test("bundle to T1 episode frame to command record to attestation remains acyclic", () => {
     const bytes = bytesFor(corpus.goldens[0]!);
     const validated = validateAll(bytes, corpus.keyring);
     const attestation = inspectValidatedChaosAimockReceiverAttestationForParity(validated.attestation).payload;
     const record = JSON.parse(bytes.record.toString("utf8")) as Record<string, unknown>;
     expect(record.committedJournal).toEqual(attestation.committedJournal);
+    expect(record.commandBundleSha256).toBe(digest(bytes.bundle));
     expect(digest(bytes.record)).toBe(attestation.commandRecordSha256);
     expect(attestation.committedJournal.frameDigest).not.toBe(attestation.commandRecordSha256);
   });
@@ -494,9 +595,9 @@ describe("production chaos-aimock v2 authority foundation", () => {
     const root = mkdtempSync(join(tmpdir(), "aimock-position-")); roots.push(root);
     const journal = new DurableJournal(join(root, "commands.wal"));
     const append = journal.append("command", { state: "Armed" });
-    const mapped = chaosAimockPositionFromAppend("aimock-command-journal", append, "Armed");
-    expect(mapped).toEqual({ journalId: "aimock-command-journal", fileIdentity: append.position.fileIdentity, sequence: append.position.sequence, startOffset: String(append.position.startOffset), endOffset: String(append.position.endOffset), framedLength: append.position.framedLength, frameDigest: append.position.frameDigest, headDigest: append.position.headDigest, episodeState: "Armed" });
-    const genesis = chaosAimockGenesisPosition("aimock-command-journal", append.position.fileIdentity);
+    const mapped = chaosAimockEpisodePositionFromAppendForParity(append, "Armed");
+    expect(mapped).toEqual({ journalId: CHAOS_AIMOCK_EPISODE_JOURNAL_ID, fileIdentity: append.position.fileIdentity, sequence: append.position.sequence, startOffset: String(append.position.startOffset), endOffset: String(append.position.endOffset), framedLength: append.position.framedLength, frameDigest: append.position.frameDigest, headDigest: append.position.headDigest, episodeState: "Armed" });
+    const genesis = chaosAimockEpisodeGenesisPositionForParity(append.position.fileIdentity);
     expect(genesis.sequence).toBe(0); expect(genesis.endOffset).toBe("0"); expect(genesis.headDigest).toBe("0".repeat(64));
     journal.close();
   });

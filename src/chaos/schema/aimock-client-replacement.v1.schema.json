@@ -232,7 +232,7 @@
       ],
       "properties": {
         "journalId": {
-          "$ref": "#/definitions/identity"
+          "const": "aimock-episodes.v2.jsonl"
         },
         "fileIdentity": {
           "$ref": "#/definitions/fileIdentity"

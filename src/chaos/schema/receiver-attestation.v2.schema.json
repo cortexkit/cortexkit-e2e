@@ -103,7 +103,7 @@
     },
     "committedJournal": {
       "$ref": "#/definitions/journalPosition",
-      "$comment": "This position identifies the episode-state append that completed before the nonce-table command artifact was created. The command artifact is not the state-journal frame, so committedJournal never self-hashes."
+      "$comment": "This is the aimock-episodes.v2.jsonl initial CommandApplied episode-frame position (T1) created before CommandCommitted wraps command-record/v2. The command artifact is not the episode frame, so committedJournal never self-hashes."
     },
     "resultingState": {
       "$ref": "#/definitions/episodeState"
@@ -269,7 +269,7 @@
       ],
       "properties": {
         "journalId": {
-          "$ref": "#/definitions/identity"
+          "const": "aimock-episodes.v2.jsonl"
         },
         "fileIdentity": {
           "$ref": "#/definitions/fileIdentity"

@@ -1,8 +1,8 @@
 import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
 
-import { canonicalJson } from "../src/chaos/durable.js";
-import { signedEnvelopePreimage, type SignedControlEnvelope } from "../src/chaos/schema.js";
+import { canonicalAuthorityJson, signedEnvelopePreimage, type SignedControlEnvelope } from "../src/chaos/schema.js";
 
+const EPISODE_JOURNAL_ID = "aimock-episodes.v2.jsonl";
 const fixtureUrl = new URL("../fixtures/chaos-wire/aimock-authority.v2.json", import.meta.url);
 const fixture = await Bun.file(fixtureUrl).json() as Record<string, unknown>;
 const keyIds = {
@@ -24,7 +24,7 @@ const privateKeys = Object.fromEntries(Object.entries(seeds).map(([name, byte]) 
   }),
 ])) as Record<KeyName, ReturnType<typeof createPrivateKey>>;
 
-const canonicalBytes = (value: unknown): Buffer => Buffer.from(canonicalJson(value));
+const canonicalBytes = (value: unknown): Buffer => Buffer.from(canonicalAuthorityJson(value));
 const digest = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 const encode = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base64");
 const decode = (value: unknown): Buffer => Buffer.from(String(value), "base64");
@@ -89,6 +89,8 @@ function armSpec(index: number): Record<string, unknown> {
     headers: { "content-type": "application/json" },
     method: "POST",
     rawTarget: "/v1/chat/completions",
+    "😀": "non-bmp-sorts-before-private-use-under-utf16",
+    "\uE000": "private-use-sorts-after-surrogate-pair-under-utf16",
   });
   const responseScriptBytes = canonicalBytes({
     chunks: [{ bytesBase64: Buffer.from(`fixture-response-${index}`).toString("base64"), delayMs: 0 }],
@@ -111,6 +113,7 @@ interface ExistingGolden {
   controlRequestBase64: string;
   witnessEnvelopeBase64: string;
   freshnessLeaseEnvelopeBase64: string;
+  commandBundleBase64?: string;
   commandRecordBase64: string;
   persistedResultBase64: string;
   attestationEnvelopeBase64: string;
@@ -120,13 +123,46 @@ function regenerateGolden(golden: ExistingGolden, index: number): Record<string,
   const oldActionBytes = decode(golden.actionEnvelopeBase64);
   const oldWitnessBytes = decode(golden.witnessEnvelopeBase64);
   const freshnessBytes = decode(golden.freshnessLeaseEnvelopeBase64);
-  const resultBytes = decode(golden.persistedResultBase64);
+  const resultBytes = decode(String(golden.persistedResultBase64));
   const action = decodePayload(oldActionBytes);
   const witness = decodePayload(oldWitnessBytes);
   const attestation = decodePayload(decode(golden.attestationEnvelopeBase64));
-  const commandRecord = record(JSON.parse(decode(golden.commandRecordBase64).toString("utf8")), "command record");
-  const controlRequest = record(JSON.parse(decode(golden.controlRequestBase64).toString("utf8")), "control request");
+  const commandRecord = record(JSON.parse(decode(String(golden.commandRecordBase64)).toString("utf8")), "command record");
+  const controlRequest = record(JSON.parse(decode(String(golden.controlRequestBase64)).toString("utf8")), "control request");
   const exactArmSpec = golden.operation === "ArmLatch" ? armSpec(index + 1) : null;
+  if (golden.operation === "ReleaseLatch") {
+    if (attemptOneDeathPriorJournal === undefined) attemptOneDeathPriorJournal = structuredClone(record(action.expectedPriorJournal, "attempt-1 pre-death position"));
+    const advance = (prior: Record<string, unknown>, episodeState: string, frameDigit: string, headDigit: string): Record<string, unknown> => {
+      const framedLength = 144;
+      const startOffset = String(prior.endOffset);
+      return {
+        ...structuredClone(prior),
+        sequence: Number(prior.sequence) + 1,
+        startOffset,
+        endOffset: String(BigInt(startOffset) + BigInt(framedLength)),
+        framedLength,
+        frameDigest: frameDigit.repeat(64),
+        headDigest: headDigit.repeat(64),
+        episodeState,
+      };
+    };
+    const deathCommitted = advance(attemptOneDeathPriorJournal, "Held", "6", "7");
+    const releaseCommitted = advance(deathCommitted, "ReleaseAuthorized", "8", "9");
+    for (const holder of [action, witness, controlRequest]) holder.expectedPriorJournal = structuredClone(deathCommitted);
+    commandRecord.priorJournal = structuredClone(deathCommitted);
+    attestation.priorJournal = structuredClone(deathCommitted);
+    commandRecord.committedJournal = structuredClone(releaseCommitted);
+    attestation.committedJournal = structuredClone(releaseCommitted);
+  }
+  for (const position of [
+    record(action.expectedPriorJournal, "action prior journal"),
+    record(witness.expectedPriorJournal, "witness prior journal"),
+    record(controlRequest.expectedPriorJournal, "control prior journal"),
+    record(commandRecord.priorJournal, "command prior journal"),
+    record(commandRecord.committedJournal, "command committed journal"),
+    record(attestation.priorJournal, "attestation prior journal"),
+    record(attestation.committedJournal, "attestation committed journal"),
+  ]) position.journalId = EPISODE_JOURNAL_ID;
   const exactArmSpecSha256 = exactArmSpec === null ? null : digest(canonicalBytes(exactArmSpec));
 
   controlRequest.schemaVersion = "chaos.aimock-control-request/v2";
@@ -146,6 +182,30 @@ function regenerateGolden(golden: ExistingGolden, index: number): Record<string,
   const actionBytes = signPayload("action-identity", action, "controller");
   const actionEnvelope = decodeEnvelope(actionBytes);
 
+  const commandBundle = {
+    schemaVersion: "chaos.aimock-command-bundle/v2",
+    actionEnvelopeBase64: encode(actionBytes),
+    actionEnvelopeSha256: digest(actionBytes),
+    controlRequestBase64: encode(controlBytes),
+    controlRequestSha256: digest(controlBytes),
+    witnessEnvelopeBase64: encode(witnessBytes),
+    witnessEnvelopeSha256: digest(witnessBytes),
+    freshnessLeaseEnvelopeBase64: encode(freshnessBytes),
+    freshnessLeaseEnvelopeSha256: digest(freshnessBytes),
+    receiverResultBase64: encode(resultBytes),
+    receiverResultSha256: digest(resultBytes),
+    receiverDisposition: attestation.disposition,
+    resultingState: attestation.resultingState,
+    terminalCause: attestation.terminalCause,
+    nonce: action.nonce,
+    commandOrdinal: action.commandOrdinal,
+    operation: action.operation,
+    episode: action.episode,
+  };
+  const commandBundleBytes = canonicalBytes(commandBundle);
+
+  commandRecord.schemaVersion = "chaos.aimock-command-record/v2";
+  commandRecord.commandBundleSha256 = digest(commandBundleBytes);
   commandRecord.actionIdentitySha256 = actionEnvelope.payloadSha256;
   commandRecord.actionEnvelopeSha256 = digest(actionBytes);
   commandRecord.controlRequestSha256 = digest(controlBytes);
@@ -166,6 +226,7 @@ function regenerateGolden(golden: ExistingGolden, index: number): Record<string,
     controlRequestBase64: encode(controlBytes),
     witnessEnvelopeBase64: encode(witnessBytes),
     freshnessLeaseEnvelopeBase64: encode(freshnessBytes),
+    commandBundleBase64: encode(commandBundleBytes),
     commandRecordBase64: encode(commandRecordBytes),
     persistedResultBase64: encode(resultBytes),
     attestationEnvelopeBase64: encode(attestationBytes),
@@ -176,6 +237,17 @@ function regenerateGolden(golden: ExistingGolden, index: number): Record<string,
   };
 }
 
+let attemptOneDeathPriorJournal: Record<string, unknown> | undefined = {
+  journalId: EPISODE_JOURNAL_ID,
+  fileIdentity: { device: "2049", inode: "918273645" },
+  sequence: 100,
+  startOffset: "10000",
+  endOffset: "10128",
+  framedLength: 128,
+  frameDigest: "2222222222222222222222222222222222222222222222222222222222222228",
+  headDigest: "3333333333333333333333333333333333333333333333333333333333333332",
+  episodeState: "Held",
+};
 const existingGoldens = (fixture.goldens as ExistingGolden[]);
 const goldens = existingGoldens.map(regenerateGolden);
 const firstArmSpec = record(record(JSON.parse(decode(record(goldens[0], "first golden").controlRequestBase64).toString("utf8")), "first control request").armSpec, "first armSpec");
@@ -202,6 +274,66 @@ const mandatoryArmAdverse = [
   { name: "mandatory-release-nonnull-spec", goldenIndex: 1, artifact: "controlRequest", path: "armSpec", replacement: firstArmSpec, expectedParity: "rejected", expectedProduction: "rejected" },
 ];
 
+const mandatoryCommandChainAdverse: Array<Record<string, unknown>> = [
+  { name: "mandatory-command-chain-bundle-action-bytes", goldenIndex: 0, artifact: "commandBundle", path: "actionEnvelopeBase64", replacement: "e30=", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-command-chain-bundle-action-digest", goldenIndex: 0, artifact: "commandBundle", path: "actionEnvelopeSha256", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-command-chain-bundle-control-bytes", goldenIndex: 0, artifact: "commandBundle", path: "controlRequestBase64", replacement: "e30=", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-command-chain-bundle-control-digest", goldenIndex: 0, artifact: "commandBundle", path: "controlRequestSha256", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-command-chain-bundle-witness-bytes", goldenIndex: 0, artifact: "commandBundle", path: "witnessEnvelopeBase64", replacement: "e30=", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-command-chain-bundle-freshness-digest", goldenIndex: 0, artifact: "commandBundle", path: "freshnessLeaseEnvelopeSha256", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-command-chain-bundle-result-bytes", goldenIndex: 0, artifact: "commandBundle", path: "receiverResultBase64", replacement: "e30=", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-command-chain-bundle-result-digest", goldenIndex: 0, artifact: "commandBundle", path: "receiverResultSha256", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-command-chain-bundle-self-digest", goldenIndex: 0, artifact: "commandBundle", path: "commandBundleSha256", replacement: "f".repeat(64), expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-command-chain-bundle-future-position", goldenIndex: 0, artifact: "commandBundle", path: "committedJournal", replacement: {}, expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-command-chain-v1-record", goldenIndex: 0, artifact: "v1CommandRecord", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-command-chain-record-bundle-digest", goldenIndex: 0, artifact: "commandRecord", path: "commandBundleSha256", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-command-chain-bundle-total-size-cap", goldenIndex: 0, artifact: "oversizedCommandBundle", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-command-chain-wrong-journal-id", goldenIndex: 0, artifact: "actionPayload", path: "expectedPriorJournal.journalId", replacement: "caller-label.jsonl", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-command-chain-wrong-t1-position", goldenIndex: 0, artifact: "commandRecord", path: "committedJournal.headDigest", expectedParity: "rejected", expectedProduction: "rejected" },
+];
+
+function replaceRawNumber(bytes: Buffer, field: string, lexeme: string): Buffer {
+  const text = bytes.toString("utf8");
+  const pattern = new RegExp(`(\"${field}\":)-?(?:0|[1-9][0-9]*)`);
+  if (!pattern.test(text)) throw new Error(`fixture number field ${field} is absent`);
+  return Buffer.from(text.replace(pattern, `$1${lexeme}`));
+}
+
+function rawNumberMutationBytes(artifact: string, lexeme: string): Buffer {
+  const golden = record(goldens[0], "Arm golden");
+  if (artifact === "rawNumberControl") return replaceRawNumber(decode(String(golden.controlRequestBase64)), "commandOrdinal", lexeme);
+  if (artifact === "rawNumberBundle") return replaceRawNumber(decode(String(golden.commandBundleBase64)), "commandOrdinal", lexeme);
+  if (artifact === "rawNumberCommandRecord") return replaceRawNumber(decode(String(golden.commandRecordBase64)), "commandOrdinal", lexeme);
+  if (artifact === "rawNumberPersistedResult") return replaceRawNumber(decode(String(golden.persistedResultBase64)), "episode", lexeme);
+  const control = record(JSON.parse(decode(String(golden.controlRequestBase64)).toString("utf8")), "Arm control");
+  const spec = record(control.armSpec, "Arm spec");
+  const base64Field = artifact === "rawNumberMatcher" ? "matcherBytesBase64" : "responseScriptBytesBase64";
+  const digestField = artifact === "rawNumberMatcher" ? "matcherSha256" : "responseScriptSha256";
+  const embedded = decode(String(spec[base64Field]));
+  const raw = artifact === "rawNumberMatcher"
+    ? Buffer.from(`${embedded.toString("utf8").slice(0, -1)},\"numberProbe\":${lexeme}}`)
+    : replaceRawNumber(embedded, "delayMs", lexeme);
+  spec[base64Field] = encode(raw);
+  spec[digestField] = digest(raw);
+  return canonicalBytes(control);
+}
+
+const rawNumberLexemes = ["0.0", "1e0", "-0", "9007199254740992", "9007199254740993", "-9007199254740992"];
+const rawNumberArtifacts = ["rawNumberMatcher", "rawNumberResponseScript", "rawNumberControl", "rawNumberBundle", "rawNumberCommandRecord", "rawNumberPersistedResult"];
+for (const [lexemeIndex, lexeme] of rawNumberLexemes.entries()) {
+  for (const artifact of rawNumberArtifacts) {
+    mandatoryCommandChainAdverse.push({
+      name: `mandatory-embedded-number-${artifact}-${lexemeIndex}`,
+      goldenIndex: 0,
+      artifact,
+      replacement: lexeme,
+      mutatedSha256: digest(rawNumberMutationBytes(artifact, lexeme)),
+      expectedParity: "rejected",
+      expectedProduction: "rejected",
+    });
+  }
+}
+
 interface ClientDeathFixture {
   name: string;
   priorState: "Armed" | "Held" | "DeliveryStarted";
@@ -217,7 +349,9 @@ function clientDeathFixture(name: string, state: "Armed" | "Held" | "DeliverySta
   const freshnessBytes = decode(command.freshnessLeaseEnvelopeBase64);
   const expectedPriorJournal = state === "Armed"
     ? structuredClone(record(decodePayload(decode(command.attestationEnvelopeBase64)).committedJournal, "Arm committed journal"))
-    : structuredClone(record(action.expectedPriorJournal, "release prior journal"));
+    : state === "Held"
+      ? structuredClone(record(attemptOneDeathPriorJournal, "attempt-1 pre-death position"))
+      : structuredClone(record(action.expectedPriorJournal, "release prior journal"));
   expectedPriorJournal.episodeState = state;
   if (state === "DeliveryStarted") {
     expectedPriorJournal.sequence = 102;
@@ -377,6 +511,7 @@ interface GeneratedAdverse {
   artifact: string;
   path?: string;
   replacement?: unknown;
+  mutatedSha256?: string;
   expectedParity: "accepted" | "rejected";
   expectedProduction: "accepted" | "rejected";
 }
@@ -447,6 +582,18 @@ deathAdverse.push(
   { name: "mandatory-client-death-null-provider", goldenIndex: 1, artifact: "nullDeathProvider", expectedParity: "rejected", expectedProduction: "rejected" },
 );
 
+for (const [lexemeIndex, lexeme] of rawNumberLexemes.entries()) {
+  deathAdverse.push({
+    name: `mandatory-client-death-proof-number-${lexemeIndex}`,
+    goldenIndex: 0,
+    artifact: "rawNumberDeathProof",
+    replacement: lexeme,
+    mutatedSha256: digest(replaceRawNumber(decode(clientDeaths[0]!.deathProofBase64), "attemptOrdinal", lexeme)),
+    expectedParity: "rejected",
+    expectedProduction: "rejected",
+  });
+}
+
 const replacementAdverse: GeneratedAdverse[] = [
   ["binding-id", "clientBindingId"],
   ["old-death-envelope", "oldClientDeathEnvelopeSha256"],
@@ -475,6 +622,18 @@ const replacementAdverse: GeneratedAdverse[] = [
   ["generation", "generations.receiverGeneration"],
   ["revocation", "generations.revocationEpoch"],
 ].map(([name, path]) => ({ name: `mandatory-client-replacement-${name}`, goldenIndex: 0, artifact: "replacementPayload", path, expectedParity: "rejected", expectedProduction: "rejected" }));
+for (const [lexemeIndex, lexeme] of rawNumberLexemes.entries()) {
+  replacementAdverse.push({
+    name: `mandatory-client-replacement-linked-proof-number-${lexemeIndex}`,
+    goldenIndex: 0,
+    artifact: "rawNumberLinkedDeathProof",
+    replacement: lexeme,
+    mutatedSha256: digest(replaceRawNumber(decode(clientDeaths[1]!.deathProofBase64), "attemptOrdinal", lexeme)),
+    expectedParity: "rejected",
+    expectedProduction: "rejected",
+  });
+}
+
 for (const vector of replacementAdverse) {
   if ([
     "mandatory-client-replacement-new-process",
@@ -508,19 +667,35 @@ keyring[keyIds.witnessOther] = {
   witnessValidityEpoch: 18,
 };
 
+const removedNoOpProductionArtifacts = new Set([
+  "expiredCurrentFreshness",
+  "callerKeyringCannotMint",
+  "exactDuplicateNoAppend",
+  "staleLocalFreshnessPosition",
+  "wrongOpaqueReceiverContext",
+  "wrongCommittedAppendCapability",
+]);
 const priorAdverse = (fixture.adverse as Array<Record<string, unknown>>).filter((vector) => {
   const name = String(vector.name);
-  return !name.startsWith("mandatory-arm-") && name !== "mandatory-release-nonnull-spec" && name !== "mandatory-control-request-total-size-cap";
+  const artifact = String(vector.artifact);
+  return !removedNoOpProductionArtifacts.has(artifact) && !name.startsWith("mandatory-arm-") && !name.startsWith("mandatory-command-chain-") && !name.startsWith("mandatory-embedded-number-") && name !== "mandatory-release-nonnull-spec" && name !== "mandatory-control-request-total-size-cap";
 });
+const utf16OrderingBytes = canonicalBytes({ "\uE000": 1, "😀": 2 });
 const output = {
-  schemaVersion: "chaos.aimock-authority-corpus/v5",
+  schemaVersion: "chaos.aimock-authority-corpus/v6",
   keyring,
   goldens,
-  adverse: [...priorAdverse, ...mandatoryArmAdverse],
+  adverse: [...priorAdverse, ...mandatoryArmAdverse, ...mandatoryCommandChainAdverse],
   clientDeaths,
   clientDeathAdverse: deathAdverse,
   clientReplacements,
   clientReplacementAdverse: replacementAdverse,
+  embeddedCanonicalVectors: [{
+    name: "utf16-non-bmp-key-order",
+    bytesBase64: encode(utf16OrderingBytes),
+    sha256: digest(utf16OrderingBytes),
+    expected: "accepted",
+  }],
 };
 await Bun.write(fixtureUrl, `${JSON.stringify(output, null, 2)}\n`);
 console.log(`wrote ${goldens.length} latch goldens, ${output.adverse.length} latch adverse, ${clientDeaths.length} death goldens/${deathAdverse.length} adverse, and ${clientReplacements.length} replacement goldens/${replacementAdverse.length} adverse`);

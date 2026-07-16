@@ -181,7 +181,7 @@
         "episodeState"
       ],
       "properties": {
-        "journalId": { "$ref": "#/definitions/identity" },
+        "journalId": { "const": "aimock-episodes.v2.jsonl" },
         "fileIdentity": { "$ref": "#/definitions/fileIdentity" },
         "sequence": { "$ref": "#/definitions/positiveSafeInteger" },
         "startOffset": { "$ref": "#/definitions/u64Decimal" },

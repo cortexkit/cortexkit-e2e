@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import Ajv, { type ErrorObject, type ValidateFunction } from "ajv";
 import { parse as parseYaml } from "yaml";
 
-import { canonicalJson, type DurableJournalAppendResult } from "./durable.js";
+import { type DurableJournalAppendResult } from "./durable.js";
 import { type NativeExecutorEadDecisionAuthority, type NativeServiceAccountTokenReviewAuthority, type NativeSpawnConsumeAuthority, type NativeTokenRequestResponseAuthority, verifyExecutorEadDecisionAuthority, verifyGrantLifecycleAuthority, verifyHostWitnessEnrollmentAuthority, verifyServiceAccountTokenReviewAuthority, verifySpawnConsumeAuthority, verifySpawnLifecycleAuthority, verifyTokenRequestResponseAuthority } from './native-authority.js';
 
 export const CHECKER_NAMES = ["EAD", "ACT", "DUR", "DS", "HH", "SET", "ISO", "BUD", "REC", "BYT", "FEN", "FED", "WDG"] as const;
@@ -33,6 +33,8 @@ const SCHEMA_FILES = {
   "chaos.action-identity/v2": "action-identity.v2.schema.json",
   "chaos.aimock-client-death/v1": "aimock-client-death.v1.schema.json",
   "chaos.aimock-client-replacement/v1": "aimock-client-replacement.v1.schema.json",
+  "chaos.aimock-command-bundle/v2": "aimock-command-bundle.v2.schema.json",
+  "chaos.aimock-command-record/v2": "aimock-command-record.v2.schema.json",
   "chaos.aimock-control-request/v2": "aimock-control-request.v2.schema.json",
   "chaos.aimock-freshness-lease/v1": "aimock-freshness-lease.v1.schema.json",
   "chaos.aimock-witness/v2": "aimock-witness.v2.schema.json",
@@ -128,6 +130,36 @@ export type ChaosAimockOperation = "ArmLatch" | "ReleaseLatch" | "AbortLatch";
 export const MAX_CHAOS_AIMOCK_MATCHER_BYTES = 128 * 1024;
 export const MAX_CHAOS_AIMOCK_RESPONSE_SCRIPT_BYTES = 512 * 1024;
 export const MAX_CHAOS_AIMOCK_DEATH_PROOF_BYTES = 256 * 1024;
+export const MAX_CHAOS_AIMOCK_COMMAND_BUNDLE_BYTES = 10 * 1024 * 1024;
+export const CHAOS_AIMOCK_EPISODE_JOURNAL_ID = "aimock-episodes.v2.jsonl" as const;
+
+/** Lexicographic UTF-16 code-unit order, matching ECMAScript property ordering for non-BMP keys. */
+function compareAuthorityKeys(left: string, right: string): number {
+  const length = Math.min(left.length, right.length);
+  for (let index = 0; index < length; index += 1) {
+    const difference = left.charCodeAt(index) - right.charCodeAt(index);
+    if (difference !== 0) return difference;
+  }
+  return left.length - right.length;
+}
+
+/** Canonical authority JSON recursively uses the shared UTF-16 key comparator. */
+export function canonicalAuthorityJson(value: unknown): string {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw new Error("canonical authority JSON rejects non-finite numbers");
+    return JSON.stringify(value);
+  }
+  if (value === undefined || typeof value === "bigint" || typeof value === "function" || typeof value === "symbol") {
+    throw new Error(`canonical authority JSON rejects ${typeof value}`);
+  }
+  if (Array.isArray(value)) return `[${value.map(canonicalAuthorityJson).join(",")}]`;
+  const object = value as Record<string, unknown>;
+  return `{${Object.keys(object)
+    .sort(compareAuthorityKeys)
+    .map((key) => `${JSON.stringify(key)}:${canonicalAuthorityJson(object[key])}`)
+    .join(",")}}`;
+}
 export type ChaosAimockEpisodeState = "NoEpisode" | "Armed" | "Held" | "ReleaseAuthorized" | "AbortAuthorized" | "DeliveryStarted" | "Delivered" | "Aborted" | "Abandoned" | "DeliveryAmbiguous";
 export type ChaosAimockTerminalCause = "ResponseFlushed" | "SignedAbortBeforeDelivery" | "UpstreamFailedBeforeDelivery" | "ClientLostBeforeDelivery" | "ServiceShutdownBeforeDelivery" | "CrashRecoveredBeforeDelivery" | "AuthorityRevokedBeforeDelivery" | "UpstreamFailedAfterDeliveryStarted" | "ClientLostAfterDeliveryStarted" | "ServiceShutdownAfterDeliveryStarted" | "CrashRecoveredAfterDeliveryStarted" | "AuthorityRevokedAfterDeliveryStarted";
 
@@ -185,6 +217,49 @@ export interface ChaosAimockArmSpec {
   readonly responseScriptBytesBase64: string;
   readonly responseScriptSha256: string;
   readonly boundClient: ChaosAimockBoundClientIdentity;
+}
+
+export interface ChaosAimockCommandBundleV2 {
+  readonly schemaVersion: "chaos.aimock-command-bundle/v2";
+  readonly actionEnvelopeBase64: string;
+  readonly actionEnvelopeSha256: string;
+  readonly controlRequestBase64: string;
+  readonly controlRequestSha256: string;
+  readonly witnessEnvelopeBase64: string;
+  readonly witnessEnvelopeSha256: string;
+  readonly freshnessLeaseEnvelopeBase64: string;
+  readonly freshnessLeaseEnvelopeSha256: string;
+  readonly receiverResultBase64: string;
+  readonly receiverResultSha256: string;
+  readonly receiverDisposition: "CommittedNew";
+  readonly resultingState: ChaosAimockEpisodeState;
+  readonly terminalCause: ChaosAimockTerminalCause | null;
+  readonly nonce: string;
+  readonly commandOrdinal: number;
+  readonly operation: ChaosAimockOperation;
+  readonly episode: number;
+}
+
+export interface ChaosAimockCommandRecordV2 {
+  readonly schemaVersion: "chaos.aimock-command-record/v2";
+  readonly commandBundleSha256: string;
+  readonly actionIdentitySha256: string;
+  readonly actionEnvelopeSha256: string;
+  readonly controlRequestSha256: string;
+  readonly providerRequestIdentitySha256: string | null;
+  readonly witnessEnvelopeSha256: string;
+  readonly freshnessLeaseEnvelopeSha256: string;
+  readonly nonce: string;
+  readonly commandOrdinal: number;
+  readonly operation: ChaosAimockOperation;
+  readonly episode: number;
+  readonly disposition: "CommittedNew";
+  readonly priorJournal: ChaosAimockJournalPosition;
+  /** Exact initial CommandApplied episode-frame position, rather than the position of this containing command record. */
+  readonly committedJournal: ChaosAimockJournalPosition;
+  readonly resultingState: ChaosAimockEpisodeState;
+  readonly terminalCause: ChaosAimockTerminalCause | null;
+  readonly persistedResultSha256: string;
 }
 
 export interface ChaosAimockControlRequestV2 {
@@ -778,7 +853,7 @@ export function validateVersionedDocument(value: unknown, expectedVersion?: Know
     }
   } else if (version === "chaos.scenario-catalog/v1") {
     const scenarioIds = (record.scenarios as Array<Record<string, unknown>>).map((scenario) => scenario.id);
-    if (canonicalJson(scenarioIds) !== canonicalJson(APPROVED_SCENARIO_IDS)) throw new Error("scenario catalog must contain the exact approved 23 rows in order");
+    if (canonicalAuthorityJson(scenarioIds) !== canonicalAuthorityJson(APPROVED_SCENARIO_IDS)) throw new Error("scenario catalog must contain the exact approved 23 rows in order");
   } else if (version === "chaos.workload-catalog/v1") {
     assertUniqueField(record.workloads as unknown[], "id", "workload IDs");
   } else if (version === "chaos.runtime-image-policy/v1") {
@@ -791,13 +866,13 @@ export function validateVersionedDocument(value: unknown, expectedVersion?: Know
     const scenarioTemplates = members.scenarioTemplates as Record<string, string>;
     const workloadCommands = members.workloadCommands as Record<string, string>;
     const memberPaths = [members.runtimePolicy, members.releaseManifest, members.sourceLock, members.artifacts, members.chart, ...Object.values(values), ...Object.values(valuesDescriptors), members.capability, members.scenario, ...Object.values(scenarioTemplates), members.workload, ...Object.values(workloadCommands), members.hostWitnessBundle];
-    if (canonicalJson(Object.keys(scenarioTemplates)) !== canonicalJson(APPROVED_SCENARIO_IDS)) throw new Error("runtime policy template members must exactly cover the approved 23 scenario IDs in order");
-    if (canonicalJson(Object.keys(values).sort()) !== canonicalJson(Object.keys(valuesDescriptors).sort())) throw new Error("runtime policy values bytes and descriptor variants must exactly cover each other");
+    if (canonicalAuthorityJson(Object.keys(scenarioTemplates)) !== canonicalAuthorityJson(APPROVED_SCENARIO_IDS)) throw new Error("runtime policy template members must exactly cover the approved 23 scenario IDs in order");
+    if (canonicalAuthorityJson(Object.keys(values).sort()) !== canonicalAuthorityJson(Object.keys(valuesDescriptors).sort())) throw new Error("runtime policy values bytes and descriptor variants must exactly cover each other");
     if (new Set(memberPaths).size !== memberPaths.length) throw new Error("runtime policy archive member paths must be unique");
     const content = record.contentDigests as Record<string, unknown>;
     const contentValues = content.valuesVariants as Record<string, string>;
     const contentDescriptors = content.valuesDescriptors as Record<string, string>;
-    if (canonicalJson(Object.keys(values).sort()) !== canonicalJson(Object.keys(contentValues).sort()) || canonicalJson(Object.keys(valuesDescriptors).sort()) !== canonicalJson(Object.keys(contentDescriptors).sort())) throw new Error("runtime policy values member and digest variants must exactly cover each other");
+    if (canonicalAuthorityJson(Object.keys(values).sort()) !== canonicalAuthorityJson(Object.keys(contentValues).sort()) || canonicalAuthorityJson(Object.keys(valuesDescriptors).sort()) !== canonicalAuthorityJson(Object.keys(contentDescriptors).sort())) throw new Error("runtime policy values member and digest variants must exactly cover each other");
     for (const artifact of record.runtimeArtifacts as Array<Record<string, unknown>>) {
       const join = artifact.join as Record<string, unknown>;
       if (artifact.kind === "source-built-binary" && !repositories.includes(String(join.sourceRepository))) throw new Error(`runtime policy artifact ${String(artifact.id)} references an undeclared source repository`);
@@ -811,7 +886,7 @@ export function validateVersionedDocument(value: unknown, expectedVersion?: Know
   } else if (version === "chaos.reviewed-source-pins/v1") {
     const repositories = record.repositories as Array<Record<string, unknown>>;
     assertUniqueField(repositories, "repository", "reviewed source pin repositories");
-    if (canonicalJson(repositories.map((pin) => pin.repository)) !== canonicalJson(REVIEWED_SOURCE_REPOSITORY_ORDER)) {
+    if (canonicalAuthorityJson(repositories.map((pin) => pin.repository)) !== canonicalAuthorityJson(REVIEWED_SOURCE_REPOSITORY_ORDER)) {
       throw new Error("reviewed source pins must exactly cover the reviewed repository set in canonical order");
     }
   } else if (version === "chaos.specimen-declaration/v1") {
@@ -979,13 +1054,34 @@ function assertCanonicalEd25519Signature(signature: Buffer): void {
   if (scalar >= ED25519_GROUP_ORDER) throw new Error("Ed25519 signature scalar is non-canonical");
 }
 
-function rejectNoncanonicalJsonNumbers(bytes: Uint8Array): void {
-  let inString = false; let escaped = false;
-  for (let index = 0; index < bytes.byteLength; index += 1) { const byte = bytes[index]!; if (inString) { if (escaped) escaped = false; else if (byte === 0x5c) escaped = true; else if (byte === 0x22) inString = false; continue; } if (byte === 0x22) { inString = true; continue; } if (byte === 0x2d || (byte >= 0x30 && byte <= 0x39)) { let end = index + 1; while (end < bytes.byteLength && ![0x2c, 0x5d, 0x7d, 0x3a, 0x20, 0x0a, 0x0d, 0x09].includes(bytes[end]!)) end += 1; const token = Buffer.from(bytes.subarray(index, end)).toString("ascii"); if (token === "-0" || /[.eE]/.test(token)) throw new Error("signed payload JSON numbers must use canonical integer lexical form"); index = end - 1; } }
+function rejectNoncanonicalJsonNumbers(bytes: Uint8Array, label = "authority JSON"): void {
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < bytes.byteLength; index += 1) {
+    const byte = bytes[index]!;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (byte === 0x5c) escaped = true;
+      else if (byte === 0x22) inString = false;
+      continue;
+    }
+    if (byte === 0x22) {
+      inString = true;
+      continue;
+    }
+    if (byte !== 0x2d && (byte < 0x30 || byte > 0x39)) continue;
+    let end = index + 1;
+    while (end < bytes.byteLength && ![0x2c, 0x5d, 0x7d, 0x3a, 0x20, 0x0a, 0x0d, 0x09].includes(bytes[end]!)) end += 1;
+    const token = Buffer.from(bytes.subarray(index, end)).toString("ascii");
+    if (!/^-?(?:0|[1-9][0-9]*)$/.test(token) || token === "-0") throw new Error(`${label} numbers must use canonical integer lexical form`);
+    const integer = BigInt(token);
+    if (integer < BigInt(Number.MIN_SAFE_INTEGER) || integer > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(`${label} integers must be within the shared safe-integer range`);
+    index = end - 1;
+  }
 }
 
 function parseJsonPayload<T>(payloadBytes: Uint8Array, expectedVersion: KnownSchemaVersion, label: string): T {
-  rejectNoncanonicalJsonNumbers(payloadBytes);
+  rejectNoncanonicalJsonNumbers(payloadBytes, label);
   let payload: unknown;
   let text: string;
   try {
@@ -995,7 +1091,7 @@ function parseJsonPayload<T>(payloadBytes: Uint8Array, expectedVersion: KnownSch
     throw new Error(`${label} is not strict UTF-8 JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
   assertWellFormedJsonStrings(payload, label);
-  if (["chaos.action-identity/v2", "chaos.aimock-client-death/v1", "chaos.aimock-client-replacement/v1", "chaos.aimock-freshness-lease/v1", "chaos.aimock-witness/v2", "chaos.receiver-attestation/v2"].includes(expectedVersion) && canonicalJson(payload) !== text) throw new Error(`${label} must be exact canonical JSON bytes`);
+  if (["chaos.action-identity/v2", "chaos.aimock-client-death/v1", "chaos.aimock-client-replacement/v1", "chaos.aimock-freshness-lease/v1", "chaos.aimock-witness/v2", "chaos.receiver-attestation/v2"].includes(expectedVersion) && canonicalAuthorityJson(payload) !== text) throw new Error(`${label} must be exact canonical JSON bytes`);
   try {
     validateVersionedDocument(payload, expectedVersion);
   } catch (error) {
@@ -1018,7 +1114,7 @@ const AIMOCK_RESULT_STATE_BY_OPERATION = {
 } as const satisfies Record<ChaosAimockOperation, ChaosAimockEpisodeState>;
 const AIMOCK_CONTROL_REQUEST_FIELDS = ["schemaVersion", "actionId", "episode", "operation", "nonce", "commandOrdinal", "providerRequestIdentitySha256", "expectedPriorJournal", "armSpec"] as const;
 const AIMOCK_CLIENT_DEATH_PROOF_FIELDS = ["schemaVersion", "campaignId", "scenarioId", "universe", "phaseAdmission", "generations", "executorFence", "actionId", "episode", "expectedPriorJournal", "deathOutcome", "attemptOrdinal", "attemptIdentity", "handlerIdentity", "providerRequestIdentitySha256", "boundClient", "freshness", "expectedReceiver"] as const;
-const AIMOCK_COMMAND_RECORD_FIELDS = ["schemaVersion", "actionIdentitySha256", "actionEnvelopeSha256", "controlRequestSha256", "providerRequestIdentitySha256", "witnessEnvelopeSha256", "freshnessLeaseEnvelopeSha256", "nonce", "commandOrdinal", "operation", "episode", "disposition", "priorJournal", "committedJournal", "resultingState", "terminalCause", "persistedResultSha256"] as const;
+const AIMOCK_COMMAND_RECORD_FIELDS = ["schemaVersion", "commandBundleSha256", "actionIdentitySha256", "actionEnvelopeSha256", "controlRequestSha256", "providerRequestIdentitySha256", "witnessEnvelopeSha256", "freshnessLeaseEnvelopeSha256", "nonce", "commandOrdinal", "operation", "episode", "disposition", "priorJournal", "committedJournal", "resultingState", "terminalCause", "persistedResultSha256"] as const;
 const AIMOCK_RESULT_FIELDS = ["schemaVersion", "actionId", "operation", "episode", "resultingState", "terminalCause"] as const;
 
 function deepFreezePlain<T>(value: T): T {
@@ -1047,6 +1143,7 @@ function assertBoundClientIdentity(identity: ChaosAimockBoundClientIdentity, lab
 }
 
 function parseCanonicalEmbeddedJson(bytes: Uint8Array, label: string): unknown {
+  rejectNoncanonicalJsonNumbers(bytes, label);
   let value: unknown;
   let text: string;
   try {
@@ -1056,7 +1153,7 @@ function parseCanonicalEmbeddedJson(bytes: Uint8Array, label: string): unknown {
     throw new Error(`${label} is not strict UTF-8 JSON`);
   }
   assertWellFormedJsonStrings(value, label);
-  if (canonicalJson(value) !== text) throw new Error(`${label} must be exact canonical JSON bytes`);
+  if (canonicalAuthorityJson(value) !== text) throw new Error(`${label} must be exact canonical JSON bytes`);
   return value;
 }
 
@@ -1082,7 +1179,7 @@ function assertArmSpecSemantics(request: ChaosAimockControlRequestV2): void {
 }
 
 function armSpecSha256(armSpec: ChaosAimockArmSpec): string {
-  return createHash("sha256").update(canonicalJson(armSpec)).digest("hex");
+  return createHash("sha256").update(canonicalAuthorityJson(armSpec)).digest("hex");
 }
 
 function assertAimockPosition(position: ChaosAimockDurablePosition, label: string, allowGenesis: boolean): void {
@@ -1102,6 +1199,11 @@ function assertAimockPosition(position: ChaosAimockDurablePosition, label: strin
   }
 }
 
+function assertAimockEpisodePosition(position: ChaosAimockJournalPosition, label: string, allowGenesis: boolean): void {
+  assertAimockPosition(position, label, allowGenesis);
+  if (position.journalId !== CHAOS_AIMOCK_EPISODE_JOURNAL_ID) throw new Error(`${label}.journalId must be ${CHAOS_AIMOCK_EPISODE_JOURNAL_ID}`);
+}
+
 function sameAimockStream(left: ChaosAimockDurablePosition, right: ChaosAimockDurablePosition): boolean {
   return left.journalId === right.journalId
     && left.fileIdentity.device === right.fileIdentity.device
@@ -1109,8 +1211,8 @@ function sameAimockStream(left: ChaosAimockDurablePosition, right: ChaosAimockDu
 }
 
 function assertContiguousAimockAppend(prior: ChaosAimockJournalPosition, committed: ChaosAimockJournalPosition): void {
-  assertAimockPosition(prior, "priorJournal", true);
-  assertAimockPosition(committed, "committedJournal", false);
+  assertAimockEpisodePosition(prior, "priorJournal", true);
+  assertAimockEpisodePosition(committed, "committedJournal", false);
   if (!sameAimockStream(prior, committed)
     || committed.sequence !== prior.sequence + 1
     || committed.startOffset !== prior.endOffset) {
@@ -1118,13 +1220,13 @@ function assertContiguousAimockAppend(prior: ChaosAimockJournalPosition, committ
   }
 }
 
-export function chaosAimockPositionFromAppend(
-  journalId: string,
+/** Parity-only mapper. Production episode positions are created by the unavailable native store adapter. */
+export function chaosAimockEpisodePositionFromAppendForParity(
   append: DurableJournalAppendResult,
-  episodeState?: ChaosAimockEpisodeState,
-): Readonly<ChaosAimockDurablePosition | ChaosAimockJournalPosition> {
-  const position: ChaosAimockDurablePosition = {
-    journalId,
+  episodeState: ChaosAimockEpisodeState,
+): Readonly<ChaosAimockJournalPosition> {
+  const position: ChaosAimockJournalPosition = {
+    journalId: CHAOS_AIMOCK_EPISODE_JOURNAL_ID,
     fileIdentity: structuredClone(append.position.fileIdentity),
     sequence: append.position.sequence,
     startOffset: String(append.position.startOffset),
@@ -1132,18 +1234,18 @@ export function chaosAimockPositionFromAppend(
     framedLength: append.position.framedLength,
     frameDigest: append.position.frameDigest,
     headDigest: append.position.headDigest,
+    episodeState,
   };
-  const mapped = episodeState === undefined ? position : { ...position, episodeState };
-  assertAimockPosition(mapped, "mapped DurableJournal.append position", false);
-  return deepFreezePlain(mapped);
+  assertAimockEpisodePosition(position, "parity mapped episode append position", false);
+  return deepFreezePlain(position);
 }
 
-export function chaosAimockGenesisPosition(
-  journalId: string,
+/** Parity-only genesis mapper with the one production logical episode journal identity. */
+export function chaosAimockEpisodeGenesisPositionForParity(
   fileIdentity: ChaosAimockJournalFileIdentity,
 ): Readonly<ChaosAimockJournalPosition> {
   const genesis: ChaosAimockJournalPosition = {
-    journalId,
+    journalId: CHAOS_AIMOCK_EPISODE_JOURNAL_ID,
     fileIdentity: structuredClone(fileIdentity),
     sequence: 0,
     startOffset: "0",
@@ -1153,7 +1255,7 @@ export function chaosAimockGenesisPosition(
     headDigest: GENESIS_DIGEST,
     episodeState: "NoEpisode",
   };
-  assertAimockPosition(genesis, "genesis", true);
+  assertAimockEpisodePosition(genesis, "parity episode genesis", true);
   return deepFreezePlain(genesis);
 }
 
@@ -1187,7 +1289,7 @@ function assertAimockPriorState(operation: ChaosAimockOperation, priorState: Cha
 }
 
 function assertActionIdentityV2Semantics(action: ActionIdentityPayloadV2): void {
-  assertAimockPosition(action.expectedPriorJournal, "expectedPriorJournal", true);
+  assertAimockEpisodePosition(action.expectedPriorJournal, "expectedPriorJournal", true);
   assertFreshnessBinding(action.freshness, action);
   if (action.witness.proofType !== AIMOCK_PROOF_BY_OPERATION[action.operation]) throw new Error("witness proofType must match the exact latch operation");
   if ((action.operation === "ArmLatch") !== (action.witness.armSpecSha256 !== null)) throw new Error("action witness armSpec digest must be non-null exactly for ArmLatch");
@@ -1196,7 +1298,7 @@ function assertActionIdentityV2Semantics(action: ActionIdentityPayloadV2): void 
 }
 
 function assertWitnessPayloadSemantics(witness: ChaosAimockWitnessPayload): void {
-  assertAimockPosition(witness.expectedPriorJournal, "witness.expectedPriorJournal", true);
+  assertAimockEpisodePosition(witness.expectedPriorJournal, "witness.expectedPriorJournal", true);
   assertFreshnessBinding(witness.freshness, { generations: witness.generations, expectedReceiver: witness.expectedReceiver });
   if (witness.proofType !== AIMOCK_PROOF_BY_OPERATION[witness.operation] || witness.validityEpoch !== witness.freshness.witnessValidityEpoch) throw new Error("witness proof and validity epoch must match its exact operation and freshness lease");
   const armWitness = witness.operation === "ArmLatch";
@@ -1206,7 +1308,7 @@ function assertWitnessPayloadSemantics(witness: ChaosAimockWitnessPayload): void
 }
 
 function assertClientDeathPayloadSemantics(death: ChaosAimockClientDeathPayload): void {
-  assertAimockPosition(death.expectedPriorJournal, "client death expectedPriorJournal", false);
+  assertAimockEpisodePosition(death.expectedPriorJournal, "client death expectedPriorJournal", false);
   if (!["Armed", "Held", "ReleaseAuthorized", "DeliveryStarted"].includes(death.expectedPriorJournal.episodeState)) throw new Error("client death requires an Armed or live attempt position");
   const beforeAttempt = death.expectedPriorJournal.episodeState === "Armed";
   if (beforeAttempt) {
@@ -1248,7 +1350,7 @@ function assertClientDeathPayloadSemantics(death: ChaosAimockClientDeathPayload)
 }
 
 function assertClientReplacementPayloadSemantics(replacement: ChaosAimockClientReplacementPayload): void {
-  assertAimockPosition(replacement.expectedPriorJournal, "client replacement expectedPriorJournal", false);
+  assertAimockEpisodePosition(replacement.expectedPriorJournal, "client replacement expectedPriorJournal", false);
   if (replacement.expectedPriorJournal.episodeState !== "ReleaseAuthorized") throw new Error("client replacement requires the exact ReleaseAuthorized prior position");
   if (replacement.oldAttemptOrdinal !== 1 || replacement.replacementAttemptOrdinal !== 2) throw new Error("client replacement must close attempt 1 and authorize exactly attempt 2");
   assertFreshnessBinding(replacement.freshness, { generations: replacement.generations, expectedReceiver: replacement.expectedReceiver });
@@ -1281,7 +1383,7 @@ function assertTerminalCause(state: ChaosAimockEpisodeState, cause: ChaosAimockT
 }
 
 function sameCanonicalValue(left: unknown, right: unknown): boolean {
-  return canonicalJson(left) === canonicalJson(right);
+  return canonicalAuthorityJson(left) === canonicalAuthorityJson(right);
 }
 
 function assertReceiverAttestationV2Semantics(attestation: ReceiverAttestationPayloadV2): void {
@@ -1339,6 +1441,7 @@ export function validateReceiverAttestationPayloadV2(value: unknown): Readonly<R
 
 function parseCanonicalRecord(bytes: Uint8Array, label: string, expectedFields: readonly string[]): Record<string, unknown> {
   if (bytes.byteLength > MAX_SIGNED_PAYLOAD_BYTES) throw new Error(`${label} exceeds 1 MiB`);
+  rejectNoncanonicalJsonNumbers(bytes, label);
   let value: unknown;
   let text: string;
   try {
@@ -1348,7 +1451,7 @@ function parseCanonicalRecord(bytes: Uint8Array, label: string, expectedFields: 
     throw new Error(`${label} is not strict UTF-8 JSON`);
   }
   assertWellFormedJsonStrings(value, label);
-  if (canonicalJson(value) !== text) throw new Error(`${label} must be exact canonical JSON bytes`);
+  if (canonicalAuthorityJson(value) !== text) throw new Error(`${label} must be exact canonical JSON bytes`);
   const record = requireRecord(value);
   requireExactFields(record, expectedFields, label);
   return record;
@@ -1522,6 +1625,7 @@ const verifiedSignedEnvelopes = new WeakMap<object, VerifiedSignedEnvelopeState>
 
 function validateSignedEnvelopeBytesWithSchemas(bytes: Uint8Array, trustedKeyring: TrustedEd25519Keyring, schemas: PayloadSchemaByType): VerifiedSignedEnvelope {
   if (bytes.byteLength > MAX_SIGNED_ENVELOPE_BYTES) throw new Error(`signed envelope exceeds ${MAX_SIGNED_ENVELOPE_BYTES} bytes`);
+  rejectNoncanonicalJsonNumbers(bytes, "signed envelope wrapper");
   if (bytes[0] !== 0x7b || bytes[bytes.byteLength - 1] !== 0x7d) throw new Error("signed envelope must be exact JSON bytes without leading or trailing whitespace");
   let value: unknown;
   let rawText: string;
@@ -1532,7 +1636,7 @@ function validateSignedEnvelopeBytesWithSchemas(bytes: Uint8Array, trustedKeyrin
     throw new Error("signed envelope is not strict UTF-8 JSON");
   }
   assertWellFormedJsonStrings(value, "signed envelope wrapper");
-  if (canonicalJson(value) !== rawText) throw new Error("signed envelope wrapper must be exact canonical JSON bytes");
+  if (canonicalAuthorityJson(value) !== rawText) throw new Error("signed envelope wrapper must be exact canonical JSON bytes");
   const validated = validateSignedEnvelope(value, trustedKeyring, schemas);
   const token = Object.freeze({ [VERIFIED_SIGNED_ENVELOPE]: true as const });
   verifiedSignedEnvelopes.set(token, {
@@ -1648,6 +1752,7 @@ interface ValidatedChaosAimockAttestationForParityState {
   payload: ReceiverAttestationPayloadV2;
   envelopeBytes: Uint8Array;
   payloadBytes: Uint8Array;
+  commandBundleBytes: Uint8Array;
   commandRecordBytes: Uint8Array;
   persistedResultBytes: Uint8Array;
   envelopeSha256: string;
@@ -1904,8 +2009,9 @@ export function validateChaosAimockClientReplacementForParity(
     throw new Error("client replacement requires an exact enrolled attempt-1 Held client-death fact");
   }
   if (!sameAimockStream(oldDeath.payload.expectedPriorJournal, payload.expectedPriorJournal)
-    || payload.expectedPriorJournal.sequence <= oldDeath.payload.expectedPriorJournal.sequence) {
-    throw new Error("ReleaseAuthorized replacement position must be later on the exact journal stream than the closed attempt-1 death cut");
+    || payload.expectedPriorJournal.sequence < oldDeath.payload.expectedPriorJournal.sequence + 2
+    || BigInt(payload.expectedPriorJournal.startOffset) <= BigInt(oldDeath.payload.expectedPriorJournal.endOffset)) {
+    throw new Error("ReleaseAuthorized replacement position must follow both the attempt-1 death append and the later release append on the exact journal stream");
   }
   const scalarBindings: Array<[unknown, unknown, string]> = [
     [oldDeath.payload.campaignId, payload.campaignId, "campaignId"],
@@ -2068,11 +2174,53 @@ function assertPersistedResult(attestation: ReceiverAttestationPayloadV2, persis
   for (const [observed, expected, field] of bindings) if (observed !== expected) throw new Error(`persisted result does not bind exact ${field}`);
 }
 
-function assertCommittedCommandRecord(attestation: ReceiverAttestationPayloadV2, commandRecordBytes: Uint8Array): void {
-  const record = parseCanonicalRecord(commandRecordBytes, "committed chaos-aimock command record", AIMOCK_COMMAND_RECORD_FIELDS);
-  if (record.schemaVersion !== "chaos.aimock-command-record/v1") throw new Error("committed command record has the wrong schemaVersion");
+function assertCommandBundle(
+  action: ValidatedChaosAimockActionForParityState,
+  attestation: ReceiverAttestationPayloadV2,
+  commandBundleBytes: Uint8Array,
+  persistedResultBytes: Uint8Array,
+): string {
+  if (commandBundleBytes.byteLength > MAX_CHAOS_AIMOCK_COMMAND_BUNDLE_BYTES) throw new Error("chaos-aimock command bundle exceeds its reviewed 10 MiB limit");
+  const parsed = parseCanonicalEmbeddedJson(commandBundleBytes, "chaos-aimock command bundle");
+  validateVersionedDocument(parsed, "chaos.aimock-command-bundle/v2");
+  const bundle = parsed as ChaosAimockCommandBundleV2;
+  const exactBytes: Array<[string, string, Uint8Array, string, number]> = [
+    [bundle.actionEnvelopeBase64, bundle.actionEnvelopeSha256, action.envelopeBytes, "action envelope", MAX_SIGNED_ENVELOPE_BYTES],
+    [bundle.controlRequestBase64, bundle.controlRequestSha256, action.controlRequestBytes, "control request", MAX_SIGNED_PAYLOAD_BYTES],
+    [bundle.witnessEnvelopeBase64, bundle.witnessEnvelopeSha256, action.witnessEnvelopeBytes, "witness envelope", MAX_SIGNED_ENVELOPE_BYTES],
+    [bundle.freshnessLeaseEnvelopeBase64, bundle.freshnessLeaseEnvelopeSha256, action.freshnessLeaseEnvelopeBytes, "freshness lease envelope", MAX_SIGNED_ENVELOPE_BYTES],
+    [bundle.receiverResultBase64, bundle.receiverResultSha256, persistedResultBytes, "receiver result", MAX_SIGNED_PAYLOAD_BYTES],
+  ];
+  for (const [encoded, expectedDigest, expectedBytes, label, maximumBytes] of exactBytes) {
+    const decoded = decodeCanonicalBase64(encoded, `command bundle ${label}`, 4 * Math.ceil(maximumBytes / 3));
+    if (!decoded.equals(expectedBytes) || createHash("sha256").update(decoded).digest("hex") !== expectedDigest) throw new Error(`command bundle does not bind exact ${label} bytes and digest`);
+  }
+  const bindings: Array<[unknown, unknown, string]> = [
+    [bundle.actionEnvelopeSha256, action.envelopeSha256, "actionEnvelopeSha256"],
+    [bundle.controlRequestSha256, action.payload.controlRequestSha256, "controlRequestSha256"],
+    [bundle.witnessEnvelopeSha256, action.payload.witness.envelopeSha256, "witnessEnvelopeSha256"],
+    [bundle.freshnessLeaseEnvelopeSha256, action.payload.freshness.leaseEnvelopeSha256, "freshnessLeaseEnvelopeSha256"],
+    [bundle.receiverResultSha256, attestation.persistedResultSha256, "receiverResultSha256"],
+    [bundle.receiverDisposition, attestation.disposition, "receiverDisposition"],
+    [bundle.resultingState, attestation.resultingState, "resultingState"],
+    [bundle.terminalCause, attestation.terminalCause, "terminalCause"],
+    [bundle.nonce, action.payload.nonce, "nonce"],
+    [bundle.commandOrdinal, action.payload.commandOrdinal, "commandOrdinal"],
+    [bundle.operation, action.payload.operation, "operation"],
+    [bundle.episode, action.payload.episode, "episode"],
+  ];
+  for (const [observed, expected, field] of bindings) if (observed !== expected) throw new Error(`command bundle does not bind exact ${field}`);
+  return createHash("sha256").update(commandBundleBytes).digest("hex");
+}
+
+function assertCommittedCommandRecord(attestation: ReceiverAttestationPayloadV2, commandRecordBytes: Uint8Array, commandBundleSha256: string): void {
+  const recordValue = parseCanonicalRecord(commandRecordBytes, "committed chaos-aimock command record", AIMOCK_COMMAND_RECORD_FIELDS);
+  validateVersionedDocument(recordValue, "chaos.aimock-command-record/v2");
+  const record = recordValue as unknown as ChaosAimockCommandRecordV2;
+  if (record.schemaVersion !== "chaos.aimock-command-record/v2") throw new Error("committed command record has the wrong schemaVersion");
   if (createHash("sha256").update(commandRecordBytes).digest("hex") !== attestation.commandRecordSha256) throw new Error("committed command record digest does not match receiver attestation");
   const scalarBindings: Array<[unknown, unknown, string]> = [
+    [record.commandBundleSha256, commandBundleSha256, "commandBundleSha256"],
     [record.actionIdentitySha256, attestation.actionIdentitySha256, "actionIdentitySha256"],
     [record.actionEnvelopeSha256, attestation.actionEnvelopeSha256, "actionEnvelopeSha256"],
     [record.controlRequestSha256, attestation.controlRequestSha256, "controlRequestSha256"],
@@ -2089,7 +2237,7 @@ function assertCommittedCommandRecord(attestation: ReceiverAttestationPayloadV2,
     [record.persistedResultSha256, attestation.persistedResultSha256, "persistedResultSha256"],
   ];
   for (const [observed, expected, field] of scalarBindings) if (observed !== expected) throw new Error(`committed command record does not bind exact ${field}`);
-  // The nonce-table command artifact is created after the episode-state append. It records that append's position but is not the state-journal frame, so committedJournal cannot self-hash.
+  // CommandCommitted wraps this record only after the initial CommandApplied episode frame exists. committedJournal identifies that episode frame, not this wrapping record, so neither the record nor its bundle self-hashes.
   if (!sameCanonicalValue(record.priorJournal, attestation.priorJournal) || !sameCanonicalValue(record.committedJournal, attestation.committedJournal)) {
     throw new Error("committed command record does not bind exact prior and committed journal positions");
   }
@@ -2098,6 +2246,7 @@ function assertCommittedCommandRecord(attestation: ReceiverAttestationPayloadV2,
 export function validateChaosAimockReceiverAttestationForParity(
   actionToken: ValidatedChaosAimockActionForParity,
   attestationEnvelopeBytes: Uint8Array,
+  commandBundleBytes: Uint8Array,
   commandRecordBytes: Uint8Array,
   persistedResultBytes: Uint8Array,
   trustedKeyring: TrustedEd25519Keyring,
@@ -2108,13 +2257,15 @@ export function validateChaosAimockReceiverAttestationForParity(
   const payload = verified.payload;
   assertAttestationBindsAction(payload, action);
   assertPersistedResult(payload, persistedResultBytes);
-  assertCommittedCommandRecord(payload, commandRecordBytes);
+  const commandBundleSha256 = assertCommandBundle(action, payload, commandBundleBytes, persistedResultBytes);
+  assertCommittedCommandRecord(payload, commandRecordBytes, commandBundleSha256);
   const token = Object.freeze({ [VALIDATED_CHAOS_AIMOCK_ATTESTATION_FOR_PARITY]: true as const });
   validatedChaosAimockAttestationsForParity.set(token, {
     envelope: structuredClone(verified.envelope),
     payload: structuredClone(payload),
     envelopeBytes: Uint8Array.from(verified.rawBytes),
     payloadBytes: Uint8Array.from(verified.payloadBytes),
+    commandBundleBytes: Uint8Array.from(commandBundleBytes),
     commandRecordBytes: Uint8Array.from(commandRecordBytes),
     persistedResultBytes: Uint8Array.from(persistedResultBytes),
     envelopeSha256: verified.rawSha256,
@@ -2131,6 +2282,7 @@ export function inspectValidatedChaosAimockReceiverAttestationForParity(token: V
     ...structuredClone(state),
     envelopeBytes: Uint8Array.from(state.envelopeBytes),
     payloadBytes: Uint8Array.from(state.payloadBytes),
+    commandBundleBytes: Uint8Array.from(state.commandBundleBytes),
     commandRecordBytes: Uint8Array.from(state.commandRecordBytes),
     persistedResultBytes: Uint8Array.from(state.persistedResultBytes),
   };
@@ -2141,6 +2293,7 @@ export function areExactChaosAimockReceiverAttestationParityBytesEqual(left: Val
   const rightState = validatedChaosAimockAttestationsForParity.get(right);
   if (leftState === undefined || rightState === undefined) throw new Error("unrecognized parity-only chaos-aimock receiver attestation validation");
   return Buffer.from(leftState.envelopeBytes).equals(rightState.envelopeBytes)
+    && Buffer.from(leftState.commandBundleBytes).equals(rightState.commandBundleBytes)
     && Buffer.from(leftState.commandRecordBytes).equals(rightState.commandRecordBytes)
     && Buffer.from(leftState.persistedResultBytes).equals(rightState.persistedResultBytes);
 }
@@ -2204,6 +2357,7 @@ export function verifyChaosAimockReceiverAttestationAuthority(
   _action: VerifiedChaosAimockActionAuthority,
   _committedAppend: VerifiedChaosAimockCommittedAppend,
   _attestationEnvelopeBytes: Uint8Array,
+  _commandBundleBytes: Uint8Array,
   _commandRecordBytes: Uint8Array,
   _persistedResultBytes: Uint8Array,
 ): VerifiedChaosAimockReceiverAttestation {
@@ -2217,11 +2371,11 @@ export function validateCapabilityManifest(value: unknown): CapabilityManifest {
   assertUniqueIds(manifest.capabilities, "capabilities");
   assertUniqueIds(manifest.scenarios, "scenarios");
 
-  const checkerContractDigest = createHash("sha256").update(canonicalJson(manifest.checkers)).digest("hex");
+  const checkerContractDigest = createHash("sha256").update(canonicalAuthorityJson(manifest.checkers)).digest("hex");
   if (checkerContractDigest !== APPROVED_CHECKER_CONTRACT_SHA256) {
     throw new Error("checker evidence and rejection contracts do not match the approved source-owned definitions");
   }
-  const capabilityContractDigest = createHash("sha256").update(canonicalJson(manifest.capabilities)).digest("hex");
+  const capabilityContractDigest = createHash("sha256").update(canonicalAuthorityJson(manifest.capabilities)).digest("hex");
   if (capabilityContractDigest !== APPROVED_CAPABILITY_CONTRACT_SHA256) {
     throw new Error("capability primitive sets do not match the approved source-owned definitions");
   }
@@ -2247,7 +2401,7 @@ export function validateCapabilityManifest(value: unknown): CapabilityManifest {
     checkerModes: scenario.checkerModes ?? null,
     requiredCapabilities: scenario.requiredCapabilities,
   }));
-  if (canonicalJson(rows) !== canonicalJson(APPROVED_SCENARIO_ROWS)) {
+  if (canonicalAuthorityJson(rows) !== canonicalAuthorityJson(APPROVED_SCENARIO_ROWS)) {
     throw new Error(`capability manifest does not match the exact approved scenario rows: ${APPROVED_SCENARIO_IDS.join(", ")}`);
   }
   return manifest;
@@ -2351,10 +2505,10 @@ export function validateSpawnLeaseLifecycle(value: unknown): Record<string, unkn
 export function validateGenerationGrantResponseLifecycle(responseValue: unknown, lifecycleValue: unknown): GenerationGrantResponsePayload {
   validateVersionedDocument(responseValue, "chaos.generation-grant-response/v1");
   const response = responseValue as GenerationGrantResponsePayload; const lifecycle = validateGenerationGrantLifecycle(lifecycleValue); const entries = lifecycle.entries as Array<Record<string, unknown>>;
-  if (lifecycle.grantId !== response.grantId || lifecycle.campaignId !== response.campaignId || lifecycle.executorTerm !== response.executorTerm || createHash("sha256").update(canonicalJson(lifecycle)).digest("hex") !== response.grantLifecycleSha256) throw new Error("signed grant response does not bind the exact durable grant lifecycle");
+  if (lifecycle.grantId !== response.grantId || lifecycle.campaignId !== response.campaignId || lifecycle.executorTerm !== response.executorTerm || createHash("sha256").update(canonicalAuthorityJson(lifecycle)).digest("hex") !== response.grantLifecycleSha256) throw new Error("signed grant response does not bind the exact durable grant lifecycle");
   const releaseIndex = GRANT_STATES.indexOf("ReleaseAuthorized"); const responseIndex = GRANT_STATES.indexOf(response.state);
   if (entries.length <= releaseIndex || entries.length <= responseIndex) throw new Error("signed grant response exists before its legal durable lifecycle state");
-  if (canonicalJson(entries[releaseIndex]!.position) !== canonicalJson(response.releaseAuthorizedPosition)) throw new Error("signed grant response does not bind prior ReleaseAuthorized position");
+  if (canonicalAuthorityJson(entries[releaseIndex]!.position) !== canonicalAuthorityJson(response.releaseAuthorizedPosition)) throw new Error("signed grant response does not bind prior ReleaseAuthorized position");
   return response;
 }
 
@@ -2455,12 +2609,12 @@ export function validateSpawnLeaseEligibility(grantToken: VerifiedGrantConsumed,
   if (spawn.campaignId !== enrollment.campaignId || spawn.releaseManifestSha256 !== enrollment.releaseManifestSha256 || spawn.machineId !== enrollment.machineId || spawn.bootId !== enrollment.bootId || spawn.nodeId !== enrollment.nodeId || spawn.hostIncarnation !== enrollment.hostIncarnation || spawn.enrollmentEpoch !== enrollment.enrollmentEpoch || spawn.hostWitnessSignerSpkiSha256 !== enrollment.signerSpkiSha256 || spawn.admissionHeadSha256 !== enrollment.admissionHeadSha256 || spawn.rootGeneration !== enrollment.rootGeneration || spawn.witnessValidityEpoch !== enrollment.validityEpoch) throw new Error("spawn lease does not bind every enrolled host-witness identity and epoch");
   const witnessEpoch = Number(spawn.witnessValidityEpoch); if (!Number.isSafeInteger(witnessEpoch) || witnessEpoch < enrollment.validFromEpoch || witnessEpoch >= enrollment.validThroughEpoch || (enrollment.revocationEpoch !== null && witnessEpoch >= enrollment.revocationEpoch)) throw new Error("spawn lease witness epoch is outside nonrevoked enrollment validity bounds");
   if (lifecycle.signedSpawnLeaseSha256 !== signedSpawnLease.rawSha256 || lifecycle.campaignId !== response.campaignId || lifecycle.grantId !== response.grantId || lifecycle.spawnLeaseId !== spawn.spawnLeaseId || lifecycle.executorTerm !== spawn.executorTerm || lifecycle.rowKey !== (spawn.singleUseRow as Record<string, unknown>).rowKey) throw new Error("spawn lifecycle does not bind exact signed spawn lease identity");
-  const entries = lifecycle.entries as Array<Record<string, unknown>>; const consumed = lifecycle.singleUseCas as Record<string, unknown>; if (entries.length !== SPAWN_STATES.length || canonicalJson(spawn.issuedPosition) !== canonicalJson(entries[0]!.position) || consumed.rowKey !== (spawn.singleUseRow as Record<string, unknown>).rowKey || consumed.from !== "Issued" || consumed.to !== "Consumed" || consumed.affectedRows !== 1 || canonicalJson(consumed.position) !== canonicalJson(entries[2]!.position)) throw new Error("spawn lifecycle does not bind exact four states, issuance, row, and SpawnLeaseConsumed CAS");
+  const entries = lifecycle.entries as Array<Record<string, unknown>>; const consumed = lifecycle.singleUseCas as Record<string, unknown>; if (entries.length !== SPAWN_STATES.length || canonicalAuthorityJson(spawn.issuedPosition) !== canonicalAuthorityJson(entries[0]!.position) || consumed.rowKey !== (spawn.singleUseRow as Record<string, unknown>).rowKey || consumed.from !== "Issued" || consumed.to !== "Consumed" || consumed.affectedRows !== 1 || canonicalAuthorityJson(consumed.position) !== canonicalAuthorityJson(entries[2]!.position)) throw new Error("spawn lifecycle does not bind exact four states, issuance, row, and SpawnLeaseConsumed CAS");
   const typedSpawn = spawn as unknown as SpawnLeasePayload; const freshness = typedSpawn.freshnessLease; const root = typedSpawn.executableRootLease;
   if (freshness.policy !== "MustBeFreshAtConsume" || root.policy !== "FinalExecutableRoot") throw new Error("spawn lease freshness policies are not the exact consume-time contracts");
   if (typedSpawn.monotonicClockId !== consumeContext.clockId || typedSpawn.bootId !== consumeContext.bootId || typedSpawn.consumeEpoch !== consumeContext.consumeEpoch || freshness.clockId !== consumeContext.clockId || root.clockId !== consumeContext.clockId || freshness.bootId !== consumeContext.bootId || root.bootId !== consumeContext.bootId || freshness.consumeEpoch !== consumeContext.consumeEpoch || root.consumeEpoch !== consumeContext.consumeEpoch) throw new Error("spawn lease does not bind one native monotonic clock, boot, and consume epoch");
   if (typedSpawn.expiresAtTicks <= consumeContext.consumeTicks || freshness.expiresAtTicks <= consumeContext.consumeTicks || root.expiresAtTicks <= consumeContext.consumeTicks) throw new Error("spawn lease is expired at native monotonic consume position");
-  if (canonicalJson(consumeContext.consumePosition) !== canonicalJson(consumed.position)) throw new Error("spawn consume authority does not bind the exact durable CAS position");
+  if (canonicalAuthorityJson(consumeContext.consumePosition) !== canonicalAuthorityJson(consumed.position)) throw new Error("spawn consume authority does not bind the exact durable CAS position");
   return structuredClone(lifecycle);
 }
 
@@ -2521,7 +2675,7 @@ export function verifyCredentialUnsealLease(value: unknown, tokenResponse: Verif
   let lease: CredentialUnsealLeasePayload;
   try { lease = validateCredentialUnsealAuthorityShape(value, authority); } catch (error) { throw new Error(`credential unseal requires exact opaque verified TokenRequest response, digest, identity, and expiry: ${error instanceof Error ? error.message : String(error)}`); }
   const token = Object.freeze({ [VERIFIED_CREDENTIAL_UNSEAL_LEASE]: true as const });
-  verifiedCredentialUnsealLeases.set(token, { lease: structuredClone(lease), digest: createHash("sha256").update(canonicalJson(lease)).digest("hex") });
+  verifiedCredentialUnsealLeases.set(token, { lease: structuredClone(lease), digest: createHash("sha256").update(canonicalAuthorityJson(lease)).digest("hex") });
   return token;
 }
 
@@ -2531,7 +2685,7 @@ export function loadVerifiedCampaignEad(credentialToken: VerifiedCredentialUnsea
   const decision: NativeExecutorEadDecisionAuthority = verifyExecutorEadDecisionAuthority(nativeDecisionProof);
   const lease = credential.lease; const release = requireRecord(lease.releasePosition); const position = requireRecord(decision.durableDecisionPosition); const admissionPosition = requireRecord(decision.executorEpochAdmissionPosition);
   const bindings: Array<[unknown, unknown, string]> = [
-    [decision.credentialLeaseSha256, credential.digest, "credential lease digest"], [decision.campaignId, lease.campaignId, "campaignId"], [decision.admissionHeadSha256, lease.admissionHeadSha256, "admission head"], [decision.credentiallessAttestationSha256, lease.credentiallessAttestationSha256, "credentialless attestation digest"], [decision.executorEpochAdmissionSha256, lease.executorEpochAdmissionSha256, "executor epoch admission digest"], [canonicalJson(admissionPosition), canonicalJson(lease.executorEpochAdmissionPosition), "executor epoch admission position"], [decision.eadEvidenceSha256, lease.eadEvidenceSha256, "EAD evidence"], [decision.executorPodUid, lease.executorPodUid, "executor Pod UID"],
+    [decision.credentialLeaseSha256, credential.digest, "credential lease digest"], [decision.campaignId, lease.campaignId, "campaignId"], [decision.admissionHeadSha256, lease.admissionHeadSha256, "admission head"], [decision.credentiallessAttestationSha256, lease.credentiallessAttestationSha256, "credentialless attestation digest"], [decision.executorEpochAdmissionSha256, lease.executorEpochAdmissionSha256, "executor epoch admission digest"], [canonicalAuthorityJson(admissionPosition), canonicalAuthorityJson(lease.executorEpochAdmissionPosition), "executor epoch admission position"], [decision.eadEvidenceSha256, lease.eadEvidenceSha256, "EAD evidence"], [decision.executorPodUid, lease.executorPodUid, "executor Pod UID"],
     [decision.tokenResponseSha256, lease.tokenResponseSha256, "TokenRequest response digest"], [decision.tokenAudience, lease.tokenAudience, "TokenRequest audience"], [decision.tokenExpiresAt, lease.tokenExpiresAt, "TokenRequest expiry"], [decision.durableHeadSha256, position.recordSha256, "durable decision head"],
   ];
   for (const [observed, expected, field] of bindings) if (observed !== expected) throw new Error(`campaign EAD decision does not bind exact ${field}`);
