@@ -26,6 +26,7 @@ import {
   loadVerifiedChaosAimockEpisodeCut,
   signedEnvelopePreimage,
   validateActionIdentityPayloadV2,
+  validateAuthorityRawJsonLexemesForParity,
   validateChaosAimockActionForParity,
   validateChaosAimockClientDeathForParity,
   validateChaosAimockClientDeathPayload,
@@ -67,11 +68,10 @@ interface Adverse {
   replacement?: unknown;
   mutatedSha256?: string;
   expectedParity: "accepted" | "rejected";
-  expectedProduction: "accepted" | "rejected";
 }
 interface ClientDeathGolden {
   name: string;
-  priorState: "Armed" | "Held" | "DeliveryStarted";
+  priorState: "Armed" | "Held" | "ReleaseAuthorized" | "DeliveryStarted";
   deathEnvelopeBase64: string;
   freshnessLeaseEnvelopeBase64: string;
   deathProofBase64: string;
@@ -85,7 +85,6 @@ interface ClientDeathAdverse {
   replacement?: unknown;
   mutatedSha256?: string;
   expectedParity: "accepted" | "rejected";
-  expectedProduction: "accepted" | "rejected";
 }
 interface ClientReplacementGolden {
   name: string;
@@ -105,6 +104,7 @@ interface Corpus {
   clientReplacements: ClientReplacementGolden[];
   clientReplacementAdverse: ClientDeathAdverse[];
   embeddedCanonicalVectors: Array<{ name: string; bytesBase64: string; sha256: string; expected: "accepted" }>;
+  embeddedStringVectors: Array<{ name: string; bytesBase64: string; sha256: string; expected: "accepted" | "rejected"; errorKind: "high" | "low" | null }>;
 }
 
 const corpus = (await Bun.file(new URL("../../fixtures/chaos-wire/aimock-authority.v2.json", import.meta.url)).json()) as Corpus;
@@ -383,7 +383,7 @@ function validateAll(bytes: ReturnType<typeof bytesFor>, keyring: TrustedEd25519
 
 describe("production chaos-aimock v2 authority foundation", () => {
   test("shared real signatures validate Arm, Release, Abort and stable registered preimages", () => {
-    expect(corpus.schemaVersion).toBe("chaos.aimock-authority-corpus/v6");
+    expect(corpus.schemaVersion).toBe("chaos.aimock-authority-corpus/v7");
     expect(corpus.goldens.map(golden => golden.operation)).toEqual(["ArmLatch", "ReleaseLatch", "AbortLatch", "ArmLatch", "AbortLatch", "AbortLatch"]);
     for (const golden of corpus.goldens) {
       const bytes = bytesFor(golden);
@@ -427,6 +427,22 @@ describe("production chaos-aimock v2 authority foundation", () => {
     expect(digest(bytes)).toBe(vector.sha256);
   });
 
+  test("shared raw JSON vectors reject lone surrogates without misreading valid pairs or escaped literals", () => {
+    expect(corpus.embeddedStringVectors.map(vector => vector.name)).toEqual([
+      "lone-high-surrogate",
+      "lone-low-surrogate",
+      "broken-surrogate-pair",
+      "valid-surrogate-pair",
+      "escaped-surrogate-literal",
+    ]);
+    for (const vector of corpus.embeddedStringVectors) {
+      const bytes = fromBase64(vector.bytesBase64);
+      expect(digest(bytes)).toBe(vector.sha256);
+      if (vector.expected === "accepted") expect(() => validateAuthorityRawJsonLexemesForParity(bytes), vector.name).not.toThrow();
+      else expect(() => validateAuthorityRawJsonLexemesForParity(bytes), vector.name).toThrow(new RegExp(`unpaired ${vector.errorKind} UTF-16 surrogate`));
+    }
+  });
+
   test("every shared adverse vector has the declared parity outcome", () => {
     expect(corpus.adverse.length).toBe(353);
     const names = corpus.adverse.map(vector => vector.name);
@@ -464,8 +480,8 @@ describe("production chaos-aimock v2 authority foundation", () => {
     }
   }, 120_000);
 
-  test("shared enrolled client-death facts validate Armed, Held attempt 1, and DeliveryStarted attempt 2", () => {
-    expect(corpus.clientDeaths.map(golden => golden.priorState)).toEqual(["Armed", "Held", "DeliveryStarted"]);
+  test("shared enrolled client-death facts validate Armed, Held, ReleaseAuthorized, and DeliveryStarted positions", () => {
+    expect(corpus.clientDeaths.map(golden => golden.priorState)).toEqual(["Armed", "Held", "DeliveryStarted", "ReleaseAuthorized"]);
     const armBoundClient = ((JSON.parse(bytesFor(corpus.goldens[0]!).control.toString("utf8")) as Record<string, unknown>).armSpec as Record<string, unknown>).boundClient;
     for (const golden of corpus.clientDeaths) {
       const bytes = clientDeathBytes(golden);
@@ -514,34 +530,48 @@ describe("production chaos-aimock v2 authority foundation", () => {
     }
   });
 
-  test("shared client replacement binds closed attempt 1 and complete attempt 2 under one stable Arm binding", () => {
-    expect(corpus.clientReplacements).toHaveLength(1);
-    const golden = corpus.clientReplacements[0]!;
-    const bytes = clientReplacementBytes(golden);
-    const validated = validateClientReplacement(bytes, corpus.keyring);
-    const state = inspectValidatedChaosAimockClientReplacementForParity(validated);
-    expect(state.payload.expectedPriorJournal.episodeState).toBe("ReleaseAuthorized");
-    expect(state.payload.expectedPriorJournal.journalId).toBe(CHAOS_AIMOCK_EPISODE_JOURNAL_ID);
-    const oldDeath = inspectValidatedChaosAimockClientDeathForParity(validateClientDeath(clientDeathBytes(corpus.clientDeaths[1]!), corpus.keyring));
-    expect(state.payload.expectedPriorJournal.sequence).toBeGreaterThanOrEqual(oldDeath.payload.expectedPriorJournal.sequence + 2);
-    expect(BigInt(state.payload.expectedPriorJournal.startOffset)).toBeGreaterThan(BigInt(oldDeath.payload.expectedPriorJournal.endOffset));
-    expect(state.payload.oldAttemptOrdinal).toBe(1);
-    expect(state.payload.replacementAttemptOrdinal).toBe(2);
-    expect(state.payload.clientBindingId).toBe(state.payload.oldBoundClient.clientBindingId);
-    expect(state.payload.clientBindingId).toBe(state.payload.newBoundClient.clientBindingId);
-    expect(state.payload.oldBoundClient.clientIncarnation).not.toBe(state.payload.newBoundClient.clientIncarnation);
-    expect(state.payload.oldBoundClient.processIdentity).not.toEqual(state.payload.newBoundClient.processIdentity);
-    expect(state.signingPreimageSha256).toBe(golden.replacementSigningPreimageSha256);
-    expect(digest(chaosAimockSigningPreimage(decodeEnvelope(bytes.replacement), Buffer.from(decodeEnvelope(bytes.replacement).payloadBase64, "base64")))).toBe(golden.replacementSigningPreimageSha256);
-    expect(validateChaosAimockClientReplacementPayload(state.payload)).toEqual(state.payload);
-    expect("nonce" in state.payload).toBe(false);
-    expect("commandOrdinal" in state.payload).toBe(false);
-    const duplicate = validateClientReplacement(bytes, corpus.keyring);
-    expect(areExactChaosAimockClientReplacementParityBytesEqual(validated, duplicate)).toBe(true);
+  test("shared client replacements encode exactly the two legal death/release chronologies", () => {
+    expect(corpus.clientReplacements.map(golden => golden.name)).toEqual(["death-before-release", "death-after-release"]);
+    for (const golden of corpus.clientReplacements) {
+      const bytes = clientReplacementBytes(golden);
+      const validated = validateClientReplacement(bytes, corpus.keyring);
+      const state = inspectValidatedChaosAimockClientReplacementForParity(validated);
+      const oldDeath = decodePayload(bytes.oldDeath);
+      const prior = oldDeath.expectedPriorJournal as Record<string, unknown>;
+      const committed = state.payload.oldDeathCommittedJournal;
+      expect(committed.sequence).toBe(Number(prior.sequence) + 1);
+      expect(committed.startOffset).toBe(String(prior.endOffset));
+      expect(String(committed.episodeState)).toBe(String(prior.episodeState));
+      expect(committed.frameDigest).not.toBe(prior.frameDigest);
+      expect(committed.headDigest).not.toBe(prior.headDigest);
+      expect(committed.frameDigest).not.toBe(committed.headDigest);
+      if (golden.name === "death-before-release") {
+        expect(prior.episodeState).toBe("Held");
+        expect(state.payload.expectedPriorJournal.sequence).toBe(committed.sequence + 1);
+        expect(state.payload.expectedPriorJournal.startOffset).toBe(committed.endOffset);
+        expect(state.payload.expectedPriorJournal.episodeState).toBe("ReleaseAuthorized");
+      } else {
+        expect(prior.episodeState).toBe("ReleaseAuthorized");
+        expect(state.payload.expectedPriorJournal).toEqual(committed);
+      }
+      expect(state.payload.expectedPriorJournal.journalId).toBe(CHAOS_AIMOCK_EPISODE_JOURNAL_ID);
+      expect(state.payload.oldAttemptOrdinal).toBe(1);
+      expect(state.payload.replacementAttemptOrdinal).toBe(2);
+      expect(state.payload.clientBindingId).toBe(state.payload.oldBoundClient.clientBindingId);
+      expect(state.payload.clientBindingId).toBe(state.payload.newBoundClient.clientBindingId);
+      expect(state.payload.oldBoundClient.clientIncarnation).not.toBe(state.payload.newBoundClient.clientIncarnation);
+      expect(state.payload.oldBoundClient.processIdentity).not.toEqual(state.payload.newBoundClient.processIdentity);
+      expect(state.signingPreimageSha256).toBe(golden.replacementSigningPreimageSha256);
+      expect(validateChaosAimockClientReplacementPayload(state.payload)).toEqual(state.payload);
+      expect("nonce" in state.payload).toBe(false);
+      expect("commandOrdinal" in state.payload).toBe(false);
+      const duplicate = validateClientReplacement(bytes, corpus.keyring);
+      expect(areExactChaosAimockClientReplacementParityBytesEqual(validated, duplicate)).toBe(true);
+    }
   });
 
   test("every shared client-replacement mutation rejects while retaining the enrolled host-witness role", () => {
-    expect(corpus.clientReplacementAdverse).toHaveLength(36);
+    expect(corpus.clientReplacementAdverse).toHaveLength(46);
     for (const vector of corpus.clientReplacementAdverse) {
       const { bytes, keyring } = applyClientReplacementAdverse(vector);
       if (vector.mutatedSha256 !== undefined) {

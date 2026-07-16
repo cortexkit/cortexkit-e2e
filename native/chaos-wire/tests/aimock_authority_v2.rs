@@ -5,8 +5,8 @@ use chaos_wire::{
     TrustedKeyEntry, TrustedKeyring, ValidatedChaosAimockActionForParity,
     ValidatedChaosAimockClientDeathForParity, ValidatedChaosAimockClientReplacementForParity,
     ValidatedChaosAimockReceiverAttestationForParity, chaos_aimock_signing_preimage,
-    signing_preimage, validate_chaos_aimock_action_for_parity,
-    validate_chaos_aimock_client_death_for_parity,
+    signing_preimage, validate_authority_raw_json_lexemes_for_parity,
+    validate_chaos_aimock_action_for_parity, validate_chaos_aimock_client_death_for_parity,
     validate_chaos_aimock_client_replacement_for_parity,
     validate_chaos_aimock_receiver_attestation_for_parity,
 };
@@ -27,6 +27,17 @@ struct Corpus {
     client_replacements: Vec<ClientReplacementGolden>,
     client_replacement_adverse: Vec<Adverse>,
     embedded_canonical_vectors: Vec<EmbeddedCanonicalVector>,
+    embedded_string_vectors: Vec<EmbeddedStringVector>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EmbeddedStringVector {
+    name: String,
+    bytes_base64: String,
+    sha256: String,
+    expected: String,
+    error_kind: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -89,7 +100,6 @@ struct Adverse {
     replacement: Option<Value>,
     mutated_sha256: Option<String>,
     expected_parity: String,
-    expected_production: String,
 }
 
 #[derive(Clone)]
@@ -785,7 +795,7 @@ fn validate_all(
 #[test]
 fn validates_shared_real_signatures_and_stable_preimages() {
     let corpus = corpus();
-    assert_eq!(corpus.schema_version, "chaos.aimock-authority-corpus/v6");
+    assert_eq!(corpus.schema_version, "chaos.aimock-authority-corpus/v7");
     assert_eq!(
         corpus
             .goldens
@@ -875,6 +885,32 @@ fn shared_canonicalization_uses_utf16_code_unit_key_order() {
 }
 
 #[test]
+fn shared_raw_json_surrogate_vectors_have_exact_lexical_outcomes() {
+    let corpus = corpus();
+    assert_eq!(corpus.embedded_string_vectors.len(), 5);
+    for vector in &corpus.embedded_string_vectors {
+        let bytes = BASE64
+            .decode(&vector.bytes_base64)
+            .expect("embedded string base64");
+        assert_eq!(hex::encode(Sha256::digest(&bytes)), vector.sha256);
+        let result = validate_authority_raw_json_lexemes_for_parity(&bytes);
+        if vector.expected == "accepted" {
+            result.unwrap_or_else(|error| panic!("{} unexpectedly failed: {error}", vector.name));
+        } else {
+            let error = result.expect_err("lone surrogate must reject").to_string();
+            assert!(
+                error.contains(&format!(
+                    "unpaired {} UTF-16 surrogate",
+                    vector.error_kind.as_deref().expect("error kind")
+                )),
+                "{} failed for the wrong reason: {error}",
+                vector.name
+            );
+        }
+    }
+}
+
+#[test]
 fn every_shared_adverse_vector_has_declared_parity_outcome() {
     let corpus = corpus();
     assert_eq!(corpus.adverse.len(), 353);
@@ -887,10 +923,6 @@ fn every_shared_adverse_vector_has_declared_parity_outcome() {
         20
     );
     for vector in &corpus.adverse {
-        assert!(matches!(
-            vector.expected_production.as_str(),
-            "accepted" | "rejected"
-        ));
         let (bytes, keyring) = apply_adverse(&corpus, vector);
         if let Some(expected_sha256) = &vector.mutated_sha256 {
             let target = match vector.artifact.as_str() {
@@ -937,10 +969,11 @@ fn every_shared_adverse_vector_has_declared_parity_outcome() {
 #[test]
 fn validates_shared_enrolled_client_death_facts_and_stable_preimages() {
     let corpus = corpus();
-    assert_eq!(corpus.client_deaths.len(), 3);
+    assert_eq!(corpus.client_deaths.len(), 4);
     assert_eq!(corpus.client_deaths[0].name, "armed-before-attempt");
     assert_eq!(corpus.client_deaths[1].name, "held-attempt-1");
     assert_eq!(corpus.client_deaths[2].name, "delivery-started-attempt");
+    assert_eq!(corpus.client_deaths[3].name, "release-authorized-attempt-1");
     for golden in &corpus.client_deaths {
         let bytes = client_death_bytes(golden);
         let validated = validate_client_death(&bytes, &corpus.keyring)
@@ -1011,7 +1044,6 @@ fn every_shared_client_death_mutation_rejects_in_the_real_parity_validator() {
     assert_eq!(corpus.client_death_adverse.len(), 67);
     for vector in &corpus.client_death_adverse {
         assert_eq!(vector.expected_parity, "rejected", "{}", vector.name);
-        assert_eq!(vector.expected_production, "rejected", "{}", vector.name);
         let (bytes, keyring) = apply_client_death_adverse(&corpus, vector);
         if let Some(expected_sha256) = &vector.mutated_sha256 {
             assert_eq!(
@@ -1034,35 +1066,69 @@ fn every_shared_client_death_mutation_rejects_in_the_real_parity_validator() {
 #[test]
 fn validates_shared_replacement_and_all_mutations_with_real_parity_authority() {
     let corpus = corpus();
-    assert_eq!(corpus.client_replacements.len(), 1);
-    let golden = &corpus.client_replacements[0];
-    assert_eq!(golden.name, "release-authorized-attempt-2");
-    let bytes = client_replacement_bytes(golden);
-    let validated = validate_client_replacement(&bytes, &corpus.keyring)
-        .expect("shared client-replacement golden validates");
-    assert_eq!(validated.payload().old_attempt_ordinal, 1);
-    assert_eq!(validated.payload().replacement_attempt_ordinal, 2);
-    assert_eq!(
-        validated.payload().client_binding_id,
-        validated.payload().old_bound_client.client_binding_id
-    );
-    assert_eq!(
-        validated.payload().client_binding_id,
-        validated.payload().new_bound_client.client_binding_id
-    );
-    assert_ne!(
-        validated.payload().old_bound_client.client_incarnation,
-        validated.payload().new_bound_client.client_incarnation
-    );
-    assert_eq!(
-        validated.signing_preimage_sha256(),
-        golden.replacement_signing_preimage_sha256
-    );
-    let duplicate = validate_client_replacement(&bytes, &corpus.keyring)
-        .expect("exact replacement bytes revalidate before durable CAS");
-    assert!(validated.is_exact_duplicate_of(&duplicate));
+    assert_eq!(corpus.client_replacements.len(), 2);
+    assert_eq!(corpus.client_replacements[0].name, "death-before-release");
+    assert_eq!(corpus.client_replacements[1].name, "death-after-release");
+    for golden in &corpus.client_replacements {
+        let bytes = client_replacement_bytes(golden);
+        let validated = validate_client_replacement(&bytes, &corpus.keyring)
+            .expect("shared client-replacement golden validates");
+        let old_death = payload(&bytes.old_death);
+        let old_prior: chaos_wire::ChaosAimockJournalPosition =
+            serde_json::from_value(old_death["expectedPriorJournal"].clone())
+                .expect("old death prior");
+        let replacement = validated.payload();
+        assert_eq!(
+            replacement.old_death_committed_journal.sequence,
+            old_prior.sequence + 1
+        );
+        assert_eq!(
+            replacement.old_death_committed_journal.start_offset,
+            old_prior.end_offset
+        );
+        assert_eq!(
+            replacement.old_death_committed_journal.episode_state,
+            old_prior.episode_state
+        );
+        if golden.name == "death-before-release" {
+            assert_eq!(
+                replacement.expected_prior_journal.sequence,
+                replacement.old_death_committed_journal.sequence + 1
+            );
+            assert_eq!(
+                replacement.expected_prior_journal.start_offset,
+                replacement.old_death_committed_journal.end_offset
+            );
+        } else {
+            assert_eq!(
+                replacement.expected_prior_journal,
+                replacement.old_death_committed_journal
+            );
+        }
+        assert_eq!(replacement.old_attempt_ordinal, 1);
+        assert_eq!(replacement.replacement_attempt_ordinal, 2);
+        assert_eq!(
+            replacement.client_binding_id,
+            replacement.old_bound_client.client_binding_id
+        );
+        assert_eq!(
+            replacement.client_binding_id,
+            replacement.new_bound_client.client_binding_id
+        );
+        assert_ne!(
+            replacement.old_bound_client.client_incarnation,
+            replacement.new_bound_client.client_incarnation
+        );
+        assert_eq!(
+            validated.signing_preimage_sha256(),
+            golden.replacement_signing_preimage_sha256
+        );
+        let duplicate = validate_client_replacement(&bytes, &corpus.keyring)
+            .expect("exact replacement bytes revalidate before durable CAS");
+        assert!(validated.is_exact_duplicate_of(&duplicate));
+    }
 
-    assert_eq!(corpus.client_replacement_adverse.len(), 36);
+    assert_eq!(corpus.client_replacement_adverse.len(), 46);
     for vector in &corpus.client_replacement_adverse {
         assert_eq!(vector.expected_parity, "rejected", "{}", vector.name);
         let (bytes, keyring) = apply_client_replacement_adverse(&corpus, vector);

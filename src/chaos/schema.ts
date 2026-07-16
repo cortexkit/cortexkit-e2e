@@ -451,6 +451,8 @@ export interface ChaosAimockClientReplacementPayload {
   readonly oldBoundClient: ChaosAimockBoundClientIdentity;
   readonly oldClientDeathEnvelopeSha256: string;
   readonly oldClientDeathProofSha256: string;
+  /** Exact fsynced same-state death closure frame, not the death fact's pre-append position. */
+  readonly oldDeathCommittedJournal: ChaosAimockJournalPosition;
   readonly clientBindingId: string;
   readonly replacementAttemptOrdinal: 2;
   readonly newAttemptIdentity: string;
@@ -1143,6 +1145,18 @@ function assertBoundClientIdentity(identity: ChaosAimockBoundClientIdentity, lab
   }
 }
 
+/** Parity-only raw authority lexer used by shared TS/Rust embedded JSON vectors. */
+export function validateAuthorityRawJsonLexemesForParity(bytes: Uint8Array): void {
+  rejectNoncanonicalJsonNumbers(bytes, "authority JSON");
+  let value: unknown;
+  try {
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown;
+  } catch (error) {
+    throw new Error(`authority JSON is not strict UTF-8 JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  assertWellFormedJsonStrings(value, "authority JSON");
+}
+
 function parseCanonicalEmbeddedJson(bytes: Uint8Array, label: string): unknown {
   rejectNoncanonicalJsonNumbers(bytes, label);
   let value: unknown;
@@ -1219,6 +1233,22 @@ function assertContiguousAimockAppend(prior: ChaosAimockJournalPosition, committ
     || committed.startOffset !== prior.endOffset) {
     throw new Error("committed journal position must be the next contiguous append on the exact configured device/inode stream");
   }
+}
+
+function assertDistinctContiguousAppend(prior: ChaosAimockJournalPosition, committed: ChaosAimockJournalPosition, label: string): void {
+  assertContiguousAimockAppend(prior, committed);
+  if (committed.frameDigest === GENESIS_DIGEST
+    || committed.headDigest === GENESIS_DIGEST
+    || committed.frameDigest === committed.headDigest
+    || committed.frameDigest === prior.frameDigest
+    || committed.headDigest === prior.headDigest) {
+    throw new Error(`${label} must be a distinct nonzero contiguous episode frame`);
+  }
+}
+
+function assertSameStateClosureAppend(prior: ChaosAimockJournalPosition, committed: ChaosAimockJournalPosition, label: string): void {
+  assertDistinctContiguousAppend(prior, committed, label);
+  if (committed.episodeState !== prior.episodeState) throw new Error(`${label} must preserve the episode state`);
 }
 
 /** Parity-only mapper. Production episode positions are created by the unavailable native store adapter. */
@@ -1352,6 +1382,7 @@ function assertClientDeathPayloadSemantics(death: ChaosAimockClientDeathPayload)
 
 function assertClientReplacementPayloadSemantics(replacement: ChaosAimockClientReplacementPayload): void {
   assertAimockEpisodePosition(replacement.expectedPriorJournal, "client replacement expectedPriorJournal", false);
+  assertAimockEpisodePosition(replacement.oldDeathCommittedJournal, "client replacement oldDeathCommittedJournal", false);
   if (replacement.expectedPriorJournal.episodeState !== "ReleaseAuthorized") throw new Error("client replacement requires the exact ReleaseAuthorized prior position");
   if (replacement.oldAttemptOrdinal !== 1 || replacement.replacementAttemptOrdinal !== 2) throw new Error("client replacement must close attempt 1 and authorize exactly attempt 2");
   assertFreshnessBinding(replacement.freshness, { generations: replacement.generations, expectedReceiver: replacement.expectedReceiver });
@@ -2006,13 +2037,19 @@ export function validateChaosAimockClientReplacementForParity(
   assertFreshnessLeaseBindsHostWitnessFact(freshness, payload, "client-replacement");
   assertExpectedHostWitnessEnrollmentForParity(payload.witnessSigner, verified, trustedKeyring);
   assertExpectedReceiverEnrollmentForParity(payload, trustedKeyring);
-  if (oldDeath.payload.expectedPriorJournal.episodeState !== "Held" || oldDeath.payload.attemptOrdinal !== 1) {
-    throw new Error("client replacement requires an exact enrolled attempt-1 Held client-death fact");
+  const oldDeathPrior = oldDeath.payload.expectedPriorJournal;
+  const oldDeathCommitted = payload.oldDeathCommittedJournal;
+  if (oldDeath.payload.attemptOrdinal !== 1 || !["Held", "ReleaseAuthorized"].includes(oldDeathPrior.episodeState)) {
+    throw new Error("client replacement requires an exact enrolled attempt-1 Held or ReleaseAuthorized client-death fact");
   }
-  if (!sameAimockStream(oldDeath.payload.expectedPriorJournal, payload.expectedPriorJournal)
-    || payload.expectedPriorJournal.sequence < oldDeath.payload.expectedPriorJournal.sequence + 2
-    || BigInt(payload.expectedPriorJournal.startOffset) <= BigInt(oldDeath.payload.expectedPriorJournal.endOffset)) {
-    throw new Error("ReleaseAuthorized replacement position must follow both the attempt-1 death append and the later release append on the exact journal stream");
+  assertSameStateClosureAppend(oldDeathPrior, oldDeathCommitted, "old client death closure");
+  if (oldDeathPrior.episodeState === "Held") {
+    assertDistinctContiguousAppend(oldDeathCommitted, payload.expectedPriorJournal, "post-death ReleaseAuthorized append");
+    if (oldDeathCommitted.episodeState !== "Held" || payload.expectedPriorJournal.episodeState !== "ReleaseAuthorized") {
+      throw new Error("death-before-release chronology must close Held and immediately append ReleaseAuthorized");
+    }
+  } else if (!sameCanonicalValue(payload.expectedPriorJournal, oldDeathCommitted)) {
+    throw new Error("death-after-release chronology must use the exact committed ReleaseAuthorized death closure as the current cut");
   }
   const scalarBindings: Array<[unknown, unknown, string]> = [
     [oldDeath.payload.campaignId, payload.campaignId, "campaignId"],

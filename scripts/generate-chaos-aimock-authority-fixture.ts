@@ -253,43 +253,43 @@ const goldens = existingGoldens.map(regenerateGolden);
 const firstArmSpec = record(record(JSON.parse(decode(record(goldens[0], "first golden").controlRequestBase64).toString("utf8")), "first control request").armSpec, "first armSpec");
 
 const mandatoryArmAdverse = [
-  { name: "mandatory-arm-matcher-bytes-digest-drift", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.matcherBytesBase64", replacement: "e30=", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-arm-matcher-digest-drift", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.matcherSha256", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-arm-script-bytes-digest-drift", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.responseScriptBytesBase64", replacement: "W10=", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-arm-script-digest-drift", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.responseScriptSha256", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-control-request-total-size-cap", goldenIndex: 0, artifact: "oversizedControlRequest", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-arm-matcher-size-cap", goldenIndex: 0, artifact: "oversizedMatcherBytes", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-arm-bound-client-pid", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.processIdentity.pid", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-arm-bound-client-pid-unsafe-integer", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.processIdentity.pid", replacement: 9007199254740992, expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-arm-bound-client-start", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.processIdentity.startTicks", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-arm-bound-client-start-u64-overflow", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.processIdentity.startTicks", replacement: "18446744073709551616", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-arm-bound-client-binding", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.clientBindingId", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-arm-bound-client-executable", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.processIdentity.executableSha256", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-arm-bound-client-container", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.canonicalContainerId", replacement: `containerd://${"f".repeat(64)}`, expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-arm-bound-client-pod", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.podUid", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-arm-bound-client-incarnation", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.clientIncarnation", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-arm-witness-spec-digest", goldenIndex: 0, artifact: "witnessPayload", path: "armSpecSha256", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-arm-witness-client-pid", goldenIndex: 0, artifact: "witnessPayload", path: "boundClient.processIdentity.pid", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-arm-null-spec", goldenIndex: 0, artifact: "nullArmSpec", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-release-nonnull-spec", goldenIndex: 1, artifact: "controlRequest", path: "armSpec", replacement: firstArmSpec, expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-arm-matcher-bytes-digest-drift", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.matcherBytesBase64", replacement: "e30=", expectedParity: "rejected" },
+  { name: "mandatory-arm-matcher-digest-drift", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.matcherSha256", expectedParity: "rejected" },
+  { name: "mandatory-arm-script-bytes-digest-drift", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.responseScriptBytesBase64", replacement: "W10=", expectedParity: "rejected" },
+  { name: "mandatory-arm-script-digest-drift", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.responseScriptSha256", expectedParity: "rejected" },
+  { name: "mandatory-control-request-total-size-cap", goldenIndex: 0, artifact: "oversizedControlRequest", expectedParity: "rejected" },
+  { name: "mandatory-arm-matcher-size-cap", goldenIndex: 0, artifact: "oversizedMatcherBytes", expectedParity: "rejected" },
+  { name: "mandatory-arm-bound-client-pid", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.processIdentity.pid", expectedParity: "rejected" },
+  { name: "mandatory-arm-bound-client-pid-unsafe-integer", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.processIdentity.pid", replacement: 9007199254740992, expectedParity: "rejected" },
+  { name: "mandatory-arm-bound-client-start", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.processIdentity.startTicks", expectedParity: "rejected" },
+  { name: "mandatory-arm-bound-client-start-u64-overflow", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.processIdentity.startTicks", replacement: "18446744073709551616", expectedParity: "rejected" },
+  { name: "mandatory-arm-bound-client-binding", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.clientBindingId", expectedParity: "rejected" },
+  { name: "mandatory-arm-bound-client-executable", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.processIdentity.executableSha256", expectedParity: "rejected" },
+  { name: "mandatory-arm-bound-client-container", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.canonicalContainerId", replacement: `containerd://${"f".repeat(64)}`, expectedParity: "rejected" },
+  { name: "mandatory-arm-bound-client-pod", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.podUid", expectedParity: "rejected" },
+  { name: "mandatory-arm-bound-client-incarnation", goldenIndex: 0, artifact: "controlRequest", path: "armSpec.boundClient.clientIncarnation", expectedParity: "rejected" },
+  { name: "mandatory-arm-witness-spec-digest", goldenIndex: 0, artifact: "witnessPayload", path: "armSpecSha256", expectedParity: "rejected" },
+  { name: "mandatory-arm-witness-client-pid", goldenIndex: 0, artifact: "witnessPayload", path: "boundClient.processIdentity.pid", expectedParity: "rejected" },
+  { name: "mandatory-arm-null-spec", goldenIndex: 0, artifact: "nullArmSpec", expectedParity: "rejected" },
+  { name: "mandatory-release-nonnull-spec", goldenIndex: 1, artifact: "controlRequest", path: "armSpec", replacement: firstArmSpec, expectedParity: "rejected" },
 ];
 
 const mandatoryCommandChainAdverse: Array<Record<string, unknown>> = [
-  { name: "mandatory-command-chain-bundle-action-bytes", goldenIndex: 0, artifact: "commandBundle", path: "actionEnvelopeBase64", replacement: "e30=", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-command-chain-bundle-action-digest", goldenIndex: 0, artifact: "commandBundle", path: "actionEnvelopeSha256", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-command-chain-bundle-control-bytes", goldenIndex: 0, artifact: "commandBundle", path: "controlRequestBase64", replacement: "e30=", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-command-chain-bundle-control-digest", goldenIndex: 0, artifact: "commandBundle", path: "controlRequestSha256", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-command-chain-bundle-witness-bytes", goldenIndex: 0, artifact: "commandBundle", path: "witnessEnvelopeBase64", replacement: "e30=", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-command-chain-bundle-freshness-digest", goldenIndex: 0, artifact: "commandBundle", path: "freshnessLeaseEnvelopeSha256", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-command-chain-bundle-result-bytes", goldenIndex: 0, artifact: "commandBundle", path: "receiverResultBase64", replacement: "e30=", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-command-chain-bundle-result-digest", goldenIndex: 0, artifact: "commandBundle", path: "receiverResultSha256", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-command-chain-bundle-self-digest", goldenIndex: 0, artifact: "commandBundle", path: "commandBundleSha256", replacement: "f".repeat(64), expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-command-chain-bundle-future-position", goldenIndex: 0, artifact: "commandBundle", path: "committedJournal", replacement: {}, expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-command-chain-v1-record", goldenIndex: 0, artifact: "v1CommandRecord", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-command-chain-record-bundle-digest", goldenIndex: 0, artifact: "commandRecord", path: "commandBundleSha256", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-command-chain-bundle-total-size-cap", goldenIndex: 0, artifact: "oversizedCommandBundle", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-command-chain-wrong-journal-id", goldenIndex: 0, artifact: "actionPayload", path: "expectedPriorJournal.journalId", replacement: "caller-label.jsonl", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-command-chain-wrong-t1-position", goldenIndex: 0, artifact: "commandRecord", path: "committedJournal.headDigest", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-command-chain-bundle-action-bytes", goldenIndex: 0, artifact: "commandBundle", path: "actionEnvelopeBase64", replacement: "e30=", expectedParity: "rejected" },
+  { name: "mandatory-command-chain-bundle-action-digest", goldenIndex: 0, artifact: "commandBundle", path: "actionEnvelopeSha256", expectedParity: "rejected" },
+  { name: "mandatory-command-chain-bundle-control-bytes", goldenIndex: 0, artifact: "commandBundle", path: "controlRequestBase64", replacement: "e30=", expectedParity: "rejected" },
+  { name: "mandatory-command-chain-bundle-control-digest", goldenIndex: 0, artifact: "commandBundle", path: "controlRequestSha256", expectedParity: "rejected" },
+  { name: "mandatory-command-chain-bundle-witness-bytes", goldenIndex: 0, artifact: "commandBundle", path: "witnessEnvelopeBase64", replacement: "e30=", expectedParity: "rejected" },
+  { name: "mandatory-command-chain-bundle-freshness-digest", goldenIndex: 0, artifact: "commandBundle", path: "freshnessLeaseEnvelopeSha256", expectedParity: "rejected" },
+  { name: "mandatory-command-chain-bundle-result-bytes", goldenIndex: 0, artifact: "commandBundle", path: "receiverResultBase64", replacement: "e30=", expectedParity: "rejected" },
+  { name: "mandatory-command-chain-bundle-result-digest", goldenIndex: 0, artifact: "commandBundle", path: "receiverResultSha256", expectedParity: "rejected" },
+  { name: "mandatory-command-chain-bundle-self-digest", goldenIndex: 0, artifact: "commandBundle", path: "commandBundleSha256", replacement: "f".repeat(64), expectedParity: "rejected" },
+  { name: "mandatory-command-chain-bundle-future-position", goldenIndex: 0, artifact: "commandBundle", path: "committedJournal", replacement: {}, expectedParity: "rejected" },
+  { name: "mandatory-command-chain-v1-record", goldenIndex: 0, artifact: "v1CommandRecord", expectedParity: "rejected" },
+  { name: "mandatory-command-chain-record-bundle-digest", goldenIndex: 0, artifact: "commandRecord", path: "commandBundleSha256", expectedParity: "rejected" },
+  { name: "mandatory-command-chain-bundle-total-size-cap", goldenIndex: 0, artifact: "oversizedCommandBundle", expectedParity: "rejected" },
+  { name: "mandatory-command-chain-wrong-journal-id", goldenIndex: 0, artifact: "actionPayload", path: "expectedPriorJournal.journalId", replacement: "caller-label.jsonl", expectedParity: "rejected" },
+  { name: "mandatory-command-chain-wrong-t1-position", goldenIndex: 0, artifact: "commandRecord", path: "committedJournal.headDigest", expectedParity: "rejected" },
 ];
 
 function replaceRawNumber(bytes: Buffer, field: string, lexeme: string): Buffer {
@@ -334,7 +334,6 @@ for (const [formIndex, replacement] of malformedU64Decimals.entries()) {
       path,
       replacement,
       expectedParity: "rejected",
-      expectedProduction: "rejected",
     });
   }
 }
@@ -350,21 +349,20 @@ for (const [lexemeIndex, lexeme] of rawNumberLexemes.entries()) {
       replacement: lexeme,
       mutatedSha256: digest(rawNumberMutationBytes(artifact, lexeme)),
       expectedParity: "rejected",
-      expectedProduction: "rejected",
     });
   }
 }
 
 interface ClientDeathFixture {
   name: string;
-  priorState: "Armed" | "Held" | "DeliveryStarted";
+  priorState: "Armed" | "Held" | "ReleaseAuthorized" | "DeliveryStarted";
   deathEnvelopeBase64: string;
   freshnessLeaseEnvelopeBase64: string;
   deathProofBase64: string;
   deathSigningPreimageSha256: string;
 }
 
-function clientDeathFixture(name: string, state: "Armed" | "Held" | "DeliveryStarted", attemptOrdinal: number): ClientDeathFixture {
+function clientDeathFixture(name: string, state: "Armed" | "Held" | "ReleaseAuthorized" | "DeliveryStarted", attemptOrdinal: number): ClientDeathFixture {
   const command = record(goldens[state === "Armed" ? 0 : 1], "death source golden");
   const action = decodePayload(decode(command.actionEnvelopeBase64));
   const freshnessBytes = decode(command.freshnessLeaseEnvelopeBase64);
@@ -372,7 +370,9 @@ function clientDeathFixture(name: string, state: "Armed" | "Held" | "DeliverySta
     ? structuredClone(record(decodePayload(decode(command.attestationEnvelopeBase64)).committedJournal, "Arm committed journal"))
     : state === "Held"
       ? structuredClone(record(attemptOneDeathPriorJournal, "attempt-1 pre-death position"))
-      : structuredClone(record(action.expectedPriorJournal, "release prior journal"));
+      : state === "ReleaseAuthorized"
+        ? structuredClone(record(decodePayload(decode(command.attestationEnvelopeBase64)).committedJournal, "ReleaseAuthorized journal"))
+        : structuredClone(record(action.expectedPriorJournal, "release prior journal"));
   expectedPriorJournal.episodeState = state;
   if (state === "DeliveryStarted") {
     expectedPriorJournal.sequence = 102;
@@ -384,7 +384,7 @@ function clientDeathFixture(name: string, state: "Armed" | "Held" | "DeliverySta
   }
   const client = state === "Armed"
     ? structuredClone(record(firstArmSpec.boundClient, "Arm-bound client"))
-    : boundClient(state === "Held" ? 21 : 22);
+    : boundClient(state === "Held" || state === "ReleaseAuthorized" ? 21 : 22);
   const attemptIdentity = state === "Armed" ? null : `provider-attempt-${attemptOrdinal}`;
   const handlerIdentity = state === "Armed" ? null : `held-handler-${attemptOrdinal}`;
   const providerRequestIdentitySha256 = state === "Armed" ? null : action.providerRequestIdentitySha256;
@@ -456,6 +456,7 @@ const clientDeaths = [
   clientDeathFixture("armed-before-attempt", "Armed", 0),
   clientDeathFixture("held-attempt-1", "Held", 1),
   clientDeathFixture("delivery-started-attempt", "DeliveryStarted", 2),
+  clientDeathFixture("release-authorized-attempt-1", "ReleaseAuthorized", 1),
 ];
 
 interface ClientReplacementFixture {
@@ -467,14 +468,29 @@ interface ClientReplacementFixture {
   replacementSigningPreimageSha256: string;
 }
 
-function clientReplacementFixture(): ClientReplacementFixture {
+function clientReplacementFixture(chronology: "death-before-release" | "death-after-release"): ClientReplacementFixture {
   const release = record(goldens[1], "release golden");
   const action = decodePayload(decode(release.actionEnvelopeBase64));
   const releaseAttestation = decodePayload(decode(release.attestationEnvelopeBase64));
-  const expectedPriorJournal = structuredClone(record(releaseAttestation.committedJournal, "ReleaseAuthorized journal"));
-  const oldDeath = clientDeaths[1]!;
+  const oldDeath = clientDeaths[chronology === "death-before-release" ? 1 : 3]!;
   const oldDeathBytes = decode(oldDeath.deathEnvelopeBase64);
   const oldDeathPayload = decodePayload(oldDeathBytes);
+  const oldDeathExpectedPrior = structuredClone(record(oldDeathPayload.expectedPriorJournal, "old death expected prior"));
+  const oldDeathCommittedJournal = chronology === "death-before-release"
+    ? structuredClone(record(action.expectedPriorJournal, "Held death committed journal"))
+    : {
+        ...structuredClone(oldDeathExpectedPrior),
+        sequence: Number(oldDeathExpectedPrior.sequence) + 1,
+        startOffset: String(oldDeathExpectedPrior.endOffset),
+        endOffset: String(BigInt(String(oldDeathExpectedPrior.endOffset)) + 144n),
+        framedLength: 144,
+        frameDigest: "a".repeat(64),
+        headDigest: "b".repeat(64),
+        episodeState: "ReleaseAuthorized",
+      };
+  const expectedPriorJournal = chronology === "death-before-release"
+    ? structuredClone(record(releaseAttestation.committedJournal, "post-death ReleaseAuthorized journal"))
+    : structuredClone(oldDeathCommittedJournal);
   const oldBoundClient = structuredClone(record(oldDeathPayload.boundClient, "old bound client"));
   const newBoundClient = boundClient(22, String(oldBoundClient.clientBindingId));
   const actionWitness = record(action.witness, "action witness");
@@ -496,6 +512,7 @@ function clientReplacementFixture(): ClientReplacementFixture {
     oldBoundClient,
     oldClientDeathEnvelopeSha256: digest(oldDeathBytes),
     oldClientDeathProofSha256: oldDeathPayload.deathProofSha256,
+    oldDeathCommittedJournal,
     clientBindingId: oldBoundClient.clientBindingId,
     replacementAttemptOrdinal: 2,
     newAttemptIdentity: "provider-attempt-2",
@@ -514,7 +531,7 @@ function clientReplacementFixture(): ClientReplacementFixture {
   };
   const replacementBytes = signPayload("aimock-client-replacement", payload, "witness");
   return {
-    name: "release-authorized-attempt-2",
+    name: chronology,
     replacementEnvelopeBase64: encode(replacementBytes),
     oldClientDeathEnvelopeBase64: oldDeath.deathEnvelopeBase64,
     oldClientDeathFreshnessLeaseEnvelopeBase64: oldDeath.freshnessLeaseEnvelopeBase64,
@@ -523,8 +540,12 @@ function clientReplacementFixture(): ClientReplacementFixture {
   };
 }
 
-const clientReplacements = [clientReplacementFixture()];
+const clientReplacements = [
+  clientReplacementFixture("death-before-release"),
+  clientReplacementFixture("death-after-release"),
+];
 const firstReplacementPayload = decodePayload(decode(clientReplacements[0]!.replacementEnvelopeBase64));
+const secondReplacementPayload = decodePayload(decode(clientReplacements[1]!.replacementEnvelopeBase64));
 
 interface GeneratedAdverse {
   name: string;
@@ -534,7 +555,6 @@ interface GeneratedAdverse {
   replacement?: unknown;
   mutatedSha256?: string;
   expectedParity: "accepted" | "rejected";
-  expectedProduction: "accepted" | "rejected";
 }
 
 const deathAdverse: GeneratedAdverse[] = [
@@ -583,24 +603,24 @@ const deathAdverse: GeneratedAdverse[] = [
   ["storage-generation", "generations.storageGeneration"],
   ["generation", "generations.receiverGeneration"],
   ["revocation", "generations.revocationEpoch"],
-] .map(([name, path]) => ({ name: `mandatory-client-death-${name}`, goldenIndex: 0, artifact: "deathPayload", path, expectedParity: "rejected", expectedProduction: "rejected" }));
+] .map(([name, path]) => ({ name: `mandatory-client-death-${name}`, goldenIndex: 0, artifact: "deathPayload", path, expectedParity: "rejected" }));
 deathAdverse.push(
-  { name: "mandatory-client-death-forbidden-executable-path", goldenIndex: 0, artifact: "deathPayload", path: "boundClient.processIdentity.executable", replacement: "/non-authoritative/path", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-client-death-armed-nonzero-attempt", goldenIndex: 0, artifact: "deathPayload", path: "attemptOrdinal", replacement: 1, expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-client-death-armed-attempt-identity", goldenIndex: 0, artifact: "deathPayload", path: "attemptIdentity", replacement: "forbidden-attempt", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-client-death-armed-handler-identity", goldenIndex: 0, artifact: "deathPayload", path: "handlerIdentity", replacement: "forbidden-handler", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-client-death-armed-provider", goldenIndex: 0, artifact: "deathPayload", path: "providerRequestIdentitySha256", replacement: "f".repeat(64), expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-client-death-held-zero-attempt", goldenIndex: 1, artifact: "deathPayload", path: "attemptOrdinal", replacement: 0, expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-client-death-held-null-attempt", goldenIndex: 1, artifact: "deathPayload", path: "attemptIdentity", replacement: null, expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-client-death-held-null-handler", goldenIndex: 1, artifact: "deathPayload", path: "handlerIdentity", replacement: null, expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-client-death-held-null-provider", goldenIndex: 1, artifact: "deathPayload", path: "providerRequestIdentitySha256", replacement: null, expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-client-death-proof-bytes", goldenIndex: 0, artifact: "deathProofBytes", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-client-death-size-cap", goldenIndex: 0, artifact: "oversizedDeathProof", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-client-death-wrong-role", goldenIndex: 0, artifact: "wrongDeathSigner", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-client-death-wrapper", goldenIndex: 0, artifact: "deathWrapper", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-client-death-missing-attempt", goldenIndex: 0, artifact: "removeDeathPayload", path: "attemptIdentity", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-client-death-unknown-field", goldenIndex: 0, artifact: "deathPayload", path: "unknownAuthority", replacement: "forbidden", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-client-death-null-provider", goldenIndex: 1, artifact: "nullDeathProvider", expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-client-death-forbidden-executable-path", goldenIndex: 0, artifact: "deathPayload", path: "boundClient.processIdentity.executable", replacement: "/non-authoritative/path", expectedParity: "rejected" },
+  { name: "mandatory-client-death-armed-nonzero-attempt", goldenIndex: 0, artifact: "deathPayload", path: "attemptOrdinal", replacement: 1, expectedParity: "rejected" },
+  { name: "mandatory-client-death-armed-attempt-identity", goldenIndex: 0, artifact: "deathPayload", path: "attemptIdentity", replacement: "forbidden-attempt", expectedParity: "rejected" },
+  { name: "mandatory-client-death-armed-handler-identity", goldenIndex: 0, artifact: "deathPayload", path: "handlerIdentity", replacement: "forbidden-handler", expectedParity: "rejected" },
+  { name: "mandatory-client-death-armed-provider", goldenIndex: 0, artifact: "deathPayload", path: "providerRequestIdentitySha256", replacement: "f".repeat(64), expectedParity: "rejected" },
+  { name: "mandatory-client-death-held-zero-attempt", goldenIndex: 1, artifact: "deathPayload", path: "attemptOrdinal", replacement: 0, expectedParity: "rejected" },
+  { name: "mandatory-client-death-held-null-attempt", goldenIndex: 1, artifact: "deathPayload", path: "attemptIdentity", replacement: null, expectedParity: "rejected" },
+  { name: "mandatory-client-death-held-null-handler", goldenIndex: 1, artifact: "deathPayload", path: "handlerIdentity", replacement: null, expectedParity: "rejected" },
+  { name: "mandatory-client-death-held-null-provider", goldenIndex: 1, artifact: "deathPayload", path: "providerRequestIdentitySha256", replacement: null, expectedParity: "rejected" },
+  { name: "mandatory-client-death-proof-bytes", goldenIndex: 0, artifact: "deathProofBytes", expectedParity: "rejected" },
+  { name: "mandatory-client-death-size-cap", goldenIndex: 0, artifact: "oversizedDeathProof", expectedParity: "rejected" },
+  { name: "mandatory-client-death-wrong-role", goldenIndex: 0, artifact: "wrongDeathSigner", expectedParity: "rejected" },
+  { name: "mandatory-client-death-wrapper", goldenIndex: 0, artifact: "deathWrapper", expectedParity: "rejected" },
+  { name: "mandatory-client-death-missing-attempt", goldenIndex: 0, artifact: "removeDeathPayload", path: "attemptIdentity", expectedParity: "rejected" },
+  { name: "mandatory-client-death-unknown-field", goldenIndex: 0, artifact: "deathPayload", path: "unknownAuthority", replacement: "forbidden", expectedParity: "rejected" },
+  { name: "mandatory-client-death-null-provider", goldenIndex: 1, artifact: "nullDeathProvider", expectedParity: "rejected" },
 );
 
 for (const [lexemeIndex, lexeme] of rawNumberLexemes.entries()) {
@@ -611,7 +631,6 @@ for (const [lexemeIndex, lexeme] of rawNumberLexemes.entries()) {
     replacement: lexeme,
     mutatedSha256: digest(replaceRawNumber(decode(clientDeaths[0]!.deathProofBase64), "attemptOrdinal", lexeme)),
     expectedParity: "rejected",
-    expectedProduction: "rejected",
   });
 }
 
@@ -642,7 +661,7 @@ const replacementAdverse: GeneratedAdverse[] = [
   ["fence", "executorFence.fenceSha256"],
   ["generation", "generations.receiverGeneration"],
   ["revocation", "generations.revocationEpoch"],
-].map(([name, path]) => ({ name: `mandatory-client-replacement-${name}`, goldenIndex: 0, artifact: "replacementPayload", path, expectedParity: "rejected", expectedProduction: "rejected" }));
+].map(([name, path]) => ({ name: `mandatory-client-replacement-${name}`, goldenIndex: 0, artifact: "replacementPayload", path, expectedParity: "rejected" }));
 for (const [lexemeIndex, lexeme] of rawNumberLexemes.entries()) {
   replacementAdverse.push({
     name: `mandatory-client-replacement-linked-proof-number-${lexemeIndex}`,
@@ -651,7 +670,6 @@ for (const [lexemeIndex, lexeme] of rawNumberLexemes.entries()) {
     replacement: lexeme,
     mutatedSha256: digest(replaceRawNumber(decode(clientDeaths[1]!.deathProofBase64), "attemptOrdinal", lexeme)),
     expectedParity: "rejected",
-    expectedProduction: "rejected",
   });
 }
 
@@ -665,10 +683,20 @@ for (const vector of replacementAdverse) {
   ].includes(vector.name)) vector.artifact = "replacementPayloadUnsignedMutation";
 }
 replacementAdverse.push(
-  { name: "mandatory-client-replacement-new-incarnation-reused", goldenIndex: 0, artifact: "replacementPayload", path: "newBoundClient.clientIncarnation", replacement: record(firstReplacementPayload.oldBoundClient, "old client").clientIncarnation, expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-client-replacement-new-process-reused", goldenIndex: 0, artifact: "replacementPayload", path: "newBoundClient.processIdentity", replacement: record(record(firstReplacementPayload.oldBoundClient, "old client").processIdentity, "old process"), expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-client-replacement-nonce", goldenIndex: 0, artifact: "replacementPayload", path: "nonce", replacement: "forbidden", expectedParity: "rejected", expectedProduction: "rejected" },
-  { name: "mandatory-client-replacement-command-ordinal", goldenIndex: 0, artifact: "replacementPayload", path: "commandOrdinal", replacement: 1, expectedParity: "rejected", expectedProduction: "rejected" },
+  { name: "mandatory-client-replacement-before-death-sequence-gap", goldenIndex: 0, artifact: "replacementPayload", path: "oldDeathCommittedJournal.sequence", expectedParity: "rejected" },
+  { name: "mandatory-client-replacement-before-death-offset-gap", goldenIndex: 0, artifact: "replacementPayload", path: "oldDeathCommittedJournal.startOffset", expectedParity: "rejected" },
+  { name: "mandatory-client-replacement-before-death-wrong-end", goldenIndex: 0, artifact: "replacementPayload", path: "oldDeathCommittedJournal.endOffset", expectedParity: "rejected" },
+  { name: "mandatory-client-replacement-before-death-wrong-state", goldenIndex: 0, artifact: "replacementPayload", path: "oldDeathCommittedJournal.episodeState", replacement: "ReleaseAuthorized", expectedParity: "rejected" },
+  { name: "mandatory-client-replacement-before-preappend-substitution", goldenIndex: 0, artifact: "replacementPayload", path: "oldDeathCommittedJournal", replacement: record(decodePayload(decode(clientReplacements[0]!.oldClientDeathEnvelopeBase64)).expectedPriorJournal, "before-release death prior"), expectedParity: "rejected" },
+  { name: "mandatory-client-replacement-before-held-without-release", goldenIndex: 0, artifact: "replacementPayload", path: "expectedPriorJournal", replacement: record(firstReplacementPayload.oldDeathCommittedJournal, "Held death committed"), expectedParity: "rejected" },
+  { name: "mandatory-client-replacement-before-swapped-committed", goldenIndex: 0, artifact: "replacementPayload", path: "oldDeathCommittedJournal", replacement: record(firstReplacementPayload.expectedPriorJournal, "ReleaseAuthorized current cut"), expectedParity: "rejected" },
+  { name: "mandatory-client-replacement-after-preappend-substitution", goldenIndex: 1, artifact: "replacementPayload", path: "oldDeathCommittedJournal", replacement: record(decodePayload(decode(clientReplacements[1]!.oldClientDeathEnvelopeBase64)).expectedPriorJournal, "after-release death prior"), expectedParity: "rejected" },
+  { name: "mandatory-client-replacement-after-extra-release-gap", goldenIndex: 1, artifact: "replacementPayload", path: "expectedPriorJournal.sequence", expectedParity: "rejected" },
+  { name: "mandatory-client-replacement-after-wrong-current-cut", goldenIndex: 1, artifact: "replacementPayload", path: "expectedPriorJournal.headDigest", expectedParity: "rejected" },
+  { name: "mandatory-client-replacement-new-incarnation-reused", goldenIndex: 0, artifact: "replacementPayload", path: "newBoundClient.clientIncarnation", replacement: record(firstReplacementPayload.oldBoundClient, "old client").clientIncarnation, expectedParity: "rejected" },
+  { name: "mandatory-client-replacement-new-process-reused", goldenIndex: 0, artifact: "replacementPayload", path: "newBoundClient.processIdentity", replacement: record(record(firstReplacementPayload.oldBoundClient, "old client").processIdentity, "old process"), expectedParity: "rejected" },
+  { name: "mandatory-client-replacement-nonce", goldenIndex: 0, artifact: "replacementPayload", path: "nonce", replacement: "forbidden", expectedParity: "rejected" },
+  { name: "mandatory-client-replacement-command-ordinal", goldenIndex: 0, artifact: "replacementPayload", path: "commandOrdinal", replacement: 1, expectedParity: "rejected" },
 );
 
 const keyring = record(fixture.keyring, "fixture keyring");
@@ -688,22 +716,20 @@ keyring[keyIds.witnessOther] = {
   witnessValidityEpoch: 18,
 };
 
-const removedNoOpProductionArtifacts = new Set([
-  "expiredCurrentFreshness",
-  "callerKeyringCannotMint",
-  "exactDuplicateNoAppend",
-  "staleLocalFreshnessPosition",
-  "wrongOpaqueReceiverContext",
-  "wrongCommittedAppendCapability",
-]);
 const priorAdverse = (fixture.adverse as Array<Record<string, unknown>>).filter((vector) => {
   const name = String(vector.name);
-  const artifact = String(vector.artifact);
-  return !removedNoOpProductionArtifacts.has(artifact) && !name.startsWith("mandatory-arm-") && !name.startsWith("mandatory-command-chain-") && !name.startsWith("mandatory-embedded-number-") && !name.startsWith("mandatory-position-u64-") && name !== "mandatory-release-nonnull-spec" && name !== "mandatory-control-request-total-size-cap";
+  return !name.startsWith("mandatory-arm-") && !name.startsWith("mandatory-command-chain-") && !name.startsWith("mandatory-embedded-number-") && !name.startsWith("mandatory-position-u64-") && name !== "mandatory-release-nonnull-spec" && name !== "mandatory-control-request-total-size-cap";
 });
 const utf16OrderingBytes = canonicalBytes({ "\uE000": 1, "😀": 2 });
+const embeddedStringVectors = [
+  { name: "lone-high-surrogate", bytes: Buffer.from(String.raw`{"value":"\uD800"}`), expected: "rejected", errorKind: "high" },
+  { name: "lone-low-surrogate", bytes: Buffer.from(String.raw`{"value":"\uDC00"}`), expected: "rejected", errorKind: "low" },
+  { name: "broken-surrogate-pair", bytes: Buffer.from(String.raw`{"value":"\uD800\u0041"}`), expected: "rejected", errorKind: "high" },
+  { name: "valid-surrogate-pair", bytes: Buffer.from(String.raw`{"value":"\uD83D\uDE00"}`), expected: "accepted", errorKind: null },
+  { name: "escaped-surrogate-literal", bytes: Buffer.from(String.raw`{"value":"\\uD800"}`), expected: "accepted", errorKind: null },
+].map(({ bytes, ...vector }) => ({ ...vector, bytesBase64: encode(bytes), sha256: digest(bytes) }));
 const output = {
-  schemaVersion: "chaos.aimock-authority-corpus/v6",
+  schemaVersion: "chaos.aimock-authority-corpus/v7",
   keyring,
   goldens,
   adverse: [...priorAdverse, ...mandatoryArmAdverse, ...mandatoryCommandChainAdverse],
@@ -711,6 +737,7 @@ const output = {
   clientDeathAdverse: deathAdverse,
   clientReplacements,
   clientReplacementAdverse: replacementAdverse,
+  embeddedStringVectors,
   embeddedCanonicalVectors: [{
     name: "utf16-non-bmp-key-order",
     bytesBase64: encode(utf16OrderingBytes),

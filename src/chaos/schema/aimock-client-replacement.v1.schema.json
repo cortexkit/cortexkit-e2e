@@ -23,6 +23,7 @@
     "oldBoundClient",
     "oldClientDeathEnvelopeSha256",
     "oldClientDeathProofSha256",
+    "oldDeathCommittedJournal",
     "clientBindingId",
     "replacementAttemptOrdinal",
     "newAttemptIdentity",
@@ -83,6 +84,10 @@
     },
     "oldClientDeathProofSha256": {
       "$ref": "#/definitions/sha256"
+    },
+    "oldDeathCommittedJournal": {
+      "$ref": "#/definitions/deathJournalPosition",
+      "$comment": "Exact fsynced same-state death-closure episode frame, never the death envelope's pre-append expectedPriorJournal."
     },
     "clientBindingId": {
       "$ref": "#/definitions/identity"
