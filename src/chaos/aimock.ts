@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join, relative } from "node:path";
 
 import { LLMock } from "@copilotkit/aimock";
@@ -7,8 +7,10 @@ import { LLMock } from "@copilotkit/aimock";
 import {
   canonicalJson,
   DurableJournal,
+  DurableJournalCorruptionError,
   sha256,
   writeDurableBytes,
+  writeDurableJson,
   type JournalRecord,
   type JsonRecord,
 } from "./durable.js";
@@ -110,10 +112,185 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   return { promise, resolve };
 }
 
-async function readBody(request: IncomingMessage): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  return Buffer.concat(chunks);
+/** Reviewed network limits bound memory and the wall-clock time spent on hostile peers. */
+export const AIMOCK_MAX_REQUEST_BODY_BYTES = 1024 * 1024;
+export const AIMOCK_REQUEST_BODY_DEADLINE_MS = 10_000;
+export const AIMOCK_MAX_UPSTREAM_RESPONSE_BYTES = 4 * 1024 * 1024;
+export const AIMOCK_UPSTREAM_DEADLINE_MS = 15_000;
+export const AIMOCK_PROVIDER_PATH = "/v1/chat/completions";
+
+export type ChaosAimockFetch = (
+  input: string | URL | Request,
+  init?: RequestInit,
+) => Promise<Response>;
+
+export interface ChaosAimockOptions {
+  requestBodyMaxBytes?: number;
+  requestBodyDeadlineMs?: number;
+  upstreamResponseMaxBytes?: number;
+  upstreamDeadlineMs?: number;
+  fetchImpl?: ChaosAimockFetch;
+}
+
+interface ResolvedAimockOptions {
+  requestBodyMaxBytes: number;
+  requestBodyDeadlineMs: number;
+  upstreamResponseMaxBytes: number;
+  upstreamDeadlineMs: number;
+  fetchImpl: ChaosAimockFetch;
+}
+
+interface UpstreamReader {
+  read(): Promise<{ done: true; value?: undefined } | { done: false; value: Uint8Array }>;
+  cancel(reason?: unknown): Promise<void>;
+}
+
+class AimockHttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+    this.name = "AimockHttpError";
+  }
+}
+
+class UpstreamBodyError extends Error {
+  constructor(readonly reason: "timeout" | "oversized" | "client-closed", message: string) {
+    super(message);
+    this.name = "UpstreamBodyError";
+  }
+}
+
+export class ChaosAimockStartupError extends Error {
+  constructor(
+    message: string,
+    readonly quarantinePath: string,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = "ChaosAimockStartupError";
+  }
+}
+
+function positiveOption(value: number | undefined, fallback: number, label: string): number {
+  const selected = value ?? fallback;
+  if (!Number.isSafeInteger(selected) || selected <= 0) throw new Error(`${label} must be a positive safe integer`);
+  return selected;
+}
+
+function resolveOptions(options: ChaosAimockOptions): ResolvedAimockOptions {
+  return {
+    requestBodyMaxBytes: positiveOption(
+      options.requestBodyMaxBytes,
+      AIMOCK_MAX_REQUEST_BODY_BYTES,
+      "requestBodyMaxBytes",
+    ),
+    requestBodyDeadlineMs: positiveOption(
+      options.requestBodyDeadlineMs,
+      AIMOCK_REQUEST_BODY_DEADLINE_MS,
+      "requestBodyDeadlineMs",
+    ),
+    upstreamResponseMaxBytes: positiveOption(
+      options.upstreamResponseMaxBytes,
+      AIMOCK_MAX_UPSTREAM_RESPONSE_BYTES,
+      "upstreamResponseMaxBytes",
+    ),
+    upstreamDeadlineMs: positiveOption(options.upstreamDeadlineMs, AIMOCK_UPSTREAM_DEADLINE_MS, "upstreamDeadlineMs"),
+    fetchImpl: options.fetchImpl ?? fetch,
+  };
+}
+
+function readBody(request: IncomingMessage, maxBytes: number, deadlineMs: number): Promise<Buffer> {
+  const declaredLength = request.headers["content-length"];
+  if (typeof declaredLength === "string" && /^\d+$/.test(declaredLength) && BigInt(declaredLength) > BigInt(maxBytes)) {
+    request.pause();
+    return Promise.reject(new AimockHttpError(413, `request body exceeds ${maxBytes} bytes`));
+  }
+
+  return new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      request.off("data", onData);
+      request.off("end", onEnd);
+      request.off("aborted", onAborted);
+      request.off("error", onError);
+      request.off("close", onClose);
+    };
+    const fail = (error: Error): void => {
+      if (settled) return;
+      settled = true;
+      request.pause();
+      cleanup();
+      request.once("error", () => undefined);
+      reject(error);
+    };
+    const onData = (chunk: Buffer | string): void => {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += bytes.byteLength;
+      if (total > maxBytes) {
+        fail(new AimockHttpError(413, `request body exceeds ${maxBytes} bytes`));
+        return;
+      }
+      chunks.push(bytes);
+    };
+    const onEnd = (): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(Buffer.concat(chunks, total));
+    };
+    const onAborted = (): void => fail(new AimockHttpError(400, "request body was aborted"));
+    const onError = (error: Error): void => fail(error);
+    const onClose = (): void => {
+      if (!request.complete) fail(new AimockHttpError(400, "request body closed before completion"));
+    };
+    const timer = setTimeout(
+      () => fail(new AimockHttpError(408, `request body did not complete within ${deadlineMs}ms`)),
+      deadlineMs,
+    );
+    timer.unref();
+    request.on("data", onData);
+    request.once("end", onEnd);
+    request.once("aborted", onAborted);
+    request.once("error", onError);
+    request.once("close", onClose);
+  });
+}
+
+function closeRejectedRequest(request: IncomingMessage, response: ServerResponse, status: number, message: string): void {
+  request.pause();
+  response.once("finish", () => request.socket.end());
+  response.writeHead(status, { "connection": "close", "content-type": "application/json" });
+  response.end(JSON.stringify({ error: message }));
+}
+
+async function writeResponseChunk(response: ServerResponse, bytes: Buffer, signal: AbortSignal): Promise<void> {
+  if (bytes.byteLength === 0) return;
+  if (response.destroyed) throw new UpstreamBodyError("client-closed", "client closed during upstream delivery");
+  if (response.write(bytes)) return;
+  await new Promise<void>((resolve, reject) => {
+    const cleanup = (): void => {
+      response.off("drain", onDrain);
+      response.off("close", onClose);
+      signal.removeEventListener("abort", onAbort);
+    };
+    const onDrain = (): void => {
+      cleanup();
+      resolve();
+    };
+    const onClose = (): void => {
+      cleanup();
+      reject(new UpstreamBodyError("client-closed", "client closed during upstream backpressure"));
+    };
+    const onAbort = (): void => {
+      cleanup();
+      reject(signal.reason instanceof Error ? signal.reason : new Error("upstream deadline expired"));
+    };
+    response.once("drain", onDrain);
+    response.once("close", onClose);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function hasPromptWithoutToolResult(raw: Buffer, marker: string): boolean {
@@ -215,14 +392,22 @@ export class ChaosAimock {
     private readonly specimenRoot: string,
     private readonly serviceRoot: string,
     private readonly promptMarker: string,
+    private readonly options: ResolvedAimockOptions,
     backend: LLMock,
     server: Server,
   ) {
     this.backend = backend;
     this.server = server;
     mkdirSync(serviceRoot, { recursive: true });
-    this.journal = new DurableJournal(join(serviceRoot, "aimock-episodes.jsonl"));
-    this.providerTraffic = new DurableJournal(join(serviceRoot, "provider-traffic.jsonl"));
+    let journal: DurableJournal | undefined;
+    try {
+      journal = new DurableJournal(join(serviceRoot, "aimock-episodes.jsonl"));
+      this.journal = journal;
+      this.providerTraffic = new DurableJournal(join(serviceRoot, "provider-traffic.jsonl"));
+    } catch (error) {
+      journal?.close();
+      throw error;
+    }
   }
 
   get url(): string {
@@ -230,7 +415,13 @@ export class ChaosAimock {
     return this.boundUrl;
   }
 
-  static async start(specimenRoot: string, promptMarker: string, filePath: string): Promise<ChaosAimock> {
+    static async start(
+    specimenRoot: string,
+    promptMarker: string,
+    filePath: string,
+    options: ChaosAimockOptions = {},
+  ): Promise<ChaosAimock> {
+    const resolvedOptions = resolveOptions(options);
     const backend = new LLMock();
     backend.on({ userMessage: promptMarker, hasToolResult: true }, (request) => {
       const toolResult = [...request.messages].reverse().find((message) => message.role === "tool");
@@ -250,22 +441,44 @@ export class ChaosAimock {
     );
     await backend.start();
 
-    let instance: ChaosAimock;
+    let instance: ChaosAimock | undefined;
+    let replayAttempted = false;
+    let replayCompleted = false;
     const server = createServer((request, response) => {
+      if (!instance) {
+        closeRejectedRequest(request, response, 503, "chaos aimock is not ready");
+        return;
+      }
       const task = instance
         .handle(request, response)
         .catch((error) => {
-          instance.journal.append("ProxyError", { error: (error as Error).message });
-          if (!response.headersSent) response.writeHead(502, { "content-type": "application/json" });
-          if (!response.destroyed) response.end(JSON.stringify({ error: "chaos aimock proxy failed" }));
+          const message = error instanceof Error ? error.message : String(error);
+          try {
+            instance?.journal.append("ProxyError", { error: message });
+          } catch {
+            // The original proxy failure remains authoritative if evidence persistence also fails.
+          }
+          if (response.headersSent) {
+            response.destroy(error instanceof Error ? error : undefined);
+            return;
+          }
+          const status = error instanceof AimockHttpError ? error.status : 502;
+          closeRejectedRequest(
+            request,
+            response,
+            status,
+            error instanceof AimockHttpError ? error.message : "chaos aimock proxy failed",
+          );
         })
-        .finally(() => instance.handlerTasks.delete(task));
+        .finally(() => instance?.handlerTasks.delete(task));
       instance.handlerTasks.add(task);
     });
     const serviceRoot = join(specimenRoot, "aimock");
-    instance = new ChaosAimock(specimenRoot, serviceRoot, promptMarker, backend, server);
     try {
+      instance = new ChaosAimock(specimenRoot, serviceRoot, promptMarker, resolvedOptions, backend, server);
+      replayAttempted = true;
       instance.replayJournal();
+      replayCompleted = true;
       await new Promise<void>((resolve, reject) => {
         server.once("error", reject);
         server.listen(0, "127.0.0.1", () => {
@@ -278,9 +491,46 @@ export class ChaosAimock {
       instance.boundUrl = `http://127.0.0.1:${address.port}`;
       return instance;
     } catch (error) {
-      instance.providerTraffic.close();
-      instance.journal.close();
-      await backend.stop();
+      try {
+        if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+      } catch {
+        // Startup still fails closed even if an unbound server cannot be closed cleanly.
+      }
+      try {
+        instance?.providerTraffic.close();
+      } catch {
+        // Preserve the startup failure below.
+      }
+      try {
+        instance?.journal.close();
+      } catch {
+        // Preserve the startup failure below.
+      }
+      try {
+        await backend.stop();
+      } catch {
+        // Preserve the startup failure below.
+      }
+
+      if (error instanceof DurableJournalCorruptionError || (replayAttempted && !replayCompleted)) {
+        mkdirSync(serviceRoot, { recursive: true });
+        const quarantinePath = join(serviceRoot, "startup-quarantine.json");
+        if (!existsSync(quarantinePath)) {
+          writeDurableJson(quarantinePath, {
+            status: "Quarantined",
+            at: new Date().toISOString(),
+            reason: error instanceof Error ? error.message : String(error),
+            journalPath: error instanceof DurableJournalCorruptionError
+              ? relative(specimenRoot, error.journalPath)
+              : relative(specimenRoot, join(serviceRoot, "aimock-episodes.jsonl")),
+          });
+        }
+        throw new ChaosAimockStartupError(
+          `chaos aimock startup quarantined before bind: ${error instanceof Error ? error.message : String(error)}`,
+          quarantinePath,
+          { cause: error },
+        );
+      }
       throw error;
     }
   }
@@ -558,8 +808,17 @@ export class ChaosAimock {
   }
 
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const raw = await readBody(request);
-    const captured = this.captureRequest(raw, request.url ?? "/");
+    if (request.method !== "POST") {
+      closeRejectedRequest(request, response, 405, "only POST is accepted by the chaos provider proxy");
+      return;
+    }
+    if (request.url !== AIMOCK_PROVIDER_PATH) {
+      closeRejectedRequest(request, response, 404, "provider endpoint is not accepted by the chaos proxy");
+      return;
+    }
+
+    const raw = await readBody(request, this.options.requestBodyMaxBytes, this.options.requestBodyDeadlineMs);
+    const captured = this.captureRequest(raw, AIMOCK_PROVIDER_PATH);
     const actionMatch = hasPromptWithoutToolResult(raw, this.promptMarker);
     if (!actionMatch) {
       await this.forward(request, response, raw, undefined, captured);
@@ -609,6 +868,7 @@ export class ChaosAimock {
           requestDigest: episode.requestDigest,
         });
       } else if (episode.state === "DeliveryStarted" && !response.writableFinished) {
+        episode.upstreamAbort?.abort(new UpstreamBodyError("client-closed", "client closed before finish"));
         this.terminal(episode, "DeliveryAmbiguous", { reason: "client closed before finish" });
       }
     });
@@ -622,7 +882,7 @@ export class ChaosAimock {
     await this.forward(request, response, raw, episode, captured);
   }
 
-  private async forward(
+    private async forward(
     request: IncomingMessage,
     response: ServerResponse,
     raw: Buffer,
@@ -630,71 +890,195 @@ export class ChaosAimock {
     capturedRequest: JsonRecord,
   ): Promise<void> {
     const headers = new Headers();
-    for (const [name, value] of Object.entries(request.headers)) {
-      if (value === undefined || name === "host" || name === "content-length") continue;
-      headers.set(name, Array.isArray(value) ? value.join(",") : value);
+    for (const name of ["accept", "content-type"] as const) {
+      const value = request.headers[name];
+      if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(",") : value);
     }
 
-    let upstream: Response;
+    const backendOrigin = new URL(this.backend.url).origin;
+    const upstreamUrl = new URL(AIMOCK_PROVIDER_PATH, backendOrigin);
     const upstreamAbort = new AbortController();
     if (episode) episode.upstreamAbort = upstreamAbort;
+    let reader: UpstreamReader | undefined;
+    const onClientClose = (): void => {
+      if (response.writableFinished) return;
+      const error = new UpstreamBodyError("client-closed", "client closed before upstream delivery completed");
+      upstreamAbort.abort(error);
+      void reader?.cancel(error).catch(() => undefined);
+    };
+    response.once("close", onClientClose);
+    const timeoutError = new UpstreamBodyError(
+      "timeout",
+      `upstream did not complete within ${this.options.upstreamDeadlineMs}ms`,
+    );
+    const deadline = setTimeout(() => {
+      upstreamAbort.abort(timeoutError);
+      void reader?.cancel(timeoutError).catch(() => undefined);
+    }, this.options.upstreamDeadlineMs);
+    deadline.unref();
+
+    let upstream: Response;
     try {
-      upstream = await fetch(new URL(request.url ?? "/", this.backend.url), {
-        method: request.method ?? "POST",
+      upstream = await this.options.fetchImpl(upstreamUrl, {
+        method: "POST",
         headers,
-        body: raw.byteLength === 0 ? undefined : raw.toString("utf8"),
+        body: raw.byteLength === 0 ? undefined : raw,
         signal: upstreamAbort.signal,
       });
     } catch (error) {
+      clearTimeout(deadline);
+      response.off("close", onClientClose);
       if (episode && TERMINAL_STATES.has(episode.state)) return;
-      if (episode) this.terminal(episode, "DeliveryFailedBeforeStart", { error: (error as Error).message });
+      const failure = upstreamAbort.signal.reason instanceof Error ? upstreamAbort.signal.reason : error;
+      if (episode) this.terminal(episode, "DeliveryFailedBeforeStart", { error: (failure as Error).message });
       this.providerTraffic.append("UpstreamFailedBeforeStart", {
         request: capturedRequest,
-        error: (error as Error).message,
+        error: (failure as Error).message,
       });
-      throw error;
+      if (!response.destroyed && !response.headersSent) {
+        response.writeHead(502, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: "chaos aimock upstream failed before delivery" }));
+      }
+      return;
     }
 
-    if (episode && TERMINAL_STATES.has(episode.state)) return;
+    if (episode && TERMINAL_STATES.has(episode.state)) {
+      clearTimeout(deadline);
+      response.off("close", onClientClose);
+      await upstream.body?.cancel().catch(() => undefined);
+      return;
+    }
+
+    const declaredLength = upstream.headers.get("content-length");
+    if (
+      declaredLength !== null &&
+      /^\d+$/.test(declaredLength) &&
+      BigInt(declaredLength) > BigInt(this.options.upstreamResponseMaxBytes)
+    ) {
+      const error = new UpstreamBodyError(
+        "oversized",
+        `upstream response exceeds ${this.options.upstreamResponseMaxBytes} bytes`,
+      );
+      clearTimeout(deadline);
+      response.off("close", onClientClose);
+      upstreamAbort.abort(error);
+      await upstream.body?.cancel(error).catch(() => undefined);
+      const partial = this.captureResponse(Buffer.alloc(0), upstream.status, "oversized-before-delivery");
+      this.providerTraffic.append("UpstreamFailedBeforeStart", {
+        request: capturedRequest,
+        response: partial,
+        error: error.message,
+      });
+      if (episode) this.terminal(episode, "DeliveryFailedBeforeStart", { response: partial, error: error.message });
+      if (!response.destroyed && !response.headersSent) {
+        response.writeHead(502, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: "chaos aimock upstream response was oversized" }));
+      }
+      return;
+    }
+
     if (episode) this.transition(episode, "DeliveryStarted", { status: upstream.status });
     const responseHeaders: Record<string, string> = {};
+    const strippedResponseHeaders = new Set([
+      "connection",
+      "keep-alive",
+      "proxy-authenticate",
+      "proxy-authorization",
+      "set-cookie",
+      "te",
+      "trailer",
+      "transfer-encoding",
+      "upgrade",
+      "content-length",
+    ]);
     upstream.headers.forEach((value, name) => {
-      if (name !== "connection" && name !== "transfer-encoding" && name !== "content-length") {
-        responseHeaders[name] = value;
-      }
+      if (!strippedResponseHeaders.has(name.toLowerCase())) responseHeaders[name] = value;
     });
-    response.writeHead(upstream.status, responseHeaders);
 
     const finished = new Promise<"finish" | "close">((resolve) => {
       response.once("finish", () => resolve("finish"));
       response.once("close", () => resolve(response.writableFinished ? "finish" : "close"));
     });
+    response.writeHead(upstream.status, responseHeaders);
+
+    let rejectDeadline!: () => void;
+    const deadlineReached = new Promise<never>((_, reject) => {
+      rejectDeadline = () => {
+        reject(upstreamAbort.signal.reason instanceof Error ? upstreamAbort.signal.reason : timeoutError);
+      };
+      if (upstreamAbort.signal.aborted) rejectDeadline();
+      else upstreamAbort.signal.addEventListener("abort", rejectDeadline, { once: true });
+    });
+    void deadlineReached.catch(() => undefined);
     const responseChunks: Buffer[] = [];
+    let capturedSize = 0;
+    let result: "finish" | "close";
     try {
       if (upstream.body) {
-        for await (const chunk of upstream.body) {
-          const bytes = Buffer.from(chunk);
-          responseChunks.push(bytes);
-          if (response.destroyed) break;
-          response.write(bytes);
+        const bodyReader: UpstreamReader = upstream.body.getReader();
+        reader = bodyReader;
+        while (true) {
+          const { done, value } = await Promise.race([bodyReader.read(), deadlineReached]);
+          if (done) break;
+          if (upstreamAbort.signal.aborted) {
+            throw upstreamAbort.signal.reason instanceof Error ? upstreamAbort.signal.reason : timeoutError;
+          }
+          const bytes = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+          const remaining = this.options.upstreamResponseMaxBytes - capturedSize;
+          if (bytes.byteLength > remaining) {
+            const partial = Buffer.from(bytes.subarray(0, remaining));
+            if (partial.byteLength > 0) {
+              responseChunks.push(partial);
+              capturedSize += partial.byteLength;
+              await writeResponseChunk(response, partial, upstreamAbort.signal);
+            }
+            throw new UpstreamBodyError(
+              "oversized",
+              `upstream response exceeds ${this.options.upstreamResponseMaxBytes} bytes`,
+            );
+          }
+          const retained = Buffer.from(bytes);
+          responseChunks.push(retained);
+          capturedSize += retained.byteLength;
+          await writeResponseChunk(response, retained, upstreamAbort.signal);
         }
       }
-      if (!response.destroyed) response.end();
+      if (upstreamAbort.signal.aborted) {
+        throw upstreamAbort.signal.reason instanceof Error ? upstreamAbort.signal.reason : timeoutError;
+      }
+      if (response.destroyed) {
+        throw new UpstreamBodyError("client-closed", "client closed before upstream body completed");
+      }
+      response.end();
+      result = await Promise.race([finished, deadlineReached]);
+      clearTimeout(deadline);
+      upstreamAbort.signal.removeEventListener("abort", rejectDeadline);
     } catch (error) {
-      const partial = this.captureResponse(Buffer.concat(responseChunks), upstream.status, "ambiguous");
+      clearTimeout(deadline);
+      upstreamAbort.signal.removeEventListener("abort", rejectDeadline);
+      const failure = upstreamAbort.signal.reason instanceof Error
+        ? upstreamAbort.signal.reason
+        : error instanceof Error
+        ? error
+        : new Error(String(error));
+      upstreamAbort.abort(failure);
+      await reader?.cancel(failure).catch(() => undefined);
+      response.off("close", onClientClose);
+      const outcome = failure instanceof UpstreamBodyError ? failure.reason : "upstream-error";
+      const partial = this.captureResponse(Buffer.concat(responseChunks, capturedSize), upstream.status, outcome);
       this.providerTraffic.append("ResponseAmbiguous", {
         request: capturedRequest,
         response: partial,
-        error: (error as Error).message,
+        error: failure.message,
       });
-      if (episode) this.terminal(episode, "DeliveryAmbiguous", { response: partial, error: (error as Error).message });
-      response.destroy();
-      throw error;
+      if (episode) this.terminal(episode, "DeliveryAmbiguous", { response: partial, error: failure.message });
+      if (!response.destroyed) response.destroy(failure);
+      return;
     }
 
-    const result = await finished;
+    response.off("close", onClientClose);
     const capturedResponse = this.captureResponse(
-      Buffer.concat(responseChunks),
+      Buffer.concat(responseChunks, capturedSize),
       upstream.status,
       result === "finish" ? "complete" : "ambiguous",
     );
