@@ -1,0 +1,45 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: chaos-aimock-control
+  labels:
+    app.kubernetes.io/name: chaos-aimock
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    chaos.cortexkit.dev/role: chaos-aimock
+    chaos.cortexkit.dev/network-class: aimock-only
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: chaos-aimock
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    chaos.cortexkit.dev/role: chaos-aimock
+    chaos.cortexkit.dev/security-profile: process-deterministic
+    chaos.cortexkit.dev/network-class: aimock-only
+  ports:
+    - name: control
+      port: 7445
+      targetPort: control
+      protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: chaos-aimock-data
+  labels:
+    app.kubernetes.io/name: chaos-aimock
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    chaos.cortexkit.dev/role: chaos-aimock
+    chaos.cortexkit.dev/network-class: aimock-only
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: chaos-aimock
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    chaos.cortexkit.dev/role: chaos-aimock
+    chaos.cortexkit.dev/security-profile: process-deterministic
+    chaos.cortexkit.dev/network-class: aimock-only
+  ports:
+    - name: data
+      port: 8080
+      targetPort: data
+      protocol: TCP

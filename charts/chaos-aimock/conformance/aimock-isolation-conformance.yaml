@@ -1,0 +1,54 @@
+apiVersion: chaos.cortexkit.dev/v1alpha1
+kind: IsolationConformance
+metadata:
+  name: chaos-aimock-isolation
+spec:
+  subject:
+    chart: chaos-aimock
+    productionSeccompProfile: cortexkit-chaos-aimock-production.json
+    conformancePositiveControlProfile: cortexkit-chaos-aimock-conformance-permissive.json
+  architectures:
+    - linux/amd64
+    - linux/arm64
+  observations:
+    - id: direct-proc-root
+      actor: bun-listener
+      operation: open
+      targets:
+        - /proc/<sidecar-host-pid>/root
+        - /proc/<visible-pid>/fd/*
+      requiredObservation: denied
+    - id: direct-proc-fd
+      actor: bun-listener
+      operation: enumerate
+      target: /proc/<visible-pid>/fd/*
+      requiredObservation: denied
+    - id: cross-uid-signal
+      actor: bun-listener
+      operation: signal
+      target: sidecar
+      requiredObservation: denied
+    - id: cross-uid-ptrace
+      actor: bun-listener
+      operation: ptrace
+      target: sidecar
+      requiredObservation: denied
+    - id: cross-uid-process-vm-read
+      actor: bun-listener
+      operation: process_vm_readv
+      target: sidecar
+      requiredObservation: denied
+    - id: cross-uid-process-vm-write
+      actor: bun-listener
+      operation: process_vm_writev
+      target: sidecar
+      requiredObservation: denied
+    - id: same-uid-positive-control
+      actor: same-uid-dumpable-helper
+      operation: ptrace-and-process-vm
+      target: same-uid-dumpable-helper
+      profile: cortexkit-chaos-aimock-conformance-permissive.json
+      requiredObservation: succeeds
+  resultPolicy:
+    resultSource: enrolled-host-witness
+    results: []

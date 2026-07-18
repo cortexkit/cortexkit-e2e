@@ -1,0 +1,125 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: chaos-aimock-default-deny-ingress
+  labels:
+    app.kubernetes.io/name: chaos-aimock
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    chaos.cortexkit.dev/role: chaos-aimock
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: chaos-aimock-default-deny-egress
+  labels:
+    app.kubernetes.io/name: chaos-aimock
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    chaos.cortexkit.dev/role: chaos-aimock
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: chaos-aimock-admitted-ingress
+  labels:
+    app.kubernetes.io/name: chaos-aimock
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    chaos.cortexkit.dev/role: chaos-aimock
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: chaos-aimock
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      chaos.cortexkit.dev/role: chaos-aimock
+      chaos.cortexkit.dev/security-profile: process-deterministic
+      chaos.cortexkit.dev/network-class: aimock-only
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: chaos-controller
+              chaos.cortexkit.dev/role: controller
+              chaos.cortexkit.dev/security-profile: process-deterministic
+              chaos.cortexkit.dev/network-class: aimock-only
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: chaos-controller
+              chaos.cortexkit.dev/role: controller
+              chaos.cortexkit.dev/security-profile: platform-real
+              chaos.cortexkit.dev/network-class: aimock-only
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: chaos-controller
+              chaos.cortexkit.dev/role: controller
+              chaos.cortexkit.dev/security-profile: process-deterministic
+              chaos.cortexkit.dev/network-class: federation-direct-aimock
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: chaos-controller
+              chaos.cortexkit.dev/role: controller
+              chaos.cortexkit.dev/security-profile: platform-real
+              chaos.cortexkit.dev/network-class: federation-direct-aimock
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: chaos-controller
+              chaos.cortexkit.dev/role: controller
+              chaos.cortexkit.dev/security-profile: process-deterministic
+              chaos.cortexkit.dev/network-class: free-provider-observe
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: chaos-controller
+              chaos.cortexkit.dev/role: controller
+              chaos.cortexkit.dev/security-profile: platform-real
+              chaos.cortexkit.dev/network-class: free-provider-observe
+      ports:
+        - port: 7445
+          protocol: TCP
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cortexkit-stack
+              chaos.cortexkit.dev/role: cortexkit-stack
+              chaos.cortexkit.dev/security-profile: process-deterministic
+              chaos.cortexkit.dev/network-class: aimock-only
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cortexkit-stack
+              chaos.cortexkit.dev/role: cortexkit-stack
+              chaos.cortexkit.dev/security-profile: platform-real
+              chaos.cortexkit.dev/network-class: aimock-only
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cortexkit-stack
+              chaos.cortexkit.dev/role: cortexkit-stack
+              chaos.cortexkit.dev/security-profile: process-deterministic
+              chaos.cortexkit.dev/network-class: federation-direct-aimock
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cortexkit-stack
+              chaos.cortexkit.dev/role: cortexkit-stack
+              chaos.cortexkit.dev/security-profile: platform-real
+              chaos.cortexkit.dev/network-class: federation-direct-aimock
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cortexkit-stack
+              chaos.cortexkit.dev/role: cortexkit-stack
+              chaos.cortexkit.dev/security-profile: process-deterministic
+              chaos.cortexkit.dev/network-class: free-provider-observe
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cortexkit-stack
+              chaos.cortexkit.dev/role: cortexkit-stack
+              chaos.cortexkit.dev/security-profile: platform-real
+              chaos.cortexkit.dev/network-class: free-provider-observe
+      ports:
+        - port: 8080
+          protocol: TCP

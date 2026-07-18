@@ -1,0 +1,192 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-chaos-aimock
+  labels:
+    app.kubernetes.io/name: chaos-aimock
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/part-of: cortexkit-chaos
+    chaos.cortexkit.dev/role: chaos-aimock
+    chaos.cortexkit.dev/security-profile: process-deterministic
+    chaos.cortexkit.dev/network-class: aimock-only
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: chaos-aimock
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      chaos.cortexkit.dev/role: chaos-aimock
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: chaos-aimock
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/part-of: cortexkit-chaos
+        chaos.cortexkit.dev/role: chaos-aimock
+        chaos.cortexkit.dev/security-profile: process-deterministic
+        chaos.cortexkit.dev/network-class: aimock-only
+      annotations:
+        chaos.cortexkit.dev/topology: two-application-containers-plus-authority-run-init
+        chaos.cortexkit.dev/share-process-namespace: "false"
+        chaos.cortexkit.dev/store-owner: "65532:65532"
+        chaos.cortexkit.dev/store-directory-mode: "0750"
+        chaos.cortexkit.dev/store-file-mode: "0640"
+        chaos.cortexkit.dev/authority-run-owner: "65532:65531"
+        chaos.cortexkit.dev/authority-run-directory-mode: "0750"
+        chaos.cortexkit.dev/authority-socket-owner: "65532:65531"
+        chaos.cortexkit.dev/authority-socket-mode: "0660"
+        chaos.cortexkit.dev/readiness-contract: AuthorityReady-and-exact-recovery-receipt
+        chaos.cortexkit.dev/authority-run-init-binary: "cortexkit-authority-run-init@{{ required "artifacts.authorityRunInitDigest is required" .Values.artifacts.authorityRunInitDigest }}"
+    spec:
+      serviceAccountName: {{ .Release.Name }}-chaos-aimock
+      automountServiceAccountToken: false
+      hostNetwork: false
+      hostPID: false
+      hostIPC: false
+      shareProcessNamespace: false
+      terminationGracePeriodSeconds: 30
+      initContainers:
+        - name: authority-run-init
+          image: "{{ required "images.authorityRunInit.repository is required" .Values.images.authorityRunInit.repository }}@{{ required "images.authorityRunInit.digest is required" .Values.images.authorityRunInit.digest }}"
+          imagePullPolicy: IfNotPresent
+          command:
+            - /usr/local/bin/cortexkit-authority-run-init
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - CHOWN
+            seccompProfile:
+              type: Localhost
+              localhostProfile: cortexkit-chaos-aimock-authority-run-init.json
+          volumeMounts:
+            - name: authority-run
+              mountPath: /run/cortexkit/chaos-aimock
+              readOnly: false
+              mountPropagation: None
+      containers:
+        - name: bun-listener
+          image: "{{ required "images.bun.repository is required" .Values.images.bun.repository }}@{{ required "images.bun.digest is required" .Values.images.bun.digest }}"
+          imagePullPolicy: IfNotPresent
+          command:
+            - /usr/local/bin/chaos-aimock-listener
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65531
+            runAsGroup: 65531
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: Localhost
+              localhostProfile: cortexkit-chaos-aimock-production.json
+          ports:
+            - name: control
+              containerPort: 7445
+              protocol: TCP
+            - name: data
+              containerPort: 8080
+              protocol: TCP
+          readinessProbe:
+            exec:
+              command:
+                - /usr/local/bin/chaos-aimock-listener
+                - readiness
+                - /run/cortexkit/chaos-aimock/authority-ready.json
+                - /run/cortexkit/chaos-aimock/recovery-receipt.json
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 3
+          startupProbe:
+            exec:
+              command:
+                - /usr/local/bin/chaos-aimock-listener
+                - readiness
+                - /run/cortexkit/chaos-aimock/authority-ready.json
+                - /run/cortexkit/chaos-aimock/recovery-receipt.json
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 30
+          volumeMounts:
+            - name: authority-run
+              mountPath: /run/cortexkit/chaos-aimock
+              readOnly: true
+              mountPropagation: None
+        - name: authority-sidecar
+          image: "{{ required "images.authority.repository is required" .Values.images.authority.repository }}@{{ required "images.authority.digest is required" .Values.images.authority.digest }}"
+          imagePullPolicy: IfNotPresent
+          command:
+            - /usr/local/bin/chaos-aimock-authority
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: Localhost
+              localhostProfile: cortexkit-chaos-aimock-production.json
+          readinessProbe:
+            exec:
+              command:
+                - /usr/local/bin/chaos-aimock-authority
+                - readiness
+                - /run/cortexkit/chaos-aimock/authority-ready.json
+                - /run/cortexkit/chaos-aimock/recovery-receipt.json
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command:
+                - /usr/local/bin/chaos-aimock-authority
+                - liveness
+                - /run/cortexkit/chaos-aimock/authority-ready.json
+                - /run/cortexkit/chaos-aimock/recovery-receipt.json
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          volumeMounts:
+            - name: authority-run
+              mountPath: /run/cortexkit/chaos-aimock
+              readOnly: false
+              mountPropagation: None
+            - name: aimock-store
+              mountPath: /var/lib/cortexkit/chaos-aimock
+              readOnly: false
+              mountPropagation: None
+            - name: active-campaign
+              mountPath: /var/lib/cortexkit-chaos/active-campaign.json
+              readOnly: true
+              mountPropagation: None
+            - name: runner-authority
+              mountPath: /run/cortexkit-chaos/runner-authority.sock
+              readOnly: true
+              mountPropagation: None
+      volumes:
+        - name: authority-run
+          emptyDir: {}
+        - name: aimock-store
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}-chaos-aimock-store
+        - name: active-campaign
+          hostPath:
+            path: /var/lib/cortexkit-chaos/active-campaign.json
+            type: File
+        - name: runner-authority
+          hostPath:
+            path: /run/cortexkit-chaos/runner-authority.sock
+            type: Socket

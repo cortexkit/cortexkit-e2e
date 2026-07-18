@@ -1,0 +1,7 @@
+apiVersion: v2
+name: chaos-aimock
+description: Production chaos-aimock listener and native authority sidecar
+home: https://github.com/cortexkit/cortexkit-e2e
+type: application
+version: 0.1.0
+appVersion: v3

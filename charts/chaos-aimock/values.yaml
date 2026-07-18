@@ -1,0 +1,12 @@
+images:
+  bun:
+    repository: ""
+    digest: ""
+  authority:
+    repository: ""
+    digest: ""
+  authorityRunInit:
+    repository: ""
+    digest: ""
+artifacts:
+  authorityRunInitDigest: ""

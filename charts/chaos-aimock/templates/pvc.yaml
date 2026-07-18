@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Release.Name }}-chaos-aimock-store
+  labels:
+    app.kubernetes.io/name: chaos-aimock
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    chaos.cortexkit.dev/role: chaos-aimock
+  annotations:
+    chaos.cortexkit.dev/provisioning-contract: sidecar-owned-65532-65532-directory-0750-files-0640
+spec:
+  accessModes:
+    - ReadWriteOnce
+  volumeMode: Filesystem
+  resources:
+    requests:
+      storage: 1Gi
