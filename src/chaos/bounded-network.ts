@@ -71,6 +71,7 @@ export interface FileIdentity {
   readonly mode: number;
   readonly mtimeNs: bigint;
   readonly ctimeNs: bigint;
+  readonly nlink: bigint;
 }
 
 export interface StableFileHandle {
@@ -92,7 +93,7 @@ export interface PublishedFileExpectation {
   readonly mode: number;
 }
 
-function identityFromStats(stats: { dev: bigint; ino: bigint; size: bigint; mode: bigint; mtimeNs: bigint; ctimeNs: bigint }): FileIdentity {
+function identityFromStats(stats: { dev: bigint; ino: bigint; size: bigint; mode: bigint; mtimeNs: bigint; ctimeNs: bigint; nlink: bigint }): FileIdentity {
   return {
     dev: stats.dev,
     ino: stats.ino,
@@ -100,7 +101,17 @@ function identityFromStats(stats: { dev: bigint; ino: bigint; size: bigint; mode
     mode: Number(stats.mode & 0o7777n),
     mtimeNs: stats.mtimeNs,
     ctimeNs: stats.ctimeNs,
+    nlink: stats.nlink,
   };
+}
+
+function samePublicationIdentity(expected: FileIdentity, observed: FileIdentity): boolean {
+  return expected.dev === observed.dev
+    && expected.ino === observed.ino
+    && expected.size === observed.size
+    && expected.mode === observed.mode
+    && expected.mtimeNs === observed.mtimeNs
+    && expected.nlink === observed.nlink;
 }
 
 export function sameFileIdentity(expected: FileIdentity, observed: FileIdentity): boolean {
@@ -109,11 +120,12 @@ export function sameFileIdentity(expected: FileIdentity, observed: FileIdentity)
     && expected.size === observed.size
     && expected.mode === observed.mode
     && expected.mtimeNs === observed.mtimeNs
-    && expected.ctimeNs === observed.ctimeNs;
+    && expected.ctimeNs === observed.ctimeNs
+    && expected.nlink === observed.nlink;
 }
 
 export function assertFileIdentity(expected: FileIdentity, observed: FileIdentity, label: string): void {
-  if (!sameFileIdentity(expected, observed)) throw new Error(`${label} identity changed (device, inode, size, mode, mtime, or ctime)`);
+  if (!sameFileIdentity(expected, observed)) throw new Error(`${label} identity changed (device, inode, size, mode, mtime, ctime, or hard-link count)`);
 }
 
 function pathStats(path: string, label: string): FileIdentity {
@@ -121,7 +133,9 @@ function pathStats(path: string, label: string): FileIdentity {
   const stats = lstatSync(source, { bigint: true });
   if (stats.isSymbolicLink()) throw new Error(`${label} must not be a symlink`);
   if (!stats.isFile()) throw new Error(`${label} must be a regular file`);
-  return identityFromStats(stats);
+  const identity = identityFromStats(stats);
+  if (identity.nlink !== 1n) throw new Error(`${label} must have exactly one hard link`);
+  return identity;
 }
 
 export function assertFilePathIdentity(path: string, expected: FileIdentity, label: string): void {
@@ -157,7 +171,9 @@ export function openStableRegularFile(path: string, label: string, flags = fsCon
   try {
     const stats = fstatSync(descriptor, { bigint: true });
     if (!stats.isFile()) throw new Error(`${label} must be a regular file`);
-    return { path: source, descriptor, identity: identityFromStats(stats) };
+    const identity = identityFromStats(stats);
+    if (identity.nlink !== 1n) throw new Error(`${label} must have exactly one hard link`);
+    return { path: source, descriptor, identity };
   } catch (error) {
     closeSync(descriptor);
     throw error;
@@ -354,16 +370,26 @@ function syncDirectory(path: string): void {
   }
 }
 
-function samePublishedIdentity(expected: FileIdentity, observed: FileIdentity): boolean {
+function stableFileFieldsMatch(expected: FileIdentity, observed: FileIdentity): boolean {
   return expected.dev === observed.dev
     && expected.ino === observed.ino
     && expected.size === observed.size
-    && expected.mode === observed.mode;
+    && expected.mode === observed.mode
+    && expected.mtimeNs === observed.mtimeNs;
+}
+
+function pathStatsAllowHardLinks(path: string, label: string): FileIdentity {
+  const source = resolve(path);
+  const stats = lstatSync(source, { bigint: true });
+  if (stats.isSymbolicLink()) throw new Error(`${label} must not be a symlink`);
+  if (!stats.isFile()) throw new Error(`${label} must be a regular file`);
+  return identityFromStats(stats);
 }
 
 function removePublishedIfStillExpected(path: string, expected: FileIdentity): void {
   try {
-    if (!samePublishedIdentity(expected, pathStats(path, "published AFT output"))) return;
+    const observed = pathStats(path, "published AFT output");
+    if (!stableFileFieldsMatch(expected, observed) || observed.nlink !== 1n) return;
     unlinkSync(path);
   } catch {
     // Do not remove a file that no longer has the identity just checked.
@@ -382,14 +408,14 @@ export function publishExclusiveTemporaryFile(
   let sourceIdentity = source.identity;
   try {
     if (expected !== undefined) {
-      assertFileIdentity(expected.identity, source.identity, "bounded temporary download");
-      if (expected.size !== Number(source.identity.size) || expected.mode !== source.identity.mode) throw new Error("bounded temporary download content identity does not match the reviewed expectation");
+      assertFileIdentity(expected.identity, sourceIdentity, "bounded temporary download");
+      if (expected.size !== Number(sourceIdentity.size) || expected.mode !== sourceIdentity.mode) throw new Error("bounded temporary download content identity does not match the reviewed expectation");
       verifyRegularFileContent(source.path, expected, "bounded temporary download");
-      sourceIdentity = expected.identity;
-    } else if (source.identity.mode !== (mode & 0o7777)) {
+    } else if (sourceIdentity.mode !== (mode & 0o7777)) {
       fchmodSync(source.descriptor, mode);
       fsyncSync(source.descriptor);
-      sourceIdentity = identityFromStats(fstatSync(source.descriptor, { bigint: true }));
+      const changed = identityFromStats(fstatSync(source.descriptor, { bigint: true }));
+      if (changed.nlink !== 1n) throw new Error("bounded temporary download hard-link count changed while setting its mode");
     }
     assertFilePathIdentity(source.path, sourceIdentity, "bounded temporary download");
     assertOutputParentIsSafe(output);
@@ -400,17 +426,26 @@ export function publishExclusiveTemporaryFile(
       verifyRegularFileContent(output, { size: expected.size, sha256: expected.sha256, mode: expected.mode }, "existing output");
       return;
     }
-    syncDirectory(dirname(output));
+
+    const linked = identityFromStats(fstatSync(source.descriptor, { bigint: true }));
+    if (!stableFileFieldsMatch(sourceIdentity, linked) || linked.nlink !== 2n) throw new Error("bounded temporary download hard-link count changed during publication");
+    const linkedPath = pathStatsAllowHardLinks(source.path, "bounded temporary download");
+    if (!stableFileFieldsMatch(sourceIdentity, linkedPath) || linkedPath.nlink !== 2n) throw new Error("bounded temporary download path identity changed during publication");
+    unlinkSync(source.path);
+    const unlinked = identityFromStats(fstatSync(source.descriptor, { bigint: true }));
+    if (!stableFileFieldsMatch(sourceIdentity, unlinked) || unlinked.nlink !== 1n) throw new Error("bounded temporary download did not return to one hard link after publication");
+
     if (expected !== undefined) {
       try {
         const published = verifyRegularFileContent(output, { size: expected.size, sha256: expected.sha256, mode: expected.mode }, "published AFT output");
-        if (!samePublishedIdentity(expected.identity, published)) throw new Error("published AFT output inode or device changed");
+        if (!stableFileFieldsMatch(expected.identity, published) || published.nlink !== 1n) throw new Error("published AFT output identity or hard-link count changed");
       } catch (error) {
         removePublishedIfStillExpected(output, expected.identity);
         throw error;
       }
     } else {
-      assertFilePathIdentity(output, sourceIdentity, "published output");
+      const published = pathStats(output, "published output");
+      if (!stableFileFieldsMatch(sourceIdentity, published) || published.nlink !== 1n) throw new Error("published output identity or hard-link count changed");
     }
     syncDirectory(dirname(output));
   } finally {

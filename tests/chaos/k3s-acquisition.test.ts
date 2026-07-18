@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
@@ -110,6 +110,7 @@ describe("pinned k3s acquisition", () => {
     const checksum = checksumRecord(pin);
     await verifyAndPublishK3sBinary(source, output, pin, checksum);
     expect(readFileSync(output)).toEqual(bytes);
+    expect(lstatSync(output).nlink).toBe(1);
 
     expect(() => verifyOfficialK3sChecksumRecord(`${"0".repeat(64)}  k3s\n`, pin)).toThrow("disagrees");
     writeFileSync(source, Buffer.from("mutated\n"), { mode: 0o700 });
@@ -129,10 +130,13 @@ describe("pinned k3s acquisition", () => {
     writeFileSync(checksumPath, checksumRecord(pin));
     const sourceLink = join(directory, "source-link");
     const checksumLink = join(directory, "checksum-link");
+    const hardlink = join(directory, "source-hardlink");
     symlinkSync(source, sourceLink);
     symlinkSync(checksumPath, checksumLink);
+    linkSync(source, hardlink);
 
     await expect(verifyAndPublishK3sBinary(sourceLink, output, pin, checksumRecord(pin))).rejects.toThrow("non-symlink");
+    await expect(verifyAndPublishK3sBinary(source, join(directory, "hardlink-output"), pin, checksumRecord(pin))).rejects.toThrow("exactly one hard link");
     await expect(readChecksumRecord(checksumLink)).rejects.toThrow("non-symlink");
     expect(existsSync(output)).toBe(false);
     expect(k3sTemporaryEntries(directory)).toEqual([]);

@@ -250,6 +250,7 @@ async function runExactAftVersionProbe(binaryPath: string, pin: AftReleasePin, d
   const root = mkdtempSync(join(tmpdir(), "aft-version-probe-"));
   const binary = openStableRegularFile(binaryPath, "AFT downloaded binary");
   let child: Bun.Subprocess | undefined;
+  let childCompleted = false;
   try {
     if (!sameFileIdentity(expectedIdentity, binary.identity)) throw new Error("AFT downloaded binary identity changed before its version probe");
     assertFilePathIdentity(binary.path, expectedIdentity, "AFT downloaded binary");
@@ -262,6 +263,7 @@ async function runExactAftVersionProbe(binaryPath: string, pin: AftReleasePin, d
     let result: [Uint8Array, Uint8Array, number];
     try {
       result = await deadline.race(Promise.all([stdout, stderr, child.exited]));
+      childCompleted = true;
     } catch (error) {
       child.kill("SIGKILL");
       await Promise.allSettled([stdout, stderr, child.exited]);
@@ -273,7 +275,7 @@ async function runExactAftVersionProbe(binaryPath: string, pin: AftReleasePin, d
     assertStableFileHandleIdentity(binary, "AFT downloaded binary");
     assertFilePathIdentity(binary.path, expectedIdentity, "AFT downloaded binary");
   } finally {
-    if (child !== undefined && child.exitCode === null) child.kill("SIGKILL");
+    if (child !== undefined && !childCompleted) child.kill("SIGKILL");
     try {
       assertStableFileHandleIdentity(binary, "AFT downloaded binary");
       assertFilePathIdentity(binary.path, expectedIdentity, "AFT downloaded binary");

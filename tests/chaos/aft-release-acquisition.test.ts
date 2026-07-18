@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -176,6 +176,7 @@ test("authenticates exact metadata, redirects without credentials, and probes a 
   }
   expect(readFileSync(output).toString("hex")).toBe(fixtureData.binary.toString("hex"));
   expect((await Bun.file(output).stat()).mode & 0o7777).toBe(0o700);
+  expect(lstatSync(output).nlink).toBe(1);
   expect(redirects.value).toBe(true);
   expect(temporaryEntries(directory)).toEqual([]);
 });
@@ -193,6 +194,17 @@ test("accepts an existing exact output idempotently but never replaces a wrong o
   writeFileSync(wrong, "wrong", { mode: 0o700 });
   await expect(acquireReviewedAftRelease(wrong, fixtureData.pin, TOKEN)).rejects.toThrow("size does not match");
   expect(readFileSync(wrong, "utf8")).toBe("wrong");
+});
+
+test("rejects hardlinked existing outputs before network access", async () => {
+  const fixtureData = fixture();
+  const directory = root();
+  const output = join(directory, "aft-bin");
+  writeFileSync(output, fixtureData.binary, { mode: 0o700 });
+  linkSync(output, join(directory, "aft-bin-alias"));
+  installFetcher(async () => { throw new Error("network must not run"); });
+  await expect(acquireReviewedAftRelease(output, fixtureData.pin, TOKEN)).rejects.toThrow("exactly one hard link");
+  expect(lstatSync(output).nlink).toBe(2);
 });
 
 test("rejects symlinked output parents before network access", async () => {

@@ -57,6 +57,7 @@ interface StableLocalFileMetadata {
   size: bigint;
   mtimeNs: bigint;
   ctimeNs: bigint;
+  nlink: bigint;
 }
 
 interface StableLocalFile {
@@ -65,13 +66,14 @@ interface StableLocalFile {
   metadata: StableLocalFileMetadata;
 }
 
-function stableLocalFileMetadata(stats: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }): StableLocalFileMetadata {
+function stableLocalFileMetadata(stats: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint; nlink: bigint }): StableLocalFileMetadata {
   return {
     dev: stats.dev,
     ino: stats.ino,
     size: stats.size,
     mtimeNs: stats.mtimeNs,
     ctimeNs: stats.ctimeNs,
+    nlink: stats.nlink,
   };
 }
 
@@ -88,6 +90,7 @@ function openStableLocalFile(path: string, maxBytes: number, label: string): Sta
     const stats = fstatSync(descriptor, { bigint: true });
     if (!stats.isFile()) throw new Error(`${label} must be a regular file`);
     const metadata = stableLocalFileMetadata(stats);
+    if (metadata.nlink !== 1n) throw new Error(`${label} must have exactly one hard link`);
     if (metadata.size > BigInt(maxBytes)) throw new Error(`${label} exceeds its ${maxBytes}-byte maxBytes policy`);
     return { path: source, descriptor, metadata };
   } catch (error) {
@@ -97,7 +100,7 @@ function openStableLocalFile(path: string, maxBytes: number, label: string): Sta
 }
 
 function assertStableLocalFileMetadata(expected: StableLocalFileMetadata, observed: StableLocalFileMetadata, label: string): void {
-  const fields = ["dev", "ino", "size", "mtimeNs", "ctimeNs"] as const;
+  const fields = ["dev", "ino", "size", "mtimeNs", "ctimeNs", "nlink"] as const;
   if (fields.some((field) => expected[field] !== observed[field])) throw new Error(`${label} metadata changed while it was being verified`);
 }
 
