@@ -6,15 +6,19 @@ metadata:
     app.kubernetes.io/name: chaos-aimock
     app.kubernetes.io/instance: {{ .Release.Name }}
     chaos.cortexkit.dev/role: chaos-aimock
-    chaos.cortexkit.dev/network-class: aimock-only
+    chaos.cortexkit.dev/security-profile: {{ required "admission.securityProfile is required" .Values.admission.securityProfile }}
+    chaos.cortexkit.dev/network-class: {{ required "admission.networkClass is required" .Values.admission.networkClass }}
+  annotations:
+    chaos.cortexkit.dev/network-contract-sha256: {{ required "admission.networkContractSha256 is required" .Values.admission.networkContractSha256 }}
+    chaos.cortexkit.dev/network-admission-sha256: {{ required "admission.networkAdmissionSha256 is required" .Values.admission.networkAdmissionSha256 }}
 spec:
   type: ClusterIP
   selector:
     app.kubernetes.io/name: chaos-aimock
     app.kubernetes.io/instance: {{ .Release.Name }}
     chaos.cortexkit.dev/role: chaos-aimock
-    chaos.cortexkit.dev/security-profile: process-deterministic
-    chaos.cortexkit.dev/network-class: aimock-only
+    chaos.cortexkit.dev/security-profile: {{ required "admission.securityProfile is required" .Values.admission.securityProfile }}
+    chaos.cortexkit.dev/network-class: {{ required "admission.networkClass is required" .Values.admission.networkClass }}
   ports:
     - name: control
       port: 7445
@@ -29,15 +33,19 @@ metadata:
     app.kubernetes.io/name: chaos-aimock
     app.kubernetes.io/instance: {{ .Release.Name }}
     chaos.cortexkit.dev/role: chaos-aimock
-    chaos.cortexkit.dev/network-class: aimock-only
+    chaos.cortexkit.dev/security-profile: {{ required "admission.securityProfile is required" .Values.admission.securityProfile }}
+    chaos.cortexkit.dev/network-class: {{ required "admission.networkClass is required" .Values.admission.networkClass }}
+  annotations:
+    chaos.cortexkit.dev/network-contract-sha256: {{ required "admission.networkContractSha256 is required" .Values.admission.networkContractSha256 }}
+    chaos.cortexkit.dev/network-admission-sha256: {{ required "admission.networkAdmissionSha256 is required" .Values.admission.networkAdmissionSha256 }}
 spec:
   type: ClusterIP
   selector:
     app.kubernetes.io/name: chaos-aimock
     app.kubernetes.io/instance: {{ .Release.Name }}
     chaos.cortexkit.dev/role: chaos-aimock
-    chaos.cortexkit.dev/security-profile: process-deterministic
-    chaos.cortexkit.dev/network-class: aimock-only
+    chaos.cortexkit.dev/security-profile: {{ required "admission.securityProfile is required" .Values.admission.securityProfile }}
+    chaos.cortexkit.dev/network-class: {{ required "admission.networkClass is required" .Values.admission.networkClass }}
   ports:
     - name: data
       port: 8080

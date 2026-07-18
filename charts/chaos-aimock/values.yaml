@@ -8,5 +8,32 @@ images:
   authorityRunInit:
     repository: ""
     digest: ""
+
 artifacts:
   authorityRunInitDigest: ""
+  authorityRunInitSelfFilterDigest: ""
+
+admission:
+  securityProfile: ""
+  networkClass: ""
+  networkContractSha256: ""
+  networkAdmissionSha256: ""
+
+storage:
+  storeClaimName: ""
+  pvcUid: ""
+  volumeHandle: ""
+  volumeGeneration: ""
+  provisioningRecordDigest: ""
+  volumeEnrollmentHeadDigest: ""
+  activeMarkerDigest: ""
+
+seccompProfiles:
+  linuxAmd64:
+    bunDigest: ""
+    authorityDigest: ""
+    authorityRunInitDigest: ""
+  linuxArm64:
+    bunDigest: ""
+    authorityDigest: ""
+    authorityRunInitDigest: ""

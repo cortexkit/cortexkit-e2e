@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "additionalProperties": false,
-  "required": ["images", "artifacts"],
+  "required": ["images", "artifacts", "admission", "storage", "seccompProfiles"],
   "properties": {
     "images": {
       "type": "object",
@@ -17,16 +17,71 @@
     "artifacts": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["authorityRunInitDigest"],
+      "required": ["authorityRunInitDigest", "authorityRunInitSelfFilterDigest"],
       "properties": {
-        "authorityRunInitDigest": {
+        "authorityRunInitDigest": { "$ref": "#/definitions/digest" },
+        "authorityRunInitSelfFilterDigest": { "$ref": "#/definitions/digest" }
+      }
+    },
+    "admission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["securityProfile", "networkClass", "networkContractSha256", "networkAdmissionSha256"],
+      "properties": {
+        "securityProfile": {
           "type": "string",
-          "pattern": "^sha256:[0-9a-f]{64}$"
-        }
+          "enum": ["process-deterministic", "storage-deterministic", "platform-real"]
+        },
+        "networkClass": {
+          "type": "string",
+          "enum": ["aimock-only", "federation-direct-aimock", "federation-direct-only", "free-provider-observe"]
+        },
+        "networkContractSha256": { "$ref": "#/definitions/digest" },
+        "networkAdmissionSha256": { "$ref": "#/definitions/digest" }
+      }
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["storeClaimName", "pvcUid", "volumeHandle", "volumeGeneration", "provisioningRecordDigest", "volumeEnrollmentHeadDigest", "activeMarkerDigest"],
+      "properties": {
+        "storeClaimName": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+        },
+        "pvcUid": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "volumeHandle": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:/-]+$"
+        },
+        "volumeGeneration": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        },
+        "provisioningRecordDigest": { "$ref": "#/definitions/digest" },
+        "volumeEnrollmentHeadDigest": { "$ref": "#/definitions/digest" },
+        "activeMarkerDigest": { "$ref": "#/definitions/digest" }
+      }
+    },
+    "seccompProfiles": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["linuxAmd64", "linuxArm64"],
+      "properties": {
+        "linuxAmd64": { "$ref": "#/definitions/profileDigests" },
+        "linuxArm64": { "$ref": "#/definitions/profileDigests" }
       }
     }
   },
   "definitions": {
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
     "image": {
       "type": "object",
       "additionalProperties": false,
@@ -37,10 +92,17 @@
           "minLength": 1,
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
         },
-        "digest": {
-          "type": "string",
-          "pattern": "^sha256:[0-9a-f]{64}$"
-        }
+        "digest": { "$ref": "#/definitions/digest" }
+      }
+    },
+    "profileDigests": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bunDigest", "authorityDigest", "authorityRunInitDigest"],
+      "properties": {
+        "bunDigest": { "$ref": "#/definitions/digest" },
+        "authorityDigest": { "$ref": "#/definitions/digest" },
+        "authorityRunInitDigest": { "$ref": "#/definitions/digest" }
       }
     }
   }

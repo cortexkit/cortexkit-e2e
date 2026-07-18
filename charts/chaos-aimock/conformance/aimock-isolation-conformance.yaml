@@ -1,12 +1,57 @@
 apiVersion: chaos.cortexkit.dev/v1alpha1
-kind: IsolationConformance
+kind: IsolationConformancePlan
 metadata:
   name: chaos-aimock-isolation
 spec:
+  execution: runner-consumed-plan
   subject:
-    chart: chaos-aimock
-    productionSeccompProfile: cortexkit-chaos-aimock-production.json
-    conformancePositiveControlProfile: cortexkit-chaos-aimock-conformance-permissive.json
+    productionProfiles:
+      linux-amd64:
+        bun: linux-amd64/cortexkit-chaos-aimock-bun.json
+        authority: linux-amd64/cortexkit-chaos-aimock-authority.json
+        authorityRunInit: linux-amd64/cortexkit-chaos-aimock-authority-run-init.json
+      linux-arm64:
+        bun: linux-arm64/cortexkit-chaos-aimock-bun.json
+        authority: linux-arm64/cortexkit-chaos-aimock-authority.json
+        authorityRunInit: linux-arm64/cortexkit-chaos-aimock-authority-run-init.json
+    authorityRunInitSelfFilter:
+      digestSource: authenticated-chart-artifact
+      noNewPrivs: required-before-filter-install
+      filterMode: TSYNC
+      installBefore:
+        - chown
+        - chmod
+      denies:
+        - execve
+        - execveat
+        - socket
+        - socketpair
+        - connect
+        - bind
+        - listen
+        - accept
+        - accept4
+        - shutdown
+        - getsockname
+        - getpeername
+        - getsockopt
+        - setsockopt
+        - send
+        - sendto
+        - sendmsg
+        - recv
+        - recvfrom
+        - recvmsg
+        - mount
+        - umount
+        - umount2
+        - keyctl
+        - add_key
+        - request_key
+        - ptrace
+        - process_vm_readv
+        - process_vm_writev
+    kubernetesProfilePostEntryExecAuthority: none
   architectures:
     - linux/amd64
     - linux/arm64
@@ -47,7 +92,7 @@ spec:
       actor: same-uid-dumpable-helper
       operation: ptrace-and-process-vm
       target: same-uid-dumpable-helper
-      profile: cortexkit-chaos-aimock-conformance-permissive.json
+      profile: conformance-only-permissive-profile
       requiredObservation: succeeds
   resultPolicy:
     resultSource: enrolled-host-witness

@@ -2,13 +2,24 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ .Release.Name }}-chaos-aimock
+  annotations:
+    chaos.cortexkit.dev/store-claim-name: "{{ required "storage.storeClaimName is required" .Values.storage.storeClaimName }}"
+    chaos.cortexkit.dev/store-pvc-uid: "{{ required "storage.pvcUid is required" .Values.storage.pvcUid }}"
+    chaos.cortexkit.dev/store-volume-handle: "{{ required "storage.volumeHandle is required" .Values.storage.volumeHandle }}"
+    chaos.cortexkit.dev/store-volume-generation: "{{ required "storage.volumeGeneration is required" .Values.storage.volumeGeneration }}"
+    chaos.cortexkit.dev/provisioning-record-sha256: "{{ required "storage.provisioningRecordDigest is required" .Values.storage.provisioningRecordDigest }}"
+    chaos.cortexkit.dev/volume-enrollment-head-sha256: "{{ required "storage.volumeEnrollmentHeadDigest is required" .Values.storage.volumeEnrollmentHeadDigest }}"
+    chaos.cortexkit.dev/active-marker-sha256: "{{ required "storage.activeMarkerDigest is required" .Values.storage.activeMarkerDigest }}"
+    chaos.cortexkit.dev/network-contract-sha256: "{{ required "admission.networkContractSha256 is required" .Values.admission.networkContractSha256 }}"
+    chaos.cortexkit.dev/network-admission-sha256: "{{ required "admission.networkAdmissionSha256 is required" .Values.admission.networkAdmissionSha256 }}"
+    chaos.cortexkit.dev/authority-run-init-self-filter-sha256: "{{ required "artifacts.authorityRunInitSelfFilterDigest is required" .Values.artifacts.authorityRunInitSelfFilterDigest }}"
   labels:
     app.kubernetes.io/name: chaos-aimock
     app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/part-of: cortexkit-chaos
     chaos.cortexkit.dev/role: chaos-aimock
-    chaos.cortexkit.dev/security-profile: process-deterministic
-    chaos.cortexkit.dev/network-class: aimock-only
+    chaos.cortexkit.dev/security-profile: {{ required "admission.securityProfile is required" .Values.admission.securityProfile }}
+    chaos.cortexkit.dev/network-class: {{ required "admission.networkClass is required" .Values.admission.networkClass }}
 spec:
   replicas: 1
   strategy:
@@ -25,20 +36,41 @@ spec:
         app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/part-of: cortexkit-chaos
         chaos.cortexkit.dev/role: chaos-aimock
-        chaos.cortexkit.dev/security-profile: process-deterministic
-        chaos.cortexkit.dev/network-class: aimock-only
+        chaos.cortexkit.dev/security-profile: {{ required "admission.securityProfile is required" .Values.admission.securityProfile }}
+        chaos.cortexkit.dev/network-class: {{ required "admission.networkClass is required" .Values.admission.networkClass }}
       annotations:
         chaos.cortexkit.dev/topology: two-application-containers-plus-authority-run-init
         chaos.cortexkit.dev/share-process-namespace: "false"
-        chaos.cortexkit.dev/store-owner: "65532:65532"
-        chaos.cortexkit.dev/store-directory-mode: "0750"
-        chaos.cortexkit.dev/store-file-mode: "0640"
+        chaos.cortexkit.dev/authority-capability-class: listener-and-native-authority-only
+        chaos.cortexkit.dev/authority-run-contents: unix-socket-only
+        chaos.cortexkit.dev/authority-run-socket: /run/cortexkit/chaos-aimock/authority.sock
         chaos.cortexkit.dev/authority-run-owner: "65532:65531"
         chaos.cortexkit.dev/authority-run-directory-mode: "0750"
         chaos.cortexkit.dev/authority-socket-owner: "65532:65531"
         chaos.cortexkit.dev/authority-socket-mode: "0660"
-        chaos.cortexkit.dev/readiness-contract: AuthorityReady-and-exact-recovery-receipt
+        chaos.cortexkit.dev/readiness-contract: authority-response-authorityready-exact-recovery-receipt
         chaos.cortexkit.dev/authority-run-init-binary: "cortexkit-authority-run-init@{{ required "artifacts.authorityRunInitDigest is required" .Values.artifacts.authorityRunInitDigest }}"
+        chaos.cortexkit.dev/authority-run-init-self-filter-sha256: "{{ required "artifacts.authorityRunInitSelfFilterDigest is required" .Values.artifacts.authorityRunInitSelfFilterDigest }}"
+        chaos.cortexkit.dev/store-claim-name: "{{ required "storage.storeClaimName is required" .Values.storage.storeClaimName }}"
+        chaos.cortexkit.dev/store-pvc-uid: "{{ required "storage.pvcUid is required" .Values.storage.pvcUid }}"
+        chaos.cortexkit.dev/store-volume-handle: "{{ required "storage.volumeHandle is required" .Values.storage.volumeHandle }}"
+        chaos.cortexkit.dev/store-volume-generation: "{{ required "storage.volumeGeneration is required" .Values.storage.volumeGeneration }}"
+        chaos.cortexkit.dev/provisioning-record-sha256: "{{ required "storage.provisioningRecordDigest is required" .Values.storage.provisioningRecordDigest }}"
+        chaos.cortexkit.dev/volume-enrollment-head-sha256: "{{ required "storage.volumeEnrollmentHeadDigest is required" .Values.storage.volumeEnrollmentHeadDigest }}"
+        chaos.cortexkit.dev/active-marker-sha256: "{{ required "storage.activeMarkerDigest is required" .Values.storage.activeMarkerDigest }}"
+        chaos.cortexkit.dev/store-live-identity-revalidation: pvcUid-volumeHandle-volumeGeneration-provisioningRecord-volumeEnrollmentHead-activeMarker-before-replay
+        chaos.cortexkit.dev/authority-run-init-self-filter-contract: no_new_privs-then-TSYNC-before-chown-chmod
+        chaos.cortexkit.dev/kubernetes-profile-post-entry-exec: not-authority
+        chaos.cortexkit.dev/network-authority: compiled-network-contract-projected-by-runner
+        chaos.cortexkit.dev/network-contract-sha256: "{{ required "admission.networkContractSha256 is required" .Values.admission.networkContractSha256 }}"
+        chaos.cortexkit.dev/network-admission-sha256: "{{ required "admission.networkAdmissionSha256 is required" .Values.admission.networkAdmissionSha256 }}"
+        chaos.cortexkit.dev/network-policies-required-before-admission: "true"
+        chaos.cortexkit.dev/seccomp-linux-amd64-bun-sha256: "{{ required "seccompProfiles.linuxAmd64.bunDigest is required" .Values.seccompProfiles.linuxAmd64.bunDigest }}"
+        chaos.cortexkit.dev/seccomp-linux-amd64-authority-sha256: "{{ required "seccompProfiles.linuxAmd64.authorityDigest is required" .Values.seccompProfiles.linuxAmd64.authorityDigest }}"
+        chaos.cortexkit.dev/seccomp-linux-amd64-init-sha256: "{{ required "seccompProfiles.linuxAmd64.authorityRunInitDigest is required" .Values.seccompProfiles.linuxAmd64.authorityRunInitDigest }}"
+        chaos.cortexkit.dev/seccomp-linux-arm64-bun-sha256: "{{ required "seccompProfiles.linuxArm64.bunDigest is required" .Values.seccompProfiles.linuxArm64.bunDigest }}"
+        chaos.cortexkit.dev/seccomp-linux-arm64-authority-sha256: "{{ required "seccompProfiles.linuxArm64.authorityDigest is required" .Values.seccompProfiles.linuxArm64.authorityDigest }}"
+        chaos.cortexkit.dev/seccomp-linux-arm64-init-sha256: "{{ required "seccompProfiles.linuxArm64.authorityRunInitDigest is required" .Values.seccompProfiles.linuxArm64.authorityRunInitDigest }}"
     spec:
       serviceAccountName: {{ .Release.Name }}-chaos-aimock
       automountServiceAccountToken: false
@@ -89,7 +121,7 @@ spec:
                 - ALL
             seccompProfile:
               type: Localhost
-              localhostProfile: cortexkit-chaos-aimock-production.json
+              localhostProfile: cortexkit-chaos-aimock-bun.json
           ports:
             - name: control
               containerPort: 7445
@@ -102,8 +134,6 @@ spec:
               command:
                 - /usr/local/bin/chaos-aimock-listener
                 - readiness
-                - /run/cortexkit/chaos-aimock/authority-ready.json
-                - /run/cortexkit/chaos-aimock/recovery-receipt.json
             periodSeconds: 2
             timeoutSeconds: 2
             failureThreshold: 3
@@ -112,8 +142,6 @@ spec:
               command:
                 - /usr/local/bin/chaos-aimock-listener
                 - readiness
-                - /run/cortexkit/chaos-aimock/authority-ready.json
-                - /run/cortexkit/chaos-aimock/recovery-receipt.json
             periodSeconds: 2
             timeoutSeconds: 2
             failureThreshold: 30
@@ -138,14 +166,12 @@ spec:
                 - ALL
             seccompProfile:
               type: Localhost
-              localhostProfile: cortexkit-chaos-aimock-production.json
+              localhostProfile: cortexkit-chaos-aimock-authority.json
           readinessProbe:
             exec:
               command:
                 - /usr/local/bin/chaos-aimock-authority
                 - readiness
-                - /run/cortexkit/chaos-aimock/authority-ready.json
-                - /run/cortexkit/chaos-aimock/recovery-receipt.json
             periodSeconds: 2
             timeoutSeconds: 2
             failureThreshold: 3
@@ -154,8 +180,6 @@ spec:
               command:
                 - /usr/local/bin/chaos-aimock-authority
                 - liveness
-                - /run/cortexkit/chaos-aimock/authority-ready.json
-                - /run/cortexkit/chaos-aimock/recovery-receipt.json
             periodSeconds: 5
             timeoutSeconds: 2
             failureThreshold: 3
@@ -181,7 +205,7 @@ spec:
           emptyDir: {}
         - name: aimock-store
           persistentVolumeClaim:
-            claimName: {{ .Release.Name }}-chaos-aimock-store
+            claimName: {{ required "storage.storeClaimName is required" .Values.storage.storeClaimName }}
         - name: active-campaign
           hostPath:
             path: /var/lib/cortexkit-chaos/active-campaign.json
