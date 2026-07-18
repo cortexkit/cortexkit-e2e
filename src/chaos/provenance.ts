@@ -331,7 +331,7 @@ export function assertArtifactMetadataStable(expected: ArtifactMetadataSnapshot,
 
 interface BoundedArtifactInspection { sha256: string; size: number; mode: number; elfMachine?: "x86-64" }
 
-function inspectBoundedArtifact(path: string, id: string, maxBytes: number, inspectElf: boolean): BoundedArtifactInspection {
+export function inspectUntrustedBoundedArtifact(path: string, id: string, maxBytes: number, inspectElf: boolean): BoundedArtifactInspection {
   const beforeStats = lstatSync(path, { bigint: true });
   if (!beforeStats.isFile() || beforeStats.isSymbolicLink()) throw new Error(`staged artifact ${id} is not a regular non-symlink file`);
   const before = artifactMetadataSnapshot(beforeStats);
@@ -923,7 +923,7 @@ export function compileArtifactManifest(value: unknown, policyBytes: Uint8Array,
     assertRuntimeRelativePath(measurement.runtimeRelativePath, measurement.id);
     const suppliedRoot = resolve(stagingRoot); const realRoot = realpathSync(stagingRoot); if (lstatSync(suppliedRoot).isSymbolicLink()) throw new Error(`artifact ${measurement.id} uses symlinked staging root`); const candidate = isAbsolute(measurement.stagingPath) ? resolve(measurement.stagingPath) : resolve(suppliedRoot, measurement.stagingPath); if (candidate !== suppliedRoot && !candidate.startsWith(`${suppliedRoot}${sep}`)) throw new Error(`staged artifact ${measurement.id} escapes lexical staging root`); assertNoSymlinkComponents(suppliedRoot, candidate, measurement.id); const path = realpathSync(candidate);
     if (path !== realRoot && !path.startsWith(`${realRoot}${sep}`)) throw new Error(`staged artifact ${measurement.id} escapes real staging root`);
-    const inspection = inspectBoundedArtifact(candidate, measurement.id, declared.maxBytes, measurement.kind !== "model");
+    const inspection = inspectUntrustedBoundedArtifact(candidate, measurement.id, declared.maxBytes, measurement.kind !== "model");
     const { mode, sha256: digest } = inspection;
     if (mode !== measurement.mode) throw new Error(`staged artifact ${measurement.id} mode mismatch`);
     const declaredJoin = declared.join;
@@ -973,7 +973,7 @@ export function measureRuntimeArtifacts(value: unknown, trustedRoot: string): Ar
   const manifest = value as ArtifactManifest;
   return manifest.artifacts.map((artifact) => {
     const path = resolveRuntimeArtifact(trustedRoot, artifact.runtimeRelativePath, artifact.id);
-    const inspection = inspectBoundedArtifact(path, artifact.id, artifact.size, artifact.kind !== "model");
+    const inspection = inspectUntrustedBoundedArtifact(path, artifact.id, artifact.size, artifact.kind !== "model");
     if (inspection.sha256 !== artifact.sha256 || inspection.size !== artifact.size || inspection.mode !== artifact.mode) throw new Error(`runtime artifact bytes or mode mismatch for ${artifact.id}`);
     if (artifact.kind !== "model") throw new Error(`runtime binary ${artifact.id} requires enrolled host-witness sandbox probe authority`);
     return { artifactId: artifact.id, sha256: inspection.sha256, size: inspection.size, mode: inspection.mode, probeOutput: null };

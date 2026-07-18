@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { stringify as stringifyYaml } from "yaml";
 import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { deflateRawSync } from "node:zlib";
 
 import { canonicalJson } from "../../src/chaos/durable.js";
@@ -30,6 +31,8 @@ import { loadVersionedFile, validateCapabilityManifest, validateReviewedSourcePi
 import { compileNetworkContract } from "../../src/chaos/network-compiler.js";
 
 const roots: string[] = [];
+const processTimeoutMs = 5_000;
+const provenanceModuleUrl = pathToFileURL(join(process.cwd(), "src/chaos/provenance.ts")).href;
 const HEAD = "b".repeat(40);
 const HASH = "a".repeat(64);
 const WORKFLOW_BYTES = Buffer.from("name: chaos release\non: workflow_dispatch\n");
@@ -50,6 +53,35 @@ CONTENT.workload = Buffer.from(JSON.stringify({ schemaVersion: "chaos.workload-c
 CONTENT.valuesDescriptor = Buffer.from(JSON.stringify({ schemaVersion: "chaos.helm-values-descriptor/v1", securityProfile: "process-deterministic", networkClass: "aimock-only", valuesMemberPath: "values/deterministic.yaml", valuesSha256: sha256(CONTENT.values), packagingValidatorContract: "chart-aware-validation-required-before-deployment" }));
 
 function temporaryRoot(): string { const path = mkdtempSync(join(tmpdir(), "chaos-provenance-")); roots.push(path); return path; }
+async function bounded<T>(promise: Promise<T>, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${processTimeoutMs}ms`)), processTimeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+async function runIsolatedJson(script: string, label: string, env: Record<string, string>): Promise<Record<string, unknown>> {
+  const child = Bun.spawn([process.execPath, "-e", script], { env: { ...process.env, ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const stdout = new Response(child.stdout).text();
+  const stderr = new Response(child.stderr).text();
+  let exitCode: number;
+  try {
+    exitCode = await bounded(child.exited, label);
+  } catch (error) {
+    child.kill("SIGKILL");
+    await bounded(child.exited, `${label} cleanup`);
+    throw error;
+  }
+  const [output, diagnostic] = await Promise.all([stdout, stderr]);
+  if (exitCode !== 0) throw new Error(`${label} exited ${exitCode}: ${diagnostic}`);
+  return JSON.parse(output.trim()) as Record<string, unknown>;
+}
 function sha256(bytes: Uint8Array | string): string { return createHash("sha256").update(bytes).digest("hex"); }
 function jsonBytes(value: unknown): Buffer { return Buffer.from(`${JSON.stringify(value)}\n`); }
 function signingKey() { return createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from(SEED, "hex")]), format: "der", type: "pkcs8" }); }
@@ -285,7 +317,45 @@ describe("artifact compiler and campaign admission", () => {
     writeFileSync(binary, elfWithProgramHeaders(MAX_ELF_PROGRAM_HEADER_COUNT + 1)); chmodSync(binary, 0o755); expect(() => compileArtifactManifest(measurements, policyBytes, lockBytes, BROCA_BYTES, new Map(), directory)).toThrow("program-header table exceeds reviewed absolute cap");
     const firstOverProgramHeaderBytes = Buffer.alloc(64 + MAX_ELF_PROGRAM_HEADER_BYTES + 1); elf.copy(firstOverProgramHeaderBytes); firstOverProgramHeaderBytes.writeUInt16LE(1, 56); firstOverProgramHeaderBytes.writeUInt16LE(MAX_ELF_PROGRAM_HEADER_BYTES + 1, 54); writeFileSync(binary, firstOverProgramHeaderBytes); chmodSync(binary, 0o755); expect(() => compileArtifactManifest(measurements, policyBytes, lockBytes, BROCA_BYTES, new Map(), directory)).toThrow("program-header table exceeds reviewed absolute cap");
     writeFileSync(binary, elf); chmodSync(binary, 0o755); const hardLink = join(directory, "hard-link"); linkSync(binary, hardLink); expect(() => compileArtifactManifest(measurements, policyBytes, lockBytes, BROCA_BYTES, new Map(), directory)).toThrow("exactly one hard link"); rmSync(hardLink);
-    writeFileSync(binary, exactCapElf); const ready = join(directory, "mutator-ready"); const stop = join(directory, "mutator-stop"); const truncator = Bun.spawn(["sh", "-c", `touch "$2"; while [ ! -e "$3" ]; do truncate -s 64 "$1"; truncate -s ${policy.runtimeArtifacts[0]!.maxBytes} "$1"; done`, "sh", binary, ready, stop]); while (!existsSync(ready)) await Bun.sleep(1); let mutationError: unknown; try { compileArtifactManifest(measurements, policyBytes, lockBytes, BROCA_BYTES, new Map(), directory); } catch (error) { mutationError = error; } writeFileSync(stop, "stop"); await truncator.exited; expect(mutationError).toBeInstanceOf(Error); expect((mutationError as Error).message).toMatch(/short read|changed|sparse allocation|ELF header|program-header table/);
+    writeFileSync(binary, exactCapElf); const mutation = await runIsolatedJson(`
+       import { mock } from "bun:test";
+       const actualFs = await import("node:fs");
+       const realOpenSync = actualFs.openSync;
+       const realReadSync = actualFs.readSync;
+       const realTruncateSync = actualFs.truncateSync;
+       const targetPath = process.env.TARGET_PATH;
+       let targetFd = -1;
+       let targetReadCalls = 0;
+       let mutationObserved = false;
+       mock.module("node:fs", () => ({
+         ...actualFs,
+         openSync(path, ...args) {
+           const fd = realOpenSync(path, ...args);
+           if (String(path) === targetPath) targetFd = fd;
+           return fd;
+         },
+         readSync(fd, buffer, offset, length, position) {
+           const count = realReadSync(fd, buffer, offset, length, position);
+           if (fd === targetFd) {
+             targetReadCalls += 1;
+             if (!mutationObserved) {
+               realTruncateSync(targetPath, 64);
+               mutationObserved = true;
+             }
+           }
+           return count;
+         },
+       }));
+       const { inspectUntrustedBoundedArtifact } = await import(process.env.PROVENANCE_MODULE);
+       let error = null;
+       try {
+         inspectUntrustedBoundedArtifact(targetPath, "fixture", Number(process.env.MAX_BYTES), true);
+       } catch (failure) {
+         error = failure instanceof Error ? failure.message : String(failure);
+       }
+       console.log(JSON.stringify({ error, targetFd, targetReadCalls, mutationObserved }));
+     `, "isolated bounded artifact mutation", { PROVENANCE_MODULE: provenanceModuleUrl, TARGET_PATH: binary, MAX_BYTES: String(policy.runtimeArtifacts[0]!.maxBytes) });
+     expect(mutation.targetFd).toBeGreaterThan(0); expect(mutation.targetReadCalls).toBeGreaterThan(0); expect(mutation.mutationObserved).toBe(true); expect(mutation.error).toEqual(expect.any(String)); expect(mutation.error as string).toMatch(/^artifact fixture (content has a short read|metadata changed during bounded inspection)$/);
     writeFileSync(binary, elf); chmodSync(binary, 0o755);
     const yamlMeasurements = join(directory, "measurements.yaml"); const sandboxResults = join(directory, "sandbox-results.json"); writeFileSync(yamlMeasurements, stringifyYaml(measurements)); writeFileSync(sandboxResults, "{}\n"); const cli = Bun.spawnSync(["bun", "scripts/compile-chaos-manifest.ts", join(directory, "policy.json"), join(directory, "source-lock.json"), yamlMeasurements, sandboxResults, join(directory, "artifacts.json")]); expect(cli.exitCode).not.toBe(0); expect(cli.stderr.toString()).toContain("protected Linux sandbox");
     const wrongLock = JSON.parse(new TextDecoder().decode(lockBytes)) as Record<string, unknown>; (wrongLock.repositories as Array<Record<string, unknown>>).find((repository) => repository.repository === joinPolicy.sourceRepository)!.headSha = "d".repeat(40); expect(() => compileArtifactManifest(measurements, policyBytes, jsonBytes(wrongLock), BROCA_BYTES, new Map(), directory)).toThrow("reviewed source pin");
