@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { deflateRawSync } from "node:zlib";
 
+import { runIsolatedJson } from "../helpers/isolated-process.js";
 import { canonicalJson } from "../../src/chaos/durable.js";
 import {
   assertArtifactMetadataStable,
@@ -31,7 +32,6 @@ import { loadVersionedFile, validateCapabilityManifest, validateReviewedSourcePi
 import { compileNetworkContract } from "../../src/chaos/network-compiler.js";
 
 const roots: string[] = [];
-const processTimeoutMs = 5_000;
 const provenanceModuleUrl = pathToFileURL(join(process.cwd(), "src/chaos/provenance.ts")).href;
 const HEAD = "b".repeat(40);
 const HASH = "a".repeat(64);
@@ -53,35 +53,6 @@ CONTENT.workload = Buffer.from(JSON.stringify({ schemaVersion: "chaos.workload-c
 CONTENT.valuesDescriptor = Buffer.from(JSON.stringify({ schemaVersion: "chaos.helm-values-descriptor/v1", securityProfile: "process-deterministic", networkClass: "aimock-only", valuesMemberPath: "values/deterministic.yaml", valuesSha256: sha256(CONTENT.values), packagingValidatorContract: "chart-aware-validation-required-before-deployment" }));
 
 function temporaryRoot(): string { const path = mkdtempSync(join(tmpdir(), "chaos-provenance-")); roots.push(path); return path; }
-async function bounded<T>(promise: Promise<T>, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<T>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(`${label} timed out after ${processTimeoutMs}ms`)), processTimeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-}
-async function runIsolatedJson(script: string, label: string, env: Record<string, string>): Promise<Record<string, unknown>> {
-  const child = Bun.spawn([process.execPath, "-e", script], { env: { ...process.env, ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-  const stdout = new Response(child.stdout).text();
-  const stderr = new Response(child.stderr).text();
-  let exitCode: number;
-  try {
-    exitCode = await bounded(child.exited, label);
-  } catch (error) {
-    child.kill("SIGKILL");
-    await bounded(child.exited, `${label} cleanup`);
-    throw error;
-  }
-  const [output, diagnostic] = await Promise.all([stdout, stderr]);
-  if (exitCode !== 0) throw new Error(`${label} exited ${exitCode}: ${diagnostic}`);
-  return JSON.parse(output.trim()) as Record<string, unknown>;
-}
 function sha256(bytes: Uint8Array | string): string { return createHash("sha256").update(bytes).digest("hex"); }
 function jsonBytes(value: unknown): Buffer { return Buffer.from(`${JSON.stringify(value)}\n`); }
 function signingKey() { return createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from(SEED, "hex")]), format: "der", type: "pkcs8" }); }
