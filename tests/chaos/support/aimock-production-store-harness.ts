@@ -1,5 +1,5 @@
 import { createHash, createPrivateKey, sign } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import {
@@ -7,6 +7,7 @@ import {
   inspectProductionAimockCommandBundleBytesForInspection,
   materializeAimockReductionForInspection,
   planProductionAimockRecoveryForInspection,
+  type AimockCommandBundleOrphanInspection,
   type AimockJournalImage,
   type AimockRecoveryInputForInspection,
   type AimockRecoveryPlanForInspection,
@@ -20,7 +21,7 @@ import {
   type AimockReduction,
   type AimockSnapshot,
 } from "../../../src/chaos/aimock-reducer.js";
-import { DurableJournal, publishDurableBytesNoReplace, reconcileDurableSha256JsonOrphans, sha256, type DurableJournalAppendResult } from "../../../src/chaos/durable.js";
+import { DurableJournal, inspectDurableSha256JsonOrphans, publishDurableBytesNoReplace, sha256, type DurableJournalAppendResult } from "../../../src/chaos/durable.js";
 import {
   CHAOS_AIMOCK_EPISODE_JOURNAL_ID,
   canonicalAuthorityJson,
@@ -146,17 +147,18 @@ export class AimockProductionStoreHarness {
     return digest;
   }
 
-  reconcileBundleOrphans(): number {
-    let reconciled = 0;
-    for (const shard of readdirSync(this.bundleRoot)) {
+  inspectBundleOrphans(): readonly AimockCommandBundleOrphanInspection[] {
+    const inspections: AimockCommandBundleOrphanInspection[] = [];
+    for (const shard of readdirSync(this.bundleRoot).sort()) {
       if (!/^[a-f0-9]{2}$/.test(shard)) throw new Error(`unexpected harness bundle shard ${shard}`);
-      reconciled += reconcileDurableSha256JsonOrphans(join(this.bundleRoot, shard), {
+      const orphans = inspectDurableSha256JsonOrphans(join(this.bundleRoot, shard), {
         digestPrefix: shard,
         maximumBytes: 10 * 1024 * 1024,
         validateBytes: inspectProductionAimockCommandBundleBytesForInspection,
       });
+      inspections.push(...orphans.map((orphan) => ({ shard, ...orphan })));
     }
-    return reconciled;
+    return inspections;
   }
 
   seedRacedBundleTarget(digest: string, bytes: Uint8Array): void {
@@ -233,11 +235,17 @@ export class AimockProductionStoreHarness {
   }
 
   input(overrides: Partial<Pick<AimockRecoveryInputForInspection, "commandBundles">> = {}): AimockRecoveryInputForInspection {
+    const commandBundleOrphans = this.inspectBundleOrphans();
+    const bundles = Object.fromEntries(Object.entries(this.bundles).map(([digest, bytes]) => [digest, Uint8Array.from(bytes)])) as Record<string, Uint8Array>;
+    for (const orphan of commandBundleOrphans) {
+      if (orphan.targetFileIdentity !== null) bundles[orphan.digest] = Uint8Array.from(readFileSync(join(this.bundleRoot, orphan.shard, orphan.targetName)));
+    }
     return {
       episodeJournal: journalImage(CHAOS_AIMOCK_EPISODE_JOURNAL_ID, this.episodes),
       commandJournal: journalImage(COMMAND_STREAM_ID, this.commands),
       auditJournal: journalImage(AUDIT_STREAM_ID, this.audit),
-      commandBundles: overrides.commandBundles ?? Object.freeze(Object.fromEntries(Object.entries(this.bundles).map(([digest, bytes]) => [digest, Uint8Array.from(bytes)]))),
+      commandBundles: overrides.commandBundles ?? Object.freeze(bundles),
+      commandBundleOrphans,
     };
   }
 

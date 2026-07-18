@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   statSync,
@@ -16,7 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 
 import {
   CHAOS_AIMOCK_AUDIT_PATH,
@@ -25,6 +26,7 @@ import {
   CHAOS_AIMOCK_EPISODE_PATH,
   CHAOS_AIMOCK_PRODUCTION_ROOT,
   CHAOS_AIMOCK_RECEIVER_LOCK_PATH,
+  ProductionAimockCorruptionError,
   ProductionAimockStore,
   aimockAuthenticatedRequestSha256,
   inspectProductionAimockCommandBundleForEvidence,
@@ -63,6 +65,74 @@ function root(): string {
 
 function openHarness(): AimockProductionStoreHarness {
   return new AimockProductionStoreHarness(root());
+}
+
+function storeBackedByHarness(harness: AimockProductionStoreHarness): ProductionAimockStore {
+  const store = Object.create(ProductionAimockStore.prototype) as ProductionAimockStore;
+  Object.assign(store, {
+    closed: false,
+    quarantineReason: undefined,
+    receiverOwner: harness.receiverOwner,
+    episodes: harness.episodes,
+    commands: harness.commands,
+    audit: harness.audit,
+    recoveryInput: () => harness.input(),
+  });
+  return store;
+}
+
+function invokeConstructorReplay(store: ProductionAimockStore): void {
+  const initialize = Reflect.get(store, "initializeReplay") as (() => void) | undefined;
+  if (initialize === undefined) throw new Error("ProductionAimockStore constructor replay method is missing");
+  initialize.call(store);
+}
+
+function durableStoreSnapshot(harness: AimockProductionStoreHarness) {
+  const bundleDirectories = [harness.bundleRoot, ...readdirSync(harness.bundleRoot).sort().map((name) => join(harness.bundleRoot, name))];
+  const directoryState = [harness.root, ...bundleDirectories].map((path) => {
+    const metadata = lstatSync(path, { bigint: true });
+    return {
+      path: relative(harness.root, path) || ".",
+      entries: readdirSync(path).sort(),
+      device: metadata.dev,
+      inode: metadata.ino,
+      mode: metadata.mode,
+      links: metadata.nlink,
+      size: metadata.size,
+      modified: metadata.mtimeNs,
+      changed: metadata.ctimeNs,
+    };
+  });
+  const bundleFiles = bundleDirectories.slice(1).flatMap((directory) => readdirSync(directory).sort().map((name) => join(directory, name))).map((path) => {
+    const metadata = lstatSync(path, { bigint: true });
+    return {
+      path: relative(harness.root, path),
+      device: metadata.dev,
+      inode: metadata.ino,
+      mode: metadata.mode,
+      links: metadata.nlink,
+      size: metadata.size,
+      modified: metadata.mtimeNs,
+      changed: metadata.ctimeNs,
+      bytes: metadata.isFile() ? readFileSync(path).toString("base64") : null,
+    };
+  });
+  return {
+    directories: directoryState,
+    bundleFiles,
+    journals: ["receiver.lock", "aimock-episodes.v2.jsonl", "aimock-commands.v2.jsonl", "aimock-audit.v2.jsonl"].map((name) => ({ name, bytes: readFileSync(join(harness.root, name)).toString("base64") })),
+  };
+}
+
+function expectStructuralCorruptionIsReadOnly(harness: AimockProductionStoreHarness, request: ReturnType<typeof requestBytes>): void {
+  const before = durableStoreSnapshot(harness);
+  const store = storeBackedByHarness(harness);
+  invokeConstructorReplay(store);
+  expect(store.inspect()).toMatchObject({ health: "quarantined", plan: null });
+  expect(() => store.lookupDuplicate(request)).toThrow(ProductionAimockCorruptionError);
+  expect(() => store.inspectCompactionEligibility()).toThrow(ProductionAimockCorruptionError);
+  expect(harness.audit.entries()).toHaveLength(0);
+  expect(durableStoreSnapshot(harness)).toEqual(before);
 }
 
 function seedPublisherCrashRemnant(
@@ -502,38 +572,47 @@ test("immutable command bundle publication is idempotent and rejects a raced dif
   }
 });
 
-test("restart reconciliation discards before-link T0 remnants and finalizes after-link remnants", () => {
+test("constructor and public inspection paths leave valid T0 crash remnants byte-for-byte unchanged", () => {
   for (const phase of ["before-link", "after-link"] as const) {
     const harness = openHarness();
     try {
       const fixture = createArmTransactionFixture(harness);
       const remnant = seedPublisherCrashRemnant(harness, fixture.bundleBytes, phase);
+      const expectedKind = phase === "before-link" ? "DiscardUncommittedCommandBundleTemp" : "UnlinkLinkedCommandBundleTemp";
+      const tempMetadata = lstatSync(remnant.temporary, { bigint: true });
+      const targetMetadata = phase === "after-link" ? lstatSync(remnant.target, { bigint: true }) : null;
+      const before = durableStoreSnapshot(harness);
+      const store = storeBackedByHarness(harness);
+
+      invokeConstructorReplay(store);
+      const inspection = store.inspect();
+      expect(inspection.health).toBe("healthy");
+      expect(inspection.plan?.repairs).toEqual([expect.objectContaining({
+        kind: expectedKind,
+        digest: fixture.bundleSha256,
+        temporaryRelativePath: `command-bundles/sha256/${fixture.bundleSha256.slice(0, 2)}/${remnant.temporary.split("/").at(-1)}`,
+        targetRelativePath: `command-bundles/sha256/${fixture.bundleSha256.slice(0, 2)}/${fixture.bundleSha256}.json`,
+        temporaryFileIdentity: { device: tempMetadata.dev.toString(), inode: tempMetadata.ino.toString() },
+        targetFileIdentity: targetMetadata === null ? null : { device: targetMetadata.dev.toString(), inode: targetMetadata.ino.toString() },
+      })]);
+      expect(store.inspect()).toEqual(inspection);
+      expect(store.lookupDuplicate(requestBytes(fixture))).toEqual({ disposition: "new" });
+      expect(store.inspectCompactionEligibility().eligible).toBe(false);
+      expect(() => store.recover()).toThrow("no durable repair was attempted");
+      expect(harness.audit.entries()).toHaveLength(0);
+      expect(durableStoreSnapshot(harness)).toEqual(before);
+      expect(existsSync(remnant.temporary)).toBe(true);
       expect(lstatSync(remnant.temporary, { bigint: true }).nlink).toBe(phase === "before-link" ? 1n : 2n);
-      if (phase === "after-link") {
-        const targetMetadata = lstatSync(remnant.target, { bigint: true });
-        const tempMetadata = lstatSync(remnant.temporary, { bigint: true });
-        expect([targetMetadata.dev, targetMetadata.ino]).toEqual([tempMetadata.dev, tempMetadata.ino]);
-      }
-
-      expect(harness.reconcileBundleOrphans()).toBe(1);
-      expect(existsSync(remnant.temporary)).toBe(false);
-      expect(harness.reconcileBundleOrphans()).toBe(0);
       if (phase === "before-link") expect(existsSync(remnant.target)).toBe(false);
-      else {
-        expect(readFileSync(remnant.target)).toEqual(Buffer.from(fixture.bundleBytes));
-        expect(lstatSync(remnant.target, { bigint: true }).nlink).toBe(1n);
-      }
-
-      expect(harness.publishBundle(fixture.bundleBytes)).toBe(fixture.bundleSha256);
-      harness.appendCommandApplied(fixture);
-      expect(harness.plan().repairs.map((repair) => repair.kind)).toEqual(["AppendCommandCommitted"]);
+      else expect(lstatSync(remnant.target, { bigint: true }).nlink).toBe(2n);
+      expect(harness.plan().repairs.map((repair) => repair.kind)).toEqual([expectedKind]);
     } finally {
       harness.close();
     }
   }
 });
 
-test("restart reconciliation removes an exact stale temp only after verifying a different target inode", () => {
+test("planner reports a stale exact temp on a different inode without deleting it", () => {
   const harness = openHarness();
   try {
     const fixture = createArmTransactionFixture(harness);
@@ -542,24 +621,33 @@ test("restart reconciliation removes an exact stale temp only after verifying a 
     const targetBefore = lstatSync(remnant.target, { bigint: true });
     const tempBefore = lstatSync(remnant.temporary, { bigint: true });
     expect([targetBefore.dev, targetBefore.ino]).not.toEqual([tempBefore.dev, tempBefore.ino]);
-    expect(harness.reconcileBundleOrphans()).toBe(1);
-    expect(existsSync(remnant.temporary)).toBe(false);
-    expect(readFileSync(remnant.target)).toEqual(Buffer.from(fixture.bundleBytes));
+    const before = durableStoreSnapshot(harness);
+    const first = harness.plan();
+    const second = harness.plan();
+    expect(first).toEqual(second);
+    expect(first.repairs).toEqual([expect.objectContaining({
+      kind: "DiscardStaleCommandBundleTemp",
+      digest: fixture.bundleSha256,
+      temporaryFileIdentity: { device: tempBefore.dev.toString(), inode: tempBefore.ino.toString() },
+      targetFileIdentity: { device: targetBefore.dev.toString(), inode: targetBefore.ino.toString() },
+    })]);
+    expect(durableStoreSnapshot(harness)).toEqual(before);
+    expect(existsSync(remnant.temporary)).toBe(true);
     expect(lstatSync(remnant.target, { bigint: true }).ino).toBe(targetBefore.ino);
-    expect(harness.reconcileBundleOrphans()).toBe(0);
   } finally {
     harness.close();
   }
 });
 
-test("restart reconciliation rejects hostile temp and hardlink substitutions", () => {
+test("read-only orphan inspection reports hostile temp and hardlink substitutions", () => {
   const symlinked = openHarness();
   try {
     const fixture = createArmTransactionFixture(symlinked);
     symlinked.publishBundle(fixture.bundleBytes);
     const shard = join(symlinked.bundleRoot, fixture.bundleSha256.slice(0, 2));
     symlinkSync(join(shard, `${fixture.bundleSha256}.json`), join(shard, `.4242-${"c".repeat(32)}.tmp`));
-    expect(() => symlinked.reconcileBundleOrphans()).toThrow();
+    expect(() => symlinked.inspectBundleOrphans()).toThrow();
+    expectStructuralCorruptionIsReadOnly(symlinked, requestBytes(fixture));
   } finally {
     symlinked.close();
   }
@@ -570,7 +658,8 @@ test("restart reconciliation rejects hostile temp and hardlink substitutions", (
     const remnant = seedPublisherCrashRemnant(overlinked, fixture.bundleBytes, "before-link", "d".repeat(32));
     linkSync(remnant.temporary, `${remnant.temporary}.extra-1`);
     linkSync(remnant.temporary, `${remnant.temporary}.extra-2`);
-    expect(() => overlinked.reconcileBundleOrphans()).toThrow("unexpected hardlink count");
+    expect(() => overlinked.inspectBundleOrphans()).toThrow("unexpected hardlink count");
+    expectStructuralCorruptionIsReadOnly(overlinked, requestBytes(fixture));
   } finally {
     overlinked.close();
   }
@@ -581,7 +670,8 @@ test("restart reconciliation rejects hostile temp and hardlink substitutions", (
     const remnant = seedPublisherCrashRemnant(unrelatedTarget, fixture.bundleBytes, "before-link", "0".repeat(32));
     linkSync(remnant.temporary, `${remnant.temporary}.unrelated-link`);
     writeFileSync(remnant.target, fixture.bundleBytes, { mode: 0o600, flag: "wx" });
-    expect(() => unrelatedTarget.reconcileBundleOrphans()).toThrow();
+    expect(() => unrelatedTarget.inspectBundleOrphans()).toThrow();
+    expectStructuralCorruptionIsReadOnly(unrelatedTarget, requestBytes(fixture));
   } finally {
     unrelatedTarget.close();
   }
@@ -591,7 +681,8 @@ test("restart reconciliation rejects hostile temp and hardlink substitutions", (
     const fixture = createArmTransactionFixture(wrongTarget);
     const remnant = seedPublisherCrashRemnant(wrongTarget, fixture.bundleBytes, "before-link", "e".repeat(32));
     linkSync(remnant.temporary, join(wrongTarget.bundleRoot, fixture.bundleSha256.slice(0, 2), `${"f".repeat(64)}.json`));
-    expect(() => wrongTarget.reconcileBundleOrphans()).toThrow("no content-addressed target");
+    expect(() => wrongTarget.inspectBundleOrphans()).toThrow("no content-addressed target");
+    expectStructuralCorruptionIsReadOnly(wrongTarget, requestBytes(fixture));
   } finally {
     wrongTarget.close();
   }
@@ -601,7 +692,8 @@ test("restart reconciliation rejects hostile temp and hardlink substitutions", (
     const fixture = createArmTransactionFixture(conflicting);
     const remnant = seedPublisherCrashRemnant(conflicting, fixture.bundleBytes, "before-link", "f".repeat(32));
     writeFileSync(remnant.target, "changed-target", { mode: 0o600, flag: "wx" });
-    expect(() => conflicting.reconcileBundleOrphans()).toThrow("conflicts with its content-addressed target");
+    expect(() => conflicting.inspectBundleOrphans()).toThrow("conflicts with its content-addressed target");
+    expectStructuralCorruptionIsReadOnly(conflicting, requestBytes(fixture));
   } finally {
     conflicting.close();
   }
@@ -611,7 +703,8 @@ test("restart reconciliation rejects hostile temp and hardlink substitutions", (
     const fixture = createArmTransactionFixture(wrongShard);
     const shard = fixture.bundleSha256.startsWith("aa") ? "bb" : "aa";
     seedPublisherCrashRemnant(wrongShard, fixture.bundleBytes, "before-link", "1".repeat(32), shard);
-    expect(() => wrongShard.reconcileBundleOrphans()).toThrow("digest does not match its shard");
+    expect(() => wrongShard.inspectBundleOrphans()).toThrow("digest does not match its shard");
+    expectStructuralCorruptionIsReadOnly(wrongShard, requestBytes(fixture));
   } finally {
     wrongShard.close();
   }
@@ -946,6 +1039,8 @@ test("production Store has no local, parity, path, signer, or authority injectio
   expect(inspectProductionAimockCommandBundleForEvidence.length).toBe(1);
   expect(source).not.toContain("isFixedProductionAimockRelativePath");
   expect(source).not.toContain("inspectOwnedAimockArtifactForEvidence");
+  expect(source).not.toContain("appendQuarantine");
+  expect(source).not.toContain('this.audit.append("CorruptionQuarantined"');
   expect(() => Reflect.construct(ProductionAimockStore, [{ root: root() }])).toThrow("does not accept caller configuration");
   expect(source).toContain("VerifiedChaosAimockActionAuthority");
   expect(source).toContain("unavailable opaque native authority and receiver signing bridges");

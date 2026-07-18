@@ -32,12 +32,13 @@ import {
   DurableJournal,
   assertFsyncConfirmedDurableAppendResult,
   canonicalJson,
+  inspectDurableSha256JsonOrphans,
   publishDurableBytesNoReplace,
-  reconcileDurableSha256JsonOrphans,
   sha256,
   type DurableJournalAppendResult,
   type DurableJournalEntry,
   type DurableJournalPosition,
+  type DurableSha256JsonOrphanInspection,
   type JournalFileIdentity,
   type JournalRecord,
 } from "./durable.js";
@@ -119,12 +120,17 @@ export interface AimockJournalImage {
   readonly entries: readonly DurableJournalEntry[];
 }
 
+export interface AimockCommandBundleOrphanInspection extends DurableSha256JsonOrphanInspection {
+  readonly shard: string;
+}
+
 export interface AimockRecoveryInputForInspection {
   readonly episodeJournal: AimockJournalImage;
   readonly commandJournal: AimockJournalImage;
   readonly auditJournal: AimockJournalImage;
   /** Exact immutable bundle bytes keyed by lowercase SHA-256. Unreferenced bundle-only T0 artifacts are allowed. */
   readonly commandBundles: Readonly<Record<string, Uint8Array>>;
+  readonly commandBundleOrphans?: readonly AimockCommandBundleOrphanInspection[];
 }
 
 export interface AimockAcceptedReplayEntry {
@@ -168,6 +174,14 @@ export interface AimockReplayIndex {
 
 export type AimockRecoveryRepairForInspection =
   | {
+      readonly kind: "DiscardUncommittedCommandBundleTemp" | "DiscardStaleCommandBundleTemp" | "UnlinkLinkedCommandBundleTemp";
+      readonly digest: string;
+      readonly temporaryRelativePath: string;
+      readonly targetRelativePath: string;
+      readonly temporaryFileIdentity: JournalFileIdentity;
+      readonly targetFileIdentity: JournalFileIdentity | null;
+    }
+  | {
       readonly kind: "AppendCommandCommitted";
       readonly commandOrdinal: number;
       readonly fields: Readonly<Record<string, unknown>>;
@@ -196,6 +210,12 @@ export interface AimockRecoveryPlanForInspection {
   readonly repairs: readonly AimockRecoveryRepairForInspection[];
   readonly awaitingHandlerClosure: boolean;
   readonly missingHandlerClosureAttempts: readonly number[];
+}
+
+export interface AimockStoreInspection {
+  readonly health: "healthy" | "quarantined";
+  readonly corruptionReason: string | null;
+  readonly plan: Readonly<AimockRecoveryPlanForInspection> | null;
 }
 
 export type AimockDuplicateLookup =
@@ -1334,6 +1354,50 @@ function withArtifacts(
   return cloneFrozen({ ...accepted, ...command });
 }
 
+function commandBundleOrphanRepairIntents(input: AimockRecoveryInputForInspection): AimockRecoveryRepairForInspection[] {
+  const repairs: AimockRecoveryRepairForInspection[] = [];
+  const seen = new Set<string>();
+  const orphans = [...(input.commandBundleOrphans ?? [])].sort((left, right) => {
+    const leftKey = `${left.shard}/${left.temporaryName}`;
+    const rightKey = `${right.shard}/${right.temporaryName}`;
+    return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
+  });
+  for (const orphan of orphans) {
+    if (!/^[a-f0-9]{2}$/.test(orphan.shard) || !/^\.[1-9][0-9]*-[a-f0-9]{32}\.tmp$/.test(orphan.temporaryName)) fail("command-bundle orphan has a non-canonical shard or temp name");
+    shaValue(orphan.digest, "command-bundle orphan digest");
+    if (orphan.digest.slice(0, 2) !== orphan.shard || orphan.targetName !== `${orphan.digest}.json`) fail("command-bundle orphan target does not match its content digest");
+    exactKeys(orphan.temporaryFileIdentity, "command-bundle orphan temp identity", ["device", "inode"]);
+    for (const value of [orphan.temporaryFileIdentity.device, orphan.temporaryFileIdentity.inode]) if (!U64_DECIMAL.test(value) || BigInt(value) > MAX_U64) fail("command-bundle orphan temp identity is invalid");
+    if (orphan.targetFileIdentity !== null) {
+      exactKeys(orphan.targetFileIdentity, "command-bundle orphan target identity", ["device", "inode"]);
+      for (const value of [orphan.targetFileIdentity.device, orphan.targetFileIdentity.inode]) if (!U64_DECIMAL.test(value) || BigInt(value) > MAX_U64) fail("command-bundle orphan target identity is invalid");
+    }
+    const key = `${orphan.shard}/${orphan.temporaryName}`;
+    if (seen.has(key)) fail(`command-bundle orphan ${key} is duplicated`);
+    seen.add(key);
+    let kind: "DiscardUncommittedCommandBundleTemp" | "DiscardStaleCommandBundleTemp" | "UnlinkLinkedCommandBundleTemp";
+    if (orphan.disposition === "discard-uncommitted-temp") {
+      if (orphan.targetFileIdentity !== null) fail("uncommitted command-bundle temp unexpectedly has a target identity");
+      kind = "DiscardUncommittedCommandBundleTemp";
+    } else if (orphan.disposition === "discard-stale-exact-temp") {
+      if (orphan.targetFileIdentity === null || sameCanonical(orphan.temporaryFileIdentity, orphan.targetFileIdentity)) fail("stale command-bundle temp does not bind a different exact target inode");
+      kind = "DiscardStaleCommandBundleTemp";
+    } else if (orphan.disposition === "unlink-linked-temp") {
+      if (orphan.targetFileIdentity === null || !sameCanonical(orphan.temporaryFileIdentity, orphan.targetFileIdentity)) fail("linked command-bundle temp does not bind its target inode");
+      kind = "UnlinkLinkedCommandBundleTemp";
+    } else fail("command-bundle orphan disposition is invalid");
+    repairs.push(cloneFrozen({
+      kind,
+      digest: orphan.digest,
+      temporaryRelativePath: `command-bundles/sha256/${orphan.shard}/${orphan.temporaryName}`,
+      targetRelativePath: `command-bundles/sha256/${orphan.shard}/${orphan.targetName}`,
+      temporaryFileIdentity: orphan.temporaryFileIdentity,
+      targetFileIdentity: orphan.targetFileIdentity,
+    }));
+  }
+  return repairs;
+}
+
 /**
  * Describe deterministic replay repairs from supplied images for inspection only. Returned data is
  * not native verification, signing authority, an effect permit, or Store mutation authority.
@@ -1343,6 +1407,7 @@ export function planProductionAimockRecoveryForInspection(input: AimockRecoveryI
   assertJournalImage(input.commandJournal, COMMAND_STREAM_ID);
   assertJournalImage(input.auditJournal, AUDIT_STREAM_ID);
   const audit = parseAudit(input.auditJournal);
+  const repairs = commandBundleOrphanRepairIntents(input);
   const rejectedByNonce = new Map(audit.rejected.map((item) => [item.nonce, item]));
   const acceptedByNonce = new Map<string, AcceptedWorkingEntry>();
   let accepted: AcceptedWorkingEntry[] = [];
@@ -1432,7 +1497,6 @@ export function planProductionAimockRecoveryForInspection(input: AimockRecoveryI
     fail(`unknown episode record kind ${record.kind}`);
   }
 
-  const repairs: AimockRecoveryRepairForInspection[] = [];
   if (input.commandJournal.entries.length > accepted.length * 2) fail("command journal has more artifacts than accepted commands");
   let commandCursor = 0;
   for (let index = 0; index < accepted.length; index += 1) {
@@ -1622,8 +1686,8 @@ function ensureProductionDirectories(): void {
   makeSecureDirectory(CHAOS_AIMOCK_COMMAND_BUNDLE_ROOT);
 }
 
-function assertOwnedRegularFile(path: string, metadata: BigIntStats): void {
-  if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.nlink !== 1n || metadata.uid !== effectiveUid() || modeOf(metadata) !== FILE_MODE) {
+function assertOwnedRegularFile(path: string, metadata: BigIntStats, expectedLinks = 1n): void {
+  if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.nlink !== expectedLinks || metadata.uid !== effectiveUid() || modeOf(metadata) !== FILE_MODE) {
     fail(`production file is not an owned mode-0600 single-link regular file: ${path}`);
   }
 }
@@ -1634,12 +1698,12 @@ function assertStableMetadata(path: string, before: BigIntStats, after: BigIntSt
   }
 }
 
-function readSecureFile(path: string, maximumBytes: number): Uint8Array {
+function readSecureFile(path: string, maximumBytes: number, expectedLinks = 1n): Uint8Array {
   assertNoSymlinkComponents(path);
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const before = fstatSync(fd, { bigint: true });
-    assertOwnedRegularFile(path, before);
+    assertOwnedRegularFile(path, before, expectedLinks);
     if (before.size > BigInt(maximumBytes)) fail(`production file exceeds byte cap: ${path}`);
     const bytes = Buffer.alloc(Number(before.size));
     let offset = 0;
@@ -1649,7 +1713,7 @@ function readSecureFile(path: string, maximumBytes: number): Uint8Array {
       offset += count;
     }
     const after = fstatSync(fd, { bigint: true });
-    assertOwnedRegularFile(path, after);
+    assertOwnedRegularFile(path, after, expectedLinks);
     assertStableMetadata(path, before, after);
     const pathMetadata = lstatSync(path, { bigint: true });
     assertStableMetadata(path, after, pathMetadata);
@@ -1697,28 +1761,43 @@ function publishProductionCommandBundle(bytes: Uint8Array): string {
   return digest;
 }
 
-/** Scan and reconcile bundle artifacts only while ProductionAimockStore owns the receiver lock. */
-function scanProductionBundles(): Readonly<Record<string, Uint8Array>> {
-  const result: Record<string, Uint8Array> = {};
-  for (const shard of readdirSync(CHAOS_AIMOCK_COMMAND_BUNDLE_ROOT)) {
+/** Scan bundle artifacts without changing them while ProductionAimockStore owns the receiver lock. */
+function scanProductionBundles(): {
+  readonly commandBundles: Readonly<Record<string, Uint8Array>>;
+  readonly commandBundleOrphans: readonly AimockCommandBundleOrphanInspection[];
+} {
+  const commandBundles: Record<string, Uint8Array> = {};
+  const commandBundleOrphans: AimockCommandBundleOrphanInspection[] = [];
+  for (const shard of readdirSync(CHAOS_AIMOCK_COMMAND_BUNDLE_ROOT).sort()) {
     if (!/^[a-f0-9]{2}$/.test(shard)) fail(`unexpected command-bundle shard ${shard}`);
     const shardPath = join(CHAOS_AIMOCK_COMMAND_BUNDLE_ROOT, shard);
     assertSecureDirectory(shardPath, true);
-    reconcileDurableSha256JsonOrphans(shardPath, {
+    const orphans = inspectDurableSha256JsonOrphans(shardPath, {
       digestPrefix: shard,
       maximumBytes: MAX_CHAOS_AIMOCK_COMMAND_BUNDLE_BYTES,
       validateBytes: (bytes, digest) => { parseBundle(bytes, digest); },
     });
-    for (const name of readdirSync(shardPath)) {
+    const linkedTargets = new Set<string>();
+    const expectedTemps = new Set(orphans.map((orphan) => orphan.temporaryName));
+    for (const orphan of orphans) {
+      commandBundleOrphans.push(cloneFrozen({ shard, ...orphan }));
+      if (orphan.disposition === "unlink-linked-temp") linkedTargets.add(orphan.targetName);
+    }
+    for (const name of readdirSync(shardPath).sort()) {
+      if (/^\.[1-9][0-9]*-[a-f0-9]{32}\.tmp$/.test(name)) {
+        if (!expectedTemps.delete(name)) fail(`command-bundle temp appeared during inspection: ${join(shard, name)}`);
+        continue;
+      }
       const match = /^([a-f0-9]{64})\.json$/.exec(name);
       if (match === null || match[1]?.slice(0, 2) !== shard) fail(`unexpected command-bundle path ${join(shard, name)}`);
       const digest = match[1];
-      const bytes = readSecureFile(join(shardPath, name), MAX_CHAOS_AIMOCK_COMMAND_BUNDLE_BYTES);
+      const bytes = readSecureFile(join(shardPath, name), MAX_CHAOS_AIMOCK_COMMAND_BUNDLE_BYTES, linkedTargets.has(name) ? 2n : 1n);
       parseBundle(bytes, digest);
-      result[digest] = bytes;
+      commandBundles[digest] = bytes;
     }
+    if (expectedTemps.size > 0) fail(`command-bundle temp disappeared during inspection: ${join(shard, [...expectedTemps].sort()[0] ?? "unknown")}`);
   }
-  return Object.freeze(result);
+  return cloneFrozen({ commandBundles, commandBundleOrphans });
 }
 
 function assertJournalFile(path: string): void {
@@ -1758,13 +1837,7 @@ export class ProductionAimockStore {
       this.episodes = episodes;
       this.commands = commands;
       this.audit = audit;
-      try {
-        const initial = planProductionAimockRecoveryForInspection(this.recoveryInput());
-        if (initial.index.health === "quarantined") this.quarantineReason = "a durable corruption quarantine already exists";
-      } catch (error) {
-        this.quarantineReason = error instanceof Error ? error.message : "unknown replay corruption";
-        this.appendQuarantine(this.quarantineReason);
-      }
+      this.initializeReplay();
     } catch (error) {
       const closeErrors: unknown[] = [];
       for (const journal of [audit, commands, episodes, receiverOwner]) {
@@ -1776,37 +1849,46 @@ export class ProductionAimockStore {
     }
   }
 
+  private initializeReplay(): void {
+    try {
+      const initial = planProductionAimockRecoveryForInspection(this.recoveryInput());
+      if (initial.index.health === "quarantined") this.quarantineReason = "a durable corruption quarantine already exists";
+    } catch (error) {
+      this.quarantineReason = error instanceof Error ? error.message : "unknown replay corruption";
+    }
+  }
+
   private recoveryInput(): AimockRecoveryInputForInspection {
+    const bundles = scanProductionBundles();
     return {
       episodeJournal: image(CHAOS_AIMOCK_EPISODE_JOURNAL_ID, this.episodes),
       commandJournal: image(COMMAND_STREAM_ID, this.commands),
       auditJournal: image(AUDIT_STREAM_ID, this.audit),
-      commandBundles: scanProductionBundles(),
+      ...bundles,
     };
   }
 
-  private appendQuarantine(reason: string): void {
-    const evidenceSha256 = sha256(reason);
+  private replayPlan(): Readonly<AimockRecoveryPlanForInspection> {
     try {
-      const existing = this.audit.records().some((record) => record.kind === "CorruptionQuarantined" && record.evidenceSha256 === evidenceSha256);
-      if (!existing) this.audit.append("CorruptionQuarantined", {
-        schemaVersion: "chaos.aimock-corruption-quarantined/v2",
-        sourceJournal: "recovery",
-        sourceSequence: null,
-        reasonCode: Buffer.from(reason, "utf8").subarray(0, MAX_AUDIT_REASON_BYTES).toString("utf8") || "recovery-corruption",
-        evidenceSha256,
-      });
+      const plan = planProductionAimockRecoveryForInspection(this.recoveryInput());
+      if (plan.index.health === "quarantined") this.quarantineReason = "a durable corruption quarantine already exists";
+      return plan;
     } catch (error) {
-      throw new AggregateError([new ProductionAimockCorruptionError(reason), error], "recovery corruption could not be quarantined");
+      this.quarantineReason = error instanceof Error ? error.message : "unknown replay corruption";
+      throw new ProductionAimockCorruptionError(this.quarantineReason, { cause: error });
     }
   }
 
-  /** Read-only replay evidence. Returned values cannot mint command authority or effect permits. */
-  inspect(): Readonly<AimockReplayIndex> {
+  /** Report replay evidence or private quarantine state without changing durable bytes. */
+  inspect(): Readonly<AimockStoreInspection> {
     if (this.closed) throw new Error("ProductionAimockStore is closed");
-    if (this.quarantineReason !== undefined) throw new ProductionAimockCorruptionError(this.quarantineReason);
-    const current = planProductionAimockRecoveryForInspection(this.recoveryInput());
-    return cloneFrozen(current.index);
+    if (this.quarantineReason !== undefined) return cloneFrozen({ health: "quarantined", corruptionReason: this.quarantineReason, plan: null });
+    try {
+      const plan = this.replayPlan();
+      return cloneFrozen({ health: plan.index.health, corruptionReason: this.quarantineReason ?? null, plan });
+    } catch {
+      return cloneFrozen({ health: "quarantined", corruptionReason: this.quarantineReason ?? "unknown replay corruption", plan: null });
+    }
   }
 
   /** Native replay verification and receiver signing must exist before recovery may append anything. */
@@ -1820,13 +1902,16 @@ export class ProductionAimockStore {
   lookupDuplicate(request: AimockAuthenticatedRequestBytes): Readonly<AimockDuplicateLookup> {
     if (this.closed) throw new Error("ProductionAimockStore is closed");
     if (this.quarantineReason !== undefined) throw new ProductionAimockCorruptionError(this.quarantineReason);
-    const plan = planProductionAimockRecoveryForInspection(this.recoveryInput());
+    const plan = this.replayPlan();
+    if (this.quarantineReason !== undefined) throw new ProductionAimockCorruptionError(this.quarantineReason);
     return lookupProductionAimockDuplicateForInspection(plan.index, request);
   }
 
   /** Compaction eligibility is recomputed from the exact Store-owned journal cut. */
   inspectCompactionEligibility(): Readonly<AimockCompactionEligibility> {
     if (this.closed) throw new Error("ProductionAimockStore is closed");
+    if (this.quarantineReason !== undefined) throw new ProductionAimockCorruptionError(this.quarantineReason);
+    this.replayPlan();
     if (this.quarantineReason !== undefined) throw new ProductionAimockCorruptionError(this.quarantineReason);
     return cloneFrozen(inspectProductionAimockCompactionEligibilityForInspection(this.recoveryInput()));
   }

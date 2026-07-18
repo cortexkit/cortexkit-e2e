@@ -333,6 +333,15 @@ export interface DurableSha256JsonOrphanOptions {
   readonly validateBytes: (bytes: Uint8Array, digest: string) => void;
 }
 
+export interface DurableSha256JsonOrphanInspection {
+  readonly disposition: "discard-uncommitted-temp" | "discard-stale-exact-temp" | "unlink-linked-temp";
+  readonly temporaryName: string;
+  readonly targetName: string;
+  readonly digest: string;
+  readonly temporaryFileIdentity: JournalFileIdentity;
+  readonly targetFileIdentity: JournalFileIdentity | null;
+}
+
 function lstatIfPresent(path: string): BigIntStats | undefined {
   try {
     return lstatSync(path, { bigint: true });
@@ -345,15 +354,18 @@ function lstatIfPresent(path: string): BigIntStats | undefined {
 
 function assertCurrentImmutableMetadata(path: string, expected: BigIntStats): void {
   const current = lstatSync(path, { bigint: true });
-  if (!immutableMetadataEqual(expected, current)) throw new Error(`immutable durable orphan changed during reconciliation: ${path}`);
+  if (!immutableMetadataEqual(expected, current)) throw new Error(`immutable durable orphan changed during inspection: ${path}`);
 }
 
-/** Reconcile only canonical no-replace publisher remnants in one SHA-256 JSON shard. */
-export function reconcileDurableSha256JsonOrphans(directory: string, options: DurableSha256JsonOrphanOptions): number {
+/** Inspect canonical no-replace publisher remnants without mutating the shard. */
+export function inspectDurableSha256JsonOrphans(
+  directory: string,
+  options: DurableSha256JsonOrphanOptions,
+): readonly DurableSha256JsonOrphanInspection[] {
   if (!/^[a-f0-9]{2}$/.test(options.digestPrefix)) throw new Error("durable orphan digest prefix must be two lowercase hex characters");
   if (!Number.isSafeInteger(options.maximumBytes) || options.maximumBytes <= 0) throw new Error("durable orphan byte limit must be a positive safe integer");
-  let reconciled = 0;
-  for (const name of readdirSync(directory)) {
+  const inspections: DurableSha256JsonOrphanInspection[] = [];
+  for (const name of readdirSync(directory).sort()) {
     if (!/^\.[1-9][0-9]*-[a-f0-9]{32}\.tmp$/.test(name)) continue;
     const temporary = join(directory, name);
     const initial = lstatSync(temporary, { bigint: true });
@@ -362,33 +374,43 @@ export function reconcileDurableSha256JsonOrphans(directory: string, options: Du
     const digest = sha256(temp.bytes);
     if (!digest.startsWith(options.digestPrefix)) throw new Error(`immutable durable orphan digest does not match its shard: ${temporary}`);
     options.validateBytes(Uint8Array.from(temp.bytes), digest);
-    const target = join(directory, `${digest}.json`);
+    const targetName = `${digest}.json`;
+    const target = join(directory, targetName);
     const targetMetadata = lstatIfPresent(target);
+    const temporaryFileIdentity = Object.freeze({ device: temp.metadata.dev.toString(), inode: temp.metadata.ino.toString() });
 
     if (temp.metadata.nlink === 1n) {
-      let stableTarget: StableImmutableBytes | undefined;
-      if (targetMetadata !== undefined) {
-        stableTarget = readStableImmutableBytes(target, 1n, options.maximumBytes);
-        if (stableTarget.metadata.dev === temp.metadata.dev && stableTarget.metadata.ino === temp.metadata.ino) {
-          throw new Error(`single-link immutable durable orphan aliases its target: ${temporary}`);
-        }
-        if (!Buffer.from(stableTarget.bytes).equals(temp.bytes) || sha256(stableTarget.bytes) !== digest) {
-          throw new Error(`immutable durable orphan conflicts with its content-addressed target: ${temporary}`);
-        }
-        options.validateBytes(Uint8Array.from(stableTarget.bytes), digest);
-        assertCurrentImmutableMetadata(target, stableTarget.metadata);
+      if (targetMetadata === undefined) {
+        assertCurrentImmutableMetadata(temporary, temp.metadata);
+        if (lstatIfPresent(target) !== undefined) throw new Error(`immutable durable orphan target appeared during inspection: ${target}`);
+        inspections.push(Object.freeze({
+          disposition: "discard-uncommitted-temp",
+          temporaryName: name,
+          targetName,
+          digest,
+          temporaryFileIdentity,
+          targetFileIdentity: null,
+        }));
+        continue;
       }
+      const stableTarget = readStableImmutableBytes(target, 1n, options.maximumBytes);
+      if (stableTarget.metadata.dev === temp.metadata.dev && stableTarget.metadata.ino === temp.metadata.ino) {
+        throw new Error(`single-link immutable durable orphan aliases its target: ${temporary}`);
+      }
+      if (!Buffer.from(stableTarget.bytes).equals(temp.bytes) || sha256(stableTarget.bytes) !== digest) {
+        throw new Error(`immutable durable orphan conflicts with its content-addressed target: ${temporary}`);
+      }
+      options.validateBytes(Uint8Array.from(stableTarget.bytes), digest);
       assertCurrentImmutableMetadata(temporary, temp.metadata);
-      unlinkSync(temporary);
-      syncDirectory(directory);
-      if (stableTarget !== undefined) {
-        const persistedTarget = readStableImmutableBytes(target, 1n, options.maximumBytes);
-        if (!Buffer.from(persistedTarget.bytes).equals(temp.bytes) || sha256(persistedTarget.bytes) !== digest) {
-          throw new Error(`immutable durable target changed after stale orphan cleanup: ${target}`);
-        }
-        options.validateBytes(Uint8Array.from(persistedTarget.bytes), digest);
-      }
-      reconciled += 1;
+      assertCurrentImmutableMetadata(target, stableTarget.metadata);
+      inspections.push(Object.freeze({
+        disposition: "discard-stale-exact-temp",
+        temporaryName: name,
+        targetName,
+        digest,
+        temporaryFileIdentity,
+        targetFileIdentity: Object.freeze({ device: stableTarget.metadata.dev.toString(), inode: stableTarget.metadata.ino.toString() }),
+      }));
       continue;
     }
 
@@ -403,16 +425,16 @@ export function reconcileDurableSha256JsonOrphans(directory: string, options: Du
     options.validateBytes(Uint8Array.from(linkedTarget.bytes), digest);
     assertCurrentImmutableMetadata(temporary, temp.metadata);
     assertCurrentImmutableMetadata(target, linkedTarget.metadata);
-    unlinkSync(temporary);
-    syncDirectory(directory);
-    const persistedTarget = readStableImmutableBytes(target, 1n, options.maximumBytes);
-    if (!Buffer.from(persistedTarget.bytes).equals(temp.bytes) || sha256(persistedTarget.bytes) !== digest) {
-      throw new Error(`immutable durable target changed after linked orphan cleanup: ${target}`);
-    }
-    options.validateBytes(Uint8Array.from(persistedTarget.bytes), digest);
-    reconciled += 1;
+    inspections.push(Object.freeze({
+      disposition: "unlink-linked-temp",
+      temporaryName: name,
+      targetName,
+      digest,
+      temporaryFileIdentity,
+      targetFileIdentity: Object.freeze({ device: linkedTarget.metadata.dev.toString(), inode: linkedTarget.metadata.ino.toString() }),
+    }));
   }
-  return reconciled;
+  return Object.freeze(inspections);
 }
 
 /** Create an immutable byte file, syncing both contents and the parent entry. */
