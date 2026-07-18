@@ -597,13 +597,18 @@ export async function freezeProcessTree(root: ProcessHandle, existing: ProcessHa
 }
 
 export async function killFrozenTree(handles: ProcessHandle[]): Promise<ProcessDeathProof[]> {
-  for (const handle of handles) verifyStoppedProcess(handle);
-  const proofs: ProcessDeathProof[] = [];
-  for (let index = handles.length - 1; index >= 0; index -= 1) {
-    signalStoppedHandle(verifyStoppedProcess(handles[index]!), "SIGKILL");
+  for (const handle of handles) {
+    const state = readProcessState(handle.identity.pid);
+    if (!state || state.startTicks !== handle.identity.startTicks || isTerminalProcessState(state)) continue;
+    verifyStoppedProcess(handle);
   }
-  for (const handle of handles) proofs.push(await waitForDead(handle, 5_000));
-  return proofs;
+  for (let index = handles.length - 1; index >= 0; index -= 1) {
+    const handle = handles[index]!;
+    const state = readProcessState(handle.identity.pid);
+    if (!state || state.startTicks !== handle.identity.startTicks || isTerminalProcessState(state)) continue;
+    signalStoppedHandle(verifyStoppedProcess(handle), "SIGKILL");
+  }
+  return Promise.all(handles.map((handle) => waitForDead(handle, 5_000)));
 }
 
 export async function waitForDirectChildHandle(

@@ -9,6 +9,7 @@ import { ChaosEvidence, type EvidenceTemplateSpec } from "../../src/chaos/eviden
 import { AmbiguousInjectionError, InjectionGuard } from "../../src/chaos/injection-guard.js";
 import {
   isTerminalProcessState,
+  killFrozenTree,
   openProcessHandle,
   readProcessState,
   sameExecutableFileMetadata,
@@ -127,6 +128,35 @@ describe("process executable identity", () => {
 });
 
 describe.if(process.platform === "linux")("Linux InjectionGuard", () => {
+  test("containment kills stopped members while reconciling an already-dead target", async () => {
+    const create = (): { child: ChildProcessWithoutNullStreams; handle: ProcessHandle } => {
+      const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      if (!child.pid) throw new Error("containment fixture has no PID");
+      const entry = { child, handle: openProcessHandle(child.pid) };
+      children.push(entry);
+      return entry;
+    };
+    const stopped = create();
+    const dead = create();
+    signalHandle(stopped.handle, "SIGSTOP");
+    await waitForStopped(stopped.handle, 2_000);
+    signalHandle(dead.handle, "SIGSTOP");
+    await waitForStopped(dead.handle, 2_000);
+    signalStoppedHandle(verifyStoppedProcess(dead.handle), "SIGKILL");
+    await waitForDead(dead.handle, 2_000);
+
+    const proofs = await killFrozenTree([stopped.handle, dead.handle]);
+    expect(proofs.map((proof) => proof.identity.pid)).toEqual([stopped.handle.identity.pid, dead.handle.identity.pid]);
+
+    const running = create();
+    await expect(killFrozenTree([running.handle])).rejects.toThrow("is not stopped");
+    const runningState = readProcessState(running.handle.identity.pid);
+    expect(runningState?.startTicks).toBe(running.handle.identity.startTicks);
+    expect(runningState && isTerminalProcessState(runningState)).toBe(false);
+  });
+
   test("rejects a forged stored container identity before a destructive signal", () => {
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
       stdio: ["pipe", "pipe", "pipe"],
