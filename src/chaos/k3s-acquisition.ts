@@ -5,7 +5,6 @@ import {
   createReadStream,
   createWriteStream,
   fstatSync,
-  linkSync,
   openSync,
   readSync,
 } from "node:fs";
@@ -15,12 +14,17 @@ import { pipeline } from "node:stream/promises";
 
 import {
   AbsoluteDeadline,
+  assertOutputParentIsSafe,
+  closeStableRegularFile,
   downloadResponseToTemporary,
   fetchWithDeadline,
   nextBoundedByteCount,
+  openStableRegularFile,
+  publishExclusiveTemporaryFile,
   readBoundedResponseText,
   removeTemporary,
   temporaryPath,
+  verifyRegularFileContent,
 } from "./bounded-network.js";
 import { loadVersionedFile } from "./schema.js";
 
@@ -34,11 +38,6 @@ export interface PinnedK3sBinary {
   sha256: string;
   checksumUrl: string;
   maxBytes: number;
-}
-
-export interface K3sNetworkDownloadOptions {
-  fetch?: (url: string, init: RequestInit) => Promise<Response>;
-  deadlineMs?: number;
 }
 
 function asError(error: unknown): Error {
@@ -162,7 +161,7 @@ export async function verifyAndPublishK3sBinary(
 ): Promise<void> {
   const maxBytes = requiredMaxBytes(pin);
   verifyOfficialK3sChecksumRecord(officialChecksumRecord, pin);
-  const output = resolve(outputPath);
+  const output = assertOutputParentIsSafe(outputPath, "k3s output");
   const temporary = temporaryPath(output, "k3s-verified");
   try {
     const observed = await consumeStableLocalFile(sourcePath, maxBytes, "k3s source", async (source) => {
@@ -188,7 +187,14 @@ export async function verifyAndPublishK3sBinary(
       return hash.digest("hex");
     });
     if (observed !== pin.sha256) throw new Error(`k3s binary SHA-256 mismatch: expected ${pin.sha256}, observed ${observed}`);
-    linkSync(temporary, output);
+    const verifiedTemporary = openStableRegularFile(temporary, "k3s verified temporary binary");
+    try {
+      const size = Number(verifiedTemporary.identity.size);
+      verifyRegularFileContent(temporary, { identity: verifiedTemporary.identity, size, sha256: pin.sha256, mode: 0o700 }, "k3s verified temporary binary");
+      publishExclusiveTemporaryFile(temporary, output, 0o700, { identity: verifiedTemporary.identity, size, sha256: pin.sha256, mode: 0o700 });
+    } finally {
+      closeStableRegularFile(verifiedTemporary);
+    }
   } finally {
     removeTemporary(temporary);
   }
@@ -197,13 +203,12 @@ export async function verifyAndPublishK3sBinary(
 export async function downloadAndVerifyAndPublishK3sBinary(
   outputPath: string,
   pin: PinnedK3sBinary,
-  options: K3sNetworkDownloadOptions = {},
 ): Promise<void> {
   const maxBytes = requiredMaxBytes(pin);
-  const deadline = new AbsoluteDeadline("k3s network acquisition", options.deadlineMs ?? K3S_NETWORK_DEADLINE_MS);
-  const output = resolve(outputPath);
+  const deadline = new AbsoluteDeadline("k3s network acquisition", K3S_NETWORK_DEADLINE_MS);
+  const output = assertOutputParentIsSafe(outputPath, "k3s output");
   const temporary = temporaryPath(output, "k3s-download");
-  const fetcher = options.fetch ?? ((url: string, init: RequestInit) => fetch(url, init));
+  const fetcher = (url: string, init: RequestInit) => fetch(url, init);
   const bodyTasks: Promise<unknown>[] = [];
   try {
     const [binaryResponse, checksumResponse] = await Promise.all([

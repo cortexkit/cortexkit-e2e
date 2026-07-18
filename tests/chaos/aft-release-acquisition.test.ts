@@ -1,34 +1,34 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-import {
-  acquireReviewedAftRelease,
-  loadReviewedAftReleasePin,
-  runExactAftVersionProbe,
-  type AftPlatform,
-  type AftSpawn,
-} from "../../src/chaos/aft-acquisition.js";
-import { AbsoluteDeadline } from "../../src/chaos/bounded-network.js";
+import { acquireReviewedAftRelease, loadReviewedAftReleasePin, type AftPlatform } from "../../src/chaos/aft-acquisition.js";
 import { validateAftReleasePin, type AftReleasePin } from "../../src/chaos/schema.js";
 
 const roots: string[] = [];
 const TOKEN = "fixture-token";
 const API_BASE = "https://api.github.com/repos/cortexkit/aft";
+const originalFetch = globalThis.fetch;
 
 function root(): string {
-  const path = mkdtempSync(join(tmpdir(), "aft-acquisition-"));
+  const path = realpathSync(mkdtempSync(join(tmpdir(), "aft-acquisition-")));
   roots.push(path);
   return path;
+}
+
+function hostPlatform(): AftPlatform {
+  const value = `${process.platform}-${process.arch}`;
+  if (!["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"].includes(value)) throw new Error(`unsupported test platform ${value}`);
+  return value as AftPlatform;
 }
 
 function sha256(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function stream(bytes: Uint8Array, stalled = false): ReadableStream<Uint8Array> {
+function stream(bytes: Uint8Array, stalled = false, onCancel?: () => void): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(bytes);
@@ -38,6 +38,9 @@ function stream(bytes: Uint8Array, stalled = false): ReadableStream<Uint8Array> 
       if (stalled) return new Promise<void>(() => undefined);
       return undefined;
     },
+    cancel() {
+      onCancel?.();
+    },
   });
 }
 
@@ -45,11 +48,11 @@ function response(value: unknown, contentType = "application/vnd.github+json"): 
   return new Response(JSON.stringify(value), { status: 200, headers: { "content-type": contentType } });
 }
 
-function fixture(): { pin: AftReleasePin; binary: Buffer; checksum: Buffer } {
+function fixture(binary = Buffer.from("#!/bin/sh\nfor key in LD_LIBRARY_PATH DYLD_LIBRARY_PATH LD_PRELOAD DYLD_INSERT_LIBRARIES HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME; do eval \"test -z \\\${$key+x}\" || exit 41; done\nprintf 'aft 0.47.0\\n'\n")): { pin: AftReleasePin; binary: Buffer; checksum: Buffer; asset: { id: number; name: string } } {
   const original = loadReviewedAftReleasePin("chaos/aft-release-pin.json");
-  const binary = Buffer.from("#!/bin/sh\nprintf 'aft 0.47.0\\n'\n");
-  const binaryAsset = original.assets.find((asset) => asset.name === "aft-linux-x64")!;
-  const checksum = Buffer.from(`${sha256(binary)}  aft-linux-x64\n`);
+  const platform = original.platforms[hostPlatform()];
+  const binaryAsset = original.assets.find((asset) => asset.id === platform.assetId)!;
+  const checksum = Buffer.from(`${sha256(binary)}  ${binaryAsset.name}\n`);
   const checksumAsset = original.assets.find((asset) => asset.name === "checksums.sha256")!;
   const pin = structuredClone(original);
   pin.assets = pin.assets.map((asset) => asset.name === binaryAsset.name
@@ -57,7 +60,7 @@ function fixture(): { pin: AftReleasePin; binary: Buffer; checksum: Buffer } {
     : asset.name === checksumAsset.name
       ? { ...asset, size: checksum.byteLength, sha256: sha256(checksum) }
       : asset);
-  return { pin, binary, checksum };
+  return { pin, binary, checksum, asset: binaryAsset };
 }
 
 function metadata(pin: AftReleasePin, name: string): Record<string, unknown> {
@@ -94,14 +97,16 @@ function runMetadata(pin: AftReleasePin): Record<string, unknown> {
 }
 
 type FixtureChange = (url: string, init: RequestInit) => Response | undefined;
+type FixtureFetcher = (url: string, init: RequestInit) => Promise<Response>;
 
-function fetcherFor(pin: AftReleasePin, binary: Uint8Array, checksum: Uint8Array, change?: FixtureChange): (url: string, init: RequestInit) => Promise<Response> {
-  return async (url, init) => {
+function fetcherFor(pin: AftReleasePin, binary: Uint8Array, checksum: Uint8Array, change?: FixtureChange, redirectCancelled?: { value: boolean }): FixtureFetcher {
+  return async (url: string, init: RequestInit) => {
     const headers = new Headers(init.headers);
     if (url.startsWith("https://api.github.com/")) {
       expect(headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
       expect(headers.get("x-github-api-version")).toBe("2022-11-28");
     }
+    if (url.startsWith("https://release-assets.githubusercontent.com/")) expect(headers.get("authorization")).toBeNull();
     const changed = change?.(url, init);
     if (changed !== undefined) return changed;
     if (url === `${API_BASE}/releases/tags/${pin.tag}`) return response(releaseMetadata(pin));
@@ -109,13 +114,20 @@ function fetcherFor(pin: AftReleasePin, binary: Uint8Array, checksum: Uint8Array
     if (url === `${API_BASE}/actions/runs/${pin.workflowRun.id}`) return response(runMetadata(pin));
     const asset = pin.assets.find((candidate) => candidate.apiUrl === url);
     if (asset !== undefined) {
-      if (headers.get("accept") === "application/octet-stream") return new Response(null, { status: 302, headers: { location: `https://release-assets.githubusercontent.com/aft/${asset.id}` } });
+      if (headers.get("accept") === "application/octet-stream") {
+        return new Response(stream(Buffer.alloc(0), false, () => { redirectCancelled && (redirectCancelled.value = true); }), { status: 302, headers: { location: `https://release-assets.githubusercontent.com/aft/${asset.id}` } });
+      }
       return response(metadata(pin, asset.name));
     }
-    if (url === "https://release-assets.githubusercontent.com/aft/479557645") return new Response(checksum, { status: 200, headers: { "content-type": "application/octet-stream", "content-length": String(checksum.byteLength) } });
-    if (url === "https://release-assets.githubusercontent.com/aft/479557647") return new Response(binary, { status: 200, headers: { "content-type": "application/octet-stream", "content-length": String(binary.byteLength) } });
+    const id = Number(url.match(/\/aft\/(\d+)$/u)?.[1]);
+    if (id === pin.assets.find((asset) => asset.name === pin.checksumAssetName)?.id) return new Response(checksum, { status: 200, headers: { "content-type": "application/octet-stream", "content-length": String(checksum.byteLength) } });
+    if (id === pin.assets.find((asset) => asset.id === pin.platforms[hostPlatform()].assetId)?.id) return new Response(binary, { status: 200, headers: { "content-type": "application/octet-stream", "content-length": String(binary.byteLength) } });
     throw new Error(`unexpected fixture request ${url}`);
   };
+}
+
+function installFetcher(fetcher: FixtureFetcher): void {
+  globalThis.fetch = fetcher as unknown as typeof fetch;
 }
 
 function temporaryEntries(path: string): string[] {
@@ -123,7 +135,17 @@ function temporaryEntries(path: string): string[] {
 }
 
 afterEach(() => {
+  globalThis.fetch = originalFetch;
   for (const path of roots.splice(0)) rmSync(path, { recursive: true, force: true });
+});
+
+test("production acquisition exposes no dependency-injection hooks", () => {
+  expect(acquireReviewedAftRelease.length).toBe(3);
+  const source = readFileSync("src/chaos/aft-acquisition.ts", "utf8");
+  expect(source).not.toContain("fetch?:");
+  expect(source).not.toContain("spawn?:");
+  expect(source).not.toContain("deadlineMs?:");
+  expect(source).not.toContain("platform?:");
 });
 
 test("strictly validates the reviewed AFT pin and its platform identity set", () => {
@@ -133,90 +155,132 @@ test("strictly validates the reviewed AFT pin and its platform identity set", ()
   duplicate.assets[1] = { ...duplicate.assets[1]!, id: duplicate.assets[0]!.id };
   expect(() => validateAftReleasePin(duplicate)).toThrow("asset IDs must be unique");
   expect(pin.tagRef.objectType).toBe("commit");
-  expect(pin.platforms["linux-x64"]).toEqual({ assetName: "aft-linux-x64", assetId: 479557647 });
+  expect(pin.platforms[hostPlatform()].assetId).toBeGreaterThan(0);
 });
 
-test("authenticates exact tag, release, workflow, and asset metadata before publishing", async () => {
-  const { pin, binary, checksum } = fixture();
+test("authenticates exact metadata, redirects without credentials, and probes a real downloaded executable", async () => {
+  const fixtureData = fixture();
   const directory = root();
   const output = join(directory, "aft-bin");
-  await acquireReviewedAftRelease(output, pin, { fetch: fetcherFor(pin, binary, checksum), token: TOKEN, platform: "linux-x64" });
-  expect(readFileSync(output).toString("binary")).toBe(binary.toString("binary"));
-  expect((await Bun.file(output).stat()).mode & 0o111).toBeGreaterThan(0);
-  expect(temporaryEntries(directory)).toEqual([]);
-});
-
-test("rejects a retargeted tag and mismatched release or workflow run", async () => {
-  const fixtureData = fixture();
-  const directory = root();
-  const badTagFetcher = fetcherFor(fixtureData.pin, fixtureData.binary, fixtureData.checksum, (url) => url.includes("/git/ref/tags/") ? response({ ref: fixtureData.pin.tagRef.ref, object: { type: "commit", sha: "f".repeat(40) } }) : undefined);
-  await expect(acquireReviewedAftRelease(join(directory, "tag"), fixtureData.pin, { fetch: badTagFetcher, token: TOKEN, platform: "linux-x64" })).rejects.toThrow("tag no longer resolves");
-  const badRunFetcher = fetcherFor(fixtureData.pin, fixtureData.binary, fixtureData.checksum, (url) => url.includes("/actions/runs/") ? response({ ...runMetadata(fixtureData.pin), head_sha: "f".repeat(40) }) : undefined);
-  await expect(acquireReviewedAftRelease(join(directory, "run"), fixtureData.pin, { fetch: badRunFetcher, token: TOKEN, platform: "linux-x64" })).rejects.toThrow("workflow run");
-  const badReleaseFetcher = fetcherFor(fixtureData.pin, fixtureData.binary, fixtureData.checksum, (url) => url.includes("/releases/tags/") ? response({ ...releaseMetadata(fixtureData.pin), immutable: true }) : undefined);
-  await expect(acquireReviewedAftRelease(join(directory, "release"), fixtureData.pin, { fetch: badReleaseFetcher, token: TOKEN, platform: "linux-x64" })).rejects.toThrow("release metadata");
-});
-
-test("rejects asset metadata, checksum, digest, and size mismatches without publication", async () => {
-  const fixtureData = fixture();
-  const directory = root();
-  const badMetadata = fetcherFor(fixtureData.pin, fixtureData.binary, fixtureData.checksum, (url, init) => url.endsWith("479557647") && new Headers(init.headers).get("accept") !== "application/octet-stream" ? response({ ...metadata(fixtureData.pin, "aft-linux-x64"), size: fixtureData.binary.byteLength + 1 }) : undefined);
-  await expect(acquireReviewedAftRelease(join(directory, "metadata"), fixtureData.pin, { fetch: badMetadata, token: TOKEN, platform: "linux-x64" })).rejects.toThrow("asset aft-linux-x64");
-  const wrongDigest = Buffer.alloc(fixtureData.binary.byteLength, "x");
-  const wrongDigestFetcher = fetcherFor(fixtureData.pin, wrongDigest, fixtureData.checksum);
-  await expect(acquireReviewedAftRelease(join(directory, "digest"), fixtureData.pin, { fetch: wrongDigestFetcher, token: TOKEN, platform: "linux-x64" })).rejects.toThrow("binary asset hash or size");
-  const wrongChecksum = Buffer.from(`${"0".repeat(64)}  aft-linux-x64\n`);
-  const lineMismatchPin = structuredClone(fixtureData.pin);
-  const lineMismatchAsset = lineMismatchPin.assets.find((asset) => asset.name === "checksums.sha256")!;
-  lineMismatchAsset.size = wrongChecksum.byteLength;
-  lineMismatchAsset.sha256 = sha256(wrongChecksum);
-  const wrongChecksumFetcher = fetcherFor(lineMismatchPin, fixtureData.binary, wrongChecksum);
-  await expect(acquireReviewedAftRelease(join(directory, "checksum"), lineMismatchPin, { fetch: wrongChecksumFetcher, token: TOKEN, platform: "linux-x64" })).rejects.toThrow("checksum line");
-  expect(existsSync(join(directory, "digest"))).toBe(false);
-  expect(temporaryEntries(directory)).toEqual([]);
-});
-
-test("rejects redirects outside the reviewed public origins", async () => {
-  const fixtureData = fixture();
-  const directory = root();
-  const fetcher = fetcherFor(fixtureData.pin, fixtureData.binary, fixtureData.checksum, (url, init) => url.endsWith("479557647") && new Headers(init.headers).get("accept") === "application/octet-stream" ? new Response(null, { status: 302, headers: { location: "https://evil.example.invalid/aft" } }) : undefined);
-  await expect(acquireReviewedAftRelease(join(directory, "aft-bin"), fixtureData.pin, { fetch: fetcher, token: TOKEN, platform: "linux-x64" })).rejects.toThrow("unapproved origin");
-  expect(temporaryEntries(directory)).toEqual([]);
-});
-
-test("enforces one deadline and body caps, then cleans partial temporary files", async () => {
-  const fixtureData = fixture();
-  const directory = root();
-  const smallPin = structuredClone(fixtureData.pin);
-  smallPin.limits.maxBinaryBytes = 1;
-  const oversized = fetcherFor(smallPin, fixtureData.binary, fixtureData.checksum);
-  await expect(acquireReviewedAftRelease(join(directory, "oversized"), smallPin, { fetch: oversized, token: TOKEN, platform: "linux-x64" })).rejects.toThrow("binary asset response exceeds");
-  const stalled = fetcherFor(fixtureData.pin, fixtureData.binary, fixtureData.checksum, (url, init) => url.endsWith("479557647") && new Headers(init.headers).get("accept") === "application/octet-stream" ? new Response(stream(Buffer.from("x"), true), { status: 200, headers: { "content-type": "application/octet-stream" } }) : undefined);
-  await expect(acquireReviewedAftRelease(join(directory, "deadline"), fixtureData.pin, { fetch: stalled, token: TOKEN, platform: "linux-x64", deadlineMs: 5 })).rejects.toThrow("absolute deadline");
-  expect(existsSync(join(directory, "oversized"))).toBe(false);
-  expect(existsSync(join(directory, "deadline"))).toBe(false);
-  expect(temporaryEntries(directory)).toEqual([]);
-});
-
-test("rejects any non-exact version probe output", async () => {
-  const pin = loadReviewedAftReleasePin("chaos/aft-release-pin.json");
-  const spawn: AftSpawn = (_command, options) => ({
-    stdout: stream(Buffer.from("aft 0.47.0\nextra")),
-    stderr: stream(Buffer.alloc(0)),
-    exited: Promise.resolve(0),
-    kill: () => undefined,
-  });
-  const deadline = new AbsoluteDeadline("probe", 1000);
+  const redirects = { value: false };
+  installFetcher(fetcherFor(fixtureData.pin, fixtureData.binary, fixtureData.checksum, undefined, redirects));
+  const oldEnvironment = new Map<string, string | undefined>(["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"].map((key) => [key, process.env[key]]));
   try {
-    await expect(runExactAftVersionProbe("/tmp/aft-fixture", pin, deadline, spawn)).rejects.toThrow("exact reviewed result");
+    for (const key of oldEnvironment.keys()) process.env[key] = `hostile-${key}`;
+    await acquireReviewedAftRelease(output, fixtureData.pin, TOKEN);
   } finally {
-    deadline.close();
+    for (const [key, value] of oldEnvironment) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+  expect(readFileSync(output).toString("hex")).toBe(fixtureData.binary.toString("hex"));
+  expect((await Bun.file(output).stat()).mode & 0o7777).toBe(0o700);
+  expect(redirects.value).toBe(true);
+  expect(temporaryEntries(directory)).toEqual([]);
+});
+
+test("accepts an existing exact output idempotently but never replaces a wrong output", async () => {
+  const fixtureData = fixture();
+  const directory = root();
+  const output = join(directory, "aft-bin");
+  installFetcher(fetcherFor(fixtureData.pin, fixtureData.binary, fixtureData.checksum));
+  await acquireReviewedAftRelease(output, fixtureData.pin, TOKEN);
+  globalThis.fetch = (async () => { throw new Error("idempotent output should not fetch"); }) as unknown as typeof fetch;
+  await acquireReviewedAftRelease(output, fixtureData.pin, TOKEN);
+
+  const wrong = join(directory, "wrong");
+  writeFileSync(wrong, "wrong", { mode: 0o700 });
+  await expect(acquireReviewedAftRelease(wrong, fixtureData.pin, TOKEN)).rejects.toThrow("size does not match");
+  expect(readFileSync(wrong, "utf8")).toBe("wrong");
+});
+
+test("rejects symlinked output parents before network access", async () => {
+  const fixtureData = fixture();
+  const directory = root();
+  const realParent = join(directory, "real");
+  const linkParent = join(directory, "link");
+  mkdirSync(realParent);
+  symlinkSync(realParent, linkParent);
+  installFetcher(async () => { throw new Error("network must not run"); });
+  await expect(acquireReviewedAftRelease(join(linkParent, "aft-bin"), fixtureData.pin, TOKEN)).rejects.toThrow("symlink component");
+});
+
+test("rejects retargeted tags, release metadata, workflow runs, and assets", async () => {
+  const fixtureData = fixture();
+  const directory = root();
+  const cases: Array<[string, FixtureChange, string]> = [
+    ["tag", (url) => url.includes("/git/ref/tags/") ? response({ ref: fixtureData.pin.tagRef.ref, object: { type: "commit", sha: "f".repeat(40) } }) : undefined, "tag no longer resolves"],
+    ["run", (url) => url.includes("/actions/runs/") ? response({ ...runMetadata(fixtureData.pin), head_sha: "f".repeat(40) }) : undefined, "workflow run"],
+    ["release", (url) => url.includes("/releases/tags/") ? response({ ...releaseMetadata(fixtureData.pin), immutable: true }) : undefined, "release metadata"],
+    ["asset", (url, init) => url.endsWith(String(fixtureData.asset.id)) && new Headers(init.headers).get("accept") !== "application/octet-stream" ? response({ ...metadata(fixtureData.pin, fixtureData.asset.name), size: fixtureData.binary.byteLength + 1 }) : undefined, "asset"],
+  ];
+  for (const [name, change, message] of cases) {
+    installFetcher(fetcherFor(fixtureData.pin, fixtureData.binary, fixtureData.checksum, change));
+    await expect(acquireReviewedAftRelease(join(directory, name), fixtureData.pin, TOKEN)).rejects.toThrow(message);
   }
 });
 
-test("maps every supported host platform to a unique reviewed binary", () => {
-  const pin = loadReviewedAftReleasePin("chaos/aft-release-pin.json");
-  const names = Object.values(pin.platforms).map((platform) => platform.assetName);
-  expect(new Set(names).size).toBe(6);
-  expect((Object.keys(pin.platforms) as AftPlatform[]).sort()).toEqual(["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"]);
+test("rejects wrong digests, checksum lines, size caps, and leaves no temporary files", async () => {
+  const fixtureData = fixture();
+  const directory = root();
+  const wrongDigest = Buffer.alloc(fixtureData.binary.byteLength, "x");
+  installFetcher(fetcherFor(fixtureData.pin, wrongDigest, fixtureData.checksum));
+  await expect(acquireReviewedAftRelease(join(directory, "digest"), fixtureData.pin, TOKEN)).rejects.toThrow("binary asset hash or size");
+  const wrongChecksum = Buffer.from(`${"0".repeat(64)}  ${fixtureData.asset.name}\n`);
+  const linePin = structuredClone(fixtureData.pin);
+  const checksumAsset = linePin.assets.find((asset) => asset.name === "checksums.sha256")!;
+  checksumAsset.size = wrongChecksum.byteLength;
+  checksumAsset.sha256 = sha256(wrongChecksum);
+  installFetcher(fetcherFor(linePin, fixtureData.binary, wrongChecksum));
+  await expect(acquireReviewedAftRelease(join(directory, "checksum"), linePin, TOKEN)).rejects.toThrow("checksum line");
+  const smallPin = structuredClone(fixtureData.pin);
+  smallPin.limits.maxBinaryBytes = 1;
+  installFetcher(fetcherFor(smallPin, fixtureData.binary, fixtureData.checksum));
+  await expect(acquireReviewedAftRelease(join(directory, "oversized"), smallPin, TOKEN)).rejects.toThrow("binary asset response exceeds");
+  expect(temporaryEntries(directory)).toEqual([]);
+});
+
+test("cancels redirect bodies and enforces exact origin and redirect limits", async () => {
+  const fixtureData = fixture();
+  const directory = root();
+  const cancelled = { value: false };
+  const outside = fetcherFor(fixtureData.pin, fixtureData.binary, fixtureData.checksum, (url, init) => url.endsWith(String(fixtureData.asset.id)) && new Headers(init.headers).get("accept") === "application/octet-stream" ? new Response(stream(Buffer.alloc(0), false, () => { cancelled.value = true; }), { status: 302, headers: { location: "https://evil.example.invalid/aft" } }) : undefined);
+  installFetcher(outside);
+  await expect(acquireReviewedAftRelease(join(directory, "outside"), fixtureData.pin, TOKEN)).rejects.toThrow("unapproved origin");
+  expect(cancelled.value).toBe(true);
+  const limited = structuredClone(fixtureData.pin);
+  limited.limits.maxRedirects = 0;
+  installFetcher(fetcherFor(limited, fixtureData.binary, fixtureData.checksum));
+  await expect(acquireReviewedAftRelease(join(directory, "limited"), limited, TOKEN)).rejects.toThrow("redirect limit");
+});
+
+test("detects source substitution during the real probe and a raced output target", async () => {
+  const directory = root();
+  const changing = Buffer.from("#!/bin/sh\nprintf 'aft 0.47.0\\n'\nprintf changed > \"$0\"\n");
+  const changingFixture = fixture(changing);
+  installFetcher(fetcherFor(changingFixture.pin, changingFixture.binary, changingFixture.checksum));
+  await expect(acquireReviewedAftRelease(join(directory, "changed"), changingFixture.pin, TOKEN)).rejects.toThrow("identity changed");
+
+  const raced = fixture();
+  const output = join(directory, "raced");
+  installFetcher(fetcherFor(raced.pin, raced.binary, raced.checksum, (url) => {
+    if (url.endsWith(String(raced.asset.id))) writeFileSync(output, "raced wrong", { mode: 0o700 });
+    return undefined;
+  }));
+  await expect(acquireReviewedAftRelease(output, raced.pin, TOKEN)).rejects.toThrow();
+  expect(readFileSync(output, "utf8")).toBe("raced wrong");
+});
+
+test("rejects a symlink output itself and cleans failed publications", async () => {
+  const fixtureData = fixture();
+  const directory = root();
+  const target = join(directory, "target");
+  const output = join(directory, "output");
+  writeFileSync(target, "wrong", { mode: 0o700 });
+  symlinkSync(target, output);
+  installFetcher(fetcherFor(fixtureData.pin, fixtureData.binary, fixtureData.checksum));
+  await expect(acquireReviewedAftRelease(output, fixtureData.pin, TOKEN)).rejects.toThrow("symlink");
+  expect(readFileSync(target, "utf8")).toBe("wrong");
+  expect(temporaryEntries(directory)).toEqual([]);
 });

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
@@ -10,14 +10,14 @@ import {
   readChecksumRecord,
   verifyAndPublishK3sBinary,
   verifyOfficialK3sChecksumRecord,
-  type K3sNetworkDownloadOptions,
   type PinnedK3sBinary,
 } from "../../src/chaos/k3s-acquisition.js";
 
 const roots: string[] = [];
+const originalFetch = globalThis.fetch;
 
 function root(): string {
-  const path = mkdtempSync(join(tmpdir(), "chaos-k3s-"));
+  const path = realpathSync(mkdtempSync(join(tmpdir(), "chaos-k3s-")));
   roots.push(path);
   return path;
 }
@@ -64,7 +64,7 @@ function fetcherFor(
   pin: PinnedK3sBinary,
   binary: Response,
   checksum: Response,
-): NonNullable<K3sNetworkDownloadOptions["fetch"]> {
+): (url: string, init: RequestInit) => Promise<Response> {
   return async (url) => {
     if (url === pin.assetUrl) return binary;
     if (url === pin.checksumUrl) return checksum;
@@ -76,7 +76,26 @@ function k3sTemporaryEntries(directory: string): string[] {
   return readdirSync(directory).filter((entry) => entry.startsWith(".k3s-download-") || entry.startsWith(".k3s-verified-"));
 }
 
+async function network(
+  output: string,
+  pin: PinnedK3sBinary,
+  fetcher: (url: string, init: RequestInit) => Promise<Response>,
+  fastDeadline = false,
+): Promise<void> {
+  globalThis.fetch = fetcher as unknown as typeof fetch;
+  const originalNow = Date.now;
+  let reads = 0;
+  if (fastDeadline) Date.now = () => originalNow() + (reads++ === 0 ? 0 : 120_000);
+  try {
+    await downloadAndVerifyAndPublishK3sBinary(output, pin);
+  } finally {
+    Date.now = originalNow;
+    globalThis.fetch = originalFetch;
+  }
+}
+
 afterEach(() => {
+  globalThis.fetch = originalFetch;
   for (const path of roots.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
@@ -155,7 +174,7 @@ describe("pinned k3s acquisition", () => {
     const binary = response([Buffer.from("1234"), Buffer.from("5678"), Buffer.from("9")]);
     const checksum = response([Buffer.from(checksumRecord(pin))]);
 
-    await expect(downloadAndVerifyAndPublishK3sBinary(output, pin, { fetch: fetcherFor(pin, binary, checksum) })).rejects.toThrow("k3s binary response exceeds its 8-byte limit after 9 bytes");
+    await expect(network(output, pin, fetcherFor(pin, binary, checksum))).rejects.toThrow("k3s binary response exceeds its 8-byte limit after 9 bytes");
     expect(existsSync(output)).toBe(false);
     expect(k3sTemporaryEntries(directory)).toEqual([]);
   });
@@ -168,10 +187,7 @@ describe("pinned k3s acquisition", () => {
     const binary = stalledResponse(Buffer.from("partial"));
     const checksum = response([Buffer.from(checksumRecord(pin))]);
 
-    await expect(downloadAndVerifyAndPublishK3sBinary(output, pin, {
-      fetch: fetcherFor(pin, binary, checksum),
-      deadlineMs: 5,
-    })).rejects.toThrow("absolute deadline");
+    await expect(network(output, pin, fetcherFor(pin, binary, checksum), true)).rejects.toThrow("absolute deadline");
     expect(existsSync(output)).toBe(false);
     expect(k3sTemporaryEntries(directory)).toEqual([]);
   }, 1_000);
@@ -184,10 +200,7 @@ describe("pinned k3s acquisition", () => {
     const binary = response([bytes]);
     const checksum = stalledResponse(Buffer.from(pin.sha256.slice(0, 8)));
 
-    await expect(downloadAndVerifyAndPublishK3sBinary(output, pin, {
-      fetch: fetcherFor(pin, binary, checksum),
-      deadlineMs: 5,
-    })).rejects.toThrow("absolute deadline");
+    await expect(network(output, pin, fetcherFor(pin, binary, checksum), true)).rejects.toThrow("absolute deadline");
     expect(existsSync(output)).toBe(false);
     expect(k3sTemporaryEntries(directory)).toEqual([]);
   }, 1_000);
@@ -200,9 +213,7 @@ describe("pinned k3s acquisition", () => {
     const binary = response([bytes]);
     const checksum = response([Buffer.alloc(64 * 1024 + 1, "x")]);
 
-    await expect(downloadAndVerifyAndPublishK3sBinary(output, pin, {
-      fetch: fetcherFor(pin, binary, checksum),
-    })).rejects.toThrow("k3s checksum response exceeds its 65536-byte limit");
+    await expect(network(output, pin, fetcherFor(pin, binary, checksum))).rejects.toThrow("k3s checksum response exceeds its 65536-byte limit");
     expect(existsSync(output)).toBe(false);
     expect(k3sTemporaryEntries(directory)).toEqual([]);
   });
@@ -215,7 +226,7 @@ describe("pinned k3s acquisition", () => {
     const binary = response([bytes.subarray(0, 5), bytes.subarray(5)]);
     const checksum = response([Buffer.from(checksumRecord(pin))]);
 
-    await downloadAndVerifyAndPublishK3sBinary(output, pin, { fetch: fetcherFor(pin, binary, checksum) });
+    await network(output, pin, fetcherFor(pin, binary, checksum));
     expect(readFileSync(output)).toEqual(bytes);
     expect(k3sTemporaryEntries(directory)).toEqual([]);
   });

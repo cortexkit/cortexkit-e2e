@@ -146,14 +146,14 @@ jobs:
       # AFT is public and remains outside the private GitHub App installation. The acquisition
       # script authenticates every GitHub REST metadata request with the optional workflow token,
       # then verifies the exact reviewed release, run, checksums, binary, and version probe.
+      - name: Set up reviewed Bun 1.3.14
+        uses: ./cortexkit-e2e/.github/actions/setup-reviewed-bun
+
       - name: Acquire reviewed AFT v0.47.0 binary
         working-directory: cortexkit-e2e
         env:
           GH_TOKEN: ${{ github.token }}
         run: bun scripts/acquire-aft.ts --pin chaos/aft-release-pin.json --output aft-bin
-
-      - name: Set up reviewed Bun 1.3.14
-        uses: ./cortexkit-e2e/.github/actions/setup-reviewed-bun
 
       # The file dependency exports dist/. Build it before Bun snapshots the package into
       # node_modules, otherwise a fresh runner can install source-only files and fail before

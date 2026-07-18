@@ -18,5 +18,5 @@ for (let index = 0; index < args.length; index += 1) {
 }
 if (output === undefined) throw new Error(USAGE);
 const pin = loadReviewedAftReleasePin(pinPath);
-await acquireReviewedAftRelease(resolve(output), pin, { token: process.env.GH_TOKEN });
+await acquireReviewedAftRelease(resolve(output), pin, process.env.GH_TOKEN);
 console.log(`verified AFT ${pin.tag} binary published at ${resolve(output)}`);

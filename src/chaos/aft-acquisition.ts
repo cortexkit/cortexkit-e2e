@@ -1,18 +1,27 @@
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, lstatSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
 import {
   AbsoluteDeadline,
+  assertFilePathIdentity,
+  assertStableFileHandleIdentity,
+  assertOutputParentIsSafe,
+  closeStableRegularFile,
   consumeBoundedReadableStream,
   downloadResponseToTemporary,
   fetchWithDeadline,
+  openStableRegularFile,
   publishExclusiveTemporaryFile,
   readBoundedResponseBytes,
   readBoundedResponseText,
   removeTemporary,
+  sameFileIdentity,
   temporaryPath,
+  verifyRegularFileContent,
   type BoundedFetcher,
+  type FileIdentity,
+  type StableFileHandle,
 } from "./bounded-network.js";
 import { loadVersionedFile, validateAftReleasePin, type AftReleaseAssetPin, type AftReleasePin } from "./schema.js";
 
@@ -23,31 +32,7 @@ const TEXT_MEDIA_TYPE = new Set(["application/octet-stream", "text/plain"]);
 
 type JsonRecord = Record<string, unknown>;
 
-export interface AftAcquisitionOptions {
-  readonly fetch?: BoundedFetcher;
-  readonly token?: string;
-  readonly deadlineMs?: number;
-  readonly platform?: AftPlatform;
-  readonly spawn?: AftSpawn;
-}
-
 export type AftPlatform = "darwin-arm64" | "darwin-x64" | "linux-arm64" | "linux-x64" | "win32-arm64" | "win32-x64";
-
-export interface AftSpawnOptions {
-  readonly cwd: string;
-  readonly env: Record<string, string>;
-  readonly stdout: "pipe";
-  readonly stderr: "pipe";
-}
-
-export interface AftSubprocess {
-  readonly stdout: ReadableStream<Uint8Array> | null;
-  readonly stderr: ReadableStream<Uint8Array> | null;
-  readonly exited: Promise<number>;
-  kill(signal?: string): void;
-}
-
-export type AftSpawn = (command: readonly string[], options: AftSpawnOptions) => AftSubprocess;
 
 function record(value: unknown, label: string): JsonRecord {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error(`${label} must be an object`);
@@ -86,6 +71,10 @@ function metadataHeaders(token: string | undefined, accept: string): Record<stri
   };
 }
 
+async function cancelResponseBody(response: Response): Promise<void> {
+  if (response.body !== null) await response.body.cancel().catch(() => undefined);
+}
+
 function assertJsonContentType(response: Response, label: string): void {
   const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim();
   if (contentType === undefined || !GITHUB_JSON_MEDIA_TYPE.test(contentType)) throw new Error(`${label} has an unexpected content type`);
@@ -103,13 +92,21 @@ async function fetchJson(
     headers: metadataHeaders(token, "application/vnd.github+json"),
     redirect: "error",
   });
-  if (response.status !== 200) throw new Error(`${label} failed with HTTP ${response.status}`);
-  assertJsonContentType(response, label);
-  const text = await readBoundedResponseText(response, maxBytes, deadline, `${label} response`);
+  if (response.status !== 200) {
+    await cancelResponseBody(response);
+    throw new Error(`${label} failed with HTTP ${response.status}`);
+  }
   try {
-    return record(JSON.parse(text) as unknown, label);
+    assertJsonContentType(response, label);
+    const text = await readBoundedResponseText(response, maxBytes, deadline, `${label} response`);
+    try {
+      return record(JSON.parse(text) as unknown, label);
+    } catch (error) {
+      throw new Error(`${label} is not valid bounded JSON: ${error instanceof Error ? error.message : String(error)}`);
+    }
   } catch (error) {
-    throw new Error(`${label} is not valid bounded JSON: ${error instanceof Error ? error.message : String(error)}`);
+    await cancelResponseBody(response);
+    throw error;
   }
 }
 
@@ -182,7 +179,7 @@ function contentType(response: Response, label: string, allowed: ReadonlySet<str
 function assertContentLength(response: Response, expected: number, label: string): void {
   const value = response.headers.get("content-length");
   if (value === null) return;
-  if (!/^[0-9]+$/.test(value) || Number(value) !== expected) throw new Error(`${label} content length does not match its reviewed size`);
+  if (!/^[0-9]+$/u.test(value) || Number(value) !== expected) throw new Error(`${label} content length does not match its reviewed size`);
 }
 
 async function fetchReleaseAsset(
@@ -200,23 +197,32 @@ async function fetchReleaseAsset(
   for (let redirectCount = 0; ; redirectCount += 1) {
     const response = await fetchWithDeadline(fetcher, url, deadline, { headers, redirect: "manual" });
     if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location");
+      await cancelResponseBody(response);
       if (![301, 302, 307, 308].includes(response.status)) throw new Error(`AFT asset ${asset.name} returned an unsupported redirect status`);
       if (redirectCount >= pin.limits.maxRedirects) throw new Error(`AFT asset ${asset.name} exceeded its redirect limit`);
-      const location = response.headers.get("location");
       if (location === null) throw new Error(`AFT asset ${asset.name} redirect has no location`);
       url = assertAllowedRedirect(new URL(location, url).toString(), pin.allowedRedirectOrigins, `AFT asset ${asset.name}`).toString();
       headers = { Accept: "application/octet-stream" };
       continue;
     }
-    if (response.status !== 200) throw new Error(`AFT asset ${asset.name} failed with HTTP ${response.status}`);
-    contentType(response, `AFT asset ${asset.name}`, allowedTypes);
-    assertContentLength(response, asset.size, `AFT asset ${asset.name}`);
-    return response;
+    if (response.status !== 200) {
+      await cancelResponseBody(response);
+      throw new Error(`AFT asset ${asset.name} failed with HTTP ${response.status}`);
+    }
+    try {
+      contentType(response, `AFT asset ${asset.name}`, allowedTypes);
+      assertContentLength(response, asset.size, `AFT asset ${asset.name}`);
+      return response;
+    } catch (error) {
+      await cancelResponseBody(response);
+      throw error;
+    }
   }
 }
 
 function checksumLine(text: string, asset: AftReleaseAssetPin): void {
-  const escapedName = asset.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const escapedName = asset.name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
   const pattern = new RegExp(`^([a-f0-9]{64})  ${escapedName}$`);
   const matches = text.split("\n").filter((line) => pattern.test(line));
   if (matches.length !== 1) throw new Error(`AFT checksum asset must contain exactly one exact line for ${asset.name}`);
@@ -230,42 +236,29 @@ async function readProcessOutput(stream: ReadableStream<Uint8Array>, maxBytes: n
   return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)), size);
 }
 
-function defaultSpawn(command: readonly string[], options: AftSpawnOptions): AftSubprocess {
-  const child = Bun.spawn([...command], options);
-  if (child.stdout === null || typeof child.stdout === "number" || child.stderr === null || typeof child.stderr === "number") throw new Error("AFT version probe did not provide bounded stdout and stderr pipes");
-  return {
-    stdout: child.stdout,
-    stderr: child.stderr,
-    exited: child.exited,
-    kill: (signal?: string) => child.kill(signal as NodeJS.Signals),
-  };
-}
-
-function probeEnvironment(root: string): Record<string, string> {
+function minimalProbeEnvironment(): Record<string, string> {
+  if (process.platform !== "win32") return {};
   const environment: Record<string, string> = {};
-  for (const key of ["PATH", "SYSTEMROOT", "WINDIR", "PATHEXT", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"]) {
+  for (const key of ["SYSTEMROOT", "WINDIR"]) {
     const value = process.env[key];
     if (value !== undefined) environment[key] = value;
   }
-  environment.HOME = root;
-  environment.TMPDIR = root;
-  environment.XDG_CONFIG_HOME = join(root, "config");
-  environment.XDG_CACHE_HOME = join(root, "cache");
-  environment.XDG_DATA_HOME = join(root, "data");
-  environment.XDG_STATE_HOME = join(root, "state");
-  for (const directory of ["config", "cache", "data", "state"]) mkdirSync(join(root, directory));
   return environment;
 }
 
-export async function runExactAftVersionProbe(binaryPath: string, pin: AftReleasePin, deadline: AbsoluteDeadline, spawn: AftSpawn = defaultSpawn): Promise<void> {
+async function runExactAftVersionProbe(binaryPath: string, pin: AftReleasePin, deadline: AbsoluteDeadline, expectedIdentity: FileIdentity): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "aft-version-probe-"));
-  const environment = probeEnvironment(root);
-  let child: AftSubprocess | undefined;
+  const binary = openStableRegularFile(binaryPath, "AFT downloaded binary");
+  let child: Bun.Subprocess | undefined;
   try {
-    child = spawn([resolve(binaryPath), ...pin.probe.argv], { cwd: root, env: environment, stdout: "pipe", stderr: "pipe" });
-    if (child.stdout === null || child.stderr === null) throw new Error("AFT version probe did not provide stdout and stderr pipes");
-    const stdout = readProcessOutput(child.stdout, pin.probe.maxOutputBytes, deadline, "AFT version probe stdout");
-    const stderr = readProcessOutput(child.stderr, pin.probe.maxOutputBytes, deadline, "AFT version probe stderr");
+    if (!sameFileIdentity(expectedIdentity, binary.identity)) throw new Error("AFT downloaded binary identity changed before its version probe");
+    assertFilePathIdentity(binary.path, expectedIdentity, "AFT downloaded binary");
+    child = Bun.spawn([resolve(binaryPath), ...pin.probe.argv], { cwd: root, env: minimalProbeEnvironment(), stdout: "pipe", stderr: "pipe" });
+    if (child.stdout === null || typeof child.stdout === "number" || child.stderr === null || typeof child.stderr === "number") throw new Error("AFT version probe did not provide bounded stdout and stderr pipes");
+    const stdoutStream = child.stdout as ReadableStream<Uint8Array>;
+    const stderrStream = child.stderr as ReadableStream<Uint8Array>;
+    const stdout = readProcessOutput(stdoutStream, pin.probe.maxOutputBytes, deadline, "AFT version probe stdout");
+    const stderr = readProcessOutput(stderrStream, pin.probe.maxOutputBytes, deadline, "AFT version probe stderr");
     let result: [Uint8Array, Uint8Array, number];
     try {
       result = await deadline.race(Promise.all([stdout, stderr, child.exited]));
@@ -277,8 +270,17 @@ export async function runExactAftVersionProbe(binaryPath: string, pin: AftReleas
     const observedStdout = new TextDecoder("utf-8", { fatal: true }).decode(result[0]);
     const observedStderr = new TextDecoder("utf-8", { fatal: true }).decode(result[1]);
     if (result[2] !== pin.probe.exitCode || observedStdout !== pin.probe.stdout || observedStderr !== pin.probe.stderr) throw new Error("AFT --version probe did not produce the exact reviewed result");
+    assertStableFileHandleIdentity(binary, "AFT downloaded binary");
+    assertFilePathIdentity(binary.path, expectedIdentity, "AFT downloaded binary");
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    if (child !== undefined && child.exitCode === null) child.kill("SIGKILL");
+    try {
+      assertStableFileHandleIdentity(binary, "AFT downloaded binary");
+      assertFilePathIdentity(binary.path, expectedIdentity, "AFT downloaded binary");
+    } finally {
+      closeStableRegularFile(binary);
+      rmSync(root, { recursive: true, force: true });
+    }
   }
 }
 
@@ -289,23 +291,35 @@ function platformAsset(pin: AftReleasePin, platform: AftPlatform): AftReleaseAss
   return asset;
 }
 
-export async function acquireReviewedAftRelease(outputPath: string, pin: AftReleasePin, options: AftAcquisitionOptions = {}): Promise<void> {
+function existingOutputIsExact(output: string, asset: AftReleaseAssetPin): boolean {
+  let stats;
+  try {
+    stats = lstatSync(output);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  if (stats.isSymbolicLink()) throw new Error("AFT output must not be a symlink");
+  verifyRegularFileContent(output, { size: asset.size, sha256: asset.sha256, mode: 0o700 }, "existing AFT output");
+  return true;
+}
+
+export async function acquireReviewedAftRelease(outputPath: string, pin: AftReleasePin, token?: string): Promise<void> {
   const reviewed = validateAftReleasePin(pin);
-  if (options.deadlineMs !== undefined && (!Number.isSafeInteger(options.deadlineMs) || options.deadlineMs < 1 || options.deadlineMs > reviewed.limits.deadlineMs)) throw new Error(`AFT acquisition deadline cannot exceed the reviewed ${reviewed.limits.deadlineMs}ms limit`);
-  const deadline = new AbsoluteDeadline("AFT network acquisition", options.deadlineMs ?? reviewed.limits.deadlineMs);
-  const fetcher = options.fetch ?? ((url: string, init: RequestInit) => fetch(url, init));
-  const output = resolve(outputPath);
+  const output = assertOutputParentIsSafe(outputPath, "AFT output");
+  const binaryAsset = platformAsset(reviewed, selectedPlatform());
+  if (existingOutputIsExact(output, binaryAsset)) return;
+  const deadline = new AbsoluteDeadline("AFT network acquisition", reviewed.limits.deadlineMs);
+  const fetcher: BoundedFetcher = (url, init) => fetch(url, init);
   const temporary = temporaryPath(output, "aft-download");
-  const platform = options.platform ?? selectedPlatform();
-  const binaryAsset = platformAsset(reviewed, platform);
   const checksumAsset = reviewed.assets.find((asset) => asset.name === reviewed.checksumAssetName);
   if (checksumAsset === undefined) throw new Error("reviewed AFT pin has no checksum asset");
   const bodyTasks: Promise<unknown>[] = [];
   try {
-    await authenticateAndVerifyMetadata(reviewed, deadline, fetcher, options.token);
+    await authenticateAndVerifyMetadata(reviewed, deadline, fetcher, token);
     const [checksumResponse, binaryResponse] = await Promise.all([
-      fetchReleaseAsset(checksumAsset, reviewed, deadline, fetcher, options.token),
-      fetchReleaseAsset(binaryAsset, reviewed, deadline, fetcher, options.token),
+      fetchReleaseAsset(checksumAsset, reviewed, deadline, fetcher, token),
+      fetchReleaseAsset(binaryAsset, reviewed, deadline, fetcher, token),
     ]);
     const checksumTask = readBoundedResponseBytes(checksumResponse, reviewed.limits.maxChecksumBytes, deadline, "AFT checksum asset response");
     const binaryTask = downloadResponseToTemporary(binaryResponse, temporary, reviewed.limits.maxBinaryBytes, deadline, "AFT binary asset response");
@@ -314,8 +328,8 @@ export async function acquireReviewedAftRelease(outputPath: string, pin: AftRele
     if (checksum.size !== checksumAsset.size || checksum.sha256 !== checksumAsset.sha256) throw new Error("AFT checksum asset hash or size does not match its reviewed pin");
     checksumLine(new TextDecoder("utf-8", { fatal: true }).decode(checksum.bytes), binaryAsset);
     if (binary.size !== binaryAsset.size || binary.sha256 !== binaryAsset.sha256) throw new Error("AFT binary asset hash or size does not match its reviewed pin");
-    await runExactAftVersionProbe(temporary, reviewed, deadline, options.spawn);
-    publishExclusiveTemporaryFile(temporary, output, 0o700);
+    await runExactAftVersionProbe(temporary, reviewed, deadline, binary.identity);
+    publishExclusiveTemporaryFile(temporary, output, 0o700, { identity: binary.identity, size: binary.size, sha256: binary.sha256, mode: 0o700 }, { acceptExisting: true });
   } catch (error) {
     deadline.abort(error instanceof Error ? error : new Error(String(error)));
     await Promise.allSettled(bodyTasks);

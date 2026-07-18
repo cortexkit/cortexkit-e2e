@@ -190,7 +190,11 @@ test("invokes the reviewed authenticated AFT acquisition outside the private App
   const jobs = record(e2e.jobs, "E2E jobs");
   const shipGate = record(jobs["ship-gate"], "ship gate");
   const steps = shipGate.steps as Array<Record<string, unknown>>;
-  const acquisition = steps.find((step) => step.name === "Acquire reviewed AFT v0.47.0 binary");
+  const acquisitionIndex = steps.findIndex((step) => step.name === "Acquire reviewed AFT v0.47.0 binary");
+  const bunSetupIndex = steps.findIndex((step) => step.name === "Set up reviewed Bun 1.3.14");
+  expect(bunSetupIndex).toBeGreaterThanOrEqual(0);
+  expect(acquisitionIndex).toBeGreaterThan(bunSetupIndex);
+  const acquisition = steps[acquisitionIndex];
   expect(acquisition).toMatchObject({
     "working-directory": "cortexkit-e2e",
     env: { GH_TOKEN: "${{ github.token }}" },
