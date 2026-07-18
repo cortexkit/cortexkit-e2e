@@ -8,9 +8,10 @@
 // A fresh run re-snapshots, so we still test the current build — just never a
 // half-written one. Environment overrides let CI pin every binary explicitly.
 
-import { copyFileSync, existsSync, mkdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 const DEFAULT_AFT = join(homedir(), "Work/Projects/CortexKit/aft/target/debug/aft");
 const SUBCONSCIOUS_TARGET = join(homedir(), "Work/Projects/CortexKit/subconscious/target/debug");
@@ -27,40 +28,38 @@ const SYNAPSE_TARGET = join(homedir(), "Work/Projects/CortexKit/synapse/target/r
 const DEFAULT_SYNAPSE = join(SYNAPSE_TARGET, "ck-synapse");
 const DEFAULT_SYNAPSE_WORKER_LLAMA = join(SYNAPSE_TARGET, "ck-synapse-worker-llama");
 
-const pinDir = join(tmpdir(), `cke2e-pinned-${process.pid}`);
+const pinDir = mkdtempSync(join(tmpdir(), "cke2e-pinned-"));
 const pinned = new Map<string, string>();
 
-/** Snapshot `src` to a process-stable path once; return the frozen copy. */
+/** Snapshot `src` to a process-stable, single-link path once; return the frozen copy. */
 function pin(src: string, name: string): string {
   if (!existsSync(src)) return src; // caller checks existence + skips
-  const cached = pinned.get(name);
+  const source = resolve(src);
+  const key = `${name}\0${source}`;
+  const cached = pinned.get(key);
   if (cached) return cached;
-  mkdirSync(pinDir, { recursive: true });
-  const dest = join(pinDir, name);
-  copyFileSync(src, dest);
-  pinned.set(name, dest);
-  return dest;
+  const sourceDir = createHash("sha256").update(key).digest("hex").slice(0, 16);
+  const destinationDir = join(pinDir, sourceDir);
+  const destination = join(destinationDir, name);
+  mkdirSync(destinationDir);
+  copyFileSync(source, destination, constants.COPYFILE_EXCL);
+  pinned.set(key, destination);
+  return destination;
 }
 
-/** The ck-subc daemon path, pinned (env SUBC_CORE_BIN wins). */
+/** The ck-subc daemon path, selected by SUBC_CORE_BIN when set and then pinned. */
 export function subcCoreBin(): string {
-  const env = process.env.SUBC_CORE_BIN;
-  if (env) return env;
-  return pin(DEFAULT_SUBC_CORE, "ck-subc");
+  return pin(process.env.SUBC_CORE_BIN ?? DEFAULT_SUBC_CORE, "ck-subc");
 }
 
-/** The operator CLI path, pinned (env CK_BIN wins). */
+/** The operator CLI path, selected by CK_BIN when set and then pinned. */
 export function ckBin(): string {
-  const env = process.env.CK_BIN;
-  if (env) return env;
-  return pin(DEFAULT_CK, "ck");
+  return pin(process.env.CK_BIN ?? DEFAULT_CK, "ck");
 }
 
-/** The aft binary path, pinned (env AFT_BIN wins, taken as already-stable). */
+/** The AFT path, selected by AFT_BIN when set and then pinned. */
 export function aftBin(): string {
-  const env = process.env.AFT_BIN;
-  if (env) return env;
-  return pin(DEFAULT_AFT, "aft");
+  return pin(process.env.AFT_BIN ?? DEFAULT_AFT, "aft");
 }
 
 export interface BrocaContract {
@@ -88,9 +87,9 @@ export function brocaContract(): BrocaContract {
     runBinaryName: "broca-run",
     moduleBinaryName: "ck-broca",
     sessionBinaryName: "broca-session",
-    runBin: process.env.BROCA_RUN_BIN ?? pin(DEFAULT_BROCA_RUN, "broca-run"),
-    moduleBin: process.env.BROCA_MODULE_BIN ?? pin(DEFAULT_BROCA_MODULE, "ck-broca"),
-    sessionBin: process.env.BROCA_SESSION_BIN ?? pin(DEFAULT_BROCA_SESSION, "broca-session"),
+    runBin: pin(process.env.BROCA_RUN_BIN ?? DEFAULT_BROCA_RUN, "broca-run"),
+    moduleBin: pin(process.env.BROCA_MODULE_BIN ?? DEFAULT_BROCA_MODULE, "ck-broca"),
+    sessionBin: pin(process.env.BROCA_SESSION_BIN ?? DEFAULT_BROCA_SESSION, "broca-session"),
     providerBaseUrlEnv: "BROCA_PROVIDER_BASE_URL",
     toolModuleEnv: "BROCA_TOOL_MODULE",
     transformModuleEnv: "BROCA_TRANSFORM_MODULE",
@@ -100,18 +99,14 @@ export function brocaContract(): BrocaContract {
   };
 }
 
-/** The ck-synapse module binary path, pinned (env SYNAPSE_BIN wins). */
+/** The ck-synapse path, selected by SYNAPSE_BIN when set and then pinned. */
 export function synapseBin(): string {
-  const env = process.env.SYNAPSE_BIN;
-  if (env) return env;
-  return pin(DEFAULT_SYNAPSE, "ck-synapse");
+  return pin(process.env.SYNAPSE_BIN ?? DEFAULT_SYNAPSE, "ck-synapse");
 }
 
-/** The ck-synapse-worker-llama worker binary path, pinned (env SYNAPSE_LLAMA_WORKER_BIN wins). */
+/** The llama worker path, selected by SYNAPSE_LLAMA_WORKER_BIN when set and then pinned. */
 export function synapseLlamaWorkerBin(): string {
-  const env = process.env.SYNAPSE_LLAMA_WORKER_BIN;
-  if (env) return env;
-  return pin(DEFAULT_SYNAPSE_WORKER_LLAMA, "ck-synapse-worker-llama");
+  return pin(process.env.SYNAPSE_LLAMA_WORKER_BIN ?? DEFAULT_SYNAPSE_WORKER_LLAMA, "ck-synapse-worker-llama");
 }
 
 /** Whether a resolved binary exists (for describe.if skip-gating). */
