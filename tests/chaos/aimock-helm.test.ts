@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import assert from "node:assert/strict";
 import { test } from "bun:test";
@@ -43,8 +43,8 @@ const validValues: Values = {
     activeMarkerDigest: digest,
   },
   seccompProfiles: {
-    linuxAmd64: { bunDigest: digest, authorityDigest: digest, authorityRunInitDigest: digest },
-    linuxArm64: { bunDigest: digest, authorityDigest: digest, authorityRunInitDigest: digest },
+    linuxAmd64: { bunDigest: digest, authorityDigest: digest, authorityRunInitDigest: digest, runtimeConformanceDigest: digest },
+    linuxArm64: { bunDigest: digest, authorityDigest: digest, authorityRunInitDigest: digest, runtimeConformanceDigest: digest },
   },
 };
 
@@ -179,8 +179,11 @@ function assertSecureTopology(documents: Manifest[]): void {
   assert.equal(pod.hostNetwork, false);
   assert.equal(pod.hostPID, false);
   assert.equal(pod.hostIPC, false);
-  assert.equal("supplementalGroups" in pod, false);
-  assert.equal("fsGroup" in record(pod.securityContext ?? {}, "pod security context"), false);
+  const podSecurity = record(pod.securityContext, "pod security context");
+  assert.deepEqual(podSecurity.supplementalGroups, []);
+  assert.equal(podSecurity.supplementalGroupsPolicy, "Strict");
+  assert.equal(pod.enableServiceLinks, false);
+  assert.equal("fsGroup" in podSecurity, false);
   requiredAdmissionLabels(labels(deployment));
   requiredAdmissionLabels(labels(podTemplate));
   const deploymentAnnotations = record(metadata(deployment).annotations, "Deployment annotations");
@@ -294,6 +297,9 @@ function assertSecureTopology(documents: Manifest[]): void {
   assert.equal(annotations["chaos.cortexkit.dev/store-pvc-uid"], uid);
   assert.equal(annotations["chaos.cortexkit.dev/store-volume-generation"], "7");
   assert.equal(annotations["chaos.cortexkit.dev/authority-run-init-self-filter-sha256"], digest);
+  assert.equal(annotations["chaos.cortexkit.dev/seccomp-linux-amd64-runtime-conformance-sha256"], digest);
+  assert.equal(annotations["chaos.cortexkit.dev/seccomp-linux-arm64-runtime-conformance-sha256"], digest);
+  assert.equal(annotations["chaos.cortexkit.dev/seccomp-admission"], "runner-verifies-node-arch-basename-bytes-and-runtime-conformance");
   assert.equal(annotations["chaos.cortexkit.dev/authority-run-init-self-filter-contract"], "no_new_privs-then-TSYNC-before-chown-chmod");
   assert.equal(annotations["chaos.cortexkit.dev/kubernetes-profile-post-entry-exec"], "not-authority");
   assert.equal("authority-ready.json" in annotations, false);
@@ -380,6 +386,15 @@ test("hostile mutations cannot add files, policies, PVCs, or readiness bypasses"
     podSpec(only(copy, "Deployment")).shareProcessNamespace = true;
   });
   rejectsMutation(documents, (copy) => {
+    record(podSpec(only(copy, "Deployment")).securityContext, "pod security").supplementalGroups = [65531];
+  });
+  rejectsMutation(documents, (copy) => {
+    record(podSpec(only(copy, "Deployment")).securityContext, "pod security").supplementalGroupsPolicy = "Merge";
+  });
+  rejectsMutation(documents, (copy) => {
+    podSpec(only(copy, "Deployment")).enableServiceLinks = true;
+  });
+  rejectsMutation(documents, (copy) => {
     const pod = podSpec(only(copy, "Deployment"));
     record(record(named(array(pod.containers, "containers"), "bun-listener").securityContext, "Bun security").capabilities, "Bun capabilities").add = ["SYS_PTRACE"];
   });
@@ -418,49 +433,59 @@ test("values schema is closed and exact", () => {
   const validate = new Ajv({ allErrors: true }).compile(schema);
   assert.equal(validate(validValues), true);
   assert.equal(validate({ ...validValues, unexpected: true }), false);
+  for (const securityProfile of ["process-deterministic", "storage-deterministic", "platform-real"]) {
+    assert.equal(validate({ ...validValues, admission: { ...(validValues.admission as Values), securityProfile } }), true);
+  }
   assert.equal(validate({ ...validValues, admission: { ...(validValues.admission as Values), securityProfile: "privileged" } }), false);
+  for (const networkClass of ["federation-direct-only", "free-provider-observe"]) {
+    assert.equal(validate({ ...validValues, admission: { ...(validValues.admission as Values), networkClass } }), false);
+  }
   assert.equal(validate({ ...validValues, storage: { ...(validValues.storage as Values), activeMarkerDigest: "latest" } }), false);
   assert.equal(validate({ ...validValues, seccompProfiles: { ...(validValues.seccompProfiles as Values), linuxArm64: { ...(validValues.seccompProfiles as Values).linuxArm64 as Values, bunDigest: digest.slice(0, -1) } } }), false);
 });
 
-test("per-architecture profiles and self-filter contract are statically reviewable", () => {
-  const expected: { directory: string; architecture: string; forbidden: string[] }[] = [
-    { directory: "linux-amd64", architecture: "SCMP_ARCH_X86_64", forbidden: ["ptrace", "process_vm_readv", "process_vm_writev", "mount", "umount2", "keyctl", "add_key", "request_key"] },
-    { directory: "linux-arm64", architecture: "SCMP_ARCH_AARCH64", forbidden: ["ptrace", "process_vm_readv", "process_vm_writev", "mount", "umount2", "keyctl", "add_key", "request_key"] },
-  ];
-  const knownSyscalls = new Set(["accept", "accept4", "add_key", "arch_prctl", "bind", "bpf", "brk", "clock_gettime", "clone", "clone3", "close", "connect", "delete_module", "dup", "dup3", "epoll_create1", "epoll_ctl", "epoll_wait", "execve", "execveat", "exit", "exit_group", "fcntl", "fchmod", "fchown", "flock", "fstat", "futex", "finit_module", "getdents64", "getpeername", "getpid", "getrandom", "getsockname", "getsockopt", "gettid", "init_module", "ioctl", "kexec_file_load", "kexec_load", "keyctl", "lseek", "listen", "madvise", "mmap", "mprotect", "mount", "munmap", "nanosleep", "newfstatat", "openat", "openat2", "perf_event_open", "pivot_root", "pipe2", "prctl", "process_vm_readv", "process_vm_writev", "ptrace", "read", "readlink", "readlinkat", "recv", "recvfrom", "recvmsg", "request_key", "rseq", "rt_sigaction", "rt_sigprocmask", "rt_sigreturn", "sched_yield", "seccomp", "send", "sendmsg", "sendto", "set_robust_list", "set_tid_address", "setns", "shutdown", "sigaltstack", "socket", "socketpair", "statx", "sysinfo", "umask", "umount", "umount2", "uname", "unshare", "userfaultfd", "write", "writev"]);
-  for (const profileSet of expected) {
-    const files = readdirSync(resolve(chart, "seccomp", profileSet.directory)).sort();
-    assert.deepEqual(files, ["cortexkit-chaos-aimock-authority-run-init.json", "cortexkit-chaos-aimock-authority.json", "cortexkit-chaos-aimock-bun.json"]);
-    for (const file of files) {
-      const profile = JSON.parse(readFileSync(resolve(chart, "seccomp", profileSet.directory, file), "utf8")) as Manifest;
-      assert.deepEqual(profile.architectures, [profileSet.architecture]);
-      assert.equal(profile.defaultAction, "SCMP_ACT_ERRNO");
-      const groups = array(profile.syscalls, `${file} syscalls`).map((group) => record(group, "syscall group"));
-      const names = groups.flatMap((group) => array(group.names, "syscall names").map((name) => text(name, "syscall name")));
-      for (const name of names) assert.equal(knownSyscalls.has(name), true, `${file} has unknown syscall ${name}`);
-      assert.equal(names.includes("fexecve"), false);
-      const allowed = new Set(groups.filter((group) => group.action === "SCMP_ACT_ALLOW").flatMap((group) => array(group.names, "allowed names")));
-      for (const name of profileSet.forbidden) assert.equal(allowed.has(name), false, `${file} allows ${name}`);
-      if (file.endsWith("authority-run-init.json")) {
-        assert.equal(allowed.has("execve"), true);
-        assert.equal(allowed.has("execveat"), true);
-        assert.equal(allowed.has("seccomp"), true);
-        assert.equal(allowed.has("prctl"), true);
-      }
-      if (profileSet.directory === "linux-arm64") assert.equal(names.includes("arch_prctl"), false);
+test("profile sources stay absent until measured dual-arch conformance", () => {
+  const seccompRoot = resolve(chart, "seccomp");
+  if (existsSync(seccompRoot)) {
+    for (const architecture of ["linux-amd64", "linux-arm64"]) {
+      const directory = resolve(seccompRoot, architecture);
+      if (existsSync(directory)) assert.deepEqual(readdirSync(directory).filter((file) => file.endsWith(".json")), []);
     }
+    assert.deepEqual(readdirSync(seccompRoot).filter((file) => file.endsWith(".json")), []);
   }
+  const schema = JSON.parse(readFileSync(resolve(chart, "values.schema.json"), "utf8")) as object;
+  const validate = new Ajv({ allErrors: true }).compile(schema);
+  const missingRuntimeDigest = structuredClone(validValues);
+  delete ((missingRuntimeDigest.seccompProfiles as Values).linuxAmd64 as Values).runtimeConformanceDigest;
+  assert.equal(validate(missingRuntimeDigest), false);
   const conformance = parse(readFileSync(resolve(chart, "conformance/aimock-isolation-conformance.yaml"), "utf8")) as Manifest;
   const conformanceSpec = record(conformance.spec, "conformance spec");
   assert.equal(conformanceSpec.execution, "runner-consumed-plan");
   assert.deepEqual(record(conformanceSpec.resultPolicy, "result policy").results, []);
   const conformanceSubject = record(conformanceSpec.subject, "conformance subject");
+  const basenames = record(conformanceSubject.productionProfileBasenames, "profile basenames");
+  for (const architecture of ["linux-amd64", "linux-arm64"]) {
+    assert.deepEqual(record(basenames[architecture], `${architecture} basenames`), {
+      bun: "cortexkit-chaos-aimock-bun.json",
+      authority: "cortexkit-chaos-aimock-authority.json",
+      authorityRunInit: "cortexkit-chaos-aimock-authority-run-init.json",
+    });
+  }
+  assert.deepEqual(conformanceSubject.digestRequirements, [
+    "seccompProfiles.linuxAmd64.bunDigest",
+    "seccompProfiles.linuxAmd64.authorityDigest",
+    "seccompProfiles.linuxAmd64.authorityRunInitDigest",
+    "seccompProfiles.linuxAmd64.runtimeConformanceDigest",
+    "seccompProfiles.linuxArm64.bunDigest",
+    "seccompProfiles.linuxArm64.authorityDigest",
+    "seccompProfiles.linuxArm64.authorityRunInitDigest",
+    "seccompProfiles.linuxArm64.runtimeConformanceDigest",
+  ]);
   const selfFilter = record(conformanceSubject.authorityRunInitSelfFilter, "init self-filter");
   assert.equal(selfFilter.digestSource, "authenticated-chart-artifact");
   assert.equal(selfFilter.noNewPrivs, "required-before-filter-install");
   assert.equal(selfFilter.filterMode, "TSYNC");
   assert.deepEqual(selfFilter.installBefore, ["chown", "chmod"]);
-  assert.equal(record(conformanceSubject, "conformance subject").kubernetesProfilePostEntryExecAuthority, "none");
+  assert.equal(conformanceSubject.kubernetesProfilePostEntryExecAuthority, "none");
   assert.equal(readFileSync(resolve(chart, "conformance/README.md"), "utf8").includes("executable result"), false);
 });

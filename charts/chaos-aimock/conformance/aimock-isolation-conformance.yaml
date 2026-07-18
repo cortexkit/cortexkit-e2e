@@ -5,15 +5,24 @@ metadata:
 spec:
   execution: runner-consumed-plan
   subject:
-    productionProfiles:
+    productionProfileBasenames:
       linux-amd64:
-        bun: linux-amd64/cortexkit-chaos-aimock-bun.json
-        authority: linux-amd64/cortexkit-chaos-aimock-authority.json
-        authorityRunInit: linux-amd64/cortexkit-chaos-aimock-authority-run-init.json
+        bun: cortexkit-chaos-aimock-bun.json
+        authority: cortexkit-chaos-aimock-authority.json
+        authorityRunInit: cortexkit-chaos-aimock-authority-run-init.json
       linux-arm64:
-        bun: linux-arm64/cortexkit-chaos-aimock-bun.json
-        authority: linux-arm64/cortexkit-chaos-aimock-authority.json
-        authorityRunInit: linux-arm64/cortexkit-chaos-aimock-authority-run-init.json
+        bun: cortexkit-chaos-aimock-bun.json
+        authority: cortexkit-chaos-aimock-authority.json
+        authorityRunInit: cortexkit-chaos-aimock-authority-run-init.json
+    digestRequirements:
+      - seccompProfiles.linuxAmd64.bunDigest
+      - seccompProfiles.linuxAmd64.authorityDigest
+      - seccompProfiles.linuxAmd64.authorityRunInitDigest
+      - seccompProfiles.linuxAmd64.runtimeConformanceDigest
+      - seccompProfiles.linuxArm64.bunDigest
+      - seccompProfiles.linuxArm64.authorityDigest
+      - seccompProfiles.linuxArm64.authorityRunInitDigest
+      - seccompProfiles.linuxArm64.runtimeConformanceDigest
     authorityRunInitSelfFilter:
       digestSource: authenticated-chart-artifact
       noNewPrivs: required-before-filter-install

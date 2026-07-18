@@ -34,7 +34,7 @@
         },
         "networkClass": {
           "type": "string",
-          "enum": ["aimock-only", "federation-direct-aimock", "federation-direct-only", "free-provider-observe"]
+          "enum": ["aimock-only", "federation-direct-aimock"]
         },
         "networkContractSha256": { "$ref": "#/definitions/digest" },
         "networkAdmissionSha256": { "$ref": "#/definitions/digest" }
@@ -98,11 +98,12 @@
     "profileDigests": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["bunDigest", "authorityDigest", "authorityRunInitDigest"],
+      "required": ["bunDigest", "authorityDigest", "authorityRunInitDigest", "runtimeConformanceDigest"],
       "properties": {
         "bunDigest": { "$ref": "#/definitions/digest" },
         "authorityDigest": { "$ref": "#/definitions/digest" },
-        "authorityRunInitDigest": { "$ref": "#/definitions/digest" }
+        "authorityRunInitDigest": { "$ref": "#/definitions/digest" },
+        "runtimeConformanceDigest": { "$ref": "#/definitions/digest" }
       }
     }
   }

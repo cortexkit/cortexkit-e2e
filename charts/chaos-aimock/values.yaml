@@ -33,7 +33,9 @@ seccompProfiles:
     bunDigest: ""
     authorityDigest: ""
     authorityRunInitDigest: ""
+    runtimeConformanceDigest: ""
   linuxArm64:
     bunDigest: ""
     authorityDigest: ""
     authorityRunInitDigest: ""
+    runtimeConformanceDigest: ""

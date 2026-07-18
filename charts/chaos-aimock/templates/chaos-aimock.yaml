@@ -71,9 +71,16 @@ spec:
         chaos.cortexkit.dev/seccomp-linux-arm64-bun-sha256: "{{ required "seccompProfiles.linuxArm64.bunDigest is required" .Values.seccompProfiles.linuxArm64.bunDigest }}"
         chaos.cortexkit.dev/seccomp-linux-arm64-authority-sha256: "{{ required "seccompProfiles.linuxArm64.authorityDigest is required" .Values.seccompProfiles.linuxArm64.authorityDigest }}"
         chaos.cortexkit.dev/seccomp-linux-arm64-init-sha256: "{{ required "seccompProfiles.linuxArm64.authorityRunInitDigest is required" .Values.seccompProfiles.linuxArm64.authorityRunInitDigest }}"
+        chaos.cortexkit.dev/seccomp-linux-amd64-runtime-conformance-sha256: "{{ required "seccompProfiles.linuxAmd64.runtimeConformanceDigest is required" .Values.seccompProfiles.linuxAmd64.runtimeConformanceDigest }}"
+        chaos.cortexkit.dev/seccomp-linux-arm64-runtime-conformance-sha256: "{{ required "seccompProfiles.linuxArm64.runtimeConformanceDigest is required" .Values.seccompProfiles.linuxArm64.runtimeConformanceDigest }}"
+        chaos.cortexkit.dev/seccomp-admission: runner-verifies-node-arch-basename-bytes-and-runtime-conformance
     spec:
       serviceAccountName: {{ .Release.Name }}-chaos-aimock
       automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        supplementalGroups: []
+        supplementalGroupsPolicy: Strict
       hostNetwork: false
       hostPID: false
       hostIPC: false
