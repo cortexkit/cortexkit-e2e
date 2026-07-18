@@ -415,6 +415,10 @@ export class ChaosAimock {
     return this.boundUrl;
   }
 
+  get providerBaseUrl(): string {
+    return `${this.url}/v1`;
+  }
+
     static async start(
     specimenRoot: string,
     promptMarker: string,
@@ -808,11 +812,28 @@ export class ChaosAimock {
   }
 
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const requestTarget = request.url ?? "";
+    const rejectedIngress = (reason: "method" | "target"): void => {
+      let requestPath: string | null = null;
+      try {
+        requestPath = new URL(requestTarget, "http://localhost").pathname;
+      } catch {
+        // The target digest below remains authoritative when URL parsing fails.
+      }
+      this.providerTraffic.append("IngressRejected", {
+        reason,
+        method: request.method ?? null,
+        requestPath,
+        requestTargetSha256: sha256(requestTarget),
+      });
+    };
     if (request.method !== "POST") {
+      rejectedIngress("method");
       closeRejectedRequest(request, response, 405, "only POST is accepted by the chaos provider proxy");
       return;
     }
-    if (request.url !== AIMOCK_PROVIDER_PATH) {
+    if (requestTarget !== AIMOCK_PROVIDER_PATH) {
+      rejectedIngress("target");
       closeRejectedRequest(request, response, 404, "provider endpoint is not accepted by the chaos proxy");
       return;
     }

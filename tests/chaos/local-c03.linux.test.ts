@@ -550,7 +550,7 @@ describe.if(available)("local Linux chaos spike C03", () => {
       mock = await ChaosAimock.start(specimenRoot, nonce, "chaos-input.txt");
       const tag = `chaos-${campaignId}`;
       const runnerEnv: Record<string, string> = {
-        [runner.providerBaseUrlEnv]: mock.url,
+        [runner.providerBaseUrlEnv]: mock.providerBaseUrl,
         [runner.toolModuleEnv]: "aft",
       };
       rig = await Rig.start({

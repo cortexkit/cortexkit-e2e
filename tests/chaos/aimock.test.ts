@@ -482,7 +482,7 @@ describe("chaos aimock", () => {
     if (!address || typeof address === "string") throw new Error("attacker test server did not bind");
     const attackerUrl = `http://127.0.0.1:${address.port}`;
     let upstreamRequests = 0;
-    const { mock } = await start("route-contract", {
+    const { root, mock } = await start("route-contract", {
       fetchImpl: async () => {
         upstreamRequests += 1;
         return new Response("unexpected");
@@ -490,16 +490,26 @@ describe("chaos aimock", () => {
     });
 
     try {
+      expect(mock.providerBaseUrl).toBe(`${mock.url}/v1`);
       const attempts = [
+        await rawRequest(mock.url, "/chat/completions"),
         await rawRequest(mock.url, `${attackerUrl}${AIMOCK_PROVIDER_PATH}`),
         await rawRequest(mock.url, `//127.0.0.1:${address.port}${AIMOCK_PROVIDER_PATH}`),
         await literalTargetRequest(mock.url, "/v1/chat/../chat/completions"),
         await rawRequest(mock.url, `${AIMOCK_PROVIDER_PATH}?target=${encodeURIComponent(attackerUrl)}`),
         await rawRequest(mock.url, AIMOCK_PROVIDER_PATH, { method: "GET" }),
       ];
-      expect(attempts.map((attempt) => attempt.status)).toEqual([404, 404, 404, 404, 405]);
+      expect(attempts.map((attempt) => attempt.status)).toEqual([404, 404, 404, 404, 404, 405]);
       expect(attackerRequests).toBe(0);
       expect(upstreamRequests).toBe(0);
+      const rejections = DurableJournal.read(join(root, "aimock", "provider-traffic.jsonl"));
+      expect(rejections).toHaveLength(6);
+      expect(rejections.map((record) => record.reason)).toEqual(["target", "target", "target", "target", "target", "method"]);
+      expect(rejections[0]).toMatchObject({
+        kind: "IngressRejected",
+        method: "POST",
+        requestPath: "/chat/completions",
+      });
     } finally {
       await new Promise<void>((resolve) => attacker.close(() => resolve()));
     }
