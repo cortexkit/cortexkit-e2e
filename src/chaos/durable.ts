@@ -10,6 +10,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   readSync,
   unlinkSync,
   writeSync,
@@ -227,21 +228,30 @@ function immutableMetadataEqual(left: BigIntStats, right: BigIntStats): boolean 
   return left.dev === right.dev && left.ino === right.ino && left.mode === right.mode && left.uid === right.uid && left.gid === right.gid && left.nlink === right.nlink && left.size === right.size && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
 }
 
-function readImmutableBytes(path: string): Uint8Array {
+interface StableImmutableBytes {
+  readonly bytes: Uint8Array;
+  readonly metadata: BigIntStats;
+}
+
+function readStableImmutableBytes(path: string, expectedLinks: bigint, maximumBytes = Number.MAX_SAFE_INTEGER): StableImmutableBytes {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const before = fstatSync(fd, { bigint: true });
-    assertImmutableMetadata(path, before, 1n);
-    if (before.size > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(`immutable durable file is too large to inspect: ${path}`);
+    assertImmutableMetadata(path, before, expectedLinks);
+    if (before.size > BigInt(maximumBytes)) throw new Error(`immutable durable file is too large to inspect: ${path}`);
     const bytes = readExact(fd, Number(before.size), 0);
     const after = fstatSync(fd, { bigint: true });
-    assertImmutableMetadata(path, after, 1n);
+    assertImmutableMetadata(path, after, expectedLinks);
     const pathMetadata = lstatSync(path, { bigint: true });
     if (!immutableMetadataEqual(before, after) || !immutableMetadataEqual(after, pathMetadata)) throw new Error(`immutable durable file changed while inspected: ${path}`);
-    return Uint8Array.from(bytes);
+    return { bytes: Uint8Array.from(bytes), metadata: after };
   } finally {
     closeSync(fd);
   }
+}
+
+function readImmutableBytes(path: string): Uint8Array {
+  return readStableImmutableBytes(path, 1n).bytes;
 }
 
 /** Atomically publish bytes without replacing an existing path; exact existing bytes are idempotent. */
@@ -315,6 +325,94 @@ export function publishDurableBytesNoReplace(path: string, bytes: Uint8Array): "
     try { syncDirectory(parent); } catch { /* preserve the publication verification error */ }
     throw error;
   }
+}
+
+export interface DurableSha256JsonOrphanOptions {
+  readonly digestPrefix: string;
+  readonly maximumBytes: number;
+  readonly validateBytes: (bytes: Uint8Array, digest: string) => void;
+}
+
+function lstatIfPresent(path: string): BigIntStats | undefined {
+  try {
+    return lstatSync(path, { bigint: true });
+  } catch (error) {
+    const code = typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : undefined;
+    if (code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+function assertCurrentImmutableMetadata(path: string, expected: BigIntStats): void {
+  const current = lstatSync(path, { bigint: true });
+  if (!immutableMetadataEqual(expected, current)) throw new Error(`immutable durable orphan changed during reconciliation: ${path}`);
+}
+
+/** Reconcile only canonical no-replace publisher remnants in one SHA-256 JSON shard. */
+export function reconcileDurableSha256JsonOrphans(directory: string, options: DurableSha256JsonOrphanOptions): number {
+  if (!/^[a-f0-9]{2}$/.test(options.digestPrefix)) throw new Error("durable orphan digest prefix must be two lowercase hex characters");
+  if (!Number.isSafeInteger(options.maximumBytes) || options.maximumBytes <= 0) throw new Error("durable orphan byte limit must be a positive safe integer");
+  let reconciled = 0;
+  for (const name of readdirSync(directory)) {
+    if (!/^\.[1-9][0-9]*-[a-f0-9]{32}\.tmp$/.test(name)) continue;
+    const temporary = join(directory, name);
+    const initial = lstatSync(temporary, { bigint: true });
+    if (initial.nlink !== 1n && initial.nlink !== 2n) throw new Error(`immutable durable orphan has an unexpected hardlink count: ${temporary}`);
+    const temp = readStableImmutableBytes(temporary, initial.nlink, options.maximumBytes);
+    const digest = sha256(temp.bytes);
+    if (!digest.startsWith(options.digestPrefix)) throw new Error(`immutable durable orphan digest does not match its shard: ${temporary}`);
+    options.validateBytes(Uint8Array.from(temp.bytes), digest);
+    const target = join(directory, `${digest}.json`);
+    const targetMetadata = lstatIfPresent(target);
+
+    if (temp.metadata.nlink === 1n) {
+      let stableTarget: StableImmutableBytes | undefined;
+      if (targetMetadata !== undefined) {
+        stableTarget = readStableImmutableBytes(target, 1n, options.maximumBytes);
+        if (stableTarget.metadata.dev === temp.metadata.dev && stableTarget.metadata.ino === temp.metadata.ino) {
+          throw new Error(`single-link immutable durable orphan aliases its target: ${temporary}`);
+        }
+        if (!Buffer.from(stableTarget.bytes).equals(temp.bytes) || sha256(stableTarget.bytes) !== digest) {
+          throw new Error(`immutable durable orphan conflicts with its content-addressed target: ${temporary}`);
+        }
+        options.validateBytes(Uint8Array.from(stableTarget.bytes), digest);
+        assertCurrentImmutableMetadata(target, stableTarget.metadata);
+      }
+      assertCurrentImmutableMetadata(temporary, temp.metadata);
+      unlinkSync(temporary);
+      syncDirectory(directory);
+      if (stableTarget !== undefined) {
+        const persistedTarget = readStableImmutableBytes(target, 1n, options.maximumBytes);
+        if (!Buffer.from(persistedTarget.bytes).equals(temp.bytes) || sha256(persistedTarget.bytes) !== digest) {
+          throw new Error(`immutable durable target changed after stale orphan cleanup: ${target}`);
+        }
+        options.validateBytes(Uint8Array.from(persistedTarget.bytes), digest);
+      }
+      reconciled += 1;
+      continue;
+    }
+
+    if (targetMetadata === undefined) throw new Error(`linked immutable durable orphan has no content-addressed target: ${temporary}`);
+    const linkedTarget = readStableImmutableBytes(target, 2n, options.maximumBytes);
+    if (linkedTarget.metadata.dev !== temp.metadata.dev || linkedTarget.metadata.ino !== temp.metadata.ino) {
+      throw new Error(`linked immutable durable orphan does not share its target inode: ${temporary}`);
+    }
+    if (!Buffer.from(linkedTarget.bytes).equals(temp.bytes) || sha256(linkedTarget.bytes) !== digest) {
+      throw new Error(`linked immutable durable orphan bytes differ from its target: ${temporary}`);
+    }
+    options.validateBytes(Uint8Array.from(linkedTarget.bytes), digest);
+    assertCurrentImmutableMetadata(temporary, temp.metadata);
+    assertCurrentImmutableMetadata(target, linkedTarget.metadata);
+    unlinkSync(temporary);
+    syncDirectory(directory);
+    const persistedTarget = readStableImmutableBytes(target, 1n, options.maximumBytes);
+    if (!Buffer.from(persistedTarget.bytes).equals(temp.bytes) || sha256(persistedTarget.bytes) !== digest) {
+      throw new Error(`immutable durable target changed after linked orphan cleanup: ${target}`);
+    }
+    options.validateBytes(Uint8Array.from(persistedTarget.bytes), digest);
+    reconciled += 1;
+  }
+  return reconciled;
 }
 
 /** Create an immutable byte file, syncing both contents and the parent entry. */

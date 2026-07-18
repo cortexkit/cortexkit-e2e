@@ -1,9 +1,10 @@
 import { createHash, createPrivateKey, sign } from "node:crypto";
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import {
   aimockAttestationStoredFieldsForInspection,
+  inspectProductionAimockCommandBundleBytesForInspection,
   materializeAimockReductionForInspection,
   planProductionAimockRecoveryForInspection,
   type AimockJournalImage,
@@ -19,7 +20,7 @@ import {
   type AimockReduction,
   type AimockSnapshot,
 } from "../../../src/chaos/aimock-reducer.js";
-import { DurableJournal, publishDurableBytesNoReplace, sha256, type DurableJournalAppendResult } from "../../../src/chaos/durable.js";
+import { DurableJournal, publishDurableBytesNoReplace, reconcileDurableSha256JsonOrphans, sha256, type DurableJournalAppendResult } from "../../../src/chaos/durable.js";
 import {
   CHAOS_AIMOCK_EPISODE_JOURNAL_ID,
   canonicalAuthorityJson,
@@ -143,6 +144,19 @@ export class AimockProductionStoreHarness {
     publishDurableBytesNoReplace(join(shard, `${digest}.json`), exactBytes);
     this.bundles[digest] = Uint8Array.from(exactBytes);
     return digest;
+  }
+
+  reconcileBundleOrphans(): number {
+    let reconciled = 0;
+    for (const shard of readdirSync(this.bundleRoot)) {
+      if (!/^[a-f0-9]{2}$/.test(shard)) throw new Error(`unexpected harness bundle shard ${shard}`);
+      reconciled += reconcileDurableSha256JsonOrphans(join(this.bundleRoot, shard), {
+        digestPrefix: shard,
+        maximumBytes: 10 * 1024 * 1024,
+        validateBytes: inspectProductionAimockCommandBundleBytesForInspection,
+      });
+    }
+    return reconciled;
   }
 
   seedRacedBundleTarget(digest: string, bytes: Uint8Array): void {

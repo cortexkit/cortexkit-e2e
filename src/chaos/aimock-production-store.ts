@@ -33,6 +33,7 @@ import {
   assertFsyncConfirmedDurableAppendResult,
   canonicalJson,
   publishDurableBytesNoReplace,
+  reconcileDurableSha256JsonOrphans,
   sha256,
   type DurableJournalAppendResult,
   type DurableJournalEntry,
@@ -549,6 +550,11 @@ function parseBundle(bytes: Uint8Array, expectedDigest: string): ParsedBundle {
     control: authenticated.control,
     authenticatedRequestSha256: authenticated.digest,
   });
+}
+
+/** Structurally validate command-bundle bytes without granting signature or mutation authority. */
+export function inspectProductionAimockCommandBundleBytesForInspection(bytes: Uint8Array, expectedDigest: string): void {
+  parseBundle(Uint8Array.from(bytes), expectedDigest);
 }
 
 function digestAuthenticatedParts(parts: readonly Uint8Array[]): string {
@@ -1691,12 +1697,18 @@ function publishProductionCommandBundle(bytes: Uint8Array): string {
   return digest;
 }
 
+/** Scan and reconcile bundle artifacts only while ProductionAimockStore owns the receiver lock. */
 function scanProductionBundles(): Readonly<Record<string, Uint8Array>> {
   const result: Record<string, Uint8Array> = {};
   for (const shard of readdirSync(CHAOS_AIMOCK_COMMAND_BUNDLE_ROOT)) {
     if (!/^[a-f0-9]{2}$/.test(shard)) fail(`unexpected command-bundle shard ${shard}`);
     const shardPath = join(CHAOS_AIMOCK_COMMAND_BUNDLE_ROOT, shard);
     assertSecureDirectory(shardPath, true);
+    reconcileDurableSha256JsonOrphans(shardPath, {
+      digestPrefix: shard,
+      maximumBytes: MAX_CHAOS_AIMOCK_COMMAND_BUNDLE_BYTES,
+      validateBytes: (bytes, digest) => { parseBundle(bytes, digest); },
+    });
     for (const name of readdirSync(shardPath)) {
       const match = /^([a-f0-9]{64})\.json$/.exec(name);
       if (match === null || match[1]?.slice(0, 2) !== shard) fail(`unexpected command-bundle path ${join(shard, name)}`);

@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   closeSync,
+  existsSync,
+  fsyncSync,
   linkSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   openSync,
   readFileSync,
@@ -60,6 +63,30 @@ function root(): string {
 
 function openHarness(): AimockProductionStoreHarness {
   return new AimockProductionStoreHarness(root());
+}
+
+function seedPublisherCrashRemnant(
+  harness: AimockProductionStoreHarness,
+  bytes: Uint8Array,
+  phase: "before-link" | "after-link",
+  marker = "a".repeat(32),
+  shardOverride?: string,
+): { temporary: string; target: string; digest: string } {
+  const digest = sha256(bytes);
+  const shard = shardOverride ?? digest.slice(0, 2);
+  const shardPath = join(harness.bundleRoot, shard);
+  mkdirSync(shardPath, { recursive: true, mode: 0o700 });
+  const temporary = join(shardPath, `.4242-${marker}.tmp`);
+  const target = join(shardPath, `${digest}.json`);
+  const fd = openSync(temporary, "wx", 0o600);
+  try {
+    writeFileSync(fd, bytes);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  if (phase === "after-link") linkSync(temporary, target);
+  return { temporary, target, digest };
 }
 
 function requestBytes(fixture: ArmTransactionFixture) {
@@ -472,6 +499,121 @@ test("immutable command bundle publication is idempotent and rejects a raced dif
     expect(readFileSync(target)).toEqual(before);
   } finally {
     raced.close();
+  }
+});
+
+test("restart reconciliation discards before-link T0 remnants and finalizes after-link remnants", () => {
+  for (const phase of ["before-link", "after-link"] as const) {
+    const harness = openHarness();
+    try {
+      const fixture = createArmTransactionFixture(harness);
+      const remnant = seedPublisherCrashRemnant(harness, fixture.bundleBytes, phase);
+      expect(lstatSync(remnant.temporary, { bigint: true }).nlink).toBe(phase === "before-link" ? 1n : 2n);
+      if (phase === "after-link") {
+        const targetMetadata = lstatSync(remnant.target, { bigint: true });
+        const tempMetadata = lstatSync(remnant.temporary, { bigint: true });
+        expect([targetMetadata.dev, targetMetadata.ino]).toEqual([tempMetadata.dev, tempMetadata.ino]);
+      }
+
+      expect(harness.reconcileBundleOrphans()).toBe(1);
+      expect(existsSync(remnant.temporary)).toBe(false);
+      expect(harness.reconcileBundleOrphans()).toBe(0);
+      if (phase === "before-link") expect(existsSync(remnant.target)).toBe(false);
+      else {
+        expect(readFileSync(remnant.target)).toEqual(Buffer.from(fixture.bundleBytes));
+        expect(lstatSync(remnant.target, { bigint: true }).nlink).toBe(1n);
+      }
+
+      expect(harness.publishBundle(fixture.bundleBytes)).toBe(fixture.bundleSha256);
+      harness.appendCommandApplied(fixture);
+      expect(harness.plan().repairs.map((repair) => repair.kind)).toEqual(["AppendCommandCommitted"]);
+    } finally {
+      harness.close();
+    }
+  }
+});
+
+test("restart reconciliation removes an exact stale temp only after verifying a different target inode", () => {
+  const harness = openHarness();
+  try {
+    const fixture = createArmTransactionFixture(harness);
+    harness.publishBundle(fixture.bundleBytes);
+    const remnant = seedPublisherCrashRemnant(harness, fixture.bundleBytes, "before-link", "b".repeat(32));
+    const targetBefore = lstatSync(remnant.target, { bigint: true });
+    const tempBefore = lstatSync(remnant.temporary, { bigint: true });
+    expect([targetBefore.dev, targetBefore.ino]).not.toEqual([tempBefore.dev, tempBefore.ino]);
+    expect(harness.reconcileBundleOrphans()).toBe(1);
+    expect(existsSync(remnant.temporary)).toBe(false);
+    expect(readFileSync(remnant.target)).toEqual(Buffer.from(fixture.bundleBytes));
+    expect(lstatSync(remnant.target, { bigint: true }).ino).toBe(targetBefore.ino);
+    expect(harness.reconcileBundleOrphans()).toBe(0);
+  } finally {
+    harness.close();
+  }
+});
+
+test("restart reconciliation rejects hostile temp and hardlink substitutions", () => {
+  const symlinked = openHarness();
+  try {
+    const fixture = createArmTransactionFixture(symlinked);
+    symlinked.publishBundle(fixture.bundleBytes);
+    const shard = join(symlinked.bundleRoot, fixture.bundleSha256.slice(0, 2));
+    symlinkSync(join(shard, `${fixture.bundleSha256}.json`), join(shard, `.4242-${"c".repeat(32)}.tmp`));
+    expect(() => symlinked.reconcileBundleOrphans()).toThrow();
+  } finally {
+    symlinked.close();
+  }
+
+  const overlinked = openHarness();
+  try {
+    const fixture = createArmTransactionFixture(overlinked);
+    const remnant = seedPublisherCrashRemnant(overlinked, fixture.bundleBytes, "before-link", "d".repeat(32));
+    linkSync(remnant.temporary, `${remnant.temporary}.extra-1`);
+    linkSync(remnant.temporary, `${remnant.temporary}.extra-2`);
+    expect(() => overlinked.reconcileBundleOrphans()).toThrow("unexpected hardlink count");
+  } finally {
+    overlinked.close();
+  }
+
+  const unrelatedTarget = openHarness();
+  try {
+    const fixture = createArmTransactionFixture(unrelatedTarget);
+    const remnant = seedPublisherCrashRemnant(unrelatedTarget, fixture.bundleBytes, "before-link", "0".repeat(32));
+    linkSync(remnant.temporary, `${remnant.temporary}.unrelated-link`);
+    writeFileSync(remnant.target, fixture.bundleBytes, { mode: 0o600, flag: "wx" });
+    expect(() => unrelatedTarget.reconcileBundleOrphans()).toThrow();
+  } finally {
+    unrelatedTarget.close();
+  }
+
+  const wrongTarget = openHarness();
+  try {
+    const fixture = createArmTransactionFixture(wrongTarget);
+    const remnant = seedPublisherCrashRemnant(wrongTarget, fixture.bundleBytes, "before-link", "e".repeat(32));
+    linkSync(remnant.temporary, join(wrongTarget.bundleRoot, fixture.bundleSha256.slice(0, 2), `${"f".repeat(64)}.json`));
+    expect(() => wrongTarget.reconcileBundleOrphans()).toThrow("no content-addressed target");
+  } finally {
+    wrongTarget.close();
+  }
+
+  const conflicting = openHarness();
+  try {
+    const fixture = createArmTransactionFixture(conflicting);
+    const remnant = seedPublisherCrashRemnant(conflicting, fixture.bundleBytes, "before-link", "f".repeat(32));
+    writeFileSync(remnant.target, "changed-target", { mode: 0o600, flag: "wx" });
+    expect(() => conflicting.reconcileBundleOrphans()).toThrow("conflicts with its content-addressed target");
+  } finally {
+    conflicting.close();
+  }
+
+  const wrongShard = openHarness();
+  try {
+    const fixture = createArmTransactionFixture(wrongShard);
+    const shard = fixture.bundleSha256.startsWith("aa") ? "bb" : "aa";
+    seedPublisherCrashRemnant(wrongShard, fixture.bundleBytes, "before-link", "1".repeat(32), shard);
+    expect(() => wrongShard.reconcileBundleOrphans()).toThrow("digest does not match its shard");
+  } finally {
+    wrongShard.close();
   }
 });
 
