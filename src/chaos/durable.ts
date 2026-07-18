@@ -1,16 +1,18 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
   constants,
   existsSync,
   fstatSync,
   fsyncSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   readSync,
-  renameSync,
+  unlinkSync,
   writeSync,
 } from "node:fs";
 import type { BigIntStats } from "node:fs";
@@ -52,6 +54,13 @@ export interface DurableJournalAppendResult {
   readonly position: DurableJournalPosition;
 }
 
+export interface DurableJournalEntry {
+  readonly record: JournalRecord;
+  readonly position: DurableJournalPosition;
+  /** True for the current v1 integrity frame; false for a record imported from the older unframed format. */
+  readonly integrityFramed: boolean;
+}
+
 const fsyncConfirmedAppendResults = new WeakSet<object>();
 
 export function assertFsyncConfirmedDurableAppendResult(result: DurableJournalAppendResult): DurableJournalAppendResult {
@@ -86,8 +95,12 @@ interface JournalFrame {
   checksum: string;
 }
 
+interface DecodedFramePosition extends Omit<DurableJournalPosition, "fileIdentity"> {}
+
 interface ReadResult {
   records: JournalRecord[];
+  framePositions: DecodedFramePosition[];
+  frameFormats: boolean[];
   headHash: string;
   size: number;
 }
@@ -200,21 +213,234 @@ export function fileSha256(path: string): string {
   return sha256(readFileSync(path));
 }
 
-/** Create an immutable byte file, syncing both contents and the parent entry. */
-export function writeDurableBytes(path: string, bytes: Uint8Array): void {
-  mkdirSync(dirname(path), { recursive: true });
-  if (existsSync(path)) throw new Error(`refusing to replace immutable evidence file: ${path}`);
+function immutableMode(metadata: BigIntStats): number {
+  return Number(metadata.mode & 0o777n);
+}
 
-  const temporary = join(dirname(path), `.${process.pid}-${Date.now()}-${sha256(path).slice(0, 8)}.tmp`);
-  const fd = openSync(temporary, "wx", 0o600);
+function assertImmutableMetadata(path: string, metadata: BigIntStats, expectedLinks: bigint): void {
+  const uid = typeof process.geteuid === "function" ? BigInt(process.geteuid()) : -1n;
+  if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.uid !== uid || immutableMode(metadata) !== 0o600 || metadata.nlink !== expectedLinks) {
+    throw new Error(`immutable durable file has unsafe owner, mode, type, or link count: ${path}`);
+  }
+}
+
+function immutableMetadataEqual(left: BigIntStats, right: BigIntStats): boolean {
+  return left.dev === right.dev && left.ino === right.ino && left.mode === right.mode && left.uid === right.uid && left.gid === right.gid && left.nlink === right.nlink && left.size === right.size && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
+}
+
+interface StableImmutableBytes {
+  readonly bytes: Uint8Array;
+  readonly metadata: BigIntStats;
+}
+
+function readStableImmutableBytes(path: string, expectedLinks: bigint, maximumBytes = Number.MAX_SAFE_INTEGER): StableImmutableBytes {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
-    writeAll(fd, bytes);
-    fsyncSync(fd);
+    const before = fstatSync(fd, { bigint: true });
+    assertImmutableMetadata(path, before, expectedLinks);
+    if (before.size > BigInt(maximumBytes)) throw new Error(`immutable durable file is too large to inspect: ${path}`);
+    const bytes = readExact(fd, Number(before.size), 0);
+    const after = fstatSync(fd, { bigint: true });
+    assertImmutableMetadata(path, after, expectedLinks);
+    const pathMetadata = lstatSync(path, { bigint: true });
+    if (!immutableMetadataEqual(before, after) || !immutableMetadataEqual(after, pathMetadata)) throw new Error(`immutable durable file changed while inspected: ${path}`);
+    return { bytes: Uint8Array.from(bytes), metadata: after };
   } finally {
     closeSync(fd);
   }
-  renameSync(temporary, path);
-  syncDirectory(dirname(path));
+}
+
+function readImmutableBytes(path: string): Uint8Array {
+  return readStableImmutableBytes(path, 1n).bytes;
+}
+
+/** Atomically publish bytes without replacing an existing path; exact existing bytes are idempotent. */
+export function publishDurableBytesNoReplace(path: string, bytes: Uint8Array): "published" | "existing" {
+  const exactBytes = Uint8Array.from(bytes);
+  const parent = dirname(path);
+  const temporary = join(parent, `.${process.pid}-${randomBytes(16).toString("hex")}.tmp`);
+  const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  let temporaryMetadata: BigIntStats;
+  try {
+    writeAll(fd, exactBytes);
+    fsyncSync(fd);
+    const descriptorMetadata = fstatSync(fd, { bigint: true });
+    assertImmutableMetadata(temporary, descriptorMetadata, 1n);
+    if (descriptorMetadata.size !== BigInt(exactBytes.byteLength)) throw new Error(`immutable durable file changed before publication: ${path}`);
+    const pathMetadata = lstatSync(temporary, { bigint: true });
+    if (!immutableMetadataEqual(descriptorMetadata, pathMetadata)) throw new Error(`immutable durable temporary path changed before publication: ${path}`);
+    temporaryMetadata = descriptorMetadata;
+  } catch (error) {
+    try { unlinkSync(temporary); } catch { /* preserve the persistence error */ }
+    throw error;
+  } finally {
+    closeSync(fd);
+  }
+
+  try {
+    const beforeLink = lstatSync(temporary, { bigint: true });
+    if (!immutableMetadataEqual(temporaryMetadata, beforeLink)) throw new Error(`immutable durable temporary path changed before linking: ${path}`);
+    linkSync(temporary, path);
+    const linkedTemporary = lstatSync(temporary, { bigint: true });
+    const linkedTarget = lstatSync(path, { bigint: true });
+    assertImmutableMetadata(temporary, linkedTemporary, 2n);
+    if (!immutableMetadataEqual(linkedTemporary, linkedTarget) || linkedTemporary.dev !== temporaryMetadata.dev || linkedTemporary.ino !== temporaryMetadata.ino) {
+      throw new Error(`immutable durable target changed during no-replace publication: ${path}`);
+    }
+  } catch (error) {
+    const code = typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : undefined;
+    if (code === "EEXIST") {
+      try { unlinkSync(temporary); } finally { syncDirectory(parent); }
+      const existing = readImmutableBytes(path);
+      if (!Buffer.from(existing).equals(exactBytes)) throw new Error(`immutable durable target contains different bytes: ${path}`);
+      return "existing";
+    }
+    if (existsSync(path)) {
+      try {
+        const targetMetadata = lstatSync(path, { bigint: true });
+        if (targetMetadata.dev === temporaryMetadata.dev && targetMetadata.ino === temporaryMetadata.ino) unlinkSync(path);
+      } catch { /* preserve the publication error */ }
+    }
+    try { unlinkSync(temporary); } catch { /* preserve the publication error */ }
+    try { syncDirectory(parent); } catch { /* preserve the publication error */ }
+    throw error;
+  }
+
+  try {
+    unlinkSync(temporary);
+    syncDirectory(parent);
+    const persisted = readImmutableBytes(path);
+    if (!Buffer.from(persisted).equals(exactBytes)) throw new Error(`published immutable durable bytes differ: ${path}`);
+    return "published";
+  } catch (error) {
+    if (existsSync(path)) {
+      try {
+        const targetMetadata = lstatSync(path, { bigint: true });
+        if (targetMetadata.dev === temporaryMetadata.dev && targetMetadata.ino === temporaryMetadata.ino) unlinkSync(path);
+      } catch { /* preserve the publication verification error */ }
+    }
+    if (existsSync(temporary)) {
+      try { unlinkSync(temporary); } catch { /* preserve the publication verification error */ }
+    }
+    try { syncDirectory(parent); } catch { /* preserve the publication verification error */ }
+    throw error;
+  }
+}
+
+export interface DurableSha256JsonOrphanOptions {
+  readonly digestPrefix: string;
+  readonly maximumBytes: number;
+  readonly validateBytes: (bytes: Uint8Array, digest: string) => void;
+}
+
+export interface DurableSha256JsonOrphanInspection {
+  readonly disposition: "discard-uncommitted-temp" | "discard-stale-exact-temp" | "unlink-linked-temp";
+  readonly temporaryName: string;
+  readonly targetName: string;
+  readonly digest: string;
+  readonly temporaryFileIdentity: JournalFileIdentity;
+  readonly targetFileIdentity: JournalFileIdentity | null;
+}
+
+function lstatIfPresent(path: string): BigIntStats | undefined {
+  try {
+    return lstatSync(path, { bigint: true });
+  } catch (error) {
+    const code = typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : undefined;
+    if (code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+function assertCurrentImmutableMetadata(path: string, expected: BigIntStats): void {
+  const current = lstatSync(path, { bigint: true });
+  if (!immutableMetadataEqual(expected, current)) throw new Error(`immutable durable orphan changed during inspection: ${path}`);
+}
+
+/** Inspect canonical no-replace publisher remnants without mutating the shard. */
+export function inspectDurableSha256JsonOrphans(
+  directory: string,
+  options: DurableSha256JsonOrphanOptions,
+): readonly DurableSha256JsonOrphanInspection[] {
+  if (!/^[a-f0-9]{2}$/.test(options.digestPrefix)) throw new Error("durable orphan digest prefix must be two lowercase hex characters");
+  if (!Number.isSafeInteger(options.maximumBytes) || options.maximumBytes <= 0) throw new Error("durable orphan byte limit must be a positive safe integer");
+  const inspections: DurableSha256JsonOrphanInspection[] = [];
+  for (const name of readdirSync(directory).sort()) {
+    if (!/^\.[1-9][0-9]*-[a-f0-9]{32}\.tmp$/.test(name)) continue;
+    const temporary = join(directory, name);
+    const initial = lstatSync(temporary, { bigint: true });
+    if (initial.nlink !== 1n && initial.nlink !== 2n) throw new Error(`immutable durable orphan has an unexpected hardlink count: ${temporary}`);
+    const temp = readStableImmutableBytes(temporary, initial.nlink, options.maximumBytes);
+    const digest = sha256(temp.bytes);
+    if (!digest.startsWith(options.digestPrefix)) throw new Error(`immutable durable orphan digest does not match its shard: ${temporary}`);
+    options.validateBytes(Uint8Array.from(temp.bytes), digest);
+    const targetName = `${digest}.json`;
+    const target = join(directory, targetName);
+    const targetMetadata = lstatIfPresent(target);
+    const temporaryFileIdentity = Object.freeze({ device: temp.metadata.dev.toString(), inode: temp.metadata.ino.toString() });
+
+    if (temp.metadata.nlink === 1n) {
+      if (targetMetadata === undefined) {
+        assertCurrentImmutableMetadata(temporary, temp.metadata);
+        if (lstatIfPresent(target) !== undefined) throw new Error(`immutable durable orphan target appeared during inspection: ${target}`);
+        inspections.push(Object.freeze({
+          disposition: "discard-uncommitted-temp",
+          temporaryName: name,
+          targetName,
+          digest,
+          temporaryFileIdentity,
+          targetFileIdentity: null,
+        }));
+        continue;
+      }
+      const stableTarget = readStableImmutableBytes(target, 1n, options.maximumBytes);
+      if (stableTarget.metadata.dev === temp.metadata.dev && stableTarget.metadata.ino === temp.metadata.ino) {
+        throw new Error(`single-link immutable durable orphan aliases its target: ${temporary}`);
+      }
+      if (!Buffer.from(stableTarget.bytes).equals(temp.bytes) || sha256(stableTarget.bytes) !== digest) {
+        throw new Error(`immutable durable orphan conflicts with its content-addressed target: ${temporary}`);
+      }
+      options.validateBytes(Uint8Array.from(stableTarget.bytes), digest);
+      assertCurrentImmutableMetadata(temporary, temp.metadata);
+      assertCurrentImmutableMetadata(target, stableTarget.metadata);
+      inspections.push(Object.freeze({
+        disposition: "discard-stale-exact-temp",
+        temporaryName: name,
+        targetName,
+        digest,
+        temporaryFileIdentity,
+        targetFileIdentity: Object.freeze({ device: stableTarget.metadata.dev.toString(), inode: stableTarget.metadata.ino.toString() }),
+      }));
+      continue;
+    }
+
+    if (targetMetadata === undefined) throw new Error(`linked immutable durable orphan has no content-addressed target: ${temporary}`);
+    const linkedTarget = readStableImmutableBytes(target, 2n, options.maximumBytes);
+    if (linkedTarget.metadata.dev !== temp.metadata.dev || linkedTarget.metadata.ino !== temp.metadata.ino) {
+      throw new Error(`linked immutable durable orphan does not share its target inode: ${temporary}`);
+    }
+    if (!Buffer.from(linkedTarget.bytes).equals(temp.bytes) || sha256(linkedTarget.bytes) !== digest) {
+      throw new Error(`linked immutable durable orphan bytes differ from its target: ${temporary}`);
+    }
+    options.validateBytes(Uint8Array.from(linkedTarget.bytes), digest);
+    assertCurrentImmutableMetadata(temporary, temp.metadata);
+    assertCurrentImmutableMetadata(target, linkedTarget.metadata);
+    inspections.push(Object.freeze({
+      disposition: "unlink-linked-temp",
+      temporaryName: name,
+      targetName,
+      digest,
+      temporaryFileIdentity,
+      targetFileIdentity: Object.freeze({ device: linkedTarget.metadata.dev.toString(), inode: linkedTarget.metadata.ino.toString() }),
+    }));
+  }
+  return Object.freeze(inspections);
+}
+
+/** Create an immutable byte file, syncing both contents and the parent entry. */
+export function writeDurableBytes(path: string, bytes: Uint8Array): void {
+  mkdirSync(dirname(path), { recursive: true });
+  if (publishDurableBytesNoReplace(path, bytes) === "existing") throw new Error(`refusing to replace immutable evidence file: ${path}`);
 }
 
 /** Create an immutable JSON file with the same durable publication contract. */
@@ -429,11 +655,13 @@ function decodeJournalBytes(
   const maxJournalBytes = positiveLimit(options.maxJournalBytes, MAX_DURABLE_JOURNAL_BYTES, "maxJournalBytes");
   const maxRecordBytes = positiveLimit(options.maxRecordBytes, MAX_DURABLE_RECORD_BYTES, "maxRecordBytes");
   if (bytes.byteLength > maxJournalBytes) throw corruption(label, `journal exceeds ${maxJournalBytes} bytes`);
-  if (bytes.byteLength === 0) return { records: [], headHash: GENESIS_HASH, size: 0 };
+  if (bytes.byteLength === 0) return { records: [], framePositions: [], frameFormats: [], headHash: GENESIS_HASH, size: 0 };
 
   const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (buffer.at(-1) !== 0x0a) throw corruption(label, "torn or truncated final record");
   const records: JournalRecord[] = [];
+  const framePositions: DecodedFramePosition[] = [];
+  const frameFormats: boolean[] = [];
   let lineStart = 0;
   let headHash = GENESIS_HASH;
   let sawFramed = false;
@@ -449,10 +677,21 @@ function decodeJournalBytes(
     if (sawFramed && !parsed.framed) throw corruption(label, "legacy record follows integrity-framed data", recordNumber);
     sawFramed ||= parsed.framed;
     headHash = parsed.headHash;
+    const endOffset = offset + 1;
+    const framedBytes = buffer.subarray(lineStart, endOffset);
     records.push(parsed.record);
-    lineStart = offset + 1;
+    frameFormats.push(parsed.framed);
+    framePositions.push(Object.freeze({
+      sequence: recordNumber,
+      startOffset: lineStart,
+      endOffset,
+      frameDigest: sha256(framedBytes),
+      headDigest: parsed.headHash,
+      framedLength: framedBytes.byteLength,
+    }));
+    lineStart = endOffset;
   }
-  return { records, headHash, size: buffer.byteLength };
+  return { records, framePositions, frameFormats, headHash, size: buffer.byteLength };
 }
 
 /** Decode an exact journal snapshot without trusting external chain state or path metadata. */
@@ -725,6 +964,57 @@ export class DurableJournal {
     const result = Object.freeze({ record, position });
     fsyncConfirmedAppendResults.add(result);
     return result;
+  }
+
+  /** Return each record with byte offsets and digests measured from this open journal file. */
+  entries(): DurableJournalEntry[] {
+    if (this.closed) throw new Error(`journal is closed: ${this.path}`);
+    if (this.poisonReason !== undefined) {
+      throw new Error(`journal writer is poisoned after ${this.poisonReason}: ${this.path}`);
+    }
+    try {
+      const before = fstatSync(this.fd, { bigint: true });
+      validateJournalMetadata(this.path, before);
+      if (metadataChanged(this.currentMetadata, before)) {
+        throw corruption(this.path, "journal identity or metadata changed outside the active writer");
+      }
+      assertJournalPathBinding(this.path, before);
+      const result = readJournalFromFd(this.fd, this.path, {
+        maxJournalBytes: this.maxJournalBytes,
+        maxRecordBytes: this.maxRecordBytes,
+      });
+      if (
+        metadataChanged(before, result.metadata) ||
+        result.size !== this.currentSize ||
+        result.headHash !== this.headHash ||
+        result.records.length + 1 !== this.nextSeq ||
+        result.framePositions.length !== result.records.length ||
+        result.frameFormats.length !== result.records.length
+      ) {
+        throw corruption(this.path, "journal changed while positioned records were read");
+      }
+      const fileIdentity = Object.freeze({ device: before.dev.toString(), inode: before.ino.toString() });
+      return result.records.map((record, index) => {
+        const frame = result.framePositions[index];
+        if (frame === undefined) throw corruption(this.path, "journal frame position is missing", index + 1);
+        const integrityFramed = result.frameFormats[index];
+        if (integrityFramed === undefined) throw corruption(this.path, "journal frame format is missing", index + 1);
+        return Object.freeze({ record, position: Object.freeze({ ...frame, fileIdentity }), integrityFramed });
+      });
+    } catch (error) {
+      this.poisonReason = "journal identity or metadata changed";
+      throw error;
+    }
+  }
+
+  /** Return this journal file's device and inode, including when the file is newly created and empty. */
+  fileIdentity(): JournalFileIdentity {
+    if (this.closed) throw new Error(`journal is closed: ${this.path}`);
+    const metadata = fstatSync(this.fd, { bigint: true });
+    validateJournalMetadata(this.path, metadata);
+    if (metadataChanged(this.currentMetadata, metadata)) throw corruption(this.path, "journal identity changed");
+    assertJournalPathBinding(this.path, metadata);
+    return Object.freeze({ device: metadata.dev.toString(), inode: metadata.ino.toString() });
   }
 
   records(): JournalRecord[] {
