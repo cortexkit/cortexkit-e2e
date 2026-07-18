@@ -193,3 +193,64 @@ describe("runner WAL decoder", () => {
     ]))).toThrow("does not match started run");
   });
 });
+
+test("accepts Broca additive timestamps without changing WAL semantics", () => {
+  const records = (withTimestamps: boolean): Buffer => {
+    const timestamp = withTimestamps ? { ts_ms: 1_700_000_000_000 } : {};
+    return Buffer.concat([
+      frame(1n, 7n, { type: "run_started", run_id: "run-1", ...timestamp }),
+      frame(2n, 7n, { type: "run_paused", run_id: "run-1", ...timestamp }),
+      frame(3n, 11n, { type: "run_config_refrozen", ...timestamp }),
+      frame(4n, 11n, { type: "run_finished", run_id: "run-1", reason: "completed", ...timestamp }),
+    ]);
+  };
+
+  const legacy = records(false);
+  const enriched = records(true);
+  const decoded = decodeRunnerWal(enriched);
+  expect(decoded.map(({ seq, fence }) => [seq, fence])).toEqual([
+    [1n, 7n],
+    [2n, 7n],
+    [3n, 11n],
+    [4n, 11n],
+  ]);
+  expect(decoded.map(({ record }) => record.ts_ms)).toEqual([
+    1_700_000_000_000,
+    1_700_000_000_000,
+    1_700_000_000_000,
+    1_700_000_000_000,
+  ]);
+  expect(summarizeRunnerWal(enriched)).toEqual(summarizeRunnerWal(legacy));
+  expect(summarizeRunnerWal(enriched)).toMatchObject({
+    frameCount: 4,
+    firstSeq: "1",
+    lastSeq: "4",
+    firstFence: "7",
+    lastFence: "11",
+    fenceEpochs: ["7", "11"],
+    fenceTransitionCount: 1,
+    fenceTransitions: [{ sequence: "3", fromFence: "7", toFence: "11" }],
+    recordTypes: ["run_started", "run_paused", "run_config_refrozen", "run_finished"],
+    runStartedCount: 1,
+    runFinishedCount: 1,
+    runIds: ["run-1"],
+    runFinishReasons: ["completed"],
+  });
+
+  const corrupt = Buffer.from(enriched);
+  corrupt[corrupt.length - 1] = corrupt[corrupt.length - 1]! ^ 1;
+  expect(() => decodeRunnerWal(corrupt)).toThrow("digest mismatch");
+  expect(() => decodeRunnerWal(Buffer.concat([
+    frame(1n, 7n, { type: "run_started", run_id: "run-1", ts_ms: 1_700_000_000_000 }),
+    frame(3n, 7n, { type: "run_finished", run_id: "run-1", reason: "completed", ts_ms: 1_700_000_000_000 }),
+  ]))).toThrow("expected 2");
+  expect(() => decodeRunnerWal(Buffer.concat([
+    frame(1n, 7n, { type: "run_started", run_id: "run-1", ts_ms: 1_700_000_000_000 }),
+    frame(2n, 11n, { type: "run_paused", run_id: "run-1", ts_ms: 1_700_000_000_000 }),
+    frame(3n, 9n, { type: "run_finished", run_id: "run-1", reason: "completed", ts_ms: 1_700_000_000_000 }),
+  ]))).toThrow("fence regressed from 11 to 9");
+  expect(() => summarizeRunnerWal(Buffer.concat([
+    frame(1n, 7n, { type: "run_started", run_id: "run-1", ts_ms: 1_700_000_000_000 }),
+    frame(2n, 7n, { type: "run_finished", run_id: "run-2", reason: "completed", ts_ms: 1_700_000_000_000 }),
+  ]))).toThrow("does not match started run");
+});

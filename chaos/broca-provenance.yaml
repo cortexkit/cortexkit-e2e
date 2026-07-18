@@ -1,11 +1,11 @@
 schemaVersion: chaos.reviewed-dependency-provenance/v1
 repository: https://github.com/cortexkit/broca
-tag: v0.2.0
-headSha: 1d82ae2d9538684d6d40a2f56c0d22f75400b621
+tag: v0.3.0
+headSha: 5595cb4916838f60d6d5aabf1320f71097c0e801
 expectedVersionProbes:
-  ck-broca: ck-broca 0.2.0
-  broca-run: broca-run 0.2.0
-  broca-session: broca-session 0.2.0
+  ck-broca: ck-broca 0.3.0
+  broca-run: broca-run 0.3.0
+  broca-session: broca-session 0.3.0
 requiredReleaseBuildInputs:
   - ck-broca.sha256
   - broca-run.sha256
