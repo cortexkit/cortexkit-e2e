@@ -395,7 +395,7 @@ describe("durable journal hardening", () => {
     const retainedPath = `${path}.retained`;
     renameSync(path, retainedPath);
     writeFileSync(path, "replacement bytes");
-    expect(() => journal.append("AfterRename")).toThrow("identity or metadata changed");
+    expect(() => journal.append("AfterRename")).toThrow(DurableJournalCorruptionError);
     expect(readFileSync(path, "utf8")).toBe("replacement bytes");
     journal.close();
     expect(DurableJournal.read(retainedPath).map((record) => record.kind)).toEqual(["BeforeRename"]);
