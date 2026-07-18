@@ -1,14 +1,14 @@
 import { createHash, createPrivateKey, sign } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import {
-  aimockAttestationStoredFields,
+  aimockAttestationStoredFieldsForInspection,
   materializeAimockReductionForInspection,
-  planProductionAimockRecovery,
+  planProductionAimockRecoveryForInspection,
   type AimockJournalImage,
-  type AimockRecoveryInput,
-  type AimockRecoveryPlan,
+  type AimockRecoveryInputForInspection,
+  type AimockRecoveryPlanForInspection,
 } from "../../../src/chaos/aimock-production-store.js";
 import {
   inspectAimockReduction,
@@ -19,7 +19,7 @@ import {
   type AimockReduction,
   type AimockSnapshot,
 } from "../../../src/chaos/aimock-reducer.js";
-import { DurableJournal, sha256, writeDurableBytes, type DurableJournalAppendResult } from "../../../src/chaos/durable.js";
+import { DurableJournal, publishDurableBytesNoReplace, sha256, type DurableJournalAppendResult } from "../../../src/chaos/durable.js";
 import {
   CHAOS_AIMOCK_EPISODE_JOURNAL_ID,
   canonicalAuthorityJson,
@@ -136,12 +136,37 @@ export class AimockProductionStoreHarness {
   }
 
   publishBundle(bytes: Uint8Array): string {
-    const digest = sha256(bytes);
+    const exactBytes = Uint8Array.from(bytes);
+    const digest = sha256(exactBytes);
     const shard = join(this.bundleRoot, digest.slice(0, 2));
     mkdirSync(shard, { recursive: true, mode: 0o700 });
-    writeDurableBytes(join(shard, `${digest}.json`), bytes);
-    this.bundles[digest] = Uint8Array.from(bytes);
+    publishDurableBytesNoReplace(join(shard, `${digest}.json`), exactBytes);
+    this.bundles[digest] = Uint8Array.from(exactBytes);
     return digest;
+  }
+
+  seedRacedBundleTarget(digest: string, bytes: Uint8Array): void {
+    const shard = join(this.bundleRoot, digest.slice(0, 2));
+    mkdirSync(shard, { recursive: true, mode: 0o700 });
+    const target = join(shard, `${digest}.json`);
+    if (existsSync(target)) unlinkSync(target);
+    writeFileSync(target, bytes, { mode: 0o600, flag: "wx" });
+  }
+
+  appendHandlerClosed(snapshot: AimockSnapshot, attempt: 1 | 2, closureKind: string, closureProofSha256: string): DurableJournalAppendResult {
+    const handler = snapshot.attempts[attempt - 1];
+    if (handler === undefined) throw new Error(`snapshot has no handler attempt ${attempt}`);
+    return this.audit.append("HandlerClosed", {
+      schemaVersion: "chaos.aimock-handler-closed/v2",
+      actionId: snapshot.actionId,
+      episode: snapshot.episode,
+      terminalPosition: wirePosition(snapshot.position),
+      attempt,
+      handlerRef: handler.handlerRef,
+      handlerIncarnationRef: handler.handlerIncarnationRef,
+      closureKind,
+      closureProofSha256,
+    });
   }
 
   appendCommandApplied(fixture: ArmTransactionFixture): DurableJournalAppendResult {
@@ -165,18 +190,18 @@ export class AimockProductionStoreHarness {
     return { append, snapshot: materializeAimockReductionForInspection(reduction, append) };
   }
 
-  appendNextCommandRepair(plan: AimockRecoveryPlan): DurableJournalAppendResult {
+  appendNextCommandRepair(plan: AimockRecoveryPlanForInspection): DurableJournalAppendResult {
     const repair = plan.repairs[0];
     if (repair?.kind !== "AppendCommandCommitted") throw new Error("recovery plan does not start with T2 repair");
     return this.commands.append("CommandCommitted", { ...repair.fields });
   }
 
-  appendNextAttestationRepair(plan: AimockRecoveryPlan): { append: DurableJournalAppendResult; responseBytes: Uint8Array } {
+  appendNextAttestationRepair(plan: AimockRecoveryPlanForInspection): { append: DurableJournalAppendResult; responseBytes: Uint8Array } {
     const repair = plan.repairs[0];
     if (repair?.kind !== "SignAndAppendAttestation") throw new Error("recovery plan does not start with T3 repair");
     const payload = JSON.parse(Buffer.from(repair.attestationPayloadBytes).toString("utf8")) as ReceiverAttestationPayloadV2;
     const responseBytes = signPayload("receiver-attestation", payload, "aimock");
-    const fields = aimockAttestationStoredFields(
+    const fields = aimockAttestationStoredFieldsForInspection(
       repair.commandBundleSha256,
       repair.commandAppliedPosition,
       repair.commandCommittedPosition,
@@ -186,24 +211,24 @@ export class AimockProductionStoreHarness {
     return { append: this.commands.append("AttestationStored", { ...fields }), responseBytes };
   }
 
-  appendNextStateRepair(plan: AimockRecoveryPlan): DurableJournalAppendResult {
+  appendNextStateRepair(plan: AimockRecoveryPlanForInspection): DurableJournalAppendResult {
     const repair = plan.repairs[0];
     if (repair?.kind === "AppendRecoveryFact") return this.episodes.append("FactApplied", { ...repair.fields });
     if (repair?.kind === "AppendEpisodeBoundary") return this.episodes.append("EpisodeBoundary", { ...repair.fields });
     throw new Error("recovery plan does not start with an episode repair");
   }
 
-  input(overrides: Partial<Pick<AimockRecoveryInput, "commandBundles">> = {}): AimockRecoveryInput {
+  input(overrides: Partial<Pick<AimockRecoveryInputForInspection, "commandBundles">> = {}): AimockRecoveryInputForInspection {
     return {
       episodeJournal: journalImage(CHAOS_AIMOCK_EPISODE_JOURNAL_ID, this.episodes),
       commandJournal: journalImage(COMMAND_STREAM_ID, this.commands),
       auditJournal: journalImage(AUDIT_STREAM_ID, this.audit),
-      commandBundles: overrides.commandBundles ?? Object.freeze({ ...this.bundles }),
+      commandBundles: overrides.commandBundles ?? Object.freeze(Object.fromEntries(Object.entries(this.bundles).map(([digest, bytes]) => [digest, Uint8Array.from(bytes)]))),
     };
   }
 
-  plan(): Readonly<AimockRecoveryPlan> {
-    return planProductionAimockRecovery(this.input());
+  plan(): Readonly<AimockRecoveryPlanForInspection> {
+    return planProductionAimockRecoveryForInspection(this.input());
   }
 
   close(): void {
@@ -350,30 +375,5 @@ export function createArmTransactionFixture(harness: AimockProductionStoreHarnes
   };
 }
 
-export function appendBoundary(harness: AimockProductionStoreHarness, snapshot: AimockSnapshot, closureProofSha256: string): DurableJournalAppendResult {
-  const prior = wirePosition(snapshot.position);
-  const closedHandlerAttempts = snapshot.attempts.map((attempt) => attempt.attempt).sort();
-  const summary = {
-    schemaVersion: "chaos.aimock-episode-boundary-summary/v1",
-    actionId: snapshot.actionId,
-    episode: snapshot.episode,
-    terminalState: snapshot.state,
-    terminalCause: snapshot.terminal?.cause,
-    priorJournal: prior,
-    closedHandlerAttempts,
-    handlerClosureProofSha256: closureProofSha256,
-  };
-  return harness.episodes.append("EpisodeBoundary", {
-    schemaVersion: "chaos.aimock-episode-boundary/v2",
-    actionId: snapshot.actionId,
-    episode: snapshot.episode,
-    terminalState: snapshot.state,
-    terminalCause: snapshot.terminal?.cause,
-    priorJournal: prior,
-    closedHandlerAttempts,
-    handlerClosureProofSha256: closureProofSha256,
-    retainedSummarySha256: sha256(canonicalAuthorityJson(summary)),
-  });
-}
 
 export const authorityFixtureKeyring = corpus.keyring;

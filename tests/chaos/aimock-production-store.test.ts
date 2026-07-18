@@ -1,11 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
-  chmodSync,
   closeSync,
   linkSync,
   lstatSync,
   mkdtempSync,
-  mkdirSync,
   openSync,
   readFileSync,
   renameSync,
@@ -26,15 +24,14 @@ import {
   CHAOS_AIMOCK_RECEIVER_LOCK_PATH,
   ProductionAimockStore,
   aimockAuthenticatedRequestSha256,
-  inspectOwnedAimockArtifactForEvidence,
-  inspectProductionAimockCompactionEligibility,
+  inspectProductionAimockCommandBundleForEvidence,
+  inspectProductionAimockCompactionEligibilityForInspection,
   inspectProductionAimockPaths,
-  isFixedProductionAimockRelativePath,
-  lookupProductionAimockDuplicate,
+  lookupProductionAimockDuplicateForInspection,
   materializeAimockReductionForInspection,
-  planProductionAimockRecovery,
+  planProductionAimockRecoveryForInspection,
 } from "../../src/chaos/aimock-production-store.js";
-import { inspectAimockReduction, type AimockFact } from "../../src/chaos/aimock-reducer.js";
+import { inspectAimockReduction, type AimockDeathProof, type AimockFact, type AimockSnapshot } from "../../src/chaos/aimock-reducer.js";
 import {
   DurableJournal,
   DurableJournalCorruptionError,
@@ -48,7 +45,6 @@ import {
 } from "../../src/chaos/schema.js";
 import {
   AimockProductionStoreHarness,
-  appendBoundary,
   authorityFixtureKeyring,
   createArmTransactionFixture,
   type ArmTransactionFixture,
@@ -68,12 +64,49 @@ function openHarness(): AimockProductionStoreHarness {
 
 function requestBytes(fixture: ArmTransactionFixture) {
   return {
-    nonce: fixture.action.nonce,
-    actionEnvelopeBytes: fixture.actionEnvelopeBytes,
-    controlRequestBytes: fixture.controlRequestBytes,
-    witnessEnvelopeBytes: fixture.witnessEnvelopeBytes,
-    freshnessLeaseEnvelopeBytes: fixture.freshnessLeaseEnvelopeBytes,
+    actionEnvelopeBytes: Uint8Array.from(fixture.actionEnvelopeBytes),
+    controlRequestBytes: Uint8Array.from(fixture.controlRequestBytes),
+    witnessEnvelopeBytes: Uint8Array.from(fixture.witnessEnvelopeBytes),
+    freshnessLeaseEnvelopeBytes: Uint8Array.from(fixture.freshnessLeaseEnvelopeBytes),
   };
+}
+
+function envelopeWithDifferentSignature(bytes: Uint8Array): Uint8Array {
+  const envelope = JSON.parse(Buffer.from(bytes).toString("utf8")) as Record<string, unknown>;
+  envelope.signatureBase64 = Buffer.alloc(64, 0x5a).toString("base64");
+  return Buffer.from(canonicalAuthorityJson(envelope));
+}
+
+function structurallyDifferentRequest(fixture: ArmTransactionFixture) {
+  return { ...requestBytes(fixture), actionEnvelopeBytes: envelopeWithDifferentSignature(fixture.actionEnvelopeBytes) };
+}
+
+function openHandlerAttempt(harness: AimockProductionStoreHarness, snapshot: AimockSnapshot): AimockSnapshot {
+  if (snapshot.arm === null) throw new Error("arm snapshot has no handler bindings");
+  const identity = {
+    method: "POST",
+    target: "/v1/chat/completions",
+    normalizedHeadersDigest: sha256("headers"),
+    bodyDigest: sha256("body"),
+    identityDigest: sha256("provider-identity"),
+  };
+  const fact: AimockFact = {
+    factId: "handler-entered:1",
+    kind: "InitialHandlerEntered",
+    arm: snapshot.arm,
+    handlerRef: "handler:1",
+    handlerIncarnationRef: "handler-incarnation:1",
+    clientRef: snapshot.arm.boundClientRef,
+    processRef: "process:1",
+    clientIncarnationRef: "client-incarnation:1",
+    clientBindingId: snapshot.arm.clientBindingId,
+    providerIdentity: identity,
+  };
+  return harness.appendFact(snapshot, fact).snapshot;
+}
+
+function terminalAfterCrash(harness: AimockProductionStoreHarness, snapshot: AimockSnapshot): AimockSnapshot {
+  return harness.appendFact(snapshot, { factId: "crash-terminal", kind: "CrashRecovered", proofRef: "receiver-restart" }).snapshot;
 }
 
 function throughT1(harness: AimockProductionStoreHarness): { fixture: ArmTransactionFixture; snapshot: ReturnType<typeof materializeAimockReductionForInspection> } {
@@ -124,8 +157,6 @@ test("production paths are fixed and construction rejects every caller-selected 
   expect(CHAOS_AIMOCK_AUDIT_PATH).toBe(`${CHAOS_AIMOCK_PRODUCTION_ROOT}/aimock-audit.v2.jsonl`);
   expect(CHAOS_AIMOCK_COMMAND_BUNDLE_ROOT).toBe(`${CHAOS_AIMOCK_PRODUCTION_ROOT}/command-bundles/sha256`);
   expect(() => Reflect.construct(ProductionAimockStore, [root()])).toThrow("does not accept caller configuration");
-  expect(isFixedProductionAimockRelativePath("command-bundles/sha256/aa/file.json")).toBe(true);
-  expect(isFixedProductionAimockRelativePath("../aimock-local-episodes.v1.jsonl")).toBe(false);
 });
 
 test("the receiver owner is a kernel-released advisory lock", () => {
@@ -231,6 +262,43 @@ test("every T0-T3 crash prefix has one deterministic idempotent repair plan", ()
   }
 });
 
+test("public recover performs byte-for-byte zero mutation for every durable recovery prefix", () => {
+  const cuts = ["before-t0", "after-t0", "after-t1", "after-t2", "after-t3", "after-recovery-fact", "after-boundary"] as const;
+  for (const [ordinal, cut] of cuts.entries()) {
+    const harness = openHarness();
+    try {
+      const fixture = createArmTransactionFixture(harness);
+      if (ordinal >= 1) harness.publishBundle(fixture.bundleBytes);
+      if (ordinal >= 2) harness.appendCommandApplied(fixture);
+      if (ordinal >= 3) harness.appendNextCommandRepair(harness.plan());
+      if (ordinal >= 4) harness.appendNextAttestationRepair(harness.plan());
+      if (ordinal >= 5) harness.appendNextStateRepair(harness.plan());
+      if (ordinal >= 6) harness.appendNextStateRepair(harness.plan());
+      const paths = [
+        join(harness.root, "receiver.lock"),
+        join(harness.root, "aimock-episodes.v2.jsonl"),
+        join(harness.root, "aimock-commands.v2.jsonl"),
+        join(harness.root, "aimock-audit.v2.jsonl"),
+      ];
+      if (cut !== "before-t0") paths.push(join(harness.bundleRoot, fixture.bundleSha256.slice(0, 2), `${fixture.bundleSha256}.json`));
+      const before = paths.map((path) => readFileSync(path));
+      const store = Object.create(ProductionAimockStore.prototype) as ProductionAimockStore;
+      Object.assign(store, {
+        closed: false,
+        quarantineReason: undefined,
+        receiverOwner: harness.receiverOwner,
+        episodes: harness.episodes,
+        commands: harness.commands,
+        audit: harness.audit,
+      });
+      expect(() => store.recover(), cut).toThrow("unavailable opaque native replay verification");
+      expect(paths.map((path) => readFileSync(path)), cut).toEqual(before);
+    } finally {
+      harness.close();
+    }
+  }
+});
+
 test("an exact duplicate returns original T3 bytes without changing any journal", () => {
   const harness = openHarness();
   try {
@@ -243,10 +311,18 @@ test("an exact duplicate returns original T3 bytes without changing any journal"
       commandSize: statSync(join(harness.root, "aimock-commands.v2.jsonl")).size,
       auditSize: statSync(join(harness.root, "aimock-audit.v2.jsonl")).size,
     };
-    const duplicate = lookupProductionAimockDuplicate(complete.index, requestBytes(fixture));
+    const requestWithForgedLabel = { ...requestBytes(fixture), nonce: "f".repeat(64) };
+    const duplicate = lookupProductionAimockDuplicateForInspection(complete.index, requestWithForgedLabel);
     expect(duplicate.disposition).toBe("accepted-duplicate");
     if (duplicate.disposition !== "accepted-duplicate") throw new Error("expected exact accepted duplicate");
     expect(duplicate.responseBytes).toEqual(responseBytes);
+    duplicate.responseBytes[0] = (duplicate.responseBytes[0] ?? 0) ^ 0xff;
+    const exposedResponse = complete.index.accepted[0]?.responseBytes;
+    if (exposedResponse === null || exposedResponse === undefined) throw new Error("inspection index lost T3 bytes");
+    exposedResponse[0] = (exposedResponse[0] ?? 0) ^ 0xff;
+    const fresh = lookupProductionAimockDuplicateForInspection(harness.plan().index, requestBytes(fixture));
+    expect(fresh.disposition).toBe("accepted-duplicate");
+    if (fresh.disposition === "accepted-duplicate") expect(fresh.responseBytes).toEqual(responseBytes);
     expect(harness.episodes.entries()).toEqual(before.episodeEntries);
     expect(harness.commands.entries()).toEqual(before.commandEntries);
     expect(harness.audit.entries()).toEqual(before.auditEntries);
@@ -258,12 +334,34 @@ test("an exact duplicate returns original T3 bytes without changing any journal"
   }
 });
 
-test("same nonce with changed bytes conflicts and only the audit stream advances", () => {
+test("caller-owned typed arrays cannot mutate later replay or duplicate output", () => {
+  const harness = openHarness();
+  try {
+    const { fixture, responseBytes } = throughT3(harness);
+    const input = harness.input();
+    const suppliedBundle = input.commandBundles[fixture.bundleSha256];
+    if (suppliedBundle === undefined) throw new Error("inspection input lost its bundle bytes");
+    suppliedBundle[0] = (suppliedBundle[0] ?? 0) ^ 0xff;
+    const first = harness.plan();
+    const commandRecord = first.index.accepted[0]?.commandRecordBytes;
+    if (commandRecord === null || commandRecord === undefined) throw new Error("inspection replay lost T2 bytes");
+    commandRecord[0] = (commandRecord[0] ?? 0) ^ 0xff;
+    const second = harness.plan();
+    expect(second.index.accepted[0]?.commandRecordBytes).not.toEqual(commandRecord);
+    const duplicate = lookupProductionAimockDuplicateForInspection(second.index, requestBytes(fixture));
+    expect(duplicate.disposition).toBe("accepted-duplicate");
+    if (duplicate.disposition === "accepted-duplicate") expect(duplicate.responseBytes).toEqual(responseBytes);
+  } finally {
+    harness.close();
+  }
+});
+
+test("same derived nonce with changed authenticated bytes conflicts and only the audit stream advances", () => {
   const harness = openHarness();
   try {
     const { fixture, complete } = throughT3(harness);
-    const changed = { ...requestBytes(fixture), controlRequestBytes: Buffer.concat([Buffer.from(fixture.controlRequestBytes), Buffer.from("\n")]) };
-    const conflict = lookupProductionAimockDuplicate(complete.index, changed);
+    const changed = structurallyDifferentRequest(fixture);
+    const conflict = lookupProductionAimockDuplicateForInspection(complete.index, changed);
     expect(conflict.disposition).toBe("conflict");
     if (conflict.disposition !== "conflict") throw new Error("expected conflict");
     const beforeEpisode = harness.episodes.entries();
@@ -279,6 +377,23 @@ test("same nonce with changed bytes conflicts and only the audit stream advances
     expect(harness.episodes.entries()).toEqual(beforeEpisode);
     expect(harness.commands.entries()).toEqual(beforeCommand);
     expect(harness.audit.entries()).toHaveLength(1);
+  } finally {
+    harness.close();
+  }
+});
+
+test("nonce identity rejects disagreement among action, control, witness, and freshness bytes", () => {
+  const harness = openHarness();
+  try {
+    const { fixture, complete } = throughT3(harness);
+    const control = JSON.parse(Buffer.from(fixture.controlRequestBytes).toString("utf8")) as Record<string, unknown>;
+    control.nonce = "f".repeat(64);
+    const disagreements = [
+      { ...requestBytes(fixture), controlRequestBytes: Buffer.from(canonicalAuthorityJson(control)) },
+      { ...requestBytes(fixture), witnessEnvelopeBytes: envelopeWithDifferentSignature(fixture.witnessEnvelopeBytes) },
+      { ...requestBytes(fixture), freshnessLeaseEnvelopeBytes: envelopeWithDifferentSignature(fixture.freshnessLeaseEnvelopeBytes) },
+    ];
+    for (const request of disagreements) expect(() => lookupProductionAimockDuplicateForInspection(complete.index, request)).toThrow("does not bind exact");
   } finally {
     harness.close();
   }
@@ -303,7 +418,7 @@ test("authenticated rejected nonces burn without episode or ordinal advance", ()
     expect(plan.index.nextAcceptedCommandOrdinal).toBe(1);
     expect(plan.index.currentEpisodePosition.sequence).toBe(0);
     expect(plan.index.rejected).toHaveLength(1);
-    const duplicate = lookupProductionAimockDuplicate(plan.index, request);
+    const duplicate = lookupProductionAimockDuplicateForInspection(plan.index, request);
     expect(duplicate.disposition).toBe("rejected-duplicate");
     if (duplicate.disposition === "rejected-duplicate") expect(duplicate.responseBytes).toEqual(response);
   } finally {
@@ -333,6 +448,33 @@ test("receiver-wide accepted ordinal gaps, replays, and nonce forks fail closed"
   }
 });
 
+test("immutable command bundle publication is idempotent and rejects a raced different target", () => {
+  const idempotent = openHarness();
+  try {
+    const fixture = createArmTransactionFixture(idempotent);
+    expect(idempotent.publishBundle(fixture.bundleBytes)).toBe(fixture.bundleSha256);
+    const target = join(idempotent.bundleRoot, fixture.bundleSha256.slice(0, 2), `${fixture.bundleSha256}.json`);
+    const first = readFileSync(target);
+    expect(idempotent.publishBundle(fixture.bundleBytes)).toBe(fixture.bundleSha256);
+    expect(readFileSync(target)).toEqual(first);
+    expect(lstatSync(target, { bigint: true }).nlink).toBe(1n);
+  } finally {
+    idempotent.close();
+  }
+
+  const raced = openHarness();
+  try {
+    const fixture = createArmTransactionFixture(raced);
+    raced.seedRacedBundleTarget(fixture.bundleSha256, Buffer.from("raced-different-target"));
+    const target = join(raced.bundleRoot, fixture.bundleSha256.slice(0, 2), `${fixture.bundleSha256}.json`);
+    const before = readFileSync(target);
+    expect(() => raced.publishBundle(fixture.bundleBytes)).toThrow("contains different bytes");
+    expect(readFileSync(target)).toEqual(before);
+  } finally {
+    raced.close();
+  }
+});
+
 describe("hostile storage and artifact substitutions", () => {
   test("journal symlinks, hardlinks, and live substitution are rejected", () => {
     const path = root();
@@ -351,45 +493,13 @@ describe("hostile storage and artifact substitutions", () => {
     expect(() => journal.close()).not.toThrow();
   });
 
-  test("bundle symlinks, hardlinks, substitutions, and wrong modes are rejected", () => {
-    const path = mkdtempSync(join(process.cwd(), ".aimock-artifact-safety-"));
-    roots.push(path);
-    const bytes = Buffer.from(canonicalAuthorityJson({ schemaVersion: "fixture/v1", value: "immutable" }));
-    const digest = sha256(bytes);
-    const regular = join(path, "regular.json");
-    writeFileSync(regular, bytes, { mode: 0o600 });
-    expect(inspectOwnedAimockArtifactForEvidence(regular, digest)).toEqual(bytes);
-
-    const linked = join(path, "linked.json");
-    linkSync(regular, linked);
-    expect(() => inspectOwnedAimockArtifactForEvidence(regular, digest)).toThrow("single-link regular file");
-    rmSync(linked);
-
-    const symbolic = join(path, "symbolic.json");
-    symlinkSync(regular, symbolic);
-    expect(() => inspectOwnedAimockArtifactForEvidence(symbolic, digest)).toThrow("symlink component");
-
-    const targetDirectory = join(path, "target");
-    mkdirSync(targetDirectory, { mode: 0o700 });
-    const targetFile = join(targetDirectory, "artifact.json");
-    writeFileSync(targetFile, bytes, { mode: 0o600 });
-    const linkedDirectory = join(path, "linked-directory");
-    symlinkSync(targetDirectory, linkedDirectory);
-    expect(() => inspectOwnedAimockArtifactForEvidence(join(linkedDirectory, "artifact.json"), digest)).toThrow("symlink component");
-
-    writeFileSync(regular, Buffer.from("substituted"), { mode: 0o600 });
-    expect(() => inspectOwnedAimockArtifactForEvidence(regular, digest)).toThrow("digest mismatch");
-    writeFileSync(regular, bytes, { mode: 0o600 });
-    chmodSync(regular, 0o644);
-    expect(() => inspectOwnedAimockArtifactForEvidence(regular, digest)).toThrow("mode-0600");
-  });
 
   test("oversize and digest-mismatched immutable bundles are rejected", () => {
     const harness = openHarness();
     try {
       const { fixture } = throughT1(harness);
-      expect(() => planProductionAimockRecovery(harness.input({ commandBundles: { [fixture.bundleSha256]: Buffer.alloc(10 * 1024 * 1024 + 1) } }))).toThrow("10 MiB");
-      expect(() => planProductionAimockRecovery(harness.input({ commandBundles: { [fixture.bundleSha256]: Buffer.from("{}") } }))).toThrow("digest mismatch");
+      expect(() => planProductionAimockRecoveryForInspection(harness.input({ commandBundles: { [fixture.bundleSha256]: Buffer.alloc(10 * 1024 * 1024 + 1) } }))).toThrow("10 MiB");
+      expect(() => planProductionAimockRecoveryForInspection(harness.input({ commandBundles: { [fixture.bundleSha256]: Buffer.from("{}") } }))).toThrow("digest mismatch");
     } finally {
       harness.close();
     }
@@ -472,7 +582,7 @@ test("unknown schema, legacy framing, torn journals, and illegal transitions ref
   const legacyAudit = new DurableJournal(join(legacyRoot, "aimock-audit.v2.jsonl"));
   try {
     expect(legacyEpisodes.entries()[0]?.integrityFramed).toBe(false);
-    expect(() => planProductionAimockRecovery({
+    expect(() => planProductionAimockRecoveryForInspection({
       episodeJournal: { journalId: "aimock-episodes.v2.jsonl", fileIdentity: legacyEpisodes.fileIdentity(), entries: legacyEpisodes.entries() },
       commandJournal: { journalId: "aimock-commands.v2.jsonl", fileIdentity: legacyCommands.fileIdentity(), entries: legacyCommands.entries() },
       auditJournal: { journalId: "aimock-audit.v2.jsonl", fileIdentity: legacyAudit.fileIdentity(), entries: legacyAudit.entries() },
@@ -520,66 +630,159 @@ test("unknown schema, legacy framing, torn journals, and illegal transitions ref
   expect(() => DurableJournal.read(journalPath)).toThrow("torn or truncated final record");
 });
 
-test("EpisodeBoundary requires terminal state and complete handler closure and alone enables compaction", () => {
+test("EpisodeBoundary waits for exact durable HandlerClosed evidence before compaction", () => {
   const harness = openHarness();
   try {
     const { snapshot } = throughT3(harness);
-    expect(inspectProductionAimockCompactionEligibility(harness.input()).eligible).toBe(false);
-    const fact: AimockFact = { factId: "recovery-terminal", kind: "CrashRecovered", proofRef: "receiver-restart" };
-    const terminal = harness.appendFact(snapshot, fact).snapshot;
+    const terminal = terminalAfterCrash(harness, openHandlerAttempt(harness, snapshot));
     expect(terminal.state).toBe("Abandoned");
-    const proof = sha256("all-handler-attempts-closed");
-    appendBoundary(harness, terminal, proof);
-    const plan = harness.plan();
-    expect(plan.index.currentSnapshot).toBeNull();
-    expect(plan.index.currentEpisodePosition.episodeState).toBe("NoEpisode");
-    expect(plan.index.boundaryPositions).toHaveLength(1);
-    const eligibility = inspectProductionAimockCompactionEligibility(harness.input());
-    expect(eligibility.eligible).toBe(true);
-    expect(eligibility.retainedSummarySha256).toMatch(/^[a-f0-9]{64}$/);
+
+    const missing = harness.plan();
+    expect(missing.awaitingHandlerClosure).toBe(true);
+    expect(missing.missingHandlerClosureAttempts).toEqual([1]);
+    expect(missing.repairs).toEqual([]);
+    expect(missing.index.health).toBe("healthy");
+    expect(inspectProductionAimockCompactionEligibilityForInspection(harness.input())).toMatchObject({
+      eligible: false,
+      reason: "awaiting durable HandlerClosed evidence for attempt(s) 1",
+    });
+
+    const attempt = terminal.attempts[0]!;
+    harness.audit.append("HandlerClosed", {
+      schemaVersion: "chaos.aimock-handler-closed/v2",
+      actionId: terminal.actionId,
+      episode: terminal.episode,
+      terminalPosition: {
+        journalId: "aimock-episodes.v2.jsonl",
+        fileIdentity: terminal.position.fileIdentity,
+        sequence: terminal.position.sequence,
+        startOffset: terminal.position.startOffset,
+        endOffset: terminal.position.endOffset,
+        framedLength: terminal.position.framedLength,
+        frameDigest: terminal.position.frameDigest,
+        headDigest: terminal.position.headDigest,
+        episodeState: terminal.position.episodeState,
+      },
+      attempt: 1,
+      handlerRef: attempt.handlerRef,
+      handlerIncarnationRef: "changed-incarnation",
+      closureKind: "response-finished",
+      closureProofSha256: sha256("partial-close-proof"),
+    });
+    const partial = harness.plan();
+    expect(partial.awaitingHandlerClosure).toBe(true);
+    expect(partial.repairs).toEqual([]);
+    expect(partial.index.health).toBe("healthy");
+
+    const closureProofSha256 = sha256("exact-close-proof");
+    const closeAppend = harness.appendHandlerClosed(terminal, 1, "response-finished", closureProofSha256);
+    const ready = harness.plan();
+    expect(ready.awaitingHandlerClosure).toBe(false);
+    expect(ready.missingHandlerClosureAttempts).toEqual([]);
+    expect(ready.index.authority).toBe("structural-inspection-only");
+    expect(ready.index.handlerClosures.at(-1)).toMatchObject({
+      actionId: terminal.actionId,
+      episode: terminal.episode,
+      attempt: 1,
+      handlerRef: attempt.handlerRef,
+      handlerIncarnationRef: attempt.handlerIncarnationRef,
+      closureKind: "response-finished",
+      closureProofSha256,
+    });
+    const boundary = ready.repairs[0];
+    if (boundary?.kind !== "AppendEpisodeBoundary") throw new Error("exact closure did not make the boundary ready");
+    expect(boundary.fields.handlerClosureEvidence).toEqual([{
+      source: "handler-closed",
+      attempt: 1,
+      handlerRef: attempt.handlerRef,
+      handlerIncarnationRef: attempt.handlerIncarnationRef,
+      closureKind: "response-finished",
+      closureProofSha256,
+      auditPosition: {
+        journalId: "aimock-audit.v2.jsonl",
+        fileIdentity: closeAppend.position.fileIdentity,
+        sequence: closeAppend.position.sequence,
+        startOffset: String(closeAppend.position.startOffset),
+        endOffset: String(closeAppend.position.endOffset),
+        framedLength: closeAppend.position.framedLength,
+        frameDigest: closeAppend.position.frameDigest,
+        headDigest: closeAppend.position.headDigest,
+      },
+    }]);
+    harness.appendNextStateRepair(ready);
+    const complete = harness.plan();
+    expect(complete.index.currentSnapshot).toBeNull();
+    expect(complete.index.boundaryPositions).toHaveLength(1);
+    expect(inspectProductionAimockCompactionEligibilityForInspection(harness.input()).eligible).toBe(true);
   } finally {
     harness.close();
   }
+});
 
-  const premature = openHarness();
+test("terminal enrolled-death evidence closes its exact handler attempt without HandlerClosed", () => {
+  const harness = openHarness();
   try {
-    const { snapshot } = throughT3(premature);
-    const prior = {
-      journalId: "aimock-episodes.v2.jsonl",
-      fileIdentity: snapshot.position.fileIdentity,
-      sequence: snapshot.position.sequence,
-      startOffset: snapshot.position.startOffset,
-      endOffset: snapshot.position.endOffset,
-      framedLength: snapshot.position.framedLength,
-      frameDigest: snapshot.position.frameDigest,
-      headDigest: snapshot.position.headDigest,
-      episodeState: snapshot.position.episodeState,
+    const { snapshot } = throughT3(harness);
+    const held = openHandlerAttempt(harness, snapshot);
+    const attempt = held.attempts[0]!;
+    if (held.arm === null) throw new Error("held snapshot lost its arm binding");
+    const proof: AimockDeathProof = {
+      proofId: "death-proof:1",
+      proofDigest: sha256("enrolled-death-proof"),
+      enrollmentId: "death-enrollment:1",
+      witnessRef: "death-witness:1",
+      outcome: "conclusive-death",
+      actionId: held.actionId,
+      episode: held.episode,
+      expectedPriorPosition: held.position,
+      boundClientRef: held.arm.boundClientRef,
+      clientBindingId: held.arm.clientBindingId,
+      handlerRef: attempt.handlerRef,
+      clientRef: attempt.clientRef,
+      processRef: attempt.processRef,
+      clientIncarnationRef: attempt.clientIncarnationRef,
+      handlerIncarnationRef: attempt.handlerIncarnationRef,
+      lockedProviderIdentityDigest: attempt.providerIdentity.identityDigest,
+      attempt: 1,
     };
-    const closure = sha256("closure");
-    const summary = {
-      schemaVersion: "chaos.aimock-episode-boundary-summary/v1",
-      actionId: snapshot.actionId,
-      episode: snapshot.episode,
-      terminalState: "Abandoned",
-      terminalCause: "CrashRecoveredBeforeDelivery",
-      priorJournal: prior,
-      closedHandlerAttempts: [],
-      handlerClosureProofSha256: closure,
-    };
-    premature.episodes.append("EpisodeBoundary", {
-      schemaVersion: "chaos.aimock-episode-boundary/v2",
-      actionId: snapshot.actionId,
-      episode: snapshot.episode,
-      terminalState: "Abandoned",
-      terminalCause: "CrashRecoveredBeforeDelivery",
-      priorJournal: prior,
-      closedHandlerAttempts: [],
-      handlerClosureProofSha256: closure,
-      retainedSummarySha256: sha256(canonicalAuthorityJson(summary)),
-    });
-    expect(() => premature.plan()).toThrow("not after terminal state");
+    const terminal = harness.appendFact(held, { factId: "client-death:1", kind: "ClientDeath", proof }).snapshot;
+    expect(terminal.state).toBe("Abandoned");
+    const plan = harness.plan();
+    expect(plan.awaitingHandlerClosure).toBe(false);
+    const boundary = plan.repairs[0];
+    if (boundary?.kind !== "AppendEpisodeBoundary") throw new Error("enrolled death did not cover its closed attempt");
+    expect(boundary.fields.handlerClosureEvidence).toEqual([{
+      source: "enrolled-death",
+      attempt: 1,
+      handlerRef: attempt.handlerRef,
+      handlerIncarnationRef: attempt.handlerIncarnationRef,
+      closureKind: "enrolled-death",
+      closureProofSha256: proof.proofDigest,
+      auditPosition: null,
+    }]);
   } finally {
-    premature.close();
+    harness.close();
+  }
+});
+
+test("changed HandlerClosed evidence cannot validate an EpisodeBoundary", () => {
+  const harness = openHarness();
+  try {
+    const { snapshot } = throughT3(harness);
+    const terminal = terminalAfterCrash(harness, openHandlerAttempt(harness, snapshot));
+    harness.appendHandlerClosed(terminal, 1, "response-finished", sha256("exact-close-proof"));
+    const plan = harness.plan();
+    const boundary = plan.repairs[0];
+    if (boundary?.kind !== "AppendEpisodeBoundary") throw new Error("exact closure did not make the boundary ready");
+    const fields = structuredClone(boundary.fields) as Record<string, unknown>;
+    const evidence = fields.handlerClosureEvidence as Array<Record<string, unknown>>;
+    evidence[0]!.closureProofSha256 = sha256("changed-close-proof");
+    const { schemaVersion: _schemaVersion, retainedSummarySha256: _retained, ...summary } = fields;
+    fields.retainedSummarySha256 = sha256(canonicalAuthorityJson({ schemaVersion: "chaos.aimock-episode-boundary-summary/v1", ...summary }));
+    harness.episodes.append("EpisodeBoundary", fields);
+    expect(() => harness.plan()).toThrow("exact durable handler closure evidence");
+  } finally {
+    harness.close();
   }
 });
 
@@ -596,6 +799,11 @@ test("production Store has no local, parity, path, signer, or authority injectio
   expect(source).not.toContain("@ts-ignore");
   expect(source).not.toContain("@ts-expect-error");
   expect(ProductionAimockStore.length).toBe(0);
+  expect(ProductionAimockStore.prototype.lookupDuplicate.length).toBe(1);
+  expect(ProductionAimockStore.prototype.inspectCompactionEligibility.length).toBe(0);
+  expect(inspectProductionAimockCommandBundleForEvidence.length).toBe(1);
+  expect(source).not.toContain("isFixedProductionAimockRelativePath");
+  expect(source).not.toContain("inspectOwnedAimockArtifactForEvidence");
   expect(() => Reflect.construct(ProductionAimockStore, [{ root: root() }])).toThrow("does not accept caller configuration");
   expect(source).toContain("VerifiedChaosAimockActionAuthority");
   expect(source).toContain("unavailable opaque native authority and receiver signing bridges");

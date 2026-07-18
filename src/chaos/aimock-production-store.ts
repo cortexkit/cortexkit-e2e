@@ -10,13 +10,10 @@ import {
   openSync,
   readdirSync,
   readSync,
-  renameSync,
   statSync,
-  unlinkSync,
-  writeSync,
 } from "node:fs";
 import type { BigIntStats } from "node:fs";
-import { dirname, join, parse, relative, resolve, sep } from "node:path";
+import { dirname, join, parse, resolve, sep } from "node:path";
 
 import {
   AIMOCK_TERMINAL_STATES,
@@ -35,6 +32,7 @@ import {
   DurableJournal,
   assertFsyncConfirmedDurableAppendResult,
   canonicalJson,
+  publishDurableBytesNoReplace,
   sha256,
   type DurableJournalAppendResult,
   type DurableJournalEntry,
@@ -52,6 +50,7 @@ import {
   type ActionIdentityPayloadV2,
   type ChaosAimockCommandBundleV2,
   type ChaosAimockCommandRecordV2,
+  type ChaosAimockControlRequestV2,
   type ChaosAimockDurablePosition,
   type ChaosAimockEpisodeState,
   type ChaosAimockJournalPosition,
@@ -119,7 +118,7 @@ export interface AimockJournalImage {
   readonly entries: readonly DurableJournalEntry[];
 }
 
-export interface AimockRecoveryInput {
+export interface AimockRecoveryInputForInspection {
   readonly episodeJournal: AimockJournalImage;
   readonly commandJournal: AimockJournalImage;
   readonly auditJournal: AimockJournalImage;
@@ -152,18 +151,21 @@ export interface AimockRejectedReplayEntry {
 }
 
 export interface AimockReplayIndex {
+  /** Journal-structure health only; this is never a native signature-authority verdict. */
   readonly health: "healthy" | "quarantined";
+  readonly authority: "structural-inspection-only";
   readonly acceptedCommandOrdinal: number;
   readonly nextAcceptedCommandOrdinal: number;
   readonly currentEpisodePosition: ChaosAimockJournalPosition;
   readonly currentSnapshot: AimockSnapshot | null;
   readonly accepted: readonly AimockAcceptedReplayEntry[];
   readonly rejected: readonly AimockRejectedReplayEntry[];
+  readonly handlerClosures: readonly AimockHandlerClosedReplayEntry[];
   readonly boundaryPositions: readonly ChaosAimockJournalPosition[];
   readonly quarantineEvidenceSha256: readonly string[];
 }
 
-export type AimockRecoveryRepair =
+export type AimockRecoveryRepairForInspection =
   | {
       readonly kind: "AppendCommandCommitted";
       readonly commandOrdinal: number;
@@ -188,9 +190,11 @@ export type AimockRecoveryRepair =
       readonly fields: Readonly<Record<string, unknown>>;
     };
 
-export interface AimockRecoveryPlan {
+export interface AimockRecoveryPlanForInspection {
   readonly index: AimockReplayIndex;
-  readonly repairs: readonly AimockRecoveryRepair[];
+  readonly repairs: readonly AimockRecoveryRepairForInspection[];
+  readonly awaitingHandlerClosure: boolean;
+  readonly missingHandlerClosureAttempts: readonly number[];
 }
 
 export type AimockDuplicateLookup =
@@ -200,7 +204,6 @@ export type AimockDuplicateLookup =
   | { readonly disposition: "conflict"; readonly reservedRequestSha256: string };
 
 export interface AimockAuthenticatedRequestBytes {
-  readonly nonce: string;
   readonly actionEnvelopeBytes: Uint8Array;
   readonly controlRequestBytes: Uint8Array;
   readonly witnessEnvelopeBytes: Uint8Array;
@@ -213,6 +216,7 @@ interface ParsedBundle {
   readonly digest: string;
   readonly action: ActionIdentityPayloadV2;
   readonly actionEnvelope: SignedControlEnvelope;
+  readonly control: ChaosAimockControlRequestV2;
   readonly authenticatedRequestSha256: string;
 }
 
@@ -257,6 +261,30 @@ interface ParsedAttestationStored {
   readonly responseSha256: string;
 }
 
+export interface AimockHandlerClosureEvidence {
+  readonly source: "enrolled-death" | "handler-closed";
+  readonly attempt: number;
+  readonly handlerRef: string;
+  readonly handlerIncarnationRef: string;
+  readonly closureKind: string;
+  readonly closureProofSha256: string;
+  readonly auditPosition: ChaosAimockDurablePosition | null;
+}
+
+export interface AimockHandlerClosedReplayEntry {
+  readonly actionId: string;
+  readonly episode: number;
+  readonly terminalPosition: ChaosAimockJournalPosition;
+  readonly attempt: number;
+  readonly handlerRef: string;
+  readonly handlerIncarnationRef: string;
+  readonly closureKind: string;
+  readonly closureProofSha256: string;
+  readonly auditPosition: ChaosAimockDurablePosition;
+}
+
+type ParsedHandlerClosed = AimockHandlerClosedReplayEntry;
+
 interface ParsedBoundary {
   readonly actionId: string;
   readonly episode: number;
@@ -264,7 +292,7 @@ interface ParsedBoundary {
   readonly terminalCause: ChaosAimockTerminalCause;
   readonly priorJournal: ChaosAimockJournalPosition;
   readonly closedHandlerAttempts: readonly number[];
-  readonly handlerClosureProofSha256: string;
+  readonly handlerClosureEvidence: readonly AimockHandlerClosureEvidence[];
   readonly retainedSummarySha256: string;
 }
 
@@ -491,34 +519,35 @@ function parseBundle(bytes: Uint8Array, expectedDigest: string): ParsedBundle {
     if (sha256(part) !== digest) fail(`command bundle ${label} digest mismatch`);
     decoded.push(part);
   }
-  const actionBytes = decoded[0];
-  if (actionBytes === undefined) fail("command bundle action envelope is missing");
-  const parsedAction = parseEnvelope(actionBytes, "command bundle action envelope", "action-identity");
-  let action: Readonly<ActionIdentityPayloadV2>;
-  try {
-    action = validateActionIdentityPayloadV2(parsedAction.payload);
-  } catch (error) {
-    fail("command bundle action identity fails v2 semantics", error);
+  const [actionEnvelopeBytes, controlRequestBytes, witnessEnvelopeBytes, freshnessLeaseEnvelopeBytes] = decoded;
+  if (actionEnvelopeBytes === undefined || controlRequestBytes === undefined || witnessEnvelopeBytes === undefined || freshnessLeaseEnvelopeBytes === undefined) {
+    fail("command bundle authenticated request bytes are incomplete");
   }
+  const authenticated = parseAuthenticatedRequestBytes({
+    actionEnvelopeBytes,
+    controlRequestBytes,
+    witnessEnvelopeBytes,
+    freshnessLeaseEnvelopeBytes,
+  }, `command bundle ${expectedDigest}`);
   const bindings: Array<[unknown, unknown, string]> = [
-    [value.actionEnvelopeSha256, sha256(actionBytes), "actionEnvelopeSha256"],
-    [value.controlRequestSha256, action.controlRequestSha256, "controlRequestSha256"],
-    [value.witnessEnvelopeSha256, action.witness.envelopeSha256, "witnessEnvelopeSha256"],
-    [value.freshnessLeaseEnvelopeSha256, action.freshness.leaseEnvelopeSha256, "freshnessLeaseEnvelopeSha256"],
-    [value.nonce, action.nonce, "nonce"],
-    [value.commandOrdinal, action.commandOrdinal, "commandOrdinal"],
-    [value.operation, action.operation, "operation"],
-    [value.episode, action.episode, "episode"],
+    [value.actionEnvelopeSha256, sha256(actionEnvelopeBytes), "actionEnvelopeSha256"],
+    [value.controlRequestSha256, authenticated.action.controlRequestSha256, "controlRequestSha256"],
+    [value.witnessEnvelopeSha256, authenticated.action.witness.envelopeSha256, "witnessEnvelopeSha256"],
+    [value.freshnessLeaseEnvelopeSha256, authenticated.action.freshness.leaseEnvelopeSha256, "freshnessLeaseEnvelopeSha256"],
+    [value.nonce, authenticated.nonce, "nonce"],
+    [value.commandOrdinal, authenticated.action.commandOrdinal, "commandOrdinal"],
+    [value.operation, authenticated.action.operation, "operation"],
+    [value.episode, authenticated.action.episode, "episode"],
   ];
   for (const [observed, expected, label] of bindings) if (observed !== expected) fail(`command bundle does not bind exact ${label}`);
-  const requestParts = decoded.slice(0, 4);
   return cloneFrozen({
     value,
     bytes: Uint8Array.from(bytes),
     digest: expectedDigest,
-    action,
-    actionEnvelope: parsedAction.envelope,
-    authenticatedRequestSha256: digestAuthenticatedParts(requestParts),
+    action: authenticated.action,
+    actionEnvelope: authenticated.actionEnvelope,
+    control: authenticated.control,
+    authenticatedRequestSha256: authenticated.digest,
   });
 }
 
@@ -534,7 +563,109 @@ function digestAuthenticatedParts(parts: readonly Uint8Array[]): string {
   return hash.digest("hex");
 }
 
-export function aimockAuthenticatedRequestSha256(request: Omit<AimockAuthenticatedRequestBytes, "nonce">): string {
+interface ParsedAuthenticatedRequest {
+  readonly nonce: string;
+  readonly digest: string;
+  readonly action: ActionIdentityPayloadV2;
+  readonly actionEnvelope: SignedControlEnvelope;
+  readonly control: ChaosAimockControlRequestV2;
+}
+
+function parseAuthenticatedRequestBytes(request: AimockAuthenticatedRequestBytes, label: string): ParsedAuthenticatedRequest {
+  const parsedAction = parseEnvelope(request.actionEnvelopeBytes, `${label} action envelope`, "action-identity");
+  let action: Readonly<ActionIdentityPayloadV2>;
+  try {
+    action = validateActionIdentityPayloadV2(parsedAction.payload);
+  } catch (error) {
+    fail(`${label} action identity fails v2 semantics`, error);
+  }
+  const controlDocument = parseCanonicalJsonBytes(request.controlRequestBytes, `${label} control request`, 1024 * 1024);
+  try {
+    validateVersionedDocument(controlDocument, "chaos.aimock-control-request/v2");
+  } catch (error) {
+    fail(`${label} control request fails v2 schema`, error);
+  }
+  const control = controlDocument as unknown as ChaosAimockControlRequestV2;
+  const parsedWitness = parseEnvelope(request.witnessEnvelopeBytes, `${label} witness envelope`, "aimock-witness");
+  const parsedFreshness = parseEnvelope(request.freshnessLeaseEnvelopeBytes, `${label} freshness lease envelope`, "aimock-freshness-lease");
+  try {
+    validateVersionedDocument(parsedWitness.payload, "chaos.aimock-witness/v2");
+    validateVersionedDocument(parsedFreshness.payload, "chaos.aimock-freshness-lease/v1");
+  } catch (error) {
+    fail(`${label} witness or freshness lease fails its schema`, error);
+  }
+
+  const scalarBindings: Array<[unknown, unknown, string]> = [
+    [action.controlRequestSha256, sha256(request.controlRequestBytes), "action controlRequestSha256"],
+    [action.witness.envelopeSha256, sha256(request.witnessEnvelopeBytes), "action witness envelope digest"],
+    [action.witness.payloadSha256, parsedWitness.envelope.payloadSha256, "action witness payload digest"],
+    [action.witness.keyId, parsedWitness.envelope.keyId, "action witness key id"],
+    [action.freshness.leaseEnvelopeSha256, sha256(request.freshnessLeaseEnvelopeBytes), "action freshness envelope digest"],
+    [action.freshness.leasePayloadSha256, parsedFreshness.envelope.payloadSha256, "action freshness payload digest"],
+    [action.actionId, control.actionId, "action/control actionId"],
+    [action.episode, control.episode, "action/control episode"],
+    [action.operation, control.operation, "action/control operation"],
+    [action.nonce, control.nonce, "action/control nonce"],
+    [action.commandOrdinal, control.commandOrdinal, "action/control commandOrdinal"],
+    [action.providerRequestIdentitySha256, control.providerRequestIdentitySha256, "action/control provider identity"],
+  ];
+  for (const [observed, expected, binding] of scalarBindings) if (observed !== expected) fail(`${label} does not bind exact ${binding}`);
+  if (!sameCanonical(action.expectedPriorJournal, control.expectedPriorJournal)) fail(`${label} action/control prior journal differs`);
+
+  const witnessBindings: Array<[unknown, unknown, string]> = [
+    [action.campaignId, parsedWitness.payload.campaignId, "campaign"],
+    [action.scenarioId, parsedWitness.payload.scenarioId, "scenario"],
+    [action.universe, parsedWitness.payload.universe, "universe"],
+    [action.actionId, parsedWitness.payload.actionId, "action id"],
+    [action.episode, parsedWitness.payload.episode, "episode"],
+    [action.operation, parsedWitness.payload.operation, "operation"],
+    [action.providerRequestIdentitySha256, parsedWitness.payload.providerRequestIdentitySha256, "provider identity"],
+    [action.witness.signerId, parsedWitness.payload.signerId, "signer"],
+    [action.witness.enrollmentId, parsedWitness.payload.enrollmentId, "enrollment"],
+    [action.witness.incarnation, parsedWitness.payload.signerIncarnation, "incarnation"],
+    [action.witness.validityEpoch, parsedWitness.payload.validityEpoch, "validity epoch"],
+    [action.witness.proofType, parsedWitness.payload.proofType, "proof type"],
+    [action.witness.armSpecSha256, parsedWitness.payload.armSpecSha256, "arm spec"],
+  ];
+  for (const [observed, expected, binding] of witnessBindings) if (observed !== expected) fail(`${label} action/witness ${binding} differs`);
+  for (const [observed, expected, binding] of [
+    [action.phaseAdmission, parsedWitness.payload.phaseAdmission, "phase admission"],
+    [action.generations, parsedWitness.payload.generations, "generations"],
+    [action.executorFence, parsedWitness.payload.executorFence, "executor fence"],
+    [action.expectedPriorJournal, parsedWitness.payload.expectedPriorJournal, "prior journal"],
+    [action.expectedReceiver, parsedWitness.payload.expectedReceiver, "receiver"],
+    [action.freshness, parsedWitness.payload.freshness, "freshness"],
+  ] as const) if (!sameCanonical(observed, expected)) fail(`${label} action/witness ${binding} differs`);
+
+  const freshnessBindings: Array<[unknown, unknown, string]> = [
+    [action.freshness.headId, parsedFreshness.payload.headId, "head id"],
+    [action.freshness.headSha256, parsedFreshness.payload.headSha256, "head digest"],
+    [action.freshness.leaseId, parsedFreshness.payload.leaseId, "lease id"],
+    [action.freshness.witnessValidityEpoch, parsedFreshness.payload.witnessValidityEpoch, "witness validity epoch"],
+    [action.freshness.rootGeneration, parsedFreshness.payload.rootGeneration, "root generation"],
+    [action.freshness.revocationEpoch, parsedFreshness.payload.revocationEpoch, "revocation epoch"],
+    [action.freshness.receiverBootId, parsedFreshness.payload.receiverBootId, "receiver boot id"],
+    [action.freshness.maxAgeNs, parsedFreshness.payload.maxAgeNs, "maximum age"],
+  ];
+  for (const [observed, expected, binding] of freshnessBindings) if (observed !== expected) fail(`${label} action/freshness ${binding} differs`);
+  if (!sameCanonical(action.expectedReceiver, parsedFreshness.payload.receiver)) fail(`${label} freshness receiver differs`);
+  if (!sameCanonical(action.freshness.persistedHeadPosition, parsedFreshness.payload.persistedHeadPosition)) fail(`${label} freshness persisted head differs`);
+
+  return cloneFrozen({
+    nonce: action.nonce,
+    digest: digestAuthenticatedParts([
+      request.actionEnvelopeBytes,
+      request.controlRequestBytes,
+      request.witnessEnvelopeBytes,
+      request.freshnessLeaseEnvelopeBytes,
+    ]),
+    action,
+    actionEnvelope: parsedAction.envelope,
+    control,
+  });
+}
+
+export function aimockAuthenticatedRequestSha256(request: AimockAuthenticatedRequestBytes): string {
   return digestAuthenticatedParts([
     request.actionEnvelopeBytes,
     request.controlRequestBytes,
@@ -670,7 +801,7 @@ function boundarySummary(boundary: Omit<ParsedBoundary, "retainedSummarySha256">
     terminalCause: boundary.terminalCause,
     priorJournal: boundary.priorJournal,
     closedHandlerAttempts: boundary.closedHandlerAttempts,
-    handlerClosureProofSha256: boundary.handlerClosureProofSha256,
+    handlerClosureEvidence: boundary.handlerClosureEvidence,
   }));
 }
 
@@ -684,7 +815,7 @@ function parseBoundary(record: JournalRecord): ParsedBoundary {
     "terminalCause",
     "priorJournal",
     "closedHandlerAttempts",
-    "handlerClosureProofSha256",
+    "handlerClosureEvidence",
     "retainedSummarySha256",
   ]);
   if (record.kind !== "EpisodeBoundary" || record.schemaVersion !== "chaos.aimock-episode-boundary/v2") fail("EpisodeBoundary has the wrong kind or version");
@@ -697,7 +828,31 @@ function parseBoundary(record: JournalRecord): ParsedBoundary {
   if (!Array.isArray(record.closedHandlerAttempts) || record.closedHandlerAttempts.some((value) => value !== 1 && value !== 2) || new Set(record.closedHandlerAttempts).size !== record.closedHandlerAttempts.length) {
     fail("EpisodeBoundary.closedHandlerAttempts is invalid");
   }
-  shaValue(record.handlerClosureProofSha256, "EpisodeBoundary.handlerClosureProofSha256");
+  if (!Array.isArray(record.handlerClosureEvidence)) fail("EpisodeBoundary.handlerClosureEvidence is not an array");
+  const handlerClosureEvidence = record.handlerClosureEvidence.map((value, index): AimockHandlerClosureEvidence => {
+    const label = `EpisodeBoundary.handlerClosureEvidence[${index}]`;
+    exactKeys(value, label, ["source", "attempt", "handlerRef", "handlerIncarnationRef", "closureKind", "closureProofSha256", "auditPosition"]);
+    if (value.source !== "enrolled-death" && value.source !== "handler-closed") fail(`${label}.source is invalid`);
+    if (value.attempt !== 1 && value.attempt !== 2) fail(`${label}.attempt is invalid`);
+    stringValue(value.handlerRef, `${label}.handlerRef`, 512);
+    stringValue(value.handlerIncarnationRef, `${label}.handlerIncarnationRef`, 512);
+    stringValue(value.closureKind, `${label}.closureKind`, 128);
+    shaValue(value.closureProofSha256, `${label}.closureProofSha256`);
+    const auditPosition = value.auditPosition === null ? null : parsePosition(value.auditPosition, `${label}.auditPosition`, AUDIT_STREAM_ID);
+    if (value.source === "enrolled-death" && (value.closureKind !== "enrolled-death" || auditPosition !== null)) fail(`${label} enrolled death evidence is malformed`);
+    if (value.source === "handler-closed" && auditPosition === null) fail(`${label} durable HandlerClosed evidence lacks its audit position`);
+    return cloneFrozen({
+      source: value.source,
+      attempt: value.attempt,
+      handlerRef: value.handlerRef,
+      handlerIncarnationRef: value.handlerIncarnationRef,
+      closureKind: value.closureKind,
+      closureProofSha256: value.closureProofSha256,
+      auditPosition,
+    });
+  });
+  const sortedAttempts = [...record.closedHandlerAttempts].sort();
+  if (!sameCanonical(handlerClosureEvidence.map((evidence) => evidence.attempt), sortedAttempts)) fail("EpisodeBoundary closure evidence does not cover its exact attempt list in order");
   shaValue(record.retainedSummarySha256, "EpisodeBoundary.retainedSummarySha256");
   const parsed: ParsedBoundary = {
     actionId: record.actionId,
@@ -705,8 +860,8 @@ function parseBoundary(record: JournalRecord): ParsedBoundary {
     terminalState: record.terminalState,
     terminalCause: record.terminalCause,
     priorJournal: parseEpisodePosition(record.priorJournal, "EpisodeBoundary.priorJournal"),
-    closedHandlerAttempts: [...record.closedHandlerAttempts].sort() as number[],
-    handlerClosureProofSha256: record.handlerClosureProofSha256,
+    closedHandlerAttempts: sortedAttempts,
+    handlerClosureEvidence,
     retainedSummarySha256: record.retainedSummarySha256,
   };
   if (boundarySummary({ ...parsed }) !== parsed.retainedSummarySha256) fail("EpisodeBoundary retained cryptographic summary mismatch");
@@ -922,21 +1077,66 @@ function wireEpisodePosition(position: AimockPosition): ChaosAimockJournalPositi
   });
 }
 
-function episodeBoundaryFields(snapshot: AimockSnapshot): Readonly<Record<string, unknown>> {
+function handlerClosureCoverage(
+  snapshot: AimockSnapshot,
+  terminalPosition: ChaosAimockJournalPosition,
+  records: readonly ParsedHandlerClosed[],
+): { evidence: AimockHandlerClosureEvidence[]; missingAttempts: number[] } {
+  const evidence: AimockHandlerClosureEvidence[] = [];
+  const missingAttempts: number[] = [];
+  for (const attempt of snapshot.attempts) {
+    const death = attempt.deathProof;
+    if (
+      attempt.status === "closed" &&
+      death !== null &&
+      death.outcome === "conclusive-death" &&
+      death.attempt === attempt.attempt &&
+      death.handlerRef === attempt.handlerRef &&
+      death.handlerIncarnationRef === attempt.handlerIncarnationRef
+    ) {
+      evidence.push(cloneFrozen({
+        source: "enrolled-death",
+        attempt: attempt.attempt,
+        handlerRef: attempt.handlerRef,
+        handlerIncarnationRef: attempt.handlerIncarnationRef,
+        closureKind: "enrolled-death",
+        closureProofSha256: death.proofDigest,
+        auditPosition: null,
+      }));
+      continue;
+    }
+    const matches = records.filter((record) =>
+      record.actionId === snapshot.actionId &&
+      record.episode === snapshot.episode &&
+      sameCanonical(record.terminalPosition, terminalPosition) &&
+      record.attempt === attempt.attempt &&
+      record.handlerRef === attempt.handlerRef &&
+      record.handlerIncarnationRef === attempt.handlerIncarnationRef
+    );
+    if (attempt.status !== "open" || matches.length !== 1) {
+      missingAttempts.push(attempt.attempt);
+      continue;
+    }
+    const matched = matches[0];
+    if (matched === undefined) fail("handler closure match disappeared during deterministic replay");
+    evidence.push(cloneFrozen({
+      source: "handler-closed",
+      attempt: matched.attempt,
+      handlerRef: matched.handlerRef,
+      handlerIncarnationRef: matched.handlerIncarnationRef,
+      closureKind: matched.closureKind,
+      closureProofSha256: matched.closureProofSha256,
+      auditPosition: matched.auditPosition,
+    }));
+  }
+  return { evidence, missingAttempts };
+}
+
+function episodeBoundaryFields(snapshot: AimockSnapshot, handlerClosureEvidence: readonly AimockHandlerClosureEvidence[]): Readonly<Record<string, unknown>> {
   if (!TERMINAL_STATES.has(snapshot.state) || snapshot.terminal === null) fail("EpisodeBoundary planning requires terminal state and cause");
   const priorJournal = wireEpisodePosition(snapshot.position);
   const closedHandlerAttempts = snapshot.attempts.map((attempt) => attempt.attempt).sort();
-  const handlerClosureProofSha256 = sha256(canonicalAuthorityJson({
-    schemaVersion: "chaos.aimock-handler-closure-proof/v1",
-    actionId: snapshot.actionId,
-    episode: snapshot.episode,
-    terminalPosition: priorJournal,
-    attempts: snapshot.attempts.map((attempt) => ({
-      attempt: attempt.attempt,
-      handlerRef: attempt.handlerRef,
-      handlerIncarnationRef: attempt.handlerIncarnationRef,
-    })),
-  }));
+  if (!sameCanonical(handlerClosureEvidence.map((evidence) => evidence.attempt), closedHandlerAttempts)) fail("EpisodeBoundary planning lacks exact handler closure coverage");
   const summary = {
     actionId: snapshot.actionId,
     episode: snapshot.episode,
@@ -944,7 +1144,7 @@ function episodeBoundaryFields(snapshot: AimockSnapshot): Readonly<Record<string
     terminalCause: snapshot.terminal.cause,
     priorJournal,
     closedHandlerAttempts,
-    handlerClosureProofSha256,
+    handlerClosureEvidence,
   };
   return cloneFrozen({
     schemaVersion: "chaos.aimock-episode-boundary/v2",
@@ -963,7 +1163,7 @@ function commandCommittedFields(accepted: AcceptedWorkingEntry, commandRecordByt
   });
 }
 
-export function aimockAttestationStoredFields(
+export function aimockAttestationStoredFieldsForInspection(
   commandBundleSha256: string,
   commandAppliedPosition: ChaosAimockJournalPosition,
   commandCommittedPosition: ChaosAimockDurablePosition,
@@ -981,6 +1181,41 @@ export function aimockAttestationStoredFields(
     commandRecordSha256,
     responseBytesBase64: Buffer.from(responseBytes).toString("base64"),
     responseSha256: sha256(responseBytes),
+  });
+}
+
+function parseHandlerClosed(record: JournalRecord, entry: DurableJournalEntry): ParsedHandlerClosed {
+  exactKeys(record, "HandlerClosed", [
+    ...JOURNAL_BASE_FIELDS,
+    "schemaVersion",
+    "actionId",
+    "episode",
+    "terminalPosition",
+    "attempt",
+    "handlerRef",
+    "handlerIncarnationRef",
+    "closureKind",
+    "closureProofSha256",
+  ]);
+  if (record.kind !== "HandlerClosed" || record.schemaVersion !== "chaos.aimock-handler-closed/v2") fail("HandlerClosed has the wrong kind or version");
+  stringValue(record.actionId, "HandlerClosed.actionId", 256);
+  integerValue(record.episode, "HandlerClosed.episode", 1);
+  if (record.attempt !== 1 && record.attempt !== 2) fail("HandlerClosed.attempt is invalid");
+  stringValue(record.handlerRef, "HandlerClosed.handlerRef", 512);
+  stringValue(record.handlerIncarnationRef, "HandlerClosed.handlerIncarnationRef", 512);
+  stringValue(record.closureKind, "HandlerClosed.closureKind", 128);
+  if (!/^[a-z][a-z0-9-]*$/.test(record.closureKind)) fail("HandlerClosed.closureKind is not canonical kebab-case");
+  shaValue(record.closureProofSha256, "HandlerClosed.closureProofSha256");
+  return cloneFrozen({
+    actionId: record.actionId,
+    episode: record.episode,
+    terminalPosition: parseEpisodePosition(record.terminalPosition, "HandlerClosed.terminalPosition"),
+    attempt: record.attempt,
+    handlerRef: record.handlerRef,
+    handlerIncarnationRef: record.handlerIncarnationRef,
+    closureKind: record.closureKind,
+    closureProofSha256: record.closureProofSha256,
+    auditPosition: positionFromDurable(entry.position, AUDIT_STREAM_ID),
   });
 }
 
@@ -1012,9 +1247,10 @@ function parseRejected(record: JournalRecord, entry: DurableJournalEntry): Aimoc
 
 function parseAudit(
   image: AimockJournalImage,
-): { rejected: AimockRejectedReplayEntry[]; quarantine: string[] } {
+): { rejected: AimockRejectedReplayEntry[]; quarantine: string[]; handlerClosures: ParsedHandlerClosed[] } {
   const rejected: AimockRejectedReplayEntry[] = [];
   const quarantine: string[] = [];
+  const handlerClosures: ParsedHandlerClosed[] = [];
   const rejectedByNonce = new Map<string, AimockRejectedReplayEntry>();
   for (const entry of image.entries) {
     const record = entry.record;
@@ -1045,6 +1281,10 @@ function parseAudit(
       stringValue(record.reasonCode, "CorruptionQuarantined.reasonCode", MAX_AUDIT_REASON_BYTES);
       shaValue(record.evidenceSha256, "CorruptionQuarantined.evidenceSha256");
       quarantine.push(record.evidenceSha256);
+      continue;
+    }
+    if (record.kind === "HandlerClosed") {
+      handlerClosures.push(parseHandlerClosed(record, entry));
       continue;
     }
     if (record.kind === "IngressReceived") {
@@ -1078,7 +1318,7 @@ function parseAudit(
     }
     fail(`unknown audit record kind ${record.kind}`);
   }
-  return { rejected, quarantine };
+  return { rejected, quarantine, handlerClosures };
 }
 
 function withArtifacts(
@@ -1088,7 +1328,11 @@ function withArtifacts(
   return cloneFrozen({ ...accepted, ...command });
 }
 
-export function planProductionAimockRecovery(input: AimockRecoveryInput): Readonly<AimockRecoveryPlan> {
+/**
+ * Describe deterministic replay repairs from supplied images for inspection only. Returned data is
+ * not native verification, signing authority, an effect permit, or Store mutation authority.
+ */
+export function planProductionAimockRecoveryForInspection(input: AimockRecoveryInputForInspection): Readonly<AimockRecoveryPlanForInspection> {
   assertJournalImage(input.episodeJournal, CHAOS_AIMOCK_EPISODE_JOURNAL_ID);
   assertJournalImage(input.commandJournal, COMMAND_STREAM_ID);
   assertJournalImage(input.auditJournal, AUDIT_STREAM_ID);
@@ -1167,8 +1411,13 @@ export function planProductionAimockRecovery(input: AimockRecoveryInput): Readon
       if (boundary.actionId !== currentSnapshot.actionId || boundary.episode !== currentSnapshot.episode || boundary.terminalState !== currentSnapshot.state || boundary.terminalCause !== currentSnapshot.terminal?.cause) {
         fail(`EpisodeBoundary ${record.seq} does not bind the terminal snapshot`);
       }
+      const coverage = handlerClosureCoverage(currentSnapshot, currentPosition, audit.handlerClosures);
       const attempts = currentSnapshot.attempts.map((attempt) => attempt.attempt).sort();
-      if (!sameCanonical(boundary.closedHandlerAttempts, attempts)) fail(`EpisodeBoundary ${record.seq} lacks exact handler closure proof coverage`);
+      if (
+        coverage.missingAttempts.length > 0 ||
+        !sameCanonical(boundary.closedHandlerAttempts, attempts) ||
+        !sameCanonical(boundary.handlerClosureEvidence, coverage.evidence)
+      ) fail(`EpisodeBoundary ${record.seq} lacks exact durable handler closure evidence coverage`);
       currentPosition = episodePositionFromEntry(entry, "NoEpisode");
       boundaries.push(currentPosition);
       currentSnapshot = null;
@@ -1177,7 +1426,7 @@ export function planProductionAimockRecovery(input: AimockRecoveryInput): Readon
     fail(`unknown episode record kind ${record.kind}`);
   }
 
-  const repairs: AimockRecoveryRepair[] = [];
+  const repairs: AimockRecoveryRepairForInspection[] = [];
   if (input.commandJournal.entries.length > accepted.length * 2) fail("command journal has more artifacts than accepted commands");
   let commandCursor = 0;
   for (let index = 0; index < accepted.length; index += 1) {
@@ -1251,40 +1500,51 @@ export function planProductionAimockRecovery(input: AimockRecoveryInput): Readon
   }
   if (commandCursor !== input.commandJournal.entries.length) fail("command journal has an unmatched, reordered, or ambiguous artifact suffix");
 
+  let awaitingHandlerClosure = false;
+  let missingHandlerClosureAttempts: number[] = [];
   if (repairs.length === 0 && audit.quarantine.length === 0 && currentSnapshot !== null) {
-    if (TERMINAL_STATES.has(currentSnapshot.state)) repairs.push({ kind: "AppendEpisodeBoundary", fields: episodeBoundaryFields(currentSnapshot) });
-    else repairs.push({ kind: "AppendRecoveryFact", fields: recoveryFactFields(currentSnapshot) });
+    if (TERMINAL_STATES.has(currentSnapshot.state)) {
+      const coverage = handlerClosureCoverage(currentSnapshot, currentPosition, audit.handlerClosures);
+      missingHandlerClosureAttempts = coverage.missingAttempts;
+      if (missingHandlerClosureAttempts.length > 0) awaitingHandlerClosure = true;
+      else repairs.push({ kind: "AppendEpisodeBoundary", fields: episodeBoundaryFields(currentSnapshot, coverage.evidence) });
+    } else repairs.push({ kind: "AppendRecoveryFact", fields: recoveryFactFields(currentSnapshot) });
   }
 
   const index: AimockReplayIndex = cloneFrozen({
     health: audit.quarantine.length === 0 ? "healthy" : "quarantined",
+    authority: "structural-inspection-only",
     acceptedCommandOrdinal: acceptedOrdinal,
     nextAcceptedCommandOrdinal: acceptedOrdinal + 1,
     currentEpisodePosition: currentPosition,
     currentSnapshot,
     accepted: accepted.map(({ bundle: _bundle, frame: _frame, ...item }) => item),
     rejected: audit.rejected,
+    handlerClosures: audit.handlerClosures,
     boundaryPositions: boundaries,
     quarantineEvidenceSha256: audit.quarantine,
   });
-  return cloneFrozen({ index, repairs });
+  return cloneFrozen({ index, repairs, awaitingHandlerClosure, missingHandlerClosureAttempts });
 }
 
-export function lookupProductionAimockDuplicate(
+/**
+ * Inspect duplicate identity against a caller-provided replay image. This helper has no mutation
+ * capability; production decisions always rebuild the index from Store-owned journals.
+ */
+export function lookupProductionAimockDuplicateForInspection(
   index: AimockReplayIndex,
   request: AimockAuthenticatedRequestBytes,
 ): Readonly<AimockDuplicateLookup> {
-  shaValue(request.nonce, "duplicate lookup nonce");
-  const requestDigest = aimockAuthenticatedRequestSha256(request);
-  const accepted = index.accepted.find((item) => item.nonce === request.nonce);
+  const identity = parseAuthenticatedRequestBytes(request, "duplicate lookup request");
+  const accepted = index.accepted.find((item) => item.nonce === identity.nonce);
   if (accepted !== undefined) {
-    if (accepted.authenticatedRequestSha256 !== requestDigest) return Object.freeze({ disposition: "conflict", reservedRequestSha256: accepted.authenticatedRequestSha256 });
+    if (accepted.authenticatedRequestSha256 !== identity.digest) return Object.freeze({ disposition: "conflict", reservedRequestSha256: accepted.authenticatedRequestSha256 });
     if (accepted.responseBytes === null) fail("exact accepted duplicate has no terminal T3 response");
     return Object.freeze({ disposition: "accepted-duplicate", responseBytes: Uint8Array.from(accepted.responseBytes) });
   }
-  const rejected = index.rejected.find((item) => item.nonce === request.nonce);
+  const rejected = index.rejected.find((item) => item.nonce === identity.nonce);
   if (rejected !== undefined) {
-    if (rejected.authenticatedRequestSha256 !== requestDigest) return Object.freeze({ disposition: "conflict", reservedRequestSha256: rejected.authenticatedRequestSha256 });
+    if (rejected.authenticatedRequestSha256 !== identity.digest) return Object.freeze({ disposition: "conflict", reservedRequestSha256: rejected.authenticatedRequestSha256 });
     return Object.freeze({ disposition: "rejected-duplicate", responseBytes: Uint8Array.from(rejected.responseBytes) });
   }
   return Object.freeze({ disposition: "new" });
@@ -1297,16 +1557,17 @@ export interface AimockCompactionEligibility {
   readonly reason: string;
 }
 
-/** Compaction is planning-only: append-only evidence is never deleted or truncated by this layer. */
-export function inspectProductionAimockCompactionEligibility(input: AimockRecoveryInput): Readonly<AimockCompactionEligibility> {
-  const plan = planProductionAimockRecovery(input);
+/** Compaction inspection never deletes or truncates append-only evidence. */
+export function inspectProductionAimockCompactionEligibilityForInspection(input: AimockRecoveryInputForInspection): Readonly<AimockCompactionEligibility> {
+  const plan = planProductionAimockRecoveryForInspection(input);
+  if (plan.awaitingHandlerClosure) return Object.freeze({ eligible: false, boundaryPosition: null, retainedSummarySha256: null, reason: `awaiting durable HandlerClosed evidence for attempt(s) ${plan.missingHandlerClosureAttempts.join(",")}` });
   if (plan.repairs.length > 0) return Object.freeze({ eligible: false, boundaryPosition: null, retainedSummarySha256: null, reason: "transaction repair is pending" });
   if (plan.index.health !== "healthy") return Object.freeze({ eligible: false, boundaryPosition: null, retainedSummarySha256: null, reason: "store is quarantined" });
   const last = input.episodeJournal.entries.at(-1);
   if (last === undefined || last.record.kind !== "EpisodeBoundary") return Object.freeze({ eligible: false, boundaryPosition: null, retainedSummarySha256: null, reason: "the exact durable tail is not EpisodeBoundary" });
   const boundary = parseBoundary(last.record);
   const position = episodePositionFromEntry(last, "NoEpisode");
-  return Object.freeze({ eligible: true, boundaryPosition: position, retainedSummarySha256: boundary.retainedSummarySha256, reason: "terminal state and handler closure are covered by the durable boundary" });
+  return Object.freeze({ eligible: true, boundaryPosition: position, retainedSummarySha256: boundary.retainedSummarySha256, reason: "terminal state and exact handler closure evidence are covered by the durable boundary" });
 }
 
 function modeOf(stat: BigIntStats): number {
@@ -1392,21 +1653,13 @@ function readSecureFile(path: string, maximumBytes: number): Uint8Array {
   }
 }
 
-/** Read-only evidence check for an immutable Store artifact without creating path or write authority. */
-export function inspectOwnedAimockArtifactForEvidence(path: string, expectedSha256: string): Uint8Array {
-  shaValue(expectedSha256, "immutable artifact expected digest");
+/** Inspect one immutable command bundle by digest without accepting path authority. */
+export function inspectProductionAimockCommandBundleForEvidence(expectedSha256: string): Uint8Array {
+  shaValue(expectedSha256, "immutable command bundle expected digest");
+  const path = commandBundlePath(expectedSha256);
   const bytes = readSecureFile(path, MAX_CHAOS_AIMOCK_COMMAND_BUNDLE_BYTES);
-  if (sha256(bytes) !== expectedSha256) fail(`immutable artifact digest mismatch: ${path}`);
+  if (sha256(bytes) !== expectedSha256) fail(`immutable command bundle digest mismatch: ${path}`);
   return Uint8Array.from(bytes);
-}
-
-function writeAll(fd: number, bytes: Uint8Array): void {
-  let offset = 0;
-  while (offset < bytes.byteLength) {
-    const written = writeSync(fd, bytes, offset, bytes.byteLength - offset);
-    if (written <= 0) fail("immutable command bundle write made no progress");
-    offset += written;
-  }
 }
 
 function syncDirectory(path: string): void {
@@ -1425,43 +1678,17 @@ function commandBundlePath(digest: string): string {
 
 function publishProductionCommandBundle(bytes: Uint8Array): string {
   if (bytes.byteLength > MAX_CHAOS_AIMOCK_COMMAND_BUNDLE_BYTES) fail("command bundle exceeds the reviewed 10 MiB cap");
-  const digest = sha256(bytes);
-  parseBundle(bytes, digest);
+  const exactBytes = Uint8Array.from(bytes);
+  const digest = sha256(exactBytes);
+  parseBundle(exactBytes, digest);
   const shard = join(CHAOS_AIMOCK_COMMAND_BUNDLE_ROOT, digest.slice(0, 2));
   makeSecureDirectory(shard);
   const target = commandBundlePath(digest);
-  if (existsSync(target)) {
-    const existing = readSecureFile(target, MAX_CHAOS_AIMOCK_COMMAND_BUNDLE_BYTES);
-    if (!Buffer.from(existing).equals(bytes)) fail(`immutable command bundle collision or substitution at ${target}`);
-    return digest;
-  }
-  const temporary = join(shard, `.${digest}.${process.pid}.${Date.now()}.tmp`);
-  const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, FILE_MODE);
-  try {
-    const opened = fstatSync(fd, { bigint: true });
-    assertOwnedRegularFile(temporary, opened);
-    writeAll(fd, bytes);
-    fsyncSync(fd);
-    const persisted = fstatSync(fd, { bigint: true });
-    assertOwnedRegularFile(temporary, persisted);
-    if (persisted.size !== BigInt(bytes.byteLength)) fail("immutable command bundle size changed before publication");
-  } catch (error) {
-    try { unlinkSync(temporary); } catch { /* preserve the original persistence error */ }
-    throw error;
-  } finally {
-    closeSync(fd);
-  }
-  try {
-    renameSync(temporary, target);
-    syncDirectory(shard);
-    syncDirectory(CHAOS_AIMOCK_COMMAND_BUNDLE_ROOT);
-    const persisted = readSecureFile(target, MAX_CHAOS_AIMOCK_COMMAND_BUNDLE_BYTES);
-    if (!Buffer.from(persisted).equals(bytes) || sha256(persisted) !== digest) fail("published command bundle bytes are not exact");
-    return digest;
-  } catch (error) {
-    if (existsSync(temporary)) unlinkSync(temporary);
-    throw error;
-  }
+  publishDurableBytesNoReplace(target, exactBytes);
+  syncDirectory(CHAOS_AIMOCK_COMMAND_BUNDLE_ROOT);
+  const persisted = readSecureFile(target, MAX_CHAOS_AIMOCK_COMMAND_BUNDLE_BYTES);
+  if (!Buffer.from(persisted).equals(exactBytes) || sha256(persisted) !== digest) fail(`published command bundle bytes are not exact at ${target}`);
+  return digest;
 }
 
 function scanProductionBundles(): Readonly<Record<string, Uint8Array>> {
@@ -1499,7 +1726,6 @@ export class ProductionAimockStore {
   private readonly commands: DurableJournal;
   private readonly audit: DurableJournal;
   private closed = false;
-  private plan: Readonly<AimockRecoveryPlan> | undefined;
   private quarantineReason: string | undefined;
 
   constructor(...configuration: never[]) {
@@ -1521,8 +1747,8 @@ export class ProductionAimockStore {
       this.commands = commands;
       this.audit = audit;
       try {
-        this.plan = planProductionAimockRecovery(this.recoveryInput());
-        if (this.plan.index.health === "quarantined") this.quarantineReason = "a durable corruption quarantine already exists";
+        const initial = planProductionAimockRecoveryForInspection(this.recoveryInput());
+        if (initial.index.health === "quarantined") this.quarantineReason = "a durable corruption quarantine already exists";
       } catch (error) {
         this.quarantineReason = error instanceof Error ? error.message : "unknown replay corruption";
         this.appendQuarantine(this.quarantineReason);
@@ -1538,7 +1764,7 @@ export class ProductionAimockStore {
     }
   }
 
-  private recoveryInput(): AimockRecoveryInput {
+  private recoveryInput(): AimockRecoveryInputForInspection {
     return {
       episodeJournal: image(CHAOS_AIMOCK_EPISODE_JOURNAL_ID, this.episodes),
       commandJournal: image(COMMAND_STREAM_ID, this.commands),
@@ -1567,30 +1793,30 @@ export class ProductionAimockStore {
   inspect(): Readonly<AimockReplayIndex> {
     if (this.closed) throw new Error("ProductionAimockStore is closed");
     if (this.quarantineReason !== undefined) throw new ProductionAimockCorruptionError(this.quarantineReason);
-    const current = planProductionAimockRecovery(this.recoveryInput());
-    this.plan = current;
+    const current = planProductionAimockRecoveryForInspection(this.recoveryInput());
     return cloneFrozen(current.index);
   }
 
-  /**
-   * Recovery can reconstruct exact T2 bytes. T3 signing remains fail-closed until the native
-   * receiver-key bridge exists; no caller-provided signer can be injected here.
-   */
-  recover(): Readonly<AimockReplayIndex> {
+  /** Native replay verification and receiver signing must exist before recovery may append anything. */
+  recover(): never {
     if (this.closed) throw new Error("ProductionAimockStore is closed");
     if (this.quarantineReason !== undefined) throw new ProductionAimockCorruptionError(this.quarantineReason);
-    let plan = planProductionAimockRecovery(this.recoveryInput());
-    while (plan.repairs.length > 0) {
-      const repair = plan.repairs[0];
-      if (repair === undefined) fail("recovery plan is unexpectedly sparse");
-      if (repair.kind === "AppendCommandCommitted") this.commands.append("CommandCommitted", { ...repair.fields });
-      else if (repair.kind === "AppendRecoveryFact") this.episodes.append("FactApplied", { ...repair.fields });
-      else if (repair.kind === "AppendEpisodeBoundary") this.episodes.append("EpisodeBoundary", { ...repair.fields });
-      else throw new Error("production chaos-aimock T3 recovery requires the unavailable opaque native receiver signing bridge");
-      plan = planProductionAimockRecovery(this.recoveryInput());
-    }
-    this.plan = plan;
-    return cloneFrozen(plan.index);
+    throw new Error("production chaos-aimock recovery requires unavailable opaque native replay verification and receiver signing bridges; no durable repair was attempted");
+  }
+
+  /** Duplicate inspection derives nonce identity and rebuilds replay only from Store-owned journals. */
+  lookupDuplicate(request: AimockAuthenticatedRequestBytes): Readonly<AimockDuplicateLookup> {
+    if (this.closed) throw new Error("ProductionAimockStore is closed");
+    if (this.quarantineReason !== undefined) throw new ProductionAimockCorruptionError(this.quarantineReason);
+    const plan = planProductionAimockRecoveryForInspection(this.recoveryInput());
+    return lookupProductionAimockDuplicateForInspection(plan.index, request);
+  }
+
+  /** Compaction eligibility is recomputed from the exact Store-owned journal cut. */
+  inspectCompactionEligibility(): Readonly<AimockCompactionEligibility> {
+    if (this.closed) throw new Error("ProductionAimockStore is closed");
+    if (this.quarantineReason !== undefined) throw new ProductionAimockCorruptionError(this.quarantineReason);
+    return cloneFrozen(inspectProductionAimockCompactionEligibilityForInspection(this.recoveryInput()));
   }
 
   /** Public production command admission is deliberately unavailable until native authority and signing bridges exist. */
@@ -1623,12 +1849,4 @@ export function openProductionAimockStore(...configuration: never[]): Production
 /** Static path audit useful to evidence collectors without opening, configuring, or mutating the Store. */
 export function inspectProductionAimockPaths(): typeof CHAOS_AIMOCK_PRODUCTION_PATHS {
   return CHAOS_AIMOCK_PRODUCTION_PATHS;
-}
-
-/** Reject relative or escaped evidence paths before an inspector joins them to the fixed root. */
-export function isFixedProductionAimockRelativePath(path: string): boolean {
-  if (path.length === 0 || path.startsWith(sep)) return false;
-  const resolved = resolve(CHAOS_AIMOCK_PRODUCTION_ROOT, path);
-  const rel = relative(CHAOS_AIMOCK_PRODUCTION_ROOT, resolved);
-  return rel.length > 0 && !rel.startsWith(`..${sep}`) && rel !== ".." && !rel.startsWith(sep);
 }

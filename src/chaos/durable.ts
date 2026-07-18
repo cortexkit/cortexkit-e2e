@@ -1,16 +1,17 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
   constants,
   existsSync,
   fstatSync,
   fsyncSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   readSync,
-  renameSync,
+  unlinkSync,
   writeSync,
 } from "node:fs";
 import type { BigIntStats } from "node:fs";
@@ -211,21 +212,115 @@ export function fileSha256(path: string): string {
   return sha256(readFileSync(path));
 }
 
-/** Create an immutable byte file, syncing both contents and the parent entry. */
-export function writeDurableBytes(path: string, bytes: Uint8Array): void {
-  mkdirSync(dirname(path), { recursive: true });
-  if (existsSync(path)) throw new Error(`refusing to replace immutable evidence file: ${path}`);
+function immutableMode(metadata: BigIntStats): number {
+  return Number(metadata.mode & 0o777n);
+}
 
-  const temporary = join(dirname(path), `.${process.pid}-${Date.now()}-${sha256(path).slice(0, 8)}.tmp`);
-  const fd = openSync(temporary, "wx", 0o600);
+function assertImmutableMetadata(path: string, metadata: BigIntStats, expectedLinks: bigint): void {
+  const uid = typeof process.geteuid === "function" ? BigInt(process.geteuid()) : -1n;
+  if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.uid !== uid || immutableMode(metadata) !== 0o600 || metadata.nlink !== expectedLinks) {
+    throw new Error(`immutable durable file has unsafe owner, mode, type, or link count: ${path}`);
+  }
+}
+
+function immutableMetadataEqual(left: BigIntStats, right: BigIntStats): boolean {
+  return left.dev === right.dev && left.ino === right.ino && left.mode === right.mode && left.uid === right.uid && left.gid === right.gid && left.nlink === right.nlink && left.size === right.size && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
+}
+
+function readImmutableBytes(path: string): Uint8Array {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
-    writeAll(fd, bytes);
-    fsyncSync(fd);
+    const before = fstatSync(fd, { bigint: true });
+    assertImmutableMetadata(path, before, 1n);
+    if (before.size > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(`immutable durable file is too large to inspect: ${path}`);
+    const bytes = readExact(fd, Number(before.size), 0);
+    const after = fstatSync(fd, { bigint: true });
+    assertImmutableMetadata(path, after, 1n);
+    const pathMetadata = lstatSync(path, { bigint: true });
+    if (!immutableMetadataEqual(before, after) || !immutableMetadataEqual(after, pathMetadata)) throw new Error(`immutable durable file changed while inspected: ${path}`);
+    return Uint8Array.from(bytes);
   } finally {
     closeSync(fd);
   }
-  renameSync(temporary, path);
-  syncDirectory(dirname(path));
+}
+
+/** Atomically publish bytes without replacing an existing path; exact existing bytes are idempotent. */
+export function publishDurableBytesNoReplace(path: string, bytes: Uint8Array): "published" | "existing" {
+  const exactBytes = Uint8Array.from(bytes);
+  const parent = dirname(path);
+  const temporary = join(parent, `.${process.pid}-${randomBytes(16).toString("hex")}.tmp`);
+  const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  let temporaryMetadata: BigIntStats;
+  try {
+    writeAll(fd, exactBytes);
+    fsyncSync(fd);
+    const descriptorMetadata = fstatSync(fd, { bigint: true });
+    assertImmutableMetadata(temporary, descriptorMetadata, 1n);
+    if (descriptorMetadata.size !== BigInt(exactBytes.byteLength)) throw new Error(`immutable durable file changed before publication: ${path}`);
+    const pathMetadata = lstatSync(temporary, { bigint: true });
+    if (!immutableMetadataEqual(descriptorMetadata, pathMetadata)) throw new Error(`immutable durable temporary path changed before publication: ${path}`);
+    temporaryMetadata = descriptorMetadata;
+  } catch (error) {
+    try { unlinkSync(temporary); } catch { /* preserve the persistence error */ }
+    throw error;
+  } finally {
+    closeSync(fd);
+  }
+
+  try {
+    const beforeLink = lstatSync(temporary, { bigint: true });
+    if (!immutableMetadataEqual(temporaryMetadata, beforeLink)) throw new Error(`immutable durable temporary path changed before linking: ${path}`);
+    linkSync(temporary, path);
+    const linkedTemporary = lstatSync(temporary, { bigint: true });
+    const linkedTarget = lstatSync(path, { bigint: true });
+    assertImmutableMetadata(temporary, linkedTemporary, 2n);
+    if (!immutableMetadataEqual(linkedTemporary, linkedTarget) || linkedTemporary.dev !== temporaryMetadata.dev || linkedTemporary.ino !== temporaryMetadata.ino) {
+      throw new Error(`immutable durable target changed during no-replace publication: ${path}`);
+    }
+  } catch (error) {
+    const code = typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : undefined;
+    if (code === "EEXIST") {
+      try { unlinkSync(temporary); } finally { syncDirectory(parent); }
+      const existing = readImmutableBytes(path);
+      if (!Buffer.from(existing).equals(exactBytes)) throw new Error(`immutable durable target contains different bytes: ${path}`);
+      return "existing";
+    }
+    if (existsSync(path)) {
+      try {
+        const targetMetadata = lstatSync(path, { bigint: true });
+        if (targetMetadata.dev === temporaryMetadata.dev && targetMetadata.ino === temporaryMetadata.ino) unlinkSync(path);
+      } catch { /* preserve the publication error */ }
+    }
+    try { unlinkSync(temporary); } catch { /* preserve the publication error */ }
+    try { syncDirectory(parent); } catch { /* preserve the publication error */ }
+    throw error;
+  }
+
+  try {
+    unlinkSync(temporary);
+    syncDirectory(parent);
+    const persisted = readImmutableBytes(path);
+    if (!Buffer.from(persisted).equals(exactBytes)) throw new Error(`published immutable durable bytes differ: ${path}`);
+    return "published";
+  } catch (error) {
+    if (existsSync(path)) {
+      try {
+        const targetMetadata = lstatSync(path, { bigint: true });
+        if (targetMetadata.dev === temporaryMetadata.dev && targetMetadata.ino === temporaryMetadata.ino) unlinkSync(path);
+      } catch { /* preserve the publication verification error */ }
+    }
+    if (existsSync(temporary)) {
+      try { unlinkSync(temporary); } catch { /* preserve the publication verification error */ }
+    }
+    try { syncDirectory(parent); } catch { /* preserve the publication verification error */ }
+    throw error;
+  }
+}
+
+/** Create an immutable byte file, syncing both contents and the parent entry. */
+export function writeDurableBytes(path: string, bytes: Uint8Array): void {
+  mkdirSync(dirname(path), { recursive: true });
+  if (publishDurableBytesNoReplace(path, bytes) === "existing") throw new Error(`refusing to replace immutable evidence file: ${path}`);
 }
 
 /** Create an immutable JSON file with the same durable publication contract. */
