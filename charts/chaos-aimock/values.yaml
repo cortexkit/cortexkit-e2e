@@ -28,6 +28,11 @@ storage:
   volumeEnrollmentHeadDigest: ""
   activeMarkerDigest: ""
 
+placement:
+  nodeName: ""
+  nodeUid: ""
+  architecture: ""
+
 seccompProfiles:
   linuxAmd64:
     bunDigest: ""

@@ -61,6 +61,12 @@ spec:
         - process_vm_readv
         - process_vm_writev
     kubernetesProfilePostEntryExecAuthority: none
+  placement:
+    nodeName: authenticated-chart-input
+    nodeUid: authenticated-chart-input
+    bootId: runner-and-sidecar-live-node-attestation
+    architecture: selected-node-runtime
+    authority: nodeName-is-not-authority
   architectures:
     - linux/amd64
     - linux/arm64

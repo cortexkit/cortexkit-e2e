@@ -13,6 +13,9 @@ metadata:
     chaos.cortexkit.dev/network-contract-sha256: "{{ required "admission.networkContractSha256 is required" .Values.admission.networkContractSha256 }}"
     chaos.cortexkit.dev/network-admission-sha256: "{{ required "admission.networkAdmissionSha256 is required" .Values.admission.networkAdmissionSha256 }}"
     chaos.cortexkit.dev/authority-run-init-self-filter-sha256: "{{ required "artifacts.authorityRunInitSelfFilterDigest is required" .Values.artifacts.authorityRunInitSelfFilterDigest }}"
+    chaos.cortexkit.dev/placement-node-name: "{{ required "placement.nodeName is required" .Values.placement.nodeName }}"
+    chaos.cortexkit.dev/placement-node-uid: "{{ required "placement.nodeUid is required" .Values.placement.nodeUid }}"
+    chaos.cortexkit.dev/placement-architecture: "{{ required "placement.architecture is required" .Values.placement.architecture }}"
   labels:
     app.kubernetes.io/name: chaos-aimock
     app.kubernetes.io/instance: {{ .Release.Name }}
@@ -43,6 +46,8 @@ spec:
         chaos.cortexkit.dev/share-process-namespace: "false"
         chaos.cortexkit.dev/authority-capability-class: listener-and-native-authority-only
         chaos.cortexkit.dev/authority-run-contents: unix-socket-only
+        chaos.cortexkit.dev/placement-authority: runner-and-sidecar-verify-live-node-name-uid-boot-architecture
+        chaos.cortexkit.dev/node-name-is-not-authority: "true"
         chaos.cortexkit.dev/authority-run-socket: /run/cortexkit/chaos-aimock/authority.sock
         chaos.cortexkit.dev/authority-run-owner: "65532:65531"
         chaos.cortexkit.dev/authority-run-directory-mode: "0750"
@@ -51,6 +56,9 @@ spec:
         chaos.cortexkit.dev/readiness-contract: authority-response-authorityready-exact-recovery-receipt
         chaos.cortexkit.dev/authority-run-init-binary: "cortexkit-authority-run-init@{{ required "artifacts.authorityRunInitDigest is required" .Values.artifacts.authorityRunInitDigest }}"
         chaos.cortexkit.dev/authority-run-init-self-filter-sha256: "{{ required "artifacts.authorityRunInitSelfFilterDigest is required" .Values.artifacts.authorityRunInitSelfFilterDigest }}"
+        chaos.cortexkit.dev/placement-node-name: "{{ required "placement.nodeName is required" .Values.placement.nodeName }}"
+        chaos.cortexkit.dev/placement-node-uid: "{{ required "placement.nodeUid is required" .Values.placement.nodeUid }}"
+        chaos.cortexkit.dev/placement-architecture: "{{ required "placement.architecture is required" .Values.placement.architecture }}"
         chaos.cortexkit.dev/store-claim-name: "{{ required "storage.storeClaimName is required" .Values.storage.storeClaimName }}"
         chaos.cortexkit.dev/store-pvc-uid: "{{ required "storage.pvcUid is required" .Values.storage.pvcUid }}"
         chaos.cortexkit.dev/store-volume-handle: "{{ required "storage.volumeHandle is required" .Values.storage.volumeHandle }}"
@@ -74,8 +82,11 @@ spec:
         chaos.cortexkit.dev/seccomp-linux-amd64-runtime-conformance-sha256: "{{ required "seccompProfiles.linuxAmd64.runtimeConformanceDigest is required" .Values.seccompProfiles.linuxAmd64.runtimeConformanceDigest }}"
         chaos.cortexkit.dev/seccomp-linux-arm64-runtime-conformance-sha256: "{{ required "seccompProfiles.linuxArm64.runtimeConformanceDigest is required" .Values.seccompProfiles.linuxArm64.runtimeConformanceDigest }}"
         chaos.cortexkit.dev/seccomp-admission: runner-verifies-node-arch-basename-bytes-and-runtime-conformance
+        chaos.cortexkit.dev/seccomp-selected-architecture: "{{ required "placement.architecture is required" .Values.placement.architecture }}"
+        chaos.cortexkit.dev/seccomp-profile-selection: selected-architecture-controls-staged-fixed-basename
     spec:
       serviceAccountName: {{ .Release.Name }}-chaos-aimock
+      nodeName: "{{ required "placement.nodeName is required" .Values.placement.nodeName }}"
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext:

@@ -42,6 +42,11 @@ const validValues: Values = {
     volumeEnrollmentHeadDigest: digest,
     activeMarkerDigest: digest,
   },
+  placement: {
+    nodeName: "runner-node-01",
+    nodeUid: uid,
+    architecture: "linux-amd64",
+  },
   seccompProfiles: {
     linuxAmd64: { bunDigest: digest, authorityDigest: digest, authorityRunInitDigest: digest, runtimeConformanceDigest: digest },
     linuxArm64: { bunDigest: digest, authorityDigest: digest, authorityRunInitDigest: digest, runtimeConformanceDigest: digest },
@@ -175,6 +180,10 @@ function assertSecureTopology(documents: Manifest[]): void {
   assert.equal(deploymentSpec.replicas, 1);
   assert.equal(record(deploymentSpec.strategy, "strategy").type, "Recreate");
   assert.equal(pod.shareProcessNamespace, false);
+  assert.equal(pod.nodeName, "runner-node-01");
+  assert.equal(pod.enableServiceLinks, false);
+  assert.equal("affinity" in pod, false);
+  assert.equal("nodeSelector" in pod, false);
   assert.equal(pod.automountServiceAccountToken, false);
   assert.equal(pod.hostNetwork, false);
   assert.equal(pod.hostPID, false);
@@ -187,6 +196,9 @@ function assertSecureTopology(documents: Manifest[]): void {
   requiredAdmissionLabels(labels(deployment));
   requiredAdmissionLabels(labels(podTemplate));
   const deploymentAnnotations = record(metadata(deployment).annotations, "Deployment annotations");
+  assert.equal(deploymentAnnotations["chaos.cortexkit.dev/placement-node-name"], "runner-node-01");
+  assert.equal(deploymentAnnotations["chaos.cortexkit.dev/placement-node-uid"], uid);
+  assert.equal(deploymentAnnotations["chaos.cortexkit.dev/placement-architecture"], "linux-amd64");
   for (const name of [
     "store-claim-name",
     "store-pvc-uid",
@@ -198,6 +210,9 @@ function assertSecureTopology(documents: Manifest[]): void {
     "network-contract-sha256",
     "network-admission-sha256",
     "authority-run-init-self-filter-sha256",
+    "placement-node-name",
+    "placement-node-uid",
+    "placement-architecture",
   ]) {
     assert.equal(deploymentAnnotations[`chaos.cortexkit.dev/${name}`], podAnnotations[`chaos.cortexkit.dev/${name}`]);
   }
@@ -297,9 +312,15 @@ function assertSecureTopology(documents: Manifest[]): void {
   assert.equal(annotations["chaos.cortexkit.dev/store-pvc-uid"], uid);
   assert.equal(annotations["chaos.cortexkit.dev/store-volume-generation"], "7");
   assert.equal(annotations["chaos.cortexkit.dev/authority-run-init-self-filter-sha256"], digest);
-  assert.equal(annotations["chaos.cortexkit.dev/seccomp-linux-amd64-runtime-conformance-sha256"], digest);
-  assert.equal(annotations["chaos.cortexkit.dev/seccomp-linux-arm64-runtime-conformance-sha256"], digest);
+  for (const architecture of ["amd64", "arm64"]) {
+    for (const profile of ["bun", "authority", "init", "runtime-conformance"]) {
+      assert.equal(annotations[`chaos.cortexkit.dev/seccomp-linux-${architecture}-${profile}-sha256`], digest);
+    }
+  }
   assert.equal(annotations["chaos.cortexkit.dev/seccomp-admission"], "runner-verifies-node-arch-basename-bytes-and-runtime-conformance");
+  assert.equal(annotations["chaos.cortexkit.dev/seccomp-selected-architecture"], "linux-amd64");
+  assert.equal(annotations["chaos.cortexkit.dev/placement-authority"], "runner-and-sidecar-verify-live-node-name-uid-boot-architecture");
+  assert.equal(annotations["chaos.cortexkit.dev/node-name-is-not-authority"], "true");
   assert.equal(annotations["chaos.cortexkit.dev/authority-run-init-self-filter-contract"], "no_new_privs-then-TSYNC-before-chown-chmod");
   assert.equal(annotations["chaos.cortexkit.dev/kubernetes-profile-post-entry-exec"], "not-authority");
   assert.equal("authority-ready.json" in annotations, false);
@@ -338,6 +359,9 @@ test("required authenticated identities fail closed", () => {
   const missing = structuredClone(validValues);
   delete (missing.storage as Values).volumeHandle;
   assert.throws(() => renderedDocuments(missing), /storage\.volumeHandle is required/);
+  const missingPlacement = structuredClone(validValues);
+  delete (missingPlacement.placement as Values).nodeUid;
+  assert.throws(() => renderedDocuments(missingPlacement), /placement\.nodeUid is required/);
   const malformed = structuredClone(validValues);
   (malformed.storage as Values).volumeGeneration = "07";
   const missingProfileDigest = structuredClone(validValues);
@@ -345,11 +369,27 @@ test("required authenticated identities fail closed", () => {
   const schema = JSON.parse(readFileSync(resolve(chart, "values.schema.json"), "utf8")) as object;
   const validate = new Ajv({ allErrors: true }).compile(schema);
   assert.equal(validate(malformed), false);
+  assert.equal(validate({ ...validValues, placement: { ...(validValues.placement as Values), architecture: "linux-s390x" } }), false);
+  assert.equal(validate({ ...validValues, placement: { ...(validValues.placement as Values), nodeName: "Node_Name" } }), false);
+  assert.equal(validate({ ...validValues, placement: { ...(validValues.placement as Values), nodeUid: "not-a-uuid" } }), false);
   assert.throws(() => renderedDocuments(missingProfileDigest), /seccompProfiles\.linuxArm64\.authorityDigest is required/);
 });
 
 test("hostile mutations cannot add files, policies, PVCs, or readiness bypasses", () => {
   const documents = renderedDocuments();
+  rejectsMutation(documents, (copy) => {
+    podSpec(only(copy, "Deployment")).nodeName = undefined;
+  });
+  rejectsMutation(documents, (copy) => {
+    const deployment = only(copy, "Deployment");
+    const template = record(spec(deployment).template, "template");
+    record(metadata(template).annotations, "template annotations")["chaos.cortexkit.dev/placement-architecture"] = "linux-arm64";
+  });
+  rejectsMutation(documents, (copy) => {
+    const deployment = only(copy, "Deployment");
+    const template = record(spec(deployment).template, "template");
+    record(metadata(template).annotations, "template annotations")["chaos.cortexkit.dev/seccomp-linux-amd64-bun-sha256"] = `sha256:${"b".repeat(64)}`;
+  });
   rejectsMutation(documents, (copy) => {
     const pod = podSpec(only(copy, "Deployment"));
     const volume = named(array(pod.volumes, "volumes"), "authority-run");
@@ -428,6 +468,20 @@ test("hostile mutations cannot add files, policies, PVCs, or readiness bypasses"
   });
 });
 
+test("selected architecture binds the corresponding staged profile digest", () => {
+  const armValues = structuredClone(validValues);
+  (armValues.placement as Values).architecture = "linux-arm64";
+  const armDigest = `sha256:${"b".repeat(64)}`;
+  ((armValues.seccompProfiles as Values).linuxArm64 as Values).bunDigest = armDigest;
+  const deployment = only(renderedDocuments(armValues), "Deployment");
+  const pod = podSpec(deployment);
+  const annotations = record(metadata(record(spec(deployment).template, "template")).annotations, "pod annotations");
+  assert.equal(pod.nodeName, "runner-node-01");
+  assert.equal(annotations["chaos.cortexkit.dev/placement-architecture"], "linux-arm64");
+  assert.equal(annotations["chaos.cortexkit.dev/seccomp-selected-architecture"], "linux-arm64");
+  assert.equal(annotations["chaos.cortexkit.dev/seccomp-linux-arm64-bun-sha256"], armDigest);
+});
+
 test("values schema is closed and exact", () => {
   const schema = JSON.parse(readFileSync(resolve(chart, "values.schema.json"), "utf8")) as object;
   const validate = new Ajv({ allErrors: true }).compile(schema);
@@ -461,6 +515,13 @@ test("profile sources stay absent until measured dual-arch conformance", () => {
   const conformance = parse(readFileSync(resolve(chart, "conformance/aimock-isolation-conformance.yaml"), "utf8")) as Manifest;
   const conformanceSpec = record(conformance.spec, "conformance spec");
   assert.equal(conformanceSpec.execution, "runner-consumed-plan");
+  assert.deepEqual(conformanceSpec.placement, {
+    nodeName: "authenticated-chart-input",
+    nodeUid: "authenticated-chart-input",
+    bootId: "runner-and-sidecar-live-node-attestation",
+    architecture: "selected-node-runtime",
+    authority: "nodeName-is-not-authority",
+  });
   assert.deepEqual(record(conformanceSpec.resultPolicy, "result policy").results, []);
   const conformanceSubject = record(conformanceSpec.subject, "conformance subject");
   const basenames = record(conformanceSubject.productionProfileBasenames, "profile basenames");
