@@ -1,12 +1,19 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { ChaosEvidence } from "../../src/chaos/evidence.js";
+import { ChaosEvidence, type EvidenceTemplateSpec } from "../../src/chaos/evidence.js";
 import { localC03EvidenceTemplate } from "../../src/chaos/local-c03-template.js";
+import { runChaosPreflight } from "../../src/chaos/preflight.js";
 
-function template() {
+function template(artifactPins: Record<string, string> = {
+  subcCore: "subc-digest",
+  ck: "ck-digest",
+  runnerModule: "broca-digest",
+  runnerSession: "session-digest",
+  aft: "aft-digest",
+}) {
   return localC03EvidenceTemplate({
     campaignId: "local-c03-template-unit",
     actionId: "action-0",
@@ -15,13 +22,65 @@ function template() {
     nonce: "nonce-0",
     inputDigest: "input-digest",
     expectedToolText: "1: nonce-0\n",
-    artifactPins: {
-      subcCore: "subc-digest",
-      ck: "ck-digest",
-      runnerModule: "broca-digest",
-      runnerSession: "session-digest",
-      aft: "aft-digest",
-    },
+    artifactPins,
+  });
+}
+
+const SUCCESS_STATES = [
+  "PreflightPassed",
+  "BaselineProven",
+  "FaultArmed",
+  "GateObserved",
+  "PreFaultCaptured",
+  "DurabilityBarrierAcknowledged",
+  "InjectionGuardRequested",
+  "InjectionGuardProven",
+  "InjectionRequested",
+  "InjectionProven",
+  "InvariantsObserved",
+  "HealRequested",
+  "HealProven",
+  "Reconciling",
+  "PostHealProven",
+];
+
+function preflightOnlyTemplate(artifactPins: Record<string, string>): EvidenceTemplateSpec {
+  const concrete = template(artifactPins);
+  const preflight = concrete.assertions.find((assertion) => assertion.id === "preflight");
+  if (!preflight) throw new Error("local C03 template is missing its preflight assertion");
+
+  return {
+    campaignId: concrete.campaignId,
+    scenarioId: concrete.scenarioId,
+    artifactPins,
+    requiredCheckerIds: [],
+    sources: [
+      { id: "actions", path: "actions.jsonl", format: "jsonl", allowEmpty: true },
+      { id: "preflight", path: "preflight.json", format: "json" },
+    ],
+    bindings: [],
+    assertions: [preflight],
+  };
+}
+
+function finalizePreflight(root: string, artifactPins: Record<string, string>): void {
+  const evidence = new ChaosEvidence(root, preflightOnlyTemplate(artifactPins));
+  try {
+    for (const state of SUCCESS_STATES) evidence.transition(state);
+    evidence.actions.close();
+    evidence.sealAvailableSources();
+    evidence.finalize();
+  } finally {
+    evidence.close();
+  }
+}
+
+function writeObservedPreflight(specimenRoot: string, binaryPath: string): Record<string, string> {
+  return runChaosPreflight({
+    specimenRoot,
+    platform: "linux",
+    authority: "local-posix-c03-observation",
+    binaries: { runnerModule: binaryPath },
   });
 }
 
@@ -35,6 +94,23 @@ test("local C03 template validates its ordering references and honest unknown-he
     expect(spec.assertions.some((assertion) => assertion.id === `causal-${ordering.id}`)).toBe(true);
   }
   expect(spec.sources).toContainEqual({ id: "causal-order", path: "causal-order.jsonl", format: "jsonl" });
+
+  const preflight = spec.assertions.find((assertion) => assertion.id === "preflight");
+  expect(preflight?.exact).toBe(1);
+  expect(preflight?.predicate.all).toEqual([
+    { path: "status", op: "eq", value: "Passed" },
+    { path: "platform", op: "eq", value: "linux" },
+    { path: "runnerFlavor", op: "eq", value: "broca" },
+    { path: "digestAuthority", op: "eq", value: "observed-only" },
+    ...Object.entries(spec.artifactPins).map(([name, digest]) => ({
+      path: `observedBinaryDigests.${name}`,
+      op: "eq" as const,
+      value: digest,
+    })),
+  ]);
+  expect(preflight?.predicate.all.some((clause) => clause.path.startsWith("binaries."))).toBe(false);
+  expect(preflight?.predicate.all.some((clause) => clause.path.startsWith("reviewedBinaryArtifacts."))).toBe(false);
+
   expect(spec.assertions.find((assertion) => assertion.id === "post-wal")?.predicate.all).toContainEqual({
     path: "fenceTransitionCount",
     op: "gte",
@@ -52,6 +128,47 @@ test("local C03 template validates its ordering references and honest unknown-he
   try {
     const evidence = new ChaosEvidence(root, spec);
     evidence.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("local C03 preflight classifies writer observations and rejects stale authority shapes", () => {
+  const root = mkdtempSync(join(tmpdir(), "cke2e-local-c03-preflight-"));
+  try {
+    const binaryPath = join(root, "runner-module");
+    writeFileSync(binaryPath, "fixture-runner-module");
+    chmodSync(binaryPath, 0o700);
+
+    const writerRoot = join(root, "writer-shaped");
+    const digests = writeObservedPreflight(writerRoot, binaryPath);
+    const artifactPins = { runnerModule: digests.runnerModule! };
+    const writerRecord = JSON.parse(readFileSync(join(writerRoot, "preflight.json"), "utf8")) as Record<string, unknown>;
+
+    finalizePreflight(writerRoot, artifactPins);
+
+    const { observedBinaryDigests, ...withoutObservedDigests } = writerRecord;
+    const staleBinariesRoot = join(root, "stale-binaries");
+    writeObservedPreflight(staleBinariesRoot, binaryPath);
+    writeFileSync(
+      join(staleBinariesRoot, "preflight.json"),
+      `${JSON.stringify({ ...withoutObservedDigests, binaries: observedBinaryDigests })}\n`,
+    );
+    expect(() => finalizePreflight(staleBinariesRoot, artifactPins)).toThrow("unclassified evidence record preflight#1");
+
+    const wrongAuthorityRoot = join(root, "wrong-authority");
+    writeObservedPreflight(wrongAuthorityRoot, binaryPath);
+    writeFileSync(
+      join(wrongAuthorityRoot, "preflight.json"),
+      `${JSON.stringify({
+        ...withoutObservedDigests,
+        digestAuthority: "reviewed",
+        reviewedBinaryArtifacts: {
+          runnerModule: { artifactIdentity: "stale-runner-module", sha256: artifactPins.runnerModule },
+        },
+      })}\n`,
+    );
+    expect(() => finalizePreflight(wrongAuthorityRoot, artifactPins)).toThrow("unclassified evidence record preflight#1");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
