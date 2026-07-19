@@ -3,7 +3,7 @@
   "repositories": [
     {
       "repository": "https://github.com/cortexkit/subconscious",
-      "headSha": "7b1359fc1749bcf30275d1c2266ede292709fff2"
+      "headSha": "bc84e46661622fd2cbca35678567bc6620097e94"
     },
     {
       "repository": "https://github.com/cortexkit/broca",

@@ -2,6 +2,9 @@ schemaVersion: chaos.reviewed-dependency-provenance/v1
 repository: https://github.com/cortexkit/broca
 tag: v0.3.0
 headSha: 5595cb4916838f60d6d5aabf1320f71097c0e801
+subconsciousCompatibility:
+  repository: https://github.com/cortexkit/subconscious
+  headSha: bc84e46661622fd2cbca35678567bc6620097e94
 expectedVersionProbes:
   ck-broca: ck-broca 0.3.0
   broca-run: broca-run 0.3.0

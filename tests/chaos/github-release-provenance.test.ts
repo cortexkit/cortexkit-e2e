@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import {
   compileSourceLock,
   inspectVerifiedGitHubRelease,
+  verifyReviewedBrocaProvenance,
   retrieveVerifiedGitHubRelease,
   type GitHubReleaseEvidence,
   type RuntimeImagePolicy,
@@ -15,6 +16,7 @@ import { validateReviewedSourcePins, type ReviewedSourcePins } from "../../src/c
 const HARNESS_REPOSITORY = "https://github.com/cortexkit/cortexkit-e2e";
 const HARNESS_HEAD = "b".repeat(40);
 const WORKFLOW_BYTES = Buffer.from("name: chaos release\non: workflow_dispatch\n");
+const BROCA_PROVENANCE = verifyReviewedBrocaProvenance(readFileSync("chaos/broca-provenance.yaml"));
 const SCENARIO_IDS = ["C01", "C02I", "C02T", "C03", "C04", "C05", "C06", "C07", "C08D", "C08C", "C09", "C10", "C11", "C12", "C12F", "C13", "C14", "C15N", "C15R", "C15O", "C16", "C17", "C18"];
 
 function sha256(bytes: Uint8Array | string): string {
@@ -176,7 +178,7 @@ async function retrieveFixture(policy: RuntimeImagePolicy, evidence: GitHubRelea
 
 test("verifies GitHub API evidence, blob retrieval, approval policy, and authenticated artifact bytes", async () => {
   const pins = reviewedSourcePins();
-  const sourceLock = compileSourceLock(sourceLockFromReviewedPins(pins), pins);
+  const sourceLock = compileSourceLock(sourceLockFromReviewedPins(pins), pins, BROCA_PROVENANCE);
   const policy = releasePolicy(pins);
   const archive = Buffer.from("authenticated release artifact bytes");
   const evidence = releaseEvidence(policy, archive);
@@ -195,13 +197,21 @@ test("verifies GitHub API evidence, blob retrieval, approval policy, and authent
 test("a reviewed repin cannot leave the GitHub-release fixture repository records stale", () => {
   const originalPins = reviewedSourcePins();
   const changedPins = structuredClone(originalPins);
-  changedPins.repositories[0]!.headSha = "f".repeat(40);
+  changedPins.repositories[2]!.headSha = "f".repeat(40);
 
   const derived = sourceLockFromReviewedPins(changedPins);
-  expect(() => compileSourceLock(derived, changedPins)).not.toThrow();
-  expect(derived.repositories[1]!.headSha).toBe(changedPins.repositories[0]!.headSha);
+  expect(() => compileSourceLock(derived, changedPins, BROCA_PROVENANCE)).not.toThrow();
+  expect(derived.repositories[3]!.headSha).toBe(changedPins.repositories[2]!.headSha);
 
   const stale = sourceLockFromReviewedPins(originalPins);
   stale.sourceProvenance = structuredClone(changedPins);
-  expect(() => compileSourceLock(stale, changedPins)).toThrow("does not match the reviewed source pin");
+  expect(() => compileSourceLock(stale, changedPins, BROCA_PROVENANCE)).toThrow("does not match the reviewed source pin");
+});
+
+test("source locks must join the exact reviewed Broca-Subconscious pair", () => {
+  const changedPins = reviewedSourcePins();
+  changedPins.repositories[0]!.headSha = "f".repeat(40);
+  const mismatched = sourceLockFromReviewedPins(changedPins);
+
+  expect(() => compileSourceLock(mismatched, changedPins, BROCA_PROVENANCE)).toThrow("Subconscious repository/head does not match reviewed Broca compatibility");
 });

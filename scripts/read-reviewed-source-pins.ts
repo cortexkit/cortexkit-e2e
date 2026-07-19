@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { appendFileSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { parse as parseYaml } from "yaml";
 
 interface ExpectedSource {
   outputName: string;
@@ -61,21 +62,26 @@ function readSourcePins(path: string): Map<string, Record<string, unknown>> {
   return byRepository;
 }
 
-function yamlScalar(text: string, field: string): string {
-  const matches = [...text.matchAll(new RegExp(`^${field}: ([^\\r\\n]+)\\r?$`, "gm"))];
-  const value = matches[0]?.[1];
-  if (matches.length !== 1 || value === undefined) fail(`Broca provenance is missing ${field}`);
-  return value;
-}
-
 function validateBrocaProvenance(path: string, pins: Map<string, Record<string, unknown>>): void {
   const expectedBroca = EXPECTED_SOURCES.find((source) => source.requiresTag === true);
-  if (expectedBroca === undefined) fail("Broca output configuration is missing");
+  const expectedSubconscious = EXPECTED_SOURCES.find((source) => source.outputName === "subconscious");
+  if (expectedBroca === undefined || expectedSubconscious === undefined) fail("Broca/Subconscious output configuration is missing");
   const broca = pins.get(expectedBroca.repository);
-  if (broca === undefined) fail("missing Broca source pin");
-  const provenance = readFileSync(path, "utf8");
+  const subconscious = pins.get(expectedSubconscious.repository);
+  if (broca === undefined || subconscious === undefined) fail("missing Broca or Subconscious source pin");
+  let provenance: Record<string, unknown>;
+  try {
+    provenance = record(parseYaml(readFileSync(path, "utf8")), "Broca provenance");
+  } catch (error) {
+    fail(`cannot parse ${path}: ${error instanceof Error ? error.message : String(error)}`);
+  }
   for (const field of ["repository", "headSha", "tag"] as const) {
-    if (yamlScalar(provenance, field) !== broca[field]) fail(`Broca ${field} does not match ${path}`);
+    if (provenance[field] !== broca[field]) fail(`Broca ${field} does not match ${path}`);
+  }
+  const compatibility = record(provenance.subconsciousCompatibility, "Broca Subconscious compatibility");
+  exactKeys(compatibility, ["repository", "headSha"], "Broca Subconscious compatibility");
+  for (const field of ["repository", "headSha"] as const) {
+    if (compatibility[field] !== subconscious[field]) fail(`Broca Subconscious compatibility ${field} does not match ${path}`);
   }
 }
 

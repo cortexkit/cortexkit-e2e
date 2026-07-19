@@ -21,7 +21,7 @@ const EXPECTED_SOURCES: readonly ExpectedSource[] = [
 ];
 const FULL_LOWERCASE_GIT_SHA = /^[a-f0-9]{40}$/;
 const EXPECTED_SOURCE_PINS = {
-  "https://github.com/cortexkit/subconscious": "7b1359fc1749bcf30275d1c2266ede292709fff2",
+  "https://github.com/cortexkit/subconscious": "bc84e46661622fd2cbca35678567bc6620097e94",
   "https://github.com/cortexkit/broca": "5595cb4916838f60d6d5aabf1320f71097c0e801",
   "https://github.com/cortexkit/synapse": "5f58df48cdd7ccfecde3d0bb7a6288231dcf220e",
   "https://github.com/cortexkit/subc-federation": "9a3bff87c015ff08f09d090d759e0fe84a78a330",
@@ -99,11 +99,11 @@ test("validates the committed reviewed source pins and actual Broca join", () =>
   expect(readFileSync(outputPath, "utf8").trim().split("\n")).toEqual(outputLines(pins));
 });
 
-test("accepts a valid non-Broca source policy update and emits its changed SHA", () => {
+test("accepts a valid independent source policy update and emits its changed SHA", () => {
   const original = sourcePins();
   const changed = structuredClone(original);
   const replacementSha = "a".repeat(40);
-  pin(changed, "https://github.com/cortexkit/subconscious").headSha = replacementSha;
+  pin(changed, "https://github.com/cortexkit/synapse").headSha = replacementSha;
   expect(() => validateVersionedDocument(changed, "chaos.reviewed-source-pins/v1")).not.toThrow();
   expect(() => validateReviewedSourcePins(changed)).not.toThrow();
 
@@ -111,8 +111,18 @@ test("accepts a valid non-Broca source policy update and emits its changed SHA",
   expect(result.exitCode).toBe(0);
   const lines = readFileSync(outputPath, "utf8").trim().split("\n");
   expect(lines).toEqual(outputLines(changed));
-  expect(lines).toContain(`subconscious_sha=${replacementSha}`);
+  expect(lines).toContain(`synapse_sha=${replacementSha}`);
   expect(lines).not.toEqual(outputLines(original));
+});
+
+test("rejects a Subconscious pin that drifts from Broca compatibility", () => {
+  const changed = sourcePins();
+  pin(changed, "https://github.com/cortexkit/subconscious").headSha = "a".repeat(40);
+  expect(() => validateVersionedDocument(changed, "chaos.reviewed-source-pins/v1")).not.toThrow();
+
+  const { result } = emit(temporaryRoot(), changed);
+  expect(result.exitCode).not.toBe(0);
+  expect(result.stderr.toString()).toContain("Broca Subconscious compatibility headSha");
 });
 
 test("rejects malformed, duplicate, missing, reordered, and extra source-pin structure", () => {

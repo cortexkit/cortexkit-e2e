@@ -194,6 +194,10 @@ interface ReviewedBrocaProvenance {
   repository: "https://github.com/cortexkit/broca";
   tag: "v0.3.0";
   headSha: "5595cb4916838f60d6d5aabf1320f71097c0e801";
+  subconsciousCompatibility: {
+    repository: "https://github.com/cortexkit/subconscious";
+    headSha: "bc84e46661622fd2cbca35678567bc6620097e94";
+  };
   expectedVersionProbes: Record<"ck-broca" | "broca-run" | "broca-session", string>;
   requiredReleaseBuildInputs: ["ck-broca.sha256", "broca-run.sha256", "broca-session.sha256"];
 }
@@ -740,7 +744,7 @@ export function verifyReleaseManifest(verifiedRelease: VerifiedGitHubRelease, po
     if (reviewed.kind === "harness-self") { if (checkout.observedGitSha !== authority.headSha) throw new Error("harness checkout head does not match authenticated GitHub run head"); }
     else if (checkout.observedGitSha !== reviewed.headSha || (reviewed.treeSha !== undefined && checkout.headTreeSha !== reviewed.treeSha) || (reviewed.tag !== undefined && (checkout.declaredTag !== reviewed.tag || checkout.observedTagCommitSha !== reviewed.headSha))) throw new Error(`dependency checkout ${repository} diverges from reviewed head/tree/tag`);
   }
-  validateSourceLock(sourceLock, policy, policySha256);
+  validateSourceLock(sourceLock, policy, policySha256, broca);
   for (const source of sourceLock.repositories as Array<Record<string, unknown>>) { const checkout = checkoutByRepository.get(String(source.repository)); if (checkout === undefined || source.headSha !== checkout.observedGitSha || source.treeSha !== checkout.headTreeSha || source.clean !== checkout.cleanTrackedAndUntracked || (source.tag ?? null) !== (checkout.declaredTag ?? null) || (source.tagCommitSha ?? null) !== (checkout.observedTagCommitSha ?? null)) throw new Error(`source lock ${String(source.repository)} diverges from checkout provenance`); }
   const artifactBytes = member(policy.archiveMembers.artifacts);
   const artifactManifest = parseExactJson(artifactBytes, "chaos.artifact-manifest/v1", "archived artifact manifest");
@@ -748,7 +752,7 @@ export function verifyReleaseManifest(verifiedRelease: VerifiedGitHubRelease, po
   if (artifactManifest.runtimeImagePolicySha256 !== policySha256 || artifactManifest.sourceLockSha256 !== sha256(sourceLockBytes) || artifactManifest.recipeSha256 !== policy.recipeSha256) {
     throw new Error("archived artifact manifest does not join exact policy/source-lock/recipe bytes");
   }
-  const sourceRepositories = validateSourceLock(sourceLock, policy, policySha256);
+  const sourceRepositories = validateSourceLock(sourceLock, policy, policySha256, broca);
   verifyExactArtifactPolicy(artifactManifest.artifacts as Array<Record<string, unknown>>, policy);
   for (const artifact of artifactManifest.artifacts as Array<Record<string, unknown>>) {
     if (artifact.kind === "source-built-binary") {
@@ -848,6 +852,22 @@ type KnownProvenanceSchema = "chaos.checkout-record/v1" | "chaos.source-lock/v1"
 
 const HARNESS_SOURCE_REPOSITORY = "https://github.com/cortexkit/cortexkit-e2e";
 
+function requireBrocaSubconsciousCompatibility(
+  sourceLock: SourceLock,
+  reviewedPins: ReviewedSourcePins,
+  brocaProvenance: ReviewedBrocaProvenance,
+): void {
+  const compatibility = brocaProvenance.subconsciousCompatibility;
+  const sourcePin = reviewedPins.repositories.find((pin) => pin.repository === compatibility.repository);
+  const lockedRepository = sourceLock.repositories.find((repository) => repository.repository === compatibility.repository);
+  if (
+    sourcePin?.headSha !== compatibility.headSha
+    || lockedRepository?.headSha !== compatibility.headSha
+  ) {
+    throw new Error("source lock Subconscious repository/head does not match reviewed Broca compatibility");
+  }
+}
+
 function requireExactReviewedSourceRepositories(sourceLock: SourceLock, reviewedPins: ReviewedSourcePins): void {
   const expectedRepositories = [HARNESS_SOURCE_REPOSITORY, ...reviewedPins.repositories.map((pin) => pin.repository)];
   if (canonicalJson(sourceLock.repositories.map((entry) => entry.repository)) !== canonicalJson(expectedRepositories)) {
@@ -861,7 +881,11 @@ function requireExactReviewedSourceRepositories(sourceLock: SourceLock, reviewed
   }
 }
 
-export function compileSourceLock(value: unknown, reviewedSourcePins: unknown): SourceLock {
+export function compileSourceLock(
+  value: unknown,
+  reviewedSourcePins: unknown,
+  brocaProvenance: ReviewedBrocaProvenance,
+): SourceLock {
   const sourceLock = validateVersionedDocument(value, "chaos.source-lock/v1") as unknown as SourceLock;
   const reviewedPins = validateReviewedSourcePins(reviewedSourcePins);
   const embeddedPins = validateReviewedSourcePins(sourceLock.sourceProvenance);
@@ -869,11 +893,17 @@ export function compileSourceLock(value: unknown, reviewedSourcePins: unknown): 
     throw new Error("sourceLock sourceProvenance does not match the reviewed source pins");
   }
   requireExactReviewedSourceRepositories(sourceLock, reviewedPins);
+  requireBrocaSubconsciousCompatibility(sourceLock, reviewedPins, brocaProvenance);
   return structuredClone(sourceLock);
 }
 
-function validateSourceLock(sourceLockValue: Record<string, unknown>, policy: RuntimeImagePolicy, policySha256: string): Map<string, Record<string, unknown>> {
-  const sourceLock = compileSourceLock(sourceLockValue, sourceLockValue.sourceProvenance);
+function validateSourceLock(
+  sourceLockValue: Record<string, unknown>,
+  policy: RuntimeImagePolicy,
+  policySha256: string,
+  brocaProvenance: ReviewedBrocaProvenance,
+): Map<string, Record<string, unknown>> {
+  const sourceLock = compileSourceLock(sourceLockValue, sourceLockValue.sourceProvenance, brocaProvenance);
   if (sourceLock.runtimeImagePolicySha256 !== policySha256 || sourceLock.recipeSha256 !== policy.recipeSha256) throw new Error("source lock does not bind exact runtime policy bytes and recipe");
   if (canonicalJson(sourceLock.toolchains) !== canonicalJson(policy.toolchains)) throw new Error("source lock toolchains do not match reviewed runtime policy");
   const reviewedPins = new Map(sourceLock.sourceProvenance.repositories.map((pin) => [pin.repository, pin]));
@@ -909,7 +939,7 @@ export function compileArtifactManifest(value: unknown, policyBytes: Uint8Array,
   const measurements = value as ArtifactMeasurements;
   const policySha256 = sha256(policyBytes);
   const sourceLock = parseExactJson(sourceLockBytes, "chaos.source-lock/v1", "source lock");
-  const sourceRepositories = validateSourceLock(sourceLock, policy, policySha256);
+  const sourceRepositories = validateSourceLock(sourceLock, policy, policySha256, reviewedBroca);
   if (measurements.runtimeImagePolicySha256 !== policySha256 || measurements.recipeSha256 !== policy.recipeSha256 || measurements.platform !== policy.platform) {
     throw new Error("artifact measurements do not bind exact reviewed runtime policy bytes, recipe, and platform");
   }
