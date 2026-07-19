@@ -349,7 +349,10 @@ export function assertArtifactMetadataStable(expected: ArtifactMetadataSnapshot,
   if ((observed.modePermissions & ~0o777n) !== 0n) throw new Error(`artifact ${id} has unsupported special permission bits`);
   if (observed.sparse) throw new Error(`artifact ${id} has sparse allocation`);
   const fields = ["dev", "ino", "size", "mtimeNs", "ctimeNs", "modePermissions", "nlink", "blocks", "sparse"] as const;
-  if (fields.some((field) => observed[field] !== expected[field])) throw new Error(`artifact ${id} metadata changed ${phase}`);
+  const changes = fields
+    .filter((field) => observed[field] !== expected[field])
+    .map((field) => `${field} expected=${expected[field]} observed=${observed[field]}`);
+  if (changes.length > 0) throw new Error(`artifact ${id} metadata changed ${phase}: ${changes.join(", ")}`);
 }
 
 interface BoundedArtifactInspection { sha256: string; size: number; mode: number; elfMachine?: "x86-64" }

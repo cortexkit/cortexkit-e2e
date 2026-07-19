@@ -291,6 +291,10 @@ describe("artifact compiler and campaign admission", () => {
   test("compares every immutable artifact metadata field deterministically", () => {
     const metadata: ArtifactMetadataSnapshot = { dev: 1n, ino: 2n, size: 4096n, mtimeNs: 3n, ctimeNs: 4n, modePermissions: 0o755n, nlink: 1n, blocks: 8n, sparse: false };
     expect(() => assertArtifactMetadataStable(metadata, { ...metadata }, "fixture", "during test")).not.toThrow();
+    const changed = { ...metadata, blocks: 16n, modePermissions: 0o700n, ctimeNs: 5n, dev: 10n };
+    let message = "";
+    try { assertArtifactMetadataStable(metadata, changed, "fixture", "during test"); } catch (error) { message = (error as Error).message; }
+    expect(message).toBe("artifact fixture metadata changed during test: dev expected=1 observed=10, ctimeNs expected=4 observed=5, modePermissions expected=493 observed=448, blocks expected=8 observed=16");
     for (const changed of [
       { ...metadata, modePermissions: 0o700n },
       { ...metadata, ctimeNs: 5n },
@@ -355,7 +359,7 @@ describe("artifact compiler and campaign admission", () => {
        }
        console.log(JSON.stringify({ error, targetFd, targetReadCalls, mutationObserved }));
      `, "isolated bounded artifact mutation", { PROVENANCE_MODULE: provenanceModuleUrl, TARGET_PATH: binary, MAX_BYTES: String(policy.runtimeArtifacts[0]!.maxBytes) });
-     expect(mutation.targetFd).toBeGreaterThan(0); expect(mutation.targetReadCalls).toBeGreaterThan(0); expect(mutation.mutationObserved).toBe(true); expect(mutation.error).toEqual(expect.any(String)); expect(mutation.error as string).toMatch(/^artifact fixture (content has a short read|metadata changed during bounded inspection)$/);
+     expect(mutation.targetFd).toBeGreaterThan(0); expect(mutation.targetReadCalls).toBeGreaterThan(0); expect(mutation.mutationObserved).toBe(true); expect(mutation.error).toEqual(expect.any(String)); expect(mutation.error as string).toMatch(/^artifact fixture (content has a short read|metadata changed during bounded inspection: .+)$/);
     writeFileSync(binary, elf); chmodSync(binary, 0o755);
     const yamlMeasurements = join(directory, "measurements.yaml"); const sandboxResults = join(directory, "sandbox-results.json"); writeFileSync(yamlMeasurements, stringifyYaml(measurements)); writeFileSync(sandboxResults, "{}\n"); const cli = Bun.spawnSync(["bun", "scripts/compile-chaos-manifest.ts", join(directory, "policy.json"), join(directory, "source-lock.json"), yamlMeasurements, sandboxResults, join(directory, "artifacts.json")]); expect(cli.exitCode).not.toBe(0); expect(cli.stderr.toString()).toContain("protected Linux sandbox");
     const wrongLock = JSON.parse(new TextDecoder().decode(lockBytes)) as Record<string, unknown>; (wrongLock.repositories as Array<Record<string, unknown>>).find((repository) => repository.repository === joinPolicy.sourceRepository)!.headSha = "d".repeat(40); expect(() => compileArtifactManifest(measurements, policyBytes, jsonBytes(wrongLock), BROCA_BYTES, new Map(), directory)).toThrow("reviewed source pin");
