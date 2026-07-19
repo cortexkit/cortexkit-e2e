@@ -118,6 +118,12 @@ test("pins every E2E sibling checkout to the reviewed source authority", () => {
     const repository = `https://github.com/${String(inputs.repository)}`;
     expect(inputs.ref, repository).toBe(byRepository.get(repository));
   }
+
+  const magicContextBuild = (shipGate.steps as Array<Record<string, unknown>>).find((step) => step.name === "Build Magic Context module");
+  expect(magicContextBuild).toMatchObject({
+    "working-directory": "magic-context",
+    run: "cargo build --locked --release -p mc-module --bin ck-mc\nmc_version=\"$(target/release/ck-mc --version)\"\ntest \"$mc_version\" = \"ck-mc 0.1.0\"\n",
+  });
 });
 
 test("records the detached harness revision required by the foundation workflow", () => {

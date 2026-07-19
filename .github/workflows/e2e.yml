@@ -129,7 +129,10 @@ jobs:
 
       - name: Build Magic Context module
         working-directory: magic-context
-        run: cargo build --locked --release -p mc-module --bin ck-mc
+        run: |
+          cargo build --locked --release -p mc-module --bin ck-mc
+          mc_version="$(target/release/ck-mc --version)"
+          test "$mc_version" = "ck-mc 0.1.0"
 
       # Cache the immutable, digest-keyed layout consumed by the suite. Provisioning always
       # verifies bytes, including cache hits, before publishing the sidecars Synapse ingests.
