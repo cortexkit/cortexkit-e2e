@@ -215,16 +215,21 @@ describe("runner WAL decoder and single-run summarizer", () => {
     expect(() => summarizeSingleRunWal(settled(), "run-2")).toThrow("does not match expected run");
   });
 
-  test("rejects duplicate lifecycle records and post-finish lifecycle records in a single-run summary", () => {
+  test("rejects duplicate lifecycle records and records outside the single-run episode", () => {
     expect(() => summarizeSingleRunWal(Buffer.concat([
       frame(1n, 7n, { type: "run_started", run_id: "run-1" }),
       frame(2n, 7n, { type: "run_started", run_id: "run-1" }),
       frame(3n, 7n, { type: "run_finished", reason: "completed" }),
     ]), "run-1")).toThrow("single-run WAL has more than one run_started");
     expect(() => summarizeSingleRunWal(Buffer.concat([
+      frame(1n, 7n, { type: "model_step_started" }),
+      frame(2n, 7n, { type: "run_started", run_id: "run-1" }),
+      frame(3n, 7n, { type: "run_finished", reason: "completed" }),
+    ]), "run-1")).toThrow("single-run WAL has a pre-start record");
+    expect(() => summarizeSingleRunWal(Buffer.concat([
       settled(),
-      frame(4n, 7n, { type: "run_finished", reason: "completed" }),
-    ]), "run-1")).toThrow("post-finish lifecycle");
+      frame(4n, 7n, { type: "model_step_finished" }),
+    ]), "run-1")).toThrow("single-run WAL has a post-finish record");
   });
 
   test("rejects invalid or mismatched optional run IDs", () => {

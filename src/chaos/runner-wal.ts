@@ -131,20 +131,19 @@ function verifySingleRunLifecycle(
       continue;
     }
 
+    if (!started || runId === undefined) {
+      if (record.type === "run_finished") throw new Error(`WAL run_finished precedes run_started at sequence ${seq}`);
+      throw new Error(`single-run WAL has a pre-start record at sequence ${seq}`);
+    }
+    if (finished) throw new Error(`single-run WAL has a post-finish record at sequence ${seq}`);
+
     if (record.type === "run_finished") {
-      if (finished) throw new Error(`WAL has a post-finish lifecycle record at sequence ${seq}`);
-      if (!started || runId === undefined) throw new Error(`WAL run_finished precedes run_started at sequence ${seq}`);
       finishReason = record.reason as string;
       finished = true;
     }
 
-    if (recordRunId !== undefined) {
-      if (!started || runId === undefined) {
-        throw new Error(`WAL record with run_id precedes run_started at sequence ${seq}`);
-      }
-      if (recordRunId !== runId) {
-        throw new Error(`WAL record ID ${recordRunId} does not match active run ${runId} at sequence ${seq}`);
-      }
+    if (recordRunId !== undefined && recordRunId !== runId) {
+      throw new Error(`WAL record ID ${recordRunId} does not match active run ${runId} at sequence ${seq}`);
     }
   }
 
