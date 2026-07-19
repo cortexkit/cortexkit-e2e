@@ -2,6 +2,7 @@ import { createHash, createPublicKey, verify as verifySignature } from "node:cry
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { isAbsolute, posix, resolve, sep } from "node:path";
 import { inflateRawSync } from "node:zlib";
+import { stringify as stringifyYaml } from "yaml";
 
 import { canonicalJson } from "./durable.js";
 import { APPROVED_SCENARIO_IDS, parseVersionedText, validateCapabilityManifest, validateReviewedSourcePins, validateVersionedDocument, type ReviewedSourcePins } from "./schema.js";
@@ -204,7 +205,25 @@ interface ReviewedBrocaProvenance {
 
 export function verifyReviewedBrocaProvenance(bytes: Uint8Array, expectedSha256?: string): ReviewedBrocaProvenance {
   if (expectedSha256 !== undefined && sha256(bytes) !== expectedSha256) throw new Error("reviewed Broca provenance digest mismatch");
-  const value = parseVersionedText(new TextDecoder("utf-8", { fatal: true }).decode(bytes), "chaos.reviewed-dependency-provenance/v1");
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  const value = parseVersionedText(text, "chaos.reviewed-dependency-provenance/v1");
+  const canonical = stringifyYaml({
+    schemaVersion: "chaos.reviewed-dependency-provenance/v1",
+    repository: "https://github.com/cortexkit/broca",
+    tag: "v0.3.0",
+    headSha: "5595cb4916838f60d6d5aabf1320f71097c0e801",
+    subconsciousCompatibility: {
+      repository: "https://github.com/cortexkit/subconscious",
+      headSha: "bc84e46661622fd2cbca35678567bc6620097e94",
+    },
+    expectedVersionProbes: {
+      "ck-broca": "ck-broca 0.3.0",
+      "broca-run": "broca-run 0.3.0",
+      "broca-session": "broca-session 0.3.0",
+    },
+    requiredReleaseBuildInputs: ["ck-broca.sha256", "broca-run.sha256", "broca-session.sha256"],
+  });
+  if (text !== canonical) throw new Error("reviewed Broca provenance is not canonically encoded");
   return value as unknown as ReviewedBrocaProvenance;
 }
 
@@ -881,7 +900,7 @@ function requireExactReviewedSourceRepositories(sourceLock: SourceLock, reviewed
   }
 }
 
-export function compileSourceLock(
+function compileVerifiedSourceLock(
   value: unknown,
   reviewedSourcePins: unknown,
   brocaProvenance: ReviewedBrocaProvenance,
@@ -897,13 +916,22 @@ export function compileSourceLock(
   return structuredClone(sourceLock);
 }
 
+export function compileSourceLock(
+  value: unknown,
+  reviewedSourcePins: unknown,
+  brocaProvenanceBytes: Uint8Array,
+): SourceLock {
+  const brocaProvenance = verifyReviewedBrocaProvenance(brocaProvenanceBytes);
+  return compileVerifiedSourceLock(value, reviewedSourcePins, brocaProvenance);
+}
+
 function validateSourceLock(
   sourceLockValue: Record<string, unknown>,
   policy: RuntimeImagePolicy,
   policySha256: string,
   brocaProvenance: ReviewedBrocaProvenance,
 ): Map<string, Record<string, unknown>> {
-  const sourceLock = compileSourceLock(sourceLockValue, sourceLockValue.sourceProvenance, brocaProvenance);
+  const sourceLock = compileVerifiedSourceLock(sourceLockValue, sourceLockValue.sourceProvenance, brocaProvenance);
   if (sourceLock.runtimeImagePolicySha256 !== policySha256 || sourceLock.recipeSha256 !== policy.recipeSha256) throw new Error("source lock does not bind exact runtime policy bytes and recipe");
   if (canonicalJson(sourceLock.toolchains) !== canonicalJson(policy.toolchains)) throw new Error("source lock toolchains do not match reviewed runtime policy");
   const reviewedPins = new Map(sourceLock.sourceProvenance.repositories.map((pin) => [pin.repository, pin]));
