@@ -1,0 +1,436 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "chaos.aimock-aborted/v3",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "schemaVersion",
+    "campaignId",
+    "scenarioId",
+    "universe",
+    "episode",
+    "actionId",
+    "priorJournal",
+    "terminalState",
+    "cause",
+    "diagnosticDetail",
+    "completeAuthorizedAbortProof"
+  ],
+  "properties": {
+    "kind": {
+      "const": "Aborted"
+    },
+    "schemaVersion": {
+      "const": "chaos.aimock-aborted/v3"
+    },
+    "campaignId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "scenarioId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "universe": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "episode": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "actionId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "priorJournal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "episodeState",
+        "storeAppendReceipt"
+      ],
+      "properties": {
+        "episodeState": {
+          "enum": [
+            "NoEpisode",
+            "Armed",
+            "Held",
+            "ReleaseAuthorized",
+            "AbortAuthorized",
+            "DeliveryStarted",
+            "Delivered",
+            "Aborted",
+            "Abandoned",
+            "DeliveryAmbiguous"
+          ]
+        },
+        "storeAppendReceipt": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "journalId",
+                "fileIdentity",
+                "sequence",
+                "startOffset",
+                "endOffset",
+                "framedLength",
+                "previousHeadDigest",
+                "payloadSha256",
+                "frameDigest",
+                "headDigest"
+              ],
+              "properties": {
+                "journalId": {
+                  "enum": [
+                    "aimock-authority.v3.jsonl",
+                    "aimock-episodes.v3.jsonl",
+                    "aimock-commands.v3.jsonl",
+                    "aimock-audit.v3.jsonl"
+                  ]
+                },
+                "fileIdentity": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "device",
+                    "inode"
+                  ],
+                  "properties": {
+                    "device": {
+                      "type": "string",
+                      "pattern": "^[1-9][0-9]*$",
+                      "maxLength": 20
+                    },
+                    "inode": {
+                      "type": "string",
+                      "pattern": "^[1-9][0-9]*$",
+                      "maxLength": 20
+                    }
+                  }
+                },
+                "sequence": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*$",
+                  "maxLength": 20
+                },
+                "startOffset": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]*)$",
+                  "maxLength": 20
+                },
+                "endOffset": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*$",
+                  "maxLength": 20
+                },
+                "framedLength": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*$",
+                  "maxLength": 20
+                },
+                "previousHeadDigest": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "payloadSha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "frameDigest": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "headDigest": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "terminalState": {
+      "const": "Aborted"
+    },
+    "cause": {
+      "const": "SignedAbortBeforeDelivery"
+    },
+    "diagnosticDetail": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 512
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "completeAuthorizedAbortProof": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "abortAuthorizedPriorReceipt",
+        "actionIdentitySha256",
+        "actionEnvelopeSha256",
+        "controlRequestSha256",
+        "witnessEnvelopeSha256",
+        "freshnessLeaseEnvelopeSha256",
+        "receiverEnrollmentDigest",
+        "processActivationDigest",
+        "signingFreshnessLeaseDigest",
+        "signingAdmissionHeadDigest",
+        "handlerIdentity",
+        "completionCause"
+      ],
+      "properties": {
+        "abortAuthorizedPriorReceipt": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "journalId",
+            "fileIdentity",
+            "sequence",
+            "startOffset",
+            "endOffset",
+            "framedLength",
+            "previousHeadDigest",
+            "payloadSha256",
+            "frameDigest",
+            "headDigest"
+          ],
+          "properties": {
+            "journalId": {
+              "enum": [
+                "aimock-authority.v3.jsonl",
+                "aimock-episodes.v3.jsonl",
+                "aimock-commands.v3.jsonl",
+                "aimock-audit.v3.jsonl"
+              ]
+            },
+            "fileIdentity": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "device",
+                "inode"
+              ],
+              "properties": {
+                "device": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*$",
+                  "maxLength": 20
+                },
+                "inode": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*$",
+                  "maxLength": 20
+                }
+              }
+            },
+            "sequence": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "maxLength": 20
+            },
+            "startOffset": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "maxLength": 20
+            },
+            "endOffset": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "maxLength": 20
+            },
+            "framedLength": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "maxLength": 20
+            },
+            "previousHeadDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "payloadSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "frameDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "headDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        },
+        "actionIdentitySha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "actionEnvelopeSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "controlRequestSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "witnessEnvelopeSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "freshnessLeaseEnvelopeSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "receiverEnrollmentDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "processActivationDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "signingFreshnessLeaseDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "signingAdmissionHeadDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "handlerIdentity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "handlerId",
+            "attempt",
+            "providerRequestIdentitySha256",
+            "handlerEnteredReceipt"
+          ],
+          "properties": {
+            "kind": {
+              "const": "ExactHandlerAttempt"
+            },
+            "handlerId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "attempt": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2
+            },
+            "providerRequestIdentitySha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "handlerEnteredReceipt": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "journalId",
+                "fileIdentity",
+                "sequence",
+                "startOffset",
+                "endOffset",
+                "framedLength",
+                "previousHeadDigest",
+                "payloadSha256",
+                "frameDigest",
+                "headDigest"
+              ],
+              "properties": {
+                "journalId": {
+                  "enum": [
+                    "aimock-authority.v3.jsonl",
+                    "aimock-episodes.v3.jsonl",
+                    "aimock-commands.v3.jsonl",
+                    "aimock-audit.v3.jsonl"
+                  ]
+                },
+                "fileIdentity": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "device",
+                    "inode"
+                  ],
+                  "properties": {
+                    "device": {
+                      "type": "string",
+                      "pattern": "^[1-9][0-9]*$",
+                      "maxLength": 20
+                    },
+                    "inode": {
+                      "type": "string",
+                      "pattern": "^[1-9][0-9]*$",
+                      "maxLength": 20
+                    }
+                  }
+                },
+                "sequence": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*$",
+                  "maxLength": 20
+                },
+                "startOffset": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]*)$",
+                  "maxLength": 20
+                },
+                "endOffset": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*$",
+                  "maxLength": 20
+                },
+                "framedLength": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*$",
+                  "maxLength": 20
+                },
+                "previousHeadDigest": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "payloadSha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "frameDigest": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "headDigest": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              }
+            }
+          }
+        },
+        "completionCause": {
+          "const": "SignedAbortBeforeDelivery"
+        }
+      }
+    }
+  }
+}

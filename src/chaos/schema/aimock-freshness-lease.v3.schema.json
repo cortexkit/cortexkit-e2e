@@ -1,0 +1,84 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "chaos.aimock-freshness-lease/v3",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "campaignId",
+    "receiverEnrollmentDigest",
+    "processActivationDigest",
+    "bootId",
+    "leaseId",
+    "notBefore",
+    "expiresAt",
+    "signingAdmissionHeadDigest",
+    "witnessValidityEpoch",
+    "rootGeneration",
+    "storageGeneration"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "chaos.aimock-freshness-lease/v3"
+    },
+    "campaignId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "receiverEnrollmentDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "processActivationDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "bootId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "leaseId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "notBefore": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "expiresAt": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "signingAdmissionHeadDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "witnessValidityEpoch": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "rootGeneration": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "storageGeneration": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}
