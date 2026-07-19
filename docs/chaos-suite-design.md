@@ -1820,15 +1820,16 @@ Negative RBAC and network conformance exercises every identity, profile, class, 
 
 The repository does not yet implement this design:
 
-- Current CI builds subc-core and Broca, downloads AFT, and does not build Synapse or federation into a stack image. It also does not yet exercise the explicit B2 crash-table rows for one-sided ingress body/reference reconciliation, durable or incomplete `CommandRejected` nonce burns, durable or incomplete `CommandPreparationAbandoned` reservations, closure-without-boundary or premature/duplicate boundary handling, and seal-without-readiness or readiness-without-exact-seal-receipt handling.
-- Magic Context is locally exercised by `transform-spine`, but its required-binary gate is not part of the current CI ship gate.
+- Current E2E CI builds the exact reviewed `ck-subc`, Broca, Synapse, and Magic Context binaries and acquires reviewed AFT, but it does not build the immutable k3s stack image or federation. It also does not yet exercise the explicit B2 crash-table rows for one-sided ingress body/reference reconciliation, durable or incomplete `CommandRejected` nonce burns, durable or incomplete `CommandPreparationAbandoned` reservations, closure-without-boundary or premature/duplicate boundary handling, and seal-without-readiness or readiness-without-exact-seal-receipt handling.
+- Magic Context's required-binary and `transform-spine` gate is part of E2E CI, but it is not the full production stack-image or authority-sidecar gate.
 - `Rig` owns only the daemon process, captures limited stderr in memory, stores its run under a temporary directory, and deletes that directory on stop.
 - Supervised module PIDs, process epochs, durable logs, cgroup state, and Kubernetes state are not exposed by reusable harness objects.
 - Existing client wrappers contain duplicated parsers and fixed timing assumptions that the chaos layer must not copy.
-- No current workflow uploads a complete failure specimen.
+- Local C03 failure specimens are prepared and uploaded, but no complete multi-universe or full-campaign specimen exists.
 - No current reviewed runtime policy, deterministic release-archive/approval verifier, measured manifests, external campaign authority, inventory-enrolled host-witness root/storage generations, CA/SPKI binding, admission-head freshness stream, phase admission/calibration, or split campaign/specimen finalizer exists.
 - No current durable effect-executor, symbolic-evidence compiler, closed role/profile/class NetworkPolicy compiler, allowed/forbidden connectivity prover, injection-cut receiver, or quarantine containment implementation exists.
 - Current `src/aimock-module.ts` and `src/aimock-server.ts` wrappers are stateless. Current `src/chaos/aimock.ts` is a local bare-process C03 prototype with a direct API and the six-terminal legacy vocabulary mapped only in section 5.5.1; it has no production signed-control authority, receiver attestation, executor term/fence join, independent freshness, k3s receiver enrollment, or structural production/local binary and schema split. These surfaces are non-promotable and do not satisfy the production contracts in sections 5.5, 10.3, 10.6, 10.10, or 10.12.
+- The fail-closed chaos-aimock Helm scaffold exists, but it remains blocked on real sidecar/Bun binaries, per-architecture seccomp, runc/Helm, and host-witness conformance; no production sidecar or listener is implemented.
 - Immutable source candidate `f75f6f3` is unintegrated and invalid against this corrected v3 native-journal, receipt, authority, death/replacement, abort, cap, clock, dispatch, corpus, and topology contract. It cannot be used for source cutover or listener admission.
 
 The design therefore makes no claim that current green tests cover any chaos row.
