@@ -41,10 +41,7 @@ function validateRecord(parsed: unknown, seq: bigint): JsonRecord {
   if (Object.hasOwn(record, "run_id")) canonicalText(record.run_id, `run_id at sequence ${seq}`, 1_024);
   if (Object.hasOwn(record, "reason")) canonicalText(record.reason, `reason at sequence ${seq}`, 256);
   if (type === "run_started") canonicalText(record.run_id, `run_id at sequence ${seq}`, 1_024);
-  if (type === "run_finished") {
-    canonicalText(record.run_id, `run_id at sequence ${seq}`, 1_024);
-    canonicalText(record.reason, `reason at sequence ${seq}`, 256);
-  }
+  if (type === "run_finished") canonicalText(record.reason, `reason at sequence ${seq}`, 256);
   return record;
 }
 
@@ -112,47 +109,58 @@ export function decodeRunnerWal(bytes: Buffer): DecodedWalRecord[] {
   return records;
 }
 
-function verifyLifecycle(records: DecodedWalRecord[], expected: RunnerWalLifecycle): { runId: string; finishReason?: string } {
+function verifySingleRunLifecycle(
+  records: DecodedWalRecord[],
+  expectedRunId: string,
+  expected: RunnerWalLifecycle,
+): { runId: string; finishReason?: string } {
   let runId: string | undefined;
   let finishReason: string | undefined;
   let started = false;
   let finished = false;
-  const observedRunIds = new Set<string>();
 
   for (const { seq, record } of records) {
     const recordRunId = Object.hasOwn(record, "run_id") ? (record.run_id as string) : undefined;
     if (record.type === "run_started") {
-      if (finished) throw new Error(`WAL has a post-finish lifecycle record at sequence ${seq}`);
-      if (started) throw new Error(`WAL has more than one run_started record`);
+      if (started) throw new Error("single-run WAL has more than one run_started record");
       runId = record.run_id as string;
       started = true;
-    } else if (record.type === "run_finished") {
+      if (runId !== expectedRunId) {
+        throw new Error(`single-run WAL started run ${runId} does not match expected run ${expectedRunId}`);
+      }
+      continue;
+    }
+
+    if (record.type === "run_finished") {
       if (finished) throw new Error(`WAL has a post-finish lifecycle record at sequence ${seq}`);
       if (!started || runId === undefined) throw new Error(`WAL run_finished precedes run_started at sequence ${seq}`);
-      if (record.run_id !== runId) {
-        throw new Error(`WAL run_finished ID ${String(record.run_id)} does not match started run ${runId}`);
-      }
       finishReason = record.reason as string;
       finished = true;
     }
 
     if (recordRunId !== undefined) {
-      observedRunIds.add(recordRunId);
-      if (observedRunIds.size > 1) {
-        throw new Error(`WAL mixes run IDs ${[...observedRunIds].join(" and ")} at sequence ${seq}`);
+      if (!started || runId === undefined) {
+        throw new Error(`WAL record with run_id precedes run_started at sequence ${seq}`);
+      }
+      if (recordRunId !== runId) {
+        throw new Error(`WAL record ID ${recordRunId} does not match active run ${runId} at sequence ${seq}`);
       }
     }
   }
 
-  if (!started || runId === undefined) throw new Error("WAL must contain exactly one run_started record with a run ID");
+  if (!started || runId === undefined) throw new Error("single-run WAL must contain exactly one run_started record with a run ID");
   if (expected === "active" && finished) throw new Error("active WAL must not contain run_finished");
   if (expected === "settled" && !finished) throw new Error("settled WAL must contain exactly one run_finished record for the started run");
   return { runId, finishReason };
 }
 
-export function summarizeRunnerWal(bytes: Buffer, expected: RunnerWalLifecycle = "settled"): JsonRecord {
+export function summarizeSingleRunWal(
+  bytes: Buffer,
+  expectedRunId: string,
+  expected: RunnerWalLifecycle = "settled",
+): JsonRecord {
   const records = decodeRunnerWal(bytes);
-  const lifecycle = verifyLifecycle(records, expected);
+  const lifecycle = verifySingleRunLifecycle(records, expectedRunId, expected);
   const recordTypes = records.map(({ record }) => record.type as string);
   const runStarted = records.filter(({ record }) => record.type === "run_started");
   const runFinished = records.filter(({ record }) => record.type === "run_finished");
@@ -180,6 +188,7 @@ export function summarizeRunnerWal(bytes: Buffer, expected: RunnerWalLifecycle =
     recordTypes,
     runStartedCount: runStarted.length,
     runFinishedCount: runFinished.length,
+    runId: lifecycle.runId,
     runIds: [lifecycle.runId],
     runFinishReasons: lifecycle.finishReason === undefined ? [] : [lifecycle.finishReason],
   };

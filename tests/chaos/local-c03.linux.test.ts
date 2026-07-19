@@ -29,7 +29,7 @@ import {
 } from "../../src/chaos/durable.js";
 import { ChaosEvidence } from "../../src/chaos/evidence.js";
 import { InjectionGuard } from "../../src/chaos/injection-guard.js";
-import { MAX_RUNNER_WAL_BYTES, summarizeRunnerWal } from "../../src/chaos/runner-wal.js";
+import { MAX_RUNNER_WAL_BYTES, summarizeSingleRunWal } from "../../src/chaos/runner-wal.js";
 import {
   freezeProcessTree,
   isTerminalProcessState,
@@ -205,10 +205,15 @@ async function snapshotWal(
   specimenRoot: string,
   journal: DurableJournal,
   walRoot: string,
+  expectedRunId: string,
   phase: "pre-fault" | "guard-cut" | "post-heal",
 ): Promise<JsonRecord> {
   const wal = await waitForWal(walRoot, 5_000);
   const bytes = readStableWalSnapshot(wal);
+  const summary = summarizeSingleRunWal(bytes, expectedRunId, phase === "post-heal" ? "settled" : "active");
+  if (summary.runId !== expectedRunId) {
+    throw new Error(`WAL snapshot run ID ${String(summary.runId)} does not match requested run ${expectedRunId}`);
+  }
   const destination = join(specimenRoot, "runtime", `wal-${phase}.bin`);
   writeDurableBytes(destination, bytes);
   const record = {
@@ -217,7 +222,7 @@ async function snapshotWal(
     path: relative(specimenRoot, destination),
     sha256: sha256(bytes),
     size: bytes.byteLength,
-    ...summarizeRunnerWal(bytes, phase === "post-heal" ? "settled" : "active"),
+    ...summary,
   };
   journal.append("WalSnapshot", record);
   return record;
@@ -624,7 +629,7 @@ describe.if(available)("local Linux chaos spike C03", () => {
       if (sessionStatus.state !== "active") throw new Error(`session status was not Active at gate: ${JSON.stringify(sessionStatus)}`);
       evidence.transition("GateObserved");
 
-      await snapshotWal(specimenRoot, walJournal, stateRoot, "pre-fault");
+      await snapshotWal(specimenRoot, walJournal, stateRoot, runId, "pre-fault");
       evidence.transition("PreFaultCaptured");
       evidence.transition("DurabilityBarrierAcknowledged");
       for (const handle of snapshotProcessGroup(rig.processGroupId!, knownProcesses.map((process) => process.handle))) {
@@ -652,7 +657,7 @@ describe.if(available)("local Linux chaos spike C03", () => {
           }
           const held = mock!.state(actionId, 0);
           if (held.state !== "Held") throw new Error(`aimock changed before cut: ${JSON.stringify(held)}`);
-          const guardWal = await snapshotWal(specimenRoot, walJournal, stateRoot, "guard-cut");
+          const guardWal = await snapshotWal(specimenRoot, walJournal, stateRoot, runId, "guard-cut");
           evidence.captureBoundary("workload-cut");
           evidence.captureBoundary("aimock-cut");
           return {
@@ -793,7 +798,7 @@ describe.if(available)("local Linux chaos spike C03", () => {
         "process",
         targetPostRecord,
       );
-      await snapshotWal(specimenRoot, walJournal, stateRoot, "post-heal");
+      await snapshotWal(specimenRoot, walJournal, stateRoot, runId, "post-heal");
 
       const toolResults = observed.events.filter((event) => event.event === "tool_result");
       expect(toolResults).toHaveLength(1);
