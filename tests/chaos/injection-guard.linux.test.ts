@@ -11,6 +11,7 @@ import {
   isTerminalProcessState,
   killFrozenTree,
   openProcessHandle,
+  readProcessIdentity,
   readProcessState,
   sameExecutableFileMetadata,
   signalHandle,
@@ -20,6 +21,7 @@ import {
   waitForStopped,
   type ExecutableFileMetadata,
   type ProcessHandle,
+  type ProcessIdentity,
 } from "../../src/chaos/linux-process.js";
 
 const roots: string[] = [];
@@ -75,6 +77,57 @@ async function killIfAlive(handle: ProcessHandle): Promise<void> {
     signalStoppedHandle(verifyStoppedProcess(handle), "SIGKILL");
   }
   await waitForDead(handle, 2_000);
+}
+
+function describeProcessIdentity(identity: ProcessIdentity): string {
+  return `pid=${identity.pid}/${identity.startTicks} executable=${identity.executable} sha256=${identity.executableSha256}`;
+}
+
+function describeLastObservedIdentity(identity: string, readError: string | undefined): string {
+  return readError === undefined ? identity : `${identity}; most recent identity read error: ${readError}`;
+}
+
+async function waitForChildExecutableSha256(pid: number, expectedDigest: string): Promise<ProcessIdentity> {
+  const timeoutMs = 2_000;
+  const deadline = Date.now() + timeoutMs;
+  let lastObservedIdentity = "none";
+  let lastIdentityReadError: string | undefined;
+  while (Date.now() < deadline) {
+    const state = readProcessState(pid);
+    if (!state) {
+      throw new Error(
+        `child ${pid} disappeared before executing SHA-256 ${expectedDigest}; last observed identity/digest: ${describeLastObservedIdentity(lastObservedIdentity, lastIdentityReadError)}`,
+      );
+    }
+    if (isTerminalProcessState(state)) {
+      throw new Error(
+        `child ${pid}/${state.startTicks} entered terminal state ${state.state} before executing SHA-256 ${expectedDigest}; last observed identity/digest: ${describeLastObservedIdentity(lastObservedIdentity, lastIdentityReadError)}`,
+      );
+    }
+    try {
+      const identity = readProcessIdentity(pid);
+      lastObservedIdentity = describeProcessIdentity(identity);
+      lastIdentityReadError = undefined;
+      if (identity.executableSha256 === expectedDigest) return identity;
+    } catch (error) {
+      lastIdentityReadError = error instanceof Error ? error.message : String(error);
+      const current = readProcessState(pid);
+      if (!current) {
+        throw new Error(
+          `child ${pid} disappeared before executing SHA-256 ${expectedDigest}; last observed identity/digest: ${describeLastObservedIdentity(lastObservedIdentity, lastIdentityReadError)}`,
+        );
+      }
+      if (isTerminalProcessState(current)) {
+        throw new Error(
+          `child ${pid}/${current.startTicks} entered terminal state ${current.state} before executing SHA-256 ${expectedDigest}; last observed identity/digest: ${describeLastObservedIdentity(lastObservedIdentity, lastIdentityReadError)}`,
+        );
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(
+    `child ${pid} did not execute SHA-256 ${expectedDigest} within ${timeoutMs}ms; last observed identity/digest: ${describeLastObservedIdentity(lastObservedIdentity, lastIdentityReadError)}`,
+  );
 }
 
 afterAll(() => {
@@ -193,6 +246,8 @@ describe.if(process.platform === "linux")("Linux InjectionGuard", () => {
       child.once("error", reject);
     });
     if (!child.pid) throw new Error("deleted executable fixture has no PID");
+    const observedIdentity = await waitForChildExecutableSha256(child.pid, expectedDigest);
+    expect(observedIdentity.executableSha256).toBe(expectedDigest);
     unlinkSync(executable);
     const handle = openProcessHandle(child.pid);
     children.push({ child, handle });
