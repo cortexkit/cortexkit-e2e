@@ -26,7 +26,7 @@ const EXPECTED_SOURCE_PINS = {
   "https://github.com/cortexkit/synapse": "5f58df48cdd7ccfecde3d0bb7a6288231dcf220e",
   "https://github.com/cortexkit/subc-federation": "9a3bff87c015ff08f09d090d759e0fe84a78a330",
   "https://github.com/cortexkit/commons": "16aed47fde0f12deac3340bd140fbbbe6fd3bd0d",
-  "https://github.com/cortexkit/magic-context": "4dc23a9101395ffc65b7a0432a391cefd3c2e1f1",
+  "https://github.com/cortexkit/magic-context": "a0da9ada094c360f9ab42a8afa320a1388b80566",
 } as const;
 const roots: string[] = [];
 

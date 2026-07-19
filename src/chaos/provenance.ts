@@ -42,7 +42,7 @@ export interface RuntimeArtifactPolicy {
   kind: "source-built-binary" | "released-binary" | "model";
   runtimeRelativePath: string;
   maxBytes: number;
-  probe: { argv: ["--version"]; timeoutMs: number } | null;
+  probe: { argv: ["--version"]; timeoutMs: number; expectedOutput: string } | null;
   join: Record<string, unknown>;
 }
 
@@ -954,10 +954,56 @@ function validateSourceLock(
   return byRepository;
 }
 
-function artifactJoin(entry: Record<string, unknown>): Record<string, unknown> { if (typeof entry.join === "object" && entry.join !== null) { const { probe: _probe, ...join } = entry.join as Record<string, unknown>; return join; } if (entry.kind === "source-built-binary") return Object.fromEntries(["sourceRepository", "commandSha256", "profile", "target", "compiler", "elfMachine"].map((key) => [key, entry[key]])); if (entry.kind === "released-binary") return { releaseUrl: entry.releaseUrl, releaseAssetSha256: entry.releaseAssetSha256 }; return { originUrl: entry.originUrl, originSha256: entry.originSha256, format: entry.format }; }
+function artifactJoin(entry: Record<string, unknown>): Record<string, unknown> {
+  if (typeof entry.join === "object" && entry.join !== null) {
+    const { probe: _probe, ...join } = entry.join as Record<string, unknown>;
+    return join;
+  }
+  if (entry.kind === "source-built-binary") {
+    return Object.fromEntries(
+      ["sourceRepository", "sourceHeadSha", "commandSha256", "profile", "target", "compiler", "elfMachine"].map((key) => [key, entry[key]]),
+    );
+  }
+  if (entry.kind === "released-binary") return { releaseUrl: entry.releaseUrl, releaseAssetSha256: entry.releaseAssetSha256 };
+  return { originUrl: entry.originUrl, originSha256: entry.originSha256, format: entry.format };
+}
 function verifyExactArtifactPolicy(entries: Array<Record<string, unknown>>, policy: RuntimeImagePolicy): void {
-  const declared = new Map(policy.runtimeArtifacts.map((artifact) => [artifact.id, artifact])); if (entries.length !== declared.size || new Set(entries.map((entry) => String(entry.id))).size !== entries.length) throw new Error("artifact set must have exact unique reviewed-policy coverage");
-  for (const entry of entries) { const reviewed = declared.get(String(entry.id)); if (reviewed === undefined || entry.kind !== reviewed.kind || entry.runtimeRelativePath !== reviewed.runtimeRelativePath || (entry.size !== undefined && Number(entry.size) > reviewed.maxBytes) || canonicalJson(artifactJoin(entry)) !== canonicalJson(reviewed.join) || canonicalJson((entry.probe ?? (entry.join as Record<string, unknown> | undefined)?.probe) === null || (entry.probe ?? (entry.join as Record<string, unknown> | undefined)?.probe) === undefined ? null : (({ measuredOutput: _measuredOutput, ...probe }) => probe)((entry.probe ?? (entry.join as Record<string, unknown>).probe) as Record<string, unknown>)) !== canonicalJson(reviewed.probe ?? null)) throw new Error(`artifact ${String(entry.id)} diverges from exact reviewed artifact policy`); }
+  const declared = new Map(policy.runtimeArtifacts.map((artifact) => [artifact.id, artifact]));
+  if (entries.length !== declared.size || new Set(entries.map((entry) => String(entry.id))).size !== entries.length) {
+    throw new Error("artifact set must have exact unique reviewed-policy coverage");
+  }
+
+  for (const entry of entries) {
+    const reviewed = declared.get(String(entry.id));
+    if (
+      reviewed === undefined
+      || entry.kind !== reviewed.kind
+      || entry.runtimeRelativePath !== reviewed.runtimeRelativePath
+      || (entry.size !== undefined && Number(entry.size) > reviewed.maxBytes)
+      || canonicalJson(artifactJoin(entry)) !== canonicalJson(reviewed.join)
+    ) {
+      throw new Error(`artifact ${String(entry.id)} diverges from exact reviewed artifact policy`);
+    }
+
+    const probeValue = entry.probe ?? (entry.join as Record<string, unknown> | undefined)?.probe;
+    const observedProbe = probeValue === null || probeValue === undefined
+      ? null
+      : (({ measuredOutput: _measuredOutput, ...probe }) => probe)(probeValue as Record<string, unknown>);
+    const reviewedProbe = reviewed.probe === null
+      ? null
+      : (({ expectedOutput: _expectedOutput, ...probe }) => probe)(reviewed.probe);
+    if (canonicalJson(observedProbe) !== canonicalJson(reviewedProbe)) {
+      throw new Error(`artifact ${String(entry.id)} diverges from exact reviewed artifact policy`);
+    }
+
+    if (
+      reviewed.probe !== null
+      && entry.probe !== undefined
+      && (entry.probe as Record<string, unknown>).measuredOutput !== reviewed.probe.expectedOutput
+    ) {
+      throw new Error(`artifact ${String(entry.id)} measured --version output diverges from reviewed artifact policy`);
+    }
+  }
 }
 
 export function compileArtifactManifest(value: unknown, policyBytes: Uint8Array, sourceLockBytes: Uint8Array, brocaProvenanceBytes: Uint8Array, sandboxProbeResults: ReadonlyMap<string, VerifiedSandboxProbeResult>, stagingRoot = process.cwd()): ArtifactManifest {
@@ -996,10 +1042,11 @@ export function compileArtifactManifest(value: unknown, policyBytes: Uint8Array,
       if (declared.probe === null || canonicalJson((measurement.join.probe as Record<string, unknown> | undefined)?.argv) !== canonicalJson(["--version"])) throw new Error(`binary ${measurement.id} must use the reviewed exact --version probe`);
       const elfMachine = inspection.elfMachine; if (String(declaredJoin.elfMachine) !== elfMachine) throw new Error(`artifact ${measurement.id} ELF machine does not match reviewed policy`);
       const probeToken = sandboxProbeResults.get(measurement.id); const probe = probeToken === undefined ? undefined : verifiedSandboxProbes.get(probeToken); if (probe === undefined || probe.artifactId !== measurement.id || probe.artifactSha256 !== digest || canonicalJson(probe.argv) !== canonicalJson(["--version"])) throw new Error(`artifact ${measurement.id} requires protected sandbox probe authority`); const measuredOutput = probe.output;
+      if (measuredOutput !== declared.probe.expectedOutput) throw new Error(`artifact ${measurement.id} measured --version output diverges from reviewed artifact policy`);
       if (measurement.kind === "source-built-binary") {
         const sourceRepository = String(declaredJoin.sourceRepository);
         const source = sourceRepositories.get(sourceRepository);
-        if (source === undefined) throw new Error(`source-built artifact ${measurement.id} repository is absent from source lock`);
+        if (source === undefined || source.headSha !== declaredJoin.sourceHeadSha) throw new Error(`source-built artifact ${measurement.id} source head does not match reviewed probe policy`);
         artifacts.push({ ...base, ...declaredJoin, sourceHeadSha: source.headSha, probe: { argv: ["--version"], timeoutMs: declared.probe.timeoutMs, measuredOutput } });
       } else {
         if (digest !== declaredJoin.releaseAssetSha256) throw new Error(`released artifact ${measurement.id} bytes do not match reviewed release asset`);

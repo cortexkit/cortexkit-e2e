@@ -58,15 +58,31 @@ function jsonBytes(value: unknown): Buffer { return Buffer.from(`${JSON.stringif
 function signingKey() { return createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from(SEED, "hex")]), format: "der", type: "pkcs8" }); }
 
 const BROCA_OUTPUTS = { "ck-broca": "ck-broca 0.3.0", "broca-run": "broca-run 0.3.0", "broca-session": "broca-session 0.3.0" } as const;
-const brocaPolicyArtifacts: RuntimeImagePolicy["runtimeArtifacts"] = Object.keys(BROCA_OUTPUTS).map((id, index) => ({
-  id,
-  kind: "source-built-binary",
-  runtimeRelativePath: `bin/${id}`,
-  maxBytes: 16 * 1024 * 1024,
-  probe: { argv: ["--version"], timeoutMs: 2000 },
-  join: { sourceRepository: "https://github.com/cortexkit/broca", commandSha256: String(index + 3).repeat(64), profile: "release", target: "x86_64-unknown-linux-gnu", compiler: "rustc 1.96.0", elfMachine: "x86-64" },
-}));
-function runtimePolicy(runtimeArtifacts: RuntimeImagePolicy["runtimeArtifacts"] = [...brocaPolicyArtifacts, {
+const SOURCE_BUILT_OUTPUTS = { ...BROCA_OUTPUTS, "ck-mc": "ck-mc 0.1.0" } as const;
+const SOURCE_BUILT_REPOSITORIES = {
+  "ck-broca": "https://github.com/cortexkit/broca",
+  "broca-run": "https://github.com/cortexkit/broca",
+  "broca-session": "https://github.com/cortexkit/broca",
+  "ck-mc": "https://github.com/cortexkit/magic-context",
+} as const satisfies Record<keyof typeof SOURCE_BUILT_OUTPUTS, string>;
+
+function sourceBuiltPolicyArtifacts(): RuntimeImagePolicy["runtimeArtifacts"] {
+  return Object.entries(SOURCE_BUILT_OUTPUTS).map(([id, expectedOutput], index) => {
+    const sourceRepository = SOURCE_BUILT_REPOSITORIES[id as keyof typeof SOURCE_BUILT_REPOSITORIES];
+    const source = SOURCE_PROVENANCE.repositories.find((pin) => pin.repository === sourceRepository);
+    if (source === undefined) throw new Error(`missing source pin for ${id}`);
+    return {
+      id,
+      kind: "source-built-binary",
+      runtimeRelativePath: `bin/${id}`,
+      maxBytes: 16 * 1024 * 1024,
+      probe: { argv: ["--version"], timeoutMs: 2000, expectedOutput },
+      join: { sourceRepository, sourceHeadSha: source.headSha, commandSha256: String(index + 3).repeat(64), profile: "release", target: "x86_64-unknown-linux-gnu", compiler: "rustc 1.96.0", elfMachine: "x86-64" },
+    };
+  });
+}
+
+function runtimePolicy(runtimeArtifacts: RuntimeImagePolicy["runtimeArtifacts"] = [...sourceBuiltPolicyArtifacts(), {
   id: "fixture-model", kind: "model", runtimeRelativePath: "models/fixture.onnx", maxBytes: 1024 * 1024, probe: null,
   join: { originUrl: "https://models.example/fixture.onnx", originSha256: sha256(CONTENT.model), format: "onnx" },
 }]): RuntimeImagePolicy {
@@ -90,7 +106,7 @@ function artifactManifest(policyBytes: Uint8Array, policy: RuntimeImagePolicy, s
   const artifacts = policy.runtimeArtifacts.map((declared, index) => {
     if (declared.kind === "model") return { id: declared.id, kind: declared.kind, runtimeRelativePath: declared.runtimeRelativePath, sha256: sha256(CONTENT.model), size: CONTENT.model.byteLength, mode: 0o444, ...declared.join };
     const digest = String(index + 3).repeat(64);
-    return { id: declared.id, kind: declared.kind, runtimeRelativePath: declared.runtimeRelativePath, sha256: digest, size: 100 + index, mode: 0o755, ...declared.join, sourceHeadSha: "5595cb4916838f60d6d5aabf1320f71097c0e801", probe: { argv: ["--version"], timeoutMs: declared.probe!.timeoutMs, measuredOutput: BROCA_OUTPUTS[declared.id as keyof typeof BROCA_OUTPUTS] } };
+    return { id: declared.id, kind: declared.kind, runtimeRelativePath: declared.runtimeRelativePath, sha256: digest, size: 100 + index, mode: 0o755, ...declared.join, sourceHeadSha: declared.join.sourceHeadSha, probe: { argv: ["--version"], timeoutMs: declared.probe!.timeoutMs, measuredOutput: declared.probe!.expectedOutput } };
   }).sort((left, right) => left.id.localeCompare(right.id));
   return { schemaVersion: "chaos.artifact-manifest/v1", runtimeImagePolicySha256: sha256(policyBytes), sourceLockSha256: sha256(sourceLockBytes), recipeSha256: policy.recipeSha256, platform: "linux/amd64", releaseBuildInputs: Object.fromEntries(Object.keys(BROCA_OUTPUTS).map((id) => [`${id}.sha256`, { artifactId: id, sha256: (artifacts.find((artifact) => artifact.id === id) as Record<string, unknown>).sha256 }])), artifacts };
 }
@@ -234,9 +250,14 @@ describe("acyclic release authority", () => {
     const missingMaxBytes = structuredClone(runtimePolicy()) as unknown as { runtimeArtifacts: Array<Record<string, unknown>> }; delete missingMaxBytes.runtimeArtifacts[0]!.maxBytes; expect(() => validateVersionedDocument(missingMaxBytes, "chaos.runtime-image-policy/v1")).toThrow("maxBytes");
   });
 
-  test("enforces every Broca measured output and release build-input digest binding", async () => {
+  test("enforces every source-built measured output and Broca release build-input digest binding", async () => {
     const base = fixture();
-    for (const id of Object.keys(BROCA_OUTPUTS)) {
+    const magicContextSource = SOURCE_PROVENANCE.repositories.find((pin) => pin.repository === "https://github.com/cortexkit/magic-context")!;
+    const magicContextPolicy = base.policy.runtimeArtifacts.find((artifact) => artifact.id === "ck-mc")!;
+    expect(magicContextPolicy.probe).toEqual({ argv: ["--version"], timeoutMs: 2000, expectedOutput: "ck-mc 0.1.0" });
+    expect(magicContextPolicy.join).toMatchObject({ sourceRepository: magicContextSource.repository, sourceHeadSha: magicContextSource.headSha });
+
+    for (const id of Object.keys(SOURCE_BUILT_OUTPUTS)) {
       const manifest = JSON.parse(base.artifactBytes.toString()) as Record<string, unknown>;
       const artifact = (manifest.artifacts as Array<Record<string, unknown>>).find((candidate) => candidate.id === id)!;
       (artifact.probe as Record<string, unknown>).measuredOutput = `${id} 9.9.9`;
@@ -244,6 +265,14 @@ describe("acyclic release authority", () => {
       const verified = await retrieve(changed);
       expect(() => verifyReleaseManifest(verified, changed.policy), id).toThrow("measured --version output");
     }
+    const oldMagicContextHead = "4dc23a9101395ffc65b7a0432a391cefd3c2e1f1";
+    const oldMagicContextManifest = JSON.parse(base.artifactBytes.toString()) as Record<string, unknown>;
+    const oldMagicContextArtifact = (oldMagicContextManifest.artifacts as Array<Record<string, unknown>>).find((candidate) => candidate.id === "ck-mc")!;
+    oldMagicContextArtifact.sourceHeadSha = oldMagicContextHead;
+    const oldMagicContext = fixture({ [base.policy.archiveMembers.artifacts]: jsonBytes(oldMagicContextManifest) });
+    const oldMagicContextVerified = await retrieve(oldMagicContext);
+    expect(() => verifyReleaseManifest(oldMagicContextVerified, oldMagicContext.policy)).toThrow("exact reviewed artifact policy");
+
     for (const input of ["ck-broca.sha256", "broca-run.sha256", "broca-session.sha256"]) {
       const manifest = JSON.parse(base.artifactBytes.toString()) as Record<string, unknown>;
       ((manifest.releaseBuildInputs as Record<string, Record<string, unknown>>)[input]!).sha256 = "f".repeat(64);
@@ -273,8 +302,8 @@ describe("artifact compiler and campaign admission", () => {
 
   test("derives source-lock digest/head from exact validated bytes and rejects unjoined claims", async () => {
     const directory = temporaryRoot(); const binary = join(directory, "fixture"); const elf = Buffer.alloc(120); elf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0], 0); elf.writeUInt16LE(2, 16); elf.writeUInt16LE(0x3e, 18); elf.writeUInt32LE(1, 20); elf.writeBigUInt64LE(64n, 32); elf.writeUInt16LE(64, 52); elf.writeUInt16LE(56, 54); elf.writeUInt16LE(1, 56); elf.writeUInt32LE(1, 64); elf.writeUInt32LE(5, 68); elf.writeBigUInt64LE(0n, 72); elf.writeBigUInt64LE(0x400000n, 80); elf.writeBigUInt64LE(120n, 96); elf.writeBigUInt64LE(120n, 104); elf.writeBigUInt64LE(4096n, 112); writeFileSync(binary, elf); chmodSync(binary, 0o755);
-    const joinPolicy = { sourceRepository: "https://github.com/cortexkit/broca", commandSha256: HASH, profile: "release", target: "x86_64-unknown-linux-gnu", compiler: "rustc 1.96.0", elfMachine: "x86-64" };
-    const policy = runtimePolicy([{ id: "fixture", kind: "source-built-binary", runtimeRelativePath: "fixture", maxBytes: 64 * 1024 * 1024, probe: { argv: ["--version"], timeoutMs: 2000 }, join: joinPolicy }]); const policyBytes = jsonBytes(policy);
+    const joinPolicy = { sourceRepository: "https://github.com/cortexkit/broca", sourceHeadSha: SOURCE_PROVENANCE.repositories.find((pin) => pin.repository === "https://github.com/cortexkit/broca")!.headSha, commandSha256: HASH, profile: "release", target: "x86_64-unknown-linux-gnu", compiler: "rustc 1.96.0", elfMachine: "x86-64" };
+    const policy = runtimePolicy([{ id: "fixture", kind: "source-built-binary", runtimeRelativePath: "fixture", maxBytes: 64 * 1024 * 1024, probe: { argv: ["--version"], timeoutMs: 2000, expectedOutput: "fixture 0.1.0" }, join: joinPolicy }]); const policyBytes = jsonBytes(policy);
     const checkoutBytes = jsonBytes({ schemaVersion: "chaos.checkout-record/v1", checkouts: policy.sourceRepositories.map((source, index) => ({ sourceRepository: source.repository, expectedGitSha: source.kind === "harness-self" ? HEAD : source.headSha, observedGitSha: source.kind === "harness-self" ? HEAD : source.headSha, originUrl: source.repository, headTreeSha: "c".repeat(40), detachedHead: true, cleanTrackedAndUntracked: true, recursiveSubmodulesClean: true, checkoutPath: source.repository === joinPolicy.sourceRepository ? directory : `/tmp/source-${index}`, ...(source.kind === "dependency" && source.tag !== undefined ? { declaredTag: source.tag, observedTagCommitSha: source.headSha } : {}) })) }); const lockBytes = jsonBytes(sourceLock(policyBytes, policy, checkoutBytes));
     const measurements = { schemaVersion: "chaos.artifact-measurements/v1", runtimeImagePolicySha256: sha256(policyBytes), recipeSha256: policy.recipeSha256, platform: "linux/amd64", artifacts: [{ id: "fixture", kind: "source-built-binary", stagingPath: binary, runtimeRelativePath: "fixture", mode: 0o755, join: { ...joinPolicy, probe: { argv: ["--version"], timeoutMs: 2000 } } }] };
     expect(() => compileArtifactManifest(measurements, policyBytes, lockBytes, BROCA_BYTES, new Map(), directory)).toThrow("protected sandbox probe authority");

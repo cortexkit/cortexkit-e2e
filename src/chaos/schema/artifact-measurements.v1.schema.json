@@ -18,7 +18,7 @@
           "mode": { "type": "integer", "minimum": 0, "maximum": 511 },
           "join": {
             "oneOf": [
-              { "type": "object", "additionalProperties": false, "required": ["sourceRepository", "commandSha256", "profile", "target", "compiler", "elfMachine", "probe"], "properties": { "sourceRepository": { "type": "string", "pattern": "^https://" }, "commandSha256": { "$ref": "#/definitions/sha256" }, "profile": { "type": "string", "minLength": 1 }, "target": { "type": "string", "minLength": 1 }, "compiler": { "type": "string", "minLength": 1 }, "elfMachine": { "const": "x86-64" }, "probe": { "$ref": "#/definitions/probe" } } },
+              { "type": "object", "additionalProperties": false, "required": ["sourceRepository", "sourceHeadSha", "commandSha256", "profile", "target", "compiler", "elfMachine", "probe"], "properties": { "sourceRepository": { "type": "string", "pattern": "^https://" }, "sourceHeadSha": { "$ref": "#/definitions/gitSha" }, "commandSha256": { "$ref": "#/definitions/sha256" }, "profile": { "type": "string", "minLength": 1 }, "target": { "type": "string", "minLength": 1 }, "compiler": { "type": "string", "minLength": 1 }, "elfMachine": { "const": "x86-64" }, "probe": { "$ref": "#/definitions/probe" } } },
               { "type": "object", "additionalProperties": false, "required": ["releaseAssetId", "releaseAssetUrl", "releaseAssetSha256", "target", "elfMachine", "probe"], "properties": { "releaseAssetId": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }, "releaseAssetUrl": { "type": "string", "pattern": "^https://" }, "releaseAssetSha256": { "$ref": "#/definitions/sha256" }, "target": { "type": "string", "minLength": 1 }, "elfMachine": { "const": "x86-64" }, "probe": { "$ref": "#/definitions/probe" } } },
               { "type": "object", "additionalProperties": false, "required": ["originUrl", "originSha256", "format"], "properties": { "originUrl": { "type": "string", "pattern": "^https://" }, "originSha256": { "$ref": "#/definitions/sha256" }, "format": { "enum": ["onnx", "gguf", "tokenizer-json"] } } }
             ]
@@ -29,6 +29,7 @@
   },
   "definitions": {
     "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "gitSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
     "probe": { "type": "object", "additionalProperties": false, "required": ["argv", "timeoutMs"], "properties": { "argv": { "const": ["--version"] }, "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 60000 } } }
   }
 }

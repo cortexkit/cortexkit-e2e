@@ -96,7 +96,7 @@ jobs:
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: cortexkit/magic-context
-          ref: 4dc23a9101395ffc65b7a0432a391cefd3c2e1f1
+          ref: a0da9ada094c360f9ab42a8afa320a1388b80566
           path: magic-context
           persist-credentials: false
 
