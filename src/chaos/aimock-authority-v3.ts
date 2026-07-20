@@ -1,6 +1,7 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 import {
   CHAOS_AIMOCK_V3_ENCODED_FIELDS,
+  CHAOS_AIMOCK_V3_RECOVERY_SEMANTIC_CLASSIFICATIONS,
   CHAOS_AIMOCK_V3_SCHEMA_CAPS,
   CHAOS_AIMOCK_V3_SCHEMA_FILES,
   type ChaosAimockV3SchemaVersion,
@@ -603,6 +604,15 @@ function directEffectRecipes(
   );
 }
 
+function recoveryPredecessorClass(kind: string): string {
+  const classification = CHAOS_AIMOCK_V3_RECOVERY_SEMANTIC_CLASSIFICATIONS.find(
+    (entry) => entry.kind === kind,
+  );
+  if (classification === undefined)
+    throw new Error(`missing generated recovery semantic classification for ${kind}`);
+  return classification.predecessorClass;
+}
+
 function validateHistoricalReconciliation(
   object: Record<string, unknown>,
 ): void {
@@ -761,13 +771,6 @@ function validateHistoricalReconciliation(
 function validateRecoveryPlan(object: Record<string, unknown>): void {
   const seen = new Map<string, readonly [string, string]>();
   const consumedProducers = new Set<string>();
-  const observedJournalKinds = new Set([
-    "CompletePreparedT1",
-    "TerminalizePreDeliveryEpisode",
-    "TerminalizeAuthorizedAbortCrash",
-    "TerminalizeDeliveryAmbiguous",
-    "AppendEpisodeBoundary",
-  ]);
   for (const element of object.orderedIntents as Array<
     Record<string, unknown>
   >) {
@@ -811,19 +814,26 @@ function validateRecoveryPlan(object: Record<string, unknown>): void {
     const prior = element.expectedPriorReceipt;
     const head = element.expectedHead;
     const recipeEffect = recipes.length === 1;
-    const dependentKind =
-      kind === "RepairCommandCommittedT2" ||
-      kind === "RepairAttestationStoredT3";
-    const existingNonce =
-      (kind === "ReconcileRejectedNonceBurn" ||
-        kind === "ReconcileAbandonedNonceReservation") &&
-      target.auditReceipt !== null &&
-      !recipeEffect;
-
-    if (recipeEffect) {
+    const predecessorClass = recoveryPredecessorClass(kind);
+    if (predecessorClass === "RequiredSameAuditRecipe") {
+      if (!recipeEffect)
+        throw new Error("required same-audit recipe is absent");
       if (dependency !== null || prior !== null || head !== null)
         throw new Error("same-audit recipe generic predecessor matrix drift");
-    } else if (dependentKind) {
+    } else if (predecessorClass === "OptionalSameAuditOrNonJournal") {
+      if (dependency !== null || prior !== null || head !== null)
+        throw new Error("optional same-audit/non-journal predecessor matrix drift");
+    } else if (predecessorClass === "OptionalSameAuditOrObservedAudit") {
+      const existing = target.auditReceipt !== null;
+      if (existing === recipeEffect)
+        throw new Error("optional same-audit/existing audit xor drift");
+      if (
+        recipeEffect
+          ? dependency !== null || prior !== null || head !== null
+          : dependency !== null || prior === null || head === null
+      )
+        throw new Error("optional same-audit/existing audit predecessor matrix drift");
+    } else if (predecessorClass === "CopyOnlyObservedOrDependent") {
       const historical = target.historicalAppendExpectation !== null;
       const planned = target.dependentAppendExpectation !== null;
       if (historical === planned)
@@ -834,11 +844,15 @@ function validateRecoveryPlan(object: Record<string, unknown>): void {
           : dependency === null || prior !== null || head !== null
       )
         throw new Error("copy-only predecessor matrix drift");
-    } else if (observedJournalKinds.has(kind) || existingNonce) {
+    } else if (predecessorClass === "ObservedJournal") {
       if (dependency !== null || prior === null || head === null)
         throw new Error("observed journal predecessor matrix drift");
-    } else if (dependency !== null || prior !== null || head !== null)
-      throw new Error("non-journal recovery predecessor matrix drift");
+    } else if (predecessorClass === "NonJournal") {
+      if (dependency !== null || prior !== null || head !== null)
+        throw new Error("non-journal recovery predecessor matrix drift");
+    } else {
+      throw new Error(`unknown generated recovery predecessor class ${predecessorClass}`);
+    }
 
     if (dependency !== null) {
       const producerId = String(dependency.producerRepairId);
@@ -880,6 +894,7 @@ function validateRepairIntent(object: Record<string, unknown>): void {
   const targetRecipes = directEffectRecipes(target);
   const operationRecipes = directEffectRecipes(operation);
   if (
+    targetRecipes.length > 1 ||
     targetRecipes.length !== operationRecipes.length ||
     targetRecipes.some(
       (recipe, index) => !sameCanonical(recipe, operationRecipes[index]),
@@ -895,13 +910,53 @@ function validateRepairIntent(object: Record<string, unknown>): void {
     )
       throw new Error("effect recipe current intent predecessor mismatch");
   }
+
+  const predecessorClass = recoveryPredecessorClass(String(object.kind));
+  const recipeEffect = targetRecipes.length === 1;
+  const dependency = object.plannedDependency;
+  const prior = object.expectedPriorReceipt;
+  const head = object.expectedHead;
+  if (predecessorClass === "RequiredSameAuditRecipe" && !recipeEffect)
+    throw new Error("required same-audit recipe is absent");
+  if (predecessorClass === "OptionalSameAuditOrObservedAudit") {
+    const existing = target.auditReceipt !== null;
+    if (existing === recipeEffect)
+      throw new Error("optional same-audit/existing audit xor drift");
+  }
   if (
-    targetRecipes.length === 1 &&
-    (object.expectedPriorReceipt !== null ||
-      object.plannedDependency !== null ||
-      object.expectedHead !== null)
+    recipeEffect &&
+    (prior !== null || dependency !== null || head !== null)
   )
     throw new Error("same-audit intent generic predecessor matrix drift");
+  if (
+    (predecessorClass === "NonJournal" ||
+      predecessorClass === "OptionalSameAuditOrNonJournal") &&
+    (prior !== null || dependency !== null || head !== null)
+  )
+    throw new Error("non-journal intent predecessor matrix drift");
+  if (
+    predecessorClass === "ObservedJournal" &&
+    (dependency !== null || prior === null || head === null)
+  )
+    throw new Error("observed journal intent predecessor matrix drift");
+  if (
+    predecessorClass === "OptionalSameAuditOrObservedAudit" &&
+    !recipeEffect &&
+    (dependency !== null || prior === null || head === null)
+  )
+    throw new Error("existing audit intent predecessor matrix drift");
+  if (predecessorClass === "CopyOnlyObservedOrDependent") {
+    const historical = target.historicalAppendExpectation !== null;
+    const planned = target.dependentAppendExpectation !== null;
+    if (historical === planned)
+      throw new Error("copy-only observed/dependent target xor drift");
+    if (
+      historical
+        ? dependency !== null || prior === null || head === null
+        : dependency === null || prior !== null || head !== null
+    )
+      throw new Error("copy-only predecessor matrix drift");
+  }
 }
 
 function schemaSemantics(

@@ -172,6 +172,76 @@ export const CHAOS_AIMOCK_V3_RECOVERY_KINDS = [
   "ReconcileIncompleteRecoveryArtifact",
   "ReconcileAuthorityPrerequisite"
 ] as const;
+export const CHAOS_AIMOCK_V3_RECOVERY_SEMANTIC_CLASSIFICATIONS = [
+  {
+    "kind": "ReconcileOrphanTemporary",
+    "predecessorClass": "NonJournal"
+  },
+  {
+    "kind": "RetainUnreferencedT0",
+    "predecessorClass": "NonJournal"
+  },
+  {
+    "kind": "CompletePreparedT1",
+    "predecessorClass": "ObservedJournal"
+  },
+  {
+    "kind": "AbandonPreparedCommand",
+    "predecessorClass": "RequiredSameAuditRecipe"
+  },
+  {
+    "kind": "RepairCommandCommittedT2",
+    "predecessorClass": "CopyOnlyObservedOrDependent"
+  },
+  {
+    "kind": "RepairAttestationStoredT3",
+    "predecessorClass": "CopyOnlyObservedOrDependent"
+  },
+  {
+    "kind": "TerminalizePreDeliveryEpisode",
+    "predecessorClass": "ObservedJournal"
+  },
+  {
+    "kind": "TerminalizeAuthorizedAbortCrash",
+    "predecessorClass": "ObservedJournal"
+  },
+  {
+    "kind": "TerminalizeDeliveryAmbiguous",
+    "predecessorClass": "ObservedJournal"
+  },
+  {
+    "kind": "CloseHandlerAttempt",
+    "predecessorClass": "RequiredSameAuditRecipe"
+  },
+  {
+    "kind": "AppendEpisodeBoundary",
+    "predecessorClass": "ObservedJournal"
+  },
+  {
+    "kind": "ReconcileIngressBody",
+    "predecessorClass": "NonJournal"
+  },
+  {
+    "kind": "ReconcileIngressAuditReference",
+    "predecessorClass": "OptionalSameAuditOrNonJournal"
+  },
+  {
+    "kind": "ReconcileRejectedNonceBurn",
+    "predecessorClass": "OptionalSameAuditOrObservedAudit"
+  },
+  {
+    "kind": "ReconcileAbandonedNonceReservation",
+    "predecessorClass": "OptionalSameAuditOrObservedAudit"
+  },
+  {
+    "kind": "ReconcileIncompleteRecoveryArtifact",
+    "predecessorClass": "RequiredSameAuditRecipe"
+  },
+  {
+    "kind": "ReconcileAuthorityPrerequisite",
+    "predecessorClass": "NonJournal"
+  }
+] as const;
 export const CHAOS_AIMOCK_V3_SAME_AUDIT_RECOVERY_MODES = [
   {
     "kind": "AbandonPreparedCommand",

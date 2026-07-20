@@ -28,6 +28,16 @@ fn domain_digest(domain: &str, value: &Value) -> String {
     preimage.extend_from_slice(&bytes);
     digest(&preimage)
 }
+fn domain_digest_u64(domain: &str, value: &Value) -> String {
+    let bytes = canonical(value);
+    let mut preimage = Vec::new();
+    preimage.extend_from_slice(domain.as_bytes());
+    preimage.push(0);
+    preimage.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+    preimage.extend_from_slice(&bytes);
+    digest(&preimage)
+}
+
 fn canonical(value: &Value) -> Vec<u8> {
     chaos_wire::aimock_v3::canonicalize_v3_value_for_testing(value)
 }
@@ -452,6 +462,88 @@ fn bind_prior_episode_receipts_for_test(value: &mut Value) {
 fn schema_root(schema: V3Schema) -> Value {
     catalog()["schemas"][schema.version()]["schema"].clone()
 }
+fn receipt_head(receipt: &Value) -> Value {
+    json!({
+        "schemaVersion": "chaos.aimock-journal-head-binding/v1",
+        "tag": "JournalHeadBinding",
+        "journalId": receipt["journalId"],
+        "fileIdentity": receipt["fileIdentity"],
+        "sequence": receipt["sequence"],
+        "endOffset": receipt["endOffset"],
+        "headDigest": receipt["headDigest"],
+    })
+}
+
+fn historical_plan_only_value() -> Value {
+    let root = schema_root(V3Schema::HistoricalRecoveryReconciled);
+    let mut value = sample(&root, &root, "historical-plan-only");
+    fix_semantics(&mut value);
+    value["historicalRecoveryPlanReceipt"]["journalId"] =
+        Value::String(AUDIT_JOURNAL_ID.to_owned());
+    value["historicalArtifactReceipt"] = value["historicalRecoveryPlanReceipt"].clone();
+    value["historicalAuditHead"] = receipt_head(&value["historicalArtifactReceipt"]);
+    value["historicalIntendedDispositionSha256"] = Value::String(domain_digest_u64(
+        "cortexkit-chaos-historical-intended-disposition/v1",
+        &value["historicalIntendedDisposition"],
+    ));
+    value["replayEvidence"]["historicalPlanId"] = value["historicalPlanId"].clone();
+    value["replayEvidence"]["historicalRepairId"] = value["historicalRepairId"].clone();
+    value["replayEvidence"]["historicalArtifactReceipt"] =
+        value["historicalArtifactReceipt"].clone();
+    value["replayEvidence"]["auditSuffixReceipts"] = json!([]);
+    value["replayEvidence"]["matchingIntentReceipt"] = Value::Null;
+    value
+}
+
+fn schema_contains_effect_recipe(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(schema_contains_effect_recipe),
+        Value::Object(object) => {
+            if object
+                .get("properties")
+                .and_then(Value::as_object)
+                .and_then(|properties| properties.get("tag"))
+                .and_then(|tag| tag.get("const"))
+                .and_then(Value::as_str)
+                == Some("EffectAuditAppendRecipe")
+            {
+                return true;
+            }
+            object.values().any(schema_contains_effect_recipe)
+        }
+        _ => false,
+    }
+}
+
+fn recovery_recipe_modes(root: &Value, union_name: &str) -> BTreeSet<String> {
+    let mut modes = BTreeSet::new();
+    for branch in root["$defs"][union_name]["oneOf"]
+        .as_array()
+        .expect("recovery union")
+    {
+        let arm = branch
+            .get("$ref")
+            .and_then(Value::as_str)
+            .map(|reference| resolve(root, reference))
+            .unwrap_or(branch);
+        let properties = arm["properties"].as_object().expect("arm properties");
+        let kind = properties["kind"]["const"].as_str().expect("arm kind");
+        for (field, property) in properties {
+            if property.get("$ref").is_some() || !schema_contains_effect_recipe(property) {
+                continue;
+            }
+            let optional = property["anyOf"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["type"] == "null"));
+            modes.insert(format!(
+                "{kind}:{field}:{}",
+                if optional { "optional" } else { "required" }
+            ));
+        }
+    }
+    modes
+}
+
 fn temp_path(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
         "{label}-{}-{}",
@@ -571,14 +663,373 @@ fn generated_recovery_kind_registry_has_one_canonical_order_everywhere() {
     );
     let items = generated.as_array().expect("generated recovery kind array");
     assert_eq!(items.len(), 17);
+    let kind_set = items
+        .iter()
+        .map(|item| item.as_str().expect("recovery kind string"))
+        .collect::<BTreeSet<_>>();
     assert_eq!(
-        items
-            .iter()
-            .map(|item| item.as_str().expect("recovery kind string"))
-            .collect::<BTreeSet<_>>()
-            .len(),
+        kind_set.len(),
         items.len(),
         "generated recovery kind registry contains duplicates"
+    );
+
+    let classifications = catalog["recoverySemanticClassifications"]
+        .as_array()
+        .expect("generated recovery semantic classifications");
+    assert_eq!(classifications.len(), items.len());
+    assert_eq!(
+        classifications
+            .iter()
+            .map(|entry| entry["kind"].as_str().expect("classification kind"))
+            .collect::<Vec<_>>(),
+        items
+            .iter()
+            .map(|item| item.as_str().unwrap())
+            .collect::<Vec<_>>()
+    );
+    let allowed_classes = BTreeSet::from([
+        "NonJournal",
+        "ObservedJournal",
+        "CopyOnlyObservedOrDependent",
+        "RequiredSameAuditRecipe",
+        "OptionalSameAuditOrNonJournal",
+        "OptionalSameAuditOrObservedAudit",
+    ]);
+    assert!(classifications.iter().all(|entry| {
+        allowed_classes.contains(
+            entry["predecessorClass"]
+                .as_str()
+                .expect("predecessor class"),
+        )
+    }));
+
+    let catalog_modes = catalog["sameAuditRecoveryModes"]
+        .as_array()
+        .expect("generated same-audit modes")
+        .iter()
+        .map(|mode| {
+            format!(
+                "{}:{}:{}",
+                mode["kind"].as_str().expect("mode kind"),
+                mode["recipeField"].as_str().expect("mode field"),
+                if mode["optional"].as_bool().expect("mode optional") {
+                    "optional"
+                } else {
+                    "required"
+                }
+            )
+        })
+        .collect::<BTreeSet<_>>();
+    let target_modes = recovery_recipe_modes(&plan, "RecoveryTarget");
+    let operation_modes = recovery_recipe_modes(&intent, "RecoveryOperation");
+    assert_eq!(catalog_modes, target_modes);
+    assert_eq!(catalog_modes, operation_modes);
+}
+
+#[test]
+fn every_generated_recovery_vector_executes_the_rust_parity_validator() {
+    let corpus: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/chaos-wire/aimock-authority.v3.normalized.json"
+    ))
+    .expect("normalized corpus");
+    let mut executed = 0;
+    for fixed in corpus["fixedNonKernelInputs"]
+        .as_array()
+        .expect("fixed inputs")
+    {
+        let name = fixed["inputName"].as_str().expect("fixed input name");
+        if !name.starts_with("recovery-vector-") {
+            continue;
+        }
+        let vector_bytes = BASE64
+            .decode(fixed["exactBytes"]["bytesBase64"].as_str().unwrap())
+            .expect("vector bytes");
+        let vector: Value = serde_json::from_slice(&vector_bytes).expect("recovery vector");
+        let artifact = BASE64
+            .decode(vector["parityArtifact"]["bytesBase64"].as_str().unwrap())
+            .expect("parity artifact bytes");
+        let schema = V3Schema::from_version(vector["paritySchemaVersion"].as_str().unwrap())
+            .expect("parity schema");
+        let result = parse_v3_artifact_for_parity(&artifact, schema);
+        let actual = match result {
+            Ok(_) => "Accept",
+            Err(source) if source.to_string().contains("schema validation failed") => {
+                "SchemaReject"
+            }
+            Err(_) => "SemanticReject",
+        };
+        assert_eq!(
+            actual,
+            vector["expectedParityClass"].as_str().unwrap(),
+            "{name}"
+        );
+        executed += 1;
+    }
+    assert_eq!(executed, 50);
+}
+
+#[test]
+fn repair_intent_rejects_current_row_and_recipe_copy_drift() {
+    let corpus: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/chaos-wire/aimock-authority.v3.normalized.json"
+    ))
+    .expect("normalized corpus");
+    let fixed = corpus["fixedNonKernelInputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["inputName"] == "recovery-bridge-plan-receipt-to-row-1-intent")
+        .expect("row-1 bridge");
+    let bridge_bytes = BASE64
+        .decode(fixed["exactBytes"]["bytesBase64"].as_str().unwrap())
+        .unwrap();
+    let bridge: Value = serde_json::from_slice(&bridge_bytes).unwrap();
+    let intent_bytes = BASE64
+        .decode(
+            bridge["postHocMaterializedExpectation"]["payloadBytes"]["bytesBase64"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+    let intent: Value = serde_json::from_slice(&intent_bytes).unwrap();
+    parse_v3_artifact_for_parity(&intent_bytes, V3Schema::RepairIntent)
+        .expect("canonical AbandonPreparedCommand intent");
+
+    for (label, mutate) in [
+        (
+            "planId",
+            (|value: &mut Value| value["planId"] = Value::String(digest(b"wrong-plan")))
+                as fn(&mut Value),
+        ),
+        (
+            "repairId",
+            (|value: &mut Value| value["repairId"] = Value::String(digest(b"wrong-repair")))
+                as fn(&mut Value),
+        ),
+        (
+            "kind",
+            (|value: &mut Value| value["kind"] = Value::String("CloseHandlerAttempt".to_owned()))
+                as fn(&mut Value),
+        ),
+        (
+            "recipe-copy",
+            (|value: &mut Value| {
+                value["operationParameters"]["effectAuditAppendRecipe"]["predecessorSource"]["planId"] =
+                    Value::String(digest(b"wrong-operation-recipe"))
+            }) as fn(&mut Value),
+        ),
+        (
+            "target-copy",
+            (|value: &mut Value| {
+                value["operationParameters"]["targetIdentity"]["abandonmentReason"] =
+                    Value::String("ProcessActivationChanged".to_owned())
+            }) as fn(&mut Value),
+        ),
+    ] {
+        let mut changed = intent.clone();
+        mutate(&mut changed);
+        assert!(
+            parse_v3_artifact_for_parity(&canonical(&changed), V3Schema::RepairIntent).is_err(),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn historical_reconciliation_matches_typescript_parity_semantics() {
+    let root = schema_root(V3Schema::HistoricalRecoveryReconciled);
+    let plan_only = historical_plan_only_value();
+    parse_v3_artifact_for_parity(
+        &canonical(&plan_only),
+        V3Schema::HistoricalRecoveryReconciled,
+    )
+    .expect("historical PlanOnly replay");
+
+    let mut intent_proof = plan_only.clone();
+    intent_proof["historicalPhase"] = Value::String("IntentWithoutEffect".to_owned());
+    let mut intent_receipt = intent_proof["historicalRecoveryPlanReceipt"].clone();
+    intent_receipt["sequence"] = Value::String("2".to_owned());
+    intent_proof["historicalIntentReceipt"] = intent_receipt.clone();
+    intent_proof["historicalArtifactReceipt"] = intent_receipt.clone();
+    intent_proof["historicalAuditHead"] = receipt_head(&intent_receipt);
+    intent_proof["proofReason"] = Value::String("AlreadyAtExactDisposition".to_owned());
+    intent_proof["replayEvidence"] = Value::Null;
+    parse_v3_artifact_for_parity(
+        &canonical(&intent_proof),
+        V3Schema::HistoricalRecoveryReconciled,
+    )
+    .expect("historical IntentWithoutEffect proof");
+
+    let mut intent_replay = intent_proof.clone();
+    intent_replay["proofReason"] = Value::Null;
+    intent_replay["replayEvidence"] = sample(
+        &root["$defs"]["IntentWithoutEffectReplayAbsenceEvidence"],
+        &root,
+        "historical-intent-replay",
+    );
+    fix_semantics(&mut intent_replay["replayEvidence"]);
+    intent_replay["replayEvidence"]["historicalPlanId"] = intent_replay["historicalPlanId"].clone();
+    intent_replay["replayEvidence"]["historicalRepairId"] =
+        intent_replay["historicalRepairId"].clone();
+    intent_replay["replayEvidence"]["historicalArtifactReceipt"] = intent_receipt.clone();
+    intent_replay["replayEvidence"]["historicalIntentReceipt"] = intent_receipt.clone();
+    intent_replay["replayEvidence"]["auditSuffixReceipts"] = json!([]);
+    parse_v3_artifact_for_parity(
+        &canonical(&intent_replay),
+        V3Schema::HistoricalRecoveryReconciled,
+    )
+    .expect("historical IntentWithoutEffect replay");
+
+    for (label, changed) in [
+        ("proof-and-replay", {
+            let mut value = intent_replay.clone();
+            value["proofReason"] = Value::String("AlreadyAtExactDisposition".to_owned());
+            value
+        }),
+        ("proof-and-replay-neither", {
+            let mut value = intent_proof.clone();
+            value["proofReason"] = Value::Null;
+            value
+        }),
+        ("intent-locator", {
+            let mut value = intent_proof.clone();
+            value["historicalArtifactReceipt"] = value["historicalRecoveryPlanReceipt"].clone();
+            value
+        }),
+        ("historical-kind", {
+            let mut value = plan_only.clone();
+            value["historicalKind"] = Value::String("RetainUnreferencedT0".to_owned());
+            value
+        }),
+        ("intended-digest", {
+            let mut value = plan_only.clone();
+            value["historicalIntendedDispositionSha256"] =
+                Value::String(digest(b"wrong-intended-disposition"));
+            value
+        }),
+    ] {
+        assert!(
+            parse_v3_artifact_for_parity(
+                &canonical(&changed),
+                V3Schema::HistoricalRecoveryReconciled
+            )
+            .is_err(),
+            "{label}"
+        );
+    }
+
+    let effect_disposition = root["$defs"]["RecoveryDisposition"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|arm| arm["properties"]["tag"]["const"] == "HistoricalEffectReconciled")
+        .unwrap();
+    let mut effect_value = intent_proof.clone();
+    effect_value["historicalPhase"] = Value::String("EffectWithoutCompletion".to_owned());
+    effect_value["historicalEffect"] = sample(
+        &root["$defs"]["HistoricalJournalEffectReceipt"],
+        &root,
+        "historical-effect-receipt",
+    );
+    fix_semantics(&mut effect_value["historicalEffect"]);
+    effect_value["historicalEffect"]["resultingReceipt"]["journalId"] =
+        Value::String(AUDIT_JOURNAL_ID.to_owned());
+    effect_value["historicalEffect"]["resultingReceipt"]["sequence"] =
+        Value::String("3".to_owned());
+    effect_value["historicalEffect"]["resultingDispositionSha256"] =
+        effect_value["historicalIntendedDispositionSha256"].clone();
+    effect_value["historicalArtifactReceipt"] =
+        effect_value["historicalEffect"]["resultingReceipt"].clone();
+    effect_value["historicalAuditHead"] = receipt_head(&effect_value["historicalArtifactReceipt"]);
+    effect_value["reconciliationDisposition"] =
+        sample(effect_disposition, &root, "historical-effect-disposition");
+    effect_value["proofReason"] = Value::Null;
+    effect_value["replayEvidence"] = Value::Null;
+    parse_v3_artifact_for_parity(
+        &canonical(&effect_value),
+        V3Schema::HistoricalRecoveryReconciled,
+    )
+    .expect("historical effect reconciliation");
+    let mut effect_digest_drift = effect_value;
+    effect_digest_drift["historicalEffect"]["resultingDispositionSha256"] =
+        Value::String(digest(b"wrong-effect-disposition"));
+    assert!(
+        parse_v3_artifact_for_parity(
+            &canonical(&effect_digest_drift),
+            V3Schema::HistoricalRecoveryReconciled
+        )
+        .is_err()
+    );
+
+    let disposition = root["$defs"]["RecoveryDisposition"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|arm| arm["properties"]["kind"]["const"] == "AbandonPreparedCommand")
+        .unwrap();
+    let mut same_audit = intent_replay.clone();
+    same_audit["historicalKind"] = Value::String("AbandonPreparedCommand".to_owned());
+    same_audit["historicalIntendedDisposition"] = sample(disposition, &root, "abandon-disposition");
+    same_audit["historicalIntendedDispositionSha256"] = Value::String(domain_digest_u64(
+        "cortexkit-chaos-historical-intended-disposition/v1",
+        &same_audit["historicalIntendedDisposition"],
+    ));
+    let mut absence = sample(
+        &root["$defs"]["SameAuditJournalAppendEffectAbsenceEvidence"],
+        &root,
+        "same-audit-absence",
+    );
+    fix_semantics(&mut absence);
+    absence["historicalIntentReceipt"] = intent_receipt.clone();
+    absence["effectAuditAppendRecipe"]["predecessorSource"]["planId"] =
+        same_audit["historicalPlanId"].clone();
+    absence["effectAuditAppendRecipe"]["predecessorSource"]["repairId"] =
+        same_audit["historicalRepairId"].clone();
+    absence["effectAuditAppendRecipe"]["predecessorSource"]["kind"] =
+        same_audit["historicalKind"].clone();
+    absence["materializedAppendExpectation"]["journalId"] =
+        absence["effectAuditAppendRecipe"]["journalId"].clone();
+    absence["materializedAppendExpectation"]["payloadSchemaVersion"] =
+        absence["effectAuditAppendRecipe"]["payloadSchemaVersion"].clone();
+    absence["materializedAppendExpectation"]["payloadBytes"] =
+        absence["effectAuditAppendRecipe"]["payloadBytes"].clone();
+    absence["materializedAppendExpectation"]["priorReceipt"] = intent_receipt.clone();
+    absence["materializedAppendExpectation"]["genesisJournal"] = Value::Bool(false);
+    absence["materializedAppendExpectation"]["priorHead"] = receipt_head(&intent_receipt);
+    absence["preRecoveryAuditHead"] = same_audit["historicalAuditHead"].clone();
+    absence["auditSuffixReceipts"] = json!([]);
+    absence["matchingEffectReceipt"] = Value::Null;
+    same_audit["replayEvidence"]["effectAbsence"] = absence;
+    parse_v3_artifact_for_parity(
+        &canonical(&same_audit),
+        V3Schema::HistoricalRecoveryReconciled,
+    )
+    .expect("same-audit historical absence");
+    for field in ["planId", "repairId", "kind"] {
+        let mut changed = same_audit.clone();
+        changed["replayEvidence"]["effectAbsence"]["effectAuditAppendRecipe"]["predecessorSource"]
+            [field] = if field == "kind" {
+            Value::String("CloseHandlerAttempt".to_owned())
+        } else {
+            Value::String(digest(format!("wrong-{field}").as_bytes()))
+        };
+        assert!(
+            parse_v3_artifact_for_parity(
+                &canonical(&changed),
+                V3Schema::HistoricalRecoveryReconciled
+            )
+            .is_err()
+        );
+    }
+    let mut wrong_head = same_audit;
+    wrong_head["replayEvidence"]["effectAbsence"]["preRecoveryAuditHead"] =
+        receipt_head(&wrong_head["historicalRecoveryPlanReceipt"]);
+    assert!(
+        parse_v3_artifact_for_parity(
+            &canonical(&wrong_head),
+            V3Schema::HistoricalRecoveryReconciled
+        )
+        .is_err()
     );
 }
 

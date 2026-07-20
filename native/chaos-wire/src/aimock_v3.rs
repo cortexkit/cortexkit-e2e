@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
 use std::fs::{File, Metadata};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -1201,6 +1201,17 @@ fn schema_catalog() -> Result<&'static Value, WireError> {
         .as_ref()
         .map_err(|message| error(message.clone()))
 }
+fn recovery_predecessor_class(kind: &str) -> Result<&'static str, WireError> {
+    let catalog = schema_catalog()?;
+    catalog["recoverySemanticClassifications"]
+        .as_array()
+        .ok_or_else(|| error("generated recovery semantic classifications are absent"))?
+        .iter()
+        .find(|entry| entry["kind"].as_str() == Some(kind))
+        .and_then(|entry| entry["predecessorClass"].as_str())
+        .ok_or_else(|| error("recovery kind is absent from generated semantic classifications"))
+}
+
 fn catalog_entry(schema: V3Schema) -> Result<(Value, String), WireError> {
     let catalog = schema_catalog()?;
     let entry = catalog["schemas"]
@@ -1263,7 +1274,8 @@ fn scan_encoded_self_reference(
                     "{path} embeds a forbidden current/future receipt shape"
                 )));
             }
-            if object.contains_key("authorityHead")
+            if object.contains_key("authorityReceipt")
+                && object.contains_key("authorityHead")
                 && object.contains_key("episodesHead")
                 && object.contains_key("commandsHead")
                 && object.contains_key("auditHead")
@@ -1355,6 +1367,16 @@ fn assert_domain_value_digest(
     }
     Ok(())
 }
+fn domain_value_digest_u64(domain: &str, value: &Value) -> String {
+    let bytes = canonical_value(value).into_bytes();
+    let mut preimage = Vec::with_capacity(domain.len() + 1 + 8 + bytes.len());
+    preimage.extend_from_slice(domain.as_bytes());
+    preimage.push(0);
+    preimage.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+    preimage.extend_from_slice(&bytes);
+    sha256_hex(&preimage)
+}
+
 fn recursive_semantics(value: &Value, path: &str) -> Result<(), WireError> {
     match value {
         Value::Array(items) => {
@@ -1760,6 +1782,261 @@ fn require_nested_journal(
     }
     Ok(())
 }
+fn direct_effect_recipes(object: &Map<String, Value>) -> Vec<&Value> {
+    object
+        .values()
+        .filter(|value| value.get("tag").and_then(Value::as_str) == Some("EffectAuditAppendRecipe"))
+        .collect()
+}
+
+fn validate_recovery_predecessor_matrix(
+    row: &Map<String, Value>,
+    target: &Map<String, Value>,
+    predecessor_class: &str,
+    has_recipe: bool,
+) -> Result<(), WireError> {
+    let dependency = !row["plannedDependency"].is_null();
+    let prior = !row["expectedPriorReceipt"].is_null();
+    let head = !row["expectedHead"].is_null();
+    match predecessor_class {
+        "RequiredSameAuditRecipe" => {
+            if !has_recipe {
+                return Err(error("required same-audit recipe is absent"));
+            }
+            if dependency || prior || head {
+                return Err(error("same-audit recipe generic predecessor matrix drift"));
+            }
+        }
+        "OptionalSameAuditOrNonJournal" => {
+            if dependency || prior || head {
+                return Err(error(
+                    "optional same-audit/non-journal predecessor matrix drift",
+                ));
+            }
+        }
+        "OptionalSameAuditOrObservedAudit" => {
+            let existing = !target["auditReceipt"].is_null();
+            if existing == has_recipe {
+                return Err(error("optional same-audit/existing audit xor drift"));
+            }
+            if if has_recipe {
+                dependency || prior || head
+            } else {
+                dependency || !prior || !head
+            } {
+                return Err(error(
+                    "optional same-audit/existing audit predecessor matrix drift",
+                ));
+            }
+        }
+        "CopyOnlyObservedOrDependent" => {
+            let historical = !target["historicalAppendExpectation"].is_null();
+            let planned = !target["dependentAppendExpectation"].is_null();
+            if historical == planned {
+                return Err(error("copy-only observed/dependent target xor drift"));
+            }
+            if if historical {
+                dependency || !prior || !head
+            } else {
+                !dependency || prior || head
+            } {
+                return Err(error("copy-only predecessor matrix drift"));
+            }
+        }
+        "ObservedJournal" => {
+            if dependency || !prior || !head {
+                return Err(error("observed journal predecessor matrix drift"));
+            }
+        }
+        "NonJournal" => {
+            if dependency || prior || head {
+                return Err(error("non-journal recovery predecessor matrix drift"));
+            }
+        }
+        _ => return Err(error("unknown generated recovery predecessor class")),
+    }
+    Ok(())
+}
+
+fn validate_historical_reconciliation(object: &Map<String, Value>) -> Result<(), WireError> {
+    let historical_kind = string(object, "historicalKind")?;
+    let intended = require_object(
+        &object["historicalIntendedDisposition"],
+        "historicalIntendedDisposition",
+    )?;
+    let reconciliation = require_object(
+        &object["reconciliationDisposition"],
+        "reconciliationDisposition",
+    )?;
+    if string(intended, "kind")? != historical_kind
+        || string(reconciliation, "kind")? != "ReconcileIncompleteRecoveryArtifact"
+        || string(object, "kind")? != "ReconcileIncompleteRecoveryArtifact"
+    {
+        return Err(error("historical reconciliation disposition kind drift"));
+    }
+    let intended_digest = domain_value_digest_u64(
+        "cortexkit-chaos-historical-intended-disposition/v1",
+        &object["historicalIntendedDisposition"],
+    );
+    if string(object, "historicalIntendedDispositionSha256")? != intended_digest {
+        return Err(error("historical intended disposition digest drift"));
+    }
+    let effect = object["historicalEffect"].as_object();
+    if let Some(effect) = effect
+        && string(effect, "resultingDispositionSha256")? != intended_digest
+    {
+        return Err(error("historical effect disposition digest drift"));
+    }
+
+    let has_intent = !object["historicalIntentReceipt"].is_null();
+    let has_effect = effect.is_some();
+    let has_completion = !object["historicalCompletionReceipt"].is_null();
+    let completion_tag = object["historicalCompletionResultTag"].as_str();
+    let inventories = object["historicalInventoryReceipts"]
+        .as_array()
+        .ok_or_else(|| error("historical inventories must be array"))?;
+    let phase = string(object, "historicalPhase")?;
+    let valid_phase = match phase {
+        "PlanOnly" => {
+            !has_intent
+                && !has_effect
+                && !has_completion
+                && completion_tag.is_none()
+                && inventories.is_empty()
+        }
+        "IntentWithoutEffect" => {
+            has_intent
+                && !has_effect
+                && !has_completion
+                && completion_tag.is_none()
+                && inventories.is_empty()
+        }
+        "EffectWithoutCompletion" => {
+            has_intent
+                && has_effect
+                && !has_completion
+                && completion_tag.is_none()
+                && inventories.is_empty()
+        }
+        "CompletionWithoutInventories" => {
+            has_intent && has_completion && completion_tag.is_some() && inventories.is_empty()
+        }
+        "InventoriesWithoutSeal" => {
+            has_intent
+                && has_completion
+                && completion_tag.is_some()
+                && (1..=4).contains(&inventories.len())
+        }
+        _ => false,
+    };
+    if !valid_phase
+        || (completion_tag == Some("Applied") && !has_effect)
+        || (completion_tag == Some("NoOp") && has_effect)
+    {
+        return Err(error("historical reconciliation phase/effect shape drift"));
+    }
+
+    let proof = !object["proofReason"].is_null();
+    let replay = !object["replayEvidence"].is_null();
+    match string(reconciliation, "tag")? {
+        "HistoricalNoOpProven" => {
+            if has_effect || proof == replay {
+                return Err(error("historical no-op proof/replay xor drift"));
+            }
+            if phase == "PlanOnly"
+                && (proof || object["replayEvidence"]["tag"] != "PlanOnlyReplayAbsenceEvidence")
+            {
+                return Err(error("plan-only reconciliation requires replay absence"));
+            }
+            if completion_tag == Some("NoOp") && (!proof || replay) {
+                return Err(error("historical NoOp completion requires its proof"));
+            }
+        }
+        "HistoricalEffectReconciled" => {
+            if !has_effect || proof || replay {
+                return Err(error("historical effect reconciliation evidence drift"));
+            }
+        }
+        _ => return Err(error("historical reconciliation disposition drift")),
+    }
+
+    let locator = &object["historicalArtifactReceipt"];
+    let expected_locator = match phase {
+        "PlanOnly" => &object["historicalRecoveryPlanReceipt"],
+        "IntentWithoutEffect" => &object["historicalIntentReceipt"],
+        "EffectWithoutCompletion" => {
+            if let Some(effect) = effect
+                && string(effect, "tag")? == "HistoricalJournalEffectReceipt"
+                && effect["resultingReceipt"]["journalId"] == AUDIT_JOURNAL_ID
+            {
+                &effect["resultingReceipt"]
+            } else {
+                &object["historicalIntentReceipt"]
+            }
+        }
+        "CompletionWithoutInventories" => &object["historicalCompletionReceipt"],
+        "InventoriesWithoutSeal" => inventories
+            .last()
+            .ok_or_else(|| error("historical inventory locator is absent"))?,
+        _ => return Err(error("unknown historical phase")),
+    };
+    let locator_object = require_object(locator, "historicalArtifactReceipt")?;
+    let audit_head = require_object(&object["historicalAuditHead"], "historicalAuditHead")?;
+    if locator != expected_locator
+        || string(locator_object, "journalId")? != AUDIT_JOURNAL_ID
+        || string(audit_head, "journalId")? != AUDIT_JOURNAL_ID
+        || canonical_u64(
+            string(locator_object, "sequence")?,
+            "historical locator sequence",
+            true,
+        )? > canonical_u64(
+            string(audit_head, "sequence")?,
+            "historical audit sequence",
+            false,
+        )?
+    {
+        return Err(error("historical reconciliation locator drift"));
+    }
+
+    if replay {
+        let evidence = require_object(&object["replayEvidence"], "replayEvidence")?;
+        if evidence["historicalPlanId"] != object["historicalPlanId"]
+            || evidence["historicalRepairId"] != object["historicalRepairId"]
+            || evidence["historicalArtifactReceipt"] != *locator
+            || (string(evidence, "tag")? == "IntentWithoutEffectReplayAbsenceEvidence"
+                && evidence["historicalIntentReceipt"] != object["historicalIntentReceipt"])
+        {
+            return Err(error("historical replay evidence locator drift"));
+        }
+        if string(evidence, "tag")? == "IntentWithoutEffectReplayAbsenceEvidence" {
+            let absence = require_object(&evidence["effectAbsence"], "effectAbsence")?;
+            if absence.contains_key("historicalIntentReceipt")
+                && absence["historicalIntentReceipt"] != object["historicalIntentReceipt"]
+            {
+                return Err(error("historical effect absence intent receipt drift"));
+            }
+            if string(absence, "tag")? == "SameAuditJournalAppendEffectAbsenceEvidence" {
+                let recipe = require_object(
+                    &absence["effectAuditAppendRecipe"],
+                    "effectAuditAppendRecipe",
+                )?;
+                let predecessor = require_object(
+                    &recipe["predecessorSource"],
+                    "CurrentRepairIntent predecessor",
+                )?;
+                if predecessor["planId"] != object["historicalPlanId"]
+                    || predecessor["repairId"] != object["historicalRepairId"]
+                    || predecessor["kind"] != object["historicalKind"]
+                    || absence["preRecoveryAuditHead"] != object["historicalAuditHead"]
+                {
+                    return Err(error("historical same-audit current-row identity drift"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn assert_schema_semantics(value: &Value, schema: V3Schema) -> Result<(), WireError> {
     let object = require_object(value, "v3 artifact")?;
     match schema {
@@ -1932,83 +2209,143 @@ fn assert_schema_semantics(value: &Value, schema: V3Schema) -> Result<(), WireEr
                 return Err(error("authority record allowlist mapping drift"));
             }
         }
+        V3Schema::HistoricalRecoveryReconciled => {
+            validate_historical_reconciliation(object)?;
+        }
         V3Schema::RecoveryPlan => {
-            let mut seen = BTreeSet::new();
-            const JOURNAL_KINDS: [&str; 11] = [
-                "CompletePreparedT1",
-                "AbandonPreparedCommand",
-                "RepairCommandCommitted",
-                "RepairAttestationStored",
-                "CopyCompleteCommandChain",
-                "RepairIngressAuditReference",
-                "RepairIngressEpisodeReference",
-                "RepairRejectedCommandRecord",
-                "RepairAbandonedNonceIndex",
-                "RepairHandlerClosure",
-                "RepairEpisodeBoundary",
-            ];
+            let mut seen = BTreeMap::<String, (String, String)>::new();
+            let mut consumed_producers = BTreeSet::new();
+            let plan_id = string(object, "planId")?;
             for element in object["orderedIntents"]
                 .as_array()
                 .ok_or_else(|| error("orderedIntents must be array"))?
             {
                 let item = require_object(element, "RecoveryPlanElement")?;
                 let kind = string(item, "kind")?;
-                if item["targetIdentity"]["kind"] != kind
-                    || item["intendedLegalDisposition"]["kind"] != kind
-                {
+                let target = require_object(&item["targetIdentity"], "RecoveryTarget")?;
+                let disposition =
+                    require_object(&item["intendedLegalDisposition"], "RecoveryDisposition")?;
+                if string(target, "kind")? != kind || string(disposition, "kind")? != kind {
                     return Err(error("recovery plan kind/target/disposition drift"));
                 }
                 let repair = string(item, "repairId")?;
-                if seen.contains(repair) {
+                if seen.contains_key(repair) {
                     return Err(error("duplicate repair ID"));
                 }
-                let dependency = item
-                    .get("plannedDependency")
-                    .filter(|value| !value.is_null());
-                let prior = item
-                    .get("expectedPriorReceipt")
-                    .filter(|value| !value.is_null());
-                if JOURNAL_KINDS.contains(&kind) {
-                    if dependency.is_some() == prior.is_some() {
-                        return Err(error("journal recovery predecessor xor drift"));
-                    }
-                } else if dependency.is_some() || prior.is_some() {
-                    return Err(error("non-journal recovery cannot consume predecessor"));
+
+                let recipes = direct_effect_recipes(target);
+                if recipes.len() > 1 {
+                    return Err(error("recovery target carries multiple effect recipes"));
                 }
-                if let Some(value) = dependency {
-                    let producer = string(
-                        require_object(value, "plannedDependency")?,
-                        "producerRepairId",
+                for recipe in &recipes {
+                    let predecessor = require_object(
+                        &recipe["predecessorSource"],
+                        "CurrentRepairIntent predecessor",
                     )?;
-                    if !seen.contains(producer) {
-                        return Err(error("forward or missing recovery dependency"));
-                    }
-                    if !item["expectedHead"].is_null()
-                        || !item["observedTargetBytesSha256"].is_null()
+                    if string(predecessor, "planId")? != plan_id
+                        || string(predecessor, "repairId")? != repair
+                        || string(predecessor, "kind")? != kind
                     {
-                        return Err(error("dependent append carries observed future data"));
+                        return Err(error("effect recipe current intent predecessor mismatch"));
                     }
                 }
-                seen.insert(repair.to_owned());
+                if kind == "CloseHandlerAttempt" {
+                    let source = require_object(&target["closureSource"], "closureSource")?;
+                    let expected_schema = if string(source, "tag")? == "LiveHandlerClosedEvidence" {
+                        "chaos.aimock-handler-closed/v3"
+                    } else {
+                        "chaos.aimock-client-death-attested/v1"
+                    };
+                    if recipes
+                        .first()
+                        .and_then(|recipe| recipe["payloadSchemaVersion"].as_str())
+                        != Some(expected_schema)
+                    {
+                        return Err(error("handler closure source/recipe schema drift"));
+                    }
+                }
+
+                validate_recovery_predecessor_matrix(
+                    item,
+                    target,
+                    recovery_predecessor_class(kind)?,
+                    recipes.len() == 1,
+                )?;
+
+                if let Some(dependency) = item
+                    .get("plannedDependency")
+                    .filter(|value| !value.is_null())
+                {
+                    let dependency = require_object(dependency, "plannedDependency")?;
+                    let producer_id = string(dependency, "producerRepairId")?;
+                    let producer = seen
+                        .get(producer_id)
+                        .ok_or_else(|| error("forward or missing recovery dependency"))?;
+                    if string(dependency, "producerKind")? != producer.0
+                        || string(dependency, "producerDispositionTag")? != producer.1
+                    {
+                        return Err(error("recovery dependency producer identity drift"));
+                    }
+                    if !consumed_producers.insert(producer_id.to_owned()) {
+                        return Err(error("duplicate recovery dependency edge"));
+                    }
+                    if !item["observedTargetBytesSha256"].is_null() {
+                        return Err(error("planned append cannot carry observed target digest"));
+                    }
+                }
+                seen.insert(
+                    repair.to_owned(),
+                    (kind.to_owned(), string(disposition, "tag")?.to_owned()),
+                );
             }
         }
         V3Schema::RepairIntent => {
             let kind = string(object, "kind")?;
-            for field in [
-                "targetIdentity",
-                "intendedLegalDisposition",
-                "operationParameters",
-            ] {
-                if object[field]["kind"] != kind {
-                    return Err(error("repair intent kind drift"));
-                }
+            let target = require_object(&object["targetIdentity"], "RecoveryTarget")?;
+            let disposition =
+                require_object(&object["intendedLegalDisposition"], "RecoveryDisposition")?;
+            let operation = require_object(&object["operationParameters"], "RecoveryOperation")?;
+            if string(target, "kind")? != kind
+                || string(disposition, "kind")? != kind
+                || string(operation, "kind")? != kind
+            {
+                return Err(error("repair intent kind drift"));
             }
-            if object["operationParameters"]["targetIdentity"] != object["targetIdentity"]
-                || object["operationParameters"]["intendedLegalDisposition"]
-                    != object["intendedLegalDisposition"]
+            if operation["targetIdentity"] != object["targetIdentity"]
+                || operation["intendedLegalDisposition"] != object["intendedLegalDisposition"]
             {
                 return Err(error("repair operation plan-copy drift"));
             }
+
+            let target_recipes = direct_effect_recipes(target);
+            let operation_recipes = direct_effect_recipes(operation);
+            if target_recipes.len() > 1
+                || target_recipes.len() != operation_recipes.len()
+                || target_recipes
+                    .iter()
+                    .zip(operation_recipes.iter())
+                    .any(|(target_recipe, operation_recipe)| target_recipe != operation_recipe)
+            {
+                return Err(error("repair operation effect recipe copy drift"));
+            }
+            for recipe in &target_recipes {
+                let predecessor = require_object(
+                    &recipe["predecessorSource"],
+                    "CurrentRepairIntent predecessor",
+                )?;
+                if string(predecessor, "planId")? != string(object, "planId")?
+                    || string(predecessor, "repairId")? != string(object, "repairId")?
+                    || string(predecessor, "kind")? != kind
+                {
+                    return Err(error("effect recipe current intent predecessor mismatch"));
+                }
+            }
+            validate_recovery_predecessor_matrix(
+                object,
+                target,
+                recovery_predecessor_class(kind)?,
+                target_recipes.len() == 1,
+            )?;
         }
         V3Schema::Abandoned | V3Schema::DeliveryAmbiguous => {
             if object["cause"] != object["causeEvidence"]["tag"] {

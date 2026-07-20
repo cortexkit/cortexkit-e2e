@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 import Ajv, { type ValidateFunction } from "ajv";
 import {
   CHAOS_AIMOCK_V3_RECOVERY_KINDS,
+  CHAOS_AIMOCK_V3_RECOVERY_SEMANTIC_CLASSIFICATIONS,
   CHAOS_AIMOCK_V3_SAME_AUDIT_RECOVERY_MODES,
   CHAOS_AIMOCK_V3_SCHEMA_FILES,
   type ChaosAimockV3SchemaVersion,
@@ -488,6 +489,17 @@ describe("aimock v3 recovery schema delta", () => {
     const generatedKinds: readonly string[] = CHAOS_AIMOCK_V3_RECOVERY_KINDS;
     expect([...generatedKinds]).toEqual(planKinds);
     expect(catalog.recoveryKinds).toEqual(planKinds);
+    expect(catalog.recoverySemanticClassifications).toEqual([
+      ...CHAOS_AIMOCK_V3_RECOVERY_SEMANTIC_CLASSIFICATIONS,
+    ]);
+    expect(
+      (catalog.recoverySemanticClassifications as JsonObject[]).map(
+        (entry) => entry.kind,
+      ),
+    ).toEqual(planKinds);
+    expect(catalog.sameAuditRecoveryModes).toEqual([
+      ...CHAOS_AIMOCK_V3_SAME_AUDIT_RECOVERY_MODES,
+    ]);
     expect((intent.properties as Record<string, JsonSchema>).kind!.enum).toEqual(
       planKinds,
     );
@@ -825,6 +837,28 @@ describe("aimock v3 recovery schema delta", () => {
       .filter((entry) => String(entry.inputName).startsWith("recovery-vector-"))
       .map(decode);
     expect(recoveryMutations).toHaveLength(50);
+    let dualParityExecutions = 0;
+    for (const vector of recoveryMutations) {
+      const artifact = vector.parityArtifact as JsonObject;
+      const bytes = Buffer.from(String(artifact.bytesBase64), "base64");
+      let actualClass = "Accept";
+      try {
+        parseChaosAimockV3ArtifactForParity(
+          bytes,
+          String(vector.paritySchemaVersion) as ChaosAimockV3SchemaVersion,
+        );
+      } catch (error) {
+        actualClass =
+          error instanceof Error && error.message.includes("validation failed")
+            ? "SchemaReject"
+            : "SemanticReject";
+      }
+      expect(actualClass, String(vector.armIdentifier)).toBe(
+        String(vector.expectedParityClass),
+      );
+      dualParityExecutions += 1;
+    }
+    expect(dualParityExecutions).toBe(50);
     const phaseDispositionVectors = recoveryMutations.filter(
       (vector) =>
         String(vector.armIdentifier).startsWith("phase-")

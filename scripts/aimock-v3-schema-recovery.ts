@@ -544,9 +544,47 @@ const collectSameAuditModes = (
   }
 };
 
+type RecoveryPredecessorClass =
+  | "NonJournal"
+  | "ObservedJournal"
+  | "CopyOnlyObservedOrDependent"
+  | "RequiredSameAuditRecipe"
+  | "OptionalSameAuditOrNonJournal"
+  | "OptionalSameAuditOrObservedAudit";
+
 const targetDefinitions: Schema[] = [];
 const targetSameAuditModes: SameAuditRecoveryMode[] = [];
 const operationSameAuditModes: SameAuditRecoveryMode[] = [];
+const recoveryPredecessorClasses = new Map<string, RecoveryPredecessorClass>();
+const classifyRecoveryPredecessor = (
+  kind: string,
+  fields: SchemaMap,
+): void => {
+  const recipe = targetSameAuditModes.find((mode) => mode.kind === kind);
+  let predecessorClass: RecoveryPredecessorClass;
+  if (recipe !== undefined) {
+    predecessorClass = recipe.optional
+      ? "auditReceipt" in fields
+        ? "OptionalSameAuditOrObservedAudit"
+        : "OptionalSameAuditOrNonJournal"
+      : "RequiredSameAuditRecipe";
+  } else if (
+    "historicalAppendExpectation" in fields &&
+    "dependentAppendExpectation" in fields
+  ) {
+    predecessorClass = "CopyOnlyObservedOrDependent";
+  } else if (
+    "appendExpectation" in fields &&
+    fields.appendExpectation?.type !== "null"
+  ) {
+    predecessorClass = "ObservedJournal";
+  } else {
+    predecessorClass = "NonJournal";
+  }
+  if (recoveryPredecessorClasses.has(kind))
+    throw new Error(`duplicate recovery predecessor classification for ${kind}`);
+  recoveryPredecessorClasses.set(kind, predecessorClass);
+};
 const defineTarget = (
   name: string,
   tag: string,
@@ -555,6 +593,7 @@ const defineTarget = (
   constraints: Schema[] = [],
 ): void => {
   collectSameAuditModes(targetSameAuditModes, kind, fields);
+  classifyRecoveryPredecessor(kind, fields);
   const target = obj({
     schemaVersion: c(N),
     tag: c(tag),
@@ -1140,6 +1179,12 @@ if (JSON.stringify(sortedTargetModes) !== JSON.stringify(sortedOperationModes))
   throw new Error("same-audit target and operation recipe registries differ");
 
 export const SAME_AUDIT_RECOVERY_MODES = sortedTargetModes;
+export const RECOVERY_SEMANTIC_CLASSIFICATIONS = RECOVERY_KINDS.map((kind) => {
+  const predecessorClass = recoveryPredecessorClasses.get(kind);
+  if (predecessorClass === undefined)
+    throw new Error(`missing recovery predecessor classification for ${kind}`);
+  return { kind, predecessorClass };
+});
 const prerequisiteBase=(tag:string,fields:SchemaMap):Schema=>obj({schemaVersion:c(N),tag:c(tag),prerequisiteKind:c(tag),volumeGeneration:PU64,volumeEnrollmentHeadDigest:SHA,...fields});
 add("AuthorityPrerequisiteEvidence",one(
  prerequisiteBase("SignedVolumeHeadAcknowledgement",{signedVolumeHeadBytes:ref("CanonicalBytes"),signedVolumeHeadSha256:SHA,authorityReceipt:ref("StoreAppendReceipt")}),

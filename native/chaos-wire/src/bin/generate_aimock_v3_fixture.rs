@@ -3501,6 +3501,8 @@ fn generate() -> Value {
     })]);
     fix_semantics(&mut bridge_plan);
     let bridge_plan_bytes = canonical(&bridge_plan);
+    parse_v3_artifact_for_parity(&bridge_plan_bytes, V3Schema::RecoveryPlan)
+        .expect("canonical AbandonPreparedCommand recovery bridge plan");
     let bridge_plan_receipt = bridge_journal
         .append_and_sync(&bridge_plan_bytes)
         .expect("bridge plan append")
@@ -4641,6 +4643,25 @@ fn generate() -> Value {
         ("phase-inventories-empty", "Reject"),
         ("phase-inventories-five", "Reject"),
     ] {
+        let mut parity_value = bridge_plan.clone();
+        let expected_parity_class = match arm {
+            "recipe-predecessor-plan-mismatch" => {
+                parity_value["orderedIntents"][0]["targetIdentity"]["effectAuditAppendRecipe"]["predecessorSource"]
+                    ["planId"] = Value::String(digest(b"wrong-vector-plan"));
+                "SemanticReject"
+            }
+            "recipe-predecessor-repair-mismatch" => {
+                parity_value["orderedIntents"][0]["targetIdentity"]["effectAuditAppendRecipe"]["predecessorSource"]
+                    ["repairId"] = Value::String(digest(b"wrong-vector-repair"));
+                "SemanticReject"
+            }
+            _ if expected == "Reject" => {
+                parity_value["unexpectedRecoveryVectorMutation"] = Value::String(arm.to_owned());
+                "SchemaReject"
+            }
+            _ => "Accept",
+        };
+        let parity_bytes = canonical(&parity_value);
         add_fixed(
             format!("recovery-vector-{arm}"),
             json!({
@@ -4650,6 +4671,13 @@ fn generate() -> Value {
                 "armIdentifier": arm,
                 "mutationKind": "RecoveryCompilerVector",
                 "expectedOutcome": expected,
+                "paritySchemaVersion": V3Schema::RecoveryPlan.version(),
+                "parityArtifact": bytes_value(
+                    &parity_bytes,
+                    "chaos.aimock-recovery-nested/v1",
+                    "CanonicalBytes",
+                ),
+                "expectedParityClass": expected_parity_class,
             }),
         );
     }
