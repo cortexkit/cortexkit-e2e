@@ -10,7 +10,8 @@
     "slotBindings",
     "chain",
     "fixedNonKernelInputs",
-    "fixedNonKernelInputsSha256"
+    "fixedNonKernelInputsSha256",
+    "coverageManifest"
   ],
   "properties": {
     "schemaVersion": {
@@ -45,6 +46,13 @@
       "pattern": "^[0-9a-f]{64}$",
       "minLength": 64,
       "maxLength": 64
+    },
+    "coverageManifest": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CorpusCoverageEntry"
+      },
+      "minItems": 0
     }
   },
   "$defs": {
@@ -86,6 +94,8 @@
         "tag",
         "appendOrdinal",
         "journalId",
+        "payloadSchemaVersion",
+        "frameSchemaVersion",
         "normalizedPayloadBytes",
         "normalizedFramedBytes",
         "normalizedPreview",
@@ -114,6 +124,15 @@
             "aimock-commands.v3.jsonl",
             "aimock-audit.v3.jsonl"
           ]
+        },
+        "payloadSchemaVersion": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "frameSchemaVersion": {
+          "const": "chaos.native-store-frame/v3"
         },
         "normalizedPayloadBytes": {
           "$ref": "#/$defs/NormalizedCanonicalBytes"
@@ -447,6 +466,54 @@
         },
         "exactBytes": {
           "$ref": "#/$defs/NormalizedCanonicalBytes"
+        }
+      }
+    },
+    "CorpusCoverageEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "coveredSchemaVersion",
+        "vectorName",
+        "storage",
+        "coverageClass"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.test-only.aimock-corpus-coverage-entry/v1"
+        },
+        "tag": {
+          "const": "CorpusCoverageEntry"
+        },
+        "coveredSchemaVersion": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "vectorName": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "storage": {
+          "enum": [
+            "RealChain",
+            "FixedInput"
+          ]
+        },
+        "coverageClass": {
+          "enum": [
+            "Schema",
+            "UnionArm",
+            "NullArm",
+            "ErrorArm",
+            "CauseArm",
+            "SignatureVector"
+          ]
         }
       }
     },

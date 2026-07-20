@@ -5,12 +5,21 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "generate_aimock_v3_fixture"
+path = "src/bin/generate_aimock_v3_fixture.rs"
+required-features = ["aimock-v3-corpus"]
+
+[features]
+aimock-v3-corpus = []
+
 [dependencies]
 base64.workspace = true
 curve25519-dalek.workspace = true
 ed25519-dalek.workspace = true
 hex.workspace = true
 jsonschema.workspace = true
+libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

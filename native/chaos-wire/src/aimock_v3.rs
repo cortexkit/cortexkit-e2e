@@ -1,8 +1,14 @@
 use std::collections::BTreeSet;
+use std::ffi::CString;
 use std::fs::{File, Metadata};
 use std::io::{Read, Seek, SeekFrom, Write};
 #[cfg(unix)]
+use std::os::fd::{AsRawFd, FromRawFd};
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use std::sync::OnceLock;
 
 use base64::Engine;
@@ -383,8 +389,189 @@ struct UnbrandedAppendPreview {
     predicted: PredictedAppendCoordinates,
 }
 
+pub struct VerifiedStoreDirectory {
+    directory: File,
+    identity: FileIdentity,
+}
+
+impl VerifiedStoreDirectory {
+    #[cfg(unix)]
+    pub fn open(path: &Path) -> Result<Self, WireError> {
+        let path_bytes = CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| error("Store directory path contains NUL"))?;
+        let descriptor = unsafe {
+            libc::open(
+                path_bytes.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if descriptor < 0 {
+            return Err(error(format!(
+                "secure Store directory open failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        let directory = unsafe { File::from_raw_fd(descriptor) };
+        assert_cloexec(&directory, "Store directory")?;
+        let metadata = directory
+            .metadata()
+            .map_err(|source| error(format!("Store directory fstat failed: {source}")))?;
+        if metadata.mode() & u32::from(libc::S_IFMT) != u32::from(libc::S_IFDIR) {
+            return Err(error("Store parent descriptor is not a directory"));
+        }
+        Ok(Self {
+            identity: FileIdentity {
+                device: metadata.dev().to_string(),
+                inode: metadata.ino().to_string(),
+            },
+            directory,
+        })
+    }
+
+    #[cfg(unix)]
+    pub fn open_journal(
+        &self,
+        entry: &str,
+        journal_id: &str,
+    ) -> Result<(NativeStoreJournal, Vec<StoreAppendReceipt>), WireError> {
+        if entry.is_empty()
+            || entry == "."
+            || entry == ".."
+            || entry.as_bytes().contains(&b'/')
+            || entry.as_bytes().contains(&0)
+        {
+            return Err(error("Store journal entry must be one validated component"));
+        }
+        if !allowed_journal(journal_id) {
+            return Err(error("journal ID is not in the native v3 allowlist"));
+        }
+        let before = self
+            .directory
+            .metadata()
+            .map_err(|source| error(format!("Store parent pre-open fstat failed: {source}")))?;
+        if before.dev().to_string() != self.identity.device
+            || before.ino().to_string() != self.identity.inode
+        {
+            return Err(error("Store parent directory identity drift"));
+        }
+        let name = CString::new(entry).map_err(|_| error("Store journal entry contains NUL"))?;
+        let existing = unsafe {
+            libc::openat(
+                self.directory.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        let (descriptor, created) = if existing >= 0 {
+            (existing, false)
+        } else {
+            let source = std::io::Error::last_os_error();
+            if source.raw_os_error() != Some(libc::ENOENT) {
+                return Err(error(format!(
+                    "secure Store journal openat failed: {source}"
+                )));
+            }
+            let created = unsafe {
+                libc::openat(
+                    self.directory.as_raw_fd(),
+                    name.as_ptr(),
+                    libc::O_RDWR
+                        | libc::O_NOFOLLOW
+                        | libc::O_CLOEXEC
+                        | libc::O_CREAT
+                        | libc::O_EXCL,
+                    0o640,
+                )
+            };
+            if created < 0 {
+                return Err(error(format!(
+                    "secure Store journal create failed: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+            (created, true)
+        };
+        let file = unsafe { File::from_raw_fd(descriptor) };
+        if created {
+            let result = unsafe { libc::fchmod(file.as_raw_fd(), 0o640) };
+            if result != 0 {
+                return Err(error(format!(
+                    "Store journal fchmod failed: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+        }
+        assert_cloexec(&file, "Store journal")?;
+        validate_store_file(&file)?;
+        let after = self
+            .directory
+            .metadata()
+            .map_err(|source| error(format!("Store parent post-open fstat failed: {source}")))?;
+        if after.dev().to_string() != self.identity.device
+            || after.ino().to_string() != self.identity.inode
+        {
+            return Err(error("Store parent directory identity changed during open"));
+        }
+        let parent = self
+            .directory
+            .try_clone()
+            .map_err(|source| error(format!("Store parent descriptor clone failed: {source}")))?;
+        NativeStoreJournal::open_verified(
+            VerifiedStoreDescriptor {
+                file,
+                parent,
+                parent_identity: self.identity.clone(),
+                entry_name: entry.to_owned(),
+            },
+            journal_id,
+        )
+    }
+}
+
+struct VerifiedStoreDescriptor {
+    file: File,
+    parent: File,
+    parent_identity: FileIdentity,
+    entry_name: String,
+}
+
+#[cfg(unix)]
+fn assert_cloexec(file: &File, label: &str) -> Result<(), WireError> {
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+    if flags < 0 {
+        return Err(error(format!(
+            "{label} F_GETFD failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    if flags & libc::FD_CLOEXEC == 0 {
+        return Err(error(format!("{label} lacks FD_CLOEXEC")));
+    }
+    Ok(())
+}
+#[cfg(unix)]
+fn validate_store_file(file: &File) -> Result<MetadataSnapshot, WireError> {
+    let metadata = file
+        .metadata()
+        .map_err(|source| error(format!("Store journal fstat failed: {source}")))?;
+    if metadata.mode() & u32::from(libc::S_IFMT) != u32::from(libc::S_IFREG) {
+        return Err(error("Store journal is not a regular file"));
+    }
+    if metadata.nlink() != 1 {
+        return Err(error("Store journal link count is not one"));
+    }
+    if metadata.mode() & 0o777 != 0o640 {
+        return Err(error("Store journal mode is not exactly 0640"));
+    }
+    assert_cloexec(file, "Store journal")?;
+    Ok(snapshot(&metadata))
+}
+
 pub struct NativeStoreJournal {
     file: File,
+    parent: File,
+    parent_identity: FileIdentity,
+    entry_name: String,
     journal_id: String,
     next_sequence: u64,
     previous_head_digest: String,
@@ -394,10 +581,16 @@ pub struct NativeStoreJournal {
 }
 
 impl NativeStoreJournal {
-    pub fn open_and_replay(
-        mut file: File,
+    fn open_verified(
+        descriptor: VerifiedStoreDescriptor,
         journal_id: &str,
     ) -> Result<(Self, Vec<StoreAppendReceipt>), WireError> {
+        let VerifiedStoreDescriptor {
+            mut file,
+            parent,
+            parent_identity,
+            entry_name,
+        } = descriptor;
         if !allowed_journal(journal_id) {
             return Err(error("journal ID is not in the native v3 allowlist"));
         }
@@ -437,6 +630,9 @@ impl NativeStoreJournal {
         Ok((
             Self {
                 file,
+                parent,
+                parent_identity,
+                entry_name,
                 journal_id: journal_id.to_owned(),
                 next_sequence,
                 previous_head_digest,
@@ -448,7 +644,43 @@ impl NativeStoreJournal {
         ))
     }
 
+    #[cfg(unix)]
+    fn validate_verified_descriptor(&self) -> Result<MetadataSnapshot, WireError> {
+        let parent = self
+            .parent
+            .metadata()
+            .map_err(|source| error(format!("Store parent fstat failed: {source}")))?;
+        if parent.dev().to_string() != self.parent_identity.device
+            || parent.ino().to_string() != self.parent_identity.inode
+        {
+            return Err(error("Store parent identity drift"));
+        }
+        let name = CString::new(self.entry_name.as_str())
+            .map_err(|_| error("Store entry contains NUL"))?;
+        let descriptor = unsafe {
+            libc::openat(
+                self.parent.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if descriptor < 0 {
+            return Err(error(format!(
+                "Store enrolled entry reopen failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        let enrolled = unsafe { File::from_raw_fd(descriptor) };
+        let enrolled_metadata = validate_store_file(&enrolled)?;
+        let live = validate_store_file(&self.file)?;
+        if enrolled_metadata.device != live.device || enrolled_metadata.inode != live.inode {
+            return Err(error("Store enrolled entry identity drift"));
+        }
+        Ok(live)
+    }
+
     fn preview(&self, payload: &[u8]) -> Result<UnbrandedAppendPreview, WireError> {
+        self.validate_verified_descriptor()?;
         let metadata = snapshot(
             &self
                 .file
@@ -498,6 +730,13 @@ impl NativeStoreJournal {
             return Err(error("journal writer is poisoned"));
         }
         let preview = self.preview(payload)?;
+        self.append_preview(preview)
+    }
+
+    fn append_preview(
+        &mut self,
+        preview: UnbrandedAppendPreview,
+    ) -> Result<StoreAppendReceipt, WireError> {
         let result = (|| -> Result<StoreAppendReceipt, WireError> {
             self.file
                 .seek(SeekFrom::Start(self.end_offset))
@@ -583,10 +822,64 @@ impl NativeStoreJournal {
         result
     }
 
+    #[cfg(feature = "aimock-v3-corpus")]
+    pub fn append_and_sync_observing_preview_for_corpus(
+        &mut self,
+        payload: &[u8],
+    ) -> Result<(CorpusObservedPreview, StoreAppendReceipt), WireError> {
+        if self.poisoned {
+            return Err(error("journal writer is poisoned"));
+        }
+        let preview = self.preview(payload)?;
+        let observed = CorpusObservedPreview {
+            coordinates: json!({"journalId":preview.predicted.journal_id,"fileIdentity":{"device":preview.predicted.file_identity.device,"inode":preview.predicted.file_identity.inode},"sequence":preview.predicted.sequence,"startOffset":preview.predicted.start_offset,"endOffset":preview.predicted.end_offset,"framedLength":preview.predicted.framed_length,"previousHeadDigest":preview.predicted.previous_head_digest,"payloadSha256":preview.predicted.payload_sha256,"frameDigest":preview.predicted.frame_digest,"headDigest":preview.predicted.head_digest}),
+        };
+        let receipt = self.append_preview(preview)?;
+        Ok((observed, receipt))
+    }
+
+    #[cfg(feature = "aimock-v3-corpus")]
+    pub fn force_partial_append_failure_for_testing(
+        &mut self,
+        payload: &[u8],
+    ) -> Result<(), WireError> {
+        let preview = self.preview(payload)?;
+        self.file = File::options()
+            .read(true)
+            .write(true)
+            .open("/dev/null")
+            .map_err(|source| error(format!("test fault descriptor failed: {source}")))?;
+        let result = self.append_preview(preview);
+        self.poisoned = true;
+        match result {
+            Ok(_) => Err(error(
+                "fault injection forced writer poison after partial append",
+            )),
+            Err(failure) => Err(failure),
+        }
+    }
+
+    #[cfg(feature = "aimock-v3-corpus")]
+    pub fn descriptor_cloexec_is_live_for_testing(&self) -> bool {
+        assert_cloexec(&self.file, "Store journal").is_ok()
+            && assert_cloexec(&self.parent, "Store directory").is_ok()
+    }
+
     pub fn descriptor_identity(&self) -> (&str, &str) {
         (&self.identity.device, &self.identity.inode)
     }
 }
+#[cfg(feature = "aimock-v3-corpus")]
+pub struct CorpusObservedPreview {
+    coordinates: Value,
+}
+#[cfg(feature = "aimock-v3-corpus")]
+impl CorpusObservedPreview {
+    pub fn inspect_for_corpus(&self) -> &Value {
+        &self.coordinates
+    }
+}
+
 fn assert_receipt(value: &Value, label: &str) -> Result<(), WireError> {
     let object = require_object(value, label)?;
     exact_fields(
@@ -918,7 +1211,7 @@ fn scan_encoded_self_reference(
                     )));
                 }
                 if key.ends_with("Base64")
-                    && object.get("tag").and_then(Value::as_str) != Some("OpaqueNativeEvidence")
+                    && expected_inner_schema(object, key)?.is_some()
                     && let Some(encoded) = child.as_str()
                     && let Ok(decoded) = BASE64.decode(encoded)
                     && (decoded.first() == Some(&b'{') || decoded.first() == Some(&b'['))
@@ -1214,49 +1507,77 @@ fn assert_embedded_bytes(value: &Value, maximum: usize, path: &str) -> Result<()
     }
     Ok(())
 }
-fn expected_inner_schema(object: &Map<String, Value>, field: &str) -> Option<V3Schema> {
-    let version = match field {
-        "actionIdentityBytesBase64" => Some("chaos.action-identity/v3"),
-        "actionEnvelopeBytesBase64"
-        | "witnessEnvelopeBytesBase64"
-        | "freshnessLeaseEnvelopeBytesBase64" => Some("chaos.signed-control-envelope/v3"),
-        "controlRequestBytesBase64" => Some("chaos.aimock-control-request/v3"),
-        "commandBundleBase64" | "rejectedCommandBundleBase64" => {
-            Some("chaos.aimock-command-bundle/v3")
-        }
-        "plannedT1PayloadBytesBase64" => Some("chaos.aimock-command-applied/v3"),
-        "commandRecordBase64" => Some("chaos.aimock-command-record/v3"),
-        "receiverAttestationBase64" => Some("chaos.aimock-receiver-attestation/v3"),
-        "deathEnvelopeBytesBase64" | "attempt1DeathEnvelopeBytesBase64" => {
-            Some("chaos.aimock-client-death-envelope-signed/v1")
-        }
-        "aimockDeathProofBytesBase64" | "attempt1DeathProofBytesBase64" => {
-            Some("chaos.aimock-death-proof/v1")
-        }
-        "resultBytesBase64" | "rejectionResultBytesBase64" | "abandonmentResultBytesBase64" => {
-            Some("chaos.aimock-receipt-free-command-result/v1")
-        }
-        "payloadBase64" => {
-            if object.get("schemaVersion").and_then(Value::as_str)
-                == Some("chaos.signed-control-envelope/v3")
+fn expected_inner_schema(
+    object: &Map<String, Value>,
+    field: &str,
+) -> Result<Option<V3Schema>, WireError> {
+    let catalog = schema_catalog()?;
+    let classification = catalog["encodedFields"]
+        .get(field)
+        .and_then(Value::as_object)
+        .ok_or_else(|| error(format!("unclassified encoded field {field}")))?;
+    let kind = classification
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(|| error("encoded-field classification lacks kind"))?;
+    if kind != "canonical" && kind != "dynamic-canonical" {
+        return Ok(None);
+    }
+    let version = if kind == "canonical" {
+        classification
+            .get("expectedSchema")
+            .and_then(Value::as_str)
+            .ok_or_else(|| error("canonical encoded field lacks expected schema"))?
+    } else {
+        match field {
+            "payloadBase64"
+                if object.get("schemaVersion").and_then(Value::as_str)
+                    == Some("chaos.signed-control-envelope/v3") =>
             {
                 match object.get("payloadType").and_then(Value::as_str) {
-                    Some("action-identity") => Some("chaos.action-identity/v3"),
-                    Some("aimock-witness") => Some("chaos.aimock-witness/v3"),
-                    Some("aimock-freshness-lease") => Some("chaos.aimock-freshness-lease/v3"),
-                    _ => None,
+                    Some("action-identity") => "chaos.action-identity/v3",
+                    Some("aimock-witness") => "chaos.aimock-witness/v3",
+                    Some("aimock-freshness-lease") => "chaos.aimock-freshness-lease/v3",
+                    _ => {
+                        return Err(error(
+                            "signed-control payloadType has no encoded schema classification",
+                        ));
+                    }
                 }
-            } else {
-                object
-                    .get("innerPayloadSchemaVersion")
+            }
+            "priorPayloadBytesBase64" => match object.get("priorState").and_then(Value::as_str) {
+                Some("Held") => "chaos.aimock-held/v3",
+                Some("ReleaseAuthorized") => "chaos.aimock-command-applied/v3",
+                _ => return Err(error("prior state has no encoded schema classification")),
+            },
+            _ => {
+                let selector = classification
+                    .get("selectorField")
                     .and_then(Value::as_str)
+                    .ok_or_else(|| error("dynamic encoded field lacks selector"))?;
+                object
+                    .get(selector)
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        error(format!("encoded field {field} lacks selector {selector}"))
+                    })?
             }
         }
-        "payloadBytesBase64" => object.get("payloadSchemaVersion").and_then(Value::as_str),
-        _ => None,
-    }?;
-    V3Schema::from_version(version)
+    };
+    V3Schema::from_version(version).map(Some).ok_or_else(|| {
+        error(format!(
+            "encoded field {field} selects unknown schema {version}"
+        ))
+    })
 }
+pub fn classified_encoded_inner_schema_for_offline_parity(
+    object: &Map<String, Value>,
+    field: &str,
+) -> Result<Option<String>, WireError> {
+    expected_inner_schema(object, field)
+        .map(|schema| schema.map(|value| value.version().to_owned()))
+}
+
 fn validate_declared_inner_schemas(value: &Value, path: &str) -> Result<(), WireError> {
     match value {
         Value::Array(items) => {
@@ -1266,31 +1587,42 @@ fn validate_declared_inner_schemas(value: &Value, path: &str) -> Result<(), Wire
         }
         Value::Object(object) => {
             for (field, child) in object {
-                if let Some(expected) = expected_inner_schema(object, field) {
-                    let encoded = child
-                        .as_str()
-                        .ok_or_else(|| error(format!("{path}.{field} must be base64")))?;
-                    let bytes = BASE64
-                        .decode(encoded)
-                        .map_err(|_| error(format!("{path}.{field} invalid base64")))?;
-                    let nested = parse_v3_artifact_for_parity(&bytes, expected)?;
-                    if expected == V3Schema::SignedControlEnvelope {
-                        let required = match field.as_str() {
-                            "actionEnvelopeBytesBase64" => Some("action-identity"),
-                            "witnessEnvelopeBytesBase64" => Some("aimock-witness"),
-                            "freshnessLeaseEnvelopeBytesBase64" => Some("aimock-freshness-lease"),
-                            _ => None,
-                        };
-                        if let Some(required) = required
-                            && nested["payloadType"] != required
-                        {
-                            return Err(error(format!(
-                                "{path}.{field} signed-control payload type drift"
-                            )));
+                if field.ends_with("Base64") {
+                    if let Some(expected) = expected_inner_schema(object, field)? {
+                        if child.is_null() {
+                            continue;
+                        }
+                        let encoded = child
+                            .as_str()
+                            .ok_or_else(|| error(format!("{path}.{field} must be base64")))?;
+                        let bytes = BASE64
+                            .decode(encoded)
+                            .map_err(|_| error(format!("{path}.{field} invalid base64")))?;
+                        let nested = parse_v3_artifact_for_parity(&bytes, expected)?;
+                        if expected == V3Schema::SignedControlEnvelope {
+                            let required = match field.as_str() {
+                                "actionEnvelopeBase64" | "actionEnvelopeBytesBase64" => {
+                                    Some("action-identity")
+                                }
+                                "witnessEnvelopeBase64" | "witnessEnvelopeBytesBase64" => {
+                                    Some("aimock-witness")
+                                }
+                                "freshnessLeaseEnvelopeBase64"
+                                | "freshnessLeaseEnvelopeBytesBase64" => {
+                                    Some("aimock-freshness-lease")
+                                }
+                                _ => None,
+                            };
+                            if let Some(required) = required
+                                && nested["payloadType"] != required
+                            {
+                                return Err(error(format!(
+                                    "{path}.{field} signed-control payload type drift"
+                                )));
+                            }
                         }
                     }
-                }
-                if !field.ends_with("Base64") {
+                } else {
                     validate_declared_inner_schemas(child, &format!("{path}.{field}"))?;
                 }
             }
@@ -1299,9 +1631,48 @@ fn validate_declared_inner_schemas(value: &Value, path: &str) -> Result<(), Wire
     }
     Ok(())
 }
+fn require_nested_journal(
+    object: &Map<String, Value>,
+    field: &str,
+    expected: &str,
+) -> Result<(), WireError> {
+    let nested = object
+        .get(field)
+        .and_then(Value::as_object)
+        .ok_or_else(|| error(format!("{field} is not a journal-bearing object")))?;
+    if string(nested, "journalId")? != expected {
+        return Err(error(format!("{field} wrong journal role")));
+    }
+    Ok(())
+}
 fn assert_schema_semantics(value: &Value, schema: V3Schema) -> Result<(), WireError> {
     let object = require_object(value, "v3 artifact")?;
     match schema {
+        V3Schema::CommandPrepared | V3Schema::CommandApplied => {
+            let cut = object
+                .get("priorJournal")
+                .and_then(Value::as_object)
+                .ok_or_else(|| error("priorJournal is not PriorEpisodeCut"))?;
+            if let Some(receipt) = cut.get("storeAppendReceipt")
+                && !receipt.is_null()
+            {
+                let receipt = receipt
+                    .as_object()
+                    .ok_or_else(|| error("prior episode receipt is not an object"))?;
+                if string(receipt, "journalId")? != EPISODE_JOURNAL_ID {
+                    return Err(error("priorJournal wrong journal role"));
+                }
+            }
+        }
+        V3Schema::CommandCommitted => {
+            require_nested_journal(object, "preparationReceipt", COMMAND_JOURNAL_ID)?;
+            require_nested_journal(object, "committedT1Receipt", EPISODE_JOURNAL_ID)?;
+        }
+        V3Schema::AttestationStored => {
+            require_nested_journal(object, "preparationReceipt", COMMAND_JOURNAL_ID)?;
+            require_nested_journal(object, "committedT1Receipt", EPISODE_JOURNAL_ID)?;
+            require_nested_journal(object, "commandCommittedT2Receipt", COMMAND_JOURNAL_ID)?;
+        }
         V3Schema::SignedControlEnvelope => {
             let expected = match string(object, "payloadType")? {
                 "action-identity" => ("controller", "chaos.action-identity/v3"),
@@ -1781,6 +2152,31 @@ fn envelope_payload(object: &Map<String, Value>) -> Result<Vec<u8>, WireError> {
     }
     Ok(bytes)
 }
+pub fn signed_control_preimage_v3_for_offline_parity(
+    envelope: &Value,
+    payload: &[u8],
+) -> Result<Vec<u8>, WireError> {
+    let object = require_object(envelope, "signed control envelope")?;
+    let mut preimage = b"cortexkit-chaos-control-envelope/v3\0".to_vec();
+    for field in [
+        "schemaVersion",
+        "protocolVersion",
+        "payloadType",
+        "signerRole",
+        "signerKeyId",
+        "signerSpkiSha256",
+    ] {
+        let bytes = if field == "protocolVersion" {
+            object[field].to_string().into_bytes()
+        } else {
+            string(object, field)?.as_bytes().to_vec()
+        };
+        push_length(&mut preimage, &bytes)?;
+    }
+    push_length(&mut preimage, payload)?;
+    Ok(preimage)
+}
+
 pub fn verify_signed_control_envelope_v3_against_supplied_keys(
     bytes: &[u8],
     expected_payload: V3Schema,
@@ -1805,23 +2201,7 @@ pub fn verify_signed_control_envelope_v3_against_supplied_keys(
         string(object, "signerKeyId")?,
         string(object, "signerSpkiSha256")?,
     )?;
-    let mut preimage = b"cortexkit-chaos-control-envelope/v3\0".to_vec();
-    for field in [
-        "schemaVersion",
-        "protocolVersion",
-        "payloadType",
-        "signerRole",
-        "signerKeyId",
-        "signerSpkiSha256",
-    ] {
-        let bytes = if field == "protocolVersion" {
-            object[field].to_string().into_bytes()
-        } else {
-            string(object, field)?.as_bytes().to_vec()
-        };
-        push_length(&mut preimage, &bytes)?;
-    }
-    push_length(&mut preimage, &payload)?;
+    let preimage = signed_control_preimage_v3_for_offline_parity(&envelope, &payload)?;
     verify_signature(key, &preimage, string(object, "signatureBase64")?)?;
     Ok(CryptographicallyVerifiedAgainstSuppliedKeys {
         bytes: bytes.to_vec(),
@@ -1859,6 +2239,23 @@ pub fn verify_single_signer_envelope_against_supplied_keys(
         schema: expected_payload,
     })
 }
+pub fn receiver_attestation_preimage_v3_for_offline_parity(
+    value: &Value,
+) -> Result<Vec<u8>, WireError> {
+    let object = require_object(value, "receiver attestation")?;
+    let mut payload = object.clone();
+    payload.remove("signingKeyId");
+    payload.remove("signatureBase64");
+    let payload_bytes = canonical_value(&Value::Object(payload)).into_bytes();
+    let mut preimage = b"cortexkit-chaos-receiver-attestation/v3\0".to_vec();
+    push_length(&mut preimage, string(object, "signingKeyId")?.as_bytes())?;
+    push_length(
+        &mut preimage,
+        string(object, "commandRecordSha256")?.as_bytes(),
+    )?;
+    push_length(&mut preimage, &payload_bytes)?;
+    Ok(preimage)
+}
 pub fn verify_receiver_attestation_v3_against_supplied_keys(
     bytes: &[u8],
     record_bytes: &[u8],
@@ -1878,17 +2275,7 @@ pub fn verify_receiver_attestation_v3_against_supplied_keys(
         string(object, "signingKeyId")?,
         string(object, "receiverSpkiSha256")?,
     )?;
-    let mut payload = object.clone();
-    payload.remove("signingKeyId");
-    payload.remove("signatureBase64");
-    let payload_bytes = canonical_value(&Value::Object(payload)).into_bytes();
-    let mut preimage = b"cortexkit-chaos-receiver-attestation/v3\0".to_vec();
-    push_length(&mut preimage, string(object, "signingKeyId")?.as_bytes())?;
-    push_length(
-        &mut preimage,
-        string(object, "commandRecordSha256")?.as_bytes(),
-    )?;
-    push_length(&mut preimage, &payload_bytes)?;
+    let preimage = receiver_attestation_preimage_v3_for_offline_parity(&value)?;
     verify_signature(key, &preimage, string(object, "signatureBase64")?)?;
     Ok(CryptographicallyVerifiedAgainstSuppliedKeys {
         bytes: bytes.to_vec(),
@@ -1964,13 +2351,38 @@ pub fn validate_command_family_v3_for_parity(
             return Err(error(format!("{label} receipt payload drift")));
         }
     }
-    if t2["preparationReceipt"] != *input.command_prepared_receipt
-        || t3["preparationReceipt"] != *input.command_prepared_receipt
-        || t2["committedT1Receipt"] != *input.command_applied_receipt
-        || t3["committedT1Receipt"] != *input.command_applied_receipt
-        || t3["commandCommittedT2Receipt"] != *input.command_committed_receipt
-    {
-        return Err(error("P0/T1/T2 receipt graph drift"));
+    for (label, actual, expected) in [
+        (
+            "T2/P0",
+            &t2["preparationReceipt"],
+            input.command_prepared_receipt,
+        ),
+        (
+            "T3/P0",
+            &t3["preparationReceipt"],
+            input.command_prepared_receipt,
+        ),
+        (
+            "T2/T1",
+            &t2["committedT1Receipt"],
+            input.command_applied_receipt,
+        ),
+        (
+            "T3/T1",
+            &t3["committedT1Receipt"],
+            input.command_applied_receipt,
+        ),
+        (
+            "T3/T2",
+            &t3["commandCommittedT2Receipt"],
+            input.command_committed_receipt,
+        ),
+    ] {
+        if actual != expected {
+            return Err(error(format!(
+                "{label} receipt graph drift: actual={actual} expected={expected}"
+            )));
+        }
     }
     for field in [
         "commandBundleSha256",
@@ -2014,38 +2426,13 @@ pub fn validate_command_family_v3_for_parity(
         json!({"commandBundleSha256":sha256_hex(input.command_bundle_bytes),"commandPreparedSha256":sha256_hex(input.command_prepared_bytes),"commandAppliedSha256":sha256_hex(input.command_applied_bytes),"commandCommittedSha256":sha256_hex(input.command_committed_bytes),"attestationStoredSha256":sha256_hex(input.attestation_stored_bytes),"t1":t1["kind"]}),
     )
 }
-pub fn future_v3_dispatch_accepts_for_testing(frame_type: &str, schema_version: &str) -> bool {
-    matches!(
-        (frame_type, schema_version),
-        ("AcceptControlCommand", "chaos.aimock-command-bundle/v3")
-            | ("FreshnessHead", "chaos.aimock-single-signer-envelope/v1")
-            | ("Revocation", "chaos.aimock-dual-signer-envelope/v1")
-            | (
-                "VolumeEnrollmentHead",
-                "chaos.aimock-single-signer-envelope/v1"
-            )
-            | (
-                "ReceiverSupersession",
-                "chaos.aimock-dual-signer-envelope/v1"
-            )
-            | (
-                "ClientDeathAttested",
-                "chaos.aimock-client-death-attested/v1"
-            )
-            | (
-                "ClientReplacementEligibility",
-                "chaos.aimock-single-signer-envelope/v1"
-            )
-    )
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs::OpenOptions;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn temp_file(name: &str) -> (std::path::PathBuf, File) {
+    fn temp_file(name: &str) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!(
             "chaos-wire-v3-{}-{}",
             std::process::id(),
@@ -2055,14 +2442,7 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&root).expect("temp root");
-        let path = root.join(name);
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .expect("temp file");
-        (path, file)
+        root.join(name)
     }
 
     #[test]
@@ -2073,9 +2453,15 @@ mod tests {
         let second = encode_native_store_frame_v3(&payload, EPISODE_JOURNAL_ID, 1, ZERO_SHA256)
             .expect("encode");
         assert_eq!(first, second);
-        let (path, file) = temp_file("episodes.jsonl");
-        let (mut journal, replayed) =
-            NativeStoreJournal::open_and_replay(file, EPISODE_JOURNAL_ID).expect("open");
+        let path = temp_file("episodes.jsonl");
+        let directory =
+            VerifiedStoreDirectory::open(path.parent().unwrap()).expect("secure directory");
+        let (mut journal, replayed) = directory
+            .open_journal(
+                path.file_name().unwrap().to_str().unwrap(),
+                EPISODE_JOURNAL_ID,
+            )
+            .expect("open");
         assert!(replayed.is_empty());
         let preview = journal.preview(&payload).expect("preview");
         let receipt = journal.append_and_sync(&payload).expect("append");
@@ -2083,13 +2469,14 @@ mod tests {
         assert_eq!(preview.predicted.head_digest, receipt.head_digest);
         assert_eq!(preview.predicted.end_offset, receipt.end_offset);
         drop(journal);
-        let reopened = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&path)
-            .expect("reopen");
-        let (_, receipts) =
-            NativeStoreJournal::open_and_replay(reopened, EPISODE_JOURNAL_ID).expect("replay");
+        let directory =
+            VerifiedStoreDirectory::open(path.parent().unwrap()).expect("secure reopen directory");
+        let (_, receipts) = directory
+            .open_journal(
+                path.file_name().unwrap().to_str().unwrap(),
+                EPISODE_JOURNAL_ID,
+            )
+            .expect("replay");
         assert_eq!(receipts, vec![receipt]);
         std::fs::remove_dir_all(path.parent().expect("parent")).expect("cleanup");
     }

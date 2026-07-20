@@ -112,6 +112,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "jsonschema",
+ "libc",
  "serde",
  "serde_json",
  "sha2",

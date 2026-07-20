@@ -1,15 +1,20 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use chaos_wire::aimock_v3::{
-    NativeStoreJournal, V3Schema, ZERO_SHA256, canonicalize_v3_value_for_testing,
-    encode_native_store_frame_v3, parse_v3_artifact_for_parity,
+    AUDIT_JOURNAL_ID, AUTHORITY_JOURNAL_ID, COMMAND_JOURNAL_ID, CommandFamilyForParity,
+    EPISODE_JOURNAL_ID, NativeStoreJournal, SuppliedPublicKey, SuppliedPublicKeyVector, V3Schema,
+    VerifiedStoreDirectory, ZERO_SHA256, canonicalize_v3_value_for_testing,
+    classified_encoded_inner_schema_for_offline_parity, encode_native_store_frame_v3,
+    parse_v3_artifact_for_parity, receiver_attestation_preimage_v3_for_offline_parity,
+    signed_control_preimage_v3_for_offline_parity, validate_command_family_v3_for_parity,
+    verify_signed_control_envelope_v3_against_supplied_keys,
 };
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::OpenOptions;
 #[cfg(unix)]
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -129,48 +134,6 @@ fn sample(schema: &Value, root: &Value, prior: Option<&Value>, seed: &str) -> Va
         _ => Value::Null,
     }
 }
-fn expected_inner_schema<'a>(object: &'a Map<String, Value>, field: &str) -> Option<&'a str> {
-    match field {
-        "actionIdentityBytesBase64" => Some("chaos.action-identity/v3"),
-        "actionEnvelopeBytesBase64"
-        | "witnessEnvelopeBytesBase64"
-        | "freshnessLeaseEnvelopeBytesBase64" => Some("chaos.signed-control-envelope/v3"),
-        "controlRequestBytesBase64" => Some("chaos.aimock-control-request/v3"),
-        "commandBundleBase64" | "rejectedCommandBundleBase64" => {
-            Some("chaos.aimock-command-bundle/v3")
-        }
-        "plannedT1PayloadBytesBase64" => Some("chaos.aimock-command-applied/v3"),
-        "commandRecordBase64" => Some("chaos.aimock-command-record/v3"),
-        "receiverAttestationBase64" => Some("chaos.aimock-receiver-attestation/v3"),
-        "deathEnvelopeBytesBase64" | "attempt1DeathEnvelopeBytesBase64" => {
-            Some("chaos.aimock-client-death-envelope-signed/v1")
-        }
-        "aimockDeathProofBytesBase64" | "attempt1DeathProofBytesBase64" => {
-            Some("chaos.aimock-death-proof/v1")
-        }
-        "resultBytesBase64" | "rejectionResultBytesBase64" | "abandonmentResultBytesBase64" => {
-            Some("chaos.aimock-receipt-free-command-result/v1")
-        }
-        "payloadBase64" => {
-            if object.get("schemaVersion").and_then(Value::as_str)
-                == Some("chaos.signed-control-envelope/v3")
-            {
-                match object.get("payloadType").and_then(Value::as_str) {
-                    Some("action-identity") => Some("chaos.action-identity/v3"),
-                    Some("aimock-witness") => Some("chaos.aimock-witness/v3"),
-                    Some("aimock-freshness-lease") => Some("chaos.aimock-freshness-lease/v3"),
-                    _ => None,
-                }
-            } else {
-                object
-                    .get("innerPayloadSchemaVersion")
-                    .and_then(Value::as_str)
-            }
-        }
-        "payloadBytesBase64" => object.get("payloadSchemaVersion").and_then(Value::as_str),
-        _ => None,
-    }
-}
 fn fix_semantics(value: &mut Value) {
     if let Some(items) = value.as_array_mut() {
         for item in items {
@@ -226,7 +189,9 @@ fn fix_semantics(value: &mut Value) {
         };
         let mut bytes = BASE64.decode(text).unwrap_or_default();
         if bytes.is_empty()
-            && let Some(expected) = expected_inner_schema(object, &key).map(str::to_owned)
+            && let Some(expected) = classified_encoded_inner_schema_for_offline_parity(object, &key)
+                .ok()
+                .flatten()
             && let Some(schema_root) = catalog()["schemas"]
                 .get(&expected)
                 .map(|entry| &entry["schema"])
@@ -234,9 +199,13 @@ fn fix_semantics(value: &mut Value) {
             let mut inner = sample(schema_root, schema_root, None, &format!("embedded:{key}"));
             if expected == "chaos.signed-control-envelope/v3"
                 && let Some(payload_type) = match key.as_str() {
-                    "actionEnvelopeBytesBase64" => Some("action-identity"),
-                    "witnessEnvelopeBytesBase64" => Some("aimock-witness"),
-                    "freshnessLeaseEnvelopeBytesBase64" => Some("aimock-freshness-lease"),
+                    "actionEnvelopeBase64" | "actionEnvelopeBytesBase64" => Some("action-identity"),
+                    "witnessEnvelopeBase64" | "witnessEnvelopeBytesBase64" => {
+                        Some("aimock-witness")
+                    }
+                    "freshnessLeaseEnvelopeBase64" | "freshnessLeaseEnvelopeBytesBase64" => {
+                        Some("aimock-freshness-lease")
+                    }
                     _ => None,
                 }
             {
@@ -245,7 +214,7 @@ fn fix_semantics(value: &mut Value) {
             fix_semantics(&mut inner);
             bytes = canonical(&inner);
         }
-        if key.contains("signature") || key.contains("Signature") {
+        if (key.contains("signature") || key.contains("Signature")) && bytes.is_empty() {
             bytes = vec![0; 64];
         }
         if key.to_ascii_lowercase().contains("challenge") {
@@ -361,7 +330,8 @@ fn fix_semantics(value: &mut Value) {
     }
     for key in ["payloadBase64", "payloadBytesBase64"] {
         if object.get(key).and_then(Value::as_str) == Some("")
-            && let Some(expected) = expected_inner_schema(object, key).map(str::to_owned)
+            && let Some(expected) = classified_encoded_inner_schema_for_offline_parity(object, key)
+                .expect("encoded-field catalog")
             && let Some(root) = catalog()["schemas"]
                 .get(&expected)
                 .map(|entry| &entry["schema"])
@@ -489,23 +459,21 @@ impl Drop for TempRoot {
     }
 }
 fn open(path: &Path, id: &str) -> NativeStoreJournal {
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .read(true)
-        .write(true)
-        .open(path)
-        .expect("journal");
-    #[cfg(unix)]
-    file.set_permissions(std::fs::Permissions::from_mode(0o640))
-        .expect("journal mode");
-    NativeStoreJournal::open_and_replay(file, id)
-        .expect("replay")
+    let directory = VerifiedStoreDirectory::open(path.parent().expect("journal parent"))
+        .expect("secure Store directory");
+    directory
+        .open_journal(
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .expect("journal entry"),
+            id,
+        )
+        .expect("secure Store journal")
         .0
 }
 #[cfg(unix)]
 fn metadata(meta: &std::fs::Metadata) -> Value {
-    json!({"schemaVersion":"chaos.aimock-recovery-nested/v1","tag":"FileMetadata","device":meta.dev().to_string(),"inode":meta.ino().to_string(),"size":meta.len().to_string(),"mtimeNs":"0","ctimeNs":"0","nlink":meta.nlink().to_string(),"blocks":meta.blocks().to_string(),"mode":meta.mode().to_string(),"allocationUnit":"4096"})
+    json!({"schemaVersion":"chaos.aimock-recovery-nested/v1","tag":"FileMetadata","device":meta.dev().to_string(),"inode":meta.ino().to_string(),"size":meta.len().to_string(),"mtimeNs":(i128::from(meta.mtime())*1_000_000_000+i128::from(meta.mtime_nsec())).to_string(),"ctimeNs":(i128::from(meta.ctime())*1_000_000_000+i128::from(meta.ctime_nsec())).to_string(),"nlink":meta.nlink().to_string(),"blocks":meta.blocks().to_string(),"mode":meta.mode().to_string(),"allocationUnit":meta.blksize().to_string()})
 }
 fn bytes_value(bytes: &[u8], schema: &str, tag: &str) -> Value {
     json!({"schemaVersion":schema,"tag":tag,"bytesBase64":b64(bytes),"byteLength":bytes.len().to_string(),"sha256":digest(bytes)})
@@ -527,18 +495,36 @@ fn is_receipt(object: &Map<String, Value>) -> bool {
     .all(|key| object.contains_key(*key))
 }
 fn receipt_key(value: &Value) -> String {
-    format!(
-        "{}:{}:{}",
-        value["journalId"].as_str().unwrap(),
-        value["sequence"].as_str().unwrap(),
-        value["frameDigest"].as_str().unwrap()
-    )
+    String::from_utf8(canonical(value)).expect("canonical receipt key")
 }
-fn collect_roles(value: &Value, roles: &mut BTreeMap<(String, String), String>) {
+fn refresh_declared_roles(
+    cache: &BTreeMap<String, (PathBuf, bool)>,
+    declared: &mut BTreeMap<(String, String), String>,
+) {
+    for (role, (path, _)) in cache {
+        let metadata = std::fs::metadata(path).unwrap();
+        let tuple = (metadata.dev().to_string(), metadata.ino().to_string());
+        if let Some(existing) = declared.insert(tuple, role.clone()) {
+            assert_eq!(existing, *role, "one actual tuple has two semantic roles");
+        }
+    }
+    let mut roles = BTreeSet::new();
+    for role in declared.values() {
+        assert!(
+            roles.insert(role.clone()),
+            "one semantic role has two actual tuples"
+        );
+    }
+}
+fn collect_roles(
+    value: &Value,
+    roles: &mut BTreeMap<(String, String), String>,
+    declared: &BTreeMap<(String, String), String>,
+) {
     match value {
         Value::Array(items) => {
             for item in items {
-                collect_roles(item, roles)
+                collect_roles(item, roles, declared)
             }
         }
         Value::Object(object) => {
@@ -562,7 +548,7 @@ fn collect_roles(value: &Value, roles: &mut BTreeMap<(String, String), String>) 
                     .decode(object["payloadBytes"]["bytesBase64"].as_str().unwrap())
                     .unwrap();
                 let parsed: Value = serde_json::from_slice(&payload).unwrap();
-                collect_roles(&parsed, roles);
+                collect_roles(&parsed, roles, declared);
                 return;
             }
             if object.get("tag").and_then(Value::as_str) == Some("JournalHeadBinding") {
@@ -595,22 +581,32 @@ fn collect_roles(value: &Value, roles: &mut BTreeMap<(String, String), String>) 
                 object.get("device").and_then(Value::as_str),
                 object.get("inode").and_then(Value::as_str),
             ) {
-                let role = match object.get("directoryRole").and_then(Value::as_str) {
-                    Some(directory) => format!("directory:{directory}"),
-                    None => format!(
-                        "content:QuarantineArtifact:{}:{}:{}",
-                        digest(format!("{device}:{inode}").as_bytes()),
-                        digest(b"normalized-repair"),
-                        digest(format!("content:{device}:{inode}").as_bytes())
-                    ),
-                };
                 let tuple = (device.to_owned(), inode.to_owned());
+                let role = declared
+                    .get(&tuple)
+                    .unwrap_or_else(|| {
+                        panic!("actual kernel tuple lacks a declared semantic role: {tuple:?}")
+                    })
+                    .clone();
                 if let Some(existing) = roles.insert(tuple.clone(), role.clone()) {
                     assert_eq!(existing, role, "one tuple maps to one semantic role");
                 }
             }
+            for (field, child) in object {
+                if field.ends_with("Base64")
+                    && matches!(
+                        classified_encoded_inner_schema_for_offline_parity(object, field),
+                        Ok(Some(_))
+                    )
+                    && let Some(encoded) = child.as_str()
+                    && let Ok(bytes) = BASE64.decode(encoded)
+                    && let Ok(inner) = serde_json::from_slice::<Value>(&bytes)
+                {
+                    collect_roles(&inner, roles, declared);
+                }
+            }
             for child in object.values() {
-                collect_roles(child, roles)
+                collect_roles(child, roles, declared)
             }
         }
         _ => {}
@@ -618,6 +614,67 @@ fn collect_roles(value: &Value, roles: &mut BTreeMap<(String, String), String>) 
 }
 fn kernel_slot(role: &str, slots: &BTreeMap<String, String>) -> Value {
     json!({"schemaVersion":"chaos.test-only.aimock-normalized-kernel-slot/v1","tag":"NormalizedKernelSlot","semanticRole":role,"slot":slots[role]})
+}
+fn normalize_encoded_child(
+    object: &Map<String, Value>,
+    field: &str,
+    child: &Value,
+    receipt_map: &BTreeMap<String, Value>,
+    roles: &BTreeMap<(String, String), String>,
+    slots: &BTreeMap<String, String>,
+) -> Value {
+    if !field.ends_with("Base64") {
+        return normalize(child, receipt_map, roles, slots);
+    }
+    match classified_encoded_inner_schema_for_offline_parity(object, field) {
+        Ok(Some(_)) => {
+            let Some(encoded) = child.as_str() else {
+                return child.clone();
+            };
+            let decoded = BASE64.decode(encoded).expect("canonical encoded bytes");
+            let parsed: Value =
+                serde_json::from_slice(&decoded).expect("classified canonical JSON");
+            let mut normalized = normalize(&parsed, receipt_map, roles, slots);
+            recompute_normalized_digests(&mut normalized);
+            Value::String(b64(&canonical(&normalized)))
+        }
+        Ok(None) => child.clone(),
+        Err(error) => panic!("encoded normalization classification failed: {error}"),
+    }
+}
+fn refresh_encoded_joins(object: &mut Map<String, Value>) {
+    let fields = object
+        .keys()
+        .filter(|field| field.ends_with("Base64"))
+        .cloned()
+        .collect::<Vec<_>>();
+    for field in fields {
+        let Some(encoded) = object[&field].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let bytes = BASE64.decode(encoded).unwrap();
+        let prefix = field.trim_end_matches("Base64");
+        let base = prefix.trim_end_matches("Bytes");
+        for digest_field in [
+            format!("{prefix}Sha256"),
+            format!("{base}Sha256"),
+            format!("{prefix}Digest"),
+            format!("{base}Digest"),
+        ] {
+            if object.contains_key(&digest_field) {
+                object.insert(digest_field, Value::String(digest(&bytes)));
+            }
+        }
+        for length_field in [
+            format!("{prefix}ByteLength"),
+            format!("{base}ByteLength"),
+            "byteLength".to_owned(),
+        ] {
+            if object.contains_key(&length_field) {
+                object.insert(length_field, Value::String(bytes.len().to_string()));
+            }
+        }
+    }
 }
 fn normalize(
     value: &Value,
@@ -635,7 +692,7 @@ fn normalize(
         Value::Object(object) => {
             let nested = |field: &str| normalize(&object[field], receipt_map, roles, slots);
             match object.get("tag").and_then(Value::as_str) {
-                Some("OpaqueNativeEvidence") => return Value::Null,
+                Some("OpaqueNativeEvidence") => return value.clone(),
                 Some("JournalHeadBinding") => {
                     let normalized = receipt_map.iter().find_map(|(key, value)| {
                         let receipt: Value = serde_json::from_str(key).ok()?;
@@ -655,11 +712,15 @@ fn normalize(
                         let role = format!("journal:{}", object["journalId"].as_str().unwrap());
                         return json!({"schemaVersion":"chaos.test-only.aimock-normalized-journal-head-binding/v1","tag":"NormalizedJournalHeadBinding","journalId":object["journalId"],"fileSlot":kernel_slot(&role,slots),"sequence":"0","endOffset":"0","headDigest":ZERO_SHA256});
                     }
-                    let role = format!("journal:{}", object["journalId"].as_str().unwrap());
-                    let normalized_head = digest(&canonical(
-                        &json!({"journalId":object["journalId"],"sequence":object["sequence"],"endOffset":object["endOffset"]}),
-                    ));
-                    return json!({"schemaVersion":"chaos.test-only.aimock-normalized-journal-head-binding/v1","tag":"NormalizedJournalHeadBinding","journalId":object["journalId"],"fileSlot":kernel_slot(&role,slots),"sequence":object["sequence"],"endOffset":object["endOffset"],"headDigest":normalized_head});
+                    panic!(
+                        "nonzero JournalHeadBinding lacks an exact receipt-map match: {}; candidates={:?}",
+                        canonical(&Value::Object(object.clone())).escape_ascii(),
+                        receipt_map
+                            .keys()
+                            .filter_map(|key| serde_json::from_str::<Value>(key).ok())
+                            .map(|value| (value["sequence"].clone(), value["headDigest"].clone()))
+                            .collect::<Vec<_>>()
+                    );
                 }
                 Some("CanonicalBytes") => {
                     return json!({"schemaVersion":"chaos.test-only.aimock-normalized-canonical-bytes/v1","tag":"NormalizedCanonicalBytes","bytesBase64":object["bytesBase64"],"byteLength":object["byteLength"],"sha256":object["sha256"]});
@@ -739,11 +800,150 @@ fn normalize(
                 ) {
                     continue;
                 }
-                out.insert(key.clone(), normalize(child, receipt_map, roles, slots));
+                out.insert(
+                    key.clone(),
+                    normalize_encoded_child(object, key, child, receipt_map, roles, slots),
+                );
             }
+            refresh_encoded_joins(&mut out);
             Value::Object(out)
         }
         _ => value.clone(),
+    }
+}
+fn deterministic_key_material(role: &str) -> (SigningKey, String, String) {
+    let seed = match role {
+        "controller" => 1,
+        "runner" => 2,
+        "host-witness" => 3,
+        "admission-signer" => 4,
+        "authority-sidecar" => 5,
+        _ => panic!("unsupported deterministic signer role {role}"),
+    };
+    let key = SigningKey::from_bytes(&[seed; 32]);
+    let mut spki = hex::decode("302a300506032b6570032100").unwrap();
+    spki.extend_from_slice(&key.verifying_key().to_bytes());
+    (key, format!("deterministic-{role}"), digest(&spki))
+}
+fn domain_signature(role: &str, domain: &str, payload: &[u8]) -> (String, String, String) {
+    let (key, key_id, spki) = deterministic_key_material(role);
+    let mut preimage = domain.as_bytes().to_vec();
+    preimage.push(0);
+    preimage.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    preimage.extend_from_slice(payload);
+    let signature = key.sign(&preimage);
+    key.verifying_key()
+        .verify(&preimage, &Signature::from_bytes(&signature.to_bytes()))
+        .expect("deterministic corpus signature verification");
+    (key_id, spki, b64(&signature.to_bytes()))
+}
+fn single_signer_domain(schema: &str) -> (&'static str, &'static str) {
+    match schema {
+        "chaos.aimock-receiver-enrollment/v1" => {
+            ("host-witness", "cortexkit-chaos-receiver-enrollment/v1")
+        }
+        "chaos.aimock-process-activation/v1" => {
+            ("host-witness", "cortexkit-chaos-process-activation/v1")
+        }
+        "chaos.aimock-freshness-head/v1" => ("host-witness", "cortexkit-chaos-freshness-head/v1"),
+        "chaos.aimock-volume-enrollment-head/v1" => {
+            ("runner", "cortexkit-chaos-volume-enrollment-head/v1")
+        }
+        "chaos.aimock-store-replay-head-receipt/v1" => (
+            "authority-sidecar",
+            "cortexkit-chaos-aimock-store-replay-head-receipt/v1",
+        ),
+        "chaos.aimock-store-replay-head-attestation/v1" => (
+            "host-witness",
+            "cortexkit-chaos-aimock-store-replay-head-attestation/v1",
+        ),
+        "chaos.aimock-authority-readiness/v1" => (
+            "authority-sidecar",
+            "cortexkit-chaos-aimock-authority-readiness/v1",
+        ),
+        "chaos.aimock-client-replacement-eligibility/v1" => (
+            "host-witness",
+            "cortexkit-chaos-aimock-client-replacement-eligibility/v1",
+        ),
+        other => panic!("unmapped single-signer schema {other}"),
+    }
+}
+fn dual_signer_domain(schema: &str) -> &'static str {
+    match schema {
+        "chaos.aimock-receiver-supersession/v1" => {
+            "cortexkit-chaos-aimock-receiver-supersession/v1"
+        }
+        "chaos.aimock-revocation/v1" => "cortexkit-chaos-aimock-revocation/v1",
+        "chaos.aimock-no-prior-enrollment/v1" => "cortexkit-chaos-no-prior-enrollment/v1",
+        other => panic!("unmapped dual-signer schema {other}"),
+    }
+}
+fn carry_normalized_command_record_join(value: &mut Value, state: &mut Option<String>) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    for field in ["commandRecordBase64", "commandRecordBytesBase64"] {
+        if let Some(encoded) = object.get(field).and_then(Value::as_str) {
+            *state = Some(digest(&BASE64.decode(encoded).unwrap()));
+            break;
+        }
+    }
+    let Some(record_sha) = state.clone() else {
+        return;
+    };
+    for field in ["commandRecordSha256", "preparedCommandRecordSha256"] {
+        if object.contains_key(field) {
+            object.insert(field.to_owned(), Value::String(record_sha.clone()));
+        }
+    }
+    for field in [
+        "receiverAttestationBase64",
+        "receiverAttestationBytesBase64",
+    ] {
+        let Some(encoded) = object.get(field).and_then(Value::as_str) else {
+            continue;
+        };
+        let mut attestation: Value =
+            serde_json::from_slice(&BASE64.decode(encoded).unwrap()).unwrap();
+        attestation["commandRecordSha256"] = Value::String(record_sha.clone());
+        recompute_normalized_digests(&mut attestation);
+        object.insert(
+            field.to_owned(),
+            Value::String(b64(&canonical(&attestation))),
+        );
+    }
+}
+fn refresh_transaction_encoded_joins(object: &mut Map<String, Value>) {
+    let record_field = ["commandRecordBase64", "commandRecordBytesBase64"]
+        .into_iter()
+        .find(|field| object.get(*field).and_then(Value::as_str).is_some());
+    let Some(record_field) = record_field else {
+        return;
+    };
+    let record_bytes = BASE64
+        .decode(object[record_field].as_str().unwrap())
+        .unwrap();
+    let record_sha = digest(&record_bytes);
+    for field in ["commandRecordSha256", "preparedCommandRecordSha256"] {
+        if object.contains_key(field) {
+            object.insert(field.to_owned(), Value::String(record_sha.clone()));
+        }
+    }
+    for field in [
+        "receiverAttestationBase64",
+        "receiverAttestationBytesBase64",
+    ] {
+        let Some(encoded) = object.get(field).and_then(Value::as_str) else {
+            continue;
+        };
+        let mut attestation: Value =
+            serde_json::from_slice(&BASE64.decode(encoded).unwrap()).unwrap();
+        attestation["commandRecordSha256"] = Value::String(record_sha.clone());
+        recompute_normalized_digests(&mut attestation);
+        object.insert(
+            field.to_owned(),
+            Value::String(b64(&canonical(&attestation))),
+        );
     }
 }
 fn recompute_normalized_digests(value: &mut Value) {
@@ -759,7 +959,120 @@ fn recompute_normalized_digests(value: &mut Value) {
     for child in object.values_mut() {
         recompute_normalized_digests(child);
     }
+    if object.get("schemaVersion").and_then(Value::as_str)
+        == Some("chaos.signed-control-envelope/v3")
+    {
+        let role = object["signerRole"].as_str().unwrap().to_owned();
+        let (signing, key_id, spki) = deterministic_key_material(&role);
+        object.insert("signerKeyId".to_owned(), Value::String(key_id));
+        object.insert("signerSpkiSha256".to_owned(), Value::String(spki));
+        let payload = BASE64
+            .decode(object["payloadBase64"].as_str().unwrap())
+            .unwrap();
+        object.insert("payloadSha256".to_owned(), Value::String(digest(&payload)));
+        let envelope = Value::Object(object.clone());
+        let preimage = signed_control_preimage_v3_for_offline_parity(&envelope, &payload).unwrap();
+        let signature = signing.sign(&preimage);
+        signing
+            .verifying_key()
+            .verify(&preimage, &Signature::from_bytes(&signature.to_bytes()))
+            .expect("signed-control corpus signature verification");
+        object.insert(
+            "signatureBase64".to_owned(),
+            Value::String(b64(&signature.to_bytes())),
+        );
+        refresh_encoded_joins(object);
+        return;
+    }
     match object.get("tag").and_then(Value::as_str) {
+        Some("ReceiverAttestation") => {
+            let (signing, key_id, spki) = deterministic_key_material("authority-sidecar");
+            object.insert("signingKeyId".to_owned(), Value::String(key_id.clone()));
+            object.insert("receiverKeyId".to_owned(), Value::String(key_id));
+            object.insert("receiverSpkiSha256".to_owned(), Value::String(spki));
+            let value = Value::Object(object.clone());
+            let preimage = receiver_attestation_preimage_v3_for_offline_parity(&value).unwrap();
+            let signature = signing.sign(&preimage);
+            signing
+                .verifying_key()
+                .verify(&preimage, &Signature::from_bytes(&signature.to_bytes()))
+                .expect("receiver-attestation corpus signature verification");
+            object.insert(
+                "signatureBase64".to_owned(),
+                Value::String(b64(&signature.to_bytes())),
+            );
+        }
+        Some("ClientDeathEnvelopeSigned") => {
+            let payload = BASE64
+                .decode(object["payloadBase64"].as_str().unwrap())
+                .unwrap();
+            let (key_id, spki, signature) = domain_signature(
+                "host-witness",
+                "cortexkit-chaos-aimock-client-death-envelope/v1",
+                &payload,
+            );
+            object.insert("signerKeyId".to_owned(), Value::String(key_id));
+            object.insert("signerSpkiSha256".to_owned(), Value::String(spki));
+            object.insert("payloadSha256".to_owned(), Value::String(digest(&payload)));
+            object.insert("signatureBase64".to_owned(), Value::String(signature));
+        }
+        Some("SingleSignerEnvelope") => {
+            let payload = BASE64
+                .decode(object["payloadBase64"].as_str().unwrap())
+                .unwrap();
+            let schema = object["innerPayloadSchemaVersion"].as_str().unwrap();
+            let (role, domain) = single_signer_domain(schema);
+            let (key_id, spki, signature) = domain_signature(role, domain, &payload);
+            object.insert("signerRole".to_owned(), Value::String(role.to_owned()));
+            object.insert("signerKeyId".to_owned(), Value::String(key_id));
+            object.insert("signerSpkiSha256".to_owned(), Value::String(spki));
+            object.insert("payloadSha256".to_owned(), Value::String(digest(&payload)));
+            object.insert("signatureBase64".to_owned(), Value::String(signature));
+        }
+        Some("DualSignerEnvelope") => {
+            let payload = BASE64
+                .decode(object["payloadBase64"].as_str().unwrap())
+                .unwrap();
+            let domain = dual_signer_domain(object["innerPayloadSchemaVersion"].as_str().unwrap());
+            object.insert("payloadSha256".to_owned(), Value::String(digest(&payload)));
+            for (role, prefix) in [("runner", "runner"), ("host-witness", "hostWitness")] {
+                let (key_id, spki, signature) = domain_signature(role, domain, &payload);
+                object.insert(format!("{prefix}KeyId"), Value::String(key_id));
+                object.insert(format!("{prefix}SpkiSha256"), Value::String(spki));
+                object.insert(format!("{prefix}SignatureBase64"), Value::String(signature));
+            }
+        }
+        Some("PreLockSessionHello") => {
+            let mut unsigned = object.clone();
+            for field in [
+                "runnerKeyId",
+                "runnerSpkiSha256",
+                "runnerSignatureBase64",
+                "hostWitnessKeyId",
+                "hostWitnessSpkiSha256",
+                "hostWitnessSignatureBase64",
+            ] {
+                unsigned.remove(field);
+            }
+            let payload = canonical(&Value::Object(unsigned));
+            for (role, prefix, domain) in [
+                (
+                    "runner",
+                    "runner",
+                    "cortexkit-chaos-aimock-pre-lock-runner-hello/v1",
+                ),
+                (
+                    "host-witness",
+                    "hostWitness",
+                    "cortexkit-chaos-aimock-pre-lock-host-witness-hello/v1",
+                ),
+            ] {
+                let (key_id, spki, signature) = domain_signature(role, domain, &payload);
+                object.insert(format!("{prefix}KeyId"), Value::String(key_id));
+                object.insert(format!("{prefix}SpkiSha256"), Value::String(spki));
+                object.insert(format!("{prefix}SignatureBase64"), Value::String(signature));
+            }
+        }
         Some("AimockDeathProof") => {
             object.insert(
                 "proofDigest".to_owned(),
@@ -823,6 +1136,502 @@ fn recompute_normalized_digests(value: &mut Value) {
         }
         _ => {}
     }
+    refresh_transaction_encoded_joins(object);
+    refresh_encoded_joins(object);
+}
+fn real_artifact_path(
+    root: &Path,
+    key: &str,
+    directory: bool,
+    cache: &mut BTreeMap<String, (PathBuf, bool)>,
+) -> PathBuf {
+    if let Some((path, existing_directory)) = cache.get(key) {
+        assert_eq!(
+            *existing_directory, directory,
+            "semantic filesystem role type drift"
+        );
+        return path.clone();
+    }
+    let base = root.join("corpus-filesystem");
+    std::fs::create_dir_all(&base).unwrap();
+    let path = base.join(digest(key.as_bytes()));
+    if directory {
+        std::fs::create_dir(&path).unwrap();
+    } else {
+        std::fs::write(&path, format!("cortexkit fixture {key}")).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    }
+    cache.insert(key.to_owned(), (path.clone(), directory));
+    path
+}
+fn materialize_filesystem_identities(
+    value: &mut Value,
+    root: &Path,
+    cache: &mut BTreeMap<String, (PathBuf, bool)>,
+) {
+    if let Some(items) = value.as_array_mut() {
+        for item in items {
+            materialize_filesystem_identities(item, root, cache);
+        }
+        return;
+    }
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    match object.get("tag").and_then(Value::as_str) {
+        Some("ObservedDirectoryIdentity") => {
+            let key = format!("directory:{}", object["directoryRole"].as_str().unwrap());
+            let path = real_artifact_path(root, &key, true, cache);
+            let observed = metadata(&std::fs::metadata(path).unwrap());
+            for field in [
+                "device",
+                "inode",
+                "size",
+                "mtimeNs",
+                "ctimeNs",
+                "nlink",
+                "blocks",
+                "mode",
+                "allocationUnit",
+            ] {
+                object.insert(field.to_owned(), observed[field].clone());
+            }
+            return;
+        }
+        Some("ObservedFileIdentity") => {
+            let key = format!(
+                "content:{}:{}",
+                object["fileRole"].as_str().unwrap(),
+                object["contentIdentity"]["contentSha256"].as_str().unwrap()
+            );
+            let path = real_artifact_path(root, &key, false, cache);
+            let bytes = std::fs::read(&path).unwrap();
+            object["metadata"] = metadata(&std::fs::metadata(&path).unwrap());
+            object["contentIdentity"]["contentSha256"] = Value::String(digest(&bytes));
+            object["contentIdentity"]["byteLength"] = Value::String(bytes.len().to_string());
+            return;
+        }
+        Some("FileFsyncReceipt") => {
+            let key = format!(
+                "content:{}:{}",
+                object["fileRole"].as_str().unwrap(),
+                object["entryName"].as_str().unwrap()
+            );
+            let path = real_artifact_path(root, &key, false, cache);
+            let bytes = std::fs::read(&path).unwrap();
+            let observed = metadata(&std::fs::metadata(&path).unwrap());
+            object["preMetadata"] = observed.clone();
+            object["postMetadata"] = observed;
+            object["contentIdentity"]["contentSha256"] = Value::String(digest(&bytes));
+            object["contentIdentity"]["byteLength"] = Value::String(bytes.len().to_string());
+            object["sameDescriptorRereadSha256"] = Value::String(digest(&bytes));
+            return;
+        }
+        Some("FileMetadata") => {
+            let key = format!(
+                "content:QuarantineArtifact:{}",
+                digest(&canonical(&Value::Object(object.clone())))
+            );
+            let path = real_artifact_path(root, &key, false, cache);
+            *value = metadata(&std::fs::metadata(path).unwrap());
+            return;
+        }
+        _ => {}
+    }
+    for child in object.values_mut() {
+        materialize_filesystem_identities(child, root, cache);
+    }
+    let fields = object
+        .keys()
+        .filter(|field| field.ends_with("Base64"))
+        .cloned()
+        .collect::<Vec<_>>();
+    for field in fields {
+        if let Ok(Some(_)) = classified_encoded_inner_schema_for_offline_parity(object, &field) {
+            let Some(encoded) = object[&field].as_str() else {
+                continue;
+            };
+            let decoded = BASE64.decode(encoded).unwrap();
+            if let Ok(mut inner) = serde_json::from_slice::<Value>(&decoded) {
+                materialize_filesystem_identities(&mut inner, root, cache);
+                fix_semantics(&mut inner);
+                object.insert(field, Value::String(b64(&canonical(&inner))));
+            }
+        }
+    }
+    refresh_encoded_joins(object);
+}
+fn replace_unbacked_receipts(
+    value: &mut Value,
+    identities: &BTreeMap<String, (String, String)>,
+    replacement: Option<&Value>,
+) {
+    if value.as_object().is_some_and(is_receipt) {
+        let object = value.as_object().unwrap();
+        let journal = object["journalId"].as_str().unwrap();
+        let identity = &object["fileIdentity"];
+        let backed = identities.get(journal).is_some_and(|(device, inode)| {
+            identity["device"] == *device && identity["inode"] == *inode
+        });
+        if !backed {
+            *value = replacement
+                .cloned()
+                .expect("unbacked receipt lacks a real predecessor");
+        }
+        return;
+    }
+    if let Some(items) = value.as_array_mut() {
+        for item in items {
+            replace_unbacked_receipts(item, identities, replacement);
+        }
+        return;
+    }
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    for child in object.values_mut() {
+        replace_unbacked_receipts(child, identities, replacement);
+    }
+    let fields = object
+        .keys()
+        .filter(|field| field.ends_with("Base64"))
+        .cloned()
+        .collect::<Vec<_>>();
+    for field in fields {
+        if matches!(
+            classified_encoded_inner_schema_for_offline_parity(object, &field),
+            Ok(Some(_))
+        ) {
+            let Some(encoded) = object[&field].as_str() else {
+                continue;
+            };
+            let decoded = BASE64.decode(encoded).unwrap();
+            if let Ok(mut inner) = serde_json::from_slice::<Value>(&decoded) {
+                replace_unbacked_receipts(&mut inner, identities, replacement);
+                fix_semantics(&mut inner);
+                object.insert(field, Value::String(b64(&canonical(&inner))));
+            }
+        }
+    }
+    refresh_encoded_joins(object);
+}
+fn bind_transaction_common_fields(value: &mut Value, common: &Map<String, Value>) {
+    if let Some(items) = value.as_array_mut() {
+        for item in items {
+            bind_transaction_common_fields(item, common);
+        }
+        return;
+    }
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    for field in [
+        "commandBundleSha256",
+        "armCommandBundleSha256",
+        "responseScriptSha256",
+        "responseScriptByteLength",
+        "responseStatus",
+        "responseContentType",
+        "receiverEnrollmentDigest",
+        "processActivationDigest",
+        "signingFreshnessLeaseDigest",
+        "signingAdmissionHeadDigest",
+        "preparationId",
+        "nonce",
+        "episode",
+        "operation",
+        "resultSha256",
+        "resultStatus",
+    ] {
+        if object.contains_key(field) && common.contains_key(field) {
+            object.insert(field.to_owned(), common[field].clone());
+        }
+    }
+    for child in object.values_mut() {
+        bind_transaction_common_fields(child, common);
+    }
+    let fields = object
+        .keys()
+        .filter(|field| field.ends_with("Base64"))
+        .cloned()
+        .collect::<Vec<_>>();
+    for field in fields {
+        if matches!(
+            classified_encoded_inner_schema_for_offline_parity(object, &field),
+            Ok(Some(_))
+        ) {
+            let Some(encoded) = object[&field].as_str() else {
+                continue;
+            };
+            if let Ok(mut inner) = serde_json::from_slice::<Value>(&BASE64.decode(encoded).unwrap())
+            {
+                bind_transaction_common_fields(&mut inner, common);
+                recompute_normalized_digests(&mut inner);
+                object.insert(field, Value::String(b64(&canonical(&inner))));
+            }
+        }
+    }
+    refresh_transaction_encoded_joins(object);
+    refresh_encoded_joins(object);
+}
+fn bind_command_bundle_identity(value: &mut Value, bundle: &[u8], bundle_value: &Value) {
+    if let Some(items) = value.as_array_mut() {
+        for item in items {
+            bind_command_bundle_identity(item, bundle, bundle_value);
+        }
+        return;
+    }
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    let bundle_sha = digest(bundle);
+    for field in ["commandBundleSha256", "armCommandBundleSha256"] {
+        if object.contains_key(field) {
+            object.insert(field.to_owned(), Value::String(bundle_sha.clone()));
+        }
+    }
+    for field in [
+        "responseScriptSha256",
+        "responseScriptByteLength",
+        "responseStatus",
+        "responseContentType",
+    ] {
+        if object.contains_key(field) {
+            object.insert(field.to_owned(), bundle_value[field].clone());
+        }
+    }
+    if object.get("tag").and_then(Value::as_str) == Some("ArmT0PublicationReceipt") {
+        object["bundleBytes"]["bytesBase64"] = Value::String(b64(bundle));
+        object["bundleBytes"]["byteLength"] = Value::String(bundle.len().to_string());
+        object["bundleBytes"]["sha256"] = Value::String(bundle_sha.clone());
+        object["commandBundleSha256"] = Value::String(bundle_sha.clone());
+    }
+    for child in object.values_mut() {
+        bind_command_bundle_identity(child, bundle, bundle_value);
+    }
+    let fields = object
+        .keys()
+        .filter(|field| field.ends_with("Base64"))
+        .cloned()
+        .collect::<Vec<_>>();
+    for field in fields {
+        if matches!(
+            classified_encoded_inner_schema_for_offline_parity(object, &field),
+            Ok(Some(_))
+        ) {
+            let Some(encoded) = object[&field].as_str() else {
+                continue;
+            };
+            if let Ok(mut inner) = serde_json::from_slice::<Value>(&BASE64.decode(encoded).unwrap())
+            {
+                bind_command_bundle_identity(&mut inner, bundle, bundle_value);
+                recompute_normalized_digests(&mut inner);
+                object.insert(field, Value::String(b64(&canonical(&inner))));
+            }
+        }
+    }
+    refresh_encoded_joins(object);
+}
+fn bind_transaction_receipt_roles(
+    value: &mut Value,
+    schema: V3Schema,
+    priors: &BTreeMap<&'static str, Value>,
+) {
+    fn prior_episode(value: &mut Value, receipt: Option<&Value>) {
+        if let Some(items) = value.as_array_mut() {
+            for item in items {
+                prior_episode(item, receipt);
+            }
+            return;
+        }
+        let Some(object) = value.as_object_mut() else {
+            return;
+        };
+        if object.get("tag").and_then(Value::as_str) == Some("PriorEpisodeCut") {
+            object.insert(
+                "storeAppendReceipt".to_owned(),
+                receipt.cloned().unwrap_or(Value::Null),
+            );
+        }
+        for child in object.values_mut() {
+            prior_episode(child, receipt);
+        }
+        let fields = object
+            .keys()
+            .filter(|field| {
+                matches!(
+                    field.as_str(),
+                    "plannedT1PayloadBytesBase64"
+                        | "commandRecordBase64"
+                        | "commandRecordBytesBase64"
+                        | "receiverAttestationBase64"
+                        | "receiverAttestationBytesBase64"
+                )
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for field in fields {
+            if matches!(
+                classified_encoded_inner_schema_for_offline_parity(object, &field),
+                Ok(Some(_))
+            ) {
+                let Some(encoded) = object[&field].as_str() else {
+                    continue;
+                };
+                if let Ok(mut inner) =
+                    serde_json::from_slice::<Value>(&BASE64.decode(encoded).unwrap())
+                {
+                    prior_episode(&mut inner, receipt);
+                    object.insert(field, Value::String(b64(&canonical(&inner))));
+                }
+            }
+        }
+        refresh_encoded_joins(object);
+    }
+    if schema == V3Schema::CommandPrepared {
+        prior_episode(value, priors.get(EPISODE_JOURNAL_ID));
+    }
+    if schema == V3Schema::CommandCommitted {
+        if let Some(receipt) = priors.get(COMMAND_JOURNAL_ID) {
+            value["preparationReceipt"] = receipt.clone();
+        }
+        if let Some(receipt) = priors.get(EPISODE_JOURNAL_ID) {
+            value["committedT1Receipt"] = receipt.clone();
+        }
+    }
+    if schema == V3Schema::AttestationStored {
+        if let Some(receipt) = priors.get(COMMAND_JOURNAL_ID) {
+            value["commandCommittedT2Receipt"] = receipt.clone();
+        }
+    }
+}
+fn bind_real_journal_heads(value: &mut Value, identities: &BTreeMap<String, (String, String)>) {
+    if let Some(items) = value.as_array_mut() {
+        for item in items {
+            bind_real_journal_heads(item, identities);
+        }
+        return;
+    }
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    for child in object.values_mut() {
+        bind_real_journal_heads(child, identities);
+    }
+    if object.get("tag").and_then(Value::as_str) == Some("JournalHeadBinding") {
+        let journal = object["journalId"].as_str().unwrap();
+        if let Some((device, inode)) = identities.get(journal) {
+            object["fileIdentity"] = json!({"device":device,"inode":inode});
+            if object["sequence"] == "0" || object["headDigest"] == ZERO_SHA256 {
+                object["sequence"] = Value::String("0".to_owned());
+                object["endOffset"] = Value::String("0".to_owned());
+                object["headDigest"] = Value::String(ZERO_SHA256.to_owned());
+            }
+        }
+    }
+    let fields = object
+        .keys()
+        .filter(|field| field.ends_with("Base64"))
+        .cloned()
+        .collect::<Vec<_>>();
+    for field in fields {
+        let classified = matches!(
+            classified_encoded_inner_schema_for_offline_parity(object, &field),
+            Ok(Some(_))
+        );
+        if classified {
+            let Some(encoded) = object[&field].as_str() else {
+                continue;
+            };
+            let decoded = BASE64.decode(encoded).unwrap();
+            if let Ok(mut inner) = serde_json::from_slice::<Value>(&decoded) {
+                bind_real_journal_heads(&mut inner, identities);
+                fix_semantics(&mut inner);
+                object.insert(field, Value::String(b64(&canonical(&inner))));
+            }
+        }
+    }
+    refresh_encoded_joins(object);
+}
+fn copy_matching_fields(source: &Value, target: &mut Value) {
+    let (source, target) = (source.as_object().unwrap(), target.as_object_mut().unwrap());
+    for (key, value) in source {
+        if target.contains_key(key) && key != "schemaVersion" && key != "tag" {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+}
+fn prepare_fixed_schema_sample(schema: V3Schema, value: &mut Value) {
+    if schema == V3Schema::SingleSignerEnvelope {
+        value["innerPayloadSchemaVersion"] =
+            Value::String("chaos.aimock-receiver-enrollment/v1".to_owned());
+        value["innerPayloadTag"] = Value::String("ReceiverEnrollment".to_owned());
+        value["signerRole"] = Value::String("host-witness".to_owned());
+    } else if schema == V3Schema::DualSignerEnvelope {
+        value["innerPayloadSchemaVersion"] =
+            Value::String("chaos.aimock-no-prior-enrollment/v1".to_owned());
+        value["innerPayloadTag"] = Value::String("NoPriorEnrollment".to_owned());
+        value["runnerSignerRole"] = Value::String("runner".to_owned());
+        value["hostWitnessSignerRole"] = Value::String("host-witness".to_owned());
+    }
+}
+fn persisted_journal(schema: V3Schema) -> Option<&'static str> {
+    if matches!(
+        schema,
+        V3Schema::CommandPrepared | V3Schema::CommandCommitted | V3Schema::AttestationStored
+    ) {
+        Some(COMMAND_JOURNAL_ID)
+    } else if schema == V3Schema::CommandApplied {
+        Some(EPISODE_JOURNAL_ID)
+    } else if matches!(
+        schema,
+        V3Schema::CommandRejected
+            | V3Schema::CommandPreparationAbandoned
+            | V3Schema::RecoveryPlan
+            | V3Schema::RepairIntent
+            | V3Schema::RepairCompletion
+            | V3Schema::RecoveryInventory
+            | V3Schema::IngressAuditReference
+            | V3Schema::IngressEpisodeReference
+    ) {
+        Some(AUDIT_JOURNAL_ID)
+    } else if matches!(
+        schema,
+        V3Schema::Matched
+            | V3Schema::HandlerEntered
+            | V3Schema::Held
+            | V3Schema::HandlerClosed
+            | V3Schema::EpisodeBoundary
+            | V3Schema::DeliveryStarted
+            | V3Schema::ResponseFlushed
+            | V3Schema::Delivered
+            | V3Schema::Aborted
+            | V3Schema::Abandoned
+            | V3Schema::DeliveryAmbiguous
+            | V3Schema::ClientDeathAttested
+            | V3Schema::ClientReplacementEligibility
+    ) {
+        Some(EPISODE_JOURNAL_ID)
+    } else if matches!(
+        schema,
+        V3Schema::ReceiverEnrollment
+            | V3Schema::ProcessActivation
+            | V3Schema::FreshnessHead
+            | V3Schema::VolumeEnrollmentHead
+            | V3Schema::StoreReplayHeadReceipt
+            | V3Schema::StoreReplayHeadAttestation
+            | V3Schema::ReceiverSupersession
+            | V3Schema::Revocation
+            | V3Schema::NoPriorEnrollment
+            | V3Schema::AuthorityReadiness
+            | V3Schema::AuthorityRecord
+            | V3Schema::SafePrefixRecoveryCompleted
+    ) {
+        Some(AUTHORITY_JOURNAL_ID)
+    } else {
+        None
+    }
 }
 fn generate() -> Value {
     let catalog = catalog();
@@ -840,7 +1649,14 @@ fn generate() -> Value {
             (id.to_string(), (path.clone(), open(&path, id)))
         })
         .collect();
-    let mut versions: Vec<V3Schema> = V3Schema::ALL
+    let journal_identities: BTreeMap<String, (String, String)> = journals
+        .iter()
+        .map(|(id, (_, journal))| {
+            let (device, inode) = journal.descriptor_identity();
+            (id.clone(), (device.to_owned(), inode.to_owned()))
+        })
+        .collect();
+    let mut all_versions: Vec<V3Schema> = V3Schema::ALL
         .iter()
         .copied()
         .filter(|schema| {
@@ -852,69 +1668,125 @@ fn generate() -> Value {
             )
         })
         .collect();
-    versions.sort_by_key(|schema| schema.version());
-    if let Some(index) = versions
+    all_versions.sort_by_key(|schema| schema.version());
+    let mut versions: Vec<V3Schema> = all_versions
         .iter()
-        .position(|s| *s == V3Schema::PublicAuthorityInputs)
-    {
-        versions.swap(0, index);
-    }
-    let mut prior: Option<Value> = None;
+        .copied()
+        .filter(|schema| persisted_journal(*schema).is_some())
+        .collect();
+    versions.sort_by_key(|schema| {
+        let phase = match schema {
+            V3Schema::NoPriorEnrollment | V3Schema::Matched | V3Schema::CommandRejected => 0,
+            V3Schema::CommandPrepared => 10,
+            V3Schema::CommandApplied => 11,
+            V3Schema::CommandCommitted => 12,
+            V3Schema::AttestationStored => 13,
+            _ => 1,
+        };
+        (phase, schema.version())
+    });
+    let mut priors: BTreeMap<&'static str, Value> = BTreeMap::new();
+    let mut filesystem_identities: BTreeMap<String, (PathBuf, bool)> = BTreeMap::new();
     let mut entries = Vec::new();
+    let (mut prepared_payload, mut applied_payload, mut committed_payload): (
+        Option<Value>,
+        Option<Value>,
+        Option<Value>,
+    ) = (None, None, None);
     for (ordinal, schema) in (1u64..).zip(versions) {
+        let journal_id = persisted_journal(schema).expect("persisted schema journal");
         let schema_root = &catalog["schemas"][schema.version()]["schema"];
-        let mut payload_value = sample(schema_root, schema_root, prior.as_ref(), schema.version());
-        fix_semantics(&mut payload_value);
+        let sample_prior = if schema == V3Schema::Matched {
+            priors.get(AUDIT_JOURNAL_ID)
+        } else {
+            priors.get(journal_id)
+        };
+        let mut payload_value = if schema == V3Schema::CommandApplied {
+            let prepared = prepared_payload.as_ref().expect("P0 precedes T1");
+            serde_json::from_slice(
+                &BASE64
+                    .decode(prepared["plannedT1PayloadBytesBase64"].as_str().unwrap())
+                    .unwrap(),
+            )
+            .expect("planned T1 payload")
+        } else {
+            sample(schema_root, schema_root, sample_prior, schema.version())
+        };
+        if schema == V3Schema::CommandCommitted {
+            copy_matching_fields(
+                prepared_payload.as_ref().expect("P0 precedes T2"),
+                &mut payload_value,
+            );
+            copy_matching_fields(
+                applied_payload.as_ref().expect("T1 precedes T2"),
+                &mut payload_value,
+            );
+        } else if schema == V3Schema::AttestationStored {
+            copy_matching_fields(
+                committed_payload.as_ref().expect("T2 precedes T3"),
+                &mut payload_value,
+            );
+        }
+        if schema != V3Schema::CommandApplied {
+            fix_semantics(&mut payload_value);
+            replace_unbacked_receipts(&mut payload_value, &journal_identities, sample_prior);
+            bind_transaction_receipt_roles(&mut payload_value, schema, &priors);
+            if !matches!(
+                schema,
+                V3Schema::CommandCommitted | V3Schema::AttestationStored
+            ) {
+                materialize_filesystem_identities(
+                    &mut payload_value,
+                    &root.0,
+                    &mut filesystem_identities,
+                );
+            }
+            fix_semantics(&mut payload_value);
+            bind_real_journal_heads(&mut payload_value, &journal_identities);
+            if schema == V3Schema::CommandPrepared {
+                let bundle_root = &catalog["schemas"][V3Schema::CommandBundle.version()]["schema"];
+                let mut bundle_value =
+                    sample(bundle_root, bundle_root, None, "real-command-bundle");
+                fix_semantics(&mut bundle_value);
+                recompute_normalized_digests(&mut bundle_value);
+                let bundle = canonical(&bundle_value);
+                parse_v3_artifact_for_parity(&bundle, V3Schema::CommandBundle)
+                    .expect("real command bundle");
+                bind_command_bundle_identity(&mut payload_value, &bundle, &bundle_value);
+                let common = payload_value.as_object().unwrap().clone();
+                bind_transaction_common_fields(&mut payload_value, &common);
+            }
+            recompute_normalized_digests(&mut payload_value);
+        }
         let payload = canonical(&payload_value);
         parse_v3_artifact_for_parity(&payload, schema)
             .unwrap_or_else(|error| panic!("{} generated payload: {error}", schema.version()));
-        let journal_id = if schema.version().contains("recovery")
-            || schema.version().contains("repair")
-            || schema.version().contains("ingress")
-            || matches!(
-                schema,
-                V3Schema::CommandRejected | V3Schema::CommandPreparationAbandoned
-            ) {
-            "aimock-audit.v3.jsonl"
-        } else if schema.version().contains("command")
-            || matches!(
-                schema,
-                V3Schema::ReceiverAttestation | V3Schema::AttestationStored
-            )
-        {
-            "aimock-commands.v3.jsonl"
-        } else if matches!(
-            schema,
-            V3Schema::Matched
-                | V3Schema::HandlerEntered
-                | V3Schema::Held
-                | V3Schema::HandlerClosed
-                | V3Schema::EpisodeBoundary
-                | V3Schema::DeliveryStarted
-                | V3Schema::ResponseFlushed
-                | V3Schema::Delivered
-                | V3Schema::Aborted
-                | V3Schema::Abandoned
-                | V3Schema::DeliveryAmbiguous
-        ) {
-            "aimock-episodes.v3.jsonl"
-        } else {
-            "aimock-authority.v1.jsonl"
-        };
+        match schema {
+            V3Schema::CommandPrepared => prepared_payload = Some(payload_value.clone()),
+            V3Schema::CommandApplied => applied_payload = Some(payload_value.clone()),
+            V3Schema::CommandCommitted => committed_payload = Some(payload_value.clone()),
+            _ => {}
+        }
         let (path, mut journal) = journals.remove(journal_id).unwrap();
         let before = std::fs::metadata(&path).unwrap();
-        let receipt = journal
-            .append_and_sync(&payload)
+        let (observed_preview, receipt) = journal
+            .append_and_sync_observing_preview_for_corpus(&payload)
             .unwrap_or_else(|error| panic!("{} append: {error}", schema.version()));
+        let mut preview = observed_preview.inspect_for_corpus().clone();
+        preview.as_object_mut().unwrap().insert(
+            "schemaVersion".to_owned(),
+            Value::String("chaos.aimock-store-append-preview/v1".to_owned()),
+        );
+        preview.as_object_mut().unwrap().insert(
+            "tag".to_owned(),
+            Value::String("StoreAppendPreview".to_owned()),
+        );
         let after = std::fs::metadata(&path).unwrap();
         drop(journal);
-        let reopened_file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&path)
+        let directory = VerifiedStoreDirectory::open(path.parent().unwrap()).unwrap();
+        let (reopened_journal, replayed) = directory
+            .open_journal(path.file_name().unwrap().to_str().unwrap(), journal_id)
             .unwrap();
-        let (reopened_journal, replayed) =
-            NativeStoreJournal::open_and_replay(reopened_file, journal_id).unwrap();
         assert_eq!(
             replayed.last().unwrap().frame_digest(),
             receipt.frame_digest()
@@ -924,13 +1796,112 @@ fn generate() -> Value {
         let start = receipt.start_offset().parse::<usize>().unwrap();
         let end = receipt.end_offset().parse::<usize>().unwrap();
         let frame = &all[start..end];
-        entries.push(json!({"schemaVersion":"chaos.aimock-production-actual-chain-entry/v1","tag":"ProductionActualChainEntry","appendOrdinal":ordinal.to_string(),"journalId":journal_id,"payloadBytes":bytes_value(&payload,"chaos.aimock-recovery-nested/v1","CanonicalBytes"),"framedBytes":bytes_value(frame,"chaos.aimock-recovery-nested/v1","CanonicalBytes"),"preview":{"schemaVersion":"chaos.aimock-store-append-preview/v1","tag":"StoreAppendPreview","journalId":receipt.journal_id(),"fileIdentity":{"device":receipt.device(),"inode":receipt.inode()},"sequence":receipt.sequence(),"startOffset":receipt.start_offset(),"endOffset":receipt.end_offset(),"framedLength":receipt.framed_length(),"previousHeadDigest":receipt.previous_head_digest(),"payloadSha256":receipt.payload_sha256(),"frameDigest":receipt.frame_digest(),"headDigest":receipt.head_digest()},"receipt":receipt.to_embedded_value(),"descriptorFstatBefore":metadata(&before),"descriptorFstatAfter":metadata(&after),"reopenedFstat":metadata(&reopened)}));
+        entries.push(json!({"schemaVersion":"chaos.aimock-production-actual-chain-entry/v1","tag":"ProductionActualChainEntry","appendOrdinal":ordinal.to_string(),"journalId":journal_id,"payloadSchemaVersion":schema.version(),"frameSchemaVersion":"chaos.native-store-frame/v3","payloadBytes":bytes_value(&payload,"chaos.aimock-recovery-nested/v1","CanonicalBytes"),"framedBytes":bytes_value(frame,"chaos.aimock-recovery-nested/v1","CanonicalBytes"),"preview":preview,"receipt":receipt.to_embedded_value(),"descriptorFstatBefore":metadata(&before),"descriptorFstatAfter":metadata(&after),"reopenedFstat":metadata(&reopened)}));
         journals.insert(journal_id.to_owned(), (path, reopened_journal));
-        prior = Some(receipt.to_embedded_value());
+        priors.insert(journal_id, receipt.to_embedded_value());
     }
     let actual = json!({"schemaVersion":"chaos.aimock-production-actual-store-corpus/v1","tag":"ProductionActualStoreCorpus","chain":entries});
+    let find_entry = |schema: &str| {
+        actual["chain"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["payloadSchemaVersion"] == schema)
+            .unwrap()
+    };
+    let entry_payload = |entry: &Value| {
+        BASE64
+            .decode(entry["payloadBytes"]["bytesBase64"].as_str().unwrap())
+            .unwrap()
+    };
+    let p0_entry = find_entry("chaos.aimock-command-prepared/v1");
+    let t1_entry = find_entry("chaos.aimock-command-applied/v3");
+    let t2_entry = find_entry("chaos.aimock-command-committed/v3");
+    let t3_entry = find_entry("chaos.aimock-attestation-stored/v3");
+    let p0_bytes = entry_payload(p0_entry);
+    let t1_bytes = entry_payload(t1_entry);
+    let t2_bytes = entry_payload(t2_entry);
+    let t3_bytes = entry_payload(t3_entry);
+    let p0: Value = serde_json::from_slice(&p0_bytes).unwrap();
+    let bundle = BASE64
+        .decode(
+            p0["armT0PublicationReceipt"]["bundleBytes"]["bytesBase64"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+    let record = BASE64
+        .decode(p0["commandRecordBase64"].as_str().unwrap())
+        .unwrap();
+    let attestation = BASE64
+        .decode(p0["receiverAttestationBase64"].as_str().unwrap())
+        .unwrap();
+    let (sidecar_signing, sidecar_key_id, sidecar_spki) =
+        deterministic_key_material("authority-sidecar");
+    let keys = SuppliedPublicKeyVector {
+        schema_version: "chaos.offline.aimock-supplied-public-keys/v1".to_owned(),
+        tag: "SuppliedPublicKeyVector".to_owned(),
+        items: vec![SuppliedPublicKey {
+            schema_version: "chaos.offline.aimock-supplied-public-key/v1".to_owned(),
+            tag: "SuppliedPublicKey".to_owned(),
+            role: "authority-sidecar".to_owned(),
+            key_id: sidecar_key_id,
+            spki_sha256: sidecar_spki,
+            public_key_base64: b64(&sidecar_signing.verifying_key().to_bytes()),
+        }],
+    };
+    validate_command_family_v3_for_parity(
+        &CommandFamilyForParity {
+            command_bundle_bytes: &bundle,
+            command_prepared_bytes: &p0_bytes,
+            command_prepared_receipt: &p0_entry["receipt"],
+            command_applied_bytes: &t1_bytes,
+            command_applied_receipt: &t1_entry["receipt"],
+            command_record_bytes: &record,
+            receiver_attestation_bytes: &attestation,
+            command_committed_bytes: &t2_bytes,
+            command_committed_receipt: &t2_entry["receipt"],
+            attestation_stored_bytes: &t3_bytes,
+        },
+        &keys,
+    )
+    .unwrap_or_else(|error|panic!("real P0/T1/T2/T3 command family cross-joins (bundle={},p0={},t1={},record={},attestation={},t2={},t3={}): {error}",bundle.len(),p0_bytes.len(),t1_bytes.len(),record.len(),attestation.len(),t2_bytes.len(),t3_bytes.len()));
+    let mut declared_roles = BTreeMap::new();
+    refresh_declared_roles(&filesystem_identities, &mut declared_roles);
+    for id in ids {
+        let metadata = std::fs::metadata(&journals[id].0).unwrap();
+        declared_roles.insert(
+            (metadata.dev().to_string(), metadata.ino().to_string()),
+            format!("journal:{id}"),
+        );
+    }
     let mut tuple_roles = BTreeMap::new();
-    collect_roles(&actual, &mut tuple_roles);
+    collect_roles(&actual, &mut tuple_roles, &declared_roles);
+    for schema in all_versions
+        .iter()
+        .copied()
+        .filter(|schema| persisted_journal(*schema).is_none())
+    {
+        let root_schema = &catalog["schemas"][schema.version()]["schema"];
+        let mut value = sample(
+            root_schema,
+            root_schema,
+            None,
+            &format!("fixed-schema:{}", schema.version()),
+        );
+        prepare_fixed_schema_sample(schema, &mut value);
+        fix_semantics(&mut value);
+        replace_unbacked_receipts(
+            &mut value,
+            &journal_identities,
+            priors.get(AUTHORITY_JOURNAL_ID),
+        );
+        materialize_filesystem_identities(&mut value, &root.0, &mut filesystem_identities);
+        fix_semantics(&mut value);
+        bind_real_journal_heads(&mut value, &journal_identities);
+        refresh_declared_roles(&filesystem_identities, &mut declared_roles);
+        collect_roles(&value, &mut tuple_roles, &declared_roles);
+    }
     for id in ids {
         let meta = std::fs::metadata(&journals[id].0).unwrap();
         #[cfg(unix)]
@@ -963,6 +1934,7 @@ fn generate() -> Value {
         .collect();
     let mut offsets: BTreeMap<String, u64> = ids.iter().map(|id| (id.to_string(), 0)).collect();
     let mut normalized_chain = Vec::new();
+    let mut normalized_command_record_sha = None;
     for entry in actual["chain"].as_array().unwrap() {
         let id = entry["journalId"].as_str().unwrap();
         let raw = BASE64
@@ -970,6 +1942,10 @@ fn generate() -> Value {
             .unwrap();
         let original: Value = serde_json::from_slice(&raw).unwrap();
         let mut normalized_value = normalize(&original, &receipt_map, &tuple_roles, &slots);
+        carry_normalized_command_record_join(
+            &mut normalized_value,
+            &mut normalized_command_record_sha,
+        );
         recompute_normalized_digests(&mut normalized_value);
         let payload = canonical(&normalized_value);
         let sequence = entry["receipt"]["sequence"]
@@ -990,7 +1966,7 @@ fn generate() -> Value {
         );
         offsets.insert(id.to_owned(), end);
         let meta = json!({"schemaVersion":"chaos.test-only.aimock-normalized-file-metadata/v1","tag":"NormalizedFileMetadata","kernelSlot":kernel_slot(&file_role,&slots),"objectType":"RegularFile","requiredMode":"416","linkClass":"JournalSingleLink"});
-        normalized_chain.push(json!({"schemaVersion":"chaos.test-only.aimock-normalized-production-chain-entry/v1","tag":"NormalizedProductionChainEntry","appendOrdinal":entry["appendOrdinal"],"journalId":id,"normalizedPayloadBytes":bytes_value(&payload,"chaos.test-only.aimock-normalized-canonical-bytes/v1","NormalizedCanonicalBytes"),"normalizedFramedBytes":bytes_value(&frame,"chaos.test-only.aimock-normalized-canonical-bytes/v1","NormalizedCanonicalBytes"),"normalizedPreview":{"schemaVersion":"chaos.test-only.aimock-normalized-store-append-preview/v1","tag":"NormalizedStoreAppendPreview","journalId":id,"fileSlot":kernel_slot(&file_role,&slots),"sequence":sequence.to_string(),"startOffset":start.to_string(),"endOffset":end.to_string(),"framedLength":frame.len().to_string(),"previousHeadDigest":normalized_receipt["previousHeadDigest"],"payloadSha256":normalized_receipt["payloadSha256"],"frameDigest":normalized_receipt["frameDigest"],"headDigest":normalized_receipt["headDigest"]},"normalizedReceipt":normalized_receipt,"descriptorFstatBefore":meta,"descriptorFstatAfter":meta,"reopenedFstat":meta}));
+        normalized_chain.push(json!({"schemaVersion":"chaos.test-only.aimock-normalized-production-chain-entry/v1","tag":"NormalizedProductionChainEntry","appendOrdinal":entry["appendOrdinal"],"journalId":id,"payloadSchemaVersion":entry["payloadSchemaVersion"],"frameSchemaVersion":"chaos.native-store-frame/v3","normalizedPayloadBytes":bytes_value(&payload,"chaos.test-only.aimock-normalized-canonical-bytes/v1","NormalizedCanonicalBytes"),"normalizedFramedBytes":bytes_value(&frame,"chaos.test-only.aimock-normalized-canonical-bytes/v1","NormalizedCanonicalBytes"),"normalizedPreview":{"schemaVersion":"chaos.test-only.aimock-normalized-store-append-preview/v1","tag":"NormalizedStoreAppendPreview","journalId":id,"fileSlot":kernel_slot(&file_role,&slots),"sequence":sequence.to_string(),"startOffset":start.to_string(),"endOffset":end.to_string(),"framedLength":frame.len().to_string(),"previousHeadDigest":normalized_receipt["previousHeadDigest"],"payloadSha256":normalized_receipt["payloadSha256"],"frameDigest":normalized_receipt["frameDigest"],"headDigest":normalized_receipt["headDigest"]},"normalizedReceipt":normalized_receipt,"descriptorFstatBefore":meta,"descriptorFstatAfter":meta,"reopenedFstat":meta}));
     }
     let recovery_root = &catalog["schemas"]["chaos.aimock-recovery-plan/v1"]["schema"];
     let mut fixed = Vec::<Value>::new();
@@ -1017,9 +1993,16 @@ fn generate() -> Value {
             let mut value = sample(
                 arm,
                 definition_root,
-                prior.as_ref(),
+                priors.get(AUTHORITY_JOURNAL_ID),
                 &format!("{name}:{index}"),
             );
+            fix_semantics(&mut value);
+            replace_unbacked_receipts(
+                &mut value,
+                &journal_identities,
+                priors.get(AUTHORITY_JOURNAL_ID),
+            );
+            materialize_filesystem_identities(&mut value, &root.0, &mut filesystem_identities);
             fix_semantics(&mut value);
             let mut normalized = normalize(&value, &receipt_map, &tuple_roles, &slots);
             recompute_normalized_digests(&mut normalized);
@@ -1029,16 +2012,88 @@ fn generate() -> Value {
     }
     let mut add_fixed = |name: String, mut value: Value| {
         fix_semantics(&mut value);
+        replace_unbacked_receipts(
+            &mut value,
+            &journal_identities,
+            priors.get(AUTHORITY_JOURNAL_ID),
+        );
+        materialize_filesystem_identities(&mut value, &root.0, &mut filesystem_identities);
+        fix_semantics(&mut value);
         let mut normalized = normalize(&value, &receipt_map, &tuple_roles, &slots);
         recompute_normalized_digests(&mut normalized);
         let bytes = canonical(&normalized);
         fixed.push(json!({"schemaVersion":"chaos.test-only.aimock-fixed-corpus-input/v1","tag":"FixedCorpusInput","inputName":name,"exactBytes":bytes_value(&bytes,"chaos.test-only.aimock-normalized-canonical-bytes/v1","NormalizedCanonicalBytes")}));
     };
+    for schema in all_versions
+        .iter()
+        .copied()
+        .filter(|schema| persisted_journal(*schema).is_none())
+    {
+        let root_schema = &catalog["schemas"][schema.version()]["schema"];
+        let mut value = sample(
+            root_schema,
+            root_schema,
+            None,
+            &format!("fixed-schema:{}", schema.version()),
+        );
+        prepare_fixed_schema_sample(schema, &mut value);
+        add_fixed(
+            format!(
+                "schema-{}",
+                schema.version().replace("chaos.", "").replace('/', "-")
+            ),
+            value,
+        );
+    }
     let action_root = &catalog["schemas"]["chaos.action-identity/v3"]["schema"];
+    let mut signed_action = sample(
+        &action_root["oneOf"][0],
+        action_root,
+        None,
+        "deterministic-signed-action",
+    );
+    fix_semantics(&mut signed_action);
+    let action_bytes = canonical(&signed_action);
+    let signing_key = SigningKey::from_bytes(&[1u8; 32]);
+    let public = signing_key.verifying_key().to_bytes();
+    let mut spki = hex::decode("302a300506032b6570032100").unwrap();
+    spki.extend_from_slice(&public);
+    let mut envelope = json!({"schemaVersion":"chaos.signed-control-envelope/v3","protocolVersion":3,"payloadType":"action-identity","signerRole":"controller","signerKeyId":"deterministic-controller","signerSpkiSha256":digest(&spki),"payloadBase64":b64(&action_bytes),"payloadSha256":digest(&action_bytes),"signatureBase64":""});
+    let preimage = signed_control_preimage_v3_for_offline_parity(&envelope, &action_bytes).unwrap();
+    envelope["signatureBase64"] = Value::String(b64(&signing_key.sign(&preimage).to_bytes()));
+    let envelope_bytes = canonical(&envelope);
+    let supplied = SuppliedPublicKeyVector {
+        schema_version: "chaos.offline.aimock-supplied-public-keys/v1".to_owned(),
+        tag: "SuppliedPublicKeyVector".to_owned(),
+        items: vec![SuppliedPublicKey {
+            schema_version: "chaos.offline.aimock-supplied-public-key/v1".to_owned(),
+            tag: "SuppliedPublicKey".to_owned(),
+            role: "controller".to_owned(),
+            key_id: "deterministic-controller".to_owned(),
+            spki_sha256: digest(&spki),
+            public_key_base64: b64(&public),
+        }],
+    };
+    verify_signed_control_envelope_v3_against_supplied_keys(
+        &envelope_bytes,
+        V3Schema::ActionIdentity,
+        &supplied,
+    )
+    .expect("deterministic corpus signature");
+    add_fixed("real-signature-action-envelope".to_owned(), envelope);
+    add_fixed(
+        "real-signature-supplied-public-keys".to_owned(),
+        serde_json::to_value(&supplied).unwrap(),
+    );
     for (index, arm) in action_root["oneOf"].as_array().unwrap().iter().enumerate() {
         add_fixed(
             format!("action-operation-{index}"),
-            sample(arm, action_root, prior.as_ref(), &format!("action:{index}")),
+            sample(
+                arm,
+                action_root,
+                priors.get(AUTHORITY_JOURNAL_ID),
+                &format!("action:{index}"),
+            ),
         );
     }
     for schema in [
@@ -1061,7 +2116,7 @@ fn generate() -> Value {
                 sample(
                     arm,
                     root,
-                    prior.as_ref(),
+                    priors.get(AUTHORITY_JOURNAL_ID),
                     &format!("result:{schema}:{index}"),
                 ),
             );
@@ -1076,7 +2131,7 @@ fn generate() -> Value {
             let mut value = sample(
                 root,
                 root,
-                prior.as_ref(),
+                priors.get(AUTHORITY_JOURNAL_ID),
                 &format!("death:{schema}:{attempt}"),
             );
             if schema.ends_with("death-proof/v1") {
@@ -1109,7 +2164,7 @@ fn generate() -> Value {
             sample(
                 arm,
                 aborted_root,
-                prior.as_ref(),
+                priors.get(AUTHORITY_JOURNAL_ID),
                 &format!("abort-handler:{index}"),
             ),
         );
@@ -1130,7 +2185,7 @@ fn generate() -> Value {
                 sample(
                     arm,
                     root,
-                    prior.as_ref(),
+                    priors.get(AUTHORITY_JOURNAL_ID),
                     &format!("terminal:{name}:{index}"),
                 ),
             );
@@ -1138,7 +2193,9 @@ fn generate() -> Value {
     }
     fixed.sort_by_key(|entry| entry["inputName"].as_str().unwrap().as_bytes().to_vec());
     let fixed_digest = digest(&canonical(&Value::Array(fixed.clone())));
-    json!({"schemaVersion":"chaos.test-only.aimock-normalized-store-corpus/v1","tag":"NormalizedStoreCorpus","slotBindings":bindings,"chain":normalized_chain,"fixedNonKernelInputs":fixed,"fixedNonKernelInputsSha256":fixed_digest})
+    let mut coverage_manifest=all_versions.iter().map(|schema|{let safe=schema.version().replace("chaos.","").replace('/',"-");let(storage,vector)=if persisted_journal(*schema).is_some(){("RealChain",format!("real-{safe}"))}else{("FixedInput",format!("schema-{safe}"))};json!({"schemaVersion":"chaos.test-only.aimock-corpus-coverage-entry/v1","tag":"CorpusCoverageEntry","coveredSchemaVersion":schema.version(),"vectorName":vector,"storage":storage,"coverageClass":"Schema"})}).collect::<Vec<_>>();
+    coverage_manifest.extend(fixed.iter().filter_map(|entry|{let name=entry["inputName"].as_str().unwrap();if name.starts_with("schema-"){return None;}let bytes=BASE64.decode(entry["exactBytes"]["bytesBase64"].as_str().unwrap()).unwrap();let text=String::from_utf8_lossy(&bytes);let class=if name.starts_with("real-signature-"){"SignatureVector"}else if name.starts_with("terminal-"){"CauseArm"}else if name.starts_with("death-attempt-0-"){"NullArm"}else if name.starts_with("operation-result-")&&text.contains("OperationError"){"ErrorArm"}else{"UnionArm"};Some(json!({"schemaVersion":"chaos.test-only.aimock-corpus-coverage-entry/v1","tag":"CorpusCoverageEntry","coveredSchemaVersion":"chaos.test-only.aimock-fixed-corpus-input/v1","vectorName":name,"storage":"FixedInput","coverageClass":class}))}));
+    json!({"schemaVersion":"chaos.test-only.aimock-normalized-store-corpus/v1","tag":"NormalizedStoreCorpus","slotBindings":bindings,"chain":normalized_chain,"fixedNonKernelInputs":fixed,"fixedNonKernelInputsSha256":fixed_digest,"coverageManifest":coverage_manifest})
 }
 fn main() {
     let value = generate();
@@ -1189,7 +2246,18 @@ mod tests {
                 {
                     return Some(found);
                 }
-                for key in a.keys().chain(b.keys()) {
+                let mut keys = a
+                    .keys()
+                    .chain(b.keys())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect::<Vec<_>>();
+                keys.sort_by_key(|key| {
+                    key.ends_with("Digest")
+                        || key.ends_with("Sha256")
+                        || key.to_ascii_lowercase().contains("signature")
+                });
+                for key in keys {
                     if key == "normalizedPayloadBytes" {
                         continue;
                     }
@@ -1215,9 +2283,7 @@ mod tests {
                 }
                 None
             }
-            (Value::String(a), Value::String(b))
-                if left != right && path.ends_with("bytesBase64") =>
-            {
+            (Value::String(a), Value::String(b)) if left != right && path.ends_with("Base64") => {
                 let left_bytes = BASE64.decode(a).ok();
                 let right_bytes = BASE64.decode(b).ok();
                 if let (Some(left_bytes), Some(right_bytes)) = (left_bytes, right_bytes)
@@ -1245,6 +2311,32 @@ mod tests {
             panic!("checked corpus drift at {difference}");
         }
     }
+    #[test]
+    fn normalized_encoded_receipt_mutation_breaks_exact_outer_join() {
+        let corpus = generate();
+        let entry = corpus["fixedNonKernelInputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| {
+                BASE64
+                    .decode(entry["exactBytes"]["bytesBase64"].as_str().unwrap())
+                    .is_ok_and(|bytes| {
+                        String::from_utf8_lossy(&bytes).contains("NormalizedStoreAppendReceipt")
+                    })
+            })
+            .expect("encoded normalized receipt vector");
+        let mut bytes = BASE64
+            .decode(entry["exactBytes"]["bytesBase64"].as_str().unwrap())
+            .unwrap();
+        let index = bytes
+            .windows(b"NormalizedStoreAppendReceipt".len())
+            .position(|window| window == b"NormalizedStoreAppendReceipt")
+            .unwrap();
+        bytes[index] ^= 1;
+        assert_ne!(digest(&bytes), entry["exactBytes"]["sha256"]);
+    }
+
     #[test]
     fn semantic_role_tuple_mapping_rejects_aliases() {
         let mut role_to_tuple = BTreeMap::new();

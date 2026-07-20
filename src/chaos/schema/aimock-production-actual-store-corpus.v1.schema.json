@@ -26,6 +26,8 @@
           "tag",
           "appendOrdinal",
           "journalId",
+          "payloadSchemaVersion",
+          "frameSchemaVersion",
           "payloadBytes",
           "framedBytes",
           "preview",
@@ -54,6 +56,15 @@
               "aimock-commands.v3.jsonl",
               "aimock-audit.v3.jsonl"
             ]
+          },
+          "payloadSchemaVersion": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "frameSchemaVersion": {
+            "const": "chaos.native-store-frame/v3"
           },
           "payloadBytes": {
             "$ref": "#/$defs/CanonicalBytes"

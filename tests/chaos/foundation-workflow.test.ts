@@ -34,7 +34,7 @@ const foundationTestInventory = [
   "tests/chaos/injection-guard.linux.test.ts",
 ] as const;
 const rustFoundationCommands =
-  "cargo metadata --locked --format-version 1 > /dev/null && cargo fmt --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace";
+  "cargo metadata --locked --format-version 1 > /dev/null && cargo fmt --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace && cargo test --locked -p chaos-wire --features aimock-v3-corpus --test aimock_authority_v3 --bin generate_aimock_v3_fixture -- --test-threads=1";
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -153,7 +153,7 @@ test("canonical foundation gate has the exact secret-free inventory and required
     `bun test --max-concurrency 1 ${foundationTestInventory.join(" ")} && ${rustFoundationCommands}`;
   expect(packageJson.scripts["test:chaos:foundation"]).toBe(expectedCommand);
   expect(packageJson.scripts["chaos:generate-aimock-v3-schemas"]).toBe("bun scripts/generate-chaos-aimock-v3-schemas.ts");
-  expect(packageJson.scripts["chaos:generate-aimock-v3-corpus"]).toBe("cargo run --quiet --locked -p chaos-wire --bin generate_aimock_v3_fixture");
+  expect(packageJson.scripts["chaos:generate-aimock-v3-corpus"]).toBe("cargo run --quiet --locked -p chaos-wire --features aimock-v3-corpus --bin generate_aimock_v3_fixture");
   for (const source of ["native/chaos-wire/src/aimock_v3.rs", "native/chaos-wire/src/bin/generate_aimock_v3_fixture.rs", "native/chaos-wire/aimock-v3-schema-catalog.json", "src/chaos/aimock-authority-v3.ts", "src/chaos/aimock-v3-schema-registry.generated.ts"]) expect(existsSync(source), source).toBeTrue();
   expect(new Set(foundationTestInventory).size).toBe(foundationTestInventory.length);
   expect(foundationTestInventory).toHaveLength(26);
