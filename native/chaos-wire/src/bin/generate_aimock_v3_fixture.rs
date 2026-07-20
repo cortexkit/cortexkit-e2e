@@ -902,10 +902,23 @@ fn normalize(
                 ) {
                     continue;
                 }
-                out.insert(
-                    key.clone(),
-                    normalize_encoded_child(object, key, child, receipt_map, roles, slots),
-                );
+                let normalized_child = if key == "oldRevocationEnvelopeBytes" {
+                    let bytes_object = child.as_object().unwrap();
+                    let decoded = BASE64
+                        .decode(bytes_object["bytesBase64"].as_str().unwrap())
+                        .unwrap();
+                    if let Ok(parsed) = serde_json::from_slice::<Value>(&decoded) {
+                        let mut normalized = normalize(&parsed, receipt_map, roles, slots);
+                        recompute_normalized_digests(&mut normalized);
+                        let bytes = canonical(&normalized);
+                        json!({"schemaVersion":"chaos.test-only.aimock-normalized-canonical-bytes/v1","tag":"NormalizedCanonicalBytes","bytesBase64":b64(&bytes),"byteLength":bytes.len().to_string(),"sha256":digest(&bytes)})
+                    } else {
+                        normalize_encoded_child(object, key, child, receipt_map, roles, slots)
+                    }
+                } else {
+                    normalize_encoded_child(object, key, child, receipt_map, roles, slots)
+                };
+                out.insert(key.clone(), normalized_child);
             }
             refresh_encoded_joins(&mut out);
             Value::Object(out)
@@ -1008,6 +1021,117 @@ fn dual_signer_domain(schema: &str) -> &'static str {
         other => panic!("unmapped dual-signer schema {other}"),
     }
 }
+fn bind_normalized_authority_digest_joins(
+    record: &mut Value,
+    digests: &BTreeMap<String, String>,
+    repair_completion_receipts: &[Value],
+) {
+    if record.get("schemaVersion").and_then(Value::as_str)
+        != Some("chaos.aimock-authority-record/v1")
+    {
+        return;
+    }
+    let encoding = record["payloadEncoding"].as_str().unwrap();
+    let mut encoded = BASE64
+        .decode(record["payloadBytesBase64"].as_str().unwrap())
+        .unwrap();
+    let mut envelope = None;
+    let mut inner: Value;
+    if encoding == "CanonicalPayload" {
+        inner = serde_json::from_slice(&encoded).unwrap();
+    } else {
+        let parsed: Value = serde_json::from_slice(&encoded).unwrap();
+        inner = serde_json::from_slice(
+            &BASE64
+                .decode(parsed["payloadBase64"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        envelope = Some(parsed);
+    }
+    fn patch(value: &mut Value, digests: &BTreeMap<String, String>) {
+        if let Some(items) = value.as_array_mut() {
+            for item in items {
+                patch(item, digests);
+            }
+            return;
+        }
+        let Some(object) = value.as_object_mut() else {
+            return;
+        };
+        for (field, kind) in [
+            ("receiverEnrollmentDigest", "ReceiverEnrollment"),
+            ("newReceiverEnrollmentDigest", "ReceiverEnrollment"),
+            ("oldReceiverEnrollmentDigest", "ReceiverEnrollment"),
+            ("processActivationDigest", "ProcessActivation"),
+            ("newProcessActivationDigest", "ProcessActivation"),
+            ("oldProcessActivationDigest", "ProcessActivation"),
+            ("currentFreshnessHeadDigest", "FreshnessHead"),
+            (
+                "volumeEnrollmentHeadDigest",
+                "VolumeEnrollmentHeadAcknowledged",
+            ),
+            ("revocationDigest", "Revocation"),
+            ("oldRevocationDigest", "Revocation"),
+        ] {
+            if object.contains_key(field)
+                && let Some(digest) = digests.get(kind)
+            {
+                object[field] = Value::String(digest.clone());
+            }
+        }
+        for child in object.values_mut() {
+            patch(child, digests);
+        }
+    }
+    patch(&mut inner, digests);
+    if let Some(container) = inner
+        .get_mut("oldRevocationEnvelopeBytes")
+        .and_then(Value::as_object_mut)
+        && let Ok(mut revocation_envelope) = serde_json::from_slice::<Value>(
+            &BASE64
+                .decode(container["bytesBase64"].as_str().unwrap())
+                .unwrap(),
+        )
+    {
+        let mut revocation_payload: Value = serde_json::from_slice(
+            &BASE64
+                .decode(revocation_envelope["payloadBase64"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        patch(&mut revocation_payload, digests);
+        recompute_normalized_digests(&mut revocation_payload);
+        let payload_bytes = canonical(&revocation_payload);
+        revocation_envelope["payloadBase64"] = Value::String(b64(&payload_bytes));
+        revocation_envelope["payloadSha256"] = Value::String(digest(&payload_bytes));
+        recompute_normalized_digests(&mut revocation_envelope);
+        let envelope_bytes = canonical(&revocation_envelope);
+        container["bytesBase64"] = Value::String(b64(&envelope_bytes));
+        container["byteLength"] = Value::String(envelope_bytes.len().to_string());
+        container["sha256"] = Value::String(digest(&envelope_bytes));
+    }
+    if inner.get("tag").and_then(Value::as_str) == Some("SafePrefixRecoveryCompleted") {
+        inner["orderedRepairCompletionCount"] =
+            Value::String(repair_completion_receipts.len().to_string());
+        inner["orderedRepairCompletionVectorDigest"] = Value::String(digest(&canonical(
+            &Value::Array(repair_completion_receipts.to_vec()),
+        )));
+    }
+    recompute_normalized_digests(&mut inner);
+    let inner_bytes = canonical(&inner);
+    if let Some(mut envelope) = envelope {
+        envelope["payloadBase64"] = Value::String(b64(&inner_bytes));
+        envelope["payloadSha256"] = Value::String(digest(&inner_bytes));
+        recompute_normalized_digests(&mut envelope);
+        encoded = canonical(&envelope);
+    } else {
+        encoded = inner_bytes;
+    }
+    record["payloadBytesBase64"] = Value::String(b64(&encoded));
+    record["payloadByteLength"] = Value::String(encoded.len().to_string());
+    record["payloadSha256"] = Value::String(digest(&encoded));
+}
 fn carry_normalized_command_record_join(value: &mut Value, state: &mut Option<String>) {
     let Some(object) = value.as_object_mut() else {
         return;
@@ -1088,6 +1212,15 @@ fn recompute_normalized_digests(value: &mut Value) {
     };
     for child in object.values_mut() {
         recompute_normalized_digests(child);
+    }
+    if let Some(receipts) = object
+        .get("closureOrDeathReceipts")
+        .and_then(Value::as_array)
+        .cloned()
+    {
+        object["closureReceiptCount"] = Value::String(receipts.len().to_string());
+        object["closureReceiptVectorDigest"] =
+            Value::String(digest(&canonical(&Value::Array(receipts))));
     }
     if object.get("schemaVersion").and_then(Value::as_str)
         == Some("chaos.signed-control-envelope/v3")
@@ -1636,7 +1769,63 @@ fn bind_transaction_receipt_roles(
         value["commandCommittedT2Receipt"] = receipt.clone();
     }
 }
+fn assign_named_head_journals(value: &mut Value) {
+    if let Some(items) = value.as_array_mut() {
+        for item in items {
+            assign_named_head_journals(item);
+        }
+        return;
+    }
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    for (field, journal) in [
+        ("preRecoveryAuthorityHead", AUTHORITY_JOURNAL_ID),
+        ("authorityHead", AUTHORITY_JOURNAL_ID),
+        ("finalOldAuthorityHead", AUTHORITY_JOURNAL_ID),
+        ("preRecoveryEpisodesHead", EPISODE_JOURNAL_ID),
+        ("finalEpisodesHead", EPISODE_JOURNAL_ID),
+        ("episodesHead", EPISODE_JOURNAL_ID),
+        ("preRecoveryCommandsHead", COMMAND_JOURNAL_ID),
+        ("finalCommandsHead", COMMAND_JOURNAL_ID),
+        ("commandsHead", COMMAND_JOURNAL_ID),
+        ("preRecoveryAuditHead", AUDIT_JOURNAL_ID),
+        ("auditHead", AUDIT_JOURNAL_ID),
+    ] {
+        if let Some(head) = object.get_mut(field).and_then(Value::as_object_mut) {
+            head["journalId"] = Value::String(journal.to_owned());
+        }
+    }
+    for child in object.values_mut() {
+        assign_named_head_journals(child);
+    }
+}
+fn bind_named_store_receipts(value: &mut Value, priors: &BTreeMap<&'static str, Value>) {
+    if let Some(items) = value.as_array_mut() {
+        for item in items {
+            bind_named_store_receipts(item, priors);
+        }
+        return;
+    }
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    for (field, journal) in [
+        ("authorityReceipt", AUTHORITY_JOURNAL_ID),
+        ("episodesReceipt", EPISODE_JOURNAL_ID),
+        ("commandsReceipt", COMMAND_JOURNAL_ID),
+        ("auditReceipt", AUDIT_JOURNAL_ID),
+    ] {
+        if object.contains_key(field) {
+            object[field] = priors.get(journal).cloned().unwrap_or(Value::Null);
+        }
+    }
+    for child in object.values_mut() {
+        bind_named_store_receipts(child, priors);
+    }
+}
 fn bind_journal_heads_to_receipts(value: &mut Value, priors: &BTreeMap<&'static str, Value>) {
+    assign_named_head_journals(value);
     if let Some(items) = value.as_array_mut() {
         for item in items {
             bind_journal_heads_to_receipts(item, priors);
@@ -1873,6 +2062,20 @@ fn build_explicit_persisted_payload(
         let Some(object) = value.as_object_mut() else {
             return;
         };
+        if variant.starts_with("audit-rejection")
+            || variant.starts_with("audit-preparation-abandoned")
+            || variant.starts_with("transaction-")
+        {
+            if object.contains_key("nonce") {
+                object["nonce"] = Value::String(digest(variant.as_bytes()));
+            }
+            if object.contains_key("actionId") {
+                object["actionId"] = Value::String(format!("{variant}-action"));
+            }
+            if object.contains_key("commandId") {
+                object["commandId"] = Value::String(format!("{variant}-command"));
+            }
+        }
         if variant.starts_with("episode-1-") {
             if object.contains_key("episode") {
                 object["episode"] = json!(1);
@@ -1888,14 +2091,120 @@ fn build_explicit_persisted_payload(
     bind_variant(&mut value, variant);
     value
 }
+fn bind_named_receipt(value: &mut Value, field: &str, receipt: &Value) {
+    if let Some(items) = value.as_array_mut() {
+        for item in items {
+            bind_named_receipt(item, field, receipt);
+        }
+        return;
+    }
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    if object.contains_key(field) {
+        object[field] = receipt.clone();
+    }
+    for child in object.values_mut() {
+        bind_named_receipt(child, field, receipt);
+    }
+}
+fn bind_authority_evidence(
+    value: &mut Value,
+    receipts: &BTreeMap<&'static str, Value>,
+    digests: &BTreeMap<&'static str, String>,
+    payloads: &BTreeMap<&'static str, Vec<u8>>,
+) {
+    if let Some(items) = value.as_array_mut() {
+        for item in items {
+            bind_authority_evidence(item, receipts, digests, payloads);
+        }
+        return;
+    }
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    for (field, kind) in [
+        ("receiverEnrollmentReceipt", "ReceiverEnrollment"),
+        ("processActivationReceipt", "ProcessActivation"),
+        ("currentFreshnessHeadReceipt", "FreshnessHead"),
+        ("recoverySealReceipt", "SafePrefixRecoveryCompleted"),
+        ("revocationReceipt", "Revocation"),
+        ("oldReceiverEnrollmentReceipt", "ReceiverEnrollment"),
+        ("oldProcessActivationReceipt", "ProcessActivation"),
+        ("oldRevocationReceipt", "Revocation"),
+    ] {
+        if object.contains_key(field)
+            && let Some(receipt) = receipts.get(kind)
+        {
+            object[field] = receipt.clone();
+        }
+    }
+    for (field, kind) in [
+        ("receiverEnrollmentDigest", "ReceiverEnrollment"),
+        ("newReceiverEnrollmentDigest", "ReceiverEnrollment"),
+        ("processActivationDigest", "ProcessActivation"),
+        ("newProcessActivationDigest", "ProcessActivation"),
+        ("currentFreshnessHeadDigest", "FreshnessHead"),
+        (
+            "volumeEnrollmentHeadDigest",
+            "VolumeEnrollmentHeadAcknowledged",
+        ),
+        ("revocationDigest", "Revocation"),
+        ("oldReceiverEnrollmentDigest", "ReceiverEnrollment"),
+        ("oldProcessActivationDigest", "ProcessActivation"),
+        ("oldRevocationDigest", "Revocation"),
+    ] {
+        if object.contains_key(field)
+            && let Some(digest) = digests.get(kind)
+        {
+            object[field] = Value::String(digest.clone());
+        }
+    }
+    if object.contains_key("oldRevocationEnvelopeBytes")
+        && let Some(bytes) = payloads.get("Revocation")
+    {
+        object["oldRevocationEnvelopeBytes"] =
+            bytes_value(bytes, "chaos.aimock-recovery-nested/v1", "CanonicalBytes");
+    }
+    for child in object.values_mut() {
+        bind_authority_evidence(child, receipts, digests, payloads);
+    }
+}
+#[derive(Default)]
+struct AuthorityEvidence {
+    receipts: BTreeMap<&'static str, Value>,
+    digests: BTreeMap<&'static str, String>,
+    payloads: BTreeMap<&'static str, Vec<u8>>,
+}
+#[derive(Default)]
+struct RecoveryEvidence {
+    plan_receipt: Option<Value>,
+    completion_receipts: Vec<Value>,
+    inventory_receipts: BTreeMap<String, Value>,
+}
+struct AuthorityRecordBuildInputs<'a> {
+    priors: &'a BTreeMap<&'static str, Value>,
+    catalog: &'a Value,
+    journal_identities: &'a BTreeMap<String, (String, String)>,
+    root: &'a Path,
+    authority: &'a AuthorityEvidence,
+    recovery: &'a RecoveryEvidence,
+}
 fn build_explicit_authority_record(
     spec: AuthorityRecordSpec,
-    priors: &BTreeMap<&'static str, Value>,
-    catalog: &Value,
-    journal_identities: &BTreeMap<String, (String, String)>,
-    root: &Path,
     filesystem_identities: &mut BTreeMap<String, (PathBuf, bool)>,
+    inputs: &AuthorityRecordBuildInputs<'_>,
 ) -> Value {
+    let priors = inputs.priors;
+    let catalog = inputs.catalog;
+    let journal_identities = inputs.journal_identities;
+    let root = inputs.root;
+    let authority_receipts = &inputs.authority.receipts;
+    let authority_digests = &inputs.authority.digests;
+    let authority_payloads = &inputs.authority.payloads;
+    let recovery_plan_receipt = inputs.recovery.plan_receipt.as_ref();
+    let repair_completion_receipts = &inputs.recovery.completion_receipts;
+    let inventory_receipts = &inputs.recovery.inventory_receipts;
     let prior = priors.get(AUTHORITY_JOURNAL_ID);
     let inner_root = &catalog["schemas"][spec.inner_schema.version()]["schema"];
     let mut inner =
@@ -1903,8 +2212,39 @@ fn build_explicit_authority_record(
     fix_semantics(&mut inner);
     replace_unbacked_receipts(&mut inner, journal_identities, prior);
     materialize_filesystem_identities(&mut inner, root, filesystem_identities);
+    bind_named_store_receipts(&mut inner, priors);
     bind_journal_heads_to_receipts(&mut inner, priors);
     bind_real_journal_heads(&mut inner, journal_identities);
+    bind_authority_evidence(
+        &mut inner,
+        authority_receipts,
+        authority_digests,
+        authority_payloads,
+    );
+    if spec.record_kind == "SafePrefixRecoveryCompleted" {
+        let plan = recovery_plan_receipt.expect("recovery plan receipt precedes seal");
+        inner["recoveryPlanReceipt"] = plan.clone();
+        inner["finalAuditReceipt"] = priors
+            .get(AUDIT_JOURNAL_ID)
+            .expect("audit inventory head precedes seal")
+            .clone();
+        for (field, category) in [
+            ("immutableBundlesInventoryReceipt", "ImmutableBundles"),
+            ("ingressBodiesInventoryReceipt", "IngressBodies"),
+            ("handlerClosuresInventoryReceipt", "HandlerClosures"),
+            ("episodeBoundariesInventoryReceipt", "EpisodeBoundaries"),
+        ] {
+            inner[field] = inventory_receipts
+                .get(category)
+                .unwrap_or_else(|| panic!("{category} inventory precedes seal"))
+                .clone();
+        }
+        inner["orderedRepairCompletionCount"] =
+            Value::String(repair_completion_receipts.len().to_string());
+        inner["orderedRepairCompletionVectorDigest"] = Value::String(digest(&canonical(
+            &Value::Array(repair_completion_receipts.to_vec()),
+        )));
+    }
     recompute_normalized_digests(&mut inner);
     let inner_bytes = canonical(&inner);
     parse_v3_artifact_for_parity(&inner_bytes, spec.inner_schema)
@@ -2207,43 +2547,75 @@ fn generate() -> Value {
         })
         .collect();
     all_versions.sort_by_key(|schema| schema.version());
-    let mut steps = AUTHORITY_RECORD_SPECS
-        .iter()
-        .enumerate()
-        .map(|(index, spec)| (V3Schema::AuthorityRecord, Some(index), spec.record_kind))
-        .collect::<Vec<_>>();
-    steps.extend([
-        (V3Schema::CommandRejected, None, "audit-rejection"),
+    let steps = vec![
+        (V3Schema::AuthorityRecord, Some(0), "authority-no-prior"),
+        (V3Schema::AuthorityRecord, Some(1), "authority-enrollment"),
+        (V3Schema::AuthorityRecord, Some(2), "authority-replay"),
+        (V3Schema::AuthorityRecord, Some(3), "authority-volume-head"),
+        (V3Schema::AuthorityRecord, Some(4), "authority-activation"),
+        (V3Schema::AuthorityRecord, Some(5), "authority-freshness"),
+        (V3Schema::RecoveryPlan, None, "recovery-plan"),
+        (V3Schema::RepairIntent, None, "recovery-intent"),
+        (V3Schema::RepairCompletion, None, "recovery-completion"),
+        (
+            V3Schema::RecoveryInventory,
+            None,
+            "recovery-inventory-ImmutableBundles",
+        ),
+        (
+            V3Schema::RecoveryInventory,
+            None,
+            "recovery-inventory-IngressBodies",
+        ),
+        (
+            V3Schema::RecoveryInventory,
+            None,
+            "recovery-inventory-HandlerClosures",
+        ),
+        (
+            V3Schema::RecoveryInventory,
+            None,
+            "recovery-inventory-EpisodeBoundaries",
+        ),
+        (
+            V3Schema::AuthorityRecord,
+            Some(6),
+            "authority-safe-prefix-seal",
+        ),
+        (V3Schema::AuthorityRecord, Some(7), "authority-readiness"),
+        (
+            V3Schema::CommandRejected,
+            None,
+            "audit-rejection-distinct-nonce",
+        ),
         (
             V3Schema::CommandPreparationAbandoned,
             None,
-            "audit-preparation-abandoned",
+            "audit-preparation-abandoned-distinct-nonce",
         ),
         (V3Schema::CommandPrepared, None, "transaction-p0"),
         (V3Schema::CommandApplied, None, "transaction-t1-arm"),
         (V3Schema::CommandCommitted, None, "transaction-t2"),
         (V3Schema::AttestationStored, None, "transaction-t3"),
-        (V3Schema::Matched, None, "episode-1-matched"),
-        (V3Schema::HandlerEntered, None, "episode-1-handler-entered"),
-        (V3Schema::Held, None, "episode-1-held"),
-        (V3Schema::HandlerClosed, None, "episode-1-handler-closed"),
-        (V3Schema::Abandoned, None, "episode-1-abandoned"),
-        (V3Schema::EpisodeBoundary, None, "episode-1-boundary"),
         (
             V3Schema::IngressAuditReference,
             None,
             "audit-ingress-reference",
         ),
+        (V3Schema::Matched, None, "episode-1-matched"),
         (
             V3Schema::IngressEpisodeReference,
             None,
             "audit-ingress-episode-reference",
         ),
-        (V3Schema::RecoveryPlan, None, "recovery-plan"),
-        (V3Schema::RepairIntent, None, "recovery-intent"),
-        (V3Schema::RepairCompletion, None, "recovery-completion"),
-        (V3Schema::RecoveryInventory, None, "recovery-inventory"),
-    ]);
+        (V3Schema::HandlerEntered, None, "episode-1-handler-entered"),
+        (V3Schema::Held, None, "episode-1-held"),
+        (V3Schema::Abandoned, None, "episode-1-abandoned"),
+        (V3Schema::HandlerClosed, None, "episode-1-handler-closed"),
+        (V3Schema::EpisodeBoundary, None, "episode-1-boundary"),
+        (V3Schema::AuthorityRecord, Some(8), "authority-revocation"),
+        (V3Schema::AuthorityRecord, Some(9), "authority-supersession"),
+    ];
     let mut priors: BTreeMap<&'static str, Value> = BTreeMap::new();
     let mut filesystem_identities: BTreeMap<String, (PathBuf, bool)> = BTreeMap::new();
     let mut entries = Vec::new();
@@ -2252,24 +2624,48 @@ fn generate() -> Value {
         Option<Value>,
         Option<Value>,
     ) = (None, None, None);
-    let (
-        mut recovery_plan_payload,
-        mut recovery_plan_receipt,
-        mut repair_intent_payload,
-        mut repair_intent_receipt,
-    ): (Option<Value>, Option<Value>, Option<Value>, Option<Value>) = (None, None, None, None);
+    let mut recovery_plan_payload: Option<Value> = None;
+    let mut recovery_plan_receipt: Option<Value> = None;
+    let mut repair_intent_payload: Option<Value> = None;
+    let mut repair_intent_receipt: Option<Value> = None;
+    let mut authority_receipts: BTreeMap<&'static str, Value> = BTreeMap::new();
+    let mut authority_digests: BTreeMap<&'static str, String> = BTreeMap::new();
+    let mut authority_payloads: BTreeMap<&'static str, Vec<u8>> = BTreeMap::new();
+    let mut repair_completion_receipts = Vec::new();
+    let mut inventory_receipts: BTreeMap<String, Value> = BTreeMap::new();
+    let mut ingress_audit_receipt: Option<Value> = None;
+    let mut matched_receipt: Option<Value> = None;
+    let mut terminal_receipt: Option<Value> = None;
+    let mut handler_entered_receipt: Option<Value> = None;
+    let mut handler_closed_receipt: Option<Value> = None;
+    let mut terminal_payload: Option<Value> = None;
     for (ordinal, (schema, authority_index, variant)) in (1u64..).zip(steps) {
         let journal_id = persisted_journal(schema).expect("persisted schema journal");
         let schema_root = &catalog["schemas"][schema.version()]["schema"];
         let sample_prior = priors.get(journal_id);
         let mut payload_value = if let Some(index) = authority_index {
+            let authority = AuthorityEvidence {
+                receipts: authority_receipts.clone(),
+                digests: authority_digests.clone(),
+                payloads: authority_payloads.clone(),
+            };
+            let recovery = RecoveryEvidence {
+                plan_receipt: recovery_plan_receipt.clone(),
+                completion_receipts: repair_completion_receipts.clone(),
+                inventory_receipts: inventory_receipts.clone(),
+            };
+            let inputs = AuthorityRecordBuildInputs {
+                priors: &priors,
+                catalog,
+                journal_identities: &journal_identities,
+                root: &root.0,
+                authority: &authority,
+                recovery: &recovery,
+            };
             build_explicit_authority_record(
                 AUTHORITY_RECORD_SPECS[index],
-                &priors,
-                catalog,
-                &journal_identities,
-                &root.0,
                 &mut filesystem_identities,
+                &inputs,
             )
         } else if schema == V3Schema::CommandApplied {
             let prepared = prepared_payload.as_ref().expect("P0 precedes T1");
@@ -2327,6 +2723,60 @@ fn generate() -> Value {
             payload_value["repairId"] = intent["repairId"].clone();
             payload_value["repairIntentReceipt"] =
                 repair_intent_receipt.clone().expect("intent receipt");
+        } else if schema == V3Schema::RecoveryInventory {
+            let plan = recovery_plan_payload
+                .as_ref()
+                .expect("plan precedes inventories");
+            payload_value["planId"] = plan["planId"].clone();
+            payload_value["recoveryPlanReceipt"] =
+                recovery_plan_receipt.clone().expect("plan receipt");
+            payload_value["category"] = Value::String(
+                variant
+                    .strip_prefix("recovery-inventory-")
+                    .expect("inventory category variant")
+                    .to_owned(),
+            );
+        }
+        if schema == V3Schema::Matched {
+            payload_value["ingressAuditReceipt"] = ingress_audit_receipt
+                .clone()
+                .expect("ingress audit fsync precedes matcher");
+        } else if schema == V3Schema::HandlerEntered {
+            payload_value["matchedReceipt"] = matched_receipt
+                .clone()
+                .expect("Matched fsync precedes HandlerEntered");
+        }
+        if let Some(receipt) = matched_receipt.as_ref() {
+            bind_named_receipt(&mut payload_value, "matchedReceipt", receipt);
+        }
+        if let Some(receipt) = handler_entered_receipt.as_ref() {
+            bind_named_receipt(&mut payload_value, "handlerEnteredReceipt", receipt);
+        }
+        if schema == V3Schema::IngressEpisodeReference {
+            payload_value["auditReceipt"] = ingress_audit_receipt
+                .clone()
+                .expect("ingress audit fsync precedes episode reference");
+            payload_value["matchedOrHeldReceipt"] = matched_receipt
+                .clone()
+                .expect("Matched fsync precedes episode reference");
+        } else if schema == V3Schema::HandlerClosed {
+            payload_value["terminalReceipt"] = terminal_receipt
+                .clone()
+                .expect("terminal fsync precedes HandlerClosed");
+        } else if schema == V3Schema::EpisodeBoundary {
+            let terminal = terminal_payload
+                .as_ref()
+                .expect("terminal precedes boundary");
+            payload_value["terminalState"] = terminal["terminalState"].clone();
+            payload_value["terminalCause"] = terminal["cause"].clone();
+            payload_value["terminalReceipt"] = terminal_receipt.clone().expect("terminal receipt");
+            let closure = handler_closed_receipt
+                .clone()
+                .expect("handler closure precedes boundary");
+            payload_value["closureOrDeathReceipts"] = Value::Array(vec![closure.clone()]);
+            payload_value["closureReceiptCount"] = Value::String("1".to_owned());
+            payload_value["closureReceiptVectorDigest"] =
+                Value::String(digest(&canonical(&Value::Array(vec![closure]))));
         }
         if schema == V3Schema::CommandCommitted {
             copy_matching_fields(
@@ -2358,6 +2808,8 @@ fn generate() -> Value {
                 );
             }
             fix_semantics(&mut payload_value);
+            bind_named_store_receipts(&mut payload_value, &priors);
+            bind_journal_heads_to_receipts(&mut payload_value, &priors);
             bind_real_journal_heads(&mut payload_value, &journal_identities);
             if schema == V3Schema::CommandPrepared {
                 let bundle_root = &catalog["schemas"][V3Schema::CommandBundle.version()]["schema"];
@@ -2419,6 +2871,38 @@ fn generate() -> Value {
         } else if schema == V3Schema::RepairIntent {
             repair_intent_payload = Some(payload_value.clone());
             repair_intent_receipt = Some(embedded_receipt.clone());
+        } else if schema == V3Schema::RepairCompletion {
+            repair_completion_receipts.push(embedded_receipt.clone());
+        } else if schema == V3Schema::RecoveryInventory {
+            inventory_receipts.insert(
+                payload_value["category"].as_str().unwrap().to_owned(),
+                embedded_receipt.clone(),
+            );
+        } else if schema == V3Schema::IngressAuditReference {
+            ingress_audit_receipt = Some(embedded_receipt.clone());
+        } else if schema == V3Schema::Matched {
+            matched_receipt = Some(embedded_receipt.clone());
+        } else if schema == V3Schema::HandlerEntered {
+            handler_entered_receipt = Some(embedded_receipt.clone());
+        } else if schema == V3Schema::Abandoned {
+            terminal_payload = Some(payload_value.clone());
+            terminal_receipt = Some(embedded_receipt.clone());
+        } else if schema == V3Schema::HandlerClosed {
+            handler_closed_receipt = Some(embedded_receipt.clone());
+        }
+        if let Some(index) = authority_index {
+            let kind = AUTHORITY_RECORD_SPECS[index].record_kind;
+            authority_receipts.insert(kind, embedded_receipt.clone());
+            authority_digests.insert(
+                kind,
+                payload_value["payloadSha256"].as_str().unwrap().to_owned(),
+            );
+            authority_payloads.insert(
+                kind,
+                BASE64
+                    .decode(payload_value["payloadBytesBase64"].as_str().unwrap())
+                    .unwrap(),
+            );
         }
         priors.insert(journal_id, embedded_receipt);
     }
@@ -2598,6 +3082,8 @@ fn generate() -> Value {
     let mut offsets: BTreeMap<String, u64> = ids.iter().map(|id| (id.to_string(), 0)).collect();
     let mut normalized_chain = Vec::new();
     let mut normalized_command_record_sha = None;
+    let mut normalized_authority_digests: BTreeMap<String, String> = BTreeMap::new();
+    let mut normalized_repair_completion_receipts = Vec::new();
     for entry in actual["chain"].as_array().unwrap() {
         let id = entry["journalId"].as_str().unwrap();
         let raw = BASE64
@@ -2609,7 +3095,26 @@ fn generate() -> Value {
             &mut normalized_value,
             &mut normalized_command_record_sha,
         );
+        bind_normalized_authority_digest_joins(
+            &mut normalized_value,
+            &normalized_authority_digests,
+            &normalized_repair_completion_receipts,
+        );
         recompute_normalized_digests(&mut normalized_value);
+        if normalized_value
+            .get("schemaVersion")
+            .and_then(Value::as_str)
+            == Some("chaos.aimock-authority-record/v1")
+        {
+            normalized_authority_digests.insert(
+                normalized_value["recordKind"].as_str().unwrap().to_owned(),
+                digest(
+                    &BASE64
+                        .decode(normalized_value["payloadBytesBase64"].as_str().unwrap())
+                        .unwrap(),
+                ),
+            );
+        }
         let payload = canonical(&normalized_value);
         let sequence = entry["receipt"]["sequence"]
             .as_str()
@@ -2623,6 +3128,9 @@ fn generate() -> Value {
         let file_role = format!("journal:{id}");
         let normalized_receipt = json!({"schemaVersion":"chaos.test-only.aimock-normalized-store-append-receipt/v1","tag":"NormalizedStoreAppendReceipt","journalId":id,"fileSlot":kernel_slot(&file_role,&slots),"sequence":sequence.to_string(),"startOffset":start.to_string(),"endOffset":end.to_string(),"framedLength":frame.len().to_string(),"previousHeadDigest":heads[id],"payloadSha256":digest(&payload),"frameDigest":digest(&frame),"headDigest":frame_value["headDigest"]});
         receipt_map.insert(receipt_key(&entry["receipt"]), normalized_receipt.clone());
+        if entry["payloadSchemaVersion"] == V3Schema::RepairCompletion.version() {
+            normalized_repair_completion_receipts.push(normalized_receipt.clone());
+        }
         heads.insert(
             id.to_owned(),
             frame_value["headDigest"].as_str().unwrap().to_owned(),
@@ -2879,6 +3387,32 @@ fn generate() -> Value {
         ),
         ("chaos.aimock-command-committed/v3", "T2-before-T1"),
         ("chaos.aimock-complete-delivery/v1", "request-id-gap"),
+        (
+            "chaos.aimock-safe-prefix-recovery-completed/v1",
+            "seal-before-inventory",
+        ),
+        (
+            "chaos.aimock-authority-readiness/v1",
+            "readiness-before-seal",
+        ),
+        ("chaos.aimock-matched/v3", "match-before-ingress-audit"),
+        (
+            "chaos.aimock-ingress-episode-reference/v1",
+            "ingress-episode-reference-before-matched",
+        ),
+        (
+            "chaos.aimock-handler-closed/v3",
+            "handler-closed-before-terminal",
+        ),
+        (
+            "chaos.aimock-episode-boundary/v3",
+            "boundary-before-closure",
+        ),
+        ("chaos.aimock-revocation/v1", "revocation-before-quiescence"),
+        (
+            "chaos.aimock-receiver-supersession/v1",
+            "supersession-before-revocation-death-lock-release",
+        ),
     ] {
         add_fixed(
             format!("order-{arm}"),
@@ -3003,6 +3537,23 @@ fn generate() -> Value {
                 .iter()
                 .any(|row| row["coverageClass"] == class),
             "missing required coverage class {class}"
+        );
+    }
+    for arm in [
+        "seal-before-inventory",
+        "readiness-before-seal",
+        "match-before-ingress-audit",
+        "ingress-episode-reference-before-matched",
+        "handler-closed-before-terminal",
+        "boundary-before-closure",
+        "revocation-before-quiescence",
+        "supersession-before-revocation-death-lock-release",
+    ] {
+        assert!(
+            coverage_manifest.iter().any(
+                |row| row["coverageClass"] == "OrderingMutation" && row["armIdentifier"] == arm
+            ),
+            "missing exact ordering vector {arm}"
         );
     }
     let mut resolved_vectors = BTreeSet::new();
@@ -3182,6 +3733,26 @@ mod tests {
             )
             .unwrap();
             assert_eq!(payload["recordKind"], spec.record_kind);
+            assert_eq!(payload["payloadEncoding"], spec.encoding);
+            let encoded = BASE64
+                .decode(payload["payloadBytesBase64"].as_str().unwrap())
+                .unwrap();
+            if spec.encoding != "CanonicalPayload" {
+                let envelope: Value = serde_json::from_slice(&encoded).unwrap();
+                for field in if spec.encoding == "SingleSignerEnvelope" {
+                    vec!["signatureBase64"]
+                } else {
+                    vec!["runnerSignatureBase64", "hostWitnessSignatureBase64"]
+                } {
+                    assert!(
+                        BASE64
+                            .decode(envelope[field].as_str().unwrap())
+                            .unwrap()
+                            .iter()
+                            .any(|byte| *byte != 0)
+                    );
+                }
+            }
             if index == 0 {
                 assert!(payload["priorAuthorityReceipt"].is_null());
             } else {

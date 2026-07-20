@@ -861,9 +861,15 @@ impl NativeStoreJournal {
         self.file
             .write_all(&preview.frame_bytes[..prefix_length])
             .map_err(|source| error(format!("partial-write prefix failed: {source}")))?;
+        self.file.sync_all().map_err(|source| {
+            self.poisoned = true;
+            error(format!(
+                "partial-write prefix fsync failed and poisoned writer: {source}"
+            ))
+        })?;
         self.poisoned = true;
         Err(error(
-            "injected failure after actual journal prefix write and before remaining write/fsync",
+            "injected failure after crash-durable journal prefix fsync and before remaining write",
         ))
     }
 

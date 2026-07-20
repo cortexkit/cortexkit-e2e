@@ -744,13 +744,7 @@ fn actual_partial_journal_write_poisons_without_receipt_and_replay_rejects() {
     let failure = journal
         .write_strict_prefix_and_poison_for_testing(br#"{"schemaVersion":"fault"}"#)
         .unwrap_err();
-    assert!(failure.to_string().contains("actual journal prefix"));
-    assert!(
-        std::fs::metadata(root.join(AUDIT_JOURNAL_ID))
-            .unwrap()
-            .len()
-            > 0
-    );
+    assert!(failure.to_string().contains("crash-durable journal prefix"));
     assert!(
         journal
             .append_and_sync(br#"{}"#)
@@ -759,6 +753,11 @@ fn actual_partial_journal_write_poisons_without_receipt_and_replay_rejects() {
             .contains("poisoned")
     );
     drop(journal);
+    let persisted_prefix = std::fs::read(root.join(AUDIT_JOURNAL_ID)).unwrap();
+    assert!(
+        !persisted_prefix.is_empty(),
+        "fsynced torn prefix remains visible after descriptor close/reopen"
+    );
     let directory = VerifiedStoreDirectory::open(&root).unwrap();
     assert!(
         directory.open_journal(AUDIT_JOURNAL_ID).is_err(),
@@ -948,4 +947,178 @@ fn encoded_field_catalog_is_complete_and_unknown_fields_fail_closed() {
     }
     let empty = Map::new();
     assert!(classified_encoded_inner_schema_for_offline_parity(&empty, "unknownBase64").is_err());
+}
+
+fn normalized_entry_payload(entry: &Value) -> Value {
+    serde_json::from_slice(
+        &BASE64
+            .decode(
+                entry["normalizedPayloadBytes"]["bytesBase64"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap(),
+    )
+    .unwrap()
+}
+fn normalized_authority_inner(entry: &Value) -> Value {
+    let record = normalized_entry_payload(entry);
+    let mut bytes = BASE64
+        .decode(record["payloadBytesBase64"].as_str().unwrap())
+        .unwrap();
+    if record["payloadEncoding"] != "CanonicalPayload" {
+        let envelope: Value = serde_json::from_slice(&bytes).unwrap();
+        bytes = BASE64
+            .decode(envelope["payloadBase64"].as_str().unwrap())
+            .unwrap();
+    }
+    serde_json::from_slice(&bytes).unwrap()
+}
+#[test]
+fn normalized_corpus_global_append_schedule_and_cross_journal_joins_are_exact() {
+    let corpus: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/chaos-wire/aimock-authority.v3.normalized.json"
+    ))
+    .unwrap();
+    let chain = corpus["chain"].as_array().unwrap();
+    let labels = chain
+        .iter()
+        .map(|entry| {
+            if entry["payloadSchemaVersion"] == V3Schema::AuthorityRecord.version() {
+                normalized_entry_payload(entry)["recordKind"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            } else {
+                entry["payloadSchemaVersion"].as_str().unwrap().to_owned()
+            }
+        })
+        .collect::<Vec<_>>();
+    let expected = [
+        "NoPriorEnrollment",
+        "ReceiverEnrollment",
+        "StoreReplayHeadReceipt",
+        "VolumeEnrollmentHeadAcknowledged",
+        "ProcessActivation",
+        "FreshnessHead",
+        "chaos.aimock-recovery-plan/v1",
+        "chaos.aimock-repair-intent/v1",
+        "chaos.aimock-repair-completion/v1",
+        "chaos.aimock-recovery-inventory/v1",
+        "chaos.aimock-recovery-inventory/v1",
+        "chaos.aimock-recovery-inventory/v1",
+        "chaos.aimock-recovery-inventory/v1",
+        "SafePrefixRecoveryCompleted",
+        "AuthorityReadiness",
+        "chaos.aimock-command-rejected/v3",
+        "chaos.aimock-command-preparation-abandoned/v1",
+        "chaos.aimock-command-prepared/v1",
+        "chaos.aimock-command-applied/v3",
+        "chaos.aimock-command-committed/v3",
+        "chaos.aimock-attestation-stored/v3",
+        "chaos.aimock-ingress-audit-reference/v1",
+        "chaos.aimock-matched/v3",
+        "chaos.aimock-ingress-episode-reference/v1",
+        "chaos.aimock-handler-entered/v3",
+        "chaos.aimock-held/v3",
+        "chaos.aimock-abandoned/v3",
+        "chaos.aimock-handler-closed/v3",
+        "chaos.aimock-episode-boundary/v3",
+        "Revocation",
+        "ReceiverSuperseded",
+    ];
+    assert_eq!(labels, expected);
+    let find = |label: &str| {
+        labels
+            .iter()
+            .position(|candidate| candidate == label)
+            .unwrap()
+    };
+    let plan = find("chaos.aimock-recovery-plan/v1");
+    let completion = find("chaos.aimock-repair-completion/v1");
+    let seal = find("SafePrefixRecoveryCompleted");
+    let readiness = find("AuthorityReadiness");
+    let ingress = find("chaos.aimock-ingress-audit-reference/v1");
+    let matched = find("chaos.aimock-matched/v3");
+    let episode_reference = find("chaos.aimock-ingress-episode-reference/v1");
+    let handler_entered = find("chaos.aimock-handler-entered/v3");
+    let terminal = find("chaos.aimock-abandoned/v3");
+    let closed = find("chaos.aimock-handler-closed/v3");
+    let boundary = find("chaos.aimock-episode-boundary/v3");
+    let revocation = find("Revocation");
+    let supersession = find("ReceiverSuperseded");
+    let seal_payload = normalized_authority_inner(&chain[seal]);
+    assert_eq!(
+        seal_payload["recoveryPlanReceipt"],
+        chain[plan]["normalizedReceipt"]
+    );
+    assert_eq!(
+        seal_payload["finalAuditReceipt"],
+        chain[seal - 1]["normalizedReceipt"]
+    );
+    for field in [
+        "immutableBundlesInventoryReceipt",
+        "ingressBodiesInventoryReceipt",
+        "handlerClosuresInventoryReceipt",
+        "episodeBoundariesInventoryReceipt",
+    ] {
+        assert!(
+            chain[completion + 1..seal]
+                .iter()
+                .any(|entry| entry["normalizedReceipt"] == seal_payload[field])
+        );
+    }
+    let readiness_payload = normalized_authority_inner(&chain[readiness]);
+    assert_eq!(
+        readiness_payload["recoverySealReceipt"],
+        chain[seal]["normalizedReceipt"]
+    );
+    assert_eq!(
+        normalized_entry_payload(&chain[readiness])["priorAuthorityReceipt"],
+        chain[seal]["normalizedReceipt"]
+    );
+    assert_eq!(
+        normalized_entry_payload(&chain[matched])["ingressAuditReceipt"],
+        chain[ingress]["normalizedReceipt"]
+    );
+    assert_eq!(
+        normalized_entry_payload(&chain[handler_entered])["matchedReceipt"],
+        chain[matched]["normalizedReceipt"]
+    );
+    let reference = normalized_entry_payload(&chain[episode_reference]);
+    assert_eq!(
+        reference["auditReceipt"],
+        chain[ingress]["normalizedReceipt"]
+    );
+    assert_eq!(
+        reference["matchedOrHeldReceipt"],
+        chain[matched]["normalizedReceipt"]
+    );
+    assert_eq!(
+        normalized_entry_payload(&chain[closed])["terminalReceipt"],
+        chain[terminal]["normalizedReceipt"]
+    );
+    let boundary_payload = normalized_entry_payload(&chain[boundary]);
+    assert_eq!(
+        boundary_payload["terminalReceipt"],
+        chain[terminal]["normalizedReceipt"]
+    );
+    assert!(
+        boundary_payload["closureOrDeathReceipts"]
+            .as_array()
+            .unwrap()
+            .contains(&chain[closed]["normalizedReceipt"])
+    );
+    assert!(revocation > boundary);
+    let supersession_payload = normalized_authority_inner(&chain[supersession]);
+    assert_eq!(
+        supersession_payload["oldRevocationReceipt"],
+        chain[revocation]["normalizedReceipt"]
+    );
+    assert!(supersession_payload["oldBunDeath"].is_object());
+    assert!(supersession_payload["oldSidecarDeath"].is_object());
+    assert!(supersession_payload["receiverLockRelease"].is_object());
+    for (index, entry) in chain.iter().enumerate() {
+        assert_eq!(entry["appendOrdinal"], (index + 1).to_string());
+    }
 }
