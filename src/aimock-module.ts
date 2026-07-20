@@ -9,13 +9,49 @@
 // the within-episode read→answer step by whether the request already carries a tool result.
 // Match order matters (first match wins), so the more specific tool-result rules come first.
 
-import { LLMock } from "@copilotkit/aimock";
+import { LLMock, type FixtureResponse } from "@copilotkit/aimock";
+
+export interface UserTurnGate {
+  /** Resolves once the matching user-turn request has reached the mock. */
+  held: Promise<void>;
+  /** Let the held provider request receive its original tool-call response. */
+  release(): void;
+}
 
 export interface ModuleMockHandle {
   baseUrl: string;
   /** Chat requests aimock actually served (per-turn anti-false-green markers). */
   servedChatTurns(): number;
+  /**
+   * Hold one first-step request for a configured episode marker.
+   *
+   * The gate is test-harness-only: it blocks the provider response after the request reaches
+   * aimock, which makes the runner's active state observable without delaying production code.
+   */
+  holdNextUserTurn(marker: string): UserTurnGate;
   stop(): Promise<void>;
+}
+
+interface ArmedUserTurnGate {
+  consumed: boolean;
+  held: Promise<void>;
+  resolveHeld(): void;
+  rejectHeld(error: Error): void;
+  release: Promise<void>;
+  resolveRelease(): void;
+  completed: Promise<void>;
+  resolveCompleted(): void;
+  released: boolean;
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void; reject: (error: Error) => void } {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
 }
 
 /**
@@ -31,7 +67,65 @@ export async function startMultiTurnReadMock(opts: {
 }): Promise<ModuleMockHandle> {
   const toolName = opts.toolName ?? "read";
   const filePath = opts.filePath ?? "hello.txt";
+  const configuredMarkers = new Set(opts.markers);
+  // Keep a marker occupied from arming through the held response's completion.
+  const activeGates = new Map<string, ArmedUserTurnGate>();
   const mock = new LLMock({ port: 0, logLevel: "silent" });
+
+  const holdNextUserTurn = (marker: string): UserTurnGate => {
+    if (!configuredMarkers.has(marker)) {
+      throw new Error(`Cannot hold unknown module-mock marker: ${marker}`);
+    }
+    if (activeGates.has(marker)) {
+      throw new Error(`A user-turn gate is already active for marker: ${marker}`);
+    }
+
+    const held = deferred();
+    // A caller may abandon an armed gate before cleanup; keep that rejection handled internally
+    // while preserving the original rejected promise for callers that await `held`.
+    void held.promise.catch(() => undefined);
+    const released = deferred();
+    const completed = deferred();
+    const gate: ArmedUserTurnGate = {
+      consumed: false,
+      held: held.promise,
+      resolveHeld: held.resolve,
+      rejectHeld: held.reject,
+      release: released.promise,
+      resolveRelease: released.resolve,
+      completed: completed.promise,
+      resolveCompleted: completed.resolve,
+      released: false,
+    };
+    activeGates.set(marker, gate);
+
+    return {
+      held: gate.held,
+      release: () => {
+        if (gate.released) return;
+        gate.released = true;
+        gate.resolveRelease();
+      },
+    };
+  };
+
+  const releaseAllGates = async (): Promise<void> => {
+    const completingResponses: Promise<void>[] = [];
+    for (const [marker, gate] of activeGates) {
+      if (!gate.consumed) {
+        gate.rejectHeld(new Error(`Module-mock gate stopped before ${marker}'s user-turn request reached the mock`));
+      } else {
+        completingResponses.push(gate.completed);
+      }
+      if (!gate.released) {
+        gate.released = true;
+        gate.resolveRelease();
+      }
+    }
+    activeGates.clear();
+    // Let held response factories return before closing their HTTP connections.
+    await Promise.all(completingResponses);
+  };
 
   // The discriminator must work for an APPEND-EPISODE: a drained 2nd episode's request
   // carries the WHOLE prior conversation — including episode 1's tool result — so a coarse
@@ -57,6 +151,9 @@ export async function startMultiTurnReadMock(opts: {
       },
     );
     // call rule: the last message is a USER turn carrying this episode's marker.
+    const toolCallResponse: FixtureResponse = {
+      toolCalls: [{ id: callId, name: toolName, arguments: JSON.stringify({ filePath }) }],
+    };
     mock.on(
       {
         predicate: (req) => {
@@ -66,7 +163,18 @@ export async function startMultiTurnReadMock(opts: {
           return text.includes(marker);
         },
       },
-      { toolCalls: [{ id: callId, name: toolName, arguments: { filePath } }] },
+      async () => {
+        const gate = activeGates.get(marker);
+        if (gate && !gate.consumed) {
+          // Mark before resolving `held`, so only this first request can consume the gate.
+          gate.consumed = true;
+          gate.resolveHeld();
+          await gate.release;
+          if (activeGates.get(marker) === gate) activeGates.delete(marker);
+          gate.resolveCompleted();
+        }
+        return toolCallResponse;
+      },
     );
   });
 
@@ -75,6 +183,10 @@ export async function startMultiTurnReadMock(opts: {
     baseUrl: `${url}/v1`,
     servedChatTurns: () =>
       mock.journal.getAll().filter((e) => e.path.includes("/chat/completions")).length,
-    stop: () => mock.stop(),
+    holdNextUserTurn,
+    stop: async () => {
+      await releaseAllGates();
+      await mock.stop();
+    },
   };
 }

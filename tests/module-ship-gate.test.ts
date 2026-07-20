@@ -81,41 +81,111 @@ const READ_TOOL = JSON.stringify([
   },
 ]);
 
+interface StreamingClient {
+  result: Promise<ClientResult>;
+  /** Resolve once stdout has reported the requested durable command acknowledgement. */
+  waitFor(predicate: (events: readonly JsonEvent[]) => boolean): Promise<readonly JsonEvent[]>;
+}
+
+/**
+ * Spawn the active runner's session client and parse each JSON event as it arrives.
+ *
+ * The queue proof observes both send acknowledgements from stdout rather than inferring them
+ * from process exit, so it remains valid whether the CLI exits at acknowledgement or completion.
+ */
+function startStreamingClient(rig: Rig, projectRoot: string, session: string, args: string[]): StreamingClient {
+  const child = spawn(
+    RUNNER_SESSION,
+    [
+      "--subc", rig.connectionFile,
+      "--project-root", projectRoot,
+      "--session", session,
+      "--harness", "runner",
+      "--module-id", RUNNER.moduleId,
+      "--json-events",
+      "--bind-timeout-ms", "30000",
+      ...args,
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  const events: JsonEvent[] = [];
+  let err = "";
+  let pendingStdout = "";
+  let complete = false;
+  let resultValue: ClientResult | undefined;
+  let resolveResult!: (result: ClientResult) => void;
+  const result = new Promise<ClientResult>((resolve) => {
+    resolveResult = resolve;
+  });
+  const waiters: Array<{
+    predicate: (events: readonly JsonEvent[]) => boolean;
+    resolve: (events: readonly JsonEvent[]) => void;
+    reject: (error: Error) => void;
+  }> = [];
+
+  const notifyWaiters = (): void => {
+    for (let index = waiters.length - 1; index >= 0; index -= 1) {
+      const waiter = waiters[index];
+      if (waiter?.predicate(events)) {
+        waiters.splice(index, 1);
+        waiter.resolve([...events]);
+      }
+    }
+  };
+  const recordLine = (line: string): void => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) return;
+    try {
+      events.push(JSON.parse(trimmed) as JsonEvent);
+      notifyWaiters();
+    } catch {
+      // Non-event diagnostic lines can be interleaved with the JSON event stream.
+    }
+  };
+  const drainStdout = (): void => {
+    const newline = pendingStdout.lastIndexOf("\n");
+    if (newline < 0) return;
+    const completeLines = pendingStdout.slice(0, newline);
+    pendingStdout = pendingStdout.slice(newline + 1);
+    for (const line of completeLines.split("\n")) recordLine(line);
+  };
+
+  child.stdout.on("data", (chunk: Buffer) => {
+    pendingStdout += chunk.toString();
+    drainStdout();
+  });
+  child.stderr.on("data", (chunk: Buffer) => (err += chunk.toString()));
+  child.on("error", (error) => (err += `${error.message}\n`));
+  child.on("close", (code) => {
+    const trailing = pendingStdout;
+    pendingStdout = "";
+    if (trailing) recordLine(trailing);
+    complete = true;
+    resultValue = { events, exitCode: code ?? -1, stderr: err };
+    notifyWaiters();
+    for (const waiter of waiters.splice(0)) {
+      waiter.reject(new Error(`session client exited before the required event: ${err}`));
+    }
+    resolveResult(resultValue);
+  });
+
+  return {
+    result,
+    waitFor: (predicate) => {
+      if (predicate(events)) return Promise.resolve([...events]);
+      if (complete) {
+        return Promise.reject(new Error(`session client exited before the required event: ${resultValue?.stderr ?? ""}`));
+      }
+      return new Promise<readonly JsonEvent[]>((resolve, reject) => {
+        waiters.push({ predicate, resolve, reject });
+      });
+    },
+  };
+}
+
 /** Spawn the active runner's session client; resolve parsed JSON events and its exit code. */
 function spawnClient(rig: Rig, projectRoot: string, session: string, args: string[]): Promise<ClientResult> {
-  return new Promise((resolve) => {
-    const child = spawn(
-      RUNNER_SESSION,
-      [
-        "--subc", rig.connectionFile,
-        "--project-root", projectRoot,
-        "--session", session,
-        "--harness", "runner",
-        "--module-id", RUNNER.moduleId,
-        "--json-events",
-        "--bind-timeout-ms", "30000",
-        ...args,
-      ],
-      { stdio: ["ignore", "pipe", "pipe"] },
-    );
-    let out = "";
-    let err = "";
-    child.stdout.on("data", (c: Buffer) => (out += c.toString()));
-    child.stderr.on("data", (c: Buffer) => (err += c.toString()));
-    child.on("close", (code) => {
-      const events: JsonEvent[] = [];
-      for (const line of out.split("\n")) {
-        const t = line.trim();
-        if (!t.startsWith("{")) continue;
-        try {
-          events.push(JSON.parse(t) as JsonEvent);
-        } catch {
-          // ignore non-JSON lines
-        }
-      }
-      resolve({ events, exitCode: code ?? -1, stderr: err });
-    });
-  });
+  return startStreamingClient(rig, projectRoot, session, args).result;
 }
 
 /** A spawned-but-not-awaited client handle (for a long-lived observer). */
@@ -214,21 +284,31 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
     const observer = startClient(rig, projectRoot, session, ["subscribe", "--from", "start", "--until-runs", "2"]);
     await new Promise((r) => setTimeout(r, 500));
 
-    // One client sends BOTH prompts back-to-back on the SAME connection: EP0 starts Active,
-    // EP1 (while EP0 is active) durably QUEUES (Pending). No re-bind/re-spawn race.
-    const sender = await spawnClient(rig, projectRoot, session, [
+    // One client sends BOTH prompts back-to-back on the SAME connection. Hold EP0 only after
+    // its provider request reaches aimock, so EP1's acknowledgement must observe EP0 as Active.
+    const gate = mock.holdNextUserTurn("EP0");
+    const sender = startStreamingClient(rig, projectRoot, session, [
       "send",
       "--prompt", "EP0 read hello.txt and report it",
       "--prompt", "EP1 read hello.txt and report it",
       "--model", "mock/mock-model",
       "--tools", READ_TOOL,
     ]);
-    expect(sender.exitCode).toBe(0);
-    const sends = sender.events.filter((e) => e.event === "send");
-    expect(sends.length).toBe(2);
-    // EP0 started a run; EP1 (sent while EP0 active) durably queued.
-    expect(sends[0]?.state).toBe("active");
-    expect(sends[1]?.state, "the 2nd send while active must durably QUEUE (Pending)").toBe("pending");
+    try {
+      await gate.held;
+      const acknowledgementEvents = await sender.waitFor(
+        (events) => events.filter((event) => event.event === "send").length === 2,
+      );
+      const sends = acknowledgementEvents.filter((event) => event.event === "send");
+      // EP0 started a run; EP1 (sent while EP0 is held Active) durably queued.
+      expect(sends[0]?.state).toBe("active");
+      expect(sends[1]?.state, "the 2nd send while active must durably QUEUE (Pending)").toBe("pending");
+    } finally {
+      // Never strand the provider request if an acknowledgement assertion fails.
+      gate.release();
+    }
+    const senderResult = await sender.result;
+    expect(senderResult.exitCode).toBe(0);
 
     // The observer drains BOTH episodes. The inter-episode idle (EP0 finish → EP1 drain) can
     // exceed the old 10s per-event timeout; the stream must NOT error on that idle (the
