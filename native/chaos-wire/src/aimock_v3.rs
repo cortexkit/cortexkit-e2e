@@ -2420,8 +2420,26 @@ pub fn verify_client_replacement_eligibility_against_supplied_keys(
             return Err(error(format!("replacement {field} death/proof drift")));
         }
     }
-    if object["clientBindingId"] != death["clientBindingId"]
-        || object["providerRequestIdentitySha256"] != death["lockedProviderIdentityDigest"]
+    for (new_field, old_field) in [
+        ("newClientRef", "clientRef"),
+        ("newProcessRef", "processRef"),
+        ("newClientIncarnationRef", "clientIncarnationRef"),
+        ("clientBindingId", "clientBindingId"),
+    ] {
+        if object[new_field] == death[old_field] {
+            return Err(error(format!(
+                "replacement {new_field} must differ from attempt-1 {old_field}"
+            )));
+        }
+    }
+    if object["newClientHostPid"] == death["clientHostPid"]
+        && object["newClientHostStart"] == death["clientHostStart"]
+    {
+        return Err(error(
+            "replacement host PID/start pair must differ from attempt-1 client",
+        ));
+    }
+    if object["providerRequestIdentitySha256"] != death["lockedProviderIdentityDigest"]
         || object["providerRequestIdentitySha256"] != proof_payload["lockedProviderIdentityDigest"]
     {
         return Err(error("replacement client/provider attempt identity drift"));
@@ -2457,6 +2475,26 @@ pub fn verify_client_replacement_eligibility_against_supplied_keys(
         .ok_or_else(|| error("replacement prior payload lacks provider identity"))?;
     if object["providerRequestIdentitySha256"] != *prior_provider {
         return Err(error("replacement prior/provider identity drift"));
+    }
+    for field in [
+        "campaignId",
+        "scenarioId",
+        "universe",
+        "episode",
+        "actionId",
+        "receiverEnrollmentDigest",
+        "processActivationDigest",
+        "armCommandBundleSha256",
+        "responseScriptSha256",
+        "responseScriptByteLength",
+        "responseStatus",
+        "responseContentType",
+    ] {
+        if let Some(value) = prior_value.get(field)
+            && object[field] != *value
+        {
+            return Err(error(format!("replacement prior {field} lineage drift")));
+        }
     }
     assert_receipt(&object["attempt1DeathReceipt"], "attempt1DeathReceipt")?;
     assert_receipt(&object["priorStateReceipt"], "priorStateReceipt")?;

@@ -1056,12 +1056,13 @@ export function verifyClientReplacementEligibilityAgainstSuppliedKeys(
     keys,
   );
   if (replacement.attempt !== 2 || death.attempt !== 1 || proof.attempt !== 1) throw new Error("replacement attempt drift");
-  for (const field of ["campaignId", "scenarioId", "universe", "episode", "actionId", "receiverEnrollmentDigest", "processActivationDigest", "admissionHeadDigest", "volumeEnrollmentHeadDigest"]) {
+  for(const field of["campaignId","scenarioId","universe","episode","actionId","receiverEnrollmentDigest","processActivationDigest","admissionHeadDigest","volumeEnrollmentHeadDigest"]){
     const identity = canonicalAimockV3Json(replacement[field]);
     if (identity !== canonicalAimockV3Json(death[field]) || identity !== canonicalAimockV3Json(proof[field])) throw new Error(`replacement ${field} death/proof drift`);
   }
+  for(const[newField,oldField]of[["newClientRef","clientRef"],["newProcessRef","processRef"],["newClientIncarnationRef","clientIncarnationRef"],["clientBindingId","clientBindingId"]]as const)if(replacement[newField]===death[oldField])throw new Error(`replacement ${newField} must differ from attempt-1 ${oldField}`);
+  if(replacement.newClientHostPid===death.clientHostPid&&replacement.newClientHostStart===death.clientHostStart)throw new Error("replacement host PID/start pair must differ from attempt-1 client");
   if (
-    replacement.clientBindingId !== death.clientBindingId ||
     replacement.providerRequestIdentitySha256 !== death.lockedProviderIdentityDigest ||
     replacement.providerRequestIdentitySha256 !== proof.lockedProviderIdentityDigest
   ) throw new Error("replacement client/provider attempt identity drift");
@@ -1080,7 +1081,7 @@ export function verifyClientReplacementEligibilityAgainstSuppliedKeys(
   else if(replacement.priorState==="ReleaseAuthorized"){priorPayload=parseChaosAimockV3ArtifactForParity(prior,"chaos.aimock-command-applied/v3");if(priorPayload.resultingState!=="ReleaseAuthorized")throw new Error("replacement prior release state drift");}
   else throw new Error("replacement prior state is not allowlisted");
   const priorProvider=priorPayload.lockedProviderIdentityDigest??priorPayload.providerRequestIdentitySha256;
-  if(replacement.providerRequestIdentitySha256!==priorProvider)throw new Error("replacement prior/provider identity drift");
+  if(replacement.providerRequestIdentitySha256!==priorProvider)throw new Error("replacement prior/provider identity drift");for(const field of["campaignId","scenarioId","universe","episode","actionId","receiverEnrollmentDigest","processActivationDigest","armCommandBundleSha256","responseScriptSha256","responseScriptByteLength","responseStatus","responseContentType"])if(priorPayload[field]!==undefined&&canonicalAimockV3Json(replacement[field])!==canonicalAimockV3Json(priorPayload[field]))throw new Error(`replacement prior ${field} lineage drift`);
   const arm = replacement.armT0PublicationReceipt as Record<string, unknown>;
   const bundleBytesObject = arm.bundleBytes as Record<string, unknown>;
   const bundleBytes = Buffer.from(String(bundleBytesObject.bytesBase64), "base64");

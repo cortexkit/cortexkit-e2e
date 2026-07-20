@@ -3066,6 +3066,34 @@ fn generate() -> Value {
                     .to_owned(),
             );
         }
+        if schema == V3Schema::Held {
+            let bundle_bytes = &real_command_bundle
+                .as_ref()
+                .expect("Arm bundle precedes Held")
+                .0;
+            let bundle: Value = serde_json::from_slice(bundle_bytes).unwrap();
+            let action: Value = serde_json::from_slice(
+                &BASE64
+                    .decode(bundle["actionIdentityBase64"].as_str().unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+            let provider_identity = payload_value["providerRequestIdentitySha256"].clone();
+            copy_matching_fields(&action, &mut payload_value);
+            payload_value["providerRequestIdentitySha256"] = provider_identity;
+            let prepared = prepared_payload.as_ref().expect("P0 precedes Held");
+            for field in ["armCommandBundleSha256", "armT0PublicationReceipt"] {
+                payload_value[field] = prepared[field].clone();
+            }
+            for field in [
+                "responseScriptSha256",
+                "responseScriptByteLength",
+                "responseStatus",
+                "responseContentType",
+            ] {
+                payload_value[field] = bundle[field].clone();
+            }
+        }
         if schema == V3Schema::Matched {
             payload_value["ingressAuditReceipt"] = ingress_audit_receipt
                 .clone()
@@ -3822,10 +3850,35 @@ fn generate() -> Value {
     );
     bind_journal_heads_to_receipts(&mut replacement, &priors);
     copy_matching_fields(death_attempt1, &mut replacement);
+    replacement["newClientRef"] = Value::String(format!(
+        "{}-replacement",
+        death_attempt1["clientRef"].as_str().unwrap()
+    ));
+    replacement["newProcessRef"] = Value::String(format!(
+        "{}-replacement",
+        death_attempt1["processRef"].as_str().unwrap()
+    ));
+    replacement["newClientIncarnationRef"] = Value::String(format!(
+        "{}-replacement",
+        death_attempt1["clientIncarnationRef"].as_str().unwrap()
+    ));
+    replacement["clientBindingId"] = Value::String(format!(
+        "{}-replacement",
+        death_attempt1["clientBindingId"].as_str().unwrap()
+    ));
+    replacement["newClientHostPid"] = json!(death_attempt1["clientHostPid"].as_u64().unwrap() + 1);
+    replacement["newClientHostStart"] = Value::String(
+        (death_attempt1["clientHostStart"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+            + 1)
+        .to_string(),
+    );
     replacement["attempt"] = json!(2);
     replacement["providerRequestIdentitySha256"] =
         death_attempt1["lockedProviderIdentityDigest"].clone();
-    replacement["clientBindingId"] = death_attempt1["clientBindingId"].clone();
     replacement["executorTerm"] = action_payload["executorTerm"].clone();
     replacement["phaseAdmissionSha256"] = action_payload["phaseAdmissionSha256"].clone();
     replacement["attempt1DeathEnvelopeBytesBase64"] = Value::String(b64(death_attempt1_envelope));
@@ -3869,6 +3922,41 @@ fn generate() -> Value {
         &supplied,
     )
     .expect("real deterministic replacement signature");
+    for (new_field, old_field) in [
+        ("newClientRef", "clientRef"),
+        ("newProcessRef", "processRef"),
+        ("newClientIncarnationRef", "clientIncarnationRef"),
+        ("clientBindingId", "clientBindingId"),
+    ] {
+        let mut changed = replacement.clone();
+        changed[new_field] = death_attempt1[old_field].clone();
+        let payload = canonical(&changed);
+        let mut signed = replacement_envelope.clone();
+        signed["payloadBase64"] = Value::String(b64(&payload));
+        signed["payloadSha256"] = Value::String(digest(&payload));
+        recompute_normalized_digests(&mut signed);
+        assert!(
+            verify_client_replacement_eligibility_against_supplied_keys(
+                &canonical(&signed),
+                &supplied
+            )
+            .is_err(),
+            "replacement {new_field} equality must reject"
+        );
+    }
+    let mut same_host = replacement.clone();
+    same_host["newClientHostPid"] = death_attempt1["clientHostPid"].clone();
+    same_host["newClientHostStart"] = death_attempt1["clientHostStart"].clone();
+    let payload = canonical(&same_host);
+    let mut signed = replacement_envelope.clone();
+    signed["payloadBase64"] = Value::String(b64(&payload));
+    signed["payloadSha256"] = Value::String(digest(&payload));
+    recompute_normalized_digests(&mut signed);
+    assert!(
+        verify_client_replacement_eligibility_against_supplied_keys(&canonical(&signed), &supplied)
+            .is_err(),
+        "replacement host pair equality must reject"
+    );
     for field in [
         "campaignId",
         "scenarioId",
@@ -3879,7 +3967,6 @@ fn generate() -> Value {
         "processActivationDigest",
         "admissionHeadDigest",
         "volumeEnrollmentHeadDigest",
-        "clientBindingId",
         "providerRequestIdentitySha256",
         "priorState",
         "priorStateReceipt",
