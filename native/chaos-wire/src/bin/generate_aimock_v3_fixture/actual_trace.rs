@@ -383,36 +383,98 @@ pub(super) fn verify_production_actual_trace(
                 .ok_or("attestation")?,
         )
         .map_err(|error| error.to_string())?;
-    let (_, key_id, spki) = deterministic_key_material("authority-sidecar");
-    let sidecar_key = deterministic_key_material("authority-sidecar").0;
-    let keys = SuppliedPublicKeyVector {
-        schema_version: "chaos.offline.aimock-supplied-public-keys/v1".to_owned(),
-        tag: "SuppliedPublicKeyVector".to_owned(),
-        items: vec![SuppliedPublicKey {
-            schema_version: "chaos.offline.aimock-supplied-public-key/v1".to_owned(),
-            tag: "SuppliedPublicKey".to_owned(),
-            role: "authority-sidecar".to_owned(),
-            key_id,
-            spki_sha256: spki,
-            public_key_base64: b64(&sidecar_key.verifying_key().to_bytes()),
-        }],
-    };
+    let t1_bytes = payload_bytes(&chain[t1])?;
+    let t2_bytes = payload_bytes(&chain[t2])?;
+    let t3_bytes = payload_bytes(&chain[t3])?;
     validate_command_family_v3_for_parity(
         &CommandFamilyForParity {
             command_bundle_bytes: &bundle,
             command_prepared_bytes: &p0_bytes,
             command_prepared_receipt: &chain[p0]["receipt"],
-            command_applied_bytes: &payload_bytes(&chain[t1])?,
+            command_applied_bytes: &t1_bytes,
             command_applied_receipt: &chain[t1]["receipt"],
             command_record_bytes: &record,
             receiver_attestation_bytes: &attestation,
-            command_committed_bytes: &payload_bytes(&chain[t2])?,
+            command_committed_bytes: &t2_bytes,
             command_committed_receipt: &chain[t2]["receipt"],
-            attestation_stored_bytes: &payload_bytes(&chain[t3])?,
+            attestation_stored_bytes: &t3_bytes,
         },
-        &keys,
+        &supplied,
     )
     .map_err(|error| error.to_string())?;
+    let rejects_bundle = |candidate: &[u8]| {
+        validate_command_family_v3_for_parity(
+            &CommandFamilyForParity {
+                command_bundle_bytes: candidate,
+                command_prepared_bytes: &p0_bytes,
+                command_prepared_receipt: &chain[p0]["receipt"],
+                command_applied_bytes: &t1_bytes,
+                command_applied_receipt: &chain[t1]["receipt"],
+                command_record_bytes: &record,
+                receiver_attestation_bytes: &attestation,
+                command_committed_bytes: &t2_bytes,
+                command_committed_receipt: &chain[t2]["receipt"],
+                attestation_stored_bytes: &t3_bytes,
+            },
+            &supplied,
+        )
+        .is_err()
+    };
+    for field in [
+        "signerRole",
+        "signerKeyId",
+        "signerSpkiSha256",
+        "payloadType",
+    ] {
+        let mut changed: Value = serde_json::from_slice(&bundle).unwrap();
+        let mut signed: Value = serde_json::from_slice(
+            &BASE64
+                .decode(changed["actionEnvelopeBase64"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        signed[field] = if field.ends_with("Sha256") {
+            Value::String(digest(b"wrong-spki"))
+        } else {
+            Value::String(format!("wrong-{field}"))
+        };
+        let signed_bytes = canonical(&signed);
+        changed["actionEnvelopeBase64"] = Value::String(b64(&signed_bytes));
+        changed["actionEnvelopeSha256"] = Value::String(digest(&signed_bytes));
+        if !rejects_bundle(&canonical(&changed)) {
+            return failure(format!(
+                "actual command accepted signed-control {field} mutation"
+            ));
+        }
+    }
+    let mut stale: Value = serde_json::from_slice(&bundle).unwrap();
+    let mut signed: Value = serde_json::from_slice(
+        &BASE64
+            .decode(stale["actionEnvelopeBase64"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    let mut signed_payload: Value = serde_json::from_slice(
+        &BASE64
+            .decode(signed["payloadBase64"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    signed_payload["actionId"] = Value::String("stale-signature-action".to_owned());
+    let changed_payload = canonical(&signed_payload);
+    signed["payloadBase64"] = Value::String(b64(&changed_payload));
+    signed["payloadSha256"] = Value::String(digest(&changed_payload));
+    let stale_bytes = canonical(&signed);
+    stale["actionEnvelopeBase64"] = Value::String(b64(&stale_bytes));
+    stale["actionEnvelopeSha256"] = Value::String(digest(&stale_bytes));
+    if !rejects_bundle(&canonical(&stale)) {
+        return failure("actual command accepted changed payload with stale signature");
+    }
+    let mut digest_drift: Value = serde_json::from_slice(&bundle).unwrap();
+    digest_drift["actionEnvelopeSha256"] = Value::String(digest(b"changed-signed-bytes"));
+    if !rejects_bundle(&canonical(&digest_drift)) {
+        return failure("actual command accepted changed signed bytes/digest");
+    }
     Ok(())
 }
 

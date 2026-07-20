@@ -1024,6 +1024,144 @@ export function verifySingleSignerEnvelopeAgainstSuppliedKeys(
   );
   return token(env);
 }
+export function verifyClientReplacementEligibilityAgainstSuppliedKeys(
+  bytes: Uint8Array,
+  keys: SuppliedPublicKeyVector,
+): CryptographicallyVerifiedAgainstSuppliedKeys {
+  const verified = verifySingleSignerEnvelopeAgainstSuppliedKeys(
+    bytes,
+    "chaos.aimock-client-replacement-eligibility/v1",
+    "ClientReplacementEligibility",
+    "host-witness",
+    "cortexkit-chaos-aimock-client-replacement-eligibility/v1",
+    keys,
+  );
+  const envelope = parseChaosAimockV3ArtifactForParity(
+    bytes,
+    "chaos.aimock-single-signer-envelope/v1",
+  );
+  const replacementBytes = Buffer.from(String(envelope.payloadBase64), "base64");
+  const replacement = parseChaosAimockV3ArtifactForParity(
+    replacementBytes,
+    "chaos.aimock-client-replacement-eligibility/v1",
+  );
+  const deathEnvelope = Buffer.from(
+    String(replacement.attempt1DeathEnvelopeBytesBase64),
+    "base64",
+  );
+  verifyClientDeathEnvelopeSignedAgainstSuppliedKeys(deathEnvelope, keys);
+  const deathSigned = parseChaosAimockV3ArtifactForParity(
+    deathEnvelope,
+    "chaos.aimock-client-death-envelope-signed/v1",
+  );
+  const death = parseChaosAimockV3ArtifactForParity(
+    Buffer.from(String(deathSigned.payloadBase64), "base64"),
+    "chaos.aimock-client-death-envelope/v1",
+  );
+  const proofBytes = Buffer.from(
+    String(replacement.attempt1DeathProofBytesBase64),
+    "base64",
+  );
+  const proof = parseChaosAimockV3ArtifactForParity(
+    proofBytes,
+    "chaos.aimock-death-proof/v1",
+  );
+  const proofPayload = proof.proofPayload as Record<string, unknown>;
+  if (replacement.attempt !== 2 || death.attempt !== 1 || proofPayload.attempt !== 1) {
+    throw new Error("replacement attempt drift");
+  }
+  if (
+    replacement.attempt1DeathEnvelopeSha256 !== sha(deathEnvelope) ||
+    replacement.attempt1DeathProofSha256 !== sha(proofBytes)
+  ) {
+    throw new Error("replacement death/proof digest drift");
+  }
+  for (const field of [
+    "campaignId",
+    "scenarioId",
+    "universe",
+    "episode",
+    "actionId",
+    "receiverEnrollmentDigest",
+    "processActivationDigest",
+  ]) {
+    const identity = canonicalAimockV3Json(replacement[field]);
+    if (
+      identity !== canonicalAimockV3Json(death[field]) ||
+      identity !== canonicalAimockV3Json(proofPayload[field])
+    ) {
+      throw new Error(`replacement ${field} death/proof drift`);
+    }
+  }
+  const prior = Buffer.from(String(replacement.priorPayloadBytesBase64), "base64");
+  if (
+    replacement.priorPayloadSha256 !== sha(prior) ||
+    (replacement.priorStateReceipt as Record<string, unknown>).payloadSha256 !== sha(prior)
+  ) {
+    throw new Error("replacement prior payload/receipt drift");
+  }
+  const freshness = Buffer.from(
+    String(replacement.freshnessLeaseEnvelopeBytesBase64),
+    "base64",
+  );
+  verifySignedControlEnvelopeV3AgainstSuppliedKeys(
+    freshness,
+    "chaos.aimock-freshness-lease/v3",
+    keys,
+  );
+  if (replacement.freshnessLeaseEnvelopeSha256 !== sha(freshness)) {
+    throw new Error("replacement freshness digest drift");
+  }
+  if (
+    replacement.armCommandBundleSha256 !==
+    (replacement.armT0PublicationReceipt as Record<string, unknown>).commandBundleSha256
+  ) {
+    throw new Error("replacement Arm T0 drift");
+  }
+  return verified;
+}
+
+export function verifyClientDeathEnvelopeSignedAgainstSuppliedKeys(
+  bytes: Uint8Array,
+  keys: SuppliedPublicKeyVector,
+): CryptographicallyVerifiedAgainstSuppliedKeys {
+  const envelope = parseChaosAimockV3ArtifactForParity(
+    bytes,
+    "chaos.aimock-client-death-envelope-signed/v1",
+  );
+  if (
+    envelope.innerPayloadSchemaVersion !== "chaos.aimock-client-death-envelope/v1" ||
+    envelope.innerPayloadTag !== "ClientDeathEnvelope" ||
+    envelope.signerRole !== "host-witness"
+  ) {
+    throw new Error("client death signed-envelope mapping mismatch");
+  }
+  const payload = Buffer.from(String(envelope.payloadBase64), "base64");
+  if (sha(payload) !== envelope.payloadSha256) {
+    throw new Error("client death payload digest mismatch");
+  }
+  parseChaosAimockV3ArtifactForParity(
+    payload,
+    "chaos.aimock-client-death-envelope/v1",
+  );
+  const key = keyVector(
+    keys,
+    String(envelope.signerKeyId),
+    "host-witness",
+    String(envelope.signerSpkiSha256),
+  );
+  verifyRaw(
+    key,
+    Buffer.concat([
+      Buffer.from("cortexkit-chaos-aimock-client-death-envelope/v1\0"),
+      length(payload),
+      payload,
+    ]),
+    String(envelope.signatureBase64),
+  );
+  return token(envelope);
+}
+
 export function verifyDualSignerEnvelopeAgainstSuppliedKeys(bytes:Uint8Array,expectedSchema:ChaosAimockV3SchemaVersion,expectedTag:string,domain:string,keys:SuppliedPublicKeyVector):CryptographicallyVerifiedAgainstSuppliedKeys{const env=parseChaosAimockV3ArtifactForParity(bytes,"chaos.aimock-dual-signer-envelope/v1");if(env.innerPayloadSchemaVersion!==expectedSchema||env.innerPayloadTag!==expectedTag)throw new Error("dual-signer mapping mismatch");const payload=Buffer.from(String(env.payloadBase64),"base64");if(sha(payload)!==env.payloadSha256)throw new Error("dual-signer payload digest mismatch");parseChaosAimockV3ArtifactForParity(payload,expectedSchema);const prefix=Buffer.from(`${domain}\0`),payloadLength=length(payload),preimage=Buffer.concat([prefix,payloadLength,payload]);for(const[role,keyPrefix]of[["runner","runner"],["host-witness","hostWitness"]]as const){const key=keyVector(keys,String(env[`${keyPrefix}KeyId`]),role,String(env[`${keyPrefix}SpkiSha256`]));verifyRaw(key,preimage,String(env[`${keyPrefix}SignatureBase64`]));}return token(env);}
 
 export interface ChaosAimockV3CommandFamilyForParity {

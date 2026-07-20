@@ -2233,6 +2233,114 @@ pub fn verify_single_signer_envelope_against_supplied_keys(
         schema: expected_payload,
     })
 }
+pub fn verify_client_replacement_eligibility_against_supplied_keys(
+    bytes: &[u8],
+    keys: &SuppliedPublicKeyVector,
+) -> Result<CryptographicallyVerifiedAgainstSuppliedKeys, WireError> {
+    let verified = verify_single_signer_envelope_against_supplied_keys(
+        bytes,
+        V3Schema::ClientReplacementEligibility,
+        "ClientReplacementEligibility",
+        "host-witness",
+        "cortexkit-chaos-aimock-client-replacement-eligibility/v1",
+        keys,
+    )?;
+    let envelope = parse_v3_artifact_for_parity(bytes, V3Schema::SingleSignerEnvelope)?;
+    let replacement_bytes = envelope_payload(require_object(&envelope, "replacement envelope")?)?;
+    let replacement =
+        parse_v3_artifact_for_parity(&replacement_bytes, V3Schema::ClientReplacementEligibility)?;
+    let object = require_object(&replacement, "replacement")?;
+    let death_envelope = BASE64
+        .decode(string(object, "attempt1DeathEnvelopeBytesBase64")?)
+        .map_err(|_| error("replacement death envelope base64 invalid"))?;
+    verify_client_death_envelope_signed_against_supplied_keys(&death_envelope, keys)?;
+    let death_signed =
+        parse_v3_artifact_for_parity(&death_envelope, V3Schema::ClientDeathEnvelopeSigned)?;
+    let death_payload = envelope_payload(require_object(&death_signed, "death signed")?)?;
+    let death = parse_v3_artifact_for_parity(&death_payload, V3Schema::ClientDeathEnvelope)?;
+    if death["attempt"] != 1 || object["attempt"] != 2 {
+        return Err(error(
+            "replacement requires exact attempt-1 death and attempt-2 eligibility",
+        ));
+    }
+    let proof_bytes = BASE64
+        .decode(string(object, "attempt1DeathProofBytesBase64")?)
+        .map_err(|_| error("replacement death proof base64 invalid"))?;
+    let proof = parse_v3_artifact_for_parity(&proof_bytes, V3Schema::DeathProof)?;
+    if proof["proofPayload"]["attempt"] != 1
+        || object["attempt1DeathEnvelopeSha256"] != sha256_hex(&death_envelope)
+        || object["attempt1DeathProofSha256"] != sha256_hex(&proof_bytes)
+    {
+        return Err(error("replacement attempt-1 death/proof drift"));
+    }
+    for field in [
+        "campaignId",
+        "scenarioId",
+        "universe",
+        "episode",
+        "actionId",
+        "receiverEnrollmentDigest",
+        "processActivationDigest",
+    ] {
+        if object[field] != death[field] || object[field] != proof["proofPayload"][field] {
+            return Err(error(format!("replacement {field} death/proof drift")));
+        }
+    }
+    let prior = BASE64
+        .decode(string(object, "priorPayloadBytesBase64")?)
+        .map_err(|_| error("replacement prior payload base64 invalid"))?;
+    if object["priorPayloadSha256"] != sha256_hex(&prior)
+        || object["priorStateReceipt"]["payloadSha256"] != sha256_hex(&prior)
+    {
+        return Err(error("replacement prior payload/receipt drift"));
+    }
+    let freshness = BASE64
+        .decode(string(object, "freshnessLeaseEnvelopeBytesBase64")?)
+        .map_err(|_| error("replacement freshness base64 invalid"))?;
+    verify_signed_control_envelope_v3_against_supplied_keys(
+        &freshness,
+        V3Schema::AimockFreshnessLease,
+        keys,
+    )?;
+    if object["freshnessLeaseEnvelopeSha256"] != sha256_hex(&freshness) {
+        return Err(error("replacement freshness digest drift"));
+    }
+    if object["armCommandBundleSha256"] != object["armT0PublicationReceipt"]["commandBundleSha256"]
+    {
+        return Err(error("replacement Arm T0 join drift"));
+    }
+    Ok(verified)
+}
+
+pub fn verify_client_death_envelope_signed_against_supplied_keys(
+    bytes: &[u8],
+    keys: &SuppliedPublicKeyVector,
+) -> Result<CryptographicallyVerifiedAgainstSuppliedKeys, WireError> {
+    let envelope = parse_v3_artifact_for_parity(bytes, V3Schema::ClientDeathEnvelopeSigned)?;
+    let object = require_object(&envelope, "client death signed envelope")?;
+    if string(object, "innerPayloadSchemaVersion")? != V3Schema::ClientDeathEnvelope.version()
+        || string(object, "innerPayloadTag")? != "ClientDeathEnvelope"
+        || string(object, "signerRole")? != "host-witness"
+    {
+        return Err(error("client death signed-envelope mapping mismatch"));
+    }
+    let payload = envelope_payload(object)?;
+    parse_v3_artifact_for_parity(&payload, V3Schema::ClientDeathEnvelope)?;
+    let key = selected_key(
+        keys,
+        "host-witness",
+        string(object, "signerKeyId")?,
+        string(object, "signerSpkiSha256")?,
+    )?;
+    let preimage =
+        domain_payload_preimage("cortexkit-chaos-aimock-client-death-envelope/v1", &payload)?;
+    verify_signature(key, &preimage, string(object, "signatureBase64")?)?;
+    Ok(CryptographicallyVerifiedAgainstSuppliedKeys {
+        bytes: bytes.to_vec(),
+        schema: V3Schema::ClientDeathEnvelope,
+    })
+}
+
 pub fn verify_dual_signer_envelope_against_supplied_keys(
     bytes: &[u8],
     expected_payload: V3Schema,
@@ -2327,8 +2435,7 @@ pub fn validate_command_family_v3_for_parity(
     input: &CommandFamilyForParity<'_>,
     keys: &SuppliedPublicKeyVector,
 ) -> Result<Value, WireError> {
-    let _bundle =
-        parse_v3_artifact_for_parity(input.command_bundle_bytes, V3Schema::CommandBundle)?;
+    let bundle = parse_v3_artifact_for_parity(input.command_bundle_bytes, V3Schema::CommandBundle)?;
     let p0 = parse_v3_artifact_for_parity(input.command_prepared_bytes, V3Schema::CommandPrepared)?;
     let t1 = parse_v3_artifact_for_parity(input.command_applied_bytes, V3Schema::CommandApplied)?;
     let record = parse_v3_artifact_for_parity(input.command_record_bytes, V3Schema::CommandRecord)?;
@@ -2336,6 +2443,57 @@ pub fn validate_command_family_v3_for_parity(
         input.receiver_attestation_bytes,
         V3Schema::ReceiverAttestation,
     )?;
+    let decode_bundle_field = |field: &str| {
+        BASE64
+            .decode(string(require_object(&bundle, "command bundle")?, field)?)
+            .map_err(|_| error(format!("{field} base64 invalid")))
+    };
+    let action_envelope = decode_bundle_field("actionEnvelopeBase64")?;
+    let witness_envelope = decode_bundle_field("witnessEnvelopeBase64")?;
+    let freshness_envelope = decode_bundle_field("freshnessLeaseEnvelopeBase64")?;
+    verify_signed_control_envelope_v3_against_supplied_keys(
+        &action_envelope,
+        V3Schema::ActionIdentity,
+        keys,
+    )?;
+    verify_signed_control_envelope_v3_against_supplied_keys(
+        &witness_envelope,
+        V3Schema::AimockWitness,
+        keys,
+    )?;
+    verify_signed_control_envelope_v3_against_supplied_keys(
+        &freshness_envelope,
+        V3Schema::AimockFreshnessLease,
+        keys,
+    )?;
+    for (field, bytes) in [
+        ("actionEnvelopeSha256", action_envelope.as_slice()),
+        ("witnessEnvelopeSha256", witness_envelope.as_slice()),
+        (
+            "freshnessLeaseEnvelopeSha256",
+            freshness_envelope.as_slice(),
+        ),
+    ] {
+        if bundle[field] != sha256_hex(bytes) {
+            return Err(error(format!("{field} does not bind exact signed bytes")));
+        }
+    }
+    let signed_payload = |bytes: &[u8]| -> Result<(Vec<u8>, Value), WireError> {
+        let envelope = parse_v3_artifact_for_parity(bytes, V3Schema::SignedControlEnvelope)?;
+        let payload = envelope_payload(require_object(&envelope, "signed control")?)?;
+        let value: Value =
+            serde_json::from_slice(&payload).map_err(|_| error("signed payload JSON invalid"))?;
+        Ok((payload, value))
+    };
+    let (action_bytes, action) = signed_payload(&action_envelope)?;
+    let (_, witness) = signed_payload(&witness_envelope)?;
+    let (_, freshness) = signed_payload(&freshness_envelope)?;
+    let action_identity = decode_bundle_field("actionIdentityBase64")?;
+    if action_identity != action_bytes
+        || bundle["actionIdentitySha256"] != sha256_hex(&action_identity)
+    {
+        return Err(error("action identity bytes/envelope drift"));
+    }
     let t2 =
         parse_v3_artifact_for_parity(input.command_committed_bytes, V3Schema::CommandCommitted)?;
     let t3 =
@@ -2443,6 +2601,89 @@ pub fn validate_command_family_v3_for_parity(
         .collect::<Vec<_>>();
         if values.iter().any(|value| *value != values[0]) {
             return Err(error(format!("{field} staged transaction drift")));
+        }
+    }
+    for field in [
+        "campaignId",
+        "scenarioId",
+        "universe",
+        "phaseAdmissionSha256",
+        "receiverEnrollmentDigest",
+        "processActivationDigest",
+        "signingAdmissionHeadDigest",
+        "pvcUid",
+        "volumeHandle",
+        "volumeGeneration",
+        "volumeEnrollmentHeadDigest",
+        "actionId",
+        "operation",
+        "episode",
+        "nonce",
+        "prospectiveAcceptedOrdinal",
+        "providerRequestIdentitySha256",
+        "controlRequestSha256",
+        "witnessValidityEpoch",
+    ] {
+        let named = [
+            ("bundle", bundle.get(field)),
+            ("action", action.get(field)),
+            ("witness", witness.get(field)),
+            ("record", record.get(field)),
+            ("attestation", attestation.get(field)),
+            ("p0", p0.get(field)),
+            ("t2", t2.get(field)),
+            ("t3", t3.get(field)),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| value.map(|value| (name, value)))
+        .collect::<Vec<_>>();
+        if !named.is_empty() && named.iter().any(|(_, value)| *value != named[0].1) {
+            return Err(error(format!(
+                "signed control {field} cross-join drift: {named:?}"
+            )));
+        }
+    }
+    for field in [
+        "campaignId",
+        "scenarioId",
+        "universe",
+        "receiverEnrollmentDigest",
+        "processActivationDigest",
+        "pvcUid",
+        "volumeHandle",
+        "volumeGeneration",
+        "volumeEnrollmentHeadDigest",
+        "signingAdmissionHeadDigest",
+        "witnessValidityEpoch",
+    ] {
+        let values = [action.get(field), witness.get(field), freshness.get(field)]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        if values.iter().any(|value| *value != values[0]) {
+            return Err(error(format!("freshness/witness/action {field} drift")));
+        }
+    }
+    for (field, expected) in [
+        ("actionIdentitySha256", sha256_hex(&action_identity)),
+        ("actionEnvelopeSha256", sha256_hex(&action_envelope)),
+        ("witnessEnvelopeSha256", sha256_hex(&witness_envelope)),
+        (
+            "freshnessLeaseEnvelopeSha256",
+            sha256_hex(&freshness_envelope),
+        ),
+        (
+            "signingFreshnessLeaseDigest",
+            sha256_hex(&freshness_envelope),
+        ),
+    ] {
+        for value in [&bundle, &record, &attestation, &p0, &t2, &t3]
+            .into_iter()
+            .filter_map(|artifact| artifact.get(field))
+        {
+            if value != &Value::String(expected.clone()) {
+                return Err(error(format!("{field} signed bytes/digest drift")));
+            }
         }
     }
     if p0["commandRecordSha256"] != sha256_hex(input.command_record_bytes)
