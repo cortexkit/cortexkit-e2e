@@ -839,41 +839,6 @@ impl NativeStoreJournal {
     }
 
     #[cfg(feature = "aimock-v3-corpus")]
-    pub fn write_strict_prefix_and_poison_for_testing(
-        &mut self,
-        payload: &[u8],
-    ) -> Result<(), WireError> {
-        if self.poisoned {
-            return Err(error("journal writer is poisoned"));
-        }
-        self.validate_verified_descriptor()?;
-        let preview = self.preview(payload)?;
-        let prefix_length = (preview.frame_bytes.len() / 2).max(1);
-        self.file
-            .seek(SeekFrom::Start(
-                preview
-                    .predicted
-                    .start_offset
-                    .parse()
-                    .map_err(|_| error("preview start offset invalid"))?,
-            ))
-            .map_err(|source| error(format!("partial-write seek failed: {source}")))?;
-        self.file
-            .write_all(&preview.frame_bytes[..prefix_length])
-            .map_err(|source| error(format!("partial-write prefix failed: {source}")))?;
-        self.file.sync_all().map_err(|source| {
-            self.poisoned = true;
-            error(format!(
-                "partial-write prefix fsync failed and poisoned writer: {source}"
-            ))
-        })?;
-        self.poisoned = true;
-        Err(error(
-            "injected failure after crash-durable journal prefix fsync and before remaining write",
-        ))
-    }
-
-    #[cfg(feature = "aimock-v3-corpus")]
     pub fn descriptor_cloexec_is_live_for_testing(&self) -> bool {
         assert_cloexec(&self.file, "Store journal").is_ok()
             && assert_cloexec(&self.parent, "Store directory").is_ok()
@@ -2507,6 +2472,68 @@ mod tests {
         ));
         std::fs::create_dir_all(&root).expect("temp root");
         root.join(name)
+    }
+
+    fn write_durable_torn_prefix(
+        journal: &mut NativeStoreJournal,
+        payload: &[u8],
+    ) -> Result<(), WireError> {
+        if journal.poisoned {
+            return Err(error("journal writer is poisoned"));
+        }
+        journal.validate_verified_descriptor()?;
+        let preview = journal.preview(payload)?;
+        let prefix_length = (preview.frame_bytes.len() / 2).max(1);
+        journal
+            .file
+            .seek(SeekFrom::Start(
+                preview
+                    .predicted
+                    .start_offset
+                    .parse()
+                    .map_err(|_| error("preview start offset invalid"))?,
+            ))
+            .map_err(|source| error(format!("partial-write seek failed: {source}")))?;
+        journal
+            .file
+            .write_all(&preview.frame_bytes[..prefix_length])
+            .map_err(|source| error(format!("partial-write prefix failed: {source}")))?;
+        journal.file.sync_all().map_err(|source| {
+            journal.poisoned = true;
+            error(format!(
+                "partial-write prefix fsync failed and poisoned writer: {source}"
+            ))
+        })?;
+        journal.poisoned = true;
+        Err(error(
+            "injected failure after crash-durable journal prefix fsync and before remaining write",
+        ))
+    }
+
+    #[test]
+    fn private_torn_prefix_helper_poisons_without_receipt_and_replay_rejects() {
+        let path = temp_file(AUDIT_JOURNAL_ID);
+        let directory = VerifiedStoreDirectory::open(path.parent().unwrap()).unwrap();
+        let (mut journal, receipts) = directory.open_journal(AUDIT_JOURNAL_ID).unwrap();
+        assert!(receipts.is_empty());
+        assert!(
+            write_durable_torn_prefix(&mut journal, br#"{"schemaVersion":"private-torn-prefix"}"#)
+                .unwrap_err()
+                .to_string()
+                .contains("crash-durable")
+        );
+        assert!(
+            journal
+                .append_and_sync(br#"{}"#)
+                .unwrap_err()
+                .to_string()
+                .contains("poisoned")
+        );
+        drop(journal);
+        assert!(!std::fs::read(&path).unwrap().is_empty());
+        let directory = VerifiedStoreDirectory::open(path.parent().unwrap()).unwrap();
+        assert!(directory.open_journal(AUDIT_JOURNAL_ID).is_err());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

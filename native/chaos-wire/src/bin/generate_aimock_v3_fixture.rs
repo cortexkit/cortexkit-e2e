@@ -1,3 +1,6 @@
+#[path = "generate_aimock_v3_fixture/actual_trace.rs"]
+mod actual_trace;
+use actual_trace::{verify_production_actual_trace, verify_production_actual_trace_negatives};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use chaos_wire::aimock_v3::{
@@ -2909,6 +2912,14 @@ fn generate() -> Value {
     let actual = json!({"schemaVersion":"chaos.aimock-production-actual-store-corpus/v1","tag":"ProductionActualStoreCorpus","chain":entries});
     parse_v3_artifact_for_parity(&canonical(&actual), V3Schema::ProductionActualStoreCorpus)
         .expect("production actual corpus strict schema");
+    let journal_paths = journals
+        .iter()
+        .map(|(id, (path, _))| (id.clone(), path.clone()))
+        .collect::<BTreeMap<_, _>>();
+    verify_production_actual_trace(&actual, &journal_paths)
+        .expect("production actual trace before normalization");
+    verify_production_actual_trace_negatives(&actual, &journal_paths)
+        .expect("production actual trace mutation rejection");
     let authority_entries = actual["chain"]
         .as_array()
         .unwrap()

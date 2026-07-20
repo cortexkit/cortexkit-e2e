@@ -734,36 +734,12 @@ fn observed_preview_is_preappend_and_all_ten_fields_equal_only_after_success() {
     std::fs::remove_dir_all(root).ok();
 }
 
-#[cfg(feature = "aimock-v3-corpus")]
 #[test]
-fn actual_partial_journal_write_poisons_without_receipt_and_replay_rejects() {
-    let root = temp_path("actual-partial-poison");
-    std::fs::create_dir(&root).unwrap();
-    let directory = VerifiedStoreDirectory::open(&root).unwrap();
-    let (mut journal, _) = directory.open_journal(AUDIT_JOURNAL_ID).unwrap();
-    let failure = journal
-        .write_strict_prefix_and_poison_for_testing(br#"{"schemaVersion":"fault"}"#)
-        .unwrap_err();
-    assert!(failure.to_string().contains("crash-durable journal prefix"));
-    assert!(
-        journal
-            .append_and_sync(br#"{}"#)
-            .unwrap_err()
-            .to_string()
-            .contains("poisoned")
-    );
-    drop(journal);
-    let persisted_prefix = std::fs::read(root.join(AUDIT_JOURNAL_ID)).unwrap();
-    assert!(
-        !persisted_prefix.is_empty(),
-        "fsynced torn prefix remains visible after descriptor close/reopen"
-    );
-    let directory = VerifiedStoreDirectory::open(&root).unwrap();
-    assert!(
-        directory.open_journal(AUDIT_JOURNAL_ID).is_err(),
-        "torn persisted prefix cannot replay into receipt authority"
-    );
-    std::fs::remove_dir_all(root).ok();
+fn all_features_public_api_has_no_destructive_partial_write_or_fault_hook() {
+    let source = include_str!("../src/aimock_v3.rs");
+    assert!(!source.contains("pub fn write_strict_prefix"));
+    assert!(!source.contains("pub fn force_partial_append"));
+    assert!(!source.contains("pub fn inject"));
 }
 
 #[test]
