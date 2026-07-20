@@ -288,6 +288,14 @@ struct FileIdentity {
     inode: String,
 }
 
+// POSIX mode bits are stable, but libc exposes their constants with target-specific integer types.
+#[cfg(unix)]
+const FILE_TYPE_MASK: u32 = 0o170000;
+#[cfg(unix)]
+const DIRECTORY_FILE_TYPE: u32 = 0o040000;
+#[cfg(unix)]
+const REGULAR_FILE_TYPE: u32 = 0o100000;
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoreAppendReceipt {
@@ -416,7 +424,7 @@ impl VerifiedStoreDirectory {
         let metadata = directory
             .metadata()
             .map_err(|source| error(format!("Store directory fstat failed: {source}")))?;
-        if metadata.mode() & u32::from(libc::S_IFMT) != u32::from(libc::S_IFDIR) {
+        if metadata.mode() & FILE_TYPE_MASK != DIRECTORY_FILE_TYPE {
             return Err(error("Store parent descriptor is not a directory"));
         }
         Ok(Self {
@@ -554,7 +562,7 @@ fn validate_store_file(file: &File) -> Result<MetadataSnapshot, WireError> {
     let metadata = file
         .metadata()
         .map_err(|source| error(format!("Store journal fstat failed: {source}")))?;
-    if metadata.mode() & u32::from(libc::S_IFMT) != u32::from(libc::S_IFREG) {
+    if metadata.mode() & FILE_TYPE_MASK != REGULAR_FILE_TYPE {
         return Err(error("Store journal is not a regular file"));
     }
     if metadata.nlink() != 1 {
