@@ -257,10 +257,11 @@ The production receiver uses the fixed root `/var/lib/cortexkit/chaos-aimock` an
 | `aimock-episodes.v3.jsonl` | sole append-only state-position stream |
 | `aimock-commands.v3.jsonl` | command and attestation replay artifacts |
 | `aimock-audit.v3.jsonl` | sole sidecar-owned append-only ingress, rejection, and durable recovery plan/intent/completion/inventory audit stream |
-| `command-bundles/sha256/<digest>.json` | immutable content-addressed canonical command bundle |
+| `command-bundles/sha256/<digest>.json` | immutable content-addressed canonical command bundle; `.cortexkit-tmp-<Hex32>` publication entries remain in this directory for same-filesystem atomicity |
 | `ingress-bodies/<ordinal>-<digest>.bin` | immutable raw provider ingress body |
+| `quarantine/` | fixed precreated top-level containment directory, structurally outside every content-addressed lookup path and preopened during authority initialization; recovery never creates it |
 
-The production episode machine has these complete legal forward transitions. All unlisted state/input pairs are illegal and are durably rejected without changing the episode position.
+This additive physical-path pin does not change any wire or schema version. The production episode machine has these complete legal forward transitions. All unlisted state/input pairs are illegal and are durably rejected without changing the episode position.
 
 | Current state | Verified input or durable fact | Next state | Required durable cut |
 | --- | --- | --- | --- |
