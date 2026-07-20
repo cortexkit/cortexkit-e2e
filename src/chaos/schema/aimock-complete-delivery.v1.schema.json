@@ -1,0 +1,425 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.aimock-complete-delivery/v1",
+  "title": "chaos.aimock-complete-delivery/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "operation",
+    "requestId",
+    "authoritySessionId",
+    "receiverEnrollmentDigest",
+    "processActivationDigest",
+    "freshnessHeadDigest",
+    "admissionHeadDigest",
+    "volumeEnrollmentHeadDigest",
+    "actionId",
+    "episode",
+    "attempt",
+    "deliveryStartedReceipt",
+    "watermarkId",
+    "deliveryWriteResult",
+    "postStartCauseEvidence",
+    "observerEvidenceProducer",
+    "observerEvidenceType",
+    "observerEvidenceBytesBase64",
+    "observerEvidenceSha256"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "chaos.aimock-complete-delivery/v1"
+    },
+    "operation": {
+      "const": "CompleteDelivery"
+    },
+    "requestId": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*$",
+      "minLength": 1,
+      "maxLength": 20
+    },
+    "authoritySessionId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "receiverEnrollmentDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "processActivationDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "freshnessHeadDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "admissionHeadDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "volumeEnrollmentHeadDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "actionId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "episode": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "attempt": {
+      "enum": [
+        1,
+        2
+      ]
+    },
+    "deliveryStartedReceipt": {
+      "$ref": "#/$defs/StoreAppendReceipt"
+    },
+    "watermarkId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "deliveryWriteResult": {
+      "$ref": "#/$defs/DeliveryWriteResult"
+    },
+    "postStartCauseEvidence": {
+      "$ref": "#/$defs/PostStartCauseEvidence"
+    },
+    "observerEvidenceProducer": {
+      "const": "BrocaDeliveryObserver"
+    },
+    "observerEvidenceType": {
+      "const": "chaos.aimock-broca-delivery-observation/v1"
+    },
+    "observerEvidenceBytesBase64": {
+      "type": "string",
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+    },
+    "observerEvidenceSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    }
+  },
+  "$defs": {
+    "StoreAppendReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "journalId",
+        "fileIdentity",
+        "sequence",
+        "startOffset",
+        "endOffset",
+        "framedLength",
+        "previousHeadDigest",
+        "payloadSha256",
+        "frameDigest",
+        "headDigest"
+      ],
+      "properties": {
+        "journalId": {
+          "enum": [
+            "aimock-authority.v1.jsonl",
+            "aimock-episodes.v3.jsonl",
+            "aimock-commands.v3.jsonl",
+            "aimock-audit.v3.jsonl"
+          ]
+        },
+        "fileIdentity": {
+          "$ref": "#/$defs/StoreFileIdentity"
+        },
+        "sequence": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "startOffset": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "endOffset": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "framedLength": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "previousHeadDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "payloadSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "frameDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "headDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      }
+    },
+    "StoreFileIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "device",
+        "inode"
+      ],
+      "properties": {
+        "device": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "inode": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        }
+      }
+    },
+    "DeliveryWriteResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "deliveryStartedReceipt",
+        "watermarkId",
+        "responseScriptSha256",
+        "responseScriptByteLength",
+        "responseStatus",
+        "responseContentType",
+        "bytesWritten",
+        "flushOutcome",
+        "actualResponseSha256",
+        "nativeEvidenceProducer",
+        "nativeEvidenceType",
+        "nativeEvidenceBytesBase64",
+        "nativeEvidenceSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-delivery-evidence/v1"
+        },
+        "tag": {
+          "const": "DeliveryWriteResult"
+        },
+        "deliveryStartedReceipt": {
+          "$ref": "#/$defs/StoreAppendReceipt"
+        },
+        "watermarkId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "responseScriptSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "responseScriptByteLength": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "responseStatus": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599
+        },
+        "responseContentType": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$",
+          "minLength": 3,
+          "maxLength": 127
+        },
+        "bytesWritten": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "flushOutcome": {
+          "enum": [
+            "Complete",
+            "WriteFailed",
+            "FlushFailed",
+            "ConnectionLost"
+          ]
+        },
+        "actualResponseSha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nativeEvidenceProducer": {
+          "const": "BunDeliveryObserver"
+        },
+        "nativeEvidenceType": {
+          "const": "chaos.aimock-bun-write-flush-observation/v1"
+        },
+        "nativeEvidenceBytesBase64": {
+          "type": "string",
+          "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+        },
+        "nativeEvidenceSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      }
+    },
+    "PostStartCauseEvidence": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tag",
+            "deliveryWriteResultSha256"
+          ],
+          "properties": {
+            "tag": {
+              "const": "ResponseComplete"
+            },
+            "deliveryWriteResultSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tag",
+            "deliveryWriteResultSha256"
+          ],
+          "properties": {
+            "tag": {
+              "const": "UpstreamWriteFailure"
+            },
+            "deliveryWriteResultSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tag",
+            "clientDeathReceipt"
+          ],
+          "properties": {
+            "tag": {
+              "const": "ClientLoss"
+            },
+            "clientDeathReceipt": {
+              "$ref": "#/$defs/StoreAppendReceipt"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tag",
+            "revocationReceipt"
+          ],
+          "properties": {
+            "tag": {
+              "const": "AuthorityRevoked"
+            },
+            "revocationReceipt": {
+              "$ref": "#/$defs/StoreAppendReceipt"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tag",
+            "shutdownEvidenceSha256"
+          ],
+          "properties": {
+            "tag": {
+              "const": "ServiceShutdown"
+            },
+            "shutdownEvidenceSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            }
+          }
+        }
+      ]
+    }
+  }
+}

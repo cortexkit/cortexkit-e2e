@@ -1,3 +1,5 @@
+pub mod aimock_v3;
+
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::fmt::{Display, Formatter};
@@ -204,6 +206,7 @@ pub enum ChaosAimockTerminalCause {
     ClientLostBeforeDelivery,
     ServiceShutdownBeforeDelivery,
     CrashRecoveredBeforeDelivery,
+    CrashRecoveredBeforeAbortTerminal,
     AuthorityRevokedBeforeDelivery,
     UpstreamFailedAfterDeliveryStarted,
     ClientLostAfterDeliveryStarted,

@@ -5,8 +5,11 @@ import { fileURLToPath } from "node:url";
 import Ajv, { type ErrorObject, type ValidateFunction } from "ajv";
 import { parse as parseYaml } from "yaml";
 
+import { CHAOS_AIMOCK_V3_SCHEMA_FILES } from './aimock-v3-schema-registry.generated.js';
 import { assertFsyncConfirmedDurableAppendResult, type DurableJournalAppendResult } from "./durable.js";
 import { type NativeExecutorEadDecisionAuthority, type NativeServiceAccountTokenReviewAuthority, type NativeSpawnConsumeAuthority, type NativeTokenRequestResponseAuthority, verifyExecutorEadDecisionAuthority, verifyGrantLifecycleAuthority, verifyHostWitnessEnrollmentAuthority, verifyServiceAccountTokenReviewAuthority, verifySpawnConsumeAuthority, verifySpawnLifecycleAuthority, verifyTokenRequestResponseAuthority } from './native-authority.js';
+
+export * from "./aimock-authority-v3.js";
 
 export const CHECKER_NAMES = ["EAD", "ACT", "DUR", "DS", "HH", "SET", "ISO", "BUD", "REC", "BYT", "FEN", "FED", "WDG"] as const;
 export type CheckerName = (typeof CHECKER_NAMES)[number];
@@ -29,6 +32,7 @@ const APPROVED_CHECKER_CONTRACT_SHA256 = "b26020c92c182a9c2540bb343bef576f282f07
 const APPROVED_CAPABILITY_CONTRACT_SHA256 = "4bf24bd4273113559238bf5e33494b287799151875de9ce3ff1ba7e88a118080";
 
 const SCHEMA_FILES = {
+  ...CHAOS_AIMOCK_V3_SCHEMA_FILES,
   "chaos.action-identity/v1": "action-identity.v1.schema.json",
   "chaos.aft-release-pin/v1": "aft-release-pin.v1.schema.json",
   "chaos.action-identity/v2": "action-identity.v2.schema.json",
@@ -188,7 +192,7 @@ export function canonicalAuthorityJson(value: unknown): string {
     .join(",")}}`;
 }
 export type ChaosAimockEpisodeState = "NoEpisode" | "Armed" | "Held" | "ReleaseAuthorized" | "AbortAuthorized" | "DeliveryStarted" | "Delivered" | "Aborted" | "Abandoned" | "DeliveryAmbiguous";
-export type ChaosAimockTerminalCause = "ResponseFlushed" | "SignedAbortBeforeDelivery" | "UpstreamFailedBeforeDelivery" | "ClientLostBeforeDelivery" | "ServiceShutdownBeforeDelivery" | "CrashRecoveredBeforeDelivery" | "AuthorityRevokedBeforeDelivery" | "UpstreamFailedAfterDeliveryStarted" | "ClientLostAfterDeliveryStarted" | "ServiceShutdownAfterDeliveryStarted" | "CrashRecoveredAfterDeliveryStarted" | "AuthorityRevokedAfterDeliveryStarted";
+export type ChaosAimockTerminalCause = "ResponseFlushed" | "SignedAbortBeforeDelivery" | "UpstreamFailedBeforeDelivery" | "ClientLostBeforeDelivery" | "ServiceShutdownBeforeDelivery" | "CrashRecoveredBeforeDelivery" | "CrashRecoveredBeforeAbortTerminal" | "AuthorityRevokedBeforeDelivery" | "UpstreamFailedAfterDeliveryStarted" | "ClientLostAfterDeliveryStarted" | "ServiceShutdownAfterDeliveryStarted" | "CrashRecoveredAfterDeliveryStarted" | "AuthorityRevokedAfterDeliveryStarted";
 
 export interface ChaosAimockJournalFileIdentity {
   readonly device: string;
@@ -1109,6 +1113,9 @@ function assertCanonicalEd25519Signature(signature: Buffer): void {
   for (let index = 63; index >= 32; index -= 1) scalar = (scalar << 8n) | BigInt(signature[index]!);
   if (scalar >= ED25519_GROUP_ORDER) throw new Error("Ed25519 signature scalar is non-canonical");
 }
+
+export function assertOfflineSuppliedEd25519PublicKeyForParity(bytes:Uint8Array):void { if(bytes.byteLength!==32||isWeakEd25519PublicKey(bytes)) throw new Error("offline supplied Ed25519 public key is not prime-order"); }
+export function assertOfflineSuppliedEd25519SignatureForParity(bytes:Uint8Array):void { if(bytes.byteLength!==64) throw new Error("offline supplied Ed25519 signature length drift"); assertCanonicalEd25519Signature(Buffer.from(bytes)); }
 
 function rejectNoncanonicalJsonNumbers(bytes: Uint8Array, label = "authority JSON"): void {
   let inString = false;

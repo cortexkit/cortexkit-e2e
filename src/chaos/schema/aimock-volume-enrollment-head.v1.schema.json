@@ -1,0 +1,337 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.aimock-volume-enrollment-head/v1",
+  "title": "chaos.aimock-volume-enrollment-head/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "tag",
+    "campaignId",
+    "scenarioId",
+    "universe",
+    "pvcUid",
+    "volumeHandle",
+    "volumeGeneration",
+    "everEnrolled",
+    "authorityReceipt",
+    "authorityHead",
+    "episodesReceipt",
+    "episodesHead",
+    "commandsReceipt",
+    "commandsHead",
+    "auditReceipt",
+    "auditHead",
+    "immutableBundleRoot",
+    "ingressBodyRoot",
+    "handlerClosureRoot",
+    "episodeBoundaryRoot",
+    "provisioningRecordDigest",
+    "activeMarkerDigest",
+    "admissionHeadDigest",
+    "sequence",
+    "priorDigest"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "chaos.aimock-volume-enrollment-head/v1"
+    },
+    "tag": {
+      "const": "VolumeEnrollmentHead"
+    },
+    "campaignId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "scenarioId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "universe": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "pvcUid": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "volumeHandle": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "volumeGeneration": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*$",
+      "minLength": 1,
+      "maxLength": 20
+    },
+    "everEnrolled": {
+      "type": "boolean"
+    },
+    "authorityReceipt": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StoreAppendReceipt"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "authorityHead": {
+      "$ref": "#/$defs/JournalHeadBinding"
+    },
+    "episodesReceipt": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StoreAppendReceipt"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "episodesHead": {
+      "$ref": "#/$defs/JournalHeadBinding"
+    },
+    "commandsReceipt": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StoreAppendReceipt"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "commandsHead": {
+      "$ref": "#/$defs/JournalHeadBinding"
+    },
+    "auditReceipt": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StoreAppendReceipt"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "auditHead": {
+      "$ref": "#/$defs/JournalHeadBinding"
+    },
+    "immutableBundleRoot": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "ingressBodyRoot": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "handlerClosureRoot": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "episodeBoundaryRoot": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "provisioningRecordDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "activeMarkerDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "admissionHeadDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "sequence": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*$",
+      "minLength": 1,
+      "maxLength": 20
+    },
+    "priorDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    }
+  },
+  "$defs": {
+    "StoreAppendReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "journalId",
+        "fileIdentity",
+        "sequence",
+        "startOffset",
+        "endOffset",
+        "framedLength",
+        "previousHeadDigest",
+        "payloadSha256",
+        "frameDigest",
+        "headDigest"
+      ],
+      "properties": {
+        "journalId": {
+          "enum": [
+            "aimock-authority.v1.jsonl",
+            "aimock-episodes.v3.jsonl",
+            "aimock-commands.v3.jsonl",
+            "aimock-audit.v3.jsonl"
+          ]
+        },
+        "fileIdentity": {
+          "$ref": "#/$defs/StoreFileIdentity"
+        },
+        "sequence": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "startOffset": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "endOffset": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "framedLength": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "previousHeadDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "payloadSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "frameDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "headDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      }
+    },
+    "StoreFileIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "device",
+        "inode"
+      ],
+      "properties": {
+        "device": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "inode": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        }
+      }
+    },
+    "JournalHeadBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "journalId",
+        "fileIdentity",
+        "sequence",
+        "endOffset",
+        "headDigest"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-journal-head-binding/v1"
+        },
+        "tag": {
+          "const": "JournalHeadBinding"
+        },
+        "journalId": {
+          "enum": [
+            "aimock-authority.v1.jsonl",
+            "aimock-episodes.v3.jsonl",
+            "aimock-commands.v3.jsonl",
+            "aimock-audit.v3.jsonl"
+          ]
+        },
+        "fileIdentity": {
+          "$ref": "#/$defs/StoreFileIdentity"
+        },
+        "sequence": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "endOffset": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "headDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      }
+    }
+  }
+}

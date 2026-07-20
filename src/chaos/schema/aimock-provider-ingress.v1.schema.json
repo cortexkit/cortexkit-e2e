@@ -1,0 +1,142 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.aimock-provider-ingress/v1",
+  "title": "chaos.aimock-provider-ingress/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "operation",
+    "requestId",
+    "authoritySessionId",
+    "receiverEnrollmentDigest",
+    "processActivationDigest",
+    "freshnessHeadDigest",
+    "admissionHeadDigest",
+    "volumeEnrollmentHeadDigest",
+    "method",
+    "rawTarget",
+    "normalizedHeaders",
+    "bodyBytesBase64",
+    "bodyByteLength",
+    "bodySha256"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "chaos.aimock-provider-ingress/v1"
+    },
+    "operation": {
+      "const": "ProviderIngress"
+    },
+    "requestId": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*$",
+      "minLength": 1,
+      "maxLength": 20
+    },
+    "authoritySessionId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "receiverEnrollmentDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "processActivationDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "freshnessHeadDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "admissionHeadDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "volumeEnrollmentHeadDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "method": {
+      "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "PATCH",
+        "DELETE",
+        "HEAD",
+        "OPTIONS"
+      ]
+    },
+    "rawTarget": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8192
+    },
+    "normalizedHeaders": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ProviderHeader"
+      }
+    },
+    "bodyBytesBase64": {
+      "type": "string",
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+    },
+    "bodyByteLength": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "minLength": 1,
+      "maxLength": 20
+    },
+    "bodySha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    }
+  },
+  "$defs": {
+    "ProviderHeader": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "name",
+        "value"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-provider-evidence/v1"
+        },
+        "tag": {
+          "const": "ProviderHeader"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9!#$%&'*+.^_`|~-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 8192
+        }
+      }
+    }
+  }
+}

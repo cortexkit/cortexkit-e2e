@@ -1,0 +1,79 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.aimock-single-signer-envelope/v1",
+  "title": "chaos.aimock-single-signer-envelope/v1",
+  "$ref": "#/$defs/SingleSignerEnvelope",
+  "$defs": {
+    "SingleSignerEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "innerPayloadSchemaVersion",
+        "innerPayloadTag",
+        "signerRole",
+        "signerKeyId",
+        "signerSpkiSha256",
+        "payloadBase64",
+        "payloadSha256",
+        "signatureBase64"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-single-signer-envelope/v1"
+        },
+        "tag": {
+          "const": "SingleSignerEnvelope"
+        },
+        "innerPayloadSchemaVersion": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "innerPayloadTag": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "signerRole": {
+          "enum": [
+            "controller",
+            "runner",
+            "host-witness",
+            "admission-signer",
+            "authority-sidecar"
+          ]
+        },
+        "signerKeyId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "signerSpkiSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "payloadBase64": {
+          "type": "string",
+          "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+        },
+        "payloadSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "signatureBase64": {
+          "type": "string",
+          "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+        }
+      }
+    }
+  }
+}
