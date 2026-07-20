@@ -470,6 +470,81 @@ pub(super) fn verify_production_actual_trace(
     if !rejects_bundle(&canonical(&stale)) {
         return failure("actual command accepted changed payload with stale signature");
     }
+    for field in [
+        "campaignId",
+        "scenarioId",
+        "universe",
+        "phaseAdmissionSha256",
+        "receiverEnrollmentDigest",
+        "processActivationDigest",
+        "signingAdmissionHeadDigest",
+        "pvcUid",
+        "volumeHandle",
+        "volumeGeneration",
+        "volumeEnrollmentHeadDigest",
+        "actionId",
+        "executorTerm",
+        "leaseAcquisitionId",
+        "leaseAcquisitionTokenSha256",
+        "witnessValidityEpoch",
+        "rootGeneration",
+        "storageGeneration",
+        "operation",
+        "episode",
+        "nonce",
+        "prospectiveAcceptedOrdinal",
+        "controlRequestSha256",
+        "matcherSha256",
+    ] {
+        let mut changed: Value = serde_json::from_slice(&bundle).unwrap();
+        let mut envelope: Value = serde_json::from_slice(
+            &BASE64
+                .decode(changed["actionEnvelopeBase64"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        let mut payload: Value = serde_json::from_slice(
+            &BASE64
+                .decode(envelope["payloadBase64"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        let value = &payload[field];
+        if value.is_null() {
+            continue;
+        }
+        payload[field] = if let Some(number) = value.as_u64() {
+            json!(number + 1)
+        } else if let Some(text) = value.as_str() {
+            if text.len() == 64 {
+                Value::String(format!(
+                    "{}{}",
+                    if &text[..1] == "0" { "1" } else { "0" },
+                    &text[1..]
+                ))
+            } else if text.chars().all(|character| character.is_ascii_digit()) {
+                Value::String((text.parse::<u64>().unwrap() + 1).to_string())
+            } else {
+                Value::String(format!("{text}-drift"))
+            }
+        } else {
+            value.clone()
+        };
+        let payload_bytes = canonical(&payload);
+        envelope["payloadBase64"] = Value::String(b64(&payload_bytes));
+        envelope["payloadSha256"] = Value::String(digest(&payload_bytes));
+        recompute_normalized_digests(&mut envelope);
+        let envelope_bytes = canonical(&envelope);
+        changed["actionIdentityBase64"] = Value::String(b64(&payload_bytes));
+        changed["actionIdentitySha256"] = Value::String(digest(&payload_bytes));
+        changed["actionEnvelopeBase64"] = Value::String(b64(&envelope_bytes));
+        changed["actionEnvelopeSha256"] = Value::String(digest(&envelope_bytes));
+        if !rejects_bundle(&canonical(&changed)) {
+            return failure(format!(
+                "actual command accepted copied action field drift: {field}"
+            ));
+        }
+    }
     let mut digest_drift: Value = serde_json::from_slice(&bundle).unwrap();
     digest_drift["actionEnvelopeSha256"] = Value::String(digest(b"changed-signed-bytes"));
     if !rejects_bundle(&canonical(&digest_drift)) {

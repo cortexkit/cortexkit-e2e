@@ -2233,6 +2233,135 @@ pub fn verify_single_signer_envelope_against_supplied_keys(
         schema: expected_payload,
     })
 }
+fn verified_death_evidence_against_supplied_keys(
+    death_envelope: &[u8],
+    proof_bytes: &[u8],
+    freshness_envelope: &[u8],
+    keys: &SuppliedPublicKeyVector,
+) -> Result<(Value, Value, Value), WireError> {
+    verify_client_death_envelope_signed_against_supplied_keys(death_envelope, keys)?;
+    let signed = parse_v3_artifact_for_parity(death_envelope, V3Schema::ClientDeathEnvelopeSigned)?;
+    let death_bytes = envelope_payload(require_object(&signed, "signed death")?)?;
+    let death = parse_v3_artifact_for_parity(&death_bytes, V3Schema::ClientDeathEnvelope)?;
+    let proof = parse_v3_artifact_for_parity(proof_bytes, V3Schema::DeathProof)?;
+    let proof_payload = proof["proofPayload"].clone();
+    verify_signed_control_envelope_v3_against_supplied_keys(
+        freshness_envelope,
+        V3Schema::AimockFreshnessLease,
+        keys,
+    )?;
+    let freshness_signed =
+        parse_v3_artifact_for_parity(freshness_envelope, V3Schema::SignedControlEnvelope)?;
+    let freshness_bytes = envelope_payload(require_object(&freshness_signed, "signed freshness")?)?;
+    let freshness = parse_v3_artifact_for_parity(&freshness_bytes, V3Schema::AimockFreshnessLease)?;
+    if proof_payload["deathEnvelopeSha256"] != sha256_hex(death_envelope)
+        || proof_payload["freshnessLeaseEnvelopeSha256"] != sha256_hex(freshness_envelope)
+    {
+        return Err(error("death proof exact envelope digest drift"));
+    }
+    for field in [
+        "campaignId",
+        "scenarioId",
+        "universe",
+        "episode",
+        "actionId",
+        "expectedPriorState",
+        "expectedPriorStoreReceipt",
+        "attempt",
+        "boundClientRef",
+        "clientBindingId",
+        "clientRef",
+        "clientIncarnationRef",
+        "handlerRef",
+        "processRef",
+        "handlerIncarnationRef",
+        "lockedProviderIdentityDigest",
+        "handlerEnteredReceipt",
+        "currentAttemptReceipt",
+        "clientHostPid",
+        "clientHostStart",
+        "receiverEnrollmentDigest",
+        "processActivationDigest",
+        "admissionHeadDigest",
+        "volumeEnrollmentHeadDigest",
+    ] {
+        if death[field] != proof_payload[field] {
+            return Err(error(format!("death/proof {field} drift")));
+        }
+    }
+    for field in [
+        "campaignId",
+        "scenarioId",
+        "universe",
+        "receiverEnrollmentDigest",
+        "processActivationDigest",
+        "admissionHeadDigest",
+        "volumeEnrollmentHeadDigest",
+    ] {
+        let freshness_field = if field == "admissionHeadDigest" {
+            "signingAdmissionHeadDigest"
+        } else {
+            field
+        };
+        if death[field] != freshness[freshness_field] {
+            return Err(error(format!("death/freshness {field} drift")));
+        }
+    }
+    Ok((death, proof_payload, freshness))
+}
+
+pub fn verify_client_death_attested_against_supplied_keys(
+    bytes: &[u8],
+    keys: &SuppliedPublicKeyVector,
+) -> Result<CryptographicallyVerifiedAgainstSuppliedKeys, WireError> {
+    let outer = parse_v3_artifact_for_parity(bytes, V3Schema::ClientDeathAttested)?;
+    let object = require_object(&outer, "ClientDeathAttested")?;
+    let death_envelope = BASE64
+        .decode(string(object, "deathEnvelopeBytesBase64")?)
+        .map_err(|_| error("death envelope base64 invalid"))?;
+    let proof = BASE64
+        .decode(string(object, "aimockDeathProofBytesBase64")?)
+        .map_err(|_| error("death proof base64 invalid"))?;
+    let freshness = BASE64
+        .decode(string(object, "freshnessLeaseEnvelopeBytesBase64")?)
+        .map_err(|_| error("death freshness base64 invalid"))?;
+    if object["deathEnvelopeSha256"] != sha256_hex(&death_envelope)
+        || object["aimockDeathProofSha256"] != sha256_hex(&proof)
+        || object["freshnessLeaseEnvelopeSha256"] != sha256_hex(&freshness)
+    {
+        return Err(error("outer death exact-byte digest drift"));
+    }
+    let (death, proof_payload, _) =
+        verified_death_evidence_against_supplied_keys(&death_envelope, &proof, &freshness, keys)?;
+    for field in [
+        "eventId",
+        "campaignId",
+        "scenarioId",
+        "universe",
+        "episode",
+        "actionId",
+        "expectedPriorState",
+        "expectedPriorStoreReceipt",
+        "attempt",
+        "clientHostPid",
+        "clientHostStart",
+        "receiverEnrollmentDigest",
+        "processActivationDigest",
+        "admissionHeadDigest",
+        "volumeEnrollmentHeadDigest",
+    ] {
+        if object[field] != death[field]
+            || object[field] != proof_payload[field] && field != "eventId"
+        {
+            return Err(error(format!("outer death {field} drift")));
+        }
+    }
+    Ok(CryptographicallyVerifiedAgainstSuppliedKeys {
+        bytes: bytes.to_vec(),
+        schema: V3Schema::ClientDeathAttested,
+    })
+}
+
 pub fn verify_client_replacement_eligibility_against_supplied_keys(
     bytes: &[u8],
     keys: &SuppliedPublicKeyVector,
@@ -2253,25 +2382,28 @@ pub fn verify_client_replacement_eligibility_against_supplied_keys(
     let death_envelope = BASE64
         .decode(string(object, "attempt1DeathEnvelopeBytesBase64")?)
         .map_err(|_| error("replacement death envelope base64 invalid"))?;
-    verify_client_death_envelope_signed_against_supplied_keys(&death_envelope, keys)?;
-    let death_signed =
-        parse_v3_artifact_for_parity(&death_envelope, V3Schema::ClientDeathEnvelopeSigned)?;
-    let death_payload = envelope_payload(require_object(&death_signed, "death signed")?)?;
-    let death = parse_v3_artifact_for_parity(&death_payload, V3Schema::ClientDeathEnvelope)?;
-    if death["attempt"] != 1 || object["attempt"] != 2 {
-        return Err(error(
-            "replacement requires exact attempt-1 death and attempt-2 eligibility",
-        ));
-    }
     let proof_bytes = BASE64
         .decode(string(object, "attempt1DeathProofBytesBase64")?)
         .map_err(|_| error("replacement death proof base64 invalid"))?;
-    let proof = parse_v3_artifact_for_parity(&proof_bytes, V3Schema::DeathProof)?;
-    if proof["proofPayload"]["attempt"] != 1
-        || object["attempt1DeathEnvelopeSha256"] != sha256_hex(&death_envelope)
+    let freshness_envelope = BASE64
+        .decode(string(object, "freshnessLeaseEnvelopeBytesBase64")?)
+        .map_err(|_| error("replacement freshness base64 invalid"))?;
+    if object["attempt1DeathEnvelopeSha256"] != sha256_hex(&death_envelope)
         || object["attempt1DeathProofSha256"] != sha256_hex(&proof_bytes)
+        || object["freshnessLeaseEnvelopeSha256"] != sha256_hex(&freshness_envelope)
     {
-        return Err(error("replacement attempt-1 death/proof drift"));
+        return Err(error("replacement exact embedded-byte digest drift"));
+    }
+    let (death, proof_payload, freshness) = verified_death_evidence_against_supplied_keys(
+        &death_envelope,
+        &proof_bytes,
+        &freshness_envelope,
+        keys,
+    )?;
+    if object["attempt"] != 2 || death["attempt"] != 1 || proof_payload["attempt"] != 1 {
+        return Err(error(
+            "replacement requires attempt-1 death and attempt-2 eligibility",
+        ));
     }
     for field in [
         "campaignId",
@@ -2281,10 +2413,24 @@ pub fn verify_client_replacement_eligibility_against_supplied_keys(
         "actionId",
         "receiverEnrollmentDigest",
         "processActivationDigest",
+        "admissionHeadDigest",
+        "volumeEnrollmentHeadDigest",
     ] {
-        if object[field] != death[field] || object[field] != proof["proofPayload"][field] {
+        if object[field] != death[field] || object[field] != proof_payload[field] {
             return Err(error(format!("replacement {field} death/proof drift")));
         }
+    }
+    if object["clientBindingId"] != death["clientBindingId"]
+        || object["providerRequestIdentitySha256"] != death["lockedProviderIdentityDigest"]
+        || object["providerRequestIdentitySha256"] != proof_payload["lockedProviderIdentityDigest"]
+    {
+        return Err(error("replacement client/provider attempt identity drift"));
+    }
+    if object["priorState"] != death["expectedPriorState"]
+        || object["priorStateReceipt"] != death["expectedPriorStoreReceipt"]
+        || object["priorStateReceipt"] != proof_payload["expectedPriorStoreReceipt"]
+    {
+        return Err(error("replacement prior state/receipt death drift"));
     }
     let prior = BASE64
         .decode(string(object, "priorPayloadBytesBase64")?)
@@ -2292,22 +2438,95 @@ pub fn verify_client_replacement_eligibility_against_supplied_keys(
     if object["priorPayloadSha256"] != sha256_hex(&prior)
         || object["priorStateReceipt"]["payloadSha256"] != sha256_hex(&prior)
     {
-        return Err(error("replacement prior payload/receipt drift"));
+        return Err(error("replacement prior payload/receipt digest drift"));
     }
-    let freshness = BASE64
-        .decode(string(object, "freshnessLeaseEnvelopeBytesBase64")?)
-        .map_err(|_| error("replacement freshness base64 invalid"))?;
-    verify_signed_control_envelope_v3_against_supplied_keys(
-        &freshness,
-        V3Schema::AimockFreshnessLease,
-        keys,
-    )?;
-    if object["freshnessLeaseEnvelopeSha256"] != sha256_hex(&freshness) {
-        return Err(error("replacement freshness digest drift"));
+    let prior_value = match string(object, "priorState")? {
+        "Held" => parse_v3_artifact_for_parity(&prior, V3Schema::Held)?,
+        "ReleaseAuthorized" => {
+            let value = parse_v3_artifact_for_parity(&prior, V3Schema::CommandApplied)?;
+            if value["resultingState"] != "ReleaseAuthorized" {
+                return Err(error("replacement prior release payload state drift"));
+            }
+            value
+        }
+        _ => return Err(error("replacement prior state is not allowlisted")),
+    };
+    let prior_provider = prior_value
+        .get("lockedProviderIdentityDigest")
+        .or_else(|| prior_value.get("providerRequestIdentitySha256"))
+        .ok_or_else(|| error("replacement prior payload lacks provider identity"))?;
+    if object["providerRequestIdentitySha256"] != *prior_provider {
+        return Err(error("replacement prior/provider identity drift"));
     }
-    if object["armCommandBundleSha256"] != object["armT0PublicationReceipt"]["commandBundleSha256"]
+    assert_receipt(&object["attempt1DeathReceipt"], "attempt1DeathReceipt")?;
+    assert_receipt(&object["priorStateReceipt"], "priorStateReceipt")?;
+
+    let arm = require_object(&object["armT0PublicationReceipt"], "Arm T0 receipt")?;
+    let bundle_bytes_object = require_object(&arm["bundleBytes"], "Arm bundle bytes")?;
+    let bundle_bytes = BASE64
+        .decode(string(bundle_bytes_object, "bytesBase64")?)
+        .map_err(|_| error("Arm bundle base64 invalid"))?;
+    if string(bundle_bytes_object, "sha256")? != sha256_hex(&bundle_bytes)
+        || canonical_u64(
+            string(bundle_bytes_object, "byteLength")?,
+            "bundle byteLength",
+            false,
+        )? != bundle_bytes.len() as u64
+        || object["armCommandBundleSha256"] != sha256_hex(&bundle_bytes)
+        || arm["commandBundleSha256"] != object["armCommandBundleSha256"]
     {
-        return Err(error("replacement Arm T0 join drift"));
+        return Err(error("replacement Arm bundle publication drift"));
+    }
+    let bundle = parse_v3_artifact_for_parity(&bundle_bytes, V3Schema::CommandBundle)?;
+    let bundle_object = require_object(&bundle, "Arm command bundle")?;
+    let action_bytes = BASE64
+        .decode(string(bundle_object, "actionIdentityBase64")?)
+        .map_err(|_| error("Arm action identity base64 invalid"))?;
+    let action = parse_v3_artifact_for_parity(&action_bytes, V3Schema::ActionIdentity)?;
+    if bundle["actionIdentitySha256"] != sha256_hex(&action_bytes) {
+        return Err(error("Arm action identity digest drift"));
+    }
+    for field in [
+        "campaignId",
+        "scenarioId",
+        "universe",
+        "actionId",
+        "receiverEnrollmentDigest",
+        "processActivationDigest",
+        "volumeEnrollmentHeadDigest",
+        "executorTerm",
+        "phaseAdmissionSha256",
+    ] {
+        if object[field] != action[field] {
+            return Err(error(format!("replacement Arm action {field} drift")));
+        }
+    }
+    for (replacement_field, bundle_field) in [
+        ("responseScriptSha256", "responseScriptSha256"),
+        ("responseScriptByteLength", "responseScriptByteLength"),
+        ("responseStatus", "responseStatus"),
+        ("responseContentType", "responseContentType"),
+    ] {
+        if object[replacement_field] != bundle[bundle_field] {
+            return Err(error(format!(
+                "replacement {replacement_field} Arm response drift"
+            )));
+        }
+    }
+    for field in [
+        "campaignId",
+        "scenarioId",
+        "universe",
+        "receiverEnrollmentDigest",
+        "processActivationDigest",
+        "volumeEnrollmentHeadDigest",
+    ] {
+        if object[field] != freshness[field] {
+            return Err(error(format!("replacement freshness {field} drift")));
+        }
+    }
+    if object["admissionHeadDigest"] != freshness["signingAdmissionHeadDigest"] {
+        return Err(error("replacement freshness admission head drift"));
     }
     Ok(verified)
 }
@@ -2616,6 +2835,13 @@ pub fn validate_command_family_v3_for_parity(
         "volumeGeneration",
         "volumeEnrollmentHeadDigest",
         "actionId",
+        "executorTerm",
+        "leaseAcquisitionId",
+        "leaseAcquisitionTokenSha256",
+        "rootGeneration",
+        "storageGeneration",
+        "matcherSha256",
+        "expectedPriorJournal",
         "operation",
         "episode",
         "nonce",
@@ -2655,6 +2881,8 @@ pub fn validate_command_family_v3_for_parity(
         "volumeEnrollmentHeadDigest",
         "signingAdmissionHeadDigest",
         "witnessValidityEpoch",
+        "rootGeneration",
+        "storageGeneration",
     ] {
         let values = [action.get(field), witness.get(field), freshness.get(field)]
             .into_iter()

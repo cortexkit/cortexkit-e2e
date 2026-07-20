@@ -10,6 +10,7 @@ use chaos_wire::aimock_v3::{
     classified_encoded_inner_schema_for_offline_parity, encode_native_store_frame_v3,
     parse_v3_artifact_for_parity, receiver_attestation_preimage_v3_for_offline_parity,
     signed_control_preimage_v3_for_offline_parity, validate_command_family_v3_for_parity,
+    verify_client_death_attested_against_supplied_keys,
     verify_client_death_envelope_signed_against_supplied_keys,
     verify_client_replacement_eligibility_against_supplied_keys,
     verify_dual_signer_envelope_against_supplied_keys,
@@ -1417,6 +1418,33 @@ fn recompute_normalized_digests(value: &mut Value) {
                 object.insert(format!("{prefix}SpkiSha256"), Value::String(spki));
                 object.insert(format!("{prefix}SignatureBase64"), Value::String(signature));
             }
+        }
+        Some("ClientDeathAttested") => {
+            let death = BASE64
+                .decode(object["deathEnvelopeBytesBase64"].as_str().unwrap())
+                .unwrap();
+            let freshness = BASE64
+                .decode(
+                    object["freshnessLeaseEnvelopeBytesBase64"]
+                        .as_str()
+                        .unwrap(),
+                )
+                .unwrap();
+            let mut proof: Value = serde_json::from_slice(
+                &BASE64
+                    .decode(object["aimockDeathProofBytesBase64"].as_str().unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+            proof["proofPayload"]["deathEnvelopeSha256"] = Value::String(digest(&death));
+            proof["proofPayload"]["freshnessLeaseEnvelopeSha256"] =
+                Value::String(digest(&freshness));
+            recompute_normalized_digests(&mut proof);
+            let proof_bytes = canonical(&proof);
+            object["deathEnvelopeSha256"] = Value::String(digest(&death));
+            object["aimockDeathProofBytesBase64"] = Value::String(b64(&proof_bytes));
+            object["aimockDeathProofSha256"] = Value::String(digest(&proof_bytes));
+            object["freshnessLeaseEnvelopeSha256"] = Value::String(digest(&freshness));
         }
         Some("ClientReplacementEligibility") => {
             let death = BASE64
@@ -3592,9 +3620,24 @@ fn generate() -> Value {
                 .unwrap(),
         )
         .unwrap();
+    let action_payload: Value = serde_json::from_slice(
+        &BASE64
+            .decode(command_bundle["actionIdentityBase64"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    let freshness_signed: Value = serde_json::from_slice(&freshness_bytes).unwrap();
+    let freshness_payload: Value = serde_json::from_slice(
+        &BASE64
+            .decode(freshness_signed["payloadBase64"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
     let death_root = &catalog["schemas"][V3Schema::ClientDeathEnvelope.version()]["schema"];
     let death_signed_root =
         &catalog["schemas"][V3Schema::ClientDeathEnvelopeSigned.version()]["schema"];
+    let proof_root = &catalog["schemas"][V3Schema::DeathProof.version()]["schema"];
+    let death_outer_root = &catalog["schemas"][V3Schema::ClientDeathAttested.version()]["schema"];
     let mut signed_deaths = Vec::new();
     for attempt in 0..=2 {
         let mut death = build_required_fields(
@@ -3611,6 +3654,33 @@ fn generate() -> Value {
         );
         bind_journal_heads_to_receipts(&mut death, &priors);
         copy_matching_fields(&held_value, &mut death);
+        for (death_field, freshness_field) in [
+            ("campaignId", "campaignId"),
+            ("scenarioId", "scenarioId"),
+            ("universe", "universe"),
+            ("receiverEnrollmentDigest", "receiverEnrollmentDigest"),
+            ("processActivationDigest", "processActivationDigest"),
+            ("admissionHeadDigest", "signingAdmissionHeadDigest"),
+            ("volumeEnrollmentHeadDigest", "volumeEnrollmentHeadDigest"),
+        ] {
+            death[death_field] = freshness_payload[freshness_field].clone();
+        }
+        if attempt > 0 {
+            death["lockedProviderIdentityDigest"] =
+                held_value["providerRequestIdentitySha256"].clone();
+        }
+        for field in [
+            "campaignId",
+            "scenarioId",
+            "universe",
+            "episode",
+            "actionId",
+            "receiverEnrollmentDigest",
+            "processActivationDigest",
+            "volumeEnrollmentHeadDigest",
+        ] {
+            death[field] = action_payload[field].clone();
+        }
         death["expectedPriorState"] = Value::String("Held".to_owned());
         death["expectedPriorStoreReceipt"] = held_entry["receipt"].clone();
         fix_semantics(&mut death);
@@ -3626,7 +3696,9 @@ fn generate() -> Value {
         recompute_normalized_digests(&mut signed);
         let signed_bytes = canonical(&signed);
         verify_client_death_envelope_signed_against_supplied_keys(&signed_bytes, &supplied)
-            .expect("real deterministic client-death signature");
+            .unwrap_or_else(|error| {
+                panic!("real deterministic client-death signature attempt {attempt}: {error}")
+            });
         for field in [
             "signerRole",
             "signerKeyId",
@@ -3678,32 +3750,63 @@ fn generate() -> Value {
             )
             .is_err()
         );
-        add_fixed(
-            format!("real-signature-client-death-attempt-{attempt}"),
-            signed.clone(),
+        let mut proof = build_required_fields(
+            proof_root,
+            proof_root,
+            Some(&held_entry["receipt"]),
+            &format!("death-proof-attempt-{attempt}"),
         );
-        signed_deaths.push((death, signed_bytes));
+        replace_unbacked_receipts(
+            &mut proof,
+            &journal_identities,
+            priors.get(EPISODE_JOURNAL_ID),
+        );
+        bind_journal_heads_to_receipts(&mut proof, &priors);
+        copy_matching_fields(&death, &mut proof["proofPayload"]);
+        proof["proofPayload"]["deathEnvelopeSha256"] = Value::String(digest(&signed_bytes));
+        proof["proofPayload"]["freshnessLeaseEnvelopeSha256"] =
+            Value::String(digest(&freshness_bytes));
+        fix_semantics(&mut proof);
+        let proof_bytes = canonical(&proof);
+        let mut outer = build_required_fields(
+            death_outer_root,
+            death_outer_root,
+            Some(&held_entry["receipt"]),
+            &format!("death-outer-attempt-{attempt}"),
+        );
+        copy_matching_fields(&death, &mut outer);
+        outer["deathEnvelopeBytesBase64"] = Value::String(b64(&signed_bytes));
+        outer["deathEnvelopeSha256"] = Value::String(digest(&signed_bytes));
+        outer["aimockDeathProofBytesBase64"] = Value::String(b64(&proof_bytes));
+        outer["aimockDeathProofSha256"] = Value::String(digest(&proof_bytes));
+        outer["freshnessLeaseEnvelopeBytesBase64"] = Value::String(b64(&freshness_bytes));
+        outer["freshnessLeaseEnvelopeSha256"] = Value::String(digest(&freshness_bytes));
+        fix_semantics(&mut outer);
+        let outer_bytes = canonical(&outer);
+        verify_client_death_attested_against_supplied_keys(&outer_bytes, &supplied)
+            .expect("real deterministic ClientDeathAttested evidence");
+        for field in outer.as_object().unwrap().keys() {
+            let mut changed = outer.clone();
+            changed[field] = if changed[field].is_string() {
+                Value::String(format!("wrong-{field}"))
+            } else if changed[field].is_number() {
+                json!(99)
+            } else {
+                Value::Null
+            };
+            assert!(
+                verify_client_death_attested_against_supplied_keys(&canonical(&changed), &supplied)
+                    .is_err(),
+                "outer death attempt {attempt} field {field}"
+            );
+        }
+        add_fixed(
+            format!("real-signature-client-death-attested-attempt-{attempt}"),
+            outer,
+        );
+        signed_deaths.push((death, signed_bytes, proof_bytes));
     }
-    let (death_attempt1, death_attempt1_envelope) = &signed_deaths[1];
-    let proof_root = &catalog["schemas"][V3Schema::DeathProof.version()]["schema"];
-    let mut proof = build_required_fields(
-        proof_root,
-        proof_root,
-        Some(&held_entry["receipt"]),
-        "replacement-death-proof",
-    );
-    replace_unbacked_receipts(
-        &mut proof,
-        &journal_identities,
-        priors.get(EPISODE_JOURNAL_ID),
-    );
-    bind_journal_heads_to_receipts(&mut proof, &priors);
-    copy_matching_fields(death_attempt1, &mut proof["proofPayload"]);
-    proof["proofPayload"]["attempt"] = json!(1);
-    proof["proofPayload"]["deathEnvelopeSha256"] = Value::String(digest(death_attempt1_envelope));
-    proof["proofPayload"]["freshnessLeaseEnvelopeSha256"] = Value::String(digest(&freshness_bytes));
-    fix_semantics(&mut proof);
-    let proof_bytes = canonical(&proof);
+    let (death_attempt1, death_attempt1_envelope, proof_bytes) = &signed_deaths[1];
     let replacement_root =
         &catalog["schemas"][V3Schema::ClientReplacementEligibility.version()]["schema"];
     let mut replacement = build_required_fields(
@@ -3720,10 +3823,15 @@ fn generate() -> Value {
     bind_journal_heads_to_receipts(&mut replacement, &priors);
     copy_matching_fields(death_attempt1, &mut replacement);
     replacement["attempt"] = json!(2);
+    replacement["providerRequestIdentitySha256"] =
+        death_attempt1["lockedProviderIdentityDigest"].clone();
+    replacement["clientBindingId"] = death_attempt1["clientBindingId"].clone();
+    replacement["executorTerm"] = action_payload["executorTerm"].clone();
+    replacement["phaseAdmissionSha256"] = action_payload["phaseAdmissionSha256"].clone();
     replacement["attempt1DeathEnvelopeBytesBase64"] = Value::String(b64(death_attempt1_envelope));
     replacement["attempt1DeathEnvelopeSha256"] = Value::String(digest(death_attempt1_envelope));
-    replacement["attempt1DeathProofBytesBase64"] = Value::String(b64(&proof_bytes));
-    replacement["attempt1DeathProofSha256"] = Value::String(digest(&proof_bytes));
+    replacement["attempt1DeathProofBytesBase64"] = Value::String(b64(proof_bytes));
+    replacement["attempt1DeathProofSha256"] = Value::String(digest(proof_bytes));
     replacement["attempt1DeathReceipt"] =
         find_entry("chaos.aimock-abandoned/v3")["receipt"].clone();
     replacement["priorState"] = Value::String("Held".to_owned());
@@ -3761,6 +3869,66 @@ fn generate() -> Value {
         &supplied,
     )
     .expect("real deterministic replacement signature");
+    for field in [
+        "campaignId",
+        "scenarioId",
+        "universe",
+        "episode",
+        "actionId",
+        "receiverEnrollmentDigest",
+        "processActivationDigest",
+        "admissionHeadDigest",
+        "volumeEnrollmentHeadDigest",
+        "clientBindingId",
+        "providerRequestIdentitySha256",
+        "priorState",
+        "priorStateReceipt",
+        "armCommandBundleSha256",
+        "responseScriptSha256",
+        "responseScriptByteLength",
+        "responseStatus",
+        "responseContentType",
+        "freshnessLeaseEnvelopeSha256",
+        "executorTerm",
+        "phaseAdmissionSha256",
+    ] {
+        let mut changed = replacement.clone();
+        let value = &changed[field];
+        changed[field] = if field == "priorState" {
+            Value::String("ReleaseAuthorized".to_owned())
+        } else if let Some(number) = value.as_u64() {
+            json!(number + 1)
+        } else if let Some(text) = value.as_str() {
+            if text.len() == 64 {
+                Value::String(format!(
+                    "{}{}",
+                    if &text[..1] == "0" { "1" } else { "0" },
+                    &text[1..]
+                ))
+            } else if text.chars().all(|character| character.is_ascii_digit()) {
+                Value::String((text.parse::<u64>().unwrap() + 1).to_string())
+            } else {
+                Value::String(format!("{text}-drift"))
+            }
+        } else {
+            let mut object = value.clone();
+            object["headDigest"] = Value::String("1".repeat(64));
+            object
+        };
+        let changed_bytes = canonical(&changed);
+        let mut signed = replacement_envelope.clone();
+        signed["payloadBase64"] = Value::String(b64(&changed_bytes));
+        signed["payloadSha256"] = Value::String(digest(&changed_bytes));
+        recompute_normalized_digests(&mut signed);
+        assert!(
+            verify_client_replacement_eligibility_against_supplied_keys(
+                &canonical(&signed),
+                &supplied
+            )
+            .is_err(),
+            "replacement joined field {field}"
+        );
+    }
     for field in [
         "signerRole",
         "signerKeyId",
@@ -4048,9 +4216,9 @@ fn generate() -> Value {
     }
     for entry in &mut fixed {
         let name = entry["inputName"].as_str().unwrap().to_owned();
-        if let Some(attempt) = name.strip_prefix("real-signature-client-death-attempt-") {
+        if let Some(attempt) = name.strip_prefix("real-signature-client-death-attested-attempt-") {
             entry["normativeSchemaVersion"] =
-                Value::String(V3Schema::ClientDeathEnvelopeSigned.version().to_owned());
+                Value::String(V3Schema::ClientDeathAttested.version().to_owned());
             entry["armIdentifier"] = Value::String(format!(
                 "host-witness:client-death-domain:attempt-{attempt}"
             ));
