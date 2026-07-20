@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 import Ajv, { type ValidateFunction } from "ajv";
 import {
   CHAOS_AIMOCK_V3_RECOVERY_KINDS,
+  CHAOS_AIMOCK_V3_SAME_AUDIT_RECOVERY_MODES,
   CHAOS_AIMOCK_V3_SCHEMA_FILES,
   type ChaosAimockV3SchemaVersion,
 } from "../../src/chaos/aimock-v3-schema-registry.generated.js";
@@ -122,6 +123,11 @@ function repairSample(value: unknown): void {
     const bytes = Buffer.from(String(object.bytesBase64), "base64");
     object.byteLength = String(bytes.length);
     object.sha256 = sha256(bytes);
+  }
+  if (object.tag === "FilesystemMutationEffectAbsenceEvidence") {
+    object.observedTargetIdentitySha256 = (
+      object.observedTargetIdentityBytes as JsonObject
+    ).sha256;
   }
   if (object.tag === "RequiredFsyncReceiptVector") {
     object.vectorSha256 = domainDigest(
@@ -311,16 +317,31 @@ function collectRecipeSchemas(
   }
 }
 
-function recipeKinds(root: JsonSchema, unionName: string): Set<string> {
+function recipeModes(root: JsonSchema, unionName: string): Array<{
+  kind: string;
+  recipeField: string;
+  optional: boolean;
+}> {
   const union = resolve(root, `#/$defs/${unionName}`);
-  const kinds = new Set<string>();
+  const modes: Array<{ kind: string; recipeField: string; optional: boolean }> = [];
   for (const branch of union.oneOf as JsonSchema[]) {
     const arm = typeof branch.$ref === "string" ? resolve(root, branch.$ref) : branch;
-    if (!schemaContainsRecipe(arm, root)) continue;
     const properties = arm.properties as Record<string, JsonSchema>;
-    kinds.add(String(properties.kind!.const));
+    for (const [recipeField, property] of Object.entries(properties)) {
+      if (typeof property.$ref === "string") continue;
+      if (!schemaContainsRecipe(property, root)) continue;
+      const optional = Array.isArray(property.anyOf)
+        && property.anyOf.some(
+          (candidate) => (candidate as JsonSchema).type === "null",
+        );
+      modes.push({ kind: String(properties.kind!.const), recipeField, optional });
+    }
   }
-  return kinds;
+  return modes.sort((left, right) =>
+    `${left.kind}:${left.recipeField}`.localeCompare(
+      `${right.kind}:${right.recipeField}`,
+    ),
+  );
 }
 
 function mutationFor(value: unknown): unknown {
@@ -479,10 +500,59 @@ describe("aimock v3 recovery schema delta", () => {
   test("same-audit kinds are derived from recipe destinations with exact target/operation parity", () => {
     const plan = schema("chaos.aimock-recovery-plan/v1");
     const intent = schema("chaos.aimock-repair-intent/v1");
-    const targetKinds = recipeKinds(plan, "RecoveryTarget");
-    const operationKinds = recipeKinds(intent, "RecoveryOperation");
-    expect(operationKinds).toEqual(targetKinds);
-    expect(targetKinds.size).toBe(6);
+    const targetModes = recipeModes(plan, "RecoveryTarget");
+    const operationModes = recipeModes(intent, "RecoveryOperation");
+    const generatedModes: Array<{
+      kind: string;
+      recipeField: string;
+      optional: boolean;
+    }> = [...CHAOS_AIMOCK_V3_SAME_AUDIT_RECOVERY_MODES];
+    expect(operationModes).toEqual(targetModes);
+    expect(generatedModes).toEqual(targetModes);
+    expect(targetModes).toHaveLength(6);
+
+    const targetUnion = resolve(plan, "#/$defs/RecoveryTarget");
+    const dispositionUnion = resolve(plan, "#/$defs/RecoveryDisposition");
+    const elementDefinition = resolve(plan, "#/$defs/RecoveryPlanElement");
+    const validateElement = validator(plan, "RecoveryPlanElement");
+    for (const mode of targetModes) {
+      const targetBranch = (targetUnion.oneOf as JsonSchema[]).find((branch) => {
+        const resolved =
+          typeof branch.$ref === "string" ? resolve(plan, branch.$ref) : branch;
+        return (resolved.properties as Record<string, JsonSchema>).kind?.const === mode.kind;
+      })!;
+      const resolvedTarget =
+        typeof targetBranch.$ref === "string"
+          ? resolve(plan, targetBranch.$ref)
+          : targetBranch;
+      const target = sample(resolvedTarget, plan, `matrix:${mode.kind}`) as JsonObject;
+      repairSample(target);
+      expect(target[mode.recipeField]).not.toBeNull();
+      const dispositionBranch = (dispositionUnion.oneOf as JsonSchema[]).find(
+        (branch) =>
+          (branch.properties as Record<string, JsonSchema>).kind?.const === mode.kind,
+      )!;
+      const element = sample(
+        elementDefinition,
+        plan,
+        `matrix-element:${mode.kind}`,
+      ) as JsonObject;
+      repairSample(element);
+      element.kind = mode.kind;
+      element.targetIdentity = target;
+      element.intendedLegalDisposition = sample(
+        dispositionBranch,
+        plan,
+        `matrix-disposition:${mode.kind}`,
+      );
+      element.expectedPriorReceipt = receipt(11);
+      element.plannedDependency = null;
+      element.expectedHead = head(receipt(11));
+      expect(validateElement(element), `${mode.kind} missing null matrix`).toBeFalse();
+      element.expectedPriorReceipt = null;
+      element.expectedHead = null;
+      expect(validateElement(element), `${mode.kind} null matrix`).toBeTrue();
+    }
 
     const historical = schema("chaos.aimock-historical-recovery-reconciled/v1");
     const recipe = resolve(historical, "#/$defs/EffectAuditAppendRecipe");
@@ -751,10 +821,20 @@ describe("aimock v3 recovery schema delta", () => {
         expect(actual.payloadSha256).toBe(payload.sha256);
       }
     }
-    const recoveryMutations = fixed.filter((entry) =>
-      String(entry.inputName).startsWith("recovery-vector-"),
+    const recoveryMutations = fixed
+      .filter((entry) => String(entry.inputName).startsWith("recovery-vector-"))
+      .map(decode);
+    expect(recoveryMutations).toHaveLength(49);
+    expect(
+      recoveryMutations.filter((vector) =>
+        String(vector.armIdentifier).startsWith("phase-")
+        || vector.armIdentifier === "historical-disposition-non-reconciliation",
+      ),
+    ).toHaveLength(19);
+    const authorityObligations = recoveryMutations.filter(
+      (candidate) => candidate.expectedOutcome === "AuthorityEngineObligation",
     );
-    expect(recoveryMutations).toHaveLength(29);
+    expect(authorityObligations).toHaveLength(6);
   });
 
   test("current plan receipt is accepted only by the incomplete-reconciliation operation", () => {
@@ -966,6 +1046,176 @@ describe("aimock v3 recovery schema delta", () => {
     }
   });
 
+  test("filesystem absence binds the observed descriptor digest", () => {
+    const root = schema("chaos.aimock-historical-recovery-reconciled/v1");
+    const descriptor = canonicalBytes({
+      directoryRole: "QuarantineDirectory",
+      entryName: "orphan.tmp",
+    });
+    const absence = {
+      schemaVersion: NESTED_VERSION,
+      tag: "FilesystemMutationEffectAbsenceEvidence",
+      effectClass: "FilesystemMutation",
+      plannedTargetIdentityBytes: descriptor,
+      observedTargetIdentityBytes: structuredClone(descriptor),
+      observedTargetIdentitySha256: descriptor.sha256,
+    };
+    const historical = historicalIntentAbsence(
+      root,
+      absence,
+      "ReconcileOrphanTemporary",
+      "PublishExactTemporaryContent",
+    );
+    expect(() => parseHistorical(historical)).not.toThrow();
+    const drift = structuredClone(historical);
+    (((drift.replayEvidence as JsonObject).effectAbsence as JsonObject)
+      .observedTargetIdentitySha256) = sha256(Buffer.from("descriptor-drift"));
+    expect(() => parseHistorical(drift)).toThrow(
+      "filesystem absence descriptor observation drift",
+    );
+  });
+
+  test("historical schema directly rejects every phase, effect, proof, replay, and disposition mismatch", () => {
+    const root = schema("chaos.aimock-historical-recovery-reconciled/v1");
+    const version = "chaos.aimock-historical-recovery-reconciled/v1" as const;
+    const planOnly = historicalPlanOnly(root);
+    const intentReplay = sample(
+      resolve(root, "#/$defs/IntentWithoutEffectReplayAbsenceEvidence"),
+      root,
+      "phase-intent-replay",
+    ) as JsonObject;
+    repairSample(intentReplay);
+    const intentOnly = structuredClone(planOnly);
+    intentOnly.historicalPhase = "IntentWithoutEffect";
+    intentOnly.historicalIntentReceipt = receipt(2);
+    intentOnly.historicalArtifactReceipt = receipt(2);
+    intentOnly.replayEvidence = intentReplay;
+
+    const effectReceipt = sample(
+      resolve(root, "#/$defs/HistoricalJournalEffectReceipt"),
+      root,
+      "phase-effect",
+    ) as JsonObject;
+    repairSample(effectReceipt);
+    const effectOnly = structuredClone(intentOnly);
+    effectOnly.historicalPhase = "EffectWithoutCompletion";
+    effectOnly.historicalEffect = effectReceipt;
+    effectOnly.reconciliationDisposition = findDisposition(
+      root,
+      "ReconcileIncompleteRecoveryArtifact",
+      "HistoricalEffectReconciled",
+    );
+    effectOnly.proofReason = null;
+    effectOnly.replayEvidence = null;
+
+    const completionApplied = structuredClone(effectOnly);
+    completionApplied.historicalPhase = "CompletionWithoutInventories";
+    completionApplied.historicalCompletionReceipt = receipt(3);
+    completionApplied.historicalCompletionResultTag = "Applied";
+
+    const completionNoOp = structuredClone(intentOnly);
+    completionNoOp.historicalPhase = "CompletionWithoutInventories";
+    completionNoOp.historicalCompletionReceipt = receipt(3);
+    completionNoOp.historicalCompletionResultTag = "NoOp";
+    completionNoOp.proofReason = "AlreadyAtExactDisposition";
+    completionNoOp.replayEvidence = null;
+
+    const inventoriesApplied = structuredClone(completionApplied);
+    inventoriesApplied.historicalPhase = "InventoriesWithoutSeal";
+    inventoriesApplied.historicalInventoryReceipts = [receipt(4)];
+
+    for (const [phase, value] of [
+      ["PlanOnly", planOnly],
+      ["IntentWithoutEffect", intentOnly],
+      ["EffectWithoutCompletion", effectOnly],
+      ["CompletionWithoutInventories:Applied", completionApplied],
+      ["CompletionWithoutInventories:NoOp", completionNoOp],
+      ["InventoriesWithoutSeal", inventoriesApplied],
+    ] as const)
+      expect(() => validateVersionedDocument(value, version), phase).not.toThrow();
+
+    const invalid: Array<readonly [string, JsonObject]> = [];
+    const mutate = (
+      label: string,
+      source: JsonObject,
+      mutation: (changed: JsonObject) => void,
+    ): void => {
+      const changed = structuredClone(source);
+      mutation(changed);
+      invalid.push([label, changed]);
+    };
+    mutate("unknown reconciliation disposition", planOnly, (value) => {
+      value.reconciliationDisposition = findDisposition(
+        root,
+        "ReconcileOrphanTemporary",
+        "PublishExactTemporaryContent",
+      );
+    });
+    mutate("PlanOnly intent must be null", planOnly, (value) => {
+      value.historicalIntentReceipt = receipt(2);
+    });
+    mutate("PlanOnly proof forbidden", planOnly, (value) => {
+      value.proofReason = "AlreadyAtExactDisposition";
+    });
+    mutate("PlanOnly replay required", planOnly, (value) => {
+      value.replayEvidence = null;
+    });
+    mutate("IntentWithoutEffect effect must be null", intentOnly, (value) => {
+      value.historicalEffect = effectReceipt;
+    });
+    mutate("IntentWithoutEffect proof forbidden", intentOnly, (value) => {
+      value.proofReason = "AlreadyAtExactDisposition";
+    });
+    mutate("IntentWithoutEffect replay required", intentOnly, (value) => {
+      value.replayEvidence = null;
+    });
+    mutate("EffectWithoutCompletion intent required", effectOnly, (value) => {
+      value.historicalIntentReceipt = null;
+    });
+    mutate("EffectWithoutCompletion completion forbidden", effectOnly, (value) => {
+      value.historicalCompletionReceipt = receipt(3);
+    });
+    mutate("HistoricalEffect effect required", effectOnly, (value) => {
+      value.historicalEffect = null;
+    });
+    mutate("HistoricalEffect proof forbidden", effectOnly, (value) => {
+      value.proofReason = "AlreadyAtExactDisposition";
+    });
+    mutate("HistoricalEffect replay forbidden", effectOnly, (value) => {
+      value.replayEvidence = intentReplay;
+    });
+    mutate("Applied completion requires effect", completionApplied, (value) => {
+      value.historicalEffect = null;
+    });
+    mutate("completion inventory must be empty", completionApplied, (value) => {
+      value.historicalInventoryReceipts = [receipt(4)];
+    });
+    mutate("NoOp completion requires null effect", completionNoOp, (value) => {
+      value.historicalEffect = effectReceipt;
+    });
+    mutate("prior NoOp proof required", completionNoOp, (value) => {
+      value.proofReason = null;
+    });
+    mutate("prior NoOp replay forbidden", completionNoOp, (value) => {
+      value.replayEvidence = intentReplay;
+    });
+    mutate("inventory phase requires at least one receipt", inventoriesApplied, (value) => {
+      value.historicalInventoryReceipts = [];
+    });
+    mutate("inventory phase accepts at most four receipts", inventoriesApplied, (value) => {
+      value.historicalInventoryReceipts = [
+        receipt(4),
+        receipt(5),
+        receipt(6),
+        receipt(7),
+        receipt(8),
+      ];
+    });
+    for (const [label, value] of invalid)
+      expect(() => validateVersionedDocument(value, version), label).toThrow();
+    expect(invalid).toHaveLength(19);
+  });
+
   test("historical reconciliation rejects every top-level missing, extra, type, and illegal null mutation", () => {
     const root = schema("chaos.aimock-historical-recovery-reconciled/v1");
     const value = historicalPlanOnly(root);
@@ -1029,56 +1279,33 @@ describe("aimock v3 recovery schema delta", () => {
     }
   });
 
-  test("recursive historical locators strictly decrease and reject same or later positions", () => {
-    const compareLocator = (nested: JsonObject, current: JsonObject): void => {
-      if (!sameFile(nested, current)) throw new Error("recursive locator file drift");
-      const nestedPosition = [
-        BigInt(String(nested.sequence)),
-        BigInt(String(nested.startOffset)),
-      ];
-      const currentPosition = [
-        BigInt(String(current.sequence)),
-        BigInt(String(current.startOffset)),
-      ];
-      const earlier =
-        nestedPosition[0]! < currentPosition[0]! ||
-        (nestedPosition[0] === currentPosition[0] &&
-          nestedPosition[1]! < currentPosition[1]!);
-      if (!earlier) throw new Error("recursive locator is same or later");
-    };
-    const sameFile = (left: JsonObject, right: JsonObject): boolean =>
-      left.journalId === right.journalId &&
-      canonicalAimockV3Json(left.fileIdentity) ===
-        canonicalAimockV3Json(right.fileIdentity);
-    const current = receipt(8);
-    expect(() => compareLocator(receipt(7), current)).not.toThrow();
-    expect(() => compareLocator(structuredClone(current), current)).toThrow("same or later");
-    expect(() => compareLocator(receipt(9), current)).toThrow("same or later");
-  });
-
-  test("same-audit replay classification distinguishes immediate, unrelated, and displaced effects", () => {
-    type SuffixFrame = {
-      identity: "exact" | "same-row-mismatch" | "unrelated";
-      immediate: boolean;
-    };
-    const classify = (suffix: readonly SuffixFrame[]): "absence" | "effect" => {
-      const exact = suffix.find((frame) => frame.identity === "exact");
-      if (suffix[0]?.identity === "same-row-mismatch")
-        throw new Error("mismatched same-row effect");
-      if (exact?.immediate) return "effect";
-      if (exact !== undefined) throw new Error("displaced exact effect");
-      return "absence";
-    };
-    expect(classify([{ identity: "exact", immediate: true }])).toBe("effect");
-    expect(() =>
-      classify([{ identity: "same-row-mismatch", immediate: true }]),
-    ).toThrow();
-    expect(classify([{ identity: "unrelated", immediate: true }])).toBe("absence");
-    expect(() =>
-      classify([
-        { identity: "unrelated", immediate: true },
-        { identity: "exact", immediate: false },
-      ]),
-    ).toThrow("displaced");
+  test("Store replay suffix and recursive locator joins remain future authority-engine obligations", () => {
+    const root = schema("chaos.aimock-historical-recovery-reconciled/v1");
+    const planReplay = resolve(root, "#/$defs/PlanOnlyReplayAbsenceEvidence");
+    const intentReplay = resolve(
+      root,
+      "#/$defs/IntentWithoutEffectReplayAbsenceEvidence",
+    );
+    const sameAuditAbsence = resolve(
+      root,
+      "#/$defs/SameAuditJournalAppendEffectAbsenceEvidence",
+    );
+    expect(Object.keys(planReplay.properties as JsonObject)).toContain(
+      "auditSuffixReceipts",
+    );
+    expect(Object.keys(intentReplay.properties as JsonObject)).toContain(
+      "historicalArtifactReceipt",
+    );
+    expect(Object.keys(sameAuditAbsence.properties as JsonObject)).toEqual([
+      "schemaVersion",
+      "tag",
+      "effectClass",
+      "historicalIntentReceipt",
+      "effectAuditAppendRecipe",
+      "materializedAppendExpectation",
+      "preRecoveryAuditHead",
+      "auditSuffixReceipts",
+      "matchingEffectReceipt",
+    ]);
   });
 });

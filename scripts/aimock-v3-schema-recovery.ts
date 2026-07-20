@@ -471,6 +471,7 @@ add(
     effectClass: c("FilesystemMutation"),
     plannedTargetIdentityBytes: ref("CanonicalBytes"),
     observedTargetIdentityBytes: ref("CanonicalBytes"),
+    observedTargetIdentitySha256: SHA,
   }),
 );
 add(
@@ -505,7 +506,47 @@ add(
   ),
 );
 
+interface SameAuditRecoveryMode {
+  readonly kind: string;
+  readonly recipeField: string;
+  readonly optional: boolean;
+}
+
+const schemaContainsEffectRecipe = (value: unknown): boolean => {
+  if (Array.isArray(value)) return value.some(schemaContainsEffectRecipe);
+  if (value === null || typeof value !== "object") return false;
+  const schema = value as Record<string, unknown>;
+  if (
+    (schema.properties as Record<string, Schema> | undefined)?.tag?.const ===
+    "EffectAuditAppendRecipe"
+  )
+    return true;
+  return Object.values(schema).some(schemaContainsEffectRecipe);
+};
+
+const schemaAllowsNull = (schema: Schema): boolean =>
+  Array.isArray(schema.anyOf) &&
+  schema.anyOf.some(
+    (branch) =>
+      branch !== null &&
+      typeof branch === "object" &&
+      (branch as Record<string, unknown>).type === "null",
+  );
+
+const collectSameAuditModes = (
+  destination: SameAuditRecoveryMode[],
+  kind: string,
+  fields: SchemaMap,
+): void => {
+  for (const [recipeField, schema] of Object.entries(fields)) {
+    if (!schemaContainsEffectRecipe(schema)) continue;
+    destination.push({ kind, recipeField, optional: schemaAllowsNull(schema) });
+  }
+};
+
 const targetDefinitions: Schema[] = [];
+const targetSameAuditModes: SameAuditRecoveryMode[] = [];
+const operationSameAuditModes: SameAuditRecoveryMode[] = [];
 const defineTarget = (
   name: string,
   tag: string,
@@ -513,6 +554,7 @@ const defineTarget = (
   fields: SchemaMap,
   constraints: Schema[] = [],
 ): void => {
+  collectSameAuditModes(targetSameAuditModes, kind, fields);
   const target = obj({
     schemaVersion: c(N),
     tag: c(tag),
@@ -835,13 +877,11 @@ const dispositionTags: Record<string, string[]> = {
     "AuthorityPrerequisiteVerifiedExistingExact",
   ],
 };
+const recoveryDisposition = (kind: string, tag: string): Schema =>
+  obj({ schemaVersion: c(N), tag: c(tag), kind: c(kind) });
 const dispositions: Schema[] = [];
 for (const [kind, tags] of Object.entries(dispositionTags)) {
-  for (const tag of tags) {
-    dispositions.push(
-      obj({ schemaVersion: c(N), tag: c(tag), kind: c(kind) }),
-    );
-  }
+  for (const tag of tags) dispositions.push(recoveryDisposition(kind, tag));
 }
 add("RecoveryDisposition", one(...dispositions));
 
@@ -850,8 +890,9 @@ const operation = (
   kind: string,
   targetName: string,
   fields: SchemaMap,
-): Schema =>
-  obj({
+): Schema => {
+  collectSameAuditModes(operationSameAuditModes, kind, fields);
+  return obj({
     schemaVersion: c(N),
     tag: c(tag),
     kind: c(kind),
@@ -859,6 +900,7 @@ const operation = (
     intendedLegalDisposition: ref("RecoveryDisposition"),
     ...fields,
   });
+};
 
 const operations: Schema[] = [
   operation(
@@ -1085,6 +1127,19 @@ const operations: Schema[] = [
   ),
 ];
 add("RecoveryOperation", one(...operations));
+
+const sameAuditModeKey = (mode: SameAuditRecoveryMode): string =>
+  `${mode.kind}:${mode.recipeField}:${mode.optional ? "optional" : "required"}`;
+const sortedTargetModes = [...targetSameAuditModes].sort((left, right) =>
+  sameAuditModeKey(left).localeCompare(sameAuditModeKey(right)),
+);
+const sortedOperationModes = [...operationSameAuditModes].sort((left, right) =>
+  sameAuditModeKey(left).localeCompare(sameAuditModeKey(right)),
+);
+if (JSON.stringify(sortedTargetModes) !== JSON.stringify(sortedOperationModes))
+  throw new Error("same-audit target and operation recipe registries differ");
+
+export const SAME_AUDIT_RECOVERY_MODES = sortedTargetModes;
 const prerequisiteBase=(tag:string,fields:SchemaMap):Schema=>obj({schemaVersion:c(N),tag:c(tag),prerequisiteKind:c(tag),volumeGeneration:PU64,volumeEnrollmentHeadDigest:SHA,...fields});
 add("AuthorityPrerequisiteEvidence",one(
  prerequisiteBase("SignedVolumeHeadAcknowledgement",{signedVolumeHeadBytes:ref("CanonicalBytes"),signedVolumeHeadSha256:SHA,authorityReceipt:ref("StoreAppendReceipt")}),
@@ -1108,38 +1163,24 @@ const nullGenericPreconditions: Schema = {
     expectedHead: nul,
   },
 };
-const sameAuditPreconditionMatrix: Schema[] = [
-  {
-    if: {
-      type: "object",
-      properties: {
-        kind: en(
-          "AbandonPreparedCommand",
-          "CloseHandlerAttempt",
-          "ReconcileIngressAuditReference",
-          "ReconcileIncompleteRecoveryArtifact",
-        ),
-      },
-    },
-    then: nullGenericPreconditions,
+const sameAuditPreconditionMatrix: Schema[] = SAME_AUDIT_RECOVERY_MODES.map(
+  (mode) => {
+    const properties: SchemaMap = { kind: c(mode.kind) };
+    const required = ["kind"];
+    if (mode.optional) {
+      properties.targetIdentity = {
+        type: "object",
+        required: [mode.recipeField],
+        properties: { [mode.recipeField]: { type: "object" } },
+      };
+      required.push("targetIdentity");
+    }
+    return {
+      if: { type: "object", required, properties },
+      then: nullGenericPreconditions,
+    };
   },
-  {
-    if: {
-      type: "object",
-      properties: {
-        kind: en(
-          "ReconcileRejectedNonceBurn",
-          "ReconcileAbandonedNonceReservation",
-        ),
-        targetIdentity: {
-          type: "object",
-          properties: { effectAuditAppendRecipe: { type: "object" } },
-        },
-      },
-    },
-    then: nullGenericPreconditions,
-  },
-];
+);
 const recoveryPlanElement = obj({
   schemaVersion: c(N),
   tag: c("RecoveryPlanElement"),
@@ -1173,44 +1214,266 @@ add("TerminalSummaryEntry",obj({schemaVersion:c(N),tag:c("TerminalSummaryEntry")
 add("HandlerSummaryEntry",obj({schemaVersion:c(N),tag:c("HandlerSummaryEntry"),actionId:ID,episode:POSINT,attempt:ATTEMPT,handlerId:ID,handlerIncarnationId:ID,sourceKind:en("HandlerClosed","ClientDeathAttested"),closureOrDeathReceipt:ref("StoreAppendReceipt"),proofSha256:SHA,terminalReceipt:ref("StoreAppendReceipt")}));
 add("EpisodeBoundarySummaryEntry",obj({schemaVersion:c(N),tag:c("EpisodeBoundarySummaryEntry"),actionId:ID,episode:POSINT,terminalReceipt:ref("StoreAppendReceipt"),coveredClosureReceipts:arr(ref("StoreAppendReceipt")),coveredClosureVectorDigest:SHA,coveredClosureCount:U64,boundaryReceipt:ref("StoreAppendReceipt"),retainedSummarySha256:SHA}));
 add("OrderedRepairCompletionEntry",obj({schemaVersion:c(N),tag:c("OrderedRepairCompletionEntry"),repairId:HEX32,repairIntentReceipt:ref("StoreAppendReceipt"),repairCompletionReceipt:ref("StoreAppendReceipt"),resultingDisposition:ref("RecoveryDisposition")}));
+const historicalNoOpDisposition = recoveryDisposition(
+  "ReconcileIncompleteRecoveryArtifact",
+  "HistoricalNoOpProven",
+);
+const historicalEffectDisposition = recoveryDisposition(
+  "ReconcileIncompleteRecoveryArtifact",
+  "HistoricalEffectReconciled",
+);
+const historicalProofReason = en(
+  "AlreadyAtExactDisposition",
+  "ContentAddressedTargetAlreadyDurable",
+);
+const emptyHistoricalInventories: Schema = {
+  ...arr(ref("StoreAppendReceipt")),
+  maxItems: 0,
+};
+const completedHistoricalInventories: Schema = {
+  ...arr(ref("StoreAppendReceipt"), 1),
+  maxItems: 4,
+};
+const historicalPhaseMatrix = one(
+  {
+    type: "object",
+    required: [
+      "historicalPhase",
+      "historicalIntentReceipt",
+      "historicalEffect",
+      "historicalCompletionReceipt",
+      "historicalCompletionResultTag",
+      "historicalInventoryReceipts",
+    ],
+    properties: {
+      historicalPhase: c("PlanOnly"),
+      historicalIntentReceipt: nul,
+      historicalEffect: nul,
+      historicalCompletionReceipt: nul,
+      historicalCompletionResultTag: nul,
+      historicalInventoryReceipts: emptyHistoricalInventories,
+    },
+  },
+  {
+    type: "object",
+    required: [
+      "historicalPhase",
+      "historicalIntentReceipt",
+      "historicalEffect",
+      "historicalCompletionReceipt",
+      "historicalCompletionResultTag",
+      "historicalInventoryReceipts",
+    ],
+    properties: {
+      historicalPhase: c("IntentWithoutEffect"),
+      historicalIntentReceipt: ref("StoreAppendReceipt"),
+      historicalEffect: nul,
+      historicalCompletionReceipt: nul,
+      historicalCompletionResultTag: nul,
+      historicalInventoryReceipts: emptyHistoricalInventories,
+    },
+  },
+  {
+    type: "object",
+    required: [
+      "historicalPhase",
+      "historicalIntentReceipt",
+      "historicalEffect",
+      "historicalCompletionReceipt",
+      "historicalCompletionResultTag",
+      "historicalInventoryReceipts",
+    ],
+    properties: {
+      historicalPhase: c("EffectWithoutCompletion"),
+      historicalIntentReceipt: ref("StoreAppendReceipt"),
+      historicalEffect: ref("HistoricalEffectReceipt"),
+      historicalCompletionReceipt: nul,
+      historicalCompletionResultTag: nul,
+      historicalInventoryReceipts: emptyHistoricalInventories,
+    },
+  },
+  {
+    type: "object",
+    required: [
+      "historicalPhase",
+      "historicalIntentReceipt",
+      "historicalEffect",
+      "historicalCompletionReceipt",
+      "historicalCompletionResultTag",
+      "historicalInventoryReceipts",
+    ],
+    properties: {
+      historicalPhase: c("CompletionWithoutInventories"),
+      historicalIntentReceipt: ref("StoreAppendReceipt"),
+      historicalEffect: nullable(ref("HistoricalEffectReceipt")),
+      historicalCompletionReceipt: ref("StoreAppendReceipt"),
+      historicalCompletionResultTag: en("Applied", "NoOp"),
+      historicalInventoryReceipts: emptyHistoricalInventories,
+    },
+  },
+  {
+    type: "object",
+    required: [
+      "historicalPhase",
+      "historicalIntentReceipt",
+      "historicalEffect",
+      "historicalCompletionReceipt",
+      "historicalCompletionResultTag",
+      "historicalInventoryReceipts",
+    ],
+    properties: {
+      historicalPhase: c("InventoriesWithoutSeal"),
+      historicalIntentReceipt: ref("StoreAppendReceipt"),
+      historicalEffect: nullable(ref("HistoricalEffectReceipt")),
+      historicalCompletionReceipt: ref("StoreAppendReceipt"),
+      historicalCompletionResultTag: en("Applied", "NoOp"),
+      historicalInventoryReceipts: completedHistoricalInventories,
+    },
+  },
+);
+const historicalAppliedEffectMatrix = one(
+  {
+    type: "object",
+    required: ["historicalCompletionResultTag"],
+    properties: { historicalCompletionResultTag: nul },
+  },
+  {
+    type: "object",
+    required: ["historicalCompletionResultTag", "historicalEffect"],
+    properties: {
+      historicalCompletionResultTag: c("Applied"),
+      historicalEffect: ref("HistoricalEffectReceipt"),
+    },
+  },
+  {
+    type: "object",
+    required: ["historicalCompletionResultTag", "historicalEffect"],
+    properties: {
+      historicalCompletionResultTag: c("NoOp"),
+      historicalEffect: nul,
+    },
+  },
+);
+const historicalReconciliationMatrix = one(
+  {
+    type: "object",
+    required: [
+      "reconciliationDisposition",
+      "historicalPhase",
+      "historicalEffect",
+      "proofReason",
+      "replayEvidence",
+    ],
+    properties: {
+      reconciliationDisposition: historicalNoOpDisposition,
+      historicalPhase: c("PlanOnly"),
+      historicalEffect: nul,
+      proofReason: nul,
+      replayEvidence: ref("PlanOnlyReplayAbsenceEvidence"),
+    },
+  },
+  {
+    type: "object",
+    required: [
+      "reconciliationDisposition",
+      "historicalPhase",
+      "historicalEffect",
+      "proofReason",
+      "replayEvidence",
+    ],
+    properties: {
+      reconciliationDisposition: historicalNoOpDisposition,
+      historicalPhase: c("IntentWithoutEffect"),
+      historicalEffect: nul,
+      proofReason: nul,
+      replayEvidence: ref("IntentWithoutEffectReplayAbsenceEvidence"),
+    },
+  },
+  {
+    type: "object",
+    required: [
+      "reconciliationDisposition",
+      "historicalPhase",
+      "historicalCompletionResultTag",
+      "historicalEffect",
+      "proofReason",
+      "replayEvidence",
+    ],
+    properties: {
+      reconciliationDisposition: historicalNoOpDisposition,
+      historicalPhase: en(
+        "CompletionWithoutInventories",
+        "InventoriesWithoutSeal",
+      ),
+      historicalCompletionResultTag: c("NoOp"),
+      historicalEffect: nul,
+      proofReason: historicalProofReason,
+      replayEvidence: nul,
+    },
+  },
+  {
+    type: "object",
+    required: [
+      "reconciliationDisposition",
+      "historicalEffect",
+      "proofReason",
+      "replayEvidence",
+    ],
+    properties: {
+      reconciliationDisposition: historicalEffectDisposition,
+      historicalEffect: ref("HistoricalEffectReceipt"),
+      proofReason: nul,
+      replayEvidence: nul,
+    },
+  },
+);
+const historicalRecoveryReconciled = obj({
+  schemaVersion: c("chaos.aimock-historical-recovery-reconciled/v1"),
+  tag: c("HistoricalRecoveryReconciled"),
+  planId: HEX32,
+  campaignId: ID,
+  pvcUid: ID,
+  volumeHandle: OPAQUE,
+  volumeGeneration: PU64,
+  volumeEnrollmentHeadDigest: SHA,
+  newReceiverEnrollmentDigest: SHA,
+  newProcessActivationDigest: SHA,
+  currentAuthorityHeadDigest: SHA,
+  repairId: HEX32,
+  kind: c("ReconcileIncompleteRecoveryArtifact"),
+  historicalArtifactReceipt: ref("StoreAppendReceipt"),
+  historicalPlanId: HEX32,
+  historicalRecoveryPlanReceipt: ref("StoreAppendReceipt"),
+  historicalRepairId: HEX32,
+  historicalKind: K,
+  historicalPhase: RECOVERY_PHASE,
+  historicalIntentReceipt: nullable(ref("StoreAppendReceipt")),
+  historicalEffect: nullable(ref("HistoricalEffectReceipt")),
+  historicalCompletionReceipt: nullable(ref("StoreAppendReceipt")),
+  historicalCompletionResultTag: nullable(en("Applied", "NoOp")),
+  historicalInventoryReceipts: arr(ref("StoreAppendReceipt")),
+  historicalAuditHead: ref("JournalHeadBinding"),
+  historicalIntendedDisposition: ref("RecoveryDisposition"),
+  historicalIntendedDispositionSha256: SHA,
+  reconciliationDisposition: one(
+    historicalNoOpDisposition,
+    historicalEffectDisposition,
+  ),
+  proofReason: nullable(historicalProofReason),
+  replayEvidence: nullable(ref("HistoricalRecoveryReplayEvidence")),
+});
 reg(
   "chaos.aimock-historical-recovery-reconciled/v1",
   "aimock-historical-recovery-reconciled.v1.schema.json",
   "lifecycle",
-  obj({
-    schemaVersion: c("chaos.aimock-historical-recovery-reconciled/v1"),
-    tag: c("HistoricalRecoveryReconciled"),
-    planId: HEX32,
-    campaignId: ID,
-    pvcUid: ID,
-    volumeHandle: OPAQUE,
-    volumeGeneration: PU64,
-    volumeEnrollmentHeadDigest: SHA,
-    newReceiverEnrollmentDigest: SHA,
-    newProcessActivationDigest: SHA,
-    currentAuthorityHeadDigest: SHA,
-    repairId: HEX32,
-    kind: c("ReconcileIncompleteRecoveryArtifact"),
-    historicalArtifactReceipt: ref("StoreAppendReceipt"),
-    historicalPlanId: HEX32,
-    historicalRecoveryPlanReceipt: ref("StoreAppendReceipt"),
-    historicalRepairId: HEX32,
-    historicalKind: K,
-    historicalPhase: RECOVERY_PHASE,
-    historicalIntentReceipt: nullable(ref("StoreAppendReceipt")),
-    historicalEffect: nullable(ref("HistoricalEffectReceipt")),
-    historicalCompletionReceipt: nullable(ref("StoreAppendReceipt")),
-    historicalCompletionResultTag: nullable(en("Applied", "NoOp")),
-    historicalInventoryReceipts: arr(ref("StoreAppendReceipt")),
-    historicalAuditHead: ref("JournalHeadBinding"),
-    historicalIntendedDisposition: ref("RecoveryDisposition"),
-    historicalIntendedDispositionSha256: SHA,
-    reconciliationDisposition: ref("RecoveryDisposition"),
-    proofReason: nullable(
-      en("AlreadyAtExactDisposition", "ContentAddressedTargetAlreadyDurable"),
-    ),
-    replayEvidence: nullable(ref("HistoricalRecoveryReplayEvidence")),
-  }),
+  {
+    ...historicalRecoveryReconciled,
+    allOf: [
+      historicalPhaseMatrix,
+      historicalAppliedEffectMatrix,
+      historicalReconciliationMatrix,
+    ],
+  },
 );
 reg(
   "chaos.aimock-recovery-plan/v1",

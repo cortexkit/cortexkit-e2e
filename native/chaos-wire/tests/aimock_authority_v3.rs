@@ -107,6 +107,24 @@ fn fix_semantics(value: &mut Value) {
     for child in object.values_mut() {
         fix_semantics(child);
     }
+    if object.get("schemaVersion").and_then(Value::as_str)
+        == Some("chaos.aimock-historical-recovery-reconciled/v1")
+    {
+        object.insert(
+            "historicalPhase".to_owned(),
+            Value::String("PlanOnly".to_owned()),
+        );
+        for field in [
+            "historicalIntentReceipt",
+            "historicalEffect",
+            "historicalCompletionReceipt",
+            "historicalCompletionResultTag",
+            "proofReason",
+        ] {
+            object.insert(field.to_owned(), Value::Null);
+        }
+        object.insert("historicalInventoryReceipts".to_owned(), json!([]));
+    }
     if object.contains_key("notBefore") && object.contains_key("expiresAt") {
         object.insert("notBefore".to_owned(), Value::String("1".to_owned()));
         object.insert("expiresAt".to_owned(), Value::String("2".to_owned()));

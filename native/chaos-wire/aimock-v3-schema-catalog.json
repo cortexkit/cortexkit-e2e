@@ -19,6 +19,38 @@
     "ReconcileIncompleteRecoveryArtifact",
     "ReconcileAuthorityPrerequisite"
   ],
+  "sameAuditRecoveryModes": [
+    {
+      "kind": "AbandonPreparedCommand",
+      "recipeField": "effectAuditAppendRecipe",
+      "optional": false
+    },
+    {
+      "kind": "CloseHandlerAttempt",
+      "recipeField": "effectAuditAppendRecipe",
+      "optional": false
+    },
+    {
+      "kind": "ReconcileAbandonedNonceReservation",
+      "recipeField": "effectAuditAppendRecipe",
+      "optional": true
+    },
+    {
+      "kind": "ReconcileIncompleteRecoveryArtifact",
+      "recipeField": "reconciliationAppendRecipe",
+      "optional": false
+    },
+    {
+      "kind": "ReconcileIngressAuditReference",
+      "recipeField": "reconstructedReferenceRecipe",
+      "optional": true
+    },
+    {
+      "kind": "ReconcileRejectedNonceBurn",
+      "recipeField": "effectAuditAppendRecipe",
+      "optional": true
+    }
+  ],
   "schemas": {
     "chaos.action-identity/v3": {
       "file": "action-identity.v3.schema.json",
@@ -39448,7 +39480,48 @@
             "maxLength": 64
           },
           "reconciliationDisposition": {
-            "$ref": "#/$defs/RecoveryDisposition"
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "schemaVersion",
+                  "tag",
+                  "kind"
+                ],
+                "properties": {
+                  "schemaVersion": {
+                    "const": "chaos.aimock-recovery-nested/v1"
+                  },
+                  "tag": {
+                    "const": "HistoricalNoOpProven"
+                  },
+                  "kind": {
+                    "const": "ReconcileIncompleteRecoveryArtifact"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "schemaVersion",
+                  "tag",
+                  "kind"
+                ],
+                "properties": {
+                  "schemaVersion": {
+                    "const": "chaos.aimock-recovery-nested/v1"
+                  },
+                  "tag": {
+                    "const": "HistoricalEffectReconciled"
+                  },
+                  "kind": {
+                    "const": "ReconcileIncompleteRecoveryArtifact"
+                  }
+                }
+              }
+            ]
           },
           "proofReason": {
             "anyOf": [
@@ -39474,6 +39547,443 @@
             ]
           }
         },
+        "allOf": [
+          {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "historicalPhase",
+                  "historicalIntentReceipt",
+                  "historicalEffect",
+                  "historicalCompletionReceipt",
+                  "historicalCompletionResultTag",
+                  "historicalInventoryReceipts"
+                ],
+                "properties": {
+                  "historicalPhase": {
+                    "const": "PlanOnly"
+                  },
+                  "historicalIntentReceipt": {
+                    "type": "null"
+                  },
+                  "historicalEffect": {
+                    "type": "null"
+                  },
+                  "historicalCompletionReceipt": {
+                    "type": "null"
+                  },
+                  "historicalCompletionResultTag": {
+                    "type": "null"
+                  },
+                  "historicalInventoryReceipts": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/StoreAppendReceipt"
+                    },
+                    "minItems": 0,
+                    "maxItems": 0
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "historicalPhase",
+                  "historicalIntentReceipt",
+                  "historicalEffect",
+                  "historicalCompletionReceipt",
+                  "historicalCompletionResultTag",
+                  "historicalInventoryReceipts"
+                ],
+                "properties": {
+                  "historicalPhase": {
+                    "const": "IntentWithoutEffect"
+                  },
+                  "historicalIntentReceipt": {
+                    "$ref": "#/$defs/StoreAppendReceipt"
+                  },
+                  "historicalEffect": {
+                    "type": "null"
+                  },
+                  "historicalCompletionReceipt": {
+                    "type": "null"
+                  },
+                  "historicalCompletionResultTag": {
+                    "type": "null"
+                  },
+                  "historicalInventoryReceipts": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/StoreAppendReceipt"
+                    },
+                    "minItems": 0,
+                    "maxItems": 0
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "historicalPhase",
+                  "historicalIntentReceipt",
+                  "historicalEffect",
+                  "historicalCompletionReceipt",
+                  "historicalCompletionResultTag",
+                  "historicalInventoryReceipts"
+                ],
+                "properties": {
+                  "historicalPhase": {
+                    "const": "EffectWithoutCompletion"
+                  },
+                  "historicalIntentReceipt": {
+                    "$ref": "#/$defs/StoreAppendReceipt"
+                  },
+                  "historicalEffect": {
+                    "$ref": "#/$defs/HistoricalEffectReceipt"
+                  },
+                  "historicalCompletionReceipt": {
+                    "type": "null"
+                  },
+                  "historicalCompletionResultTag": {
+                    "type": "null"
+                  },
+                  "historicalInventoryReceipts": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/StoreAppendReceipt"
+                    },
+                    "minItems": 0,
+                    "maxItems": 0
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "historicalPhase",
+                  "historicalIntentReceipt",
+                  "historicalEffect",
+                  "historicalCompletionReceipt",
+                  "historicalCompletionResultTag",
+                  "historicalInventoryReceipts"
+                ],
+                "properties": {
+                  "historicalPhase": {
+                    "const": "CompletionWithoutInventories"
+                  },
+                  "historicalIntentReceipt": {
+                    "$ref": "#/$defs/StoreAppendReceipt"
+                  },
+                  "historicalEffect": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/HistoricalEffectReceipt"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "historicalCompletionReceipt": {
+                    "$ref": "#/$defs/StoreAppendReceipt"
+                  },
+                  "historicalCompletionResultTag": {
+                    "enum": [
+                      "Applied",
+                      "NoOp"
+                    ]
+                  },
+                  "historicalInventoryReceipts": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/StoreAppendReceipt"
+                    },
+                    "minItems": 0,
+                    "maxItems": 0
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "historicalPhase",
+                  "historicalIntentReceipt",
+                  "historicalEffect",
+                  "historicalCompletionReceipt",
+                  "historicalCompletionResultTag",
+                  "historicalInventoryReceipts"
+                ],
+                "properties": {
+                  "historicalPhase": {
+                    "const": "InventoriesWithoutSeal"
+                  },
+                  "historicalIntentReceipt": {
+                    "$ref": "#/$defs/StoreAppendReceipt"
+                  },
+                  "historicalEffect": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/HistoricalEffectReceipt"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "historicalCompletionReceipt": {
+                    "$ref": "#/$defs/StoreAppendReceipt"
+                  },
+                  "historicalCompletionResultTag": {
+                    "enum": [
+                      "Applied",
+                      "NoOp"
+                    ]
+                  },
+                  "historicalInventoryReceipts": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/StoreAppendReceipt"
+                    },
+                    "minItems": 1,
+                    "maxItems": 4
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "historicalCompletionResultTag"
+                ],
+                "properties": {
+                  "historicalCompletionResultTag": {
+                    "type": "null"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "historicalCompletionResultTag",
+                  "historicalEffect"
+                ],
+                "properties": {
+                  "historicalCompletionResultTag": {
+                    "const": "Applied"
+                  },
+                  "historicalEffect": {
+                    "$ref": "#/$defs/HistoricalEffectReceipt"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "historicalCompletionResultTag",
+                  "historicalEffect"
+                ],
+                "properties": {
+                  "historicalCompletionResultTag": {
+                    "const": "NoOp"
+                  },
+                  "historicalEffect": {
+                    "type": "null"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "reconciliationDisposition",
+                  "historicalPhase",
+                  "historicalEffect",
+                  "proofReason",
+                  "replayEvidence"
+                ],
+                "properties": {
+                  "reconciliationDisposition": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "schemaVersion",
+                      "tag",
+                      "kind"
+                    ],
+                    "properties": {
+                      "schemaVersion": {
+                        "const": "chaos.aimock-recovery-nested/v1"
+                      },
+                      "tag": {
+                        "const": "HistoricalNoOpProven"
+                      },
+                      "kind": {
+                        "const": "ReconcileIncompleteRecoveryArtifact"
+                      }
+                    }
+                  },
+                  "historicalPhase": {
+                    "const": "PlanOnly"
+                  },
+                  "historicalEffect": {
+                    "type": "null"
+                  },
+                  "proofReason": {
+                    "type": "null"
+                  },
+                  "replayEvidence": {
+                    "$ref": "#/$defs/PlanOnlyReplayAbsenceEvidence"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "reconciliationDisposition",
+                  "historicalPhase",
+                  "historicalEffect",
+                  "proofReason",
+                  "replayEvidence"
+                ],
+                "properties": {
+                  "reconciliationDisposition": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "schemaVersion",
+                      "tag",
+                      "kind"
+                    ],
+                    "properties": {
+                      "schemaVersion": {
+                        "const": "chaos.aimock-recovery-nested/v1"
+                      },
+                      "tag": {
+                        "const": "HistoricalNoOpProven"
+                      },
+                      "kind": {
+                        "const": "ReconcileIncompleteRecoveryArtifact"
+                      }
+                    }
+                  },
+                  "historicalPhase": {
+                    "const": "IntentWithoutEffect"
+                  },
+                  "historicalEffect": {
+                    "type": "null"
+                  },
+                  "proofReason": {
+                    "type": "null"
+                  },
+                  "replayEvidence": {
+                    "$ref": "#/$defs/IntentWithoutEffectReplayAbsenceEvidence"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "reconciliationDisposition",
+                  "historicalPhase",
+                  "historicalCompletionResultTag",
+                  "historicalEffect",
+                  "proofReason",
+                  "replayEvidence"
+                ],
+                "properties": {
+                  "reconciliationDisposition": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "schemaVersion",
+                      "tag",
+                      "kind"
+                    ],
+                    "properties": {
+                      "schemaVersion": {
+                        "const": "chaos.aimock-recovery-nested/v1"
+                      },
+                      "tag": {
+                        "const": "HistoricalNoOpProven"
+                      },
+                      "kind": {
+                        "const": "ReconcileIncompleteRecoveryArtifact"
+                      }
+                    }
+                  },
+                  "historicalPhase": {
+                    "enum": [
+                      "CompletionWithoutInventories",
+                      "InventoriesWithoutSeal"
+                    ]
+                  },
+                  "historicalCompletionResultTag": {
+                    "const": "NoOp"
+                  },
+                  "historicalEffect": {
+                    "type": "null"
+                  },
+                  "proofReason": {
+                    "enum": [
+                      "AlreadyAtExactDisposition",
+                      "ContentAddressedTargetAlreadyDurable"
+                    ]
+                  },
+                  "replayEvidence": {
+                    "type": "null"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "reconciliationDisposition",
+                  "historicalEffect",
+                  "proofReason",
+                  "replayEvidence"
+                ],
+                "properties": {
+                  "reconciliationDisposition": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "schemaVersion",
+                      "tag",
+                      "kind"
+                    ],
+                    "properties": {
+                      "schemaVersion": {
+                        "const": "chaos.aimock-recovery-nested/v1"
+                      },
+                      "tag": {
+                        "const": "HistoricalEffectReconciled"
+                      },
+                      "kind": {
+                        "const": "ReconcileIncompleteRecoveryArtifact"
+                      }
+                    }
+                  },
+                  "historicalEffect": {
+                    "$ref": "#/$defs/HistoricalEffectReceipt"
+                  },
+                  "proofReason": {
+                    "type": "null"
+                  },
+                  "replayEvidence": {
+                    "type": "null"
+                  }
+                }
+              }
+            ]
+          }
+        ],
         "$defs": {
           "StoreAppendReceipt": {
             "type": "object",
@@ -41468,7 +41978,8 @@
               "tag",
               "effectClass",
               "plannedTargetIdentityBytes",
-              "observedTargetIdentityBytes"
+              "observedTargetIdentityBytes",
+              "observedTargetIdentitySha256"
             ],
             "properties": {
               "schemaVersion": {
@@ -41485,6 +41996,12 @@
               },
               "observedTargetIdentityBytes": {
                 "$ref": "#/$defs/CanonicalBytes"
+              },
+              "observedTargetIdentitySha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$",
+                "minLength": 64,
+                "maxLength": 64
               }
             }
           }
@@ -41791,14 +42308,12 @@
               {
                 "if": {
                   "type": "object",
+                  "required": [
+                    "kind"
+                  ],
                   "properties": {
                     "kind": {
-                      "enum": [
-                        "AbandonPreparedCommand",
-                        "CloseHandlerAttempt",
-                        "ReconcileIngressAuditReference",
-                        "ReconcileIncompleteRecoveryArtifact"
-                      ]
+                      "const": "AbandonPreparedCommand"
                     }
                   }
                 },
@@ -41820,15 +42335,151 @@
               {
                 "if": {
                   "type": "object",
+                  "required": [
+                    "kind"
+                  ],
                   "properties": {
                     "kind": {
-                      "enum": [
-                        "ReconcileRejectedNonceBurn",
-                        "ReconcileAbandonedNonceReservation"
-                      ]
+                      "const": "CloseHandlerAttempt"
+                    }
+                  }
+                },
+                "then": {
+                  "type": "object",
+                  "properties": {
+                    "expectedPriorReceipt": {
+                      "type": "null"
+                    },
+                    "plannedDependency": {
+                      "type": "null"
+                    },
+                    "expectedHead": {
+                      "type": "null"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "type": "object",
+                  "required": [
+                    "kind",
+                    "targetIdentity"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "const": "ReconcileAbandonedNonceReservation"
                     },
                     "targetIdentity": {
                       "type": "object",
+                      "required": [
+                        "effectAuditAppendRecipe"
+                      ],
+                      "properties": {
+                        "effectAuditAppendRecipe": {
+                          "type": "object"
+                        }
+                      }
+                    }
+                  }
+                },
+                "then": {
+                  "type": "object",
+                  "properties": {
+                    "expectedPriorReceipt": {
+                      "type": "null"
+                    },
+                    "plannedDependency": {
+                      "type": "null"
+                    },
+                    "expectedHead": {
+                      "type": "null"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "type": "object",
+                  "required": [
+                    "kind"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "const": "ReconcileIncompleteRecoveryArtifact"
+                    }
+                  }
+                },
+                "then": {
+                  "type": "object",
+                  "properties": {
+                    "expectedPriorReceipt": {
+                      "type": "null"
+                    },
+                    "plannedDependency": {
+                      "type": "null"
+                    },
+                    "expectedHead": {
+                      "type": "null"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "type": "object",
+                  "required": [
+                    "kind",
+                    "targetIdentity"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "const": "ReconcileIngressAuditReference"
+                    },
+                    "targetIdentity": {
+                      "type": "object",
+                      "required": [
+                        "reconstructedReferenceRecipe"
+                      ],
+                      "properties": {
+                        "reconstructedReferenceRecipe": {
+                          "type": "object"
+                        }
+                      }
+                    }
+                  }
+                },
+                "then": {
+                  "type": "object",
+                  "properties": {
+                    "expectedPriorReceipt": {
+                      "type": "null"
+                    },
+                    "plannedDependency": {
+                      "type": "null"
+                    },
+                    "expectedHead": {
+                      "type": "null"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "type": "object",
+                  "required": [
+                    "kind",
+                    "targetIdentity"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "const": "ReconcileRejectedNonceBurn"
+                    },
+                    "targetIdentity": {
+                      "type": "object",
+                      "required": [
+                        "effectAuditAppendRecipe"
+                      ],
                       "properties": {
                         "effectAuditAppendRecipe": {
                           "type": "object"
@@ -47220,14 +47871,12 @@
           {
             "if": {
               "type": "object",
+              "required": [
+                "kind"
+              ],
               "properties": {
                 "kind": {
-                  "enum": [
-                    "AbandonPreparedCommand",
-                    "CloseHandlerAttempt",
-                    "ReconcileIngressAuditReference",
-                    "ReconcileIncompleteRecoveryArtifact"
-                  ]
+                  "const": "AbandonPreparedCommand"
                 }
               }
             },
@@ -47249,15 +47898,151 @@
           {
             "if": {
               "type": "object",
+              "required": [
+                "kind"
+              ],
               "properties": {
                 "kind": {
-                  "enum": [
-                    "ReconcileRejectedNonceBurn",
-                    "ReconcileAbandonedNonceReservation"
-                  ]
+                  "const": "CloseHandlerAttempt"
+                }
+              }
+            },
+            "then": {
+              "type": "object",
+              "properties": {
+                "expectedPriorReceipt": {
+                  "type": "null"
+                },
+                "plannedDependency": {
+                  "type": "null"
+                },
+                "expectedHead": {
+                  "type": "null"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "type": "object",
+              "required": [
+                "kind",
+                "targetIdentity"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "ReconcileAbandonedNonceReservation"
                 },
                 "targetIdentity": {
                   "type": "object",
+                  "required": [
+                    "effectAuditAppendRecipe"
+                  ],
+                  "properties": {
+                    "effectAuditAppendRecipe": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "type": "object",
+              "properties": {
+                "expectedPriorReceipt": {
+                  "type": "null"
+                },
+                "plannedDependency": {
+                  "type": "null"
+                },
+                "expectedHead": {
+                  "type": "null"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "type": "object",
+              "required": [
+                "kind"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "ReconcileIncompleteRecoveryArtifact"
+                }
+              }
+            },
+            "then": {
+              "type": "object",
+              "properties": {
+                "expectedPriorReceipt": {
+                  "type": "null"
+                },
+                "plannedDependency": {
+                  "type": "null"
+                },
+                "expectedHead": {
+                  "type": "null"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "type": "object",
+              "required": [
+                "kind",
+                "targetIdentity"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "ReconcileIngressAuditReference"
+                },
+                "targetIdentity": {
+                  "type": "object",
+                  "required": [
+                    "reconstructedReferenceRecipe"
+                  ],
+                  "properties": {
+                    "reconstructedReferenceRecipe": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "type": "object",
+              "properties": {
+                "expectedPriorReceipt": {
+                  "type": "null"
+                },
+                "plannedDependency": {
+                  "type": "null"
+                },
+                "expectedHead": {
+                  "type": "null"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "type": "object",
+              "required": [
+                "kind",
+                "targetIdentity"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "ReconcileRejectedNonceBurn"
+                },
+                "targetIdentity": {
+                  "type": "object",
+                  "required": [
+                    "effectAuditAppendRecipe"
+                  ],
                   "properties": {
                     "effectAuditAppendRecipe": {
                       "type": "object"

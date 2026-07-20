@@ -126,14 +126,12 @@
     {
       "if": {
         "type": "object",
+        "required": [
+          "kind"
+        ],
         "properties": {
           "kind": {
-            "enum": [
-              "AbandonPreparedCommand",
-              "CloseHandlerAttempt",
-              "ReconcileIngressAuditReference",
-              "ReconcileIncompleteRecoveryArtifact"
-            ]
+            "const": "AbandonPreparedCommand"
           }
         }
       },
@@ -155,15 +153,151 @@
     {
       "if": {
         "type": "object",
+        "required": [
+          "kind"
+        ],
         "properties": {
           "kind": {
-            "enum": [
-              "ReconcileRejectedNonceBurn",
-              "ReconcileAbandonedNonceReservation"
-            ]
+            "const": "CloseHandlerAttempt"
+          }
+        }
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "expectedPriorReceipt": {
+            "type": "null"
+          },
+          "plannedDependency": {
+            "type": "null"
+          },
+          "expectedHead": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "required": [
+          "kind",
+          "targetIdentity"
+        ],
+        "properties": {
+          "kind": {
+            "const": "ReconcileAbandonedNonceReservation"
           },
           "targetIdentity": {
             "type": "object",
+            "required": [
+              "effectAuditAppendRecipe"
+            ],
+            "properties": {
+              "effectAuditAppendRecipe": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "expectedPriorReceipt": {
+            "type": "null"
+          },
+          "plannedDependency": {
+            "type": "null"
+          },
+          "expectedHead": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "const": "ReconcileIncompleteRecoveryArtifact"
+          }
+        }
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "expectedPriorReceipt": {
+            "type": "null"
+          },
+          "plannedDependency": {
+            "type": "null"
+          },
+          "expectedHead": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "required": [
+          "kind",
+          "targetIdentity"
+        ],
+        "properties": {
+          "kind": {
+            "const": "ReconcileIngressAuditReference"
+          },
+          "targetIdentity": {
+            "type": "object",
+            "required": [
+              "reconstructedReferenceRecipe"
+            ],
+            "properties": {
+              "reconstructedReferenceRecipe": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "expectedPriorReceipt": {
+            "type": "null"
+          },
+          "plannedDependency": {
+            "type": "null"
+          },
+          "expectedHead": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "required": [
+          "kind",
+          "targetIdentity"
+        ],
+        "properties": {
+          "kind": {
+            "const": "ReconcileRejectedNonceBurn"
+          },
+          "targetIdentity": {
+            "type": "object",
+            "required": [
+              "effectAuditAppendRecipe"
+            ],
             "properties": {
               "effectAuditAppendRecipe": {
                 "type": "object"

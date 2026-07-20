@@ -262,6 +262,24 @@ fn fix_semantics(value: &mut Value) {
     for child in object.values_mut() {
         fix_semantics(child);
     }
+    if object.get("schemaVersion").and_then(Value::as_str)
+        == Some("chaos.aimock-historical-recovery-reconciled/v1")
+    {
+        object.insert(
+            "historicalPhase".to_owned(),
+            Value::String("PlanOnly".to_owned()),
+        );
+        for field in [
+            "historicalIntentReceipt",
+            "historicalEffect",
+            "historicalCompletionReceipt",
+            "historicalCompletionResultTag",
+            "proofReason",
+        ] {
+            object.insert(field.to_owned(), Value::Null);
+        }
+        object.insert("historicalInventoryReceipts".to_owned(), json!([]));
+    }
     if object.contains_key("notBefore") && object.contains_key("expiresAt") {
         object.insert("notBefore".to_owned(), Value::String("1".to_owned()));
         object.insert("expiresAt".to_owned(), Value::String("2".to_owned()));
@@ -1563,6 +1581,10 @@ fn recompute_normalized_digests(value: &mut Value) {
                 )),
             );
         }
+        Some("FilesystemMutationEffectAbsenceEvidence") => {
+            let observed = object["observedTargetIdentityBytes"]["sha256"].clone();
+            object.insert("observedTargetIdentitySha256".to_owned(), observed);
+        }
         Some("RequiredFsyncReceiptVector") => {
             object.insert(
                 "vectorSha256".to_owned(),
@@ -2380,6 +2402,14 @@ fn prepare_fixed_schema_sample(schema: V3Schema, value: &mut Value) {
             Value::String("chaos.aimock-receiver-enrollment/v1".to_owned());
         value["innerPayloadTag"] = Value::String("ReceiverEnrollment".to_owned());
         value["signerRole"] = Value::String("host-witness".to_owned());
+    } else if schema == V3Schema::HistoricalRecoveryReconciled {
+        let root = &catalog()["schemas"][schema.version()]["schema"];
+        value["replayEvidence"] = sample(
+            &root["$defs"]["PlanOnlyReplayAbsenceEvidence"],
+            root,
+            None,
+            "historical-plan-only-replay",
+        );
     } else if schema == V3Schema::DualSignerEnvelope {
         value["innerPayloadSchemaVersion"] =
             Value::String("chaos.aimock-no-prior-enrollment/v1".to_owned());
@@ -4566,20 +4596,49 @@ fn generate() -> Value {
         ("copy-only-producer-mismatch", "Reject"),
         (
             "same-audit-immediate-exact-effect",
-            "EffectWithoutCompletion",
+            "AuthorityEngineObligation",
         ),
-        ("same-audit-mismatched-same-row-effect", "Reject"),
-        ("same-audit-unrelated-suffix-absence", "Accept"),
-        ("same-audit-displaced-exact-effect", "Reject"),
+        (
+            "same-audit-mismatched-same-row-effect",
+            "AuthorityEngineObligation",
+        ),
+        (
+            "same-audit-unrelated-suffix-absence",
+            "AuthorityEngineObligation",
+        ),
+        (
+            "same-audit-displaced-exact-effect",
+            "AuthorityEngineObligation",
+        ),
         ("current-plan-receipt-in-reconciliation-payload", "Reject"),
         ("current-plan-receipt-in-plan-recipe", "Reject"),
         ("operation-new-plan-receipt-schema-valid", "Accept"),
-        ("recursive-same-locator", "Reject"),
-        ("recursive-later-locator", "Reject"),
+        ("recursive-same-locator", "AuthorityEngineObligation"),
+        ("recursive-later-locator", "AuthorityEngineObligation"),
         ("transitive-own-receipt", "Reject"),
         ("transitive-future-receipt", "Reject"),
         ("filesystem-absence-missing-source", "Reject"),
         ("filesystem-absence-unreadable-source", "Reject"),
+        ("filesystem-observed-identity-digest-drift", "Reject"),
+        ("historical-disposition-non-reconciliation", "Reject"),
+        ("phase-plan-intent-nonnull", "Reject"),
+        ("phase-plan-proof-nonnull", "Reject"),
+        ("phase-plan-replay-null", "Reject"),
+        ("phase-intent-effect-nonnull", "Reject"),
+        ("phase-intent-proof-nonnull", "Reject"),
+        ("phase-intent-replay-null", "Reject"),
+        ("phase-effect-intent-null", "Reject"),
+        ("phase-effect-completion-nonnull", "Reject"),
+        ("phase-effect-effect-null", "Reject"),
+        ("phase-effect-proof-nonnull", "Reject"),
+        ("phase-effect-replay-nonnull", "Reject"),
+        ("phase-applied-effect-null", "Reject"),
+        ("phase-completion-inventory-nonempty", "Reject"),
+        ("phase-noop-effect-nonnull", "Reject"),
+        ("phase-noop-proof-null", "Reject"),
+        ("phase-noop-replay-nonnull", "Reject"),
+        ("phase-inventories-empty", "Reject"),
+        ("phase-inventories-five", "Reject"),
     ] {
         add_fixed(
             format!("recovery-vector-{arm}"),

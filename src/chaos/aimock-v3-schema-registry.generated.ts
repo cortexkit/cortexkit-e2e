@@ -172,6 +172,38 @@ export const CHAOS_AIMOCK_V3_RECOVERY_KINDS = [
   "ReconcileIncompleteRecoveryArtifact",
   "ReconcileAuthorityPrerequisite"
 ] as const;
+export const CHAOS_AIMOCK_V3_SAME_AUDIT_RECOVERY_MODES = [
+  {
+    "kind": "AbandonPreparedCommand",
+    "recipeField": "effectAuditAppendRecipe",
+    "optional": false
+  },
+  {
+    "kind": "CloseHandlerAttempt",
+    "recipeField": "effectAuditAppendRecipe",
+    "optional": false
+  },
+  {
+    "kind": "ReconcileAbandonedNonceReservation",
+    "recipeField": "effectAuditAppendRecipe",
+    "optional": true
+  },
+  {
+    "kind": "ReconcileIncompleteRecoveryArtifact",
+    "recipeField": "reconciliationAppendRecipe",
+    "optional": false
+  },
+  {
+    "kind": "ReconcileIngressAuditReference",
+    "recipeField": "reconstructedReferenceRecipe",
+    "optional": true
+  },
+  {
+    "kind": "ReconcileRejectedNonceBurn",
+    "recipeField": "effectAuditAppendRecipe",
+    "optional": true
+  }
+] as const;
 export const CHAOS_AIMOCK_V3_ENCODED_FIELDS = {
   "bytesBase64": {
     "kind": "raw",

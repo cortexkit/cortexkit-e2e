@@ -417,11 +417,13 @@ function recursiveSemantics(value: unknown, path = "payload"): void {
       break;
     }
     case "FilesystemMutationEffectAbsenceEvidence": {
+      const observed = object.observedTargetIdentityBytes as Record<
+        string,
+        unknown
+      >;
       if (
-        !sameCanonical(
-          object.plannedTargetIdentityBytes,
-          object.observedTargetIdentityBytes,
-        )
+        !sameCanonical(object.plannedTargetIdentityBytes, observed) ||
+        object.observedTargetIdentitySha256 !== observed.sha256
       )
         throw new Error(`${path} filesystem absence descriptor observation drift`);
       break;
