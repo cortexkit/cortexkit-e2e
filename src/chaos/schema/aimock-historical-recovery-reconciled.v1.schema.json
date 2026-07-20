@@ -628,6 +628,53 @@
           "required": [
             "reconciliationDisposition",
             "historicalPhase",
+            "historicalEffect",
+            "proofReason",
+            "replayEvidence"
+          ],
+          "properties": {
+            "reconciliationDisposition": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "schemaVersion",
+                "tag",
+                "kind"
+              ],
+              "properties": {
+                "schemaVersion": {
+                  "const": "chaos.aimock-recovery-nested/v1"
+                },
+                "tag": {
+                  "const": "HistoricalNoOpProven"
+                },
+                "kind": {
+                  "const": "ReconcileIncompleteRecoveryArtifact"
+                }
+              }
+            },
+            "historicalPhase": {
+              "const": "IntentWithoutEffect"
+            },
+            "historicalEffect": {
+              "type": "null"
+            },
+            "proofReason": {
+              "enum": [
+                "AlreadyAtExactDisposition",
+                "ContentAddressedTargetAlreadyDurable"
+              ]
+            },
+            "replayEvidence": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "reconciliationDisposition",
+            "historicalPhase",
             "historicalCompletionResultTag",
             "historicalEffect",
             "proofReason",

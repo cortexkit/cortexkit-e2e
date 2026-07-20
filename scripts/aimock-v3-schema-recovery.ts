@@ -1394,6 +1394,23 @@ const historicalReconciliationMatrix = one(
     required: [
       "reconciliationDisposition",
       "historicalPhase",
+      "historicalEffect",
+      "proofReason",
+      "replayEvidence",
+    ],
+    properties: {
+      reconciliationDisposition: historicalNoOpDisposition,
+      historicalPhase: c("IntentWithoutEffect"),
+      historicalEffect: nul,
+      proofReason: historicalProofReason,
+      replayEvidence: nul,
+    },
+  },
+  {
+    type: "object",
+    required: [
+      "reconciliationDisposition",
+      "historicalPhase",
       "historicalCompletionResultTag",
       "historicalEffect",
       "proofReason",

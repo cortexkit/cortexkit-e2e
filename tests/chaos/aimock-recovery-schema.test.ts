@@ -824,13 +824,21 @@ describe("aimock v3 recovery schema delta", () => {
     const recoveryMutations = fixed
       .filter((entry) => String(entry.inputName).startsWith("recovery-vector-"))
       .map(decode);
-    expect(recoveryMutations).toHaveLength(49);
-    expect(
-      recoveryMutations.filter((vector) =>
+    expect(recoveryMutations).toHaveLength(50);
+    const phaseDispositionVectors = recoveryMutations.filter(
+      (vector) =>
         String(vector.armIdentifier).startsWith("phase-")
         || vector.armIdentifier === "historical-disposition-non-reconciliation",
-      ),
+    );
+    expect(phaseDispositionVectors).toHaveLength(20);
+    expect(
+      phaseDispositionVectors.filter((vector) => vector.expectedOutcome === "Reject"),
     ).toHaveLength(19);
+    expect(
+      phaseDispositionVectors.find(
+        (vector) => vector.armIdentifier === "phase-intent-approved-proof",
+      )?.expectedOutcome,
+    ).toBe("Accept");
     const authorityObligations = recoveryMutations.filter(
       (candidate) => candidate.expectedOutcome === "AuthorityEngineObligation",
     );
@@ -1067,6 +1075,35 @@ describe("aimock v3 recovery schema delta", () => {
       "PublishExactTemporaryContent",
     );
     expect(() => parseHistorical(historical)).not.toThrow();
+    const proofOnly = structuredClone(historical);
+    proofOnly.proofReason = "AlreadyAtExactDisposition";
+    proofOnly.replayEvidence = null;
+    expect(() =>
+      validateVersionedDocument(
+        proofOnly,
+        "chaos.aimock-historical-recovery-reconciled/v1",
+      ),
+    ).not.toThrow();
+    expect(() => parseHistorical(proofOnly)).not.toThrow();
+    const both = structuredClone(proofOnly);
+    both.replayEvidence = structuredClone(historical.replayEvidence);
+    expect(() =>
+      validateVersionedDocument(
+        both,
+        "chaos.aimock-historical-recovery-reconciled/v1",
+      ),
+    ).toThrow();
+    expect(() => parseHistorical(both)).toThrow();
+    const neither = structuredClone(proofOnly);
+    neither.proofReason = null;
+    expect(() =>
+      validateVersionedDocument(
+        neither,
+        "chaos.aimock-historical-recovery-reconciled/v1",
+      ),
+    ).toThrow();
+    expect(() => parseHistorical(neither)).toThrow();
+
     const drift = structuredClone(historical);
     (((drift.replayEvidence as JsonObject).effectAbsence as JsonObject)
       .observedTargetIdentitySha256) = sha256(Buffer.from("descriptor-drift"));
@@ -1090,6 +1127,9 @@ describe("aimock v3 recovery schema delta", () => {
     intentOnly.historicalIntentReceipt = receipt(2);
     intentOnly.historicalArtifactReceipt = receipt(2);
     intentOnly.replayEvidence = intentReplay;
+    const intentProof = structuredClone(intentOnly);
+    intentProof.proofReason = "AlreadyAtExactDisposition";
+    intentProof.replayEvidence = null;
 
     const effectReceipt = sample(
       resolve(root, "#/$defs/HistoricalJournalEffectReceipt"),
@@ -1126,7 +1166,8 @@ describe("aimock v3 recovery schema delta", () => {
 
     for (const [phase, value] of [
       ["PlanOnly", planOnly],
-      ["IntentWithoutEffect", intentOnly],
+      ["IntentWithoutEffect:Replay", intentOnly],
+      ["IntentWithoutEffect:Proof", intentProof],
       ["EffectWithoutCompletion", effectOnly],
       ["CompletionWithoutInventories:Applied", completionApplied],
       ["CompletionWithoutInventories:NoOp", completionNoOp],
@@ -1163,10 +1204,10 @@ describe("aimock v3 recovery schema delta", () => {
     mutate("IntentWithoutEffect effect must be null", intentOnly, (value) => {
       value.historicalEffect = effectReceipt;
     });
-    mutate("IntentWithoutEffect proof forbidden", intentOnly, (value) => {
+    mutate("IntentWithoutEffect proof and replay are exclusive", intentOnly, (value) => {
       value.proofReason = "AlreadyAtExactDisposition";
     });
-    mutate("IntentWithoutEffect replay required", intentOnly, (value) => {
+    mutate("IntentWithoutEffect requires proof or replay", intentOnly, (value) => {
       value.replayEvidence = null;
     });
     mutate("EffectWithoutCompletion intent required", effectOnly, (value) => {
