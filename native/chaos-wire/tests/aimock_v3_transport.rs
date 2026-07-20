@@ -1,9 +1,8 @@
 #[cfg(not(target_os = "linux"))]
 use chaos_wire::aimock_v3_transport::{TransportError, harden_process_entry};
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "aimock-v3-transport-test-helper"))]
 mod linux {
-    use std::cell::Cell;
     use std::env;
     use std::fs::{File, OpenOptions};
     use std::io::Write;
@@ -12,54 +11,8 @@ mod linux {
     use std::sync::{Mutex, OnceLock};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use chaos_wire::aimock_v3_transport::{TransportError, harden_process_entry};
-
     const HELPER_MODE: &str = "CKE2E_AIMOCK_TRANSPORT_HELPER";
     const SENTINEL_PATH: &str = "CKE2E_AIMOCK_TRANSPORT_SENTINEL";
-
-    #[test]
-    fn process_entry_exec_helper() {
-        let Ok(mode) = env::var(HELPER_MODE) else {
-            return;
-        };
-        let sentinel = env::var(SENTINEL_PATH).expect("sentinel path");
-        let callback_ran = Cell::new(false);
-        let result = harden_process_entry(|_| {
-            callback_ran.set(true);
-            File::create(&sentinel)
-                .expect("create sentinel")
-                .write_all(b"secret-key-generated")
-                .expect("write sentinel");
-            assert_eq!(unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) }, 0);
-            let mut core = libc::rlimit {
-                rlim_cur: u64::MAX,
-                rlim_max: u64::MAX,
-            };
-            assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut core) }, 0);
-            assert_eq!(core.rlim_cur, 0);
-            assert_eq!(core.rlim_max, 0);
-        });
-
-        match mode.as_str() {
-            "clean" => {
-                assert_eq!(result, Ok(()));
-                assert!(callback_ran.get());
-                println!("HARDEN_RESULT:accepted");
-            }
-            "inherited" => {
-                assert_eq!(result, Err(TransportError::UnexpectedInheritedDescriptor));
-                assert!(!callback_ran.get());
-                assert!(!std::path::Path::new(&sentinel).exists());
-                println!("HARDEN_RESULT:inherited-rejected");
-            }
-            "diagnostic" => {
-                assert_eq!(result, Err(TransportError::DiagnosticDescriptorPolicy));
-                assert!(!callback_ran.get());
-                assert!(!std::path::Path::new(&sentinel).exists());
-            }
-            other => panic!("unknown helper mode {other}"),
-        }
-    }
 
     #[test]
     fn inherited_memfd_and_socketpair_reject_before_secret_callback() {
@@ -87,6 +40,24 @@ mod linux {
         );
         assert!(!sentinel.exists());
         drop((secret, left, right));
+    }
+
+    #[test]
+    fn multithreaded_entry_rejects_before_secret_callback() {
+        let _guard = exec_lock().lock().expect("exec test lock");
+        let sentinel = temporary_path("multithread-sentinel");
+        let output = helper_command("multithread", &sentinel)
+            .output()
+            .expect("run multithread helper");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("HARDEN_RESULT:multithread-rejected")
+        );
+        assert!(!sentinel.exists());
     }
 
     #[test]
@@ -143,11 +114,8 @@ mod linux {
     }
 
     fn helper_command(mode: &str, sentinel: &std::path::Path) -> Command {
-        let mut command = Command::new(env::current_exe().expect("current test executable"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_aimock_v3_transport_process_helper"));
         command
-            .arg("--exact")
-            .arg("linux::process_entry_exec_helper")
-            .arg("--nocapture")
             .env(HELPER_MODE, mode)
             .env(SENTINEL_PATH, sentinel)
             .stdin(Stdio::null())
@@ -183,9 +151,9 @@ mod linux {
 
 #[cfg(not(target_os = "linux"))]
 #[test]
-fn process_entry_fails_closed_without_running_callback() {
-    let mut called = false;
-    let result = harden_process_entry(|_| called = true);
-    assert_eq!(result, Err(TransportError::UnsupportedPlatform));
+fn process_entry_fails_closed_without_post_hardening_action() {
+    let result = harden_process_entry();
+    let called = result.is_ok();
+    assert!(matches!(result, Err(TransportError::UnsupportedPlatform)));
     assert!(!called);
 }

@@ -41,10 +41,13 @@ impl PeerCredentials {
 pub enum TransportError {
     UnsupportedPlatform,
     ProcessHardening,
+    MultithreadedProcess,
     DiagnosticDescriptorPolicy,
     UnexpectedInheritedDescriptor,
     SocketPolicy,
+    SocketCleanupQuarantine,
     PeerCredentialPolicy,
+    CapabilityConsumed,
     Io,
     ReadDeadline,
     AncillaryData,
@@ -54,6 +57,8 @@ pub enum TransportError {
     InvalidCanonicalJson,
     RequestId,
     RequestSequence,
+    AuthenticationState,
+    ResponseBinding,
     ExactParserRejected,
     ConnectionClosed,
 }
@@ -63,10 +68,13 @@ impl Display for TransportError {
         formatter.write_str(match self {
             Self::UnsupportedPlatform => "Linux transport is unavailable",
             Self::ProcessHardening => "process hardening failed",
+            Self::MultithreadedProcess => "process entry is not single-threaded",
             Self::DiagnosticDescriptorPolicy => "diagnostic descriptor policy failed",
             Self::UnexpectedInheritedDescriptor => "unexpected inherited descriptor",
             Self::SocketPolicy => "Unix socket policy failed",
+            Self::SocketCleanupQuarantine => "Unix socket cleanup requires quarantine",
             Self::PeerCredentialPolicy => "Unix peer credential policy failed",
+            Self::CapabilityConsumed => "process capability was already consumed",
             Self::Io => "Unix transport I/O failed",
             Self::ReadDeadline => "Unix transport progress deadline expired",
             Self::AncillaryData => "Unix transport ancillary data rejected",
@@ -76,6 +84,8 @@ impl Display for TransportError {
             Self::InvalidCanonicalJson => "Unix frame is not canonical JSON",
             Self::RequestId => "Unix request ID rejected",
             Self::RequestSequence => "Unix request sequence rejected",
+            Self::AuthenticationState => "Unix authentication state rejected",
+            Self::ResponseBinding => "Unix response binding rejected",
             Self::ExactParserRejected => "Unix frame exact parser rejected the frame",
             Self::ConnectionClosed => "Unix transport is closed",
         })
@@ -84,16 +94,86 @@ impl Display for TransportError {
 
 impl Error for TransportError {}
 
+/// Process-entry authority is owned and cannot be duplicated.
+///
+/// ```compile_fail
+/// use chaos_wire::aimock_v3_transport::harden_process_entry;
+/// let hardened = harden_process_entry().unwrap();
+/// let _duplicate = hardened.clone();
+/// ```
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub struct HardenedProcess {
+    runner_channel_available: bool,
+    bun_listener_available: bool,
+    stale_cleanup_available: bool,
+}
+
+impl HardenedProcess {
+    fn consume_runner_channel(&mut self) -> Result<(), TransportError> {
+        if !self.runner_channel_available {
+            return Err(TransportError::CapabilityConsumed);
+        }
+        self.runner_channel_available = false;
+        Ok(())
+    }
+
+    fn consume_bun_listener(&mut self) -> Result<(), TransportError> {
+        if !self.bun_listener_available {
+            return Err(TransportError::CapabilityConsumed);
+        }
+        self.bun_listener_available = false;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn consume_stale_cleanup(&mut self) -> Result<(), TransportError> {
+        if !self.stale_cleanup_available {
+            return Err(TransportError::CapabilityConsumed);
+        }
+        self.stale_cleanup_available = false;
+        Ok(())
+    }
+}
+
+/// Only code that has verified this process is authorized to open the authenticated transport may construct this token.
+///
+/// ```compile_fail
+/// use chaos_wire::aimock_v3_transport::VerifiedTransportSession;
+/// let _unverified = VerifiedTransportSession {};
+/// ```
+pub struct VerifiedTransportSession {
     _private: (),
 }
 
-pub fn harden_process_entry<T>(
-    after_hardening: impl FnOnce(&HardenedProcess) -> T,
-) -> Result<T, TransportError> {
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+enum StaleSocketName {
+    Pending,
+    Authority,
+}
+
+/// Construction requires verified directory and socket identities plus the fixed socket name, so cleanup cannot target a different node.
+///
+/// ```compile_fail
+/// use chaos_wire::aimock_v3_transport::VerifiedStaleSocketCleanup;
+/// let _unverified = VerifiedStaleSocketCleanup {};
+/// ```
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub struct VerifiedStaleSocketCleanup {
+    directory_device: u64,
+    directory_inode: u64,
+    socket_device: u64,
+    socket_inode: u64,
+    name: StaleSocketName,
+}
+
+pub fn harden_process_entry() -> Result<HardenedProcess, TransportError> {
     platform::harden_process_entry()?;
-    let hardened = HardenedProcess { _private: () };
-    Ok(after_hardening(&hardened))
+    Ok(HardenedProcess {
+        runner_channel_available: true,
+        bun_listener_available: true,
+        stale_cleanup_available: true,
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -101,16 +181,28 @@ pub use platform::{AuthenticatedUnixSession, SecureBunListener, UnixFrameTranspo
 
 #[cfg(target_os = "linux")]
 pub fn connect_runner_channel(
-    hardened: &HardenedProcess,
+    hardened: &mut HardenedProcess,
 ) -> Result<UnixFrameTransport, TransportError> {
-    platform::connect_runner_channel(hardened)
+    hardened.consume_runner_channel()?;
+    platform::connect_runner_channel()
 }
 
 #[cfg(target_os = "linux")]
 pub fn bind_bun_authority_socket(
-    hardened: &HardenedProcess,
+    hardened: &mut HardenedProcess,
 ) -> Result<SecureBunListener, TransportError> {
-    platform::bind_bun_authority_socket(hardened)
+    hardened.consume_bun_listener()?;
+    platform::bind_bun_authority_socket()
+}
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+pub(crate) fn cleanup_verified_stale_bun_socket(
+    hardened: &mut HardenedProcess,
+    verified: VerifiedStaleSocketCleanup,
+) -> Result<(), TransportError> {
+    hardened.consume_stale_cleanup()?;
+    platform::cleanup_verified_stale_bun_socket(verified)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -130,15 +222,17 @@ pub struct SecureBunListener {
 
 #[cfg(not(target_os = "linux"))]
 pub fn connect_runner_channel(
-    _hardened: &HardenedProcess,
+    hardened: &mut HardenedProcess,
 ) -> Result<UnixFrameTransport, TransportError> {
+    hardened.consume_runner_channel()?;
     Err(TransportError::UnsupportedPlatform)
 }
 
 #[cfg(not(target_os = "linux"))]
 pub fn bind_bun_authority_socket(
-    _hardened: &HardenedProcess,
+    hardened: &mut HardenedProcess,
 ) -> Result<SecureBunListener, TransportError> {
+    hardened.consume_bun_listener()?;
     Err(TransportError::UnsupportedPlatform)
 }
 
@@ -169,10 +263,11 @@ mod platform {
     use super::{
         AUTHORITY_DIRECTORY_BIRTH_MODE, AUTHORITY_DIRECTORY_STEADY_MODE, AUTHORITY_SOCKET_MODE,
         BUN_AUTHORITY_DIRECTORY, BUN_GID, BUN_UID, CONNECTION_BUFFER_LIMIT, FRAME_PREFIX_BYTES,
-        HardenedProcess, PeerCredentials, READ_PROGRESS_DEADLINE_SECONDS, RUNNER_AUTHORITY_SOCKET,
-        SIDECAR_GID, SIDECAR_UID, SIDECAR_UMASK, TransportError, V3CapClass, WireError,
+        PeerCredentials, READ_PROGRESS_DEADLINE_SECONDS, RUNNER_AUTHORITY_SOCKET, SIDECAR_GID,
+        SIDECAR_UID, SIDECAR_UMASK, StaleSocketName, TransportError, V3CapClass,
+        VerifiedStaleSocketCleanup, VerifiedTransportSession, WireError,
     };
-    use crate::aimock_v3::{MAX_AGGREGATE_CONNECTION_BYTES, canonicalize_v3_bytes_for_testing};
+    use crate::aimock_v3::{MAX_AGGREGATE_CONNECTION_BYTES, canonicalize_v3_bytes};
 
     const ANCILLARY_BUFFER_BYTES: usize = 512;
 
@@ -253,12 +348,16 @@ mod platform {
             result
         }
 
-        // Authentication consumes the transport so request sequencing cannot be reset in place.
+        // Consuming the raw transport and verification token prevents authentication or sequencing resets.
         #[allow(dead_code)]
-        pub(crate) fn into_authenticated(self) -> AuthenticatedUnixSession {
+        pub(crate) fn into_authenticated(
+            self,
+            _verified: VerifiedTransportSession,
+        ) -> AuthenticatedUnixSession {
             AuthenticatedUnixSession {
                 transport: self,
                 next_request_id: 1,
+                pending: None,
             }
         }
 
@@ -364,9 +463,16 @@ mod platform {
         }
     }
 
+    struct PendingRequest {
+        request_id: u64,
+        operation: String,
+        authority_session_id: String,
+    }
+
     pub struct AuthenticatedUnixSession {
         transport: UnixFrameTransport,
         next_request_id: u64,
+        pending: Option<PendingRequest>,
     }
 
     impl AuthenticatedUnixSession {
@@ -379,13 +485,18 @@ mod platform {
             class: V3CapClass,
             exact_parser: impl FnOnce(&[u8]) -> Result<T, WireError>,
         ) -> Result<T, TransportError> {
+            if self.transport.closed {
+                return Err(TransportError::ConnectionClosed);
+            }
+            if self.pending.is_some() {
+                return Err(self.close_for_protocol(TransportError::AuthenticationState));
+            }
             let bytes = self.transport.receive_frame(class)?;
-            let request_id = extract_request_id(&bytes).inspect_err(|_| {
+            let metadata = extract_protocol_metadata(&bytes).inspect_err(|_| {
                 self.transport.poison();
             })?;
-            if request_id != self.next_request_id {
-                self.transport.poison();
-                return Err(TransportError::RequestSequence);
+            if metadata.request_id != self.next_request_id {
+                return Err(self.close_for_protocol(TransportError::RequestSequence));
             }
             let next = self.next_request_id.checked_add(1).ok_or_else(|| {
                 self.transport.poison();
@@ -395,16 +506,51 @@ mod platform {
                 self.transport.poison();
                 TransportError::ExactParserRejected
             })?;
+            self.pending = Some(PendingRequest {
+                request_id: metadata.request_id,
+                operation: metadata.operation,
+                authority_session_id: metadata.authority_session_id,
+            });
             self.next_request_id = next;
             Ok(parsed)
         }
 
-        pub fn send_response(
+        pub fn send_response<T>(
             &mut self,
             class: V3CapClass,
             canonical_json: &[u8],
-        ) -> Result<(), TransportError> {
-            self.transport.send_frame(class, canonical_json)
+            exact_parser: impl FnOnce(&[u8]) -> Result<T, WireError>,
+        ) -> Result<T, TransportError> {
+            if self.transport.closed {
+                return Err(TransportError::ConnectionClosed);
+            }
+            let Some(pending) = self.pending.as_ref() else {
+                return Err(self.close_for_protocol(TransportError::AuthenticationState));
+            };
+            validate_canonical_json(canonical_json).inspect_err(|_| {
+                self.transport.poison();
+            })?;
+            let metadata = extract_protocol_metadata(canonical_json).inspect_err(|_| {
+                self.transport.poison();
+            })?;
+            let parsed = exact_parser(canonical_json).map_err(|_| {
+                self.transport.poison();
+                TransportError::ExactParserRejected
+            })?;
+            if metadata.request_id != pending.request_id
+                || metadata.operation != pending.operation
+                || metadata.authority_session_id != pending.authority_session_id
+            {
+                return Err(self.close_for_protocol(TransportError::ResponseBinding));
+            }
+            self.transport.send_frame(class, canonical_json)?;
+            self.pending = None;
+            Ok(parsed)
+        }
+
+        fn close_for_protocol(&mut self, error: TransportError) -> TransportError {
+            self.transport.poison();
+            error
         }
     }
 
@@ -440,51 +586,192 @@ mod platform {
         }
     }
 
+    struct ProvisionalSocketGuard {
+        directory: Option<OwnedFd>,
+        created_node: Option<OwnedFd>,
+        name: CString,
+        identity: FileIdentity,
+        armed: bool,
+    }
+
+    impl ProvisionalSocketGuard {
+        fn directory_fd(&self) -> RawFd {
+            self.directory
+                .as_ref()
+                .expect("guard directory")
+                .as_raw_fd()
+        }
+
+        fn published(&mut self, name: CString) {
+            self.name = name;
+        }
+
+        fn abandon_for_crash_test(&mut self) {
+            self.armed = false;
+        }
+
+        fn into_lease(mut self, policy: SocketPolicy) -> SocketLease {
+            self.armed = false;
+            SocketLease {
+                directory: self.directory.take().expect("guard directory"),
+                _created_node: self.created_node.take().expect("guard socket node"),
+                name: self.name.clone(),
+                identity: self.identity,
+                policy,
+            }
+        }
+    }
+
+    impl Drop for ProvisionalSocketGuard {
+        fn drop(&mut self) {
+            if self.armed
+                && let Some(directory) = self.directory.as_ref()
+            {
+                unlink_exact_socket(directory.as_raw_fd(), &self.name, self.identity);
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum PostBindFailure {
+        IdentityUnavailable,
+        PendingStat,
+        PendingType,
+        HeldIdentity,
+        BirthMetadata,
+        ClearSetgid,
+        SteadyDirectory,
+        SteadyPendingStat,
+        SteadyMetadata,
+        SteadyIdentity,
+        Rename,
+        PublishedStat,
+        PublishedMetadata,
+        PublishedIdentity,
+        Cloexec,
+        Listen,
+        CrashAfterBind,
+        CrashAfterRename,
+    }
+
     pub(super) fn harden_process_entry() -> Result<(), TransportError> {
+        require_single_thread()?;
         set_dumpable_zero()?;
         set_core_limit_zero()?;
         // The permanent mask gives the socket its final mode at birth, before it can listen.
         set_permanent_umask();
-
         let descriptors = enumerate_descriptors()?;
-        let mut unexpected = Vec::new();
-        for descriptor in descriptors {
-            if descriptor > 2 {
-                unexpected.push(descriptor);
-            }
-        }
+
+        let diagnostics = validate_diagnostic_descriptor(0, libc::O_RDONLY)
+            .and_then(|()| validate_diagnostic_descriptor(1, libc::O_WRONLY))
+            .and_then(|()| validate_diagnostic_descriptor(2, libc::O_WRONLY));
+        let unexpected: Vec<RawFd> = descriptors
+            .into_iter()
+            .filter(|descriptor| *descriptor > 2)
+            .collect();
         for descriptor in &unexpected {
             close_descriptor(*descriptor);
         }
         if !unexpected.is_empty() {
             return Err(TransportError::UnexpectedInheritedDescriptor);
         }
-        validate_diagnostic_descriptor(0, libc::O_RDONLY)?;
-        validate_diagnostic_descriptor(1, libc::O_WRONLY)?;
-        validate_diagnostic_descriptor(2, libc::O_WRONLY)?;
+        diagnostics?;
         verify_process_hardening()
     }
 
-    pub(super) fn connect_runner_channel(
-        _hardened: &HardenedProcess,
-    ) -> Result<UnixFrameTransport, TransportError> {
+    pub(super) fn connect_runner_channel() -> Result<UnixFrameTransport, TransportError> {
         verify_process_hardening()?;
         verify_sidecar_ids()?;
         let stream = connect_fixed_socket(Path::new(RUNNER_AUTHORITY_SOCKET))?;
         UnixFrameTransport::from_stream(stream)
     }
 
-    pub(super) fn bind_bun_authority_socket(
-        _hardened: &HardenedProcess,
-    ) -> Result<SecureBunListener, TransportError> {
+    pub(super) fn bind_bun_authority_socket() -> Result<SecureBunListener, TransportError> {
         verify_process_hardening()?;
         verify_sidecar_ids()?;
         bind_secure_listener(Path::new(BUN_AUTHORITY_DIRECTORY), SocketPolicy::PRODUCTION)
     }
 
+    pub(super) fn cleanup_verified_stale_bun_socket(
+        verified: VerifiedStaleSocketCleanup,
+    ) -> Result<(), TransportError> {
+        verify_process_hardening()?;
+        verify_sidecar_ids()?;
+        cleanup_verified_stale_socket(
+            Path::new(BUN_AUTHORITY_DIRECTORY),
+            SocketPolicy::PRODUCTION,
+            verified,
+        )
+    }
+
+    fn cleanup_verified_stale_socket(
+        directory_path: &Path,
+        policy: SocketPolicy,
+        verified: VerifiedStaleSocketCleanup,
+    ) -> Result<(), TransportError> {
+        let directory = open_directory(directory_path)?;
+        let directory_metadata =
+            fstat(directory.as_raw_fd()).map_err(|_| TransportError::SocketPolicy)?;
+        if directory_metadata.st_uid != policy.directory_uid
+            || directory_metadata.st_gid != policy.directory_gid
+            || !matches!(
+                mode(&directory_metadata),
+                AUTHORITY_DIRECTORY_BIRTH_MODE | AUTHORITY_DIRECTORY_STEADY_MODE
+            )
+            || directory_metadata.st_dev != verified.directory_device
+            || directory_metadata.st_ino != verified.directory_inode
+        {
+            return Err(TransportError::SocketPolicy);
+        }
+        let name = match verified.name {
+            StaleSocketName::Pending => CString::new("authority.sock.pending")
+                .expect("fixed pending socket name contains no NUL"),
+            StaleSocketName::Authority => {
+                CString::new("authority.sock").expect("fixed socket name contains no NUL")
+            }
+        };
+        let created_node = open_socket_node(directory.as_raw_fd(), &name)?;
+        let held = fstat(created_node.as_raw_fd()).map_err(|_| TransportError::SocketPolicy)?;
+        let current = stat_at(directory.as_raw_fd(), &name)?;
+        verify_socket_metadata(&held, policy)?;
+        verify_socket_metadata(&current, policy)?;
+        if held.st_dev != verified.socket_device
+            || held.st_ino != verified.socket_inode
+            || current.st_dev != verified.socket_device
+            || current.st_ino != verified.socket_inode
+        {
+            return Err(TransportError::SocketPolicy);
+        }
+        if matches!(verified.name, StaleSocketName::Authority)
+            && socket_accepts_connections(directory.as_raw_fd(), &name)?
+        {
+            return Err(TransportError::SocketPolicy);
+        }
+        unlink_exact_socket(
+            directory.as_raw_fd(),
+            &name,
+            FileIdentity {
+                device: verified.socket_device,
+                inode: verified.socket_inode,
+            },
+        );
+        if stat_at(directory.as_raw_fd(), &name).is_ok() {
+            return Err(TransportError::SocketCleanupQuarantine);
+        }
+        Ok(())
+    }
+
     fn bind_secure_listener(
         directory_path: &Path,
         policy: SocketPolicy,
+    ) -> Result<SecureBunListener, TransportError> {
+        bind_secure_listener_inner(directory_path, policy, None)
+    }
+
+    fn bind_secure_listener_inner(
+        directory_path: &Path,
+        policy: SocketPolicy,
+        failure: Option<PostBindFailure>,
     ) -> Result<SecureBunListener, TransportError> {
         let directory = open_directory(directory_path)?;
         verify_directory(
@@ -493,58 +780,108 @@ mod platform {
             policy.directory_gid,
             AUTHORITY_DIRECTORY_BIRTH_MODE,
         )?;
-        let name = CString::new("authority.sock").expect("fixed socket name contains no NUL");
-        if stat_at(directory.as_raw_fd(), &name).is_ok() {
-            return Err(TransportError::SocketPolicy);
-        }
-
-        let proc_path = proc_fd_child_path(directory.as_raw_fd(), &name)?;
-        let listener = create_bound_socket(&proc_path)?;
-        let born = stat_at(directory.as_raw_fd(), &name)?;
-        if !is_socket(&born) {
-            return Err(TransportError::SocketPolicy);
-        }
-        let born_identity = identity(&born);
-        let created_node = match open_socket_node(directory.as_raw_fd(), &name) {
-            Ok(node) => node,
-            Err(error) => {
-                unlink_exact_socket(directory.as_raw_fd(), &name, born_identity);
-                return Err(error);
-            }
-        };
-        let held = fstat(created_node.as_raw_fd()).map_err(|_| TransportError::SocketPolicy)?;
-        if identity(&held).device != born_identity.device
-            || identity(&held).inode != born_identity.inode
+        let pending_name = CString::new("authority.sock.pending")
+            .expect("fixed pending socket name contains no NUL");
+        let published_name =
+            CString::new("authority.sock").expect("fixed socket name contains no NUL");
+        if stat_at(directory.as_raw_fd(), &pending_name).is_ok()
+            || stat_at(directory.as_raw_fd(), &published_name).is_ok()
         {
             return Err(TransportError::SocketPolicy);
         }
-        let lease = SocketLease {
-            directory,
-            _created_node: created_node,
-            name,
-            identity: born_identity,
-            policy,
-        };
 
+        let proc_path = proc_fd_child_path(directory.as_raw_fd(), &pending_name)?;
+        let listener = create_bound_socket(&proc_path)?;
+        if failure == Some(PostBindFailure::IdentityUnavailable) {
+            return Err(TransportError::SocketCleanupQuarantine);
+        }
+        let created_node = open_socket_node(directory.as_raw_fd(), &pending_name)
+            .map_err(|_| TransportError::SocketCleanupQuarantine)?;
+        let held =
+            fstat(created_node.as_raw_fd()).map_err(|_| TransportError::SocketCleanupQuarantine)?;
+        if !is_socket(&held) {
+            return Err(TransportError::SocketCleanupQuarantine);
+        }
+        let mut guard = ProvisionalSocketGuard {
+            directory: Some(directory),
+            created_node: Some(created_node),
+            name: pending_name,
+            identity: identity(&held),
+            armed: true,
+        };
+        if failure == Some(PostBindFailure::CrashAfterBind) {
+            guard.abandon_for_crash_test();
+            return Err(TransportError::SocketCleanupQuarantine);
+        }
+        fail_post_bind(failure, PostBindFailure::PendingStat)?;
+        let born = stat_at(guard.directory_fd(), &guard.name)?;
+        fail_post_bind(failure, PostBindFailure::PendingType)?;
+        if !is_socket(&born) {
+            return Err(TransportError::SocketPolicy);
+        }
+        fail_post_bind(failure, PostBindFailure::HeldIdentity)?;
+        if identity(&born).device != guard.identity.device
+            || identity(&born).inode != guard.identity.inode
+        {
+            return Err(TransportError::SocketPolicy);
+        }
+        fail_post_bind(failure, PostBindFailure::BirthMetadata)?;
         verify_socket_metadata(&born, policy)?;
-        clear_directory_setgid(lease.directory.as_raw_fd())?;
+
+        fail_post_bind(failure, PostBindFailure::ClearSetgid)?;
+        clear_directory_setgid(guard.directory_fd())?;
+        fail_post_bind(failure, PostBindFailure::SteadyDirectory)?;
         verify_directory(
-            lease.directory.as_raw_fd(),
+            guard.directory_fd(),
             policy.directory_uid,
             policy.directory_gid,
             AUTHORITY_DIRECTORY_STEADY_MODE,
         )?;
-        let steady = stat_at(lease.directory.as_raw_fd(), &lease.name)?;
-        verify_socket_metadata(&steady, policy)?;
-        if identity(&steady).device != lease.identity.device
-            || identity(&steady).inode != lease.identity.inode
+        fail_post_bind(failure, PostBindFailure::SteadyPendingStat)?;
+        let steady_pending = stat_at(guard.directory_fd(), &guard.name)?;
+        fail_post_bind(failure, PostBindFailure::SteadyMetadata)?;
+        verify_socket_metadata(&steady_pending, policy)?;
+        fail_post_bind(failure, PostBindFailure::SteadyIdentity)?;
+        if identity(&steady_pending).device != guard.identity.device
+            || identity(&steady_pending).inode != guard.identity.inode
         {
             return Err(TransportError::SocketPolicy);
         }
+
+        fail_post_bind(failure, PostBindFailure::Rename)?;
+        rename_noreplace(guard.directory_fd(), &guard.name, &published_name)?;
+        guard.published(published_name);
+        if failure == Some(PostBindFailure::CrashAfterRename) {
+            guard.abandon_for_crash_test();
+            return Err(TransportError::SocketCleanupQuarantine);
+        }
+        fail_post_bind(failure, PostBindFailure::PublishedStat)?;
+        let published = stat_at(guard.directory_fd(), &guard.name)?;
+        fail_post_bind(failure, PostBindFailure::PublishedMetadata)?;
+        verify_socket_metadata(&published, policy)?;
+        fail_post_bind(failure, PostBindFailure::PublishedIdentity)?;
+        if identity(&published).device != guard.identity.device
+            || identity(&published).inode != guard.identity.inode
+        {
+            return Err(TransportError::SocketPolicy);
+        }
+        fail_post_bind(failure, PostBindFailure::Cloexec)?;
         assert_cloexec(listener.as_raw_fd())?;
+        fail_post_bind(failure, PostBindFailure::Listen)?;
         start_listening(listener.as_raw_fd())?;
 
+        let lease = guard.into_lease(policy);
         Ok(SecureBunListener { listener, lease })
+    }
+
+    fn fail_post_bind(
+        selected: Option<PostBindFailure>,
+        current: PostBindFailure,
+    ) -> Result<(), TransportError> {
+        if selected == Some(current) {
+            return Err(TransportError::SocketPolicy);
+        }
+        Ok(())
     }
 
     fn unlink_exact_socket(directory: RawFd, name: &CStr, expected: FileIdentity) {
@@ -609,8 +946,8 @@ mod platform {
     }
 
     fn validate_canonical_json(bytes: &[u8]) -> Result<(), TransportError> {
-        let canonical = canonicalize_v3_bytes_for_testing(bytes)
-            .map_err(|_| TransportError::InvalidCanonicalJson)?;
+        let canonical =
+            canonicalize_v3_bytes(bytes).map_err(|_| TransportError::InvalidCanonicalJson)?;
         if canonical != bytes {
             return Err(TransportError::InvalidCanonicalJson);
         }
@@ -622,11 +959,17 @@ mod platform {
         Ok(())
     }
 
-    fn extract_request_id(bytes: &[u8]) -> Result<u64, TransportError> {
+    struct ProtocolMetadata {
+        request_id: u64,
+        operation: String,
+        authority_session_id: String,
+    }
+
+    fn extract_protocol_metadata(bytes: &[u8]) -> Result<ProtocolMetadata, TransportError> {
         let value: Value = serde_json::from_slice(bytes).map_err(|_| TransportError::RequestId)?;
-        let request_id = value
-            .as_object()
-            .and_then(|object| object.get("requestId"))
+        let object = value.as_object().ok_or(TransportError::RequestId)?;
+        let request_id = object
+            .get("requestId")
             .and_then(Value::as_str)
             .ok_or(TransportError::RequestId)?;
         if request_id.is_empty()
@@ -635,11 +978,26 @@ mod platform {
         {
             return Err(TransportError::RequestId);
         }
-        request_id
+        let request_id = request_id
             .parse::<u64>()
             .ok()
             .filter(|value| *value > 0)
-            .ok_or(TransportError::RequestId)
+            .ok_or(TransportError::RequestId)?;
+        let operation = object
+            .get("operation")
+            .and_then(Value::as_str)
+            .ok_or(TransportError::AuthenticationState)?
+            .to_owned();
+        let authority_session_id = object
+            .get("authoritySessionId")
+            .and_then(Value::as_str)
+            .ok_or(TransportError::AuthenticationState)?
+            .to_owned();
+        Ok(ProtocolMetadata {
+            request_id,
+            operation,
+            authority_session_id,
+        })
     }
 
     fn frame_limit(class: V3CapClass) -> Result<usize, TransportError> {
@@ -991,9 +1349,8 @@ mod platform {
         unsafe { libc::getegid() }
     }
 
-    fn enumerate_descriptors() -> Result<Vec<RawFd>, TransportError> {
-        let path = CString::new("/proc/self/fd").expect("fixed proc path contains no NUL");
-        // O_NOFOLLOW prevents a substituted proc path from becoming an enumeration source.
+    fn require_single_thread() -> Result<(), TransportError> {
+        let path = c"/proc/self/task";
         let descriptor = unsafe {
             libc::open(
                 path.as_ptr(),
@@ -1004,10 +1361,94 @@ mod platform {
             return Err(TransportError::ProcessHardening);
         }
         let directory = unsafe { OwnedFd::from_raw_fd(descriptor) };
+        let mut task_count = 0_usize;
+        let mut buffer = [0_u8; 4096];
+        loop {
+            let count = unsafe {
+                libc::syscall(
+                    libc::SYS_getdents64,
+                    directory.as_raw_fd(),
+                    buffer.as_mut_ptr(),
+                    buffer.len(),
+                )
+            };
+            if count < 0 {
+                return Err(TransportError::ProcessHardening);
+            }
+            if count == 0 {
+                break;
+            }
+            let count = usize::try_from(count).map_err(|_| TransportError::ProcessHardening)?;
+            if count > buffer.len() {
+                return Err(TransportError::ProcessHardening);
+            }
+            let mut offset = 0_usize;
+            while offset < count {
+                const DIRENT_NAME_OFFSET: usize = 19;
+                if offset + DIRENT_NAME_OFFSET > count {
+                    return Err(TransportError::ProcessHardening);
+                }
+                let record_length =
+                    u16::from_ne_bytes([buffer[offset + 16], buffer[offset + 17]]) as usize;
+                if record_length < DIRENT_NAME_OFFSET || offset + record_length > count {
+                    return Err(TransportError::ProcessHardening);
+                }
+                let name = &buffer[offset + DIRENT_NAME_OFFSET..offset + record_length];
+                let nul = name
+                    .iter()
+                    .position(|byte| *byte == 0)
+                    .ok_or(TransportError::ProcessHardening)?;
+                let name = &name[..nul];
+                if name != b"." && name != b".." {
+                    if name.is_empty() || !name.iter().all(u8::is_ascii_digit) {
+                        return Err(TransportError::ProcessHardening);
+                    }
+                    task_count = task_count
+                        .checked_add(1)
+                        .ok_or(TransportError::ProcessHardening)?;
+                    if task_count > 1 {
+                        return Err(TransportError::MultithreadedProcess);
+                    }
+                }
+                offset += record_length;
+            }
+        }
+        if task_count != 1 {
+            return Err(TransportError::MultithreadedProcess);
+        }
+        Ok(())
+    }
+
+    fn enumerate_descriptors() -> Result<Vec<RawFd>, TransportError> {
+        let entries = enumerate_proc_numbers("/proc/self/fd", Some(-1), 4096)?;
+        entries
+            .into_iter()
+            .map(|entry| RawFd::try_from(entry).map_err(|_| TransportError::ProcessHardening))
+            .collect()
+    }
+
+    fn enumerate_proc_numbers(
+        path: &str,
+        exclude_directory_fd: Option<RawFd>,
+        maximum_entries: usize,
+    ) -> Result<Vec<u64>, TransportError> {
+        let path = CString::new(path).map_err(|_| TransportError::ProcessHardening)?;
+        // Rejecting a final symlink prevents the descriptor scan from leaving the kernel proc directory.
+        let descriptor = unsafe {
+            libc::open(
+                path.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            )
+        };
+        if descriptor < 0 {
+            return Err(TransportError::ProcessHardening);
+        }
+        let directory = unsafe { OwnedFd::from_raw_fd(descriptor) };
+        let excluded = exclude_directory_fd.map(|_| directory.as_raw_fd() as u64);
         let mut found = BTreeSet::new();
         let mut buffer = [0_u8; 4096];
         loop {
-            // getdents64 is used so the enumeration descriptor itself is known and excluded exactly.
+            // A fixed buffer bounds each getdents64 read and every record is length-checked.
             let count = unsafe {
                 libc::syscall(
                     libc::SYS_getdents64,
@@ -1047,9 +1488,12 @@ mod platform {
                     && name != ".."
                 {
                     let parsed = name
-                        .parse::<RawFd>()
+                        .parse::<u64>()
                         .map_err(|_| TransportError::ProcessHardening)?;
-                    if parsed != directory.as_raw_fd() && !found.insert(parsed) {
+                    if Some(parsed) != excluded && !found.insert(parsed) {
+                        return Err(TransportError::ProcessHardening);
+                    }
+                    if found.len() > maximum_entries {
                         return Err(TransportError::ProcessHardening);
                     }
                 }
@@ -1134,6 +1578,34 @@ mod platform {
             return Err(TransportError::SocketPolicy);
         }
         Ok(())
+    }
+
+    fn socket_accepts_connections(directory: RawFd, name: &CStr) -> Result<bool, TransportError> {
+        let path = proc_fd_child_path(directory, name)?;
+        let descriptor = unsafe {
+            libc::socket(
+                libc::AF_UNIX,
+                libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+                0,
+            )
+        };
+        if descriptor < 0 {
+            return Err(TransportError::Io);
+        }
+        let socket = unsafe { OwnedFd::from_raw_fd(descriptor) };
+        assert_cloexec(socket.as_raw_fd())?;
+        let address = socket_address(&path)?;
+        let length = socket_address_length(&path)?;
+        let result =
+            unsafe { libc::connect(socket.as_raw_fd(), (&raw const address).cast(), length) };
+        if result == 0 {
+            return Ok(true);
+        }
+        match io::Error::last_os_error().raw_os_error() {
+            Some(libc::ECONNREFUSED) => Ok(false),
+            Some(libc::EINPROGRESS | libc::EAGAIN | libc::EALREADY) => Ok(true),
+            _ => Err(TransportError::SocketPolicy),
+        }
     }
 
     fn connect_stream(path: &CString) -> Result<UnixStream, TransportError> {
@@ -1224,6 +1696,27 @@ mod platform {
         Ok(metadata)
     }
 
+    fn rename_noreplace(
+        directory: RawFd,
+        source: &CStr,
+        destination: &CStr,
+    ) -> Result<(), TransportError> {
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                directory,
+                source.as_ptr(),
+                directory,
+                destination.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if result != 0 {
+            return Err(TransportError::SocketPolicy);
+        }
+        Ok(())
+    }
+
     fn unlink_at(directory: RawFd, name: &CStr) -> Result<(), TransportError> {
         if unsafe { libc::unlinkat(directory, name.as_ptr(), 0) } != 0 {
             return Err(TransportError::SocketPolicy);
@@ -1310,7 +1803,7 @@ mod platform {
     #[cfg(test)]
     mod tests {
         use std::fs::{File, Permissions};
-        use std::io::Write;
+        use std::io::{Read, Write};
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink};
         use std::os::unix::net::{UnixStream, UnixStream as TestUnixStream};
@@ -1326,6 +1819,7 @@ mod platform {
         use crate::aimock_v3::{
             V3Schema, canonicalize_v3_value_for_testing, parse_v3_artifact_for_parity,
         };
+        use crate::aimock_v3_transport::HardenedProcess;
 
         #[test]
         fn fragmentation_coalescing_and_sendmsg_writer_preserve_frames() {
@@ -1426,73 +1920,214 @@ mod platform {
         fn request_ids_are_exact_per_fresh_authenticated_session() {
             let parser_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let (receiver, mut sender) = TestUnixStream::pair().expect("socketpair");
-            let mut session = test_transport(receiver, Duration::from_secs(1)).into_authenticated();
-            let first = inspect_request("1");
+            let mut session = test_transport(receiver, Duration::from_secs(1))
+                .into_authenticated(verified_transport_session_for_test());
+            let first = close_client_request("1", &session_id('1'));
             sender.write_all(&framed(&first)).expect("request one");
             let calls = Arc::clone(&parser_calls);
             session
                 .receive_request(V3CapClass::Operation64, move |bytes| {
                     calls.fetch_add(1, Ordering::SeqCst);
-                    parse_v3_artifact_for_parity(bytes, V3Schema::InspectRequest)
+                    parse_v3_artifact_for_parity(bytes, V3Schema::CloseClientRequest)
                 })
                 .expect("request one accepted");
+            let response = close_client_response("1", &session_id('1'));
+            session
+                .send_response(V3CapClass::Operation64, &response, |bytes| {
+                    parse_v3_artifact_for_parity(bytes, V3Schema::CloseClientResponse)
+                })
+                .expect("request one response");
+            assert_eq!(read_frame_from_peer(&mut sender), response);
+
             sender.write_all(&framed(&first)).expect("request replay");
             let calls = Arc::clone(&parser_calls);
             assert_eq!(
                 session.receive_request(V3CapClass::Operation64, move |bytes| {
                     calls.fetch_add(1, Ordering::SeqCst);
-                    parse_v3_artifact_for_parity(bytes, V3Schema::InspectRequest)
+                    parse_v3_artifact_for_parity(bytes, V3Schema::CloseClientRequest)
                 }),
                 Err(TransportError::RequestSequence)
             );
             assert_eq!(parser_calls.load(Ordering::SeqCst), 1);
+            assert_closed_without_response(&mut sender);
+            assert_eq!(
+                session.send_response(V3CapClass::Operation64, &response, unreachable_parser),
+                Err(TransportError::ConnectionClosed)
+            );
+            assert_eq!(
+                session.receive_request(V3CapClass::Operation64, unreachable_parser),
+                Err(TransportError::ConnectionClosed)
+            );
 
             for rejected in ["2", "18446744073709551616", "0", "01"] {
                 let (receiver, mut sender) = TestUnixStream::pair().expect("fresh socketpair");
-                let mut fresh =
-                    test_transport(receiver, Duration::from_secs(1)).into_authenticated();
+                let mut fresh = test_transport(receiver, Duration::from_secs(1))
+                    .into_authenticated(verified_transport_session_for_test());
                 sender
-                    .write_all(&framed(&inspect_request(rejected)))
+                    .write_all(&framed(&close_client_request(rejected, &session_id('2'))))
                     .expect("rejected request");
                 let called = AtomicBool::new(false);
                 let result = fresh.receive_request(V3CapClass::Operation64, |bytes| {
                     called.store(true, Ordering::SeqCst);
-                    parse_v3_artifact_for_parity(bytes, V3Schema::InspectRequest)
+                    parse_v3_artifact_for_parity(bytes, V3Schema::CloseClientRequest)
                 });
                 assert!(matches!(
                     result,
                     Err(TransportError::RequestId | TransportError::RequestSequence)
                 ));
                 assert!(!called.load(Ordering::SeqCst));
+                assert_eq!(
+                    fresh.receive_request(V3CapClass::Operation64, unreachable_parser),
+                    Err(TransportError::ConnectionClosed)
+                );
             }
 
             let (receiver, mut sender) = TestUnixStream::pair().expect("overflow socketpair");
-            let mut overflow =
-                test_transport(receiver, Duration::from_secs(1)).into_authenticated();
+            let mut overflow = test_transport(receiver, Duration::from_secs(1))
+                .into_authenticated(verified_transport_session_for_test());
             overflow.next_request_id = u64::MAX;
             sender
-                .write_all(&framed(&inspect_request(&u64::MAX.to_string())))
+                .write_all(&framed(&close_client_request(
+                    &u64::MAX.to_string(),
+                    &session_id('3'),
+                )))
                 .expect("overflow request");
             let called = AtomicBool::new(false);
             assert_eq!(
                 overflow.receive_request(V3CapClass::Operation64, |bytes| {
                     called.store(true, Ordering::SeqCst);
-                    parse_v3_artifact_for_parity(bytes, V3Schema::InspectRequest)
+                    parse_v3_artifact_for_parity(bytes, V3Schema::CloseClientRequest)
                 }),
                 Err(TransportError::RequestSequence)
             );
             assert!(!called.load(Ordering::SeqCst));
 
             let (receiver, mut sender) = TestUnixStream::pair().expect("reset socketpair");
-            let mut reset = test_transport(receiver, Duration::from_secs(1)).into_authenticated();
+            let mut reset = test_transport(receiver, Duration::from_secs(1))
+                .into_authenticated(verified_transport_session_for_test());
             sender
-                .write_all(&framed(&inspect_request("1")))
+                .write_all(&framed(&close_client_request("1", &session_id('4'))))
                 .expect("fresh request one");
             reset
                 .receive_request(V3CapClass::Operation64, |bytes| {
-                    parse_v3_artifact_for_parity(bytes, V3Schema::InspectRequest)
+                    parse_v3_artifact_for_parity(bytes, V3Schema::CloseClientRequest)
                 })
                 .expect("fresh session resets to one");
+        }
+
+        #[test]
+        fn pending_request_and_response_binding_violations_close_permanently() {
+            let response = close_client_response("1", &session_id('a'));
+
+            let (receiver, mut peer) = TestUnixStream::pair().expect("unsolicited socketpair");
+            let mut unsolicited = test_transport(receiver, Duration::from_secs(1))
+                .into_authenticated(verified_transport_session_for_test());
+            assert_eq!(
+                unsolicited.send_response(V3CapClass::Operation64, &response, |bytes| {
+                    parse_v3_artifact_for_parity(bytes, V3Schema::CloseClientResponse)
+                }),
+                Err(TransportError::AuthenticationState)
+            );
+            assert_closed_without_response(&mut peer);
+            assert_eq!(
+                unsolicited.receive_request(V3CapClass::Operation64, unreachable_parser),
+                Err(TransportError::ConnectionClosed)
+            );
+
+            let (receiver, mut peer) = TestUnixStream::pair().expect("pending socketpair");
+            let mut pending = test_transport(receiver, Duration::from_secs(1))
+                .into_authenticated(verified_transport_session_for_test());
+            peer.write_all(&framed(&close_client_request("1", &session_id('a'))))
+                .expect("pending request one");
+            pending
+                .receive_request(V3CapClass::Operation64, |bytes| {
+                    parse_v3_artifact_for_parity(bytes, V3Schema::CloseClientRequest)
+                })
+                .expect("pending request accepted");
+            peer.write_all(&framed(&close_client_request("2", &session_id('a'))))
+                .expect("pending request two");
+            assert_eq!(
+                pending.receive_request(V3CapClass::Operation64, unreachable_parser),
+                Err(TransportError::AuthenticationState)
+            );
+            assert_closed_without_response(&mut peer);
+            assert_eq!(
+                pending.send_response(V3CapClass::Operation64, &response, unreachable_parser),
+                Err(TransportError::ConnectionClosed)
+            );
+
+            for mismatch in ["request", "session", "operation"] {
+                let (receiver, mut peer) = TestUnixStream::pair().expect("mismatch socketpair");
+                let mut session = test_transport(receiver, Duration::from_secs(1))
+                    .into_authenticated(verified_transport_session_for_test());
+                let request = if mismatch == "operation" {
+                    inspect_request("1")
+                } else {
+                    close_client_request("1", &session_id('a'))
+                };
+                let request_schema = if mismatch == "operation" {
+                    V3Schema::InspectRequest
+                } else {
+                    V3Schema::CloseClientRequest
+                };
+                peer.write_all(&framed(&request)).expect("mismatch request");
+                session
+                    .receive_request(V3CapClass::Operation64, |bytes| {
+                        parse_v3_artifact_for_parity(bytes, request_schema)
+                    })
+                    .expect("mismatch request accepted");
+                let candidate = match mismatch {
+                    "request" => close_client_response("2", &session_id('a')),
+                    "session" => close_client_response("1", &session_id('b')),
+                    "operation" => close_client_response("1", &session_id('0')),
+                    _ => unreachable!(),
+                };
+                assert_eq!(
+                    session.send_response(V3CapClass::Operation64, &candidate, |bytes| {
+                        parse_v3_artifact_for_parity(bytes, V3Schema::CloseClientResponse)
+                    }),
+                    Err(TransportError::ResponseBinding)
+                );
+                assert_closed_without_response(&mut peer);
+                assert_eq!(
+                    session.receive_request(V3CapClass::Operation64, unreachable_parser),
+                    Err(TransportError::ConnectionClosed)
+                );
+            }
+        }
+
+        #[test]
+        fn one_bound_response_clears_pending_once_and_allows_next_sequence() {
+            let (receiver, mut peer) = TestUnixStream::pair().expect("response socketpair");
+            let mut session = test_transport(receiver, Duration::from_secs(1))
+                .into_authenticated(verified_transport_session_for_test());
+            for request_id in ["1", "2"] {
+                let request = close_client_request(request_id, &session_id('c'));
+                peer.write_all(&framed(&request))
+                    .expect("sequenced request");
+                session
+                    .receive_request(V3CapClass::Operation64, |bytes| {
+                        parse_v3_artifact_for_parity(bytes, V3Schema::CloseClientRequest)
+                    })
+                    .expect("sequenced request accepted");
+                let response = close_client_response(request_id, &session_id('c'));
+                session
+                    .send_response(V3CapClass::Operation64, &response, |bytes| {
+                        parse_v3_artifact_for_parity(bytes, V3Schema::CloseClientResponse)
+                    })
+                    .expect("bound response");
+            }
+            let duplicate = close_client_response("2", &session_id('c'));
+            assert_eq!(
+                session.send_response(V3CapClass::Operation64, &duplicate, |bytes| {
+                    parse_v3_artifact_for_parity(bytes, V3Schema::CloseClientResponse)
+                }),
+                Err(TransportError::AuthenticationState)
+            );
+            assert_eq!(
+                session.receive_request(V3CapClass::Operation64, unreachable_parser),
+                Err(TransportError::ConnectionClosed)
+            );
         }
 
         #[test]
@@ -1505,7 +2140,8 @@ mod platform {
                 .insert("unknown".to_owned(), json!(true));
             let unknown = canonicalize_v3_value_for_testing(&value);
             let (receiver, mut sender) = TestUnixStream::pair().expect("socketpair");
-            let mut session = test_transport(receiver, Duration::from_secs(1)).into_authenticated();
+            let mut session = test_transport(receiver, Duration::from_secs(1))
+                .into_authenticated(verified_transport_session_for_test());
             sender
                 .write_all(&framed(&unknown))
                 .expect("unknown request");
@@ -1517,6 +2153,12 @@ mod platform {
             });
             assert_eq!(parsed, Err(TransportError::ExactParserRejected));
             assert!(!effect.load(Ordering::SeqCst));
+            assert_closed_without_response(&mut sender);
+            let response = close_client_response("1", &session_id('0'));
+            assert_eq!(
+                session.send_response(V3CapClass::Operation64, &response, unreachable_parser),
+                Err(TransportError::ConnectionClosed)
+            );
         }
 
         #[test]
@@ -1524,19 +2166,22 @@ mod platform {
             let frame = framed(&inspect_request("1"));
 
             let (receiver, sender) = TestUnixStream::pair().expect("rights socketpair");
-            let mut session = test_transport(receiver, Duration::from_secs(1)).into_authenticated();
+            let mut session = test_transport(receiver, Duration::from_secs(1))
+                .into_authenticated(verified_transport_session_for_test());
             let file = File::open("/dev/null").expect("rights file");
             send_rights(&sender, &frame, &[file.as_raw_fd()]);
             assert_parser_not_called_for_ancillary(&mut session);
 
             let (receiver, sender) = TestUnixStream::pair().expect("credentials socketpair");
             set_passcred(receiver.as_raw_fd());
-            let mut session = test_transport(receiver, Duration::from_secs(1)).into_authenticated();
+            let mut session = test_transport(receiver, Duration::from_secs(1))
+                .into_authenticated(verified_transport_session_for_test());
             send_credentials(&sender, &frame);
             assert_parser_not_called_for_ancillary(&mut session);
 
             let (receiver, sender) = TestUnixStream::pair().expect("truncation socketpair");
-            let mut session = test_transport(receiver, Duration::from_secs(1)).into_authenticated();
+            let mut session = test_transport(receiver, Duration::from_secs(1))
+                .into_authenticated(verified_transport_session_for_test());
             let files: Vec<File> = (0..200)
                 .map(|_| File::open("/dev/null").expect("truncation file"))
                 .collect();
@@ -1651,6 +2296,30 @@ mod platform {
             std::fs::remove_file(fifo_path).expect("remove fifo");
             std::fs::remove_file(regular_path).expect("remove regular file");
             std::fs::remove_dir(root).expect("remove diagnostic matrix directory");
+        }
+
+        #[test]
+        fn hardened_process_channel_capabilities_are_one_shot() {
+            let mut hardened = HardenedProcess {
+                runner_channel_available: true,
+                bun_listener_available: true,
+                stale_cleanup_available: true,
+            };
+            assert_eq!(hardened.consume_runner_channel(), Ok(()));
+            assert_eq!(
+                hardened.consume_runner_channel(),
+                Err(TransportError::CapabilityConsumed)
+            );
+            assert_eq!(hardened.consume_bun_listener(), Ok(()));
+            assert_eq!(
+                hardened.consume_bun_listener(),
+                Err(TransportError::CapabilityConsumed)
+            );
+            assert_eq!(hardened.consume_stale_cleanup(), Ok(()));
+            assert_eq!(
+                hardened.consume_stale_cleanup(),
+                Err(TransportError::CapabilityConsumed)
+            );
         }
 
         #[test]
@@ -1771,7 +2440,9 @@ mod platform {
                 "sidecar" => {
                     set_umask_for_test(0);
                     set_ids_for_test(SIDECAR_UID, SIDECAR_GID);
-                    super::harden_process_entry().expect("sidecar hardening");
+                    set_dumpable_zero().expect("sidecar dumpability");
+                    set_core_limit_zero().expect("sidecar core limit");
+                    set_permanent_umask();
                     let listener = bind_secure_listener(&directory, SocketPolicy::PRODUCTION)
                         .expect("secure production-policy bind");
                     println!("SOCKET_READY");
@@ -1789,7 +2460,7 @@ mod platform {
                     set_umask_for_test(0);
                     let result = bind_secure_listener(&directory, current_policy());
                     assert!(matches!(result, Err(TransportError::SocketPolicy)));
-                    assert!(!directory.join("authority.sock").exists());
+                    assert_no_socket_nodes(&directory);
                 }
                 "replacement" => {
                     set_umask_for_test(SIDECAR_UMASK);
@@ -1808,6 +2479,110 @@ mod platform {
                     );
                     std::fs::remove_file(socket).expect("remove replacement");
                     std::fs::remove_file(original).expect("remove created socket");
+                }
+                "failure-edges" => {
+                    set_umask_for_test(SIDECAR_UMASK);
+                    let policy = current_policy();
+                    for failure in [
+                        PostBindFailure::PendingStat,
+                        PostBindFailure::PendingType,
+                        PostBindFailure::HeldIdentity,
+                        PostBindFailure::BirthMetadata,
+                        PostBindFailure::ClearSetgid,
+                        PostBindFailure::SteadyDirectory,
+                        PostBindFailure::SteadyPendingStat,
+                        PostBindFailure::SteadyMetadata,
+                        PostBindFailure::SteadyIdentity,
+                        PostBindFailure::Rename,
+                        PostBindFailure::PublishedStat,
+                        PostBindFailure::PublishedMetadata,
+                        PostBindFailure::PublishedIdentity,
+                        PostBindFailure::Cloexec,
+                        PostBindFailure::Listen,
+                    ] {
+                        std::fs::set_permissions(
+                            &directory,
+                            Permissions::from_mode(AUTHORITY_DIRECTORY_BIRTH_MODE),
+                        )
+                        .expect("reset birth mode");
+                        assert!(
+                            bind_secure_listener_inner(&directory, policy, Some(failure)).is_err()
+                        );
+                        assert_no_socket_nodes(&directory);
+                    }
+                }
+                "stale-cleanup" => {
+                    set_umask_for_test(SIDECAR_UMASK);
+                    let policy = current_policy();
+                    for failure in [
+                        PostBindFailure::IdentityUnavailable,
+                        PostBindFailure::CrashAfterBind,
+                    ] {
+                        std::fs::set_permissions(
+                            &directory,
+                            Permissions::from_mode(AUTHORITY_DIRECTORY_BIRTH_MODE),
+                        )
+                        .expect("reset birth mode");
+                        assert!(matches!(
+                            bind_secure_listener_inner(&directory, policy, Some(failure)),
+                            Err(TransportError::SocketCleanupQuarantine)
+                        ));
+                        let token =
+                            stale_socket_token_for_test(&directory, StaleSocketName::Pending);
+                        cleanup_verified_stale_socket(&directory, policy, token)
+                            .expect("clean pending crash residue");
+                        assert_no_socket_nodes(&directory);
+                    }
+
+                    std::fs::set_permissions(
+                        &directory,
+                        Permissions::from_mode(AUTHORITY_DIRECTORY_BIRTH_MODE),
+                    )
+                    .expect("reset birth mode");
+                    assert!(matches!(
+                        bind_secure_listener_inner(
+                            &directory,
+                            policy,
+                            Some(PostBindFailure::CrashAfterRename),
+                        ),
+                        Err(TransportError::SocketCleanupQuarantine)
+                    ));
+                    let token = stale_socket_token_for_test(&directory, StaleSocketName::Authority);
+                    cleanup_verified_stale_socket(&directory, policy, token)
+                        .expect("clean published crash residue");
+                    assert_no_socket_nodes(&directory);
+
+                    std::fs::set_permissions(
+                        &directory,
+                        Permissions::from_mode(AUTHORITY_DIRECTORY_BIRTH_MODE),
+                    )
+                    .expect("rearm next start");
+                    let listener = bind_secure_listener(&directory, policy)
+                        .expect("next start after verified cleanup");
+                    let live_token =
+                        stale_socket_token_for_test(&directory, StaleSocketName::Authority);
+                    assert_eq!(
+                        cleanup_verified_stale_socket(&directory, policy, live_token),
+                        Err(TransportError::SocketPolicy)
+                    );
+                    assert!(directory.join("authority.sock").exists());
+
+                    let replacement_token =
+                        stale_socket_token_for_test(&directory, StaleSocketName::Authority);
+                    let original = directory.join("created.sock");
+                    let published = directory.join("authority.sock");
+                    std::fs::rename(&published, &original).expect("move original socket");
+                    let replacement = UnixListener::bind(&published).expect("bind replacement");
+                    assert_eq!(
+                        cleanup_verified_stale_socket(&directory, policy, replacement_token),
+                        Err(TransportError::SocketPolicy)
+                    );
+                    assert!(published.exists());
+                    drop(listener);
+                    assert!(published.exists());
+                    drop(replacement);
+                    std::fs::remove_file(published).expect("remove replacement socket");
+                    std::fs::remove_file(original).expect("remove original socket");
                 }
                 other => panic!("unknown secure socket helper role {other}"),
             }
@@ -1834,7 +2609,7 @@ mod platform {
 
             let mut sidecar = secure_socket_command("sidecar", &directory)
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
+                .stderr(Stdio::inherit())
                 .spawn()
                 .expect("spawn sidecar helper");
             wait_for_socket_birth(&mut sidecar, &directory);
@@ -1886,7 +2661,12 @@ mod platform {
             let _guard = socket_exec_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for role in ["birth-negative", "replacement"] {
+            for role in [
+                "birth-negative",
+                "replacement",
+                "failure-edges",
+                "stale-cleanup",
+            ] {
                 let root = temporary_directory(role);
                 std::fs::set_permissions(
                     &root,
@@ -1905,6 +2685,27 @@ mod platform {
             }
         }
 
+        fn read_frame_from_peer(peer: &mut UnixStream) -> Vec<u8> {
+            let mut prefix = [0_u8; FRAME_PREFIX_BYTES];
+            peer.read_exact(&mut prefix).expect("response prefix");
+            let mut payload = vec![0_u8; u64::from_be_bytes(prefix) as usize];
+            peer.read_exact(&mut payload).expect("response payload");
+            payload
+        }
+
+        fn assert_closed_without_response(peer: &mut UnixStream) {
+            let mut byte = [0_u8; 1];
+            assert_eq!(peer.read(&mut byte).expect("closed peer read"), 0);
+        }
+
+        fn unreachable_parser(_: &[u8]) -> Result<Value, WireError> {
+            unreachable!("closed sessions never invoke parsers")
+        }
+
+        fn verified_transport_session_for_test() -> VerifiedTransportSession {
+            VerifiedTransportSession { _private: () }
+        }
+
         fn test_transport(stream: UnixStream, timeout: Duration) -> UnixFrameTransport {
             let mut transport = UnixFrameTransport::from_stream(stream).expect("test transport");
             transport.read_deadline = ProgressDeadline::new(timeout);
@@ -1915,6 +2716,36 @@ mod platform {
             let mut frame = (payload.len() as u64).to_be_bytes().to_vec();
             frame.extend_from_slice(payload);
             frame
+        }
+
+        fn session_id(byte: char) -> String {
+            byte.to_string().repeat(64)
+        }
+
+        fn close_client_request(request_id: &str, authority_session_id: &str) -> Vec<u8> {
+            let digest = "0".repeat(64);
+            canonicalize_v3_value_for_testing(&json!({
+                "schemaVersion":"chaos.aimock-close-client/v1",
+                "operation":"CloseClient",
+                "requestId":request_id,
+                "authoritySessionId":authority_session_id,
+                "receiverEnrollmentDigest":digest,
+                "processActivationDigest":digest,
+                "freshnessHeadDigest":digest,
+                "admissionHeadDigest":digest,
+                "volumeEnrollmentHeadDigest":digest,
+                "closeReason":"ClientRequested"
+            }))
+        }
+
+        fn close_client_response(request_id: &str, authority_session_id: &str) -> Vec<u8> {
+            canonicalize_v3_value_for_testing(&json!({
+                "schemaVersion":"chaos.aimock-close-client-response/v1",
+                "operation":"CloseClient",
+                "requestId":request_id,
+                "authoritySessionId":authority_session_id,
+                "result":{"tag":"CloseClientAcknowledged","closed":true}
+            }))
         }
 
         fn inspect_request(request_id: &str) -> Vec<u8> {
@@ -2066,6 +2897,32 @@ mod platform {
                     return child.wait().expect("wait timed-out child");
                 }
                 thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        fn assert_no_socket_nodes(directory: &Path) {
+            assert!(!directory.join("authority.sock.pending").exists());
+            assert!(!directory.join("authority.sock").exists());
+        }
+
+        fn stale_socket_token_for_test(
+            directory: &Path,
+            name: StaleSocketName,
+        ) -> VerifiedStaleSocketCleanup {
+            let directory_metadata =
+                std::fs::metadata(directory).expect("stale directory metadata");
+            let socket_name = match name {
+                StaleSocketName::Pending => "authority.sock.pending",
+                StaleSocketName::Authority => "authority.sock",
+            };
+            let socket_metadata = std::fs::symlink_metadata(directory.join(socket_name))
+                .expect("stale socket metadata");
+            VerifiedStaleSocketCleanup {
+                directory_device: directory_metadata.dev(),
+                directory_inode: directory_metadata.ino(),
+                socket_device: socket_metadata.dev(),
+                socket_inode: socket_metadata.ino(),
+                name,
             }
         }
 

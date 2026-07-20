@@ -90,10 +90,14 @@ const HEAD_DOMAIN: &[u8] = b"cortexkit-chaos-native-store-head/v3\0";
 pub fn canonicalize_v3_value_for_testing(value: &Value) -> Vec<u8> {
     canonical_value(value).into_bytes()
 }
-pub fn canonicalize_v3_bytes_for_testing(bytes: &[u8]) -> Result<Vec<u8>, WireError> {
+pub(crate) fn canonicalize_v3_bytes(bytes: &[u8]) -> Result<Vec<u8>, WireError> {
     let value: Value =
         serde_json::from_slice(bytes).map_err(|source| error(format!("invalid JSON: {source}")))?;
     Ok(canonical_value(&value).into_bytes())
+}
+
+pub fn canonicalize_v3_bytes_for_testing(bytes: &[u8]) -> Result<Vec<u8>, WireError> {
+    canonicalize_v3_bytes(bytes)
 }
 
 fn error(message: impl Into<String>) -> WireError {
