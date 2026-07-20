@@ -1,0 +1,1354 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.aimock-safe-prefix-recovery-completed/v1",
+  "title": "chaos.aimock-safe-prefix-recovery-completed/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "tag",
+    "campaignId",
+    "pvcUid",
+    "volumeHandle",
+    "volumeGeneration",
+    "volumeEnrollmentHeadDigest",
+    "oldReceiverEnrollmentDigest",
+    "oldProcessActivationDigest",
+    "newReceiverEnrollmentDigest",
+    "newProcessActivationDigest",
+    "priorAuthorityReceipt",
+    "finalEpisodesHead",
+    "finalCommandsHead",
+    "finalAuditReceipt",
+    "recoveryPlanReceipt",
+    "orderedRepairCompletionVectorDigest",
+    "orderedRepairCompletionCount",
+    "immutableBundlesInventoryReceipt",
+    "ingressBodiesInventoryReceipt",
+    "handlerClosuresInventoryReceipt",
+    "episodeBoundariesInventoryReceipt",
+    "authorityPrerequisiteVector",
+    "terminalSummary",
+    "handlerSummary",
+    "episodeBoundarySummary",
+    "pendingRepairCount",
+    "noPendingRepairs"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "chaos.aimock-safe-prefix-recovery-completed/v1"
+    },
+    "tag": {
+      "const": "SafePrefixRecoveryCompleted"
+    },
+    "campaignId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "pvcUid": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "volumeHandle": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "volumeGeneration": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*$",
+      "minLength": 1,
+      "maxLength": 20
+    },
+    "volumeEnrollmentHeadDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "oldReceiverEnrollmentDigest": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "oldProcessActivationDigest": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "newReceiverEnrollmentDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "newProcessActivationDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "priorAuthorityReceipt": {
+      "$ref": "#/$defs/StoreAppendReceipt"
+    },
+    "finalEpisodesHead": {
+      "$ref": "#/$defs/JournalHeadBinding"
+    },
+    "finalCommandsHead": {
+      "$ref": "#/$defs/JournalHeadBinding"
+    },
+    "finalAuditReceipt": {
+      "$ref": "#/$defs/StoreAppendReceipt"
+    },
+    "recoveryPlanReceipt": {
+      "$ref": "#/$defs/StoreAppendReceipt"
+    },
+    "orderedRepairCompletionVectorDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "orderedRepairCompletionCount": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "minLength": 1,
+      "maxLength": 20
+    },
+    "immutableBundlesInventoryReceipt": {
+      "$ref": "#/$defs/StoreAppendReceipt"
+    },
+    "ingressBodiesInventoryReceipt": {
+      "$ref": "#/$defs/StoreAppendReceipt"
+    },
+    "handlerClosuresInventoryReceipt": {
+      "$ref": "#/$defs/StoreAppendReceipt"
+    },
+    "episodeBoundariesInventoryReceipt": {
+      "$ref": "#/$defs/StoreAppendReceipt"
+    },
+    "authorityPrerequisiteVector": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AuthorityPrerequisiteVectorEntry"
+      },
+      "minItems": 0
+    },
+    "terminalSummary": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/TerminalSummaryEntry"
+      },
+      "minItems": 0
+    },
+    "handlerSummary": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/HandlerSummaryEntry"
+      },
+      "minItems": 0
+    },
+    "episodeBoundarySummary": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/EpisodeBoundarySummaryEntry"
+      },
+      "minItems": 0
+    },
+    "pendingRepairCount": {
+      "const": "0"
+    },
+    "noPendingRepairs": {
+      "const": true
+    }
+  },
+  "$defs": {
+    "StoreAppendReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "journalId",
+        "fileIdentity",
+        "sequence",
+        "startOffset",
+        "endOffset",
+        "framedLength",
+        "previousHeadDigest",
+        "payloadSha256",
+        "frameDigest",
+        "headDigest"
+      ],
+      "properties": {
+        "journalId": {
+          "enum": [
+            "aimock-authority.v1.jsonl",
+            "aimock-episodes.v3.jsonl",
+            "aimock-commands.v3.jsonl",
+            "aimock-audit.v3.jsonl"
+          ]
+        },
+        "fileIdentity": {
+          "$ref": "#/$defs/StoreFileIdentity"
+        },
+        "sequence": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "startOffset": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "endOffset": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "framedLength": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "previousHeadDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "payloadSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "frameDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "headDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      }
+    },
+    "StoreFileIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "device",
+        "inode"
+      ],
+      "properties": {
+        "device": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "inode": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        }
+      }
+    },
+    "JournalHeadBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "journalId",
+        "fileIdentity",
+        "sequence",
+        "endOffset",
+        "headDigest"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-journal-head-binding/v1"
+        },
+        "tag": {
+          "const": "JournalHeadBinding"
+        },
+        "journalId": {
+          "enum": [
+            "aimock-authority.v1.jsonl",
+            "aimock-episodes.v3.jsonl",
+            "aimock-commands.v3.jsonl",
+            "aimock-audit.v3.jsonl"
+          ]
+        },
+        "fileIdentity": {
+          "$ref": "#/$defs/StoreFileIdentity"
+        },
+        "sequence": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "endOffset": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "headDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      }
+    },
+    "AuthorityPrerequisiteVectorEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "prerequisite",
+        "authorityReceipt",
+        "evidenceReceipt",
+        "disposition"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "AuthorityPrerequisiteVectorEntry"
+        },
+        "prerequisite": {
+          "$ref": "#/$defs/AuthorityPrerequisiteEvidence"
+        },
+        "authorityReceipt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StoreAppendReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidenceReceipt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StoreAppendReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "disposition": {
+          "const": "VerifiedExistingExact"
+        }
+      }
+    },
+    "AuthorityPrerequisiteEvidence": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schemaVersion",
+            "tag",
+            "prerequisiteKind",
+            "volumeGeneration",
+            "volumeEnrollmentHeadDigest",
+            "signedVolumeHeadBytes",
+            "signedVolumeHeadSha256",
+            "authorityReceipt"
+          ],
+          "properties": {
+            "schemaVersion": {
+              "const": "chaos.aimock-recovery-nested/v1"
+            },
+            "tag": {
+              "const": "SignedVolumeHeadAcknowledgement"
+            },
+            "prerequisiteKind": {
+              "const": "SignedVolumeHeadAcknowledgement"
+            },
+            "volumeGeneration": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "minLength": 1,
+              "maxLength": 20
+            },
+            "volumeEnrollmentHeadDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "signedVolumeHeadBytes": {
+              "$ref": "#/$defs/CanonicalBytes"
+            },
+            "signedVolumeHeadSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "authorityReceipt": {
+              "$ref": "#/$defs/StoreAppendReceipt"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schemaVersion",
+            "tag",
+            "prerequisiteKind",
+            "volumeGeneration",
+            "volumeEnrollmentHeadDigest",
+            "exactProofBytes",
+            "proofSha256",
+            "authorityReceipt"
+          ],
+          "properties": {
+            "schemaVersion": {
+              "const": "chaos.aimock-recovery-nested/v1"
+            },
+            "tag": {
+              "const": "NoPriorEnrollmentProof"
+            },
+            "prerequisiteKind": {
+              "const": "NoPriorEnrollmentProof"
+            },
+            "volumeGeneration": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "minLength": 1,
+              "maxLength": 20
+            },
+            "volumeEnrollmentHeadDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "exactProofBytes": {
+              "$ref": "#/$defs/CanonicalBytes"
+            },
+            "proofSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "authorityReceipt": {
+              "$ref": "#/$defs/StoreAppendReceipt"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schemaVersion",
+            "tag",
+            "prerequisiteKind",
+            "volumeGeneration",
+            "volumeEnrollmentHeadDigest",
+            "supersessionBytes",
+            "supersessionSha256",
+            "authorityReceipt"
+          ],
+          "properties": {
+            "schemaVersion": {
+              "const": "chaos.aimock-recovery-nested/v1"
+            },
+            "tag": {
+              "const": "ReceiverSuperseded"
+            },
+            "prerequisiteKind": {
+              "const": "ReceiverSuperseded"
+            },
+            "volumeGeneration": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "minLength": 1,
+              "maxLength": 20
+            },
+            "volumeEnrollmentHeadDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "supersessionBytes": {
+              "$ref": "#/$defs/CanonicalBytes"
+            },
+            "supersessionSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "authorityReceipt": {
+              "$ref": "#/$defs/StoreAppendReceipt"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schemaVersion",
+            "tag",
+            "prerequisiteKind",
+            "volumeGeneration",
+            "volumeEnrollmentHeadDigest",
+            "revocation"
+          ],
+          "properties": {
+            "schemaVersion": {
+              "const": "chaos.aimock-recovery-nested/v1"
+            },
+            "tag": {
+              "const": "OldActivationRevocation"
+            },
+            "prerequisiteKind": {
+              "const": "OldActivationRevocation"
+            },
+            "volumeGeneration": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "minLength": 1,
+              "maxLength": 20
+            },
+            "volumeEnrollmentHeadDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "revocation": {
+              "$ref": "#/$defs/BoundSignedArtifact"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schemaVersion",
+            "tag",
+            "prerequisiteKind",
+            "volumeGeneration",
+            "volumeEnrollmentHeadDigest",
+            "component"
+          ],
+          "properties": {
+            "schemaVersion": {
+              "const": "chaos.aimock-recovery-nested/v1"
+            },
+            "tag": {
+              "const": "OldSidecarDeath"
+            },
+            "prerequisiteKind": {
+              "const": "OldSidecarDeath"
+            },
+            "volumeGeneration": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "minLength": 1,
+              "maxLength": 20
+            },
+            "volumeEnrollmentHeadDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "component": {
+              "$ref": "#/$defs/BoundReceiverSupersessionComponent"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schemaVersion",
+            "tag",
+            "prerequisiteKind",
+            "volumeGeneration",
+            "volumeEnrollmentHeadDigest",
+            "component"
+          ],
+          "properties": {
+            "schemaVersion": {
+              "const": "chaos.aimock-recovery-nested/v1"
+            },
+            "tag": {
+              "const": "OldBunDeath"
+            },
+            "prerequisiteKind": {
+              "const": "OldBunDeath"
+            },
+            "volumeGeneration": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "minLength": 1,
+              "maxLength": 20
+            },
+            "volumeEnrollmentHeadDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "component": {
+              "$ref": "#/$defs/BoundReceiverSupersessionComponent"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schemaVersion",
+            "tag",
+            "prerequisiteKind",
+            "volumeGeneration",
+            "volumeEnrollmentHeadDigest",
+            "component"
+          ],
+          "properties": {
+            "schemaVersion": {
+              "const": "chaos.aimock-recovery-nested/v1"
+            },
+            "tag": {
+              "const": "ReceiverLockRelease"
+            },
+            "prerequisiteKind": {
+              "const": "ReceiverLockRelease"
+            },
+            "volumeGeneration": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "minLength": 1,
+              "maxLength": 20
+            },
+            "volumeEnrollmentHeadDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "component": {
+              "$ref": "#/$defs/BoundReceiverSupersessionComponent"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schemaVersion",
+            "tag",
+            "prerequisiteKind",
+            "volumeGeneration",
+            "volumeEnrollmentHeadDigest",
+            "enrollment"
+          ],
+          "properties": {
+            "schemaVersion": {
+              "const": "chaos.aimock-recovery-nested/v1"
+            },
+            "tag": {
+              "const": "NewReceiverEnrollment"
+            },
+            "prerequisiteKind": {
+              "const": "NewReceiverEnrollment"
+            },
+            "volumeGeneration": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "minLength": 1,
+              "maxLength": 20
+            },
+            "volumeEnrollmentHeadDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "enrollment": {
+              "$ref": "#/$defs/BoundSignedArtifact"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schemaVersion",
+            "tag",
+            "prerequisiteKind",
+            "volumeGeneration",
+            "volumeEnrollmentHeadDigest",
+            "activation"
+          ],
+          "properties": {
+            "schemaVersion": {
+              "const": "chaos.aimock-recovery-nested/v1"
+            },
+            "tag": {
+              "const": "NewProcessActivation"
+            },
+            "prerequisiteKind": {
+              "const": "NewProcessActivation"
+            },
+            "volumeGeneration": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "minLength": 1,
+              "maxLength": 20
+            },
+            "volumeEnrollmentHeadDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "activation": {
+              "$ref": "#/$defs/BoundSignedArtifact"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schemaVersion",
+            "tag",
+            "prerequisiteKind",
+            "volumeGeneration",
+            "volumeEnrollmentHeadDigest",
+            "freshness"
+          ],
+          "properties": {
+            "schemaVersion": {
+              "const": "chaos.aimock-recovery-nested/v1"
+            },
+            "tag": {
+              "const": "CurrentFreshnessHead"
+            },
+            "prerequisiteKind": {
+              "const": "CurrentFreshnessHead"
+            },
+            "volumeGeneration": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "minLength": 1,
+              "maxLength": 20
+            },
+            "volumeEnrollmentHeadDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "freshness": {
+              "$ref": "#/$defs/BoundSignedArtifact"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schemaVersion",
+            "tag",
+            "prerequisiteKind",
+            "volumeGeneration",
+            "volumeEnrollmentHeadDigest",
+            "admission",
+            "acknowledgementRecordKind",
+            "authorityAcknowledgementReceipt"
+          ],
+          "properties": {
+            "schemaVersion": {
+              "const": "chaos.aimock-recovery-nested/v1"
+            },
+            "tag": {
+              "const": "CurrentAdmissionHead"
+            },
+            "prerequisiteKind": {
+              "const": "CurrentAdmissionHead"
+            },
+            "volumeGeneration": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "minLength": 1,
+              "maxLength": 20
+            },
+            "volumeEnrollmentHeadDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "admission": {
+              "$ref": "#/$defs/VerifiedEadAdmissionBinding"
+            },
+            "acknowledgementRecordKind": {
+              "enum": [
+                "ProcessActivation",
+                "FreshnessHead"
+              ]
+            },
+            "authorityAcknowledgementReceipt": {
+              "$ref": "#/$defs/StoreAppendReceipt"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schemaVersion",
+            "tag",
+            "prerequisiteKind",
+            "volumeGeneration",
+            "volumeEnrollmentHeadDigest",
+            "signedVolumeHeadBytes",
+            "signedVolumeHeadSha256",
+            "authorityAcknowledgementReceipt"
+          ],
+          "properties": {
+            "schemaVersion": {
+              "const": "chaos.aimock-recovery-nested/v1"
+            },
+            "tag": {
+              "const": "CurrentVolumeEnrollment"
+            },
+            "prerequisiteKind": {
+              "const": "CurrentVolumeEnrollment"
+            },
+            "volumeGeneration": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "minLength": 1,
+              "maxLength": 20
+            },
+            "volumeEnrollmentHeadDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "signedVolumeHeadBytes": {
+              "$ref": "#/$defs/CanonicalBytes"
+            },
+            "signedVolumeHeadSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "authorityAcknowledgementReceipt": {
+              "$ref": "#/$defs/StoreAppendReceipt"
+            }
+          }
+        }
+      ]
+    },
+    "CanonicalBytes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "CanonicalBytes"
+        },
+        "bytesBase64": {
+          "type": "string",
+          "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+        },
+        "byteLength": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      }
+    },
+    "BoundSignedArtifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "artifactKind",
+        "artifactSchemaVersion",
+        "exactBytes",
+        "artifactSha256",
+        "storeReceipt"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "BoundSignedArtifact"
+        },
+        "artifactKind": {
+          "enum": [
+            "ReceiverEnrollment",
+            "ProcessActivation",
+            "FreshnessHead",
+            "ActivationRevocation"
+          ]
+        },
+        "artifactSchemaVersion": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "exactBytes": {
+          "$ref": "#/$defs/CanonicalBytes"
+        },
+        "artifactSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "storeReceipt": {
+          "$ref": "#/$defs/StoreAppendReceipt"
+        }
+      }
+    },
+    "BoundReceiverSupersessionComponent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "supersessionBytes",
+        "supersessionSha256",
+        "supersessionReceipt",
+        "componentSelector",
+        "componentSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "BoundReceiverSupersessionComponent"
+        },
+        "supersessionBytes": {
+          "$ref": "#/$defs/CanonicalBytes"
+        },
+        "supersessionSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "supersessionReceipt": {
+          "$ref": "#/$defs/StoreAppendReceipt"
+        },
+        "componentSelector": {
+          "enum": [
+            "OldSidecarDeath",
+            "OldBunDeath",
+            "ReceiverLockRelease"
+          ]
+        },
+        "componentSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      }
+    },
+    "VerifiedEadAdmissionBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "campaignId",
+        "eadDecision",
+        "eadDecisionSha256",
+        "admissionHeadSha256",
+        "durableHeadSha256",
+        "executorEpochAdmissionSha256",
+        "verifiedNativeEvidence",
+        "verifiedNativeEvidenceSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "VerifiedEadAdmissionBinding"
+        },
+        "campaignId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "eadDecision": {
+          "$ref": "#/$defs/OpaqueNativeEvidence"
+        },
+        "eadDecisionSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "admissionHeadSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "durableHeadSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "executorEpochAdmissionSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "verifiedNativeEvidence": {
+          "$ref": "#/$defs/OpaqueNativeEvidence"
+        },
+        "verifiedNativeEvidenceSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      }
+    },
+    "OpaqueNativeEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "producer",
+        "evidenceType",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-lifecycle-nested/v1"
+        },
+        "tag": {
+          "const": "OpaqueNativeEvidence"
+        },
+        "producer": {
+          "enum": [
+            "AuthoritySidecarNative",
+            "HostWitness",
+            "Runner",
+            "ExecutorAdmissionVerifier"
+          ]
+        },
+        "evidenceType": {
+          "enum": [
+            "FcntlLockHeld",
+            "StoreMountObserved",
+            "ProcessDeathObserved",
+            "LockReleaseObserved",
+            "QuiescenceObserved",
+            "EadDecision",
+            "EadNativeEvidence",
+            "ActiveCampaignBytes",
+            "HostWitnessEnrollmentBytes"
+          ]
+        },
+        "bytesBase64": {
+          "type": "string",
+          "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+        },
+        "byteLength": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      }
+    },
+    "TerminalSummaryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "actionId",
+        "episode",
+        "terminalState",
+        "terminalCause",
+        "terminalReceipt",
+        "attemptCount"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "TerminalSummaryEntry"
+        },
+        "actionId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "episode": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "terminalState": {
+          "enum": [
+            "Delivered",
+            "Aborted",
+            "Abandoned",
+            "DeliveryAmbiguous"
+          ]
+        },
+        "terminalCause": {
+          "enum": [
+            "ResponseFlushed",
+            "SignedAbortBeforeDelivery",
+            "UpstreamFailedBeforeDelivery",
+            "ClientLostBeforeDelivery",
+            "ServiceShutdownBeforeDelivery",
+            "CrashRecoveredBeforeDelivery",
+            "CrashRecoveredBeforeAbortTerminal",
+            "AuthorityRevokedBeforeDelivery",
+            "UpstreamFailedAfterDeliveryStarted",
+            "ClientLostAfterDeliveryStarted",
+            "ServiceShutdownAfterDeliveryStarted",
+            "CrashRecoveredAfterDeliveryStarted",
+            "AuthorityRevokedAfterDeliveryStarted"
+          ]
+        },
+        "terminalReceipt": {
+          "$ref": "#/$defs/StoreAppendReceipt"
+        },
+        "attemptCount": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        }
+      }
+    },
+    "HandlerSummaryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "actionId",
+        "episode",
+        "attempt",
+        "handlerId",
+        "handlerIncarnationId",
+        "sourceKind",
+        "closureOrDeathReceipt",
+        "proofSha256",
+        "terminalReceipt"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "HandlerSummaryEntry"
+        },
+        "actionId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "episode": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "attempt": {
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "handlerId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "handlerIncarnationId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "sourceKind": {
+          "enum": [
+            "HandlerClosed",
+            "ClientDeathAttested"
+          ]
+        },
+        "closureOrDeathReceipt": {
+          "$ref": "#/$defs/StoreAppendReceipt"
+        },
+        "proofSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "terminalReceipt": {
+          "$ref": "#/$defs/StoreAppendReceipt"
+        }
+      }
+    },
+    "EpisodeBoundarySummaryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "actionId",
+        "episode",
+        "terminalReceipt",
+        "coveredClosureReceipts",
+        "coveredClosureVectorDigest",
+        "coveredClosureCount",
+        "boundaryReceipt",
+        "retainedSummarySha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "EpisodeBoundarySummaryEntry"
+        },
+        "actionId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "episode": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "terminalReceipt": {
+          "$ref": "#/$defs/StoreAppendReceipt"
+        },
+        "coveredClosureReceipts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StoreAppendReceipt"
+          },
+          "minItems": 0
+        },
+        "coveredClosureVectorDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "coveredClosureCount": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "boundaryReceipt": {
+          "$ref": "#/$defs/StoreAppendReceipt"
+        },
+        "retainedSummarySha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      }
+    }
+  }
+}

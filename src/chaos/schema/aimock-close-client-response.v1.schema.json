@@ -1,0 +1,102 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.aimock-close-client-response/v1",
+  "title": "chaos.aimock-close-client-response/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "operation",
+    "requestId",
+    "authoritySessionId",
+    "result"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "chaos.aimock-close-client-response/v1"
+    },
+    "operation": {
+      "const": "CloseClient"
+    },
+    "requestId": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*$",
+      "minLength": 1,
+      "maxLength": 20
+    },
+    "authoritySessionId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "result": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tag",
+            "closed"
+          ],
+          "properties": {
+            "tag": {
+              "const": "CloseClientAcknowledged"
+            },
+            "closed": {
+              "const": true
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tag",
+            "code",
+            "message",
+            "conflictSha256",
+            "retryable"
+          ],
+          "properties": {
+            "tag": {
+              "const": "OperationError"
+            },
+            "code": {
+              "enum": [
+                "AuthorityUnavailable",
+                "FreshnessExpired",
+                "AdmissionMismatch",
+                "PriorStateConflict",
+                "NonceConflict",
+                "Corruption"
+              ]
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            },
+            "conflictSha256": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "minLength": 64,
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "retryable": {
+              "const": false
+            }
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {}
+}

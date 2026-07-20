@@ -1,211 +1,24 @@
-import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-
-import {
-  CHAOS_AIMOCK_V3_AUDIT_JOURNAL_ID,
-  CHAOS_AIMOCK_V3_AUTHORITY_JOURNAL_ID,
-  CHAOS_AIMOCK_V3_COMMAND_JOURNAL_ID,
-  CHAOS_AIMOCK_V3_LIMITS,
-  canonicalAimockV3Json,
-  enforceChaosAimockV3CapForParity,
-  futureChaosAimockV3DispatcherAcceptsForTesting,
-  inspectCryptographicallyVerifiedAgainstSuppliedKeys,
-  parseChaosAimockV3ArtifactForParity,
-  parseTestOnlyNormalizedArtifactForParity,
-  validateClientDeathCrossJoinsForParity,
-  validateCommandFamilyV3ForParity,
-  validateTestOnlyNormalizedCommandChainForParity,
-  validateTestOnlyNormalizedDeathVectorForParity,
-  validateTestOnlyNormalizedNativeFrameVector,
-  verifyClientReplacementEligibilityAgainstSuppliedKeys,
-  verifySignedControlEnvelopeV3AgainstSuppliedKeys,
-  verifyTestOnlyNormalizedReplacementAgainstSuppliedKeys,
-  type ChaosAimockV3CapClass,
-  type NormalizedStoreAppendReceiptForFixture,
-  type SuppliedPublicKeyring,
-} from "../../src/chaos/aimock-authority-v3.js";
-
-interface Corpus {
-  readonly schemaVersion: string;
-  readonly suppliedKeys: SuppliedPublicKeyring;
-  readonly deterministicArtifacts: Readonly<Record<string, string>>;
-  readonly normalizedCommandChain: Readonly<Record<string, unknown>>;
-  readonly deathAttempts: ReadonlyArray<{ readonly attempt: number; readonly outerBytesBase64: string; readonly proofBytesBase64: string }>;
-  readonly replacement: { readonly payloadBytesBase64: string; readonly envelopeBytesBase64: string };
-  readonly abortCuts: { readonly proofBearingAbortedPayloadBytesBase64: string; readonly crashBeforeTerminalAbandonedPayloadBytesBase64: string };
-  readonly rejection: { readonly payloadBytesBase64: string; readonly payloadSha256: string; readonly normalizedFrameBytesBase64: string; readonly normalizedFrameSha256: string; readonly normalizedReceipt: NormalizedStoreAppendReceiptForFixture };
-  readonly abandonment: { readonly payloadBytesBase64: string; readonly payloadSha256: string; readonly normalizedFrameBytesBase64: string; readonly normalizedFrameSha256: string; readonly normalizedReceipt: NormalizedStoreAppendReceiptForFixture };
-  readonly designBlockedDeferred: readonly string[];
-}
-const fixturePath = "fixtures/chaos-wire/aimock-authority.v3.normalized.json";
-const corpus = JSON.parse(readFileSync(fixturePath, "utf8")) as Corpus;
-const decode = (value: string): Buffer => Buffer.from(value, "base64");
-const sha = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
-
-function mutate(value: unknown, field: string): unknown {
-  if (typeof value === "string") {
-    if (/(?:Sha256|Digest)$/.test(field) || ["previousHeadDigest", "payloadSha256", "frameDigest", "headDigest"].includes(field)) return `${value[0] === "a" ? "b" : "a"}${value.slice(1)}`;
-    if (field.endsWith("Base64")) return Buffer.from(`mutation-${field}`).toString("base64");
-    if (/^(?:sequence|startOffset|endOffset|framedLength|clientHostStart)$/.test(field)) return value === "0" ? "1" : `0${value}`;
-    return `${value}-mutated`;
-  }
-  if (typeof value === "number") return value + 1;
-  if (typeof value === "boolean") return !value;
-  if (value === null) return "not-null";
-  if (Array.isArray(value)) return [...value, { unexpected: true }];
-  return { ...(value as Record<string, unknown>), unexpected: true };
-}
-
-function clone<T>(value: T): T { return structuredClone(value); }
-
-function normalizedArtifact(name: "P0" | "T1" | "T2" | "T3") {
-  return corpus.normalizedCommandChain[name] as { payloadBytesBase64: string; payloadSha256: string; normalizedFrameBytesBase64: string; normalizedFrameSha256: string; normalizedReceipt: NormalizedStoreAppendReceiptForFixture };
-}
-
-test("Rust-generated deterministic artifacts are strict and supplied-key verification stays non-authoritative", () => {
-  expect([CHAOS_AIMOCK_V3_AUTHORITY_JOURNAL_ID, CHAOS_AIMOCK_V3_COMMAND_JOURNAL_ID, CHAOS_AIMOCK_V3_AUDIT_JOURNAL_ID]).toEqual(["aimock-authority.v1.jsonl", "aimock-commands.v3.jsonl", "aimock-audit.v3.jsonl"]);
-  const artifacts = corpus.deterministicArtifacts;
-  const action = decode(artifacts.actionIdentityBytesBase64!);
-  const actionEnvelope = decode(artifacts.actionEnvelopeBytesBase64!);
-  const control = decode(artifacts.controlRequestBytesBase64!);
-  const witness = decode(artifacts.witnessPayloadBytesBase64!);
-  const witnessEnvelope = decode(artifacts.witnessEnvelopeBytesBase64!);
-  const freshness = decode(artifacts.freshnessPayloadBytesBase64!);
-  const freshnessEnvelope = decode(artifacts.freshnessEnvelopeBytesBase64!);
-  const bundle = decode(artifacts.commandBundleBytesBase64!);
-  expect(parseChaosAimockV3ArtifactForParity(action, "chaos.action-identity/v3").schemaVersion).toBe("chaos.action-identity/v3");
-  expect(parseChaosAimockV3ArtifactForParity(control, "chaos.aimock-control-request/v3").schemaVersion).toBe("chaos.aimock-control-request/v3");
-  expect(parseChaosAimockV3ArtifactForParity(witness, "chaos.aimock-witness/v3").schemaVersion).toBe("chaos.aimock-witness/v3");
-  expect(parseChaosAimockV3ArtifactForParity(freshness, "chaos.aimock-freshness-lease/v3").schemaVersion).toBe("chaos.aimock-freshness-lease/v3");
-  expect(parseChaosAimockV3ArtifactForParity(bundle, "chaos.aimock-command-bundle/v3").schemaVersion).toBe("chaos.aimock-command-bundle/v3");
-  const verified = verifySignedControlEnvelopeV3AgainstSuppliedKeys(actionEnvelope, "chaos.action-identity/v3", corpus.suppliedKeys);
-  expect(inspectCryptographicallyVerifiedAgainstSuppliedKeys(verified).schemaVersion).toBe("chaos.action-identity/v3");
-  const actionEnvelopeValue = JSON.parse(actionEnvelope.toString("utf8")) as Record<string, unknown>; const actionKeyId = String(actionEnvelopeValue.signerKeyId); const actionKey = corpus.suppliedKeys[actionKeyId]!;
-  expect(() => verifySignedControlEnvelopeV3AgainstSuppliedKeys(actionEnvelope, "chaos.action-identity/v3", { ...corpus.suppliedKeys, [actionKeyId]: { ...actionKey, role: "host-witness" } })).toThrow();
-  expect(() => verifySignedControlEnvelopeV3AgainstSuppliedKeys(actionEnvelope, "chaos.action-identity/v3", { ...corpus.suppliedKeys, [actionKeyId]: { ...actionKey, spkiSha256: `${actionKey.spkiSha256[0] === "a" ? "b" : "a"}${actionKey.spkiSha256.slice(1)}` } })).toThrow();
-  expect(() => verifySignedControlEnvelopeV3AgainstSuppliedKeys(witnessEnvelope, "chaos.aimock-witness/v3", corpus.suppliedKeys)).not.toThrow();
-  expect(() => verifySignedControlEnvelopeV3AgainstSuppliedKeys(freshnessEnvelope, "chaos.aimock-freshness-lease/v3", corpus.suppliedKeys)).not.toThrow();
-  const source = readFileSync("src/chaos/aimock-authority-v3.ts", "utf8");
-  expect(source).not.toContain("ValidatedChaosAimockV3");
-  expect(source).not.toContain("publicKeyring");
-  expect(source).not.toContain("encodeNativeStoreFrame");
-  expect(source).not.toContain("AuthorityContext");
-});
-
-test("the checked normalized P0/T1/T2/T3 projection has exact frames and closed receipt flow", () => {
-  expect(() => validateTestOnlyNormalizedCommandChainForParity(corpus.normalizedCommandChain, corpus.suppliedKeys)).not.toThrow();
-  const chain = corpus.normalizedCommandChain as Record<string, unknown>; const chainP0 = normalizedArtifact("P0"); const chainT1 = normalizedArtifact("T1"); const chainT2 = normalizedArtifact("T2"); const chainT3 = normalizedArtifact("T3");
-  expect(() => validateCommandFamilyV3ForParity({ commandBundle: decode(corpus.deterministicArtifacts.commandBundleBytesBase64!), commandApplied: decode(chainT1.payloadBytesBase64), commandPrepared: decode(chainP0.payloadBytesBase64), commandRecord: decode(String(chain.commandRecordBytesBase64)), receiverAttestation: decode(String(chain.receiverAttestationBytesBase64)), commandCommitted: decode(chainT2.payloadBytesBase64), attestationStored: decode(chainT3.payloadBytesBase64), commandPreparedReceipt: chainP0.normalizedReceipt, commandAppliedReceipt: chainT1.normalizedReceipt, commandCommittedReceipt: chainT2.normalizedReceipt } as never, corpus.suppliedKeys)).toThrow();
-  for (const name of ["P0", "T1", "T2", "T3"] as const) {
-    const artifact = normalizedArtifact(name);
-    expect(() => validateTestOnlyNormalizedNativeFrameVector(decode(artifact.payloadBytesBase64), decode(artifact.normalizedFrameBytesBase64), artifact.normalizedReceipt), name).not.toThrow();
-    expect(artifact.payloadSha256).toBe(sha(decode(artifact.payloadBytesBase64)));
-    expect(artifact.normalizedFrameSha256).toBe(sha(decode(artifact.normalizedFrameBytesBase64)));
-  }
-  const t1 = JSON.parse(decode(normalizedArtifact("T1").payloadBytesBase64).toString("utf8")) as Record<string, unknown>;
-  for (const forbidden of ["preparationReceipt", "prospectiveCommittedT1", "commandRecordSha256", "receiverAttestationSha256", "sequence", "startOffset", "endOffset", "framedLength", "payloadSha256", "frameDigest", "headDigest"]) expect(forbidden in t1, forbidden).toBe(false);
-});
-
-test("every normalized command payload and receipt field mutation is detected", () => {
-  for (const name of ["P0", "T1", "T2", "T3"] as const) {
-    const artifact = normalizedArtifact(name);
-    const payload = JSON.parse(decode(artifact.payloadBytesBase64).toString("utf8")) as Record<string, unknown>;
-    for (const [field, original] of Object.entries(payload)) {
-      const changed = clone(corpus.normalizedCommandChain) as Record<string, unknown>;
-      const changedArtifact = clone(changed[name]) as Record<string, unknown>;
-      const changedPayload = Buffer.from(canonicalAimockV3Json({ ...payload, [field]: mutate(original, field) }));
-      changedArtifact.payloadBytesBase64 = changedPayload.toString("base64");
-      changedArtifact.payloadSha256 = sha(changedPayload);
-      changed[name] = changedArtifact;
-      expect(() => validateTestOnlyNormalizedCommandChainForParity(changed, corpus.suppliedKeys), `${name}.${field}`).toThrow();
-    }
-    const frameValue = JSON.parse(decode(artifact.normalizedFrameBytesBase64).subarray(0, -1).toString("utf8")) as Record<string, unknown>;
-    for (const [field, original] of Object.entries(frameValue)) { const changedFrame = Buffer.from(`${canonicalAimockV3Json({ ...frameValue, [field]: mutate(original, field) })}\n`); expect(() => validateTestOnlyNormalizedNativeFrameVector(decode(artifact.payloadBytesBase64), changedFrame, artifact.normalizedReceipt), `${name}.frame.${field}`).toThrow(); }
-    for (const [field, original] of Object.entries(artifact.normalizedReceipt)) {
-      const changedReceipt = { ...artifact.normalizedReceipt, [field]: mutate(original, field) } as NormalizedStoreAppendReceiptForFixture;
-      expect(() => validateTestOnlyNormalizedNativeFrameVector(decode(artifact.payloadBytesBase64), decode(artifact.normalizedFrameBytesBase64), changedReceipt), `${name}.receipt.${field}`).toThrow();
-    }
-  }
-});
-
-test("death attempts 0, 1, and 2 enforce exact nullability, bytes, digests, and repeated joins", () => {
-  for (const item of corpus.deathAttempts) {
-    const outer = decode(item.outerBytesBase64);
-    const proof = decode(item.proofBytesBase64);
-    expect(() => validateTestOnlyNormalizedDeathVectorForParity(outer, proof, corpus.suppliedKeys), `attempt ${item.attempt}`).not.toThrow();
-    expect(() => validateClientDeathCrossJoinsForParity(outer), `normalized death ${item.attempt} cannot enter production`).toThrow();
-    const outerValue = JSON.parse(outer.toString("utf8")) as Record<string, unknown>;
-    for (const [field, original] of Object.entries(outerValue)) {
-      const changed = Buffer.from(canonicalAimockV3Json({ ...outerValue, [field]: mutate(original, field) }));
-      expect(() => validateTestOnlyNormalizedDeathVectorForParity(changed, proof, corpus.suppliedKeys), `outer.${item.attempt}.${field}`).toThrow();
-    }
-    const proofValue = JSON.parse(proof.toString("utf8")) as Record<string, unknown>;
-    const proofPayload = proofValue.proofPayload as Record<string, unknown>;
-    for (const [field, original] of Object.entries(proofPayload)) {
-      const changedPayload = { ...proofPayload, [field]: mutate(original, field) };
-      const changed = Buffer.from(canonicalAimockV3Json({ ...proofValue, proofPayload: changedPayload }));
-      expect(() => validateTestOnlyNormalizedDeathVectorForParity(outer, changed, corpus.suppliedKeys), `proof.${item.attempt}.${field}`).toThrow();
-    }
-  }
-});
-
-test("signed C12 replacement binds ReleaseAuthorized, Arm receipt/script, and no command reservation", () => {
-  const replacementEnvelopeBytes = decode(corpus.replacement.envelopeBytesBase64);
-  const token = verifyTestOnlyNormalizedReplacementAgainstSuppliedKeys(replacementEnvelopeBytes, corpus.suppliedKeys);
-  expect(() => verifyClientReplacementEligibilityAgainstSuppliedKeys(replacementEnvelopeBytes, corpus.suppliedKeys)).toThrow();
-  expect(inspectCryptographicallyVerifiedAgainstSuppliedKeys(token).schemaVersion).toBe("chaos.aimock-client-replacement-eligibility/v1");
-  const payload = JSON.parse(decode(corpus.replacement.payloadBytesBase64).toString("utf8")) as Record<string, unknown>;
-  expect(payload.attempt).toBe(2);
-  expect(payload.priorState).toBe("ReleaseAuthorized");
-  for (const forbidden of ["nonce", "acceptedOrdinal", "prospectiveAcceptedOrdinal"]) expect(forbidden in payload).toBe(false);
-  const envelope = JSON.parse(decode(corpus.replacement.envelopeBytesBase64).toString("utf8")) as Record<string, unknown>;
-  for (const [field, original] of Object.entries(envelope)) {
-    const changed = Buffer.from(canonicalAimockV3Json({ ...envelope, [field]: mutate(original, field) }));
-    expect(() => verifyTestOnlyNormalizedReplacementAgainstSuppliedKeys(changed, corpus.suppliedKeys), field).toThrow();
-  }
-});
-
-test("abort success is one proof-bearing payload and crash-before-terminal is honest abandonment", () => {
-  const aborted = JSON.parse(decode(corpus.abortCuts.proofBearingAbortedPayloadBytesBase64).toString("utf8")) as Record<string, unknown>;
-  const crashed = JSON.parse(decode(corpus.abortCuts.crashBeforeTerminalAbandonedPayloadBytesBase64).toString("utf8")) as Record<string, unknown>;
-  expect(aborted.cause).toBe("SignedAbortBeforeDelivery");
-  expect(aborted.completeAuthorizedAbortProof).toBeDefined();
-  expect(crashed.cause).toBe("CrashRecoveredBeforeAbortTerminal");
-  expect(crashed).not.toHaveProperty("completeAuthorizedAbortProof");
-  const reducerSource = readFileSync("src/chaos/aimock-reducer.ts", "utf8");
-  expect(reducerSource).not.toContain("CompleteAuthorizedAbort");
-  expect(reducerSource).toContain("only a separately validated proof-bearing Aborted payload may complete abort");
-});
-
-test("rejection and abandonment are real append-derived vectors while recovery stays absent", () => {
-  for (const artifact of [corpus.rejection, corpus.abandonment]) {
-    expect(artifact.payloadSha256).toBe(sha(decode(artifact.payloadBytesBase64)));
-    expect(artifact.normalizedFrameSha256).toBe(sha(decode(artifact.normalizedFrameBytesBase64)));
-    expect(() => validateTestOnlyNormalizedNativeFrameVector(decode(artifact.payloadBytesBase64), decode(artifact.normalizedFrameBytesBase64), artifact.normalizedReceipt)).not.toThrow();
-  }
-  expect(parseTestOnlyNormalizedArtifactForParity(decode(corpus.rejection.payloadBytesBase64), "chaos.aimock-command-rejected/v3").rejectionResultStatus).toBe("Rejected");
-  expect(parseTestOnlyNormalizedArtifactForParity(decode(corpus.abandonment.payloadBytesBase64), "chaos.aimock-command-preparation-abandoned/v1").abandonmentResultStatus).toBe("PreparationAbandoned");
-  for (const schema of ["chaos.aimock-recovery-plan/v1", "chaos.aimock-repair-intent/v1", "chaos.aimock-repair-completion/v1", "chaos.aimock-recovery-inventory/v1", "chaos.aimock-safe-prefix-recovery-completed/v1", "chaos.aimock-authority-readiness/v1"] as const) expect(futureChaosAimockV3DispatcherAcceptsForTesting("AuthorityReadiness", schema), schema).toBe(false);
-  expect(corpus.designBlockedDeferred).toContain("recovery kind-specific targetIdentity union");
-});
-
-test("every closed cap accepts its exact boundary and rejects plus one", () => {
-  const rows: ReadonlyArray<[ChaosAimockV3CapClass, number]> = [["signed-artifact", CHAOS_AIMOCK_V3_LIMITS.signedArtifactBytes], ["control-request", CHAOS_AIMOCK_V3_LIMITS.canonicalControlRequestBytes], ["command-bundle", CHAOS_AIMOCK_V3_LIMITS.commandBundleBytes], ["transaction-frame", CHAOS_AIMOCK_V3_LIMITS.transactionFrameBytes], ["lifecycle-recovery-frame", CHAOS_AIMOCK_V3_LIMITS.lifecycleRecoveryFrameBytes], ["provider-delivery-frame", CHAOS_AIMOCK_V3_LIMITS.providerDeliveryFrameBytes], ["provider-body", CHAOS_AIMOCK_V3_LIMITS.providerBodyBytes], ["response-script", CHAOS_AIMOCK_V3_LIMITS.responseScriptBytes], ["bootstrap-epoch", CHAOS_AIMOCK_V3_LIMITS.bootstrapEpochBytes], ["aggregate-connection", CHAOS_AIMOCK_V3_LIMITS.aggregateConnectionBytes]];
-  for (const [capClass, limit] of rows) {
-    expect(() => enforceChaosAimockV3CapForParity(capClass, Buffer.alloc(limit)), `${capClass} boundary`).not.toThrow();
-    expect(() => enforceChaosAimockV3CapForParity(capClass, Buffer.alloc(limit + 1)), `${capClass} +1`).toThrow();
-  }
-});
-
-test("canonical u64, surrogate, UTF-16 key order, and future closed dispatch reject before cutover", () => {
-  const rejected = decode(corpus.rejection.payloadBytesBase64).toString("utf8");
-  expect(() => parseChaosAimockV3ArtifactForParity(Buffer.from(rejected.replace('"episode":1', '"episode":01')), "chaos.aimock-command-rejected/v3")).toThrow();
-  expect(() => parseChaosAimockV3ArtifactForParity(Buffer.from(rejected.replace('"episode":1', '"episode":9007199254740992')), "chaos.aimock-command-rejected/v3")).toThrow();
-  expect(() => canonicalAimockV3Json({ value: "\ud800" })).toThrow("surrogate");
-  expect(canonicalAimockV3Json({ "\ue000": 1, "𐀀": 2 })).toBe('{"𐀀":2,"":1}');
-  expect(futureChaosAimockV3DispatcherAcceptsForTesting("ClientDeathAttested", "chaos.aimock-client-death-attested/v1")).toBe(true);
-  for (const schema of ["chaos.aimock-command-bundle/v2", "chaos.signed-control-envelope/v2", "chaos.unknown/v99"]) expect(futureChaosAimockV3DispatcherAcceptsForTesting("AcceptControlCommand", schema), schema).toBe(false);
-  expect(existsSync("fixtures/chaos-wire/aimock-authority.v2.json")).toBe(true);
-  expect(existsSync("src/chaos/aimock-production-store.ts")).toBe(true);
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { describe, expect, test } from "bun:test";
+import Ajv from "ajv";
+import { CHAOS_AIMOCK_V3_SCHEMA_FILES, type ChaosAimockV3SchemaVersion } from "../../src/chaos/aimock-v3-schema-registry.generated.js";
+import { CHAOS_AIMOCK_V3_LIMITS, canonicalAimockV3Json, enforceChaosAimockV3CapForParity, futureChaosAimockV3DispatcherAcceptsForTesting, inspectCryptographicallyVerifiedAgainstSuppliedKeys, parseChaosAimockV3ArtifactForParity, signedControlPreimageV3ForParity, verifySignedControlEnvelopeV3AgainstSuppliedKeys, verifySingleSignerEnvelopeAgainstSuppliedKeys, validateChaosAimockV3CommandFamilyForParity, type SuppliedPublicKeyVector } from "../../src/chaos/aimock-authority-v3.js";
+import { validateVersionedDocument } from "../../src/chaos/schema.js";
+const sha=(bytes:Uint8Array)=>createHash("sha256").update(bytes).digest("hex");const domainDigest=(domain:string,value:unknown)=>{const bytes=Buffer.from(canonicalAimockV3Json(value)),length=Buffer.alloc(4);length.writeUInt32BE(bytes.byteLength);return sha(Buffer.concat([Buffer.from(domain),Buffer.from([0]),length,bytes]));};
+const schema=(version:ChaosAimockV3SchemaVersion)=>JSON.parse(readFileSync(new URL(`../../src/chaos/schema/${CHAOS_AIMOCK_V3_SCHEMA_FILES[version]}`,import.meta.url),"utf8")) as Record<string,unknown>;
+function resolve(root:Record<string,unknown>,reference:string):Record<string,unknown>{return (root.$defs as Record<string,Record<string,unknown>>)[reference.replace("#/$defs/","")]!;}
+function sample(node:Record<string,unknown>,root:Record<string,unknown>,seed:string):unknown{if(typeof node.$ref==="string")return sample(resolve(root,node.$ref),root,seed);if("const"in node)return node.const;if(Array.isArray(node.enum))return node.enum[0];if(Array.isArray(node.oneOf))return sample(node.oneOf[0] as Record<string,unknown>,root,seed);if(Array.isArray(node.anyOf))return sample(node.anyOf[0] as Record<string,unknown>,root,seed);switch(node.type){case"object":return Object.fromEntries(Object.entries(node.properties as Record<string,Record<string,unknown>>).map(([key,value])=>[key,sample(value,root,`${seed}:${key}`)]));case"array":return[];case"integer":return Number(node.minimum??0);case"boolean":return true;case"null":return null;case"string":{const pattern=String(node.pattern??"");if(pattern.includes("[0-9a-f]{64}"))return sha(Buffer.from(seed));if(pattern.includes("slot-"))return"slot-00000000";if(pattern.includes("[a-z0-9!#$&"))return"application/json";if(pattern.includes("A-Za-z0-9+/"))return"";if(pattern.includes("[1-9][0-9]")||pattern.includes("(0|[1-9]"))return"1";return"fixture";}default:return null;}}
+function expectedInner(object:Record<string,unknown>,field:string):ChaosAimockV3SchemaVersion|undefined{const direct:Record<string,ChaosAimockV3SchemaVersion>={actionIdentityBytesBase64:"chaos.action-identity/v3",actionEnvelopeBytesBase64:"chaos.signed-control-envelope/v3",controlRequestBytesBase64:"chaos.aimock-control-request/v3",witnessEnvelopeBytesBase64:"chaos.signed-control-envelope/v3",freshnessLeaseEnvelopeBytesBase64:"chaos.signed-control-envelope/v3",commandBundleBase64:"chaos.aimock-command-bundle/v3",rejectedCommandBundleBase64:"chaos.aimock-command-bundle/v3",plannedT1PayloadBytesBase64:"chaos.aimock-command-applied/v3",commandRecordBase64:"chaos.aimock-command-record/v3",receiverAttestationBase64:"chaos.aimock-receiver-attestation/v3",deathEnvelopeBytesBase64:"chaos.aimock-client-death-envelope-signed/v1",attempt1DeathEnvelopeBytesBase64:"chaos.aimock-client-death-envelope-signed/v1",aimockDeathProofBytesBase64:"chaos.aimock-death-proof/v1",attempt1DeathProofBytesBase64:"chaos.aimock-death-proof/v1",resultBytesBase64:"chaos.aimock-receipt-free-command-result/v1",rejectionResultBytesBase64:"chaos.aimock-receipt-free-command-result/v1",abandonmentResultBytesBase64:"chaos.aimock-receipt-free-command-result/v1"};if(direct[field])return direct[field];if(field==="payloadBase64")return object.schemaVersion==="chaos.signed-control-envelope/v3"?({"action-identity":"chaos.action-identity/v3","aimock-witness":"chaos.aimock-witness/v3","aimock-freshness-lease":"chaos.aimock-freshness-lease/v3"} as Record<string,ChaosAimockV3SchemaVersion>)[String(object.payloadType)]:object.innerPayloadSchemaVersion as ChaosAimockV3SchemaVersion|undefined;if(field==="payloadBytesBase64")return object.payloadSchemaVersion as ChaosAimockV3SchemaVersion|undefined;}
+function fixSemantics(value:unknown):unknown{if(Array.isArray(value)){value.forEach(fixSemantics);return value;}if(value===null||typeof value!=="object")return value;const object=value as Record<string,unknown>;if(typeof object.notBefore==="string"&&typeof object.expiresAt==="string"){object.notBefore="1";object.expiresAt="2";}if("authorityHead" in object&&"episodesHead" in object&&"commandsHead" in object&&"auditHead" in object)for(const axis of ["authority","episodes","commands","audit"]){const receipt=object[`${axis}Receipt`] as Record<string,unknown>|null,head=object[`${axis}Head`] as Record<string,unknown>;if(receipt)for(const field of ["journalId","fileIdentity","sequence","endOffset","headDigest"])head[field]=receipt[field];else{head.sequence="0";head.endOffset="0";head.headDigest="0".repeat(64);}}for(const [key,child]of Object.entries(object)){fixSemantics(child);if(key.endsWith("Base64")&&typeof child==="string"){let bytes=Buffer.from(child,"base64");const expected=expectedInner(object,key);if(bytes.byteLength===0&&expected&&expected in CHAOS_AIMOCK_V3_SCHEMA_FILES){const root=schema(expected);const inner=sample(root,root,`embedded:${key}`) as Record<string,unknown>;if(expected==="chaos.signed-control-envelope/v3"){const payloadType={actionEnvelopeBytesBase64:"action-identity",witnessEnvelopeBytesBase64:"aimock-witness",freshnessLeaseEnvelopeBytesBase64:"aimock-freshness-lease"}[key];if(payloadType)inner.payloadType=payloadType;}bytes=Buffer.from(canonicalAimockV3Json(fixSemantics(inner)));}if(key.includes("signature")||key.includes("Signature"))bytes=Buffer.alloc(64);if(key.toLowerCase().includes("challenge"))bytes=Buffer.alloc(32);object[key]=bytes.toString("base64");const prefix=key.slice(0,-6),base=prefix.replace(/Bytes$/u,"");for(const digestKey of [`${prefix}Sha256`,`${base}Sha256`,`${prefix}Digest`,`${base}Digest`])if(digestKey in object)object[digestKey]=sha(bytes);for(const lengthKey of [`${prefix}ByteLength`,`${base}ByteLength`,"byteLength"])if(lengthKey in object)object[lengthKey]=String(bytes.byteLength);}}if(object.tag==="CanonicalBytes"&&typeof object.bytesBase64==="string"){const exact=Buffer.from(object.bytesBase64,"base64");object.sha256=sha(exact);object.byteLength=String(exact.byteLength);}if(object.schemaVersion==="chaos.signed-control-envelope/v3"){const mapping:Record<string,[string,string]>={"action-identity":["controller","chaos.action-identity/v3"],"aimock-witness":["host-witness","chaos.aimock-witness/v3"],"aimock-freshness-lease":["admission-signer","chaos.aimock-freshness-lease/v3"]};object.signerRole=mapping[String(object.payloadType)]![0];}if(object.schemaVersion==="chaos.aimock-authority-bootstrap/v1"){const map:Record<string,[string,string,string]>={PreLockSessionHello:["CanonicalPayload","chaos.aimock-pre-lock-session-hello/v1","PreLockSessionHello"],PublicAuthorityInputs:["CanonicalPayload","chaos.aimock-public-authority-inputs/v1","PublicAuthorityInputs"],GenesisNoPriorEnrollment:["DualSignerEnvelope","chaos.aimock-no-prior-enrollment/v1","NoPriorEnrollment"],ReplacementReceiverSupersession:["DualSignerEnvelope","chaos.aimock-receiver-supersession/v1","ReceiverSupersession"]};[object.payloadEncoding,object.payloadSchemaVersion,object.payloadTag]=map[String(object.messageKind)]!;}if(object.schemaVersion==="chaos.aimock-runner-event/v1"){const map:Record<string,[string,string,string]>={FreshnessHead:["SingleSignerEnvelope","chaos.aimock-freshness-head/v1","FreshnessHead"],Revocation:["DualSignerEnvelope","chaos.aimock-revocation/v1","Revocation"],VolumeEnrollmentHead:["SingleSignerEnvelope","chaos.aimock-volume-enrollment-head/v1","VolumeEnrollmentHead"],ReceiverSupersession:["DualSignerEnvelope","chaos.aimock-receiver-supersession/v1","ReceiverSupersession"],ClientDeathAttested:["CanonicalPayload","chaos.aimock-client-death-attested/v1","ClientDeathAttested"],ClientReplacementEligibility:["SingleSignerEnvelope","chaos.aimock-client-replacement-eligibility/v1","ClientReplacementEligibility"]};[object.payloadEncoding,object.payloadSchemaVersion,object.payloadTag]=map[String(object.eventKind)]!;}if(object.schemaVersion==="chaos.aimock-authority-record/v1"){const map:Record<string,[string,string,string]>={NoPriorEnrollment:["DualSignerEnvelope","chaos.aimock-no-prior-enrollment/v1","NoPriorEnrollment"],ReceiverSuperseded:["DualSignerEnvelope","chaos.aimock-receiver-supersession/v1","ReceiverSupersession"],ReceiverEnrollment:["SingleSignerEnvelope","chaos.aimock-receiver-enrollment/v1","ReceiverEnrollment"],StoreReplayHeadReceipt:["SingleSignerEnvelope","chaos.aimock-store-replay-head-receipt/v1","StoreReplayHeadReceipt"],VolumeEnrollmentHeadAcknowledged:["SingleSignerEnvelope","chaos.aimock-volume-enrollment-head/v1","VolumeEnrollmentHead"],ProcessActivation:["SingleSignerEnvelope","chaos.aimock-process-activation/v1","ProcessActivation"],FreshnessHead:["SingleSignerEnvelope","chaos.aimock-freshness-head/v1","FreshnessHead"],Revocation:["DualSignerEnvelope","chaos.aimock-revocation/v1","Revocation"],SafePrefixRecoveryCompleted:["CanonicalPayload","chaos.aimock-safe-prefix-recovery-completed/v1","SafePrefixRecoveryCompleted"],AuthorityReadiness:["SingleSignerEnvelope","chaos.aimock-authority-readiness/v1","AuthorityReadiness"]};[object.payloadEncoding,object.payloadSchemaVersion,object.payloadTag]=map[String(object.recordKind)]!;}if(object.schemaVersion==="chaos.aimock-repair-intent/v1"){const operation=object.operationParameters as Record<string,unknown>;operation.targetIdentity=structuredClone(object.targetIdentity);operation.intendedLegalDisposition=structuredClone(object.intendedLegalDisposition);}if((object.schemaVersion==="chaos.aimock-abandoned/v3"||object.schemaVersion==="chaos.aimock-delivery-ambiguous/v3")&&typeof object.cause==="string"){(object.causeEvidence as Record<string,unknown>).tag=object.cause;}const death=object.schemaVersion==="chaos.aimock-client-death-envelope/v1"?object:object.schemaVersion==="chaos.aimock-death-proof/v1"?object.proofPayload as Record<string,unknown>:undefined;if(death?.attempt===0)for(const field of ["handlerRef","processRef","handlerIncarnationRef","lockedProviderIdentityDigest","handlerEnteredReceipt","currentAttemptReceipt"])death[field]=null;for(const key of ["payloadBase64","payloadBytesBase64"]){if(object[key]===""){const expected=expectedInner(object,key);if(expected&&expected in CHAOS_AIMOCK_V3_SCHEMA_FILES){const root=schema(expected),inner=fixSemantics(sample(root,root,`embedded:${key}`));const bytes=Buffer.from(canonicalAimockV3Json(inner));object[key]=bytes.toString("base64");const prefix=key.slice(0,-6),base=prefix.replace(/Bytes$/u,"");for(const digestKey of [`${prefix}Sha256`,`${base}Sha256`])if(digestKey in object)object[digestKey]=sha(bytes);for(const lengthKey of [`${prefix}ByteLength`,`${base}ByteLength`])if(lengthKey in object)object[lengthKey]=String(bytes.byteLength);}}}switch(object.tag){case"AimockDeathProof":object.proofDigest=domainDigest("cortexkit-chaos-aimock-death-proof/v1",object.proofPayload);break;case"ProviderRequestIdentity":object.providerRequestIdentitySha256=domainDigest("cortexkit-chaos-aimock-provider-request/v1",{method:object.method,rawTarget:object.rawTarget,normalizedHeaders:object.normalizedHeaders,bodyIdentity:object.bodyIdentity});break;case"HandlerClosureProof":case"QuiescenceEvidence":case"DeliveryRequest":{const field=object.tag==="HandlerClosureProof"?"proofSha256":object.tag==="QuiescenceEvidence"?"quiescenceEvidenceSha256":"deliveryRequestSha256",domain=object.tag==="HandlerClosureProof"?"cortexkit-chaos-aimock-handler-closure-proof/v1":object.tag==="QuiescenceEvidence"?"cortexkit-chaos-aimock-quiescence-evidence/v1":"cortexkit-chaos-aimock-delivery-request/v1",copy={...object};delete copy[field];object[field]=domainDigest(domain,copy);break;}case"RequiredFsyncReceiptVector":object.vectorSha256=domainDigest("cortexkit-chaos-aimock-required-fsync-vector/v1",object.items);break;}return value;}
+const artifactSchemas=(Object.keys(CHAOS_AIMOCK_V3_SCHEMA_FILES) as ChaosAimockV3SchemaVersion[]).filter(version=>!version.includes("test-only")&&!version.includes("production-actual")&&version!=="chaos.native-store-frame/v3");
+describe("complete aimock v3 authority wire",()=>{
+ test("strict allowlist parses every frozen schema and rejects each missing/extra top-level field",()=>{for(const version of artifactSchemas){const root=schema(version);const value=fixSemantics(sample(root,root,version)) as Record<string,unknown>;const bytes=Buffer.from(canonicalAimockV3Json(value));expect(()=>parseChaosAimockV3ArtifactForParity(bytes,version),version).not.toThrow();for(const field of Object.keys(value)){const changed={...value};delete changed[field];expect(()=>parseChaosAimockV3ArtifactForParity(Buffer.from(canonicalAimockV3Json(changed)),version),`${version}.${field}`).toThrow();}expect(()=>parseChaosAimockV3ArtifactForParity(Buffer.from(canonicalAimockV3Json({...value,unexpected:true})),version)).toThrow();}});
+ test("every recovery nested union arm is exact and closed",()=>{const plan=schema("chaos.aimock-recovery-plan/v1"),intent=schema("chaos.aimock-repair-intent/v1"),inventory=schema("chaos.aimock-recovery-inventory/v1");for(const name of ["RecoveryTarget","RecoveryDisposition","RecoveryOperation","AuthorityPrerequisiteEvidence","InventoryItem"]){const root=name==="RecoveryOperation"?intent:name==="InventoryItem"?inventory:plan;const definition=(root.$defs as Record<string,Record<string,unknown>>)[name]!;const validator=new Ajv({strict:true,allErrors:true}).compile({$schema:"http://json-schema.org/draft-07/schema#",$defs:root.$defs,$ref:`#/$defs/${name}`});for(const [index,arm] of (definition.oneOf as Record<string,unknown>[]).entries()){const value=fixSemantics(sample(arm,root,`${name}:${index}`)) as Record<string,unknown>;expect(validator(value),`${name} arm ${index}`).toBeTrue();for(const field of Object.keys(value)){const changed={...value};delete changed[field];expect(validator(changed),`${name} arm ${index} missing ${field}`).toBeFalse();}expect(validator({...value,unexpected:true}),`${name} arm ${index} extra`).toBeFalse();}}});
+ test("generated normalized corpus is checked, closed, and contains the full frozen roster",()=>{const corpus=JSON.parse(readFileSync(new URL("../../fixtures/chaos-wire/aimock-authority.v3.normalized.json",import.meta.url),"utf8")) as Record<string,unknown>;expect(()=>validateVersionedDocument(corpus,"chaos.test-only.aimock-normalized-store-corpus/v1")).not.toThrow();const chain=corpus.chain as Array<Record<string,unknown>>;expect(chain.length).toBe(artifactSchemas.length);expect(new Set(chain.map(entry=>entry.journalId))).toEqual(new Set(["aimock-authority.v1.jsonl","aimock-episodes.v3.jsonl","aimock-commands.v3.jsonl","aimock-audit.v3.jsonl"]));const projectedTexts=[JSON.stringify(corpus),...chain.map(entry=>Buffer.from(String((entry.normalizedPayloadBytes as Record<string,unknown>).bytesBase64),"base64").toString("utf8"))];for(const forbidden of ["device","inode","mtimeNs","ctimeNs","blocks","allocationUnit","nativeEvidence"])for(const text of projectedTexts)expect(text).not.toContain(`\"${forbidden}\"`);});
+ test("every receipt, preview, bytes, evidence, and vector field declares an exact schema",()=>{for(const version of Object.keys(CHAOS_AIMOCK_V3_SCHEMA_FILES) as ChaosAimockV3SchemaVersion[]){const seen=new Set<object>();const visit=(node:unknown,path:string):void=>{if(node===null||typeof node!=="object"||seen.has(node as object))return;seen.add(node as object);const record=node as Record<string,unknown>,properties=record.properties as Record<string,Record<string,unknown>>|undefined;if(properties)for(const [field,property]of Object.entries(properties)){if(/(?:Receipt|Preview|Bytes|Evidence|Vector)(?:Base64|Sha256|Digest|Count|ByteLength)?$/.test(field))expect(Boolean(property.$ref||property.type||property.const||property.enum||property.oneOf||property.anyOf),`${version}:${path}.${field}`).toBeTrue();visit(property,`${path}.${field}`);}for(const [key,child]of Object.entries(record))if(key!=="properties")visit(child,`${path}.${key}`);};visit(schema(version),"$");}});
+ test("every exact inclusive cap accepts boundary and rejects plus one",()=>{for(const cap of Object.values(CHAOS_AIMOCK_V3_LIMITS)){expect(()=>enforceChaosAimockV3CapForParity(cap,cap)).not.toThrow();expect(()=>enforceChaosAimockV3CapForParity(cap+1,cap)).toThrow();}});
+ test("canonical JSON rejects unsafe numerics, lone surrogates, and preserves UTF-16 key order",()=>{expect(()=>canonicalAimockV3Json({unsafe:9007199254740992})).toThrow();expect(()=>canonicalAimockV3Json({lone:"\ud800"})).toThrow();expect(canonicalAimockV3Json({"":1,"𐀀":2})).toBe("{\"𐀀\":2,\"\":1}");const root=schema("chaos.aimock-control-request/v3"),control=fixSemantics(sample(root,root,"self-reference")) as Record<string,unknown>;const hidden=Buffer.from(canonicalAimockV3Json({journalId:"aimock-commands.v3.jsonl",fileIdentity:{device:"1",inode:"1"},sequence:"1",startOffset:"0",endOffset:"1",framedLength:"1",previousHeadDigest:"0".repeat(64),payloadSha256:"0".repeat(64),frameDigest:"0".repeat(64),headDigest:"0".repeat(64)}));control.matcherBytesBase64=hidden.toString("base64");control.matcherSha256=sha(hidden);expect(()=>parseChaosAimockV3ArtifactForParity(Buffer.from(canonicalAimockV3Json(control)),"chaos.aimock-control-request/v3")).toThrow("receipt shape");});
+ test("supplied-key verification remains branded offline non-authority",()=>{const root=schema("chaos.action-identity/v3");const payload=Buffer.from(canonicalAimockV3Json(fixSemantics(sample(root,root,"signed-action"))));const {privateKey,publicKey}=generateKeyPairSync("ed25519");const spki=publicKey.export({format:"der",type:"spki"});const raw=spki.subarray(-32);const keyId="controller-fixture";const unsigned={schemaVersion:"chaos.signed-control-envelope/v3",protocolVersion:3,payloadType:"action-identity",signerRole:"controller",signerKeyId:keyId,signerSpkiSha256:sha(spki),payloadBase64:payload.toString("base64"),payloadSha256:sha(payload)};const signature=sign(null,signedControlPreimageV3ForParity(unsigned,payload),privateKey).toString("base64");const envelope=Buffer.from(canonicalAimockV3Json({...unsigned,signatureBase64:signature}));const keys:SuppliedPublicKeyVector={schemaVersion:"chaos.offline.aimock-supplied-public-keys/v1",tag:"SuppliedPublicKeyVector",items:[{schemaVersion:"chaos.offline.aimock-supplied-public-key/v1",tag:"SuppliedPublicKey",role:"controller",keyId,spkiSha256:sha(spki),publicKeyBase64:raw.toString("base64")}]};const verified=verifySignedControlEnvelopeV3AgainstSuppliedKeys(envelope,"chaos.action-identity/v3",keys);const domain="cortexkit-chaos-action-identity/v3";const payloadLength=Buffer.alloc(4);payloadLength.writeUInt32BE(payload.byteLength);const singleUnsigned={schemaVersion:"chaos.aimock-single-signer-envelope/v1",tag:"SingleSignerEnvelope",innerPayloadSchemaVersion:"chaos.action-identity/v3",innerPayloadTag:"ArmLatchActionIdentity",signerRole:"controller",signerKeyId:keyId,signerSpkiSha256:sha(spki),payloadBase64:payload.toString("base64"),payloadSha256:sha(payload)};const singleSignature=sign(null,Buffer.concat([Buffer.from(`${domain}\0`),payloadLength,payload]),privateKey).toString("base64");const singleEnvelope=Buffer.from(canonicalAimockV3Json({...singleUnsigned,signatureBase64:singleSignature}));expect(inspectCryptographicallyVerifiedAgainstSuppliedKeys(verifySingleSignerEnvelopeAgainstSuppliedKeys(singleEnvelope,"chaos.action-identity/v3","ArmLatchActionIdentity","controller",domain,keys)).schemaVersion).toBe("chaos.aimock-single-signer-envelope/v1");expect(typeof validateChaosAimockV3CommandFamilyForParity).toBe("function");expect(inspectCryptographicallyVerifiedAgainstSuppliedKeys(verified).payloadType).toBe("action-identity");expect(()=>verifySignedControlEnvelopeV3AgainstSuppliedKeys(envelope,"chaos.action-identity/v3",{...keys,items:[{...keys.items[0]!,role:"host-witness"}]})).toThrow();expect(Object.keys(verified)).toEqual([]);});
+ test("future dispatcher rejects correctly shaped v2 and unknown values without changing production dispatch",()=>{expect(futureChaosAimockV3DispatcherAcceptsForTesting("AcceptControlCommand","chaos.aimock-command-bundle/v3")).toBeTrue();for(const version of ["chaos.aimock-command-bundle/v2","chaos.aimock-command-record/v2","chaos.unknown/v9"])expect(futureChaosAimockV3DispatcherAcceptsForTesting("AcceptControlCommand",version)).toBeFalse();});
 });

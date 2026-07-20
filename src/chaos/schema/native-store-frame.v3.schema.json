@@ -1,5 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.native-store-frame/v3",
   "title": "chaos.native-store-frame/v3",
   "type": "object",
   "additionalProperties": false,
@@ -18,7 +19,7 @@
     },
     "journalId": {
       "enum": [
-        "aimock-authority.v3.jsonl",
+        "aimock-authority.v1.jsonl",
         "aimock-episodes.v3.jsonl",
         "aimock-commands.v3.jsonl",
         "aimock-audit.v3.jsonl"
@@ -27,11 +28,14 @@
     "sequence": {
       "type": "string",
       "pattern": "^[1-9][0-9]*$",
+      "minLength": 1,
       "maxLength": 20
     },
     "previousHeadDigest": {
       "type": "string",
-      "pattern": "^[0-9a-f]{64}$"
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
     },
     "payloadBase64": {
       "type": "string",
@@ -39,11 +43,16 @@
     },
     "payloadSha256": {
       "type": "string",
-      "pattern": "^[0-9a-f]{64}$"
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
     },
     "headDigest": {
       "type": "string",
-      "pattern": "^[0-9a-f]{64}$"
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
     }
-  }
+  },
+  "$defs": {}
 }

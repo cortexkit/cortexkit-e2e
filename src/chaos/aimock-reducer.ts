@@ -6,7 +6,7 @@ export type AimockState = (typeof AIMOCK_STATES)[number];
 export const AIMOCK_TERMINAL_STATES = ["Delivered", "Aborted", "Abandoned", "DeliveryAmbiguous"] as const;
 export type AimockTerminalState = (typeof AIMOCK_TERMINAL_STATES)[number];
 export type AimockDeathPolicy = "ordinary" | "c12";
-export type AimockTerminalCause = "ResponseFlushed" | "SignedAbortBeforeDelivery" | "UpstreamFailedBeforeDelivery" | "ClientLostBeforeDelivery" | "ServiceShutdownBeforeDelivery" | "CrashRecoveredBeforeDelivery" | "CrashRecoveredBeforeAbortTerminal" | "AuthorityRevokedBeforeDelivery" | "UpstreamFailedAfterDeliveryStarted" | "ClientLostAfterDeliveryStarted" | "ServiceShutdownAfterDeliveryStarted" | "CrashRecoveredAfterDeliveryStarted" | "AuthorityRevokedAfterDeliveryStarted";
+export type AimockTerminalCause = "ResponseFlushed" | "SignedAbortBeforeDelivery" | "UpstreamFailedBeforeDelivery" | "ClientLostBeforeDelivery" | "ServiceShutdownBeforeDelivery" | "CrashRecoveredBeforeDelivery" | "AuthorityRevokedBeforeDelivery" | "UpstreamFailedAfterDeliveryStarted" | "ClientLostAfterDeliveryStarted" | "ServiceShutdownAfterDeliveryStarted" | "CrashRecoveredAfterDeliveryStarted" | "AuthorityRevokedAfterDeliveryStarted";
 
 const ZERO_SHA256 = "0".repeat(64);
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -112,6 +112,7 @@ export interface ArmAuthorizedFact extends FactBase { readonly kind: "ArmAuthori
 export interface InitialHandlerEnteredFact extends FactBase { readonly kind: "InitialHandlerEntered"; readonly arm: AimockArmReferences; readonly handlerRef: string; readonly handlerIncarnationRef: string; readonly clientRef: string; readonly processRef: string; readonly clientIncarnationRef: string; readonly clientBindingId: string; readonly providerIdentity: AimockProviderIdentity; }
 export interface ReleaseAuthorizedFact extends FactBase { readonly kind: "ReleaseAuthorized"; readonly command: AimockCommandRef; }
 export interface AbortAuthorizedFact extends FactBase { readonly kind: "AbortAuthorized"; readonly command: AimockCommandRef; }
+export interface CompleteAuthorizedAbortFact extends FactBase { readonly kind: "CompleteAuthorizedAbort"; readonly commandId: string; }
 export interface OriginalHandlerReadyFact extends FactBase { readonly kind: "OriginalHandlerReady"; readonly attempt: 1; readonly handlerRef: string; readonly handlerIncarnationRef: string; readonly clientRef: string; readonly processRef: string; readonly clientIncarnationRef: string; readonly clientBindingId: string; readonly providerIdentity: AimockProviderIdentity; }
 export interface C12ReplacementReadyFact extends FactBase { readonly kind: "C12ReplacementReady"; readonly authorityEnvelopeRef: string; readonly authorityEnvelopeDigest: string; readonly expectedPriorPosition: AimockPosition; readonly clientBindingId: string; readonly oldAttempt: 1; readonly oldHandlerRef: string; readonly oldHandlerIncarnationRef: string; readonly oldClientRef: string; readonly oldProcessRef: string; readonly oldClientIncarnationRef: string; readonly oldDeathProofRef: string; readonly oldDeathProofDigest: string; readonly providerIdentity: AimockProviderIdentity; readonly replacementAttempt: 2; readonly handlerRef: string; readonly handlerIncarnationRef: string; readonly clientRef: string; readonly processRef: string; readonly clientIncarnationRef: string; }
 export interface ClientDeathFact extends FactBase { readonly kind: "ClientDeath"; readonly proof: AimockDeathProof; }
@@ -121,7 +122,7 @@ export interface CrashRecoveredFact extends FactBase { readonly kind: "CrashReco
 export interface AuthorityRevokedFact extends FactBase { readonly kind: "AuthorityRevoked"; readonly proofRef: string; }
 export interface ConfirmedResponseFlushFact extends FactBase { readonly kind: "ConfirmedResponseFlush"; readonly attempt: 1 | 2; readonly proofRef: string; }
 export interface TransportAuditFact extends FactBase { readonly kind: "TransportAudit"; readonly transport: "TcpReset" | "HttpClose" | "SocketEof" | "Timeout"; readonly auditRef: string; }
-export type AimockFact = ArmAuthorizedFact | InitialHandlerEnteredFact | ReleaseAuthorizedFact | AbortAuthorizedFact | OriginalHandlerReadyFact | C12ReplacementReadyFact | ClientDeathFact | UpstreamFailedFact | ServiceShutdownFact | CrashRecoveredFact | AuthorityRevokedFact | ConfirmedResponseFlushFact | TransportAuditFact;
+export type AimockFact = ArmAuthorizedFact | InitialHandlerEnteredFact | ReleaseAuthorizedFact | AbortAuthorizedFact | CompleteAuthorizedAbortFact | OriginalHandlerReadyFact | C12ReplacementReadyFact | ClientDeathFact | UpstreamFailedFact | ServiceShutdownFact | CrashRecoveredFact | AuthorityRevokedFact | ConfirmedResponseFlushFact | TransportAuditFact;
 
 export type AimockRecordClass = "episode" | "audit";
 export interface AimockRecordIntent { readonly recordId: string; readonly recordClass: AimockRecordClass; readonly canonicalRecord: string; readonly record: Readonly<Record<string, unknown>>; }
@@ -163,8 +164,8 @@ function validateProvider(value: AimockProviderIdentity, label: string): void { 
 function validateArm(value: AimockArmReferences, label: string): void { exact(value, label, ["matcherRef", "matcherDigest", "scriptRef", "scriptDigest", "boundClientRef", "clientBindingId"]); ref(value.matcherRef, `${label}.matcherRef`); sha(value.matcherDigest, `${label}.matcherDigest`); ref(value.scriptRef, `${label}.scriptRef`); sha(value.scriptDigest, `${label}.scriptDigest`); ref(value.boundClientRef, `${label}.boundClientRef`); ref(value.clientBindingId, `${label}.clientBindingId`); }
 function validateCommand(value: AimockCommandRef, label: string): void { exact(value, label, ["commandId", "authorityRef", "expectedPriorPosition"]); ref(value.commandId, `${label}.commandId`); ref(value.authorityRef, `${label}.authorityRef`); validatePosition(value.expectedPriorPosition); }
 function validateProof(value: AimockDeathProof): void { exact(value, "deathProof", ["proofId", "proofDigest", "enrollmentId", "witnessRef", "outcome", "actionId", "episode", "expectedPriorPosition", "boundClientRef", "clientBindingId", "handlerRef", "clientRef", "processRef", "clientIncarnationRef", "handlerIncarnationRef", "lockedProviderIdentityDigest", "attempt"]); ref(value.proofId, "proofId"); sha(value.proofDigest, "proofDigest"); ref(value.enrollmentId, "enrollmentId"); ref(value.witnessRef, "witnessRef"); if (value.outcome !== "conclusive-death") throw new AimockReducerCorruptionError("death outcome is invalid"); ref(value.actionId, "death.actionId"); integer(value.episode, "death.episode", 1); validatePosition(value.expectedPriorPosition); ref(value.boundClientRef, "death.boundClientRef"); ref(value.clientBindingId, "death.clientBindingId"); if (![0, 1, 2].includes(value.attempt)) throw new AimockReducerCorruptionError("death attempt is invalid"); for (const item of [value.handlerRef, value.clientRef, value.processRef, value.clientIncarnationRef, value.handlerIncarnationRef]) if (item !== null) ref(item, "death identity"); if (value.lockedProviderIdentityDigest !== null) sha(value.lockedProviderIdentityDigest, "death.providerDigest"); }
-const TERMINAL_CAUSES: Readonly<Record<AimockTerminalState, readonly AimockTerminalCause[]>> = { Delivered: ["ResponseFlushed"], Aborted: ["SignedAbortBeforeDelivery"], Abandoned: ["UpstreamFailedBeforeDelivery", "ClientLostBeforeDelivery", "ServiceShutdownBeforeDelivery", "CrashRecoveredBeforeDelivery", "CrashRecoveredBeforeAbortTerminal", "AuthorityRevokedBeforeDelivery"], DeliveryAmbiguous: ["UpstreamFailedAfterDeliveryStarted", "ClientLostAfterDeliveryStarted", "ServiceShutdownAfterDeliveryStarted", "CrashRecoveredAfterDeliveryStarted", "AuthorityRevokedAfterDeliveryStarted"] };
-const PROOF_KIND: Readonly<Record<AimockTerminalCause, AimockTerminalProofKind>> = { ResponseFlushed: "response-flush", SignedAbortBeforeDelivery: "signed-abort", UpstreamFailedBeforeDelivery: "upstream-failure", ClientLostBeforeDelivery: "enrolled-death", ServiceShutdownBeforeDelivery: "service-shutdown", CrashRecoveredBeforeDelivery: "crash-recovery", CrashRecoveredBeforeAbortTerminal: "crash-recovery", AuthorityRevokedBeforeDelivery: "authority-revocation", UpstreamFailedAfterDeliveryStarted: "upstream-failure", ClientLostAfterDeliveryStarted: "enrolled-death", ServiceShutdownAfterDeliveryStarted: "service-shutdown", CrashRecoveredAfterDeliveryStarted: "crash-recovery", AuthorityRevokedAfterDeliveryStarted: "authority-revocation" };
+const TERMINAL_CAUSES: Readonly<Record<AimockTerminalState, readonly AimockTerminalCause[]>> = { Delivered: ["ResponseFlushed"], Aborted: ["SignedAbortBeforeDelivery"], Abandoned: ["UpstreamFailedBeforeDelivery", "ClientLostBeforeDelivery", "ServiceShutdownBeforeDelivery", "CrashRecoveredBeforeDelivery", "AuthorityRevokedBeforeDelivery"], DeliveryAmbiguous: ["UpstreamFailedAfterDeliveryStarted", "ClientLostAfterDeliveryStarted", "ServiceShutdownAfterDeliveryStarted", "CrashRecoveredAfterDeliveryStarted", "AuthorityRevokedAfterDeliveryStarted"] };
+const PROOF_KIND: Readonly<Record<AimockTerminalCause, AimockTerminalProofKind>> = { ResponseFlushed: "response-flush", SignedAbortBeforeDelivery: "signed-abort", UpstreamFailedBeforeDelivery: "upstream-failure", ClientLostBeforeDelivery: "enrolled-death", ServiceShutdownBeforeDelivery: "service-shutdown", CrashRecoveredBeforeDelivery: "crash-recovery", AuthorityRevokedBeforeDelivery: "authority-revocation", UpstreamFailedAfterDeliveryStarted: "upstream-failure", ClientLostAfterDeliveryStarted: "enrolled-death", ServiceShutdownAfterDeliveryStarted: "service-shutdown", CrashRecoveredAfterDeliveryStarted: "crash-recovery", AuthorityRevokedAfterDeliveryStarted: "authority-revocation" };
 function validateTerminal(value: AimockTerminalProof, snapshot: AimockSnapshot): void { exact(value, "terminal", ["cause", "proofKind", "proofRef"]); ref(value.proofRef, "terminal.proofRef"); if (!TERMINAL_CAUSES[snapshot.state as AimockTerminalState]?.includes(value.cause) || PROOF_KIND[value.cause] !== value.proofKind) throw new AimockReducerCorruptionError("terminal cause and proof kind disagree"); if (snapshot.state === "Aborted" && (snapshot.commands.abort === null || value.proofRef !== snapshot.commands.abort.authorityRef)) throw new AimockReducerCorruptionError("Aborted proof is not the durable abort authority"); if (value.cause === "ClientLostAfterDeliveryStarted") { const attempt = snapshot.delivery.attempt === null ? undefined : snapshot.attempts[snapshot.delivery.attempt - 1]; if (attempt?.deathProof === null || attempt?.deathProof === undefined || attempt.deathProof.proofId !== value.proofRef) throw new AimockReducerCorruptionError("post-start terminal death proof does not match selected delivery attempt"); } else if (value.cause === "ClientLostBeforeDelivery") { const closed = snapshot.attempts.filter((attempt) => attempt.deathProof !== null); if (closed.length > 1 || (closed.length === 1 && closed[0]?.deathProof?.proofId !== value.proofRef)) throw new AimockReducerCorruptionError("before-delivery terminal death proof is ambiguous or mismatched"); } }
 function validateAttempt(value: AimockHandlerAttempt, index: number, snapshot: AimockSnapshot): void {
   exact(value, "attempt", ["attempt", "handlerRef", "handlerIncarnationRef", "clientRef", "processRef", "clientIncarnationRef", "clientBindingId", "providerIdentity", "status", "closedByRecordId", "closedAtPosition", "deathProof"]);
@@ -221,6 +222,9 @@ function factCheck(fact: AimockFact): void {
     case "AbortAuthorized":
       exactFact(fact, ["command"]);
       validateCommand(fact.command, "command fact"); return;
+    case "CompleteAuthorizedAbort":
+      exactFact(fact, ["commandId"]);
+      ref(fact.commandId, "abort command"); return;
     case "OriginalHandlerReady":
       exactFact(fact, ["attempt", "handlerRef", "handlerIncarnationRef", "clientRef", "processRef", "clientIncarnationRef", "clientBindingId", "providerIdentity"]);
       if (fact.attempt !== 1) throw new AimockReducerCorruptionError("OriginalHandlerReady attempt is not one"); for (const value of [fact.handlerRef, fact.handlerIncarnationRef, fact.clientRef, fact.processRef, fact.clientIncarnationRef, fact.clientBindingId]) ref(value, "ready identity"); validateProvider(fact.providerIdentity, "ready provider"); return;
@@ -400,25 +404,25 @@ function reduceReleaseAuthorized(snapshot: AimockSnapshot, fact: AimockFact): Ai
 }
 
 function reduceAbortAuthorized(snapshot: AimockSnapshot, fact: AimockFact): AimockReductionView {
+  if (fact.kind === "CompleteAuthorizedAbort" && snapshot.commands.abort !== null && fact.commandId === snapshot.commands.abort.commandId) {
+    const terminal = { cause: "SignedAbortBeforeDelivery" as const, proofKind: "signed-abort" as const, proofRef: snapshot.commands.abort?.authorityRef ?? "" };
+    return accepted(snapshot, fact, { ...snapshot, state: "Aborted", terminal }, { terminal });
+  }
   if (fact.kind === "ClientDeath") {
     if (!deathMatches(snapshot, fact.proof)) return rejected(snapshot, fact, "death target mismatch");
-    const terminal = { cause: "ClientLostBeforeDelivery" as const, proofKind: "enrolled-death" as const, proofRef: fact.proof.proofId };
+    const terminal = { cause: "SignedAbortBeforeDelivery" as const, proofKind: "signed-abort" as const, proofRef: snapshot.commands.abort?.authorityRef ?? "" };
     if (fact.proof.attempt > 0) {
-      const id = recordId(snapshot, fact, "Abandoned");
-      const pending = pendingPosition(snapshot, id, "Abandoned");
-      return accepted(snapshot, fact, { ...snapshot, state: "Abandoned", attempts: closeAttempt(snapshot, fact.proof, pending, id), terminal }, { terminal, ...deathRecordFields(fact.proof) }, { kind: "close-handler-attempt", attempt: fact.proof.attempt as 1 | 2 });
+      const id = recordId(snapshot, fact, "Aborted");
+      const pending = pendingPosition(snapshot, id, "Aborted");
+      return accepted(snapshot, fact, { ...snapshot, state: "Aborted", attempts: closeAttempt(snapshot, fact.proof, pending, id), terminal }, { terminal, ...deathRecordFields(fact.proof) }, { kind: "close-handler-attempt", attempt: fact.proof.attempt as 1 | 2 });
     }
-    return accepted(snapshot, fact, { ...snapshot, state: "Abandoned", terminal }, { terminal, ...deathRecordFields(fact.proof) });
+    return accepted(snapshot, fact, { ...snapshot, state: "Aborted", terminal }, { terminal, ...deathRecordFields(fact.proof) });
   }
-  if (fact.kind === "CrashRecovered") {
-    const terminal = { cause: "CrashRecoveredBeforeAbortTerminal" as const, proofKind: "crash-recovery" as const, proofRef: fact.proofRef };
-    return accepted(snapshot, fact, { ...snapshot, state: "Abandoned", terminal, diagnosticDetail: factDetail(fact) }, { terminal });
+  if (isClosure(fact)) {
+    const terminal = { cause: "SignedAbortBeforeDelivery" as const, proofKind: "signed-abort" as const, proofRef: snapshot.commands.abort?.authorityRef ?? "" };
+    return accepted(snapshot, fact, { ...snapshot, state: "Aborted", terminal }, { terminal });
   }
-  if (fact.kind === "UpstreamFailed" || fact.kind === "ServiceShutdown" || fact.kind === "AuthorityRevoked") {
-    const terminal = closure(fact, false);
-    return accepted(snapshot, fact, { ...snapshot, state: "Abandoned", terminal, diagnosticDetail: factDetail(fact) }, { terminal });
-  }
-  return rejected(snapshot, fact, "only a separately validated proof-bearing Aborted payload may complete abort");
+  return rejected(snapshot, fact, "fact is not legal for AbortAuthorized");
 }
 
 function reduceDeliveryStarted(snapshot: AimockSnapshot, fact: AimockFact): AimockReductionView {

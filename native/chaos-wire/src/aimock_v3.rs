@@ -1,17 +1,19 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs::{File, Metadata};
 use std::io::{Read, Seek, SeekFrom, Write};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
+use std::sync::OnceLock;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use curve25519_dalek::{edwards::CompressedEdwardsY, scalar::Scalar};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{WireError, assert_authority_raw_json_lexemes, canonical_value, validate_schema};
+use crate::{WireError, assert_authority_raw_json_lexemes, canonical_value};
 
 pub const EPISODE_JOURNAL_ID: &str = "aimock-episodes.v3.jsonl";
 pub const COMMAND_JOURNAL_ID: &str = "aimock-commands.v3.jsonl";
@@ -43,6 +45,10 @@ pub enum V3CapClass {
     ProviderDeliveryFrame,
     ProviderBody,
     ResponseScript,
+    Operation64,
+    Operation128,
+    Operation256,
+    Result,
     BootstrapEpoch,
     AggregateConnection,
 }
@@ -57,6 +63,10 @@ impl V3CapClass {
             Self::ProviderDeliveryFrame => MAX_PROVIDER_DELIVERY_FRAME_BYTES,
             Self::ProviderBody => MAX_PROVIDER_BODY_BYTES,
             Self::ResponseScript => MAX_RESPONSE_SCRIPT_BYTES,
+            Self::Operation64 => 64 * 1024,
+            Self::Operation128 => 128 * 1024,
+            Self::Operation256 => 256 * 1024,
+            Self::Result => MAX_RESULT_BYTES,
             Self::BootstrapEpoch => MAX_BOOTSTRAP_EPOCH_BYTES,
             Self::AggregateConnection => MAX_AGGREGATE_CONNECTION_BYTES,
         }
@@ -71,16 +81,13 @@ pub fn enforce_v3_cap_for_testing(class: V3CapClass, bytes: &[u8]) -> Result<(),
 }
 
 const HEAD_DOMAIN: &[u8] = b"cortexkit-chaos-native-store-head/v3\0";
-const SIGNED_CONTROL_DOMAIN: &[u8] = b"cortexkit-chaos-control-envelope/v3\0";
-const RECEIVER_ATTESTATION_DOMAIN: &[u8] = b"cortexkit-chaos-receiver-attestation/v3\0";
-const DEATH_PROOF_DOMAIN: &str = "cortexkit-chaos-aimock-death-proof/v1";
-const REPLACEMENT_DOMAIN: &str = "cortexkit-chaos-aimock-client-replacement-eligibility/v1";
-const ED25519_SPKI_PREFIX: &[u8] = &hex_literal();
-
-const fn hex_literal() -> [u8; 12] {
-    [
-        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
-    ]
+pub fn canonicalize_v3_value_for_testing(value: &Value) -> Vec<u8> {
+    canonical_value(value).into_bytes()
+}
+pub fn canonicalize_v3_bytes_for_testing(bytes: &[u8]) -> Result<Vec<u8>, WireError> {
+    let value: Value =
+        serde_json::from_slice(bytes).map_err(|source| error(format!("invalid JSON: {source}")))?;
+    Ok(canonical_value(&value).into_bytes())
 }
 
 fn error(message: impl Into<String>) -> WireError {
@@ -175,17 +182,6 @@ fn string<'a>(object: &'a Map<String, Value>, field: &str) -> Result<&'a str, Wi
         .ok_or_else(|| error(format!("{field} must be a string")))
 }
 
-fn positive_integer(object: &Map<String, Value>, field: &str) -> Result<u64, WireError> {
-    let value = object
-        .get(field)
-        .and_then(Value::as_u64)
-        .ok_or_else(|| error(format!("{field} must be a positive safe integer")))?;
-    if value == 0 || value > 9_007_199_254_740_991 {
-        return Err(error(format!("{field} must be a positive safe integer")));
-    }
-    Ok(value)
-}
-
 fn decode_base64(value: &Value, label: &str, maximum: usize) -> Result<Vec<u8>, WireError> {
     let encoded = value
         .as_str()
@@ -218,25 +214,6 @@ fn assert_canonical_payload(payload: &[u8], maximum: usize) -> Result<Value, Wir
         .map_err(|source| error(format!("payload is not strict JSON: {source}")))?;
     if canonical_value(&value).as_bytes() != payload {
         return Err(error("payload is not exact RFC 8785 canonical JSON"));
-    }
-    if let Some(object) = value.as_object() {
-        for forbidden in [
-            "journalId",
-            "fileIdentity",
-            "sequence",
-            "startOffset",
-            "endOffset",
-            "framedLength",
-            "payloadSha256",
-            "frameDigest",
-            "headDigest",
-        ] {
-            if object.contains_key(forbidden) {
-                return Err(error(format!(
-                    "payload contains forbidden current-frame field {forbidden}"
-                )));
-            }
-        }
     }
     Ok(value)
 }
@@ -413,6 +390,7 @@ pub struct NativeStoreJournal {
     previous_head_digest: String,
     end_offset: u64,
     identity: FileIdentity,
+    poisoned: bool,
 }
 
 impl NativeStoreJournal {
@@ -464,6 +442,7 @@ impl NativeStoreJournal {
                 previous_head_digest,
                 end_offset: before.length,
                 identity,
+                poisoned: false,
             },
             receipts,
         ))
@@ -515,72 +494,145 @@ impl NativeStoreJournal {
     }
 
     pub fn append_and_sync(&mut self, payload: &[u8]) -> Result<StoreAppendReceipt, WireError> {
+        if self.poisoned {
+            return Err(error("journal writer is poisoned"));
+        }
         let preview = self.preview(payload)?;
-        self.file
-            .seek(SeekFrom::Start(self.end_offset))
-            .map_err(|source| error(format!("append seek failed: {source}")))?;
-        self.file
-            .write_all(&preview.frame_bytes)
-            .map_err(|source| error(format!("append write-all failed: {source}")))?;
-        self.file
-            .sync_all()
-            .map_err(|source| error(format!("append fsync failed: {source}")))?;
-        let after_fsync = snapshot(
-            &self
-                .file
-                .metadata()
-                .map_err(|source| error(format!("post-fsync fstat failed: {source}")))?,
-        );
-        if after_fsync.device.to_string() != self.identity.device
-            || after_fsync.inode.to_string() != self.identity.inode
-            || after_fsync.length.to_string() != preview.predicted.end_offset
-        {
-            return Err(error("append predicted/actual descriptor or offset drift"));
+        let result = (|| -> Result<StoreAppendReceipt, WireError> {
+            self.file
+                .seek(SeekFrom::Start(self.end_offset))
+                .map_err(|source| error(format!("append seek failed: {source}")))?;
+            self.file
+                .write_all(&preview.frame_bytes)
+                .map_err(|source| error(format!("append write-all failed: {source}")))?;
+            self.file
+                .sync_all()
+                .map_err(|source| error(format!("append fsync failed: {source}")))?;
+            let after_fsync = snapshot(
+                &self
+                    .file
+                    .metadata()
+                    .map_err(|source| error(format!("post-fsync fstat failed: {source}")))?,
+            );
+            if after_fsync.device.to_string() != self.identity.device
+                || after_fsync.inode.to_string() != self.identity.inode
+                || after_fsync.length.to_string() != preview.predicted.end_offset
+            {
+                return Err(error("append predicted/actual descriptor or offset drift"));
+            }
+            self.file
+                .seek(SeekFrom::Start(self.end_offset))
+                .map_err(|source| error(format!("reread seek failed: {source}")))?;
+            let mut reread = vec![0_u8; preview.frame_bytes.len()];
+            self.file
+                .read_exact(&mut reread)
+                .map_err(|source| error(format!("same-descriptor reread failed: {source}")))?;
+            let after_reread = snapshot(
+                &self
+                    .file
+                    .metadata()
+                    .map_err(|source| error(format!("post-reread fstat failed: {source}")))?,
+            );
+            if after_fsync != after_reread || reread != preview.frame_bytes {
+                return Err(error("same-descriptor reread bytes or metadata drift"));
+            }
+            let frame: Value = serde_json::from_slice(&reread[..reread.len() - 1])
+                .map_err(|source| error(format!("actual frame parse failed: {source}")))?;
+            let object = require_object(&frame, "actual frame")?;
+            let actual = StoreAppendReceipt {
+                journal_id: string(object, "journalId")?.to_owned(),
+                file_identity: self.identity.clone(),
+                sequence: string(object, "sequence")?.to_owned(),
+                start_offset: self.end_offset.to_string(),
+                end_offset: after_reread.length.to_string(),
+                framed_length: reread.len().to_string(),
+                previous_head_digest: string(object, "previousHeadDigest")?.to_owned(),
+                payload_sha256: string(object, "payloadSha256")?.to_owned(),
+                frame_digest: sha256_hex(&reread),
+                head_digest: string(object, "headDigest")?.to_owned(),
+            };
+            let predicted = StoreAppendReceipt {
+                journal_id: preview.predicted.journal_id.clone(),
+                file_identity: preview.predicted.file_identity.clone(),
+                sequence: preview.predicted.sequence.clone(),
+                start_offset: preview.predicted.start_offset.clone(),
+                end_offset: preview.predicted.end_offset.clone(),
+                framed_length: preview.predicted.framed_length.clone(),
+                previous_head_digest: preview.predicted.previous_head_digest.clone(),
+                payload_sha256: preview.predicted.payload_sha256.clone(),
+                frame_digest: preview.predicted.frame_digest.clone(),
+                head_digest: preview.predicted.head_digest.clone(),
+            };
+            if actual != predicted {
+                return Err(error("all-ten-field preview/actual receipt mismatch"));
+            }
+            self.end_offset = after_reread.length;
+            self.next_sequence = self
+                .next_sequence
+                .checked_add(1)
+                .ok_or_else(|| error("journal sequence overflow"))?;
+            self.previous_head_digest = preview.predicted.head_digest.clone();
+            self.file
+                .seek(SeekFrom::End(0))
+                .map_err(|source| error(format!("append end seek failed: {source}")))?;
+            Ok(actual)
+        })();
+        if result.is_err() {
+            self.poisoned = true;
         }
-        self.file
-            .seek(SeekFrom::Start(self.end_offset))
-            .map_err(|source| error(format!("reread seek failed: {source}")))?;
-        let mut reread = vec![0_u8; preview.frame_bytes.len()];
-        self.file
-            .read_exact(&mut reread)
-            .map_err(|source| error(format!("same-descriptor reread failed: {source}")))?;
-        let after_reread = snapshot(
-            &self
-                .file
-                .metadata()
-                .map_err(|source| error(format!("post-reread fstat failed: {source}")))?,
-        );
-        if after_fsync != after_reread || reread != preview.frame_bytes {
-            return Err(error("same-descriptor reread bytes or metadata drift"));
-        }
-        self.end_offset = after_reread.length;
-        self.next_sequence = self
-            .next_sequence
-            .checked_add(1)
-            .ok_or_else(|| error("journal sequence overflow"))?;
-        self.previous_head_digest = preview.predicted.head_digest.clone();
-        self.file
-            .seek(SeekFrom::End(0))
-            .map_err(|source| error(format!("append end seek failed: {source}")))?;
-        Ok(StoreAppendReceipt {
-            journal_id: preview.predicted.journal_id,
-            file_identity: preview.predicted.file_identity,
-            sequence: preview.predicted.sequence,
-            start_offset: preview.predicted.start_offset,
-            end_offset: preview.predicted.end_offset,
-            framed_length: preview.predicted.framed_length,
-            previous_head_digest: preview.predicted.previous_head_digest,
-            payload_sha256: preview.predicted.payload_sha256,
-            frame_digest: preview.predicted.frame_digest,
-            head_digest: preview.predicted.head_digest,
-        })
+        result
     }
 
     pub fn descriptor_identity(&self) -> (&str, &str) {
         (&self.identity.device, &self.identity.inode)
     }
 }
-
+fn assert_receipt(value: &Value, label: &str) -> Result<(), WireError> {
+    let object = require_object(value, label)?;
+    exact_fields(
+        value,
+        &[
+            "journalId",
+            "fileIdentity",
+            "sequence",
+            "startOffset",
+            "endOffset",
+            "framedLength",
+            "previousHeadDigest",
+            "payloadSha256",
+            "frameDigest",
+            "headDigest",
+        ],
+        label,
+    )?;
+    if !allowed_journal(string(object, "journalId")?) {
+        return Err(error("receipt journal ID is invalid"));
+    }
+    canonical_u64(string(object, "sequence")?, "sequence", true)?;
+    let start = canonical_u64(string(object, "startOffset")?, "startOffset", false)?;
+    let end = canonical_u64(string(object, "endOffset")?, "endOffset", false)?;
+    let length = canonical_u64(string(object, "framedLength")?, "framedLength", false)?;
+    if end.checked_sub(start) != Some(length) {
+        return Err(error("receipt offsets do not match framed length"));
+    }
+    for field in [
+        "previousHeadDigest",
+        "payloadSha256",
+        "frameDigest",
+        "headDigest",
+    ] {
+        decode_sha256(string(object, field)?, field)?;
+    }
+    let identity = require_object(&object["fileIdentity"], "fileIdentity")?;
+    exact_fields(
+        &object["fileIdentity"],
+        &["device", "inode"],
+        "fileIdentity",
+    )?;
+    canonical_u64(string(identity, "device")?, "device", false)?;
+    canonical_u64(string(identity, "inode")?, "inode", false)?;
+    Ok(())
+}
 pub fn verify_store_append_receipt_against_descriptor_for_testing(
     receipt_value: &Value,
     file: &mut File,
@@ -731,643 +783,892 @@ fn replay_bytes(
     Ok(receipts)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum V3Schema {
-    ActionIdentity,
-    SignedControlEnvelope,
-    Witness,
-    FreshnessLease,
-    ControlRequest,
-    CommandBundle,
-    CommandRecord,
-    ReceiverAttestation,
-    CommandApplied,
-    CommandPrepared,
-    CommandPreparationAbandoned,
-    CommandCommitted,
-    AttestationStored,
-    CommandRejected,
-    ClientDeathAttested,
-    AimockDeathProof,
-    ClientReplacementEligibility,
-    Aborted,
-    Abandoned,
+macro_rules! v3_schemas {
+    ($( $variant:ident => $value:literal ),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum V3Schema { $( $variant ),+ }
+        impl V3Schema { pub const ALL:&'static [Self]=&[$(Self::$variant),+]; pub const fn version(self)->&'static str { match self { $( Self::$variant => $value ),+ } } pub fn from_version(value:&str)->Option<Self>{Self::ALL.iter().copied().find(|schema|schema.version()==value)} }
+    };
+}
+v3_schemas! {
+    NativeStoreFrame=>"chaos.native-store-frame/v3", ActionIdentity=>"chaos.action-identity/v3", SignedControlEnvelope=>"chaos.signed-control-envelope/v3", AimockWitness=>"chaos.aimock-witness/v3", AimockFreshnessLease=>"chaos.aimock-freshness-lease/v3", ControlRequest=>"chaos.aimock-control-request/v3", CommandBundle=>"chaos.aimock-command-bundle/v3", ReceiptFreeCommandResult=>"chaos.aimock-receipt-free-command-result/v1", CommandRecord=>"chaos.aimock-command-record/v3", ReceiverAttestation=>"chaos.aimock-receiver-attestation/v3", CommandApplied=>"chaos.aimock-command-applied/v3", CommandPrepared=>"chaos.aimock-command-prepared/v1", CommandPreparationAbandoned=>"chaos.aimock-command-preparation-abandoned/v1", CommandCommitted=>"chaos.aimock-command-committed/v3", AttestationStored=>"chaos.aimock-attestation-stored/v3", CommandRejected=>"chaos.aimock-command-rejected/v3",
+    SingleSignerEnvelope=>"chaos.aimock-single-signer-envelope/v1", DualSignerEnvelope=>"chaos.aimock-dual-signer-envelope/v1", AuthorityBootstrap=>"chaos.aimock-authority-bootstrap/v1", PreLockSessionHello=>"chaos.aimock-pre-lock-session-hello/v1", PublicAuthorityInputs=>"chaos.aimock-public-authority-inputs/v1", ReceiverEnrollment=>"chaos.aimock-receiver-enrollment/v1", ProcessActivation=>"chaos.aimock-process-activation/v1", FreshnessHead=>"chaos.aimock-freshness-head/v1", VolumeEnrollmentHead=>"chaos.aimock-volume-enrollment-head/v1", StoreReplayHeadReceipt=>"chaos.aimock-store-replay-head-receipt/v1", StoreReplayHeadAttestation=>"chaos.aimock-store-replay-head-attestation/v1", ReceiverSupersession=>"chaos.aimock-receiver-supersession/v1", Revocation=>"chaos.aimock-revocation/v1", NoPriorEnrollment=>"chaos.aimock-no-prior-enrollment/v1", AuthorityReadiness=>"chaos.aimock-authority-readiness/v1", AuthorityRecord=>"chaos.aimock-authority-record/v1",
+    ClientDeathEnvelope=>"chaos.aimock-client-death-envelope/v1", ClientDeathEnvelopeSigned=>"chaos.aimock-client-death-envelope-signed/v1", DeathProof=>"chaos.aimock-death-proof/v1", ClientDeathAttested=>"chaos.aimock-client-death-attested/v1", ClientReplacementEligibility=>"chaos.aimock-client-replacement-eligibility/v1", Matched=>"chaos.aimock-matched/v3", HandlerEntered=>"chaos.aimock-handler-entered/v3", Held=>"chaos.aimock-held/v3", HandlerClosed=>"chaos.aimock-handler-closed/v3", EpisodeBoundary=>"chaos.aimock-episode-boundary/v3", DeliveryStarted=>"chaos.aimock-delivery-started/v3", ResponseFlushed=>"chaos.aimock-response-flushed/v3", Delivered=>"chaos.aimock-delivered/v3", Aborted=>"chaos.aimock-aborted/v3", Abandoned=>"chaos.aimock-abandoned/v3", DeliveryAmbiguous=>"chaos.aimock-delivery-ambiguous/v3", IngressAuditReference=>"chaos.aimock-ingress-audit-reference/v1", IngressEpisodeReference=>"chaos.aimock-ingress-episode-reference/v1", DeliveryEvidence=>"chaos.aimock-delivery-evidence/v1",
+    InspectRequest=>"chaos.aimock-inspect-request/v1", LookupDuplicateRequest=>"chaos.aimock-lookup-duplicate/v1", AcceptControlCommandRequest=>"chaos.aimock-accept-control-command/v1", ProviderIngressRequest=>"chaos.aimock-provider-ingress/v1", BeginDeliveryRequest=>"chaos.aimock-begin-delivery/v1", CompleteDeliveryRequest=>"chaos.aimock-complete-delivery/v1", CloseClientRequest=>"chaos.aimock-close-client/v1", InspectResponse=>"chaos.aimock-inspect-response/v1", LookupDuplicateResponse=>"chaos.aimock-lookup-duplicate-response/v1", AcceptControlCommandResponse=>"chaos.aimock-accept-control-command-response/v1", ProviderIngressResponse=>"chaos.aimock-provider-ingress-response/v1", BeginDeliveryResponse=>"chaos.aimock-begin-delivery-response/v1", CompleteDeliveryResponse=>"chaos.aimock-complete-delivery-response/v1", CloseClientResponse=>"chaos.aimock-close-client-response/v1", RunnerEvent=>"chaos.aimock-runner-event/v1",
+    RecoveryPlan=>"chaos.aimock-recovery-plan/v1", RepairIntent=>"chaos.aimock-repair-intent/v1", RepairCompletion=>"chaos.aimock-repair-completion/v1", RecoveryInventory=>"chaos.aimock-recovery-inventory/v1", SafePrefixRecoveryCompleted=>"chaos.aimock-safe-prefix-recovery-completed/v1", ProductionActualStoreCorpus=>"chaos.aimock-production-actual-store-corpus/v1", NormalizedStoreCorpus=>"chaos.test-only.aimock-normalized-store-corpus/v1"
 }
 
-impl V3Schema {
-    pub fn version(self) -> &'static str {
-        match self {
-            Self::ActionIdentity => "chaos.action-identity/v3",
-            Self::SignedControlEnvelope => "chaos.signed-control-envelope/v3",
-            Self::Witness => "chaos.aimock-witness/v3",
-            Self::FreshnessLease => "chaos.aimock-freshness-lease/v3",
-            Self::ControlRequest => "chaos.aimock-control-request/v3",
-            Self::CommandBundle => "chaos.aimock-command-bundle/v3",
-            Self::CommandRecord => "chaos.aimock-command-record/v3",
-            Self::ReceiverAttestation => "chaos.aimock-receiver-attestation/v3",
-            Self::CommandApplied => "chaos.aimock-command-applied/v3",
-            Self::CommandPrepared => "chaos.aimock-command-prepared/v1",
-            Self::CommandPreparationAbandoned => "chaos.aimock-command-preparation-abandoned/v1",
-            Self::CommandCommitted => "chaos.aimock-command-committed/v3",
-            Self::AttestationStored => "chaos.aimock-attestation-stored/v3",
-            Self::CommandRejected => "chaos.aimock-command-rejected/v3",
-            Self::ClientDeathAttested => "chaos.aimock-client-death-attested/v1",
-            Self::AimockDeathProof => "chaos.aimock-death-proof/v1",
-            Self::ClientReplacementEligibility => "chaos.aimock-client-replacement-eligibility/v1",
-            Self::Aborted => "chaos.aimock-aborted/v3",
-            Self::Abandoned => "chaos.aimock-abandoned/v3",
-        }
-    }
-    pub fn limit(self) -> usize {
-        match self {
-            Self::ActionIdentity
-            | Self::SignedControlEnvelope
-            | Self::Witness
-            | Self::FreshnessLease
-            | Self::ReceiverAttestation
-            | Self::AimockDeathProof => MAX_SIGNED_ARTIFACT_BYTES,
-            Self::ControlRequest => MAX_CONTROL_REQUEST_BYTES,
-            Self::CommandBundle => MAX_COMMAND_BUNDLE_BYTES,
-            Self::CommandRecord
-            | Self::CommandApplied
-            | Self::CommandPrepared
-            | Self::CommandPreparationAbandoned
-            | Self::CommandCommitted
-            | Self::AttestationStored
-            | Self::CommandRejected
-            | Self::Aborted
-            | Self::Abandoned => MAX_TRANSACTION_FRAME_BYTES,
-            Self::ClientDeathAttested | Self::ClientReplacementEligibility => {
-                MAX_LIFECYCLE_RECOVERY_FRAME_BYTES
-            }
-        }
+fn schema_catalog() -> Result<&'static Value, WireError> {
+    static CATALOG: OnceLock<Result<Value, String>> = OnceLock::new();
+    CATALOG
+        .get_or_init(|| {
+            serde_json::from_str(include_str!("../aimock-v3-schema-catalog.json"))
+                .map_err(|source| format!("embedded v3 schema catalog is malformed: {source}"))
+        })
+        .as_ref()
+        .map_err(|message| error(message.clone()))
+}
+fn catalog_entry(schema: V3Schema) -> Result<(Value, String), WireError> {
+    let catalog = schema_catalog()?;
+    let entry = catalog["schemas"]
+        .get(schema.version())
+        .ok_or_else(|| error("v3 schema absent from strict allowlist"))?;
+    Ok((
+        entry["schema"].clone(),
+        entry["cap"]
+            .as_str()
+            .ok_or_else(|| error("schema cap classification missing"))?
+            .to_owned(),
+    ))
+}
+fn cap_for_name(name: &str) -> Result<usize, WireError> {
+    match name {
+        "signedArtifact" => Ok(MAX_SIGNED_ARTIFACT_BYTES),
+        "controlRequest" => Ok(MAX_CONTROL_REQUEST_BYTES),
+        "commandBundle" => Ok(MAX_COMMAND_BUNDLE_BYTES),
+        "transaction" => Ok(MAX_TRANSACTION_FRAME_BYTES),
+        "operation64" => Ok(64 * 1024),
+        "operation128" => Ok(128 * 1024),
+        "operation256" => Ok(256 * 1024),
+        "lifecycle" | "operation" => Ok(MAX_LIFECYCLE_RECOVERY_FRAME_BYTES),
+        "provider" => Ok(MAX_PROVIDER_DELIVERY_FRAME_BYTES),
+        "result" => Ok(MAX_RESULT_BYTES),
+        "nativeFrame" | "corpus" => Ok(usize::MAX),
+        _ => Err(error("unclassified v3 cap")),
     }
 }
-
-fn schema_source(schema: V3Schema) -> &'static str {
-    match schema {
-        V3Schema::ActionIdentity => {
-            include_str!("../../../src/chaos/schema/action-identity.v3.schema.json")
-        }
-        V3Schema::SignedControlEnvelope => {
-            include_str!("../../../src/chaos/schema/signed-control-envelope.v3.schema.json")
-        }
-        V3Schema::Witness => {
-            include_str!("../../../src/chaos/schema/aimock-witness.v3.schema.json")
-        }
-        V3Schema::FreshnessLease => {
-            include_str!("../../../src/chaos/schema/aimock-freshness-lease.v3.schema.json")
-        }
-        V3Schema::ControlRequest => {
-            include_str!("../../../src/chaos/schema/aimock-control-request.v3.schema.json")
-        }
-        V3Schema::CommandBundle => {
-            include_str!("../../../src/chaos/schema/aimock-command-bundle.v3.schema.json")
-        }
-        V3Schema::CommandRecord => {
-            include_str!("../../../src/chaos/schema/aimock-command-record.v3.schema.json")
-        }
-        V3Schema::ReceiverAttestation => {
-            include_str!("../../../src/chaos/schema/aimock-receiver-attestation.v3.schema.json")
-        }
-        V3Schema::CommandApplied => {
-            include_str!("../../../src/chaos/schema/aimock-command-applied.v3.schema.json")
-        }
-        V3Schema::CommandPrepared => {
-            include_str!("../../../src/chaos/schema/aimock-command-prepared.v1.schema.json")
-        }
-        V3Schema::CommandPreparationAbandoned => include_str!(
-            "../../../src/chaos/schema/aimock-command-preparation-abandoned.v1.schema.json"
-        ),
-        V3Schema::CommandCommitted => {
-            include_str!("../../../src/chaos/schema/aimock-command-committed.v3.schema.json")
-        }
-        V3Schema::AttestationStored => {
-            include_str!("../../../src/chaos/schema/aimock-attestation-stored.v3.schema.json")
-        }
-        V3Schema::CommandRejected => {
-            include_str!("../../../src/chaos/schema/aimock-command-rejected.v3.schema.json")
-        }
-        V3Schema::ClientDeathAttested => {
-            include_str!("../../../src/chaos/schema/aimock-client-death-attested.v1.schema.json")
-        }
-        V3Schema::AimockDeathProof => {
-            include_str!("../../../src/chaos/schema/aimock-death-proof.v1.schema.json")
-        }
-        V3Schema::ClientReplacementEligibility => include_str!(
-            "../../../src/chaos/schema/aimock-client-replacement-eligibility.v1.schema.json"
-        ),
-        V3Schema::Aborted => {
-            include_str!("../../../src/chaos/schema/aimock-aborted.v3.schema.json")
-        }
-        V3Schema::Abandoned => {
-            include_str!("../../../src/chaos/schema/aimock-abandoned.v3.schema.json")
-        }
-    }
-}
-
-pub fn parse_v3_artifact_for_parity(bytes: &[u8], schema: V3Schema) -> Result<Value, WireError> {
-    if bytes.is_empty() || bytes.len() > schema.limit() {
-        return Err(error(format!("{} exceeds its exact cap", schema.version())));
-    }
-    assert_authority_raw_json_lexemes(bytes)?;
-    let value: Value = serde_json::from_slice(bytes)
-        .map_err(|source| error(format!("{} JSON failed: {source}", schema.version())))?;
-    if canonical_value(&value).as_bytes() != bytes {
-        return Err(error(format!("{} is not canonical JSON", schema.version())));
-    }
-    validate_schema(schema_source(schema), &value, schema.version())?;
-    assert_v3_semantics(&value, schema)?;
-    Ok(value)
-}
-
-fn payload_limit_from_bytes(payload: &[u8]) -> Result<usize, WireError> {
-    let value: Value = serde_json::from_slice(payload)
-        .map_err(|source| error(format!("payload JSON failed: {source}")))?;
-    let schema = value
-        .get("schemaVersion")
-        .and_then(Value::as_str)
-        .ok_or_else(|| error("payload has no schemaVersion"))?;
-    schema_from_version(schema)
-        .map(V3Schema::limit)
-        .ok_or_else(|| error("payload schema is absent from the closed v3 roster"))
-}
-
-fn schema_from_version(version: &str) -> Option<V3Schema> {
+fn looks_like_receipt(object: &Map<String, Value>) -> bool {
     [
-        V3Schema::ActionIdentity,
-        V3Schema::SignedControlEnvelope,
-        V3Schema::Witness,
-        V3Schema::FreshnessLease,
-        V3Schema::ControlRequest,
-        V3Schema::CommandBundle,
-        V3Schema::CommandRecord,
-        V3Schema::ReceiverAttestation,
-        V3Schema::CommandApplied,
-        V3Schema::CommandPrepared,
-        V3Schema::CommandPreparationAbandoned,
-        V3Schema::CommandCommitted,
-        V3Schema::AttestationStored,
-        V3Schema::CommandRejected,
-        V3Schema::ClientDeathAttested,
-        V3Schema::AimockDeathProof,
-        V3Schema::ClientReplacementEligibility,
-        V3Schema::Aborted,
-        V3Schema::Abandoned,
-    ]
-    .into_iter()
-    .find(|schema| schema.version() == version)
-}
-
-fn assert_receipt(value: &Value, label: &str) -> Result<(), WireError> {
-    let object = exact_fields(
-        value,
-        &[
-            "journalId",
-            "fileIdentity",
-            "sequence",
-            "startOffset",
-            "endOffset",
-            "framedLength",
-            "previousHeadDigest",
-            "payloadSha256",
-            "frameDigest",
-            "headDigest",
-        ],
-        label,
-    )?;
-    exact_fields(
-        object
-            .get("fileIdentity")
-            .ok_or_else(|| error(format!("{label} missing fileIdentity")))?,
-        &["device", "inode"],
-        &format!("{label}.fileIdentity"),
-    )?;
-    let start = canonical_u64(string(object, "startOffset")?, "startOffset", false)?;
-    let end = canonical_u64(string(object, "endOffset")?, "endOffset", false)?;
-    let length = canonical_u64(string(object, "framedLength")?, "framedLength", true)?;
-    canonical_u64(string(object, "sequence")?, "sequence", true)?;
-    if end.checked_sub(start) != Some(length) {
-        return Err(error(format!("{label} offset/length drift")));
-    }
-    for field in [
+        "journalId",
+        "fileIdentity",
+        "sequence",
+        "startOffset",
+        "endOffset",
+        "framedLength",
         "previousHeadDigest",
         "payloadSha256",
         "frameDigest",
         "headDigest",
-    ] {
-        decode_sha256(string(object, field)?, field)?;
-    }
-    Ok(())
+    ]
+    .iter()
+    .all(|key| object.contains_key(*key))
 }
-
-fn assert_v3_semantics(value: &Value, schema: V3Schema) -> Result<(), WireError> {
-    let object = require_object(value, schema.version())?;
-    for field in [
-        "episode",
-        "prospectiveAcceptedOrdinal",
-        "acceptedOrdinal",
-        "executorTerm",
-        "witnessValidityEpoch",
-        "rootGeneration",
-        "clientHostPid",
-        "newClientHostPid",
-    ] {
-        if object.contains_key(field) {
-            positive_integer(object, field)?;
-        }
-    }
-    for field in [
-        "priorJournal",
-        "expectedPriorJournal",
-        "prospectiveCommittedT1",
-        "preparationReceipt",
-        "committedT1Receipt",
-        "commandCommittedT2Receipt",
-        "expectedPriorStoreReceipt",
-        "oldDeathFrameReceipt",
-        "priorStoreReceipt",
-    ] {
-        if let Some(receipt) = object.get(field) {
-            if field.ends_with("Journal") {
-                assert_episode_cut(receipt, field)?;
-            } else {
-                assert_receipt(receipt, field)?;
+fn scan_encoded_self_reference(
+    value: &Value,
+    path: &str,
+    forbid_receipts: bool,
+) -> Result<(), WireError> {
+    match value {
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                scan_encoded_self_reference(item, &format!("{path}[{i}]"), forbid_receipts)?;
             }
         }
-    }
-    match schema {
-        V3Schema::FreshnessLease => {
-            let start = canonical_u64(string(object, "notBefore")?, "notBefore", false)?;
-            let end = canonical_u64(string(object, "expiresAt")?, "expiresAt", false)?;
-            if start >= end {
-                return Err(error("freshness requires notBefore < expiresAt"));
+        Value::Object(object) => {
+            if forbid_receipts && looks_like_receipt(object) {
+                return Err(error(format!(
+                    "{path} embeds a forbidden current/future receipt shape"
+                )));
             }
-        }
-        V3Schema::CommandBundle => {
-            for (base64_field, digest_field, cap) in [
-                (
-                    "actionIdentityBase64",
-                    "actionIdentitySha256",
-                    MAX_SIGNED_ARTIFACT_BYTES,
-                ),
-                (
-                    "actionEnvelopeBase64",
-                    "actionEnvelopeSha256",
-                    MAX_SIGNED_ARTIFACT_BYTES,
-                ),
-                (
-                    "controlRequestBase64",
-                    "controlRequestSha256",
-                    MAX_CONTROL_REQUEST_BYTES,
-                ),
-                (
-                    "witnessEnvelopeBase64",
-                    "witnessEnvelopeSha256",
-                    MAX_SIGNED_ARTIFACT_BYTES,
-                ),
-                (
-                    "freshnessLeaseEnvelopeBase64",
-                    "freshnessLeaseEnvelopeSha256",
-                    MAX_SIGNED_ARTIFACT_BYTES,
-                ),
-                (
-                    "responseScriptBytesBase64",
-                    "responseScriptSha256",
-                    MAX_RESPONSE_SCRIPT_BYTES,
-                ),
-            ] {
-                let bytes = decode_base64(
-                    object
-                        .get(base64_field)
-                        .ok_or_else(|| error(format!("missing {base64_field}")))?,
-                    base64_field,
-                    cap,
-                )?;
-                if sha256_hex(&bytes) != string(object, digest_field)? {
-                    return Err(error(format!("{digest_field} drift")));
+            if object.contains_key("authorityHead")
+                && object.contains_key("episodesHead")
+                && object.contains_key("commandsHead")
+                && object.contains_key("auditHead")
+            {
+                for axis in ["authority", "episodes", "commands", "audit"] {
+                    let receipt = &object[&format!("{axis}Receipt")];
+                    let head =
+                        require_object(&object[&format!("{axis}Head")], "JournalHeadBinding")?;
+                    if receipt.is_null() {
+                        if string(head, "sequence")? != "0"
+                            || string(head, "endOffset")? != "0"
+                            || string(head, "headDigest")? != ZERO_SHA256
+                        {
+                            return Err(error(format!("{path}.{axis} synthetic genesis head")));
+                        }
+                    } else {
+                        let prior = require_object(receipt, "StoreAppendReceipt")?;
+                        for field in [
+                            "journalId",
+                            "fileIdentity",
+                            "sequence",
+                            "endOffset",
+                            "headDigest",
+                        ] {
+                            if prior[field] != head[field] {
+                                return Err(error(format!("{path}.{axis} receipt/head drift")));
+                            }
+                        }
+                    }
                 }
             }
-        }
-        V3Schema::CommandApplied => {
-            if string(object, "kind")? != "CommandApplied" {
-                return Err(error("T1 kind drift"));
-            }
-            for forbidden in [
-                "commandRecordBase64",
-                "commandRecordSha256",
-                "receiverAttestationBase64",
-                "receiverAttestationSha256",
-                "preparationReceipt",
-                "prospectiveCommittedT1",
-                "committedT1Receipt",
-                "sequence",
-                "startOffset",
-                "endOffset",
-                "framedLength",
-                "payloadSha256",
-                "frameDigest",
-                "headDigest",
-                "resultBytesBase64",
-            ] {
-                if object.contains_key(forbidden) {
-                    return Err(error(format!("T1 contains cyclic field {forbidden}")));
+            for (key, child) in object {
+                let lower = key.to_ascii_lowercase();
+                if (lower.contains("currentappend")
+                    || lower.contains("futureappend")
+                    || lower.contains("ownappend"))
+                    && (lower.contains("receipt")
+                        || lower.contains("preview")
+                        || lower.contains("head")
+                        || lower.contains("position")
+                        || lower.contains("digest"))
+                {
+                    return Err(error(format!(
+                        "{path}.{key} is a current/future self-reference"
+                    )));
                 }
-            }
-        }
-        V3Schema::CommandPrepared | V3Schema::CommandCommitted | V3Schema::AttestationStored => {
-            let bytes = decode_base64(
-                object
-                    .get("resultBytesBase64")
-                    .ok_or_else(|| error("missing result bytes"))?,
-                "resultBytesBase64",
-                MAX_RESULT_BYTES,
-            )?;
-            if sha256_hex(&bytes) != string(object, "resultSha256")? {
-                return Err(error("result bytes digest drift"));
-            }
-        }
-        V3Schema::CommandPreparationAbandoned => {
-            let request = decode_base64(
-                object
-                    .get("acceptControlCommandRequestBytesBase64")
-                    .ok_or_else(|| error("missing request bytes"))?,
-                "request bytes",
-                MAX_TRANSACTION_FRAME_BYTES,
-            )?;
-            let result = decode_base64(
-                object
-                    .get("abandonmentResultBytesBase64")
-                    .ok_or_else(|| error("missing abandonment bytes"))?,
-                "abandonment bytes",
-                MAX_RESULT_BYTES,
-            )?;
-            if sha256_hex(&request) != string(object, "acceptControlCommandRequestSha256")?
-                || sha256_hex(&result) != string(object, "abandonmentResultSha256")?
-            {
-                return Err(error("abandonment exact bytes drift"));
-            }
-        }
-        V3Schema::CommandRejected => {
-            let request = decode_base64(
-                object
-                    .get("acceptControlCommandRequestBytesBase64")
-                    .ok_or_else(|| error("missing request bytes"))?,
-                "request bytes",
-                MAX_TRANSACTION_FRAME_BYTES,
-            )?;
-            let result = decode_base64(
-                object
-                    .get("rejectionResultBytesBase64")
-                    .ok_or_else(|| error("missing rejection bytes"))?,
-                "rejection bytes",
-                MAX_RESULT_BYTES,
-            )?;
-            if sha256_hex(&request) != string(object, "acceptControlCommandRequestSha256")?
-                || sha256_hex(&result) != string(object, "rejectionResultSha256")?
-            {
-                return Err(error("rejection exact bytes drift"));
-            }
-        }
-        V3Schema::ClientDeathAttested => assert_client_death(value)?,
-        V3Schema::AimockDeathProof => assert_death_proof(value)?,
-        V3Schema::ClientReplacementEligibility => {
-            if object.get("attempt") != Some(&Value::from(2))
-                || !matches!(string(object, "priorState")?, "Held" | "ReleaseAuthorized")
-            {
-                return Err(error("replacement attempt/prior state drift"));
-            }
-            for forbidden in ["nonce", "acceptedOrdinal", "prospectiveAcceptedOrdinal"] {
-                if object.contains_key(forbidden) {
-                    return Err(error("replacement reserves command authority"));
+                if key.ends_with("Base64")
+                    && object.get("tag").and_then(Value::as_str) != Some("OpaqueNativeEvidence")
+                    && let Some(encoded) = child.as_str()
+                    && let Ok(decoded) = BASE64.decode(encoded)
+                    && (decoded.first() == Some(&b'{') || decoded.first() == Some(&b'['))
+                    && let Ok(nested) = serde_json::from_slice::<Value>(&decoded)
+                {
+                    let nested_forbid = forbid_receipts
+                        || matches!(
+                            key.as_str(),
+                            "matcherBytesBase64" | "responseScriptBytesBase64"
+                        );
+                    scan_encoded_self_reference(
+                        &nested,
+                        &format!("{path}.{key}<decoded>"),
+                        nested_forbid,
+                    )?;
                 }
+                scan_encoded_self_reference(child, &format!("{path}.{key}"), forbid_receipts)?;
             }
-        }
-        V3Schema::Aborted => {
-            if string(object, "cause")? != "SignedAbortBeforeDelivery" {
-                return Err(error("Aborted cause drift"));
-            }
-            let proof = exact_fields(
-                object
-                    .get("completeAuthorizedAbortProof")
-                    .ok_or_else(|| error("missing abort proof"))?,
-                &[
-                    "abortAuthorizedPriorReceipt",
-                    "actionIdentitySha256",
-                    "actionEnvelopeSha256",
-                    "controlRequestSha256",
-                    "witnessEnvelopeSha256",
-                    "freshnessLeaseEnvelopeSha256",
-                    "receiverEnrollmentDigest",
-                    "processActivationDigest",
-                    "signingFreshnessLeaseDigest",
-                    "signingAdmissionHeadDigest",
-                    "handlerIdentity",
-                    "completionCause",
-                ],
-                "completeAuthorizedAbortProof",
-            )?;
-            assert_receipt(
-                proof
-                    .get("abortAuthorizedPriorReceipt")
-                    .ok_or_else(|| error("missing abort receipt"))?,
-                "abort receipt",
-            )?;
         }
         _ => {}
     }
     Ok(())
 }
-
-fn assert_episode_cut(value: &Value, label: &str) -> Result<(), WireError> {
-    let object = exact_fields(value, &["episodeState", "storeAppendReceipt"], label)?;
-    let state = string(object, "episodeState")?;
-    let receipt = object
-        .get("storeAppendReceipt")
-        .ok_or_else(|| error(format!("{label} missing receipt")))?;
-    if state == "NoEpisode" {
-        if !receipt.is_null() {
-            return Err(error("NoEpisode genesis receipt must be null"));
-        }
-    } else {
-        assert_receipt(receipt, &format!("{label}.storeAppendReceipt"))?;
+fn canonical_subset(object: &Map<String, Value>, fields: &[&str]) -> Value {
+    let mut out = Map::new();
+    for field in fields {
+        out.insert((*field).to_owned(), object[*field].clone());
+    }
+    Value::Object(out)
+}
+fn assert_domain_value_digest(
+    value: &Value,
+    domain: &str,
+    expected: &Value,
+    label: &str,
+) -> Result<(), WireError> {
+    let bytes = canonical_value(value).into_bytes();
+    let digest = domain_payload_digest_for_parity(domain, &bytes)?;
+    if expected.as_str() != Some(&digest) {
+        return Err(error(format!("{label} domain digest drift")));
     }
     Ok(())
 }
-
-fn assert_client_death(value: &Value) -> Result<(), WireError> {
-    let object = require_object(value, "ClientDeathAttested")?;
-    let attempt = object
-        .get("attempt")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| error("attempt invalid"))?;
-    if attempt > 2 {
-        return Err(error("attempt invalid"));
-    }
-    canonical_u64(string(object, "clientHostStart")?, "clientHostStart", true)?;
-    for (bytes_field, digest_field) in [
-        ("deathEnvelopeBytesBase64", "deathEnvelopeSha256"),
-        ("aimockDeathProofBytesBase64", "aimockDeathProofSha256"),
-        (
-            "freshnessLeaseEnvelopeBytesBase64",
-            "freshnessLeaseEnvelopeSha256",
-        ),
-    ] {
-        let bytes = decode_base64(
-            object
-                .get(bytes_field)
-                .ok_or_else(|| error(format!("missing {bytes_field}")))?,
-            bytes_field,
-            MAX_SIGNED_ARTIFACT_BYTES,
-        )?;
-        if sha256_hex(&bytes) != string(object, digest_field)? {
-            return Err(error(format!("{digest_field} drift")));
-        }
-    }
-    let proof_bytes = decode_base64(
-        object
-            .get("aimockDeathProofBytesBase64")
-            .ok_or_else(|| error("missing proof"))?,
-        "proof",
-        MAX_SIGNED_ARTIFACT_BYTES,
-    )?;
-    let proof = parse_v3_artifact_for_parity(&proof_bytes, V3Schema::AimockDeathProof)?;
-    let payload = require_object(
-        proof
-            .get("proofPayload")
-            .ok_or_else(|| error("missing proof payload"))?,
-        "proof payload",
-    )?;
-    for field in [
-        "actionId",
-        "episode",
-        "expectedPriorStoreReceipt",
-        "expectedPriorState",
-        "attempt",
-        "clientHostPid",
-        "clientHostStart",
-        "receiverEnrollmentDigest",
-        "processActivationDigest",
-        "admissionHeadDigest",
-        "deathEnvelopeSha256",
-        "freshnessLeaseEnvelopeSha256",
-    ] {
-        if object.get(field) != payload.get(field) {
-            return Err(error(format!("death repeated field {field} drift")));
-        }
-    }
-    Ok(())
-}
-
-fn assert_death_proof(value: &Value) -> Result<(), WireError> {
-    let object = require_object(value, "AimockDeathProof")?;
-    let payload = exact_fields(
-        object
-            .get("proofPayload")
-            .ok_or_else(|| error("missing proofPayload"))?,
-        &[
-            "actionId",
-            "episode",
-            "expectedPriorStoreReceipt",
-            "expectedPriorState",
-            "proofId",
-            "enrollmentId",
-            "witnessRef",
-            "outcome",
-            "boundClientRef",
-            "clientBindingId",
-            "handlerRef",
-            "clientRef",
-            "processRef",
-            "clientIncarnationRef",
-            "handlerIncarnationRef",
-            "lockedProviderIdentityDigest",
-            "attempt",
-            "handlerEnteredReceipt",
-            "currentAttemptReceipt",
-            "clientHostPid",
-            "clientHostStart",
-            "receiverEnrollmentDigest",
-            "processActivationDigest",
-            "admissionHeadDigest",
-            "deathEnvelopeSha256",
-            "freshnessLeaseEnvelopeSha256",
-        ],
-        "proofPayload",
-    )?;
-    assert_receipt(
-        payload
-            .get("expectedPriorStoreReceipt")
-            .ok_or_else(|| error("missing prior receipt"))?,
-        "proof prior receipt",
-    )?;
-    positive_integer(payload, "episode")?;
-    positive_integer(payload, "clientHostPid")?;
-    canonical_u64(string(payload, "clientHostStart")?, "clientHostStart", true)?;
-    let attempt = payload
-        .get("attempt")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| error("attempt invalid"))?;
-    if attempt == 0 {
-        for field in [
-            "handlerRef",
-            "processRef",
-            "handlerIncarnationRef",
-            "lockedProviderIdentityDigest",
-            "handlerEnteredReceipt",
-            "currentAttemptReceipt",
-        ] {
-            if !payload.get(field).is_some_and(Value::is_null) {
-                return Err(error(format!("attempt 0 requires {field} null")));
+fn recursive_semantics(value: &Value, path: &str) -> Result<(), WireError> {
+    match value {
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                recursive_semantics(item, &format!("{path}[{index}]"))?
             }
         }
-        if payload.get("clientRef") != payload.get("boundClientRef") {
-            return Err(error("attempt 0 clientRef drift"));
+        Value::Object(object) => {
+            if let (Some(not_before), Some(expires)) = (
+                object.get("notBefore").and_then(Value::as_str),
+                object.get("expiresAt").and_then(Value::as_str),
+            ) && canonical_u64(not_before, "notBefore", false)?
+                >= canonical_u64(expires, "expiresAt", false)?
+            {
+                return Err(error(format!("{path} validity interval is empty")));
+            }
+            match object.get("tag").and_then(Value::as_str) {
+                Some("AimockDeathProof") => assert_domain_value_digest(
+                    &object["proofPayload"],
+                    "cortexkit-chaos-aimock-death-proof/v1",
+                    &object["proofDigest"],
+                    path,
+                )?,
+                Some("ProviderRequestIdentity") => assert_domain_value_digest(
+                    &canonical_subset(
+                        object,
+                        &["method", "rawTarget", "normalizedHeaders", "bodyIdentity"],
+                    ),
+                    "cortexkit-chaos-aimock-provider-request/v1",
+                    &object["providerRequestIdentitySha256"],
+                    path,
+                )?,
+                Some("HandlerClosureProof") => {
+                    let mut fields = object.clone();
+                    let expected = fields.remove("proofSha256").unwrap();
+                    assert_domain_value_digest(
+                        &Value::Object(fields),
+                        "cortexkit-chaos-aimock-handler-closure-proof/v1",
+                        &expected,
+                        path,
+                    )?
+                }
+                Some("QuiescenceEvidence") => {
+                    let mut fields = object.clone();
+                    let expected = fields.remove("quiescenceEvidenceSha256").unwrap();
+                    assert_domain_value_digest(
+                        &Value::Object(fields),
+                        "cortexkit-chaos-aimock-quiescence-evidence/v1",
+                        &expected,
+                        path,
+                    )?
+                }
+                Some("DeliveryRequest") => {
+                    let mut fields = object.clone();
+                    let expected = fields.remove("deliveryRequestSha256").unwrap();
+                    assert_domain_value_digest(
+                        &Value::Object(fields),
+                        "cortexkit-chaos-aimock-delivery-request/v1",
+                        &expected,
+                        path,
+                    )?
+                }
+                Some("RequiredFsyncReceiptVector") => assert_domain_value_digest(
+                    &object["items"],
+                    "cortexkit-chaos-aimock-required-fsync-vector/v1",
+                    &object["vectorSha256"],
+                    path,
+                )?,
+                _ => {}
+            }
+            for (key, child) in object {
+                let numeric = matches!(
+                    key.as_str(),
+                    "device"
+                        | "inode"
+                        | "size"
+                        | "mtimeNs"
+                        | "ctimeNs"
+                        | "nlink"
+                        | "blocks"
+                        | "mode"
+                        | "allocationUnit"
+                        | "sequence"
+                        | "startOffset"
+                        | "endOffset"
+                        | "framedLength"
+                        | "byteLength"
+                        | "notBefore"
+                        | "expiresAt"
+                        | "operationSequence"
+                        | "acceptedOrdinal"
+                        | "prospectiveAcceptedOrdinal"
+                ) || key.ends_with("ByteLength")
+                    || key.ends_with("Count")
+                    || key.ends_with("Generation")
+                    || key.ends_with("Start");
+                if numeric && let Some(text) = child.as_str() {
+                    canonical_u64(
+                        text,
+                        key,
+                        (key == "sequence"
+                            && object.get("tag").and_then(Value::as_str)
+                                != Some("JournalHeadBinding"))
+                            || key.ends_with("Generation")
+                            || key.ends_with("Start")
+                            || key == "operationSequence",
+                    )?;
+                }
+                if key.ends_with("Base64")
+                    && let Some(encoded) = child.as_str()
+                {
+                    let decoded = BASE64
+                        .decode(encoded)
+                        .map_err(|_| error(format!("{path}.{key} invalid base64")))?;
+                    if BASE64.encode(&decoded) != encoded {
+                        return Err(error(format!("{path}.{key} noncanonical base64")));
+                    }
+                    if (key.contains("signature") || key.contains("Signature"))
+                        && decoded.len() != 64
+                    {
+                        return Err(error(format!("{path}.{key} signature length drift")));
+                    }
+                    if key.to_ascii_lowercase().contains("challenge") && decoded.len() != 32 {
+                        return Err(error(format!("{path}.{key} challenge length drift")));
+                    }
+                    let prefix = key.trim_end_matches("Base64");
+                    let base = prefix.trim_end_matches("Bytes");
+                    for digest_key in [
+                        format!("{prefix}Sha256"),
+                        format!("{base}Sha256"),
+                        format!("{prefix}Digest"),
+                        format!("{base}Digest"),
+                    ] {
+                        if let Some(expected) = object.get(&digest_key).and_then(Value::as_str)
+                            && sha256_hex(&decoded) != expected
+                        {
+                            return Err(error(format!("{path}.{digest_key} digest drift")));
+                        }
+                    }
+                    for length_key in [
+                        format!("{prefix}ByteLength"),
+                        format!("{base}ByteLength"),
+                        "byteLength".to_owned(),
+                    ] {
+                        if let Some(expected) = object.get(&length_key).and_then(Value::as_str)
+                            && canonical_u64(expected, &length_key, false)? != decoded.len() as u64
+                        {
+                            return Err(error(format!("{path}.{length_key} length drift")));
+                        }
+                    }
+                    if (key.contains("responseScript") || key == "bodyBytesBase64")
+                        && decoded.len() > MAX_PROVIDER_BODY_BYTES
+                    {
+                        return Err(error("raw body/script cap exceeded"));
+                    }
+                    if (key.contains("Envelope") || key.contains("Proof"))
+                        && decoded.len() > MAX_SIGNED_ARTIFACT_BYTES
+                    {
+                        return Err(error("embedded signed artifact cap exceeded"));
+                    }
+                }
+                recursive_semantics(child, &format!("{path}.{key}"))?;
+            }
         }
-    } else if attempt <= 2 {
-        for field in [
-            "handlerRef",
-            "clientRef",
-            "processRef",
-            "clientIncarnationRef",
-            "handlerIncarnationRef",
-            "lockedProviderIdentityDigest",
-        ] {
-            string(payload, field)?;
-        }
-        assert_receipt(
-            payload
-                .get("handlerEnteredReceipt")
-                .ok_or_else(|| error("missing handler receipt"))?,
-            "handler receipt",
-        )?;
-        assert_receipt(
-            payload
-                .get("currentAttemptReceipt")
-                .ok_or_else(|| error("missing current receipt"))?,
-            "current attempt receipt",
-        )?;
-    } else {
-        return Err(error("attempt invalid"));
-    }
-    let payload_bytes = canonical_value(&Value::Object(payload.clone())).into_bytes();
-    if domain_payload_digest_for_parity(DEATH_PROOF_DOMAIN, &payload_bytes)?
-        != string(object, "proofDigest")?
-    {
-        return Err(error("death proof domain digest drift"));
+        _ => {}
     }
     Ok(())
+}
+fn assert_embedded_bytes(value: &Value, maximum: usize, path: &str) -> Result<(), WireError> {
+    match value {
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                assert_embedded_bytes(item, maximum, &format!("{path}[{index}]"))?;
+            }
+        }
+        Value::Object(object) => {
+            for (field, child) in object {
+                assert_embedded_bytes(child, maximum, &format!("{path}.{field}"))?;
+                if !field.ends_with("Base64") {
+                    continue;
+                }
+                let bytes = decode_base64(child, &format!("{path}.{field}"), maximum)?;
+                let lower = format!("{path}.{field}").to_ascii_lowercase();
+                let cap = if lower.contains("responsescript") || lower.contains("body") {
+                    MAX_RESPONSE_SCRIPT_BYTES
+                } else if lower.contains("result") {
+                    MAX_RESULT_BYTES
+                } else if lower.contains("actionenvelope")
+                    || lower.contains("witnessenvelope")
+                    || lower.contains("freshness")
+                    || lower.contains("death")
+                    || lower.contains("proof")
+                    || lower.contains("opaquenativeevidence")
+                    || lower.contains("nativeevidence")
+                {
+                    MAX_SIGNED_ARTIFACT_BYTES
+                } else if lower.contains("controlrequest") {
+                    MAX_CONTROL_REQUEST_BYTES
+                } else if lower.contains("commandbundle") {
+                    MAX_COMMAND_BUNDLE_BYTES
+                } else {
+                    maximum
+                };
+                if bytes.len() > cap {
+                    return Err(error(format!(
+                        "{path}.{field} decoded bytes exceed exact cap"
+                    )));
+                }
+                if lower.contains("signature") && bytes.len() != 64 {
+                    return Err(error(format!("{path}.{field} signature must be 64 bytes")));
+                }
+                if lower.contains("challenge") && bytes.len() != 32 {
+                    return Err(error(format!("{path}.{field} challenge must be 32 bytes")));
+                }
+                let prefix = field.trim_end_matches("Base64");
+                let base = prefix.trim_end_matches("Bytes");
+                for digest_field in [
+                    format!("{prefix}Sha256"),
+                    format!("{base}Sha256"),
+                    format!("{prefix}Digest"),
+                    format!("{base}Digest"),
+                ] {
+                    if let Some(expected) = object.get(&digest_field)
+                        && expected.as_str() != Some(&sha256_hex(&bytes))
+                    {
+                        return Err(error(format!(
+                            "{path}.{digest_field} exact-byte digest drift"
+                        )));
+                    }
+                }
+                for length_field in [format!("{prefix}ByteLength"), format!("{base}ByteLength")] {
+                    if let Some(expected) = object.get(&length_field)
+                        && expected.as_str() != Some(&bytes.len().to_string())
+                    {
+                        return Err(error(format!(
+                            "{path}.{length_field} exact-byte length drift"
+                        )));
+                    }
+                }
+                if object.get("tag").and_then(Value::as_str) == Some("CanonicalBytes")
+                    && (object.get("sha256").and_then(Value::as_str) != Some(&sha256_hex(&bytes))
+                        || object.get("byteLength").and_then(Value::as_str)
+                            != Some(&bytes.len().to_string()))
+                {
+                    return Err(error(format!("{path} CanonicalBytes drift")));
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+fn expected_inner_schema(object: &Map<String, Value>, field: &str) -> Option<V3Schema> {
+    let version = match field {
+        "actionIdentityBytesBase64" => Some("chaos.action-identity/v3"),
+        "actionEnvelopeBytesBase64"
+        | "witnessEnvelopeBytesBase64"
+        | "freshnessLeaseEnvelopeBytesBase64" => Some("chaos.signed-control-envelope/v3"),
+        "controlRequestBytesBase64" => Some("chaos.aimock-control-request/v3"),
+        "commandBundleBase64" | "rejectedCommandBundleBase64" => {
+            Some("chaos.aimock-command-bundle/v3")
+        }
+        "plannedT1PayloadBytesBase64" => Some("chaos.aimock-command-applied/v3"),
+        "commandRecordBase64" => Some("chaos.aimock-command-record/v3"),
+        "receiverAttestationBase64" => Some("chaos.aimock-receiver-attestation/v3"),
+        "deathEnvelopeBytesBase64" | "attempt1DeathEnvelopeBytesBase64" => {
+            Some("chaos.aimock-client-death-envelope-signed/v1")
+        }
+        "aimockDeathProofBytesBase64" | "attempt1DeathProofBytesBase64" => {
+            Some("chaos.aimock-death-proof/v1")
+        }
+        "resultBytesBase64" | "rejectionResultBytesBase64" | "abandonmentResultBytesBase64" => {
+            Some("chaos.aimock-receipt-free-command-result/v1")
+        }
+        "payloadBase64" => {
+            if object.get("schemaVersion").and_then(Value::as_str)
+                == Some("chaos.signed-control-envelope/v3")
+            {
+                match object.get("payloadType").and_then(Value::as_str) {
+                    Some("action-identity") => Some("chaos.action-identity/v3"),
+                    Some("aimock-witness") => Some("chaos.aimock-witness/v3"),
+                    Some("aimock-freshness-lease") => Some("chaos.aimock-freshness-lease/v3"),
+                    _ => None,
+                }
+            } else {
+                object
+                    .get("innerPayloadSchemaVersion")
+                    .and_then(Value::as_str)
+            }
+        }
+        "payloadBytesBase64" => object.get("payloadSchemaVersion").and_then(Value::as_str),
+        _ => None,
+    }?;
+    V3Schema::from_version(version)
+}
+fn validate_declared_inner_schemas(value: &Value, path: &str) -> Result<(), WireError> {
+    match value {
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                validate_declared_inner_schemas(item, &format!("{path}[{index}]"))?
+            }
+        }
+        Value::Object(object) => {
+            for (field, child) in object {
+                if let Some(expected) = expected_inner_schema(object, field) {
+                    let encoded = child
+                        .as_str()
+                        .ok_or_else(|| error(format!("{path}.{field} must be base64")))?;
+                    let bytes = BASE64
+                        .decode(encoded)
+                        .map_err(|_| error(format!("{path}.{field} invalid base64")))?;
+                    let nested = parse_v3_artifact_for_parity(&bytes, expected)?;
+                    if expected == V3Schema::SignedControlEnvelope {
+                        let required = match field.as_str() {
+                            "actionEnvelopeBytesBase64" => Some("action-identity"),
+                            "witnessEnvelopeBytesBase64" => Some("aimock-witness"),
+                            "freshnessLeaseEnvelopeBytesBase64" => Some("aimock-freshness-lease"),
+                            _ => None,
+                        };
+                        if let Some(required) = required
+                            && nested["payloadType"] != required
+                        {
+                            return Err(error(format!(
+                                "{path}.{field} signed-control payload type drift"
+                            )));
+                        }
+                    }
+                }
+                if !field.ends_with("Base64") {
+                    validate_declared_inner_schemas(child, &format!("{path}.{field}"))?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+fn assert_schema_semantics(value: &Value, schema: V3Schema) -> Result<(), WireError> {
+    let object = require_object(value, "v3 artifact")?;
+    match schema {
+        V3Schema::SignedControlEnvelope => {
+            let expected = match string(object, "payloadType")? {
+                "action-identity" => ("controller", "chaos.action-identity/v3"),
+                "aimock-witness" => ("host-witness", "chaos.aimock-witness/v3"),
+                "aimock-freshness-lease" => ("admission-signer", "chaos.aimock-freshness-lease/v3"),
+                _ => return Err(error("unknown signed-control payload type")),
+            };
+            if string(object, "signerRole")? != expected.0 {
+                return Err(error("signed-control payload/signer mapping drift"));
+            }
+        }
+        V3Schema::AuthorityBootstrap => {
+            let expected = match string(object, "messageKind")? {
+                "PreLockSessionHello" => (
+                    "CanonicalPayload",
+                    "chaos.aimock-pre-lock-session-hello/v1",
+                    "PreLockSessionHello",
+                ),
+                "PublicAuthorityInputs" => (
+                    "CanonicalPayload",
+                    "chaos.aimock-public-authority-inputs/v1",
+                    "PublicAuthorityInputs",
+                ),
+                "GenesisNoPriorEnrollment" => (
+                    "DualSignerEnvelope",
+                    "chaos.aimock-no-prior-enrollment/v1",
+                    "NoPriorEnrollment",
+                ),
+                "ReplacementReceiverSupersession" => (
+                    "DualSignerEnvelope",
+                    "chaos.aimock-receiver-supersession/v1",
+                    "ReceiverSupersession",
+                ),
+                _ => return Err(error("unknown bootstrap kind")),
+            };
+            if string(object, "payloadEncoding")? != expected.0
+                || string(object, "payloadSchemaVersion")? != expected.1
+                || string(object, "payloadTag")? != expected.2
+            {
+                return Err(error("bootstrap allowlist mapping drift"));
+            }
+        }
+        V3Schema::RunnerEvent => {
+            let expected = match string(object, "eventKind")? {
+                "FreshnessHead" => (
+                    "SingleSignerEnvelope",
+                    "chaos.aimock-freshness-head/v1",
+                    "FreshnessHead",
+                ),
+                "Revocation" => (
+                    "DualSignerEnvelope",
+                    "chaos.aimock-revocation/v1",
+                    "Revocation",
+                ),
+                "VolumeEnrollmentHead" => (
+                    "SingleSignerEnvelope",
+                    "chaos.aimock-volume-enrollment-head/v1",
+                    "VolumeEnrollmentHead",
+                ),
+                "ReceiverSupersession" => (
+                    "DualSignerEnvelope",
+                    "chaos.aimock-receiver-supersession/v1",
+                    "ReceiverSupersession",
+                ),
+                "ClientDeathAttested" => (
+                    "CanonicalPayload",
+                    "chaos.aimock-client-death-attested/v1",
+                    "ClientDeathAttested",
+                ),
+                "ClientReplacementEligibility" => (
+                    "SingleSignerEnvelope",
+                    "chaos.aimock-client-replacement-eligibility/v1",
+                    "ClientReplacementEligibility",
+                ),
+                _ => return Err(error("unknown runner event")),
+            };
+            if string(object, "payloadEncoding")? != expected.0
+                || string(object, "payloadSchemaVersion")? != expected.1
+                || string(object, "payloadTag")? != expected.2
+            {
+                return Err(error("runner event allowlist mapping drift"));
+            }
+        }
+        V3Schema::AuthorityRecord => {
+            let expected = match string(object, "recordKind")? {
+                "NoPriorEnrollment" => (
+                    "DualSignerEnvelope",
+                    "chaos.aimock-no-prior-enrollment/v1",
+                    "NoPriorEnrollment",
+                ),
+                "ReceiverSuperseded" => (
+                    "DualSignerEnvelope",
+                    "chaos.aimock-receiver-supersession/v1",
+                    "ReceiverSupersession",
+                ),
+                "ReceiverEnrollment" => (
+                    "SingleSignerEnvelope",
+                    "chaos.aimock-receiver-enrollment/v1",
+                    "ReceiverEnrollment",
+                ),
+                "StoreReplayHeadReceipt" => (
+                    "SingleSignerEnvelope",
+                    "chaos.aimock-store-replay-head-receipt/v1",
+                    "StoreReplayHeadReceipt",
+                ),
+                "VolumeEnrollmentHeadAcknowledged" => (
+                    "SingleSignerEnvelope",
+                    "chaos.aimock-volume-enrollment-head/v1",
+                    "VolumeEnrollmentHead",
+                ),
+                "ProcessActivation" => (
+                    "SingleSignerEnvelope",
+                    "chaos.aimock-process-activation/v1",
+                    "ProcessActivation",
+                ),
+                "FreshnessHead" => (
+                    "SingleSignerEnvelope",
+                    "chaos.aimock-freshness-head/v1",
+                    "FreshnessHead",
+                ),
+                "Revocation" => (
+                    "DualSignerEnvelope",
+                    "chaos.aimock-revocation/v1",
+                    "Revocation",
+                ),
+                "SafePrefixRecoveryCompleted" => (
+                    "CanonicalPayload",
+                    "chaos.aimock-safe-prefix-recovery-completed/v1",
+                    "SafePrefixRecoveryCompleted",
+                ),
+                "AuthorityReadiness" => (
+                    "SingleSignerEnvelope",
+                    "chaos.aimock-authority-readiness/v1",
+                    "AuthorityReadiness",
+                ),
+                _ => return Err(error("unknown authority record kind")),
+            };
+            if string(object, "payloadEncoding")? != expected.0
+                || string(object, "payloadSchemaVersion")? != expected.1
+                || string(object, "payloadTag")? != expected.2
+            {
+                return Err(error("authority record allowlist mapping drift"));
+            }
+        }
+        V3Schema::RecoveryPlan => {
+            let mut seen = BTreeSet::new();
+            const JOURNAL_KINDS: [&str; 11] = [
+                "CompletePreparedT1",
+                "AbandonPreparedCommand",
+                "RepairCommandCommitted",
+                "RepairAttestationStored",
+                "CopyCompleteCommandChain",
+                "RepairIngressAuditReference",
+                "RepairIngressEpisodeReference",
+                "RepairRejectedCommandRecord",
+                "RepairAbandonedNonceIndex",
+                "RepairHandlerClosure",
+                "RepairEpisodeBoundary",
+            ];
+            for element in object["orderedIntents"]
+                .as_array()
+                .ok_or_else(|| error("orderedIntents must be array"))?
+            {
+                let item = require_object(element, "RecoveryPlanElement")?;
+                let kind = string(item, "kind")?;
+                if item["targetIdentity"]["kind"] != kind
+                    || item["intendedLegalDisposition"]["kind"] != kind
+                {
+                    return Err(error("recovery plan kind/target/disposition drift"));
+                }
+                let repair = string(item, "repairId")?;
+                if seen.contains(repair) {
+                    return Err(error("duplicate repair ID"));
+                }
+                let dependency = item
+                    .get("plannedDependency")
+                    .filter(|value| !value.is_null());
+                let prior = item
+                    .get("expectedPriorReceipt")
+                    .filter(|value| !value.is_null());
+                if JOURNAL_KINDS.contains(&kind) {
+                    if dependency.is_some() == prior.is_some() {
+                        return Err(error("journal recovery predecessor xor drift"));
+                    }
+                } else if dependency.is_some() || prior.is_some() {
+                    return Err(error("non-journal recovery cannot consume predecessor"));
+                }
+                if let Some(value) = dependency {
+                    let producer = string(
+                        require_object(value, "plannedDependency")?,
+                        "producerRepairId",
+                    )?;
+                    if !seen.contains(producer) {
+                        return Err(error("forward or missing recovery dependency"));
+                    }
+                    if !item["expectedHead"].is_null()
+                        || !item["observedTargetBytesSha256"].is_null()
+                    {
+                        return Err(error("dependent append carries observed future data"));
+                    }
+                }
+                seen.insert(repair.to_owned());
+            }
+        }
+        V3Schema::RepairIntent => {
+            let kind = string(object, "kind")?;
+            for field in [
+                "targetIdentity",
+                "intendedLegalDisposition",
+                "operationParameters",
+            ] {
+                if object[field]["kind"] != kind {
+                    return Err(error("repair intent kind drift"));
+                }
+            }
+            if object["operationParameters"]["targetIdentity"] != object["targetIdentity"]
+                || object["operationParameters"]["intendedLegalDisposition"]
+                    != object["intendedLegalDisposition"]
+            {
+                return Err(error("repair operation plan-copy drift"));
+            }
+        }
+        V3Schema::Abandoned | V3Schema::DeliveryAmbiguous => {
+            if object["cause"] != object["causeEvidence"]["tag"] {
+                return Err(error("terminal cause/evidence tag drift"));
+            }
+        }
+        V3Schema::InspectResponse
+        | V3Schema::LookupDuplicateResponse
+        | V3Schema::AcceptControlCommandResponse
+        | V3Schema::ProviderIngressResponse
+        | V3Schema::BeginDeliveryResponse
+        | V3Schema::CompleteDeliveryResponse
+        | V3Schema::CloseClientResponse => {
+            let result = require_object(&object["result"], "operation result")?;
+            if result.get("tag").and_then(Value::as_str) == Some("OperationError") {
+                let code = string(result, "code")?;
+                let message = string(result, "message")?;
+                let fixed = match code {
+                    "AuthorityUnavailable" => "authority unavailable",
+                    "FreshnessExpired" => "freshness expired",
+                    "AdmissionMismatch" => "admission mismatch",
+                    "PriorStateConflict" => "prior state conflict",
+                    "NonceConflict" => "nonce conflict",
+                    "Corruption" => "corruption detected",
+                    _ => return Err(error("unknown operation error code")),
+                };
+                if message != fixed {
+                    return Err(error("operation error fixed message drift"));
+                }
+                let allowed = match schema {
+                    V3Schema::AcceptControlCommandResponse => true,
+                    V3Schema::InspectResponse | V3Schema::LookupDuplicateResponse => matches!(
+                        code,
+                        "AuthorityUnavailable"
+                            | "FreshnessExpired"
+                            | "AdmissionMismatch"
+                            | "Corruption"
+                    ),
+                    V3Schema::ProviderIngressResponse
+                    | V3Schema::BeginDeliveryResponse
+                    | V3Schema::CompleteDeliveryResponse => matches!(
+                        code,
+                        "AuthorityUnavailable"
+                            | "FreshnessExpired"
+                            | "AdmissionMismatch"
+                            | "PriorStateConflict"
+                            | "Corruption"
+                    ),
+                    V3Schema::CloseClientResponse => {
+                        matches!(code, "AuthorityUnavailable" | "Corruption")
+                    }
+                    _ => false,
+                };
+                if !allowed {
+                    return Err(error("operation/error-code matrix drift"));
+                }
+                if result["conflictSha256"].is_null()
+                    != !matches!(code, "NonceConflict" | "Corruption")
+                {
+                    return Err(error("operation conflict digest nullability drift"));
+                }
+            }
+        }
+        V3Schema::ClientDeathEnvelope | V3Schema::DeathProof => {
+            let payload = if schema == V3Schema::DeathProof {
+                require_object(&object["proofPayload"], "death proof payload")?
+            } else {
+                object
+            };
+            let attempt = payload["attempt"]
+                .as_u64()
+                .ok_or_else(|| error("death attempt invalid"))?;
+            for field in [
+                "handlerRef",
+                "processRef",
+                "handlerIncarnationRef",
+                "lockedProviderIdentityDigest",
+                "handlerEnteredReceipt",
+                "currentAttemptReceipt",
+            ] {
+                if (attempt == 0) != payload[field].is_null() {
+                    return Err(error("death attempt nullability drift"));
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+fn payload_limit_from_bytes(payload: &[u8]) -> Result<usize, WireError> {
+    let value: Value =
+        serde_json::from_slice(payload).map_err(|_| error("journal payload is not JSON"))?;
+    let version = value
+        .get("schemaVersion")
+        .and_then(Value::as_str)
+        .ok_or_else(|| error("journal payload schemaVersion missing"))?;
+    let schema = V3Schema::from_version(version)
+        .ok_or_else(|| error("journal payload schema is absent from v3 allowlist"))?;
+    let (_, cap) = catalog_entry(schema)?;
+    cap_for_name(&cap)
+}
+pub fn parse_v3_artifact_for_parity(bytes: &[u8], schema: V3Schema) -> Result<Value, WireError> {
+    let (schema_value, cap) = catalog_entry(schema)?;
+    let maximum = cap_for_name(&cap)?;
+    if bytes.len() > maximum {
+        return Err(error("v3 artifact exceeds exact inclusive cap"));
+    }
+    let value = assert_canonical_payload(bytes, maximum)?;
+    let validator = jsonschema::draft7::new(&schema_value)
+        .map_err(|source| error(format!("v3 schema cannot compile: {source}")))?;
+    let errors: Vec<String> = validator
+        .iter_errors(&value)
+        .map(|item| format!("{} {item}", item.instance_path()))
+        .collect();
+    if !errors.is_empty() {
+        return Err(error(format!(
+            "strict v3 schema validation failed: {}",
+            errors.join("; ")
+        )));
+    }
+    assert_embedded_bytes(&value, maximum, "payload")?;
+    scan_encoded_self_reference(&value, "payload", false)?;
+    recursive_semantics(&value, "payload")?;
+    validate_declared_inner_schemas(&value, "payload")?;
+    assert_schema_semantics(&value, schema)?;
+    Ok(value)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SuppliedPublicKey {
+    pub schema_version: String,
+    pub tag: String,
     pub role: String,
-    pub public_key_base64: String,
+    pub key_id: String,
     pub spki_sha256: String,
+    pub public_key_base64: String,
 }
-pub type SuppliedPublicKeyring = BTreeMap<String, SuppliedPublicKey>;
-
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SuppliedPublicKeyVector {
+    pub schema_version: String,
+    pub tag: String,
+    pub items: Vec<SuppliedPublicKey>,
+}
+#[derive(Clone, Debug)]
 pub struct CryptographicallyVerifiedAgainstSuppliedKeys {
     bytes: Vec<u8>,
     schema: V3Schema,
@@ -1380,43 +1681,131 @@ impl CryptographicallyVerifiedAgainstSuppliedKeys {
         self.schema
     }
 }
-
-fn supplied_key(key: &SuppliedPublicKey) -> Result<VerifyingKey, WireError> {
+fn selected_key<'a>(
+    keys: &'a SuppliedPublicKeyVector,
+    role: &str,
+    id: &str,
+    digest: &str,
+) -> Result<&'a SuppliedPublicKey, WireError> {
+    if keys.schema_version != "chaos.offline.aimock-supplied-public-keys/v1"
+        || keys.tag != "SuppliedPublicKeyVector"
+    {
+        return Err(error("wrong supplied-key vector"));
+    }
+    let mut prior: Option<(&str, &str)> = None;
+    for key in &keys.items {
+        if key.schema_version != "chaos.offline.aimock-supplied-public-key/v1"
+            || key.tag != "SuppliedPublicKey"
+        {
+            return Err(error("wrong supplied-key item"));
+        }
+        if let Some((prior_role, prior_id)) = prior
+            && (key.role.as_str(), key.key_id.as_str()) <= (prior_role, prior_id)
+        {
+            return Err(error("supplied keys are not unique and sorted"));
+        }
+        prior = Some((&key.role, &key.key_id));
+    }
+    keys.items
+        .iter()
+        .find(|key| key.role == role && key.key_id == id && key.spki_sha256 == digest)
+        .ok_or_else(|| error("supplied key role/SPKI mismatch"))
+}
+fn supplied_verifying_key(key: &SuppliedPublicKey) -> Result<VerifyingKey, WireError> {
     let raw = BASE64
         .decode(&key.public_key_base64)
-        .map_err(|_| error("supplied key is not base64"))?;
-    let raw: [u8; 32] = raw
+        .map_err(|_| error("invalid supplied public key base64"))?;
+    let array: [u8; 32] = raw
         .try_into()
-        .map_err(|_| error("supplied Ed25519 key is not 32 bytes"))?;
-    let mut spki = ED25519_SPKI_PREFIX.to_vec();
-    spki.extend_from_slice(&raw);
-    if sha256_hex(&spki) != key.spki_sha256 {
-        return Err(error("supplied key SPKI drift"));
+        .map_err(|_| error("supplied Ed25519 key must be 32 bytes"))?;
+    let point = CompressedEdwardsY(array)
+        .decompress()
+        .ok_or_else(|| error("invalid supplied Ed25519 point"))?;
+    if point.is_small_order() || !point.is_torsion_free() {
+        return Err(error(
+            "supplied Ed25519 key is small-order or outside the prime-order subgroup",
+        ));
     }
-    VerifyingKey::from_bytes(&raw)
-        .map_err(|source| error(format!("supplied Ed25519 key invalid: {source}")))
+    let verifying =
+        VerifyingKey::from_bytes(&array).map_err(|_| error("invalid supplied Ed25519 point"))?;
+    let mut spki = hex::decode("302a300506032b6570032100").expect("fixed SPKI prefix");
+    spki.extend_from_slice(&array);
+    if sha256_hex(&spki) != key.spki_sha256 {
+        return Err(error("supplied SPKI digest mismatch"));
+    }
+    Ok(verifying)
 }
-
-fn verify_supplied_signature(
+fn verify_signature(
     key: &SuppliedPublicKey,
     preimage: &[u8],
-    encoded: &str,
+    signature_base64: &str,
 ) -> Result<(), WireError> {
     let bytes = BASE64
-        .decode(encoded)
-        .map_err(|_| error("signature is not base64"))?;
-    let signature = Signature::from_slice(&bytes)
-        .map_err(|source| error(format!("signature invalid: {source}")))?;
-    supplied_key(key)?
+        .decode(signature_base64)
+        .map_err(|_| error("invalid signature base64"))?;
+    let signature =
+        Signature::from_slice(&bytes).map_err(|_| error("signature must be 64 bytes"))?;
+    let r: [u8; 32] = bytes[..32]
+        .try_into()
+        .map_err(|_| error("signature R length"))?;
+    let r_point = CompressedEdwardsY(r)
+        .decompress()
+        .ok_or_else(|| error("signature R point invalid"))?;
+    if r_point.is_small_order() || !r_point.is_torsion_free() {
+        return Err(error(
+            "signature R is small-order or outside the prime-order subgroup",
+        ));
+    }
+    let scalar: [u8; 32] = bytes[32..]
+        .try_into()
+        .map_err(|_| error("signature scalar length"))?;
+    if bool::from(Scalar::from_canonical_bytes(scalar).is_none()) {
+        return Err(error("signature scalar is noncanonical"));
+    }
+    supplied_verifying_key(key)?
         .verify_strict(preimage, &signature)
-        .map_err(|_| error("supplied-key signature verification failed"))
+        .map_err(|_| error("supplied-key signature mismatch"))
 }
-
-fn signed_control_preimage(
-    object: &Map<String, Value>,
-    payload: &[u8],
-) -> Result<Vec<u8>, WireError> {
-    let mut bytes = SIGNED_CONTROL_DOMAIN.to_vec();
+fn push_length(parts: &mut Vec<u8>, bytes: &[u8]) -> Result<(), WireError> {
+    let length = u32::try_from(bytes.len()).map_err(|_| error("preimage field exceeds u32"))?;
+    parts.extend_from_slice(&length.to_be_bytes());
+    parts.extend_from_slice(bytes);
+    Ok(())
+}
+fn envelope_payload(object: &Map<String, Value>) -> Result<Vec<u8>, WireError> {
+    let bytes = BASE64
+        .decode(string(object, "payloadBase64")?)
+        .map_err(|_| error("invalid envelope payload base64"))?;
+    if sha256_hex(&bytes) != string(object, "payloadSha256")? {
+        return Err(error("envelope payload digest mismatch"));
+    }
+    Ok(bytes)
+}
+pub fn verify_signed_control_envelope_v3_against_supplied_keys(
+    bytes: &[u8],
+    expected_payload: V3Schema,
+    keys: &SuppliedPublicKeyVector,
+) -> Result<CryptographicallyVerifiedAgainstSuppliedKeys, WireError> {
+    let envelope = parse_v3_artifact_for_parity(bytes, V3Schema::SignedControlEnvelope)?;
+    let object = require_object(&envelope, "signed control envelope")?;
+    let (payload_type, role) = match expected_payload {
+        V3Schema::ActionIdentity => ("action-identity", "controller"),
+        V3Schema::AimockWitness => ("aimock-witness", "host-witness"),
+        V3Schema::AimockFreshnessLease => ("aimock-freshness-lease", "admission-signer"),
+        _ => return Err(error("invalid signed-control payload selection")),
+    };
+    if string(object, "payloadType")? != payload_type || string(object, "signerRole")? != role {
+        return Err(error("signed-control type/role mismatch"));
+    }
+    let payload = envelope_payload(object)?;
+    parse_v3_artifact_for_parity(&payload, expected_payload)?;
+    let key = selected_key(
+        keys,
+        role,
+        string(object, "signerKeyId")?,
+        string(object, "signerSpkiSha256")?,
+    )?;
+    let mut preimage = b"cortexkit-chaos-control-envelope/v3\0".to_vec();
     for field in [
         "schemaVersion",
         "protocolVersion",
@@ -1425,179 +1814,228 @@ fn signed_control_preimage(
         "signerKeyId",
         "signerSpkiSha256",
     ] {
-        let value = object
-            .get(field)
-            .ok_or_else(|| error(format!("missing {field}")))?;
-        let encoded = if field == "protocolVersion" {
-            value
-                .as_u64()
-                .ok_or_else(|| error("protocolVersion invalid"))?
-                .to_string()
+        let bytes = if field == "protocolVersion" {
+            object[field].to_string().into_bytes()
         } else {
-            value
-                .as_str()
-                .ok_or_else(|| error(format!("{field} invalid")))?
-                .to_owned()
+            string(object, field)?.as_bytes().to_vec()
         };
-        append_u32(&mut bytes, encoded.as_bytes())?;
+        push_length(&mut preimage, &bytes)?;
     }
-    append_u32(&mut bytes, payload)?;
-    Ok(bytes)
-}
-
-pub fn verify_signed_control_envelope_v3_against_supplied_keys(
-    bytes: &[u8],
-    expected_payload_schema: V3Schema,
-    keys: &SuppliedPublicKeyring,
-) -> Result<CryptographicallyVerifiedAgainstSuppliedKeys, WireError> {
-    if !matches!(
-        expected_payload_schema,
-        V3Schema::ActionIdentity | V3Schema::Witness | V3Schema::FreshnessLease
-    ) {
-        return Err(error("signed control payload schema is not allowed"));
-    }
-    let envelope = parse_v3_artifact_for_parity(bytes, V3Schema::SignedControlEnvelope)?;
-    let object = require_object(&envelope, "signed envelope")?;
-    let payload = decode_base64(
-        object
-            .get("payloadBase64")
-            .ok_or_else(|| error("missing payload"))?,
-        "payloadBase64",
-        MAX_SIGNED_ARTIFACT_BYTES,
-    )?;
-    if sha256_hex(&payload) != string(object, "payloadSha256")? {
-        return Err(error("signed payload digest drift"));
-    }
-    parse_v3_artifact_for_parity(&payload, expected_payload_schema)?;
-    let key = keys
-        .get(string(object, "signerKeyId")?)
-        .ok_or_else(|| error("unknown supplied key"))?;
-    if key.role != string(object, "signerRole")?
-        || key.spki_sha256 != string(object, "signerSpkiSha256")?
-    {
-        return Err(error("supplied signer role/SPKI drift"));
-    }
-    verify_supplied_signature(
-        key,
-        &signed_control_preimage(object, &payload)?,
-        string(object, "signatureBase64")?,
-    )?;
+    push_length(&mut preimage, &payload)?;
+    verify_signature(key, &preimage, string(object, "signatureBase64")?)?;
     Ok(CryptographicallyVerifiedAgainstSuppliedKeys {
         bytes: bytes.to_vec(),
-        schema: expected_payload_schema,
+        schema: expected_payload,
     })
 }
-
+pub fn verify_single_signer_envelope_against_supplied_keys(
+    bytes: &[u8],
+    expected_payload: V3Schema,
+    expected_tag: &str,
+    expected_role: &str,
+    domain: &str,
+    keys: &SuppliedPublicKeyVector,
+) -> Result<CryptographicallyVerifiedAgainstSuppliedKeys, WireError> {
+    let envelope = parse_v3_artifact_for_parity(bytes, V3Schema::SingleSignerEnvelope)?;
+    let object = require_object(&envelope, "single-signer envelope")?;
+    if string(object, "innerPayloadSchemaVersion")? != expected_payload.version()
+        || string(object, "innerPayloadTag")? != expected_tag
+        || string(object, "signerRole")? != expected_role
+    {
+        return Err(error("single-signer allowlist mismatch"));
+    }
+    let payload = envelope_payload(object)?;
+    parse_v3_artifact_for_parity(&payload, expected_payload)?;
+    let key = selected_key(
+        keys,
+        expected_role,
+        string(object, "signerKeyId")?,
+        string(object, "signerSpkiSha256")?,
+    )?;
+    let preimage = domain_payload_preimage(domain, &payload)?;
+    verify_signature(key, &preimage, string(object, "signatureBase64")?)?;
+    Ok(CryptographicallyVerifiedAgainstSuppliedKeys {
+        bytes: bytes.to_vec(),
+        schema: expected_payload,
+    })
+}
 pub fn verify_receiver_attestation_v3_against_supplied_keys(
     bytes: &[u8],
-    command_record_bytes: &[u8],
-    keys: &SuppliedPublicKeyring,
+    record_bytes: &[u8],
+    keys: &SuppliedPublicKeyVector,
 ) -> Result<CryptographicallyVerifiedAgainstSuppliedKeys, WireError> {
-    let attestation = parse_v3_artifact_for_parity(bytes, V3Schema::ReceiverAttestation)?;
-    let record = parse_v3_artifact_for_parity(command_record_bytes, V3Schema::CommandRecord)?;
-    let object = require_object(&attestation, "attestation")?;
-    if sha256_hex(command_record_bytes) != string(object, "commandRecordSha256")? {
-        return Err(error("command record digest drift"));
+    let value = parse_v3_artifact_for_parity(bytes, V3Schema::ReceiverAttestation)?;
+    parse_v3_artifact_for_parity(record_bytes, V3Schema::CommandRecord)?;
+    let object = require_object(&value, "receiver attestation")?;
+    if sha256_hex(record_bytes) != string(object, "commandRecordSha256")?
+        || string(object, "signingKeyId")? != string(object, "receiverKeyId")?
+    {
+        return Err(error("receiver attestation record/key mismatch"));
     }
-    let record_object = require_object(&record, "command record")?;
-    for (field, value) in record_object {
-        if field != "schemaVersion" && object.get(field) != Some(value) {
-            return Err(error(format!("attestation copied field {field} drift")));
-        }
-    }
+    let key = selected_key(
+        keys,
+        "authority-sidecar",
+        string(object, "signingKeyId")?,
+        string(object, "receiverSpkiSha256")?,
+    )?;
     let mut payload = object.clone();
     payload.remove("signingKeyId");
     payload.remove("signatureBase64");
     let payload_bytes = canonical_value(&Value::Object(payload)).into_bytes();
-    let key = keys
-        .get(string(object, "signingKeyId")?)
-        .ok_or_else(|| error("unknown attestation supplied key"))?;
-    if key.role != "authority-sidecar" || key.spki_sha256 != string(object, "receiverSpkiSha256")? {
-        return Err(error("attestation supplied key role/SPKI drift"));
-    }
-    let mut preimage = RECEIVER_ATTESTATION_DOMAIN.to_vec();
-    append_u32(&mut preimage, string(object, "signingKeyId")?.as_bytes())?;
-    append_u32(
+    let mut preimage = b"cortexkit-chaos-receiver-attestation/v3\0".to_vec();
+    push_length(&mut preimage, string(object, "signingKeyId")?.as_bytes())?;
+    push_length(
         &mut preimage,
         string(object, "commandRecordSha256")?.as_bytes(),
     )?;
-    append_u32(&mut preimage, &payload_bytes)?;
-    verify_supplied_signature(key, &preimage, string(object, "signatureBase64")?)?;
+    push_length(&mut preimage, &payload_bytes)?;
+    verify_signature(key, &preimage, string(object, "signatureBase64")?)?;
     Ok(CryptographicallyVerifiedAgainstSuppliedKeys {
         bytes: bytes.to_vec(),
         schema: V3Schema::ReceiverAttestation,
     })
 }
-
-pub fn verify_client_replacement_eligibility_against_supplied_keys(
-    bytes: &[u8],
-    keys: &SuppliedPublicKeyring,
-) -> Result<CryptographicallyVerifiedAgainstSuppliedKeys, WireError> {
-    assert_authority_raw_json_lexemes(bytes)?;
-    let envelope: Value = serde_json::from_slice(bytes)
-        .map_err(|source| error(format!("replacement envelope JSON failed: {source}")))?;
-    if canonical_value(&envelope).as_bytes() != bytes {
-        return Err(error("replacement envelope is not canonical"));
-    }
-    let object = exact_fields(
-        &envelope,
-        &[
-            "schemaVersion",
-            "signerRole",
-            "signerKeyId",
-            "signerSpkiSha256",
-            "payloadBase64",
-            "payloadSha256",
-            "signatureBase64",
-        ],
-        "replacement envelope",
-    )?;
-    if string(object, "schemaVersion")? != "chaos.aimock-client-replacement-eligibility-envelope/v1"
-        || string(object, "signerRole")? != "host-witness"
-    {
-        return Err(error("replacement envelope identity drift"));
-    }
-    let payload = decode_base64(
-        object
-            .get("payloadBase64")
-            .ok_or_else(|| error("missing payload"))?,
-        "payloadBase64",
-        MAX_LIFECYCLE_RECOVERY_FRAME_BYTES,
-    )?;
-    if sha256_hex(&payload) != string(object, "payloadSha256")? {
-        return Err(error("replacement payload digest drift"));
-    }
-    parse_v3_artifact_for_parity(&payload, V3Schema::ClientReplacementEligibility)?;
-    let key = keys
-        .get(string(object, "signerKeyId")?)
-        .ok_or_else(|| error("unknown replacement key"))?;
-    if key.role != "host-witness" || key.spki_sha256 != string(object, "signerSpkiSha256")? {
-        return Err(error("replacement supplied signer drift"));
-    }
-    verify_supplied_signature(
-        key,
-        &domain_payload_preimage(REPLACEMENT_DOMAIN, &payload)?,
-        string(object, "signatureBase64")?,
-    )?;
-    Ok(CryptographicallyVerifiedAgainstSuppliedKeys {
-        bytes: bytes.to_vec(),
-        schema: V3Schema::ClientReplacementEligibility,
-    })
+pub struct CommandFamilyForParity<'a> {
+    pub command_bundle_bytes: &'a [u8],
+    pub command_prepared_bytes: &'a [u8],
+    pub command_prepared_receipt: &'a Value,
+    pub command_applied_bytes: &'a [u8],
+    pub command_applied_receipt: &'a Value,
+    pub command_record_bytes: &'a [u8],
+    pub receiver_attestation_bytes: &'a [u8],
+    pub command_committed_bytes: &'a [u8],
+    pub command_committed_receipt: &'a Value,
+    pub attestation_stored_bytes: &'a [u8],
 }
-
+pub fn validate_command_family_v3_for_parity(
+    input: &CommandFamilyForParity<'_>,
+    keys: &SuppliedPublicKeyVector,
+) -> Result<Value, WireError> {
+    let _bundle =
+        parse_v3_artifact_for_parity(input.command_bundle_bytes, V3Schema::CommandBundle)?;
+    let p0 = parse_v3_artifact_for_parity(input.command_prepared_bytes, V3Schema::CommandPrepared)?;
+    let t1 = parse_v3_artifact_for_parity(input.command_applied_bytes, V3Schema::CommandApplied)?;
+    let record = parse_v3_artifact_for_parity(input.command_record_bytes, V3Schema::CommandRecord)?;
+    let attestation = parse_v3_artifact_for_parity(
+        input.receiver_attestation_bytes,
+        V3Schema::ReceiverAttestation,
+    )?;
+    let t2 =
+        parse_v3_artifact_for_parity(input.command_committed_bytes, V3Schema::CommandCommitted)?;
+    let t3 =
+        parse_v3_artifact_for_parity(input.attestation_stored_bytes, V3Schema::AttestationStored)?;
+    verify_receiver_attestation_v3_against_supplied_keys(
+        input.receiver_attestation_bytes,
+        input.command_record_bytes,
+        keys,
+    )?;
+    let planned = BASE64
+        .decode(string(
+            require_object(&p0, "P0")?,
+            "plannedT1PayloadBytesBase64",
+        )?)
+        .map_err(|_| error("planned T1 base64 invalid"))?;
+    if planned != input.command_applied_bytes
+        || record["plannedT1PayloadBytesBase64"] != p0["plannedT1PayloadBytesBase64"]
+        || attestation["plannedT1PayloadBytesBase64"] != p0["plannedT1PayloadBytesBase64"]
+        || t2["plannedT1PayloadBytesBase64"] != p0["plannedT1PayloadBytesBase64"]
+    {
+        return Err(error("planned T1 payload drift"));
+    }
+    for (receipt, payload, label) in [
+        (
+            input.command_prepared_receipt,
+            input.command_prepared_bytes,
+            "P0",
+        ),
+        (
+            input.command_applied_receipt,
+            input.command_applied_bytes,
+            "T1",
+        ),
+        (
+            input.command_committed_receipt,
+            input.command_committed_bytes,
+            "T2",
+        ),
+    ] {
+        assert_receipt(receipt, label)?;
+        if receipt["payloadSha256"] != sha256_hex(payload) {
+            return Err(error(format!("{label} receipt payload drift")));
+        }
+    }
+    if t2["preparationReceipt"] != *input.command_prepared_receipt
+        || t3["preparationReceipt"] != *input.command_prepared_receipt
+        || t2["committedT1Receipt"] != *input.command_applied_receipt
+        || t3["committedT1Receipt"] != *input.command_applied_receipt
+        || t3["commandCommittedT2Receipt"] != *input.command_committed_receipt
+    {
+        return Err(error("P0/T1/T2 receipt graph drift"));
+    }
+    for field in [
+        "commandBundleSha256",
+        "armCommandBundleSha256",
+        "responseScriptSha256",
+        "responseScriptByteLength",
+        "responseStatus",
+        "responseContentType",
+        "receiverEnrollmentDigest",
+        "processActivationDigest",
+        "signingFreshnessLeaseDigest",
+        "signingAdmissionHeadDigest",
+        "preparationId",
+        "nonce",
+        "episode",
+        "operation",
+        "resultSha256",
+        "resultStatus",
+    ] {
+        let values = [
+            record.get(field),
+            attestation.get(field),
+            p0.get(field),
+            t2.get(field),
+            t3.get(field),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        if values.iter().any(|value| *value != values[0]) {
+            return Err(error(format!("{field} staged transaction drift")));
+        }
+    }
+    if p0["commandRecordSha256"] != sha256_hex(input.command_record_bytes)
+        || p0["receiverAttestationSha256"] != sha256_hex(input.receiver_attestation_bytes)
+        || p0["commandBundleSha256"] != sha256_hex(input.command_bundle_bytes)
+    {
+        return Err(error("prepared digest drift"));
+    }
+    Ok(
+        json!({"commandBundleSha256":sha256_hex(input.command_bundle_bytes),"commandPreparedSha256":sha256_hex(input.command_prepared_bytes),"commandAppliedSha256":sha256_hex(input.command_applied_bytes),"commandCommittedSha256":sha256_hex(input.command_committed_bytes),"attestationStoredSha256":sha256_hex(input.attestation_stored_bytes),"t1":t1["kind"]}),
+    )
+}
 pub fn future_v3_dispatch_accepts_for_testing(frame_type: &str, schema_version: &str) -> bool {
     matches!(
         (frame_type, schema_version),
-        (
-            "AcceptControlCommand",
-            "chaos.aimock-accept-control-command/v1"
-        ) | (
-            "ClientDeathAttested",
-            "chaos.aimock-client-death-attested/v1"
-        ) | (
-            "ClientReplacementEligibility",
-            "chaos.aimock-client-replacement-eligibility/v1"
-        )
+        ("AcceptControlCommand", "chaos.aimock-command-bundle/v3")
+            | ("FreshnessHead", "chaos.aimock-single-signer-envelope/v1")
+            | ("Revocation", "chaos.aimock-dual-signer-envelope/v1")
+            | (
+                "VolumeEnrollmentHead",
+                "chaos.aimock-single-signer-envelope/v1"
+            )
+            | (
+                "ReceiverSupersession",
+                "chaos.aimock-dual-signer-envelope/v1"
+            )
+            | (
+                "ClientDeathAttested",
+                "chaos.aimock-client-death-attested/v1"
+            )
+            | (
+                "ClientReplacementEligibility",
+                "chaos.aimock-single-signer-envelope/v1"
+            )
     )
 }
 

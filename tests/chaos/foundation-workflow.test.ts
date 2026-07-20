@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -152,6 +152,9 @@ test("canonical foundation gate has the exact secret-free inventory and required
   const expectedCommand =
     `bun test --max-concurrency 1 ${foundationTestInventory.join(" ")} && ${rustFoundationCommands}`;
   expect(packageJson.scripts["test:chaos:foundation"]).toBe(expectedCommand);
+  expect(packageJson.scripts["chaos:generate-aimock-v3-schemas"]).toBe("bun scripts/generate-chaos-aimock-v3-schemas.ts");
+  expect(packageJson.scripts["chaos:generate-aimock-v3-corpus"]).toBe("cargo run --quiet --locked -p chaos-wire --bin generate_aimock_v3_fixture");
+  for (const source of ["native/chaos-wire/src/aimock_v3.rs", "native/chaos-wire/src/bin/generate_aimock_v3_fixture.rs", "native/chaos-wire/aimock-v3-schema-catalog.json", "src/chaos/aimock-authority-v3.ts", "src/chaos/aimock-v3-schema-registry.generated.ts"]) expect(existsSync(source), source).toBeTrue();
   expect(new Set(foundationTestInventory).size).toBe(foundationTestInventory.length);
   expect(foundationTestInventory).toHaveLength(26);
   expect(foundationTestInventory).toContain("tests/chaos/aft-release-acquisition.test.ts");

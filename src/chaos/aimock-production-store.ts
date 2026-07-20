@@ -1062,11 +1062,17 @@ function expectedAttestationPayload(accepted: AcceptedWorkingEntry, commandRecor
 
 function recoveryFactFields(snapshot: AimockSnapshot): Readonly<Record<string, unknown>> {
   const suffix = `${snapshot.position.sequence}:${snapshot.position.frameDigest}`;
-  const fact: AimockFact = {
-    factId: `crash-recovery:${suffix}`,
-    kind: "CrashRecovered",
-    proofRef: `receiver-restart:${suffix}`,
-  };
+  const fact: AimockFact = snapshot.state === "AbortAuthorized"
+    ? {
+        factId: `recovery-authorized-abort:${suffix}`,
+        kind: "CompleteAuthorizedAbort",
+        commandId: snapshot.commands.abort?.commandId ?? fail("AbortAuthorized recovery lacks its abort command"),
+      }
+    : {
+        factId: `crash-recovery:${suffix}`,
+        kind: "CrashRecovered",
+        proofRef: `receiver-restart:${suffix}`,
+      };
   const view = inspectAimockReduction(reduceAimock(snapshot, fact));
   if (view.recordIntent === null || view.recordIntent.recordClass !== "episode") fail("recovery fact does not produce a terminal episode append");
   if (!TERMINAL_STATES.has(view.nextDraft.state)) fail("recovery fact does not produce a terminal state");

@@ -1,0 +1,1195 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.aimock-recovery-inventory/v1",
+  "title": "chaos.aimock-recovery-inventory/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "planId",
+    "recoveryPlanReceipt",
+    "category",
+    "items",
+    "itemCount",
+    "totalByteLength",
+    "itemVectorDigest",
+    "sourceJournalPrefixHeads"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "chaos.aimock-recovery-inventory/v1"
+    },
+    "planId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "recoveryPlanReceipt": {
+      "$ref": "#/$defs/StoreAppendReceipt"
+    },
+    "category": {
+      "enum": [
+        "ImmutableBundles",
+        "IngressBodies",
+        "HandlerClosures",
+        "EpisodeBoundaries"
+      ]
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/InventoryItem"
+      },
+      "minItems": 0
+    },
+    "itemCount": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "minLength": 1,
+      "maxLength": 20
+    },
+    "totalByteLength": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "minLength": 1,
+      "maxLength": 20
+    },
+    "itemVectorDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "sourceJournalPrefixHeads": {
+      "$ref": "#/$defs/SourceJournalPrefixHeads"
+    }
+  },
+  "$defs": {
+    "StoreAppendReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "journalId",
+        "fileIdentity",
+        "sequence",
+        "startOffset",
+        "endOffset",
+        "framedLength",
+        "previousHeadDigest",
+        "payloadSha256",
+        "frameDigest",
+        "headDigest"
+      ],
+      "properties": {
+        "journalId": {
+          "enum": [
+            "aimock-authority.v1.jsonl",
+            "aimock-episodes.v3.jsonl",
+            "aimock-commands.v3.jsonl",
+            "aimock-audit.v3.jsonl"
+          ]
+        },
+        "fileIdentity": {
+          "$ref": "#/$defs/StoreFileIdentity"
+        },
+        "sequence": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "startOffset": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "endOffset": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "framedLength": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "previousHeadDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "payloadSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "frameDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "headDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      }
+    },
+    "StoreFileIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "device",
+        "inode"
+      ],
+      "properties": {
+        "device": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "inode": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        }
+      }
+    },
+    "InventoryItem": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ImmutableBundleInventoryItem"
+        },
+        {
+          "$ref": "#/$defs/IngressBodyInventoryItem"
+        },
+        {
+          "$ref": "#/$defs/HandlerClosureInventoryItem"
+        },
+        {
+          "$ref": "#/$defs/EpisodeBoundaryInventoryItem"
+        }
+      ]
+    },
+    "ImmutableBundleInventoryItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "bundleContentIdentity",
+        "bundleFileIdentity",
+        "armT0PublicationReceipt",
+        "responseScriptIdentity",
+        "sourceT0Receipt",
+        "referenceStatus",
+        "legalDisposition"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "ImmutableBundleInventoryItem"
+        },
+        "bundleContentIdentity": {
+          "$ref": "#/$defs/ContentIdentity"
+        },
+        "bundleFileIdentity": {
+          "$ref": "#/$defs/ObservedFileIdentity"
+        },
+        "armT0PublicationReceipt": {
+          "$ref": "#/$defs/ArmT0PublicationReceipt"
+        },
+        "responseScriptIdentity": {
+          "$ref": "#/$defs/ResponseScriptIdentity"
+        },
+        "sourceT0Receipt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StoreAppendReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "referenceStatus": {
+          "enum": [
+            "ReferencedByAcceptedArm",
+            "Unreferenced"
+          ]
+        },
+        "legalDisposition": {
+          "enum": [
+            "ReferencedT0Retained",
+            "UnreferencedT0Retained"
+          ]
+        }
+      }
+    },
+    "ContentIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "contentSha256",
+        "byteLength"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "ContentIdentity"
+        },
+        "contentSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "byteLength": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        }
+      }
+    },
+    "ObservedFileIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "fileRole",
+        "metadata",
+        "contentIdentity"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "ObservedFileIdentity"
+        },
+        "fileRole": {
+          "enum": [
+            "CommandBundleTemporary",
+            "ImmutableCommandBundleT0",
+            "ImmutableIngressBody",
+            "QuarantineArtifact"
+          ]
+        },
+        "metadata": {
+          "$ref": "#/$defs/FileMetadata"
+        },
+        "contentIdentity": {
+          "$ref": "#/$defs/ContentIdentity"
+        }
+      }
+    },
+    "FileMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "device",
+        "inode",
+        "size",
+        "mtimeNs",
+        "ctimeNs",
+        "nlink",
+        "blocks",
+        "mode",
+        "allocationUnit"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "FileMetadata"
+        },
+        "device": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "inode": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "size": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "mtimeNs": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "ctimeNs": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "nlink": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "blocks": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "mode": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "allocationUnit": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        }
+      }
+    },
+    "ArmT0PublicationReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "publicationSchemaVersion",
+        "directoryIdentity",
+        "entryName",
+        "bundleBytes",
+        "commandBundleSha256",
+        "publishedFileIdentity",
+        "sameDescriptorRereadSha256",
+        "reopenedFileIdentity",
+        "publicationClass",
+        "fileFsyncReceipt",
+        "directoryFsyncReceipt"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-arm-t0-publication-receipt/v1"
+        },
+        "tag": {
+          "const": "ArmT0PublicationReceipt"
+        },
+        "publicationSchemaVersion": {
+          "const": "chaos.aimock-arm-t0-publication-receipt/v1"
+        },
+        "directoryIdentity": {
+          "$ref": "#/$defs/ObservedDirectoryIdentity"
+        },
+        "entryName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "bundleBytes": {
+          "$ref": "#/$defs/CanonicalBytes"
+        },
+        "commandBundleSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "publishedFileIdentity": {
+          "$ref": "#/$defs/ObservedFileIdentity"
+        },
+        "sameDescriptorRereadSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "reopenedFileIdentity": {
+          "$ref": "#/$defs/ObservedFileIdentity"
+        },
+        "publicationClass": {
+          "const": "NoReplaceContentAddressed"
+        },
+        "fileFsyncReceipt": {
+          "$ref": "#/$defs/FileFsyncReceipt"
+        },
+        "directoryFsyncReceipt": {
+          "$ref": "#/$defs/DirectoryFsyncReceipt"
+        }
+      }
+    },
+    "ObservedDirectoryIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "directoryRole",
+        "device",
+        "inode",
+        "size",
+        "mtimeNs",
+        "ctimeNs",
+        "nlink",
+        "blocks",
+        "mode",
+        "allocationUnit"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "ObservedDirectoryIdentity"
+        },
+        "directoryRole": {
+          "enum": [
+            "AuthorityRoot",
+            "CommandBundleDirectory",
+            "IngressBodyDirectory",
+            "QuarantineDirectory"
+          ]
+        },
+        "device": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "inode": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "size": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "mtimeNs": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "ctimeNs": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "nlink": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "blocks": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "mode": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "allocationUnit": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        }
+      }
+    },
+    "CanonicalBytes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "CanonicalBytes"
+        },
+        "bytesBase64": {
+          "type": "string",
+          "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+        },
+        "byteLength": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      }
+    },
+    "FileFsyncReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "nativeOperationId",
+        "operationSequence",
+        "processActivationDigest",
+        "directoryRole",
+        "entryName",
+        "fileRole",
+        "preMetadata",
+        "postMetadata",
+        "contentIdentity",
+        "sameDescriptorRereadSha256",
+        "nativeEvidence",
+        "syscall",
+        "success"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "FileFsyncReceipt"
+        },
+        "nativeOperationId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "operationSequence": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "processActivationDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "directoryRole": {
+          "enum": [
+            "CommandBundleDirectory",
+            "IngressBodyDirectory",
+            "QuarantineDirectory"
+          ]
+        },
+        "entryName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "fileRole": {
+          "enum": [
+            "CommandBundleTemporary",
+            "ImmutableCommandBundleT0",
+            "ImmutableIngressBody",
+            "QuarantineArtifact"
+          ]
+        },
+        "preMetadata": {
+          "$ref": "#/$defs/FileMetadata"
+        },
+        "postMetadata": {
+          "$ref": "#/$defs/FileMetadata"
+        },
+        "contentIdentity": {
+          "$ref": "#/$defs/ContentIdentity"
+        },
+        "sameDescriptorRereadSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "nativeEvidence": {
+          "$ref": "#/$defs/NativeFsyncEvidence"
+        },
+        "syscall": {
+          "const": "fsync"
+        },
+        "success": {
+          "const": true
+        }
+      }
+    },
+    "NativeFsyncEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "producer",
+        "evidenceType",
+        "nativeOperationId",
+        "syscallReturn",
+        "errno",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "NativeFsyncEvidence"
+        },
+        "producer": {
+          "const": "AuthoritySidecarNative"
+        },
+        "evidenceType": {
+          "enum": [
+            "FileFsyncSyscall",
+            "DirectoryFsyncSyscall"
+          ]
+        },
+        "nativeOperationId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "syscallReturn": {
+          "const": 0
+        },
+        "errno": {
+          "const": 0
+        },
+        "bytesBase64": {
+          "type": "string",
+          "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+        },
+        "byteLength": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      }
+    },
+    "DirectoryFsyncReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "nativeOperationId",
+        "operationSequence",
+        "processActivationDigest",
+        "directoryRole",
+        "preDirectoryIdentity",
+        "postDirectoryIdentity",
+        "mutation",
+        "entryName",
+        "preEntry",
+        "postEntry",
+        "preEntryVectorDigest",
+        "postEntryVectorDigest",
+        "nativeEvidence",
+        "syscall",
+        "success"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "DirectoryFsyncReceipt"
+        },
+        "nativeOperationId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "operationSequence": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "processActivationDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "directoryRole": {
+          "enum": [
+            "CommandBundleDirectory",
+            "IngressBodyDirectory",
+            "QuarantineDirectory"
+          ]
+        },
+        "preDirectoryIdentity": {
+          "$ref": "#/$defs/ObservedDirectoryIdentity"
+        },
+        "postDirectoryIdentity": {
+          "$ref": "#/$defs/ObservedDirectoryIdentity"
+        },
+        "mutation": {
+          "enum": [
+            "PublishNoReplace",
+            "RemoveTemporaryAfterDestinationProof",
+            "QuarantineNoReplace"
+          ]
+        },
+        "entryName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "preEntry": {
+          "$ref": "#/$defs/DirectoryEntryIdentity"
+        },
+        "postEntry": {
+          "$ref": "#/$defs/DirectoryEntryIdentity"
+        },
+        "preEntryVectorDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "postEntryVectorDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "nativeEvidence": {
+          "$ref": "#/$defs/NativeFsyncEvidence"
+        },
+        "syscall": {
+          "const": "fsync"
+        },
+        "success": {
+          "const": true
+        }
+      }
+    },
+    "DirectoryEntryIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "directoryIdentity",
+        "entryName",
+        "fileIdentity"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "DirectoryEntryIdentity"
+        },
+        "directoryIdentity": {
+          "$ref": "#/$defs/ObservedDirectoryIdentity"
+        },
+        "entryName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "fileIdentity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ObservedFileIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "ResponseScriptIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "responseScriptSha256",
+        "responseScriptByteLength",
+        "responseContentType",
+        "responseStatus"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-response-script-identity/v1"
+        },
+        "tag": {
+          "const": "ResponseScriptIdentity"
+        },
+        "responseScriptSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "responseScriptByteLength": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "responseContentType": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$",
+          "minLength": 3,
+          "maxLength": 127
+        },
+        "responseStatus": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599
+        }
+      }
+    },
+    "IngressBodyInventoryItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "bodyContentIdentity",
+        "bodyFileIdentity",
+        "auditReferenceReceipts",
+        "episodeReferenceReceipts",
+        "legalDisposition"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "IngressBodyInventoryItem"
+        },
+        "bodyContentIdentity": {
+          "$ref": "#/$defs/ContentIdentity"
+        },
+        "bodyFileIdentity": {
+          "$ref": "#/$defs/ObservedFileIdentity"
+        },
+        "auditReferenceReceipts": {
+          "$ref": "#/$defs/ReferenceReceiptVector"
+        },
+        "episodeReferenceReceipts": {
+          "$ref": "#/$defs/ReferenceReceiptVector"
+        },
+        "legalDisposition": {
+          "enum": [
+            "ReferencedIngressBodyRetained",
+            "UnreferencedIngressBodyRetained",
+            "ContradictoryIngressBodyQuarantined"
+          ]
+        }
+      }
+    },
+    "ReferenceReceiptVector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "items"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "ReferenceReceiptVector"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StoreAppendReceipt"
+          },
+          "minItems": 0
+        }
+      }
+    },
+    "HandlerClosureInventoryItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "actionId",
+        "episode",
+        "attempt",
+        "handlerId",
+        "handlerIncarnationId",
+        "sourceKind",
+        "proofSha256",
+        "payloadByteLength",
+        "payloadSha256",
+        "auditReceipt",
+        "terminalReceipt",
+        "legalDisposition"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "HandlerClosureInventoryItem"
+        },
+        "actionId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "episode": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "attempt": {
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "handlerId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "handlerIncarnationId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "sourceKind": {
+          "enum": [
+            "HandlerClosed",
+            "ClientDeathAttested"
+          ]
+        },
+        "proofSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "payloadByteLength": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "payloadSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "auditReceipt": {
+          "$ref": "#/$defs/StoreAppendReceipt"
+        },
+        "terminalReceipt": {
+          "$ref": "#/$defs/StoreAppendReceipt"
+        },
+        "legalDisposition": {
+          "enum": [
+            "ClosedByExactHandlerClosed",
+            "ClosedByExactClientDeathAttested"
+          ]
+        }
+      }
+    },
+    "EpisodeBoundaryInventoryItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "actionId",
+        "episode",
+        "terminalReceipt",
+        "closureReceiptVector",
+        "closureReceiptVectorDigest",
+        "closureReceiptCount",
+        "payloadByteLength",
+        "payloadSha256",
+        "boundaryReceipt",
+        "retainedSummarySha256",
+        "legalDisposition"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "EpisodeBoundaryInventoryItem"
+        },
+        "actionId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "episode": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "terminalReceipt": {
+          "$ref": "#/$defs/StoreAppendReceipt"
+        },
+        "closureReceiptVector": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StoreAppendReceipt"
+          },
+          "minItems": 0
+        },
+        "closureReceiptVectorDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "closureReceiptCount": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "payloadByteLength": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "payloadSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "boundaryReceipt": {
+          "$ref": "#/$defs/StoreAppendReceipt"
+        },
+        "retainedSummarySha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "legalDisposition": {
+          "const": "BoundaryDurableAfterAllClosures"
+        }
+      }
+    },
+    "SourceJournalPrefixHeads": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "authority",
+        "episodes",
+        "commands",
+        "audit"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-recovery-nested/v1"
+        },
+        "tag": {
+          "const": "SourceJournalPrefixHeads"
+        },
+        "authority": {
+          "$ref": "#/$defs/StoreAppendReceipt"
+        },
+        "episodes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StoreAppendReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "commands": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StoreAppendReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "audit": {
+          "$ref": "#/$defs/StoreAppendReceipt"
+        }
+      }
+    }
+  }
+}

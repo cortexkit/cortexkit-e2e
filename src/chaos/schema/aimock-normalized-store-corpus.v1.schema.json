@@ -1,0 +1,912 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.test-only.aimock-normalized-store-corpus/v1",
+  "title": "chaos.test-only.aimock-normalized-store-corpus/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "tag",
+    "slotBindings",
+    "chain",
+    "fixedNonKernelInputs",
+    "fixedNonKernelInputsSha256"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "chaos.test-only.aimock-normalized-store-corpus/v1"
+    },
+    "tag": {
+      "const": "NormalizedStoreCorpus"
+    },
+    "slotBindings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/NormalizedSlotBinding"
+      },
+      "minItems": 0
+    },
+    "chain": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/NormalizedProductionChainEntry"
+      },
+      "minItems": 0
+    },
+    "fixedNonKernelInputs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FixedCorpusInput"
+      },
+      "minItems": 0
+    },
+    "fixedNonKernelInputsSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    }
+  },
+  "$defs": {
+    "NormalizedSlotBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "semanticRole",
+        "slot"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.test-only.aimock-normalized-slot-binding/v1"
+        },
+        "tag": {
+          "const": "NormalizedSlotBinding"
+        },
+        "semanticRole": {
+          "type": "string",
+          "pattern": "^(directory|journal|content):.+$",
+          "minLength": 3,
+          "maxLength": 1024
+        },
+        "slot": {
+          "type": "string",
+          "pattern": "^slot-[0-9]{8}$",
+          "minLength": 13,
+          "maxLength": 13
+        }
+      }
+    },
+    "NormalizedProductionChainEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "appendOrdinal",
+        "journalId",
+        "normalizedPayloadBytes",
+        "normalizedFramedBytes",
+        "normalizedPreview",
+        "normalizedReceipt",
+        "descriptorFstatBefore",
+        "descriptorFstatAfter",
+        "reopenedFstat"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.test-only.aimock-normalized-production-chain-entry/v1"
+        },
+        "tag": {
+          "const": "NormalizedProductionChainEntry"
+        },
+        "appendOrdinal": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "journalId": {
+          "enum": [
+            "aimock-authority.v1.jsonl",
+            "aimock-episodes.v3.jsonl",
+            "aimock-commands.v3.jsonl",
+            "aimock-audit.v3.jsonl"
+          ]
+        },
+        "normalizedPayloadBytes": {
+          "$ref": "#/$defs/NormalizedCanonicalBytes"
+        },
+        "normalizedFramedBytes": {
+          "$ref": "#/$defs/NormalizedCanonicalBytes"
+        },
+        "normalizedPreview": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NormalizedStoreAppendPreview"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "normalizedReceipt": {
+          "$ref": "#/$defs/NormalizedStoreAppendReceipt"
+        },
+        "descriptorFstatBefore": {
+          "$ref": "#/$defs/NormalizedFileMetadata"
+        },
+        "descriptorFstatAfter": {
+          "$ref": "#/$defs/NormalizedFileMetadata"
+        },
+        "reopenedFstat": {
+          "$ref": "#/$defs/NormalizedFileMetadata"
+        }
+      }
+    },
+    "NormalizedCanonicalBytes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.test-only.aimock-normalized-canonical-bytes/v1"
+        },
+        "tag": {
+          "const": "NormalizedCanonicalBytes"
+        },
+        "bytesBase64": {
+          "type": "string",
+          "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+        },
+        "byteLength": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      }
+    },
+    "NormalizedStoreAppendPreview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "journalId",
+        "fileSlot",
+        "sequence",
+        "startOffset",
+        "endOffset",
+        "framedLength",
+        "previousHeadDigest",
+        "payloadSha256",
+        "frameDigest",
+        "headDigest"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.test-only.aimock-normalized-store-append-preview/v1"
+        },
+        "tag": {
+          "const": "NormalizedStoreAppendPreview"
+        },
+        "journalId": {
+          "enum": [
+            "aimock-authority.v1.jsonl",
+            "aimock-episodes.v3.jsonl",
+            "aimock-commands.v3.jsonl",
+            "aimock-audit.v3.jsonl"
+          ]
+        },
+        "fileSlot": {
+          "$ref": "#/$defs/NormalizedKernelSlot"
+        },
+        "sequence": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "startOffset": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "endOffset": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "framedLength": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "previousHeadDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "payloadSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "frameDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "headDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      }
+    },
+    "NormalizedKernelSlot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "semanticRole",
+        "slot"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.test-only.aimock-normalized-kernel-slot/v1"
+        },
+        "tag": {
+          "const": "NormalizedKernelSlot"
+        },
+        "semanticRole": {
+          "type": "string",
+          "pattern": "^(directory|journal|content):.+$",
+          "minLength": 3,
+          "maxLength": 1024
+        },
+        "slot": {
+          "type": "string",
+          "pattern": "^slot-[0-9]{8}$",
+          "minLength": 13,
+          "maxLength": 13
+        }
+      }
+    },
+    "NormalizedStoreAppendReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "journalId",
+        "fileSlot",
+        "sequence",
+        "startOffset",
+        "endOffset",
+        "framedLength",
+        "previousHeadDigest",
+        "payloadSha256",
+        "frameDigest",
+        "headDigest"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.test-only.aimock-normalized-store-append-receipt/v1"
+        },
+        "tag": {
+          "const": "NormalizedStoreAppendReceipt"
+        },
+        "journalId": {
+          "enum": [
+            "aimock-authority.v1.jsonl",
+            "aimock-episodes.v3.jsonl",
+            "aimock-commands.v3.jsonl",
+            "aimock-audit.v3.jsonl"
+          ]
+        },
+        "fileSlot": {
+          "$ref": "#/$defs/NormalizedKernelSlot"
+        },
+        "sequence": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "startOffset": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "endOffset": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "framedLength": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "previousHeadDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "payloadSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "frameDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "headDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      }
+    },
+    "NormalizedFileMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "kernelSlot",
+        "objectType",
+        "requiredMode",
+        "linkClass"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.test-only.aimock-normalized-file-metadata/v1"
+        },
+        "tag": {
+          "const": "NormalizedFileMetadata"
+        },
+        "kernelSlot": {
+          "$ref": "#/$defs/NormalizedKernelSlot"
+        },
+        "objectType": {
+          "enum": [
+            "RegularFile",
+            "Directory"
+          ]
+        },
+        "requiredMode": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "linkClass": {
+          "enum": [
+            "JournalSingleLink",
+            "ImmutableSingleLink",
+            "TemporaryLinkCut",
+            "EnrolledDirectory"
+          ]
+        }
+      }
+    },
+    "FixedCorpusInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "inputName",
+        "exactBytes"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.test-only.aimock-fixed-corpus-input/v1"
+        },
+        "tag": {
+          "const": "FixedCorpusInput"
+        },
+        "inputName": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "exactBytes": {
+          "$ref": "#/$defs/NormalizedCanonicalBytes"
+        }
+      }
+    },
+    "NormalizedContentIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "contentSha256",
+        "byteLength"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.test-only.aimock-normalized-content-identity/v1"
+        },
+        "tag": {
+          "const": "NormalizedContentIdentity"
+        },
+        "contentSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "byteLength": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        }
+      }
+    },
+    "NormalizedObservedDirectoryIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "directoryRole",
+        "metadata"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.test-only.aimock-normalized-observed-directory-identity/v1"
+        },
+        "tag": {
+          "const": "NormalizedObservedDirectoryIdentity"
+        },
+        "directoryRole": {
+          "enum": [
+            "AuthorityRoot",
+            "CommandBundleDirectory",
+            "IngressBodyDirectory",
+            "QuarantineDirectory"
+          ]
+        },
+        "metadata": {
+          "$ref": "#/$defs/NormalizedFileMetadata"
+        }
+      }
+    },
+    "NormalizedObservedFileIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "fileRole",
+        "metadata",
+        "contentIdentity"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.test-only.aimock-normalized-observed-file-identity/v1"
+        },
+        "tag": {
+          "const": "NormalizedObservedFileIdentity"
+        },
+        "fileRole": {
+          "enum": [
+            "CommandBundleTemporary",
+            "ImmutableCommandBundleT0",
+            "ImmutableIngressBody",
+            "QuarantineArtifact"
+          ]
+        },
+        "metadata": {
+          "$ref": "#/$defs/NormalizedFileMetadata"
+        },
+        "contentIdentity": {
+          "$ref": "#/$defs/NormalizedContentIdentity"
+        }
+      }
+    },
+    "NormalizedDirectoryEntryIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "directoryIdentity",
+        "entryName",
+        "fileIdentity"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.test-only.aimock-normalized-directory-entry-identity/v1"
+        },
+        "tag": {
+          "const": "NormalizedDirectoryEntryIdentity"
+        },
+        "directoryIdentity": {
+          "$ref": "#/$defs/NormalizedObservedDirectoryIdentity"
+        },
+        "entryName": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "fileIdentity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NormalizedObservedFileIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "NormalizedContentDestinationIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "directoryRole",
+        "entry",
+        "intendedFileRole",
+        "contentIdentity"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.test-only.aimock-normalized-content-destination-identity/v1"
+        },
+        "tag": {
+          "const": "NormalizedContentDestinationIdentity"
+        },
+        "directoryRole": {
+          "enum": [
+            "CommandBundleDirectory",
+            "IngressBodyDirectory",
+            "QuarantineDirectory"
+          ]
+        },
+        "entry": {
+          "$ref": "#/$defs/NormalizedDirectoryEntryIdentity"
+        },
+        "intendedFileRole": {
+          "enum": [
+            "CommandBundleTemporary",
+            "ImmutableCommandBundleT0",
+            "ImmutableIngressBody",
+            "QuarantineArtifact"
+          ]
+        },
+        "contentIdentity": {
+          "$ref": "#/$defs/NormalizedContentIdentity"
+        }
+      }
+    },
+    "NormalizedFileFsyncReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "operationSequence",
+        "processActivationDigest",
+        "directoryRole",
+        "entryName",
+        "fileRole",
+        "preMetadata",
+        "postMetadata",
+        "contentIdentity",
+        "sameDescriptorRereadSha256",
+        "syscall",
+        "success"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.test-only.aimock-normalized-file-fsync-receipt/v1"
+        },
+        "tag": {
+          "const": "NormalizedFileFsyncReceipt"
+        },
+        "operationSequence": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "processActivationDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "directoryRole": {
+          "enum": [
+            "CommandBundleDirectory",
+            "IngressBodyDirectory",
+            "QuarantineDirectory"
+          ]
+        },
+        "entryName": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "fileRole": {
+          "enum": [
+            "CommandBundleTemporary",
+            "ImmutableCommandBundleT0",
+            "ImmutableIngressBody",
+            "QuarantineArtifact"
+          ]
+        },
+        "preMetadata": {
+          "$ref": "#/$defs/NormalizedFileMetadata"
+        },
+        "postMetadata": {
+          "$ref": "#/$defs/NormalizedFileMetadata"
+        },
+        "contentIdentity": {
+          "$ref": "#/$defs/NormalizedContentIdentity"
+        },
+        "sameDescriptorRereadSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "syscall": {
+          "const": "fsync"
+        },
+        "success": {
+          "const": true
+        }
+      }
+    },
+    "NormalizedDirectoryFsyncReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "operationSequence",
+        "processActivationDigest",
+        "directoryRole",
+        "preDirectoryIdentity",
+        "postDirectoryIdentity",
+        "mutation",
+        "entryName",
+        "preEntry",
+        "postEntry",
+        "preEntryVectorDigest",
+        "postEntryVectorDigest",
+        "syscall",
+        "success"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.test-only.aimock-normalized-directory-fsync-receipt/v1"
+        },
+        "tag": {
+          "const": "NormalizedDirectoryFsyncReceipt"
+        },
+        "operationSequence": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "processActivationDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "directoryRole": {
+          "enum": [
+            "CommandBundleDirectory",
+            "IngressBodyDirectory",
+            "QuarantineDirectory"
+          ]
+        },
+        "preDirectoryIdentity": {
+          "$ref": "#/$defs/NormalizedObservedDirectoryIdentity"
+        },
+        "postDirectoryIdentity": {
+          "$ref": "#/$defs/NormalizedObservedDirectoryIdentity"
+        },
+        "mutation": {
+          "enum": [
+            "PublishNoReplace",
+            "RemoveTemporaryAfterDestinationProof",
+            "QuarantineNoReplace"
+          ]
+        },
+        "entryName": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "preEntry": {
+          "$ref": "#/$defs/NormalizedDirectoryEntryIdentity"
+        },
+        "postEntry": {
+          "$ref": "#/$defs/NormalizedDirectoryEntryIdentity"
+        },
+        "preEntryVectorDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "postEntryVectorDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "syscall": {
+          "const": "fsync"
+        },
+        "success": {
+          "const": true
+        }
+      }
+    },
+    "NormalizedArmT0PublicationReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "directoryIdentity",
+        "entryName",
+        "bundleBytes",
+        "commandBundleSha256",
+        "publishedFileIdentity",
+        "sameDescriptorRereadSha256",
+        "reopenedFileIdentity",
+        "publicationClass",
+        "fileFsyncReceipt",
+        "directoryFsyncReceipt"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.test-only.aimock-normalized-arm-t0-publication-receipt/v1"
+        },
+        "tag": {
+          "const": "NormalizedArmT0PublicationReceipt"
+        },
+        "directoryIdentity": {
+          "$ref": "#/$defs/NormalizedObservedDirectoryIdentity"
+        },
+        "entryName": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "bundleBytes": {
+          "$ref": "#/$defs/NormalizedCanonicalBytes"
+        },
+        "commandBundleSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "publishedFileIdentity": {
+          "$ref": "#/$defs/NormalizedObservedFileIdentity"
+        },
+        "sameDescriptorRereadSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "reopenedFileIdentity": {
+          "$ref": "#/$defs/NormalizedObservedFileIdentity"
+        },
+        "publicationClass": {
+          "const": "NoReplaceContentAddressed"
+        },
+        "fileFsyncReceipt": {
+          "$ref": "#/$defs/NormalizedFileFsyncReceipt"
+        },
+        "directoryFsyncReceipt": {
+          "$ref": "#/$defs/NormalizedDirectoryFsyncReceipt"
+        }
+      }
+    },
+    "NormalizedJournalHeadBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "journalId",
+        "fileSlot",
+        "sequence",
+        "endOffset",
+        "headDigest"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.test-only.aimock-normalized-journal-head-binding/v1"
+        },
+        "tag": {
+          "const": "NormalizedJournalHeadBinding"
+        },
+        "journalId": {
+          "enum": [
+            "aimock-authority.v1.jsonl",
+            "aimock-episodes.v3.jsonl",
+            "aimock-commands.v3.jsonl",
+            "aimock-audit.v3.jsonl"
+          ]
+        },
+        "fileSlot": {
+          "$ref": "#/$defs/NormalizedKernelSlot"
+        },
+        "sequence": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "endOffset": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "headDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      }
+    }
+  }
+}

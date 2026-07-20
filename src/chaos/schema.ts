@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import Ajv, { type ErrorObject, type ValidateFunction } from "ajv";
 import { parse as parseYaml } from "yaml";
 
+import { CHAOS_AIMOCK_V3_SCHEMA_FILES } from './aimock-v3-schema-registry.generated.js';
 import { assertFsyncConfirmedDurableAppendResult, type DurableJournalAppendResult } from "./durable.js";
 import { type NativeExecutorEadDecisionAuthority, type NativeServiceAccountTokenReviewAuthority, type NativeSpawnConsumeAuthority, type NativeTokenRequestResponseAuthority, verifyExecutorEadDecisionAuthority, verifyGrantLifecycleAuthority, verifyHostWitnessEnrollmentAuthority, verifyServiceAccountTokenReviewAuthority, verifySpawnConsumeAuthority, verifySpawnLifecycleAuthority, verifyTokenRequestResponseAuthority } from './native-authority.js';
 
@@ -31,32 +32,10 @@ const APPROVED_CHECKER_CONTRACT_SHA256 = "b26020c92c182a9c2540bb343bef576f282f07
 const APPROVED_CAPABILITY_CONTRACT_SHA256 = "4bf24bd4273113559238bf5e33494b287799151875de9ce3ff1ba7e88a118080";
 
 const SCHEMA_FILES = {
+  ...CHAOS_AIMOCK_V3_SCHEMA_FILES,
   "chaos.action-identity/v1": "action-identity.v1.schema.json",
   "chaos.aft-release-pin/v1": "aft-release-pin.v1.schema.json",
   "chaos.action-identity/v2": "action-identity.v2.schema.json",
-  "chaos.action-identity/v3": "action-identity.v3.schema.json",
-  "chaos.signed-control-envelope/v3": "signed-control-envelope.v3.schema.json",
-  "chaos.aimock-witness/v3": "aimock-witness.v3.schema.json",
-  "chaos.aimock-freshness-lease/v3": "aimock-freshness-lease.v3.schema.json",
-  "chaos.aimock-control-request/v3": "aimock-control-request.v3.schema.json",
-  "chaos.aimock-command-bundle/v3": "aimock-command-bundle.v3.schema.json",
-  "chaos.aimock-command-record/v3": "aimock-command-record.v3.schema.json",
-  "chaos.aimock-receiver-attestation/v3": "aimock-receiver-attestation.v3.schema.json",
-  "chaos.aimock-command-applied/v3": "aimock-command-applied.v3.schema.json",
-  "chaos.aimock-command-prepared/v1": "aimock-command-prepared.v1.schema.json",
-  "chaos.aimock-command-preparation-abandoned/v1": "aimock-command-preparation-abandoned.v1.schema.json",
-  "chaos.aimock-command-committed/v3": "aimock-command-committed.v3.schema.json",
-  "chaos.aimock-attestation-stored/v3": "aimock-attestation-stored.v3.schema.json",
-  "chaos.aimock-command-rejected/v3": "aimock-command-rejected.v3.schema.json",
-  "chaos.aimock-client-death-attested/v1": "aimock-client-death-attested.v1.schema.json",
-  "chaos.aimock-death-proof/v1": "aimock-death-proof.v1.schema.json",
-  "chaos.aimock-client-replacement-eligibility/v1": "aimock-client-replacement-eligibility.v1.schema.json",
-  "chaos.aimock-aborted/v3": "aimock-aborted.v3.schema.json",
-  "chaos.aimock-abandoned/v3": "aimock-abandoned.v3.schema.json",
-  "chaos.native-store-frame/v3": "native-store-frame.v3.schema.json",
-  "chaos.aimock-client-death-envelope/v1": "aimock-client-death-envelope.v1.schema.json",
-  "chaos.aimock-client-death-envelope-signed/v1": "aimock-client-death-envelope-signed.v1.schema.json",
-  "chaos.aimock-client-replacement-eligibility-envelope/v1": "aimock-client-replacement-eligibility-envelope.v1.schema.json",
   "chaos.aimock-client-death/v1": "aimock-client-death.v1.schema.json",
   "chaos.aimock-client-replacement/v1": "aimock-client-replacement.v1.schema.json",
   "chaos.aimock-command-bundle/v2": "aimock-command-bundle.v2.schema.json",
@@ -1134,6 +1113,9 @@ function assertCanonicalEd25519Signature(signature: Buffer): void {
   for (let index = 63; index >= 32; index -= 1) scalar = (scalar << 8n) | BigInt(signature[index]!);
   if (scalar >= ED25519_GROUP_ORDER) throw new Error("Ed25519 signature scalar is non-canonical");
 }
+
+export function assertOfflineSuppliedEd25519PublicKeyForParity(bytes:Uint8Array):void { if(bytes.byteLength!==32||isWeakEd25519PublicKey(bytes)) throw new Error("offline supplied Ed25519 public key is not prime-order"); }
+export function assertOfflineSuppliedEd25519SignatureForParity(bytes:Uint8Array):void { if(bytes.byteLength!==64) throw new Error("offline supplied Ed25519 signature length drift"); assertCanonicalEd25519Signature(Buffer.from(bytes)); }
 
 function rejectNoncanonicalJsonNumbers(bytes: Uint8Array, label = "authority JSON"): void {
   let inString = false;

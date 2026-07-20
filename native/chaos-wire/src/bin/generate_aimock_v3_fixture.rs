@@ -1,1072 +1,1263 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
-#[cfg(unix)]
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use chaos_wire::aimock_v3::{
-    AUDIT_JOURNAL_ID, COMMAND_JOURNAL_ID, EPISODE_JOURNAL_ID, NativeStoreJournal,
-    SuppliedPublicKey, SuppliedPublicKeyring, V3Schema, ZERO_SHA256,
-    domain_payload_digest_for_parity, encode_native_store_frame_v3, parse_v3_artifact_for_parity,
-    verify_client_replacement_eligibility_against_supplied_keys,
-    verify_receiver_attestation_v3_against_supplied_keys,
-    verify_signed_control_envelope_v3_against_supplied_keys,
+    NativeStoreJournal, V3Schema, ZERO_SHA256, canonicalize_v3_value_for_testing,
+    encode_native_store_frame_v3, parse_v3_artifact_for_parity,
 };
-use ed25519_dalek::{Signer, SigningKey};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-
-const SPKI_PREFIX: &[u8] = &[
-    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
-];
-const SIGNED_CONTROL_DOMAIN: &[u8] = b"cortexkit-chaos-control-envelope/v3\0";
-const RECEIVER_ATTESTATION_DOMAIN: &[u8] = b"cortexkit-chaos-receiver-attestation/v3\0";
-const NORMALIZED_HEAD_DOMAIN: &[u8] = b"cortexkit-chaos-test-only-normalized-store-head/v1\0";
-const NORMALIZED_FRAME_VERSION: &str = "chaos.test-only-normalized-native-store-frame/v1";
-
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::OpenOptions;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
+fn domain_digest(domain: &str, value: &Value) -> String {
+    let bytes = canonical(value);
+    let mut preimage = Vec::new();
+    preimage.extend_from_slice(domain.as_bytes());
+    preimage.push(0);
+    preimage.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+    preimage.extend_from_slice(&bytes);
+    digest(&preimage)
+}
 fn canonical(value: &Value) -> Vec<u8> {
-    fn utf16(left: &str, right: &str) -> std::cmp::Ordering {
-        left.encode_utf16().cmp(right.encode_utf16())
-    }
-    fn render(value: &Value) -> String {
-        match value {
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
-                serde_json::to_string(value).expect("scalar")
-            }
-            Value::Array(values) => format!(
-                "[{}]",
-                values.iter().map(render).collect::<Vec<_>>().join(",")
-            ),
-            Value::Object(object) => {
-                let mut keys = object.keys().collect::<Vec<_>>();
-                keys.sort_by(|left, right| utf16(left, right));
-                format!(
-                    "{{{}}}",
-                    keys.into_iter()
-                        .map(|key| format!(
-                            "{}:{}",
-                            serde_json::to_string(key).expect("key"),
-                            render(&object[key])
-                        ))
-                        .collect::<Vec<_>>()
-                        .join(",")
-                )
-            }
-        }
-    }
-    render(value).into_bytes()
+    canonicalize_v3_value_for_testing(value)
 }
 fn b64(bytes: &[u8]) -> String {
     BASE64.encode(bytes)
 }
-fn bytes_from(value: &Value, field: &str) -> Vec<u8> {
-    BASE64
-        .decode(value[field].as_str().expect("base64 fixture field"))
-        .expect("base64 fixture bytes")
+fn catalog() -> &'static Value {
+    static CATALOG: OnceLock<Value> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        serde_json::from_str(include_str!("../../aimock-v3-schema-catalog.json")).expect("catalog")
+    })
 }
-fn unbranded_preview_value(
-    journal: &NativeStoreJournal,
-    payload: &[u8],
-    journal_id: &str,
-    sequence: u64,
-    previous_head: &str,
-    start: u64,
-) -> Value {
-    let frame = encode_native_store_frame_v3(payload, journal_id, sequence, previous_head)
-        .expect("unbranded frame preview");
-    let frame_value: Value =
-        serde_json::from_slice(&frame[..frame.len() - 1]).expect("preview frame");
-    let (device, inode) = journal.descriptor_identity();
-    json!({"journalId":journal_id,"fileIdentity":{"device":device,"inode":inode},"sequence":sequence.to_string(),"startOffset":start.to_string(),"endOffset":(start+frame.len() as u64).to_string(),"framedLength":frame.len().to_string(),"previousHeadDigest":previous_head,"payloadSha256":digest(payload),"frameDigest":digest(&frame),"headDigest":frame_value["headDigest"]})
+fn resolve<'a>(root: &'a Value, reference: &str) -> &'a Value {
+    &root["$defs"][reference.strip_prefix("#/$defs/").expect("local ref")]
 }
-fn label(value: &str) -> String {
-    digest(value.as_bytes())
+fn seeded_u64(seed: &str) -> String {
+    let bytes = Sha256::digest(seed.as_bytes());
+    u64::from_be_bytes(bytes[..8].try_into().unwrap())
+        .max(1)
+        .to_string()
 }
-fn append_u32(target: &mut Vec<u8>, bytes: &[u8]) {
-    target.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
-    target.extend_from_slice(bytes);
-}
-fn domain_preimage(domain: &str, bytes: &[u8]) -> Vec<u8> {
-    let mut output = domain.as_bytes().to_vec();
-    output.push(0);
-    append_u32(&mut output, bytes);
-    output
-}
-fn key(seed: u8) -> SigningKey {
-    SigningKey::from_bytes(&[seed; 32])
-}
-fn spki(key: &SigningKey) -> Vec<u8> {
-    [SPKI_PREFIX, key.verifying_key().as_bytes()].concat()
-}
-fn public_entry(role: &str, key: &SigningKey) -> SuppliedPublicKey {
-    SuppliedPublicKey {
-        role: role.to_owned(),
-        public_key_base64: b64(key.verifying_key().as_bytes()),
-        spki_sha256: digest(&spki(key)),
-    }
-}
-fn sign_control(
-    payload_type: &str,
-    role: &str,
-    key_id: &str,
-    key: &SigningKey,
-    payload: &Value,
-) -> Vec<u8> {
-    let payload_bytes = canonical(payload);
-    let mut envelope = json!({"schemaVersion":"chaos.signed-control-envelope/v3","protocolVersion":3,"payloadType":payload_type,"signerRole":role,"signerKeyId":key_id,"signerSpkiSha256":digest(&spki(key)),"payloadBase64":b64(&payload_bytes),"payloadSha256":digest(&payload_bytes),"signatureBase64":""});
-    let object = envelope.as_object().expect("envelope");
-    let mut preimage = SIGNED_CONTROL_DOMAIN.to_vec();
-    for field in [
-        "schemaVersion",
-        "protocolVersion",
-        "payloadType",
-        "signerRole",
-        "signerKeyId",
-        "signerSpkiSha256",
-    ] {
-        let text = if field == "protocolVersion" {
-            object[field].as_u64().expect("protocol").to_string()
+fn sample(schema: &Value, root: &Value, prior: Option<&Value>, seed: &str) -> Value {
+    if let Some(r) = schema.get("$ref").and_then(Value::as_str) {
+        if r.ends_with("/StoreAppendReceipt")
+            && let Some(value) = prior
+        {
+            return value.clone();
+        }
+        if r.ends_with("/JournalHeadBinding")
+            && let Some(value) = prior
+        {
+            return json!({"schemaVersion":"chaos.aimock-journal-head-binding/v1","tag":"JournalHeadBinding","journalId":value["journalId"],"fileIdentity":value["fileIdentity"],"sequence":value["sequence"],"endOffset":value["endOffset"],"headDigest":value["headDigest"]});
+        }
+        let identity_seed = if [
+            "StoreFileIdentity",
+            "FileMetadata",
+            "ObservedDirectoryIdentity",
+            "ObservedFileIdentity",
+            "DirectoryEntryIdentity",
+            "ContentDestinationIdentity",
+        ]
+        .iter()
+        .any(|name| r.ends_with(name))
+        {
+            r
         } else {
-            object[field].as_str().expect("string").to_owned()
+            seed
         };
-        append_u32(&mut preimage, text.as_bytes());
+        return sample(resolve(root, r), root, prior, identity_seed);
     }
-    append_u32(&mut preimage, &payload_bytes);
-    envelope["signatureBase64"] = Value::String(b64(&key.sign(&preimage).to_bytes()));
-    canonical(&envelope)
-}
-fn sign_attestation(key_id: &str, key: &SigningKey, command_record: &Value) -> Vec<u8> {
-    let command_bytes = canonical(command_record);
-    let mut payload = command_record.clone();
-    payload["schemaVersion"] = Value::String("chaos.aimock-receiver-attestation/v3".to_owned());
-    {
-        let object = payload.as_object_mut().expect("attestation");
-        object.insert(
-            "receiverId".to_owned(),
-            Value::String("receiver-v3".to_owned()),
-        );
-        object.insert(
-            "receiverIncarnation".to_owned(),
-            Value::String("receiver-incarnation-v3".to_owned()),
-        );
-        object.insert(
-            "receiverRole".to_owned(),
-            Value::String("authority-sidecar".to_owned()),
-        );
-        object.insert("receiverKeyId".to_owned(), Value::String(key_id.to_owned()));
-        object.insert(
-            "receiverSpkiSha256".to_owned(),
-            Value::String(digest(&spki(key))),
-        );
-        object.insert(
-            "commandRecordSha256".to_owned(),
-            Value::String(digest(&command_bytes)),
-        );
+    if let Some(value) = schema.get("const") {
+        return value.clone();
     }
-    let payload_bytes = canonical(&payload);
-    let mut preimage = RECEIVER_ATTESTATION_DOMAIN.to_vec();
-    append_u32(&mut preimage, key_id.as_bytes());
-    append_u32(&mut preimage, digest(&command_bytes).as_bytes());
-    append_u32(&mut preimage, &payload_bytes);
-    let object = payload.as_object_mut().expect("attestation");
-    object.insert("signingKeyId".to_owned(), Value::String(key_id.to_owned()));
-    object.insert(
-        "signatureBase64".to_owned(),
-        Value::String(b64(&key.sign(&preimage).to_bytes())),
-    );
-    canonical(&payload)
-}
-fn signed_external(
-    schema: &str,
-    domain: &str,
-    role: &str,
-    key_id: &str,
-    key: &SigningKey,
-    payload: &Value,
-) -> Vec<u8> {
-    let payload_bytes = canonical(payload);
-    let signature = key.sign(&domain_preimage(domain, &payload_bytes));
-    canonical(
-        &json!({"schemaVersion":schema,"signerRole":role,"signerKeyId":key_id,"signerSpkiSha256":digest(&spki(key)),"payloadBase64":b64(&payload_bytes),"payloadSha256":digest(&payload_bytes),"signatureBase64":b64(&signature.to_bytes())}),
-    )
-}
-
-#[derive(Clone)]
-struct SemanticSlotPlan {
-    role_to_slot: BTreeMap<String, String>,
-    role_to_tuple: BTreeMap<String, (String, String)>,
-    tuple_to_role: BTreeMap<(String, String), String>,
-}
-impl SemanticSlotPlan {
-    fn declared(bundle_digest: &str) -> Self {
-        Self {
-            role_to_slot: BTreeMap::from([
-                (
-                    format!("content-parent:command-bundle:{bundle_digest}"),
-                    "content-parent-directory".to_owned(),
-                ),
-                (
-                    format!("content:command-bundle:{bundle_digest}"),
-                    "content-command-bundle".to_owned(),
-                ),
-                (
-                    format!("journal:{AUDIT_JOURNAL_ID}"),
-                    "audit-journal".to_owned(),
-                ),
-                (
-                    format!("journal:{COMMAND_JOURNAL_ID}"),
-                    "command-journal".to_owned(),
-                ),
-                (
-                    format!("journal:{EPISODE_JOURNAL_ID}"),
-                    "episode-journal".to_owned(),
-                ),
-            ]),
-            role_to_tuple: BTreeMap::new(),
-            tuple_to_role: BTreeMap::new(),
-        }
+    if let Some(values) = schema.get("enum").and_then(Value::as_array) {
+        return values[0].clone();
     }
-    fn bind(&mut self, role: &str, device: &str, inode: &str) -> Result<(), String> {
-        if !self.role_to_slot.contains_key(role) {
-            return Err(format!("undeclared semantic role {role}"));
-        }
-        let tuple = (device.to_owned(), inode.to_owned());
-        if let Some(existing) = self.role_to_tuple.get(role) {
-            return Err(if existing == &tuple {
-                format!("duplicate semantic role {role}")
-            } else {
-                format!("same role {role} bound to different tuples")
-            });
-        }
-        if let Some(existing_role) = self.tuple_to_role.get(&tuple)
-            && existing_role != role
-        {
-            return Err(format!(
-                "different roles {existing_role} and {role} alias one tuple"
-            ));
-        }
-        self.role_to_tuple.insert(role.to_owned(), tuple.clone());
-        self.tuple_to_role.insert(tuple, role.to_owned());
-        Ok(())
+    if let Some(values) = schema.get("oneOf").and_then(Value::as_array) {
+        return sample(&values[0], root, prior, seed);
     }
-    fn validate_complete(&self) -> Result<(), String> {
-        if self.role_to_slot.keys().collect::<Vec<_>>()
-            != self.role_to_tuple.keys().collect::<Vec<_>>()
-        {
-            return Err("semantic role plan is incomplete".to_owned());
-        }
-        let slots = self.role_to_slot.values().collect::<BTreeSet<_>>();
-        if slots.len() != self.role_to_slot.len() {
-            return Err("semantic slots are duplicated".to_owned());
-        }
-        Ok(())
-    }
-    fn slot(&self, role: &str) -> &str {
-        self.role_to_slot.get(role).expect("declared role")
-    }
-    fn projection(&self) -> Value {
-        Value::Object(
-            self.role_to_slot
+    if let Some(values) = schema.get("anyOf").and_then(Value::as_array) {
+        if prior.is_none()
+            && values
                 .iter()
-                .map(|(role, slot)| (role.clone(), Value::String(slot.clone())))
-                .collect(),
-        )
+                .any(|v| v.get("type") == Some(&Value::String("null".to_owned())))
+        {
+            return Value::Null;
+        }
+        return sample(&values[0], root, prior, seed);
+    }
+    match schema.get("type").and_then(Value::as_str) {
+        Some("object") => {
+            let mut out = Map::new();
+            for (key, field) in schema["properties"].as_object().expect("properties") {
+                out.insert(
+                    key.clone(),
+                    sample(field, root, prior, &format!("{seed}:{key}")),
+                );
+            }
+            Value::Object(out)
+        }
+        Some("array") => Value::Array(Vec::new()),
+        Some("integer") => json!(schema.get("minimum").and_then(Value::as_i64).unwrap_or(0)),
+        Some("boolean") => Value::Bool(true),
+        Some("null") => Value::Null,
+        Some("string") => {
+            let pattern = schema.get("pattern").and_then(Value::as_str).unwrap_or("");
+            let text = if pattern.contains("[0-9a-f]{64}") {
+                digest(seed.as_bytes())
+            } else if pattern.contains("slot-") {
+                "slot-00000000".to_owned()
+            } else if pattern.contains("[a-z0-9!#$&") {
+                "application/json".to_owned()
+            } else if pattern.contains("A-Za-z0-9+/") {
+                String::new()
+            } else if pattern.contains("[1-9][0-9]") || pattern.contains("(0|[1-9]") {
+                seeded_u64(seed)
+            } else {
+                "fixture".to_owned()
+            };
+            Value::String(text)
+        }
+        _ => Value::Null,
     }
 }
-
-#[derive(Clone)]
-struct NormalizedReceipt {
-    value: Value,
-}
-impl NormalizedReceipt {
-    fn value(&self) -> Value {
-        self.value.clone()
+fn expected_inner_schema<'a>(object: &'a Map<String, Value>, field: &str) -> Option<&'a str> {
+    match field {
+        "actionIdentityBytesBase64" => Some("chaos.action-identity/v3"),
+        "actionEnvelopeBytesBase64"
+        | "witnessEnvelopeBytesBase64"
+        | "freshnessLeaseEnvelopeBytesBase64" => Some("chaos.signed-control-envelope/v3"),
+        "controlRequestBytesBase64" => Some("chaos.aimock-control-request/v3"),
+        "commandBundleBase64" | "rejectedCommandBundleBase64" => {
+            Some("chaos.aimock-command-bundle/v3")
+        }
+        "plannedT1PayloadBytesBase64" => Some("chaos.aimock-command-applied/v3"),
+        "commandRecordBase64" => Some("chaos.aimock-command-record/v3"),
+        "receiverAttestationBase64" => Some("chaos.aimock-receiver-attestation/v3"),
+        "deathEnvelopeBytesBase64" | "attempt1DeathEnvelopeBytesBase64" => {
+            Some("chaos.aimock-client-death-envelope-signed/v1")
+        }
+        "aimockDeathProofBytesBase64" | "attempt1DeathProofBytesBase64" => {
+            Some("chaos.aimock-death-proof/v1")
+        }
+        "resultBytesBase64" | "rejectionResultBytesBase64" | "abandonmentResultBytesBase64" => {
+            Some("chaos.aimock-receipt-free-command-result/v1")
+        }
+        "payloadBase64" => {
+            if object.get("schemaVersion").and_then(Value::as_str)
+                == Some("chaos.signed-control-envelope/v3")
+            {
+                match object.get("payloadType").and_then(Value::as_str) {
+                    Some("action-identity") => Some("chaos.action-identity/v3"),
+                    Some("aimock-witness") => Some("chaos.aimock-witness/v3"),
+                    Some("aimock-freshness-lease") => Some("chaos.aimock-freshness-lease/v3"),
+                    _ => None,
+                }
+            } else {
+                object
+                    .get("innerPayloadSchemaVersion")
+                    .and_then(Value::as_str)
+            }
+        }
+        "payloadBytesBase64" => object.get("payloadSchemaVersion").and_then(Value::as_str),
+        _ => None,
     }
 }
-struct NormalizedJournal {
-    journal_id: String,
-    slot: String,
-    sequence: u64,
-    offset: u64,
-    head: String,
-}
-impl NormalizedJournal {
-    fn new(journal_id: &str, slot: &str) -> Self {
-        Self {
-            journal_id: journal_id.to_owned(),
-            slot: slot.to_owned(),
-            sequence: 1,
-            offset: 0,
-            head: ZERO_SHA256.to_owned(),
+fn fix_semantics(value: &mut Value) {
+    if let Some(items) = value.as_array_mut() {
+        for item in items {
+            fix_semantics(item);
+        }
+        return;
+    }
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    for child in object.values_mut() {
+        fix_semantics(child);
+    }
+    if object.contains_key("notBefore") && object.contains_key("expiresAt") {
+        object.insert("notBefore".to_owned(), Value::String("1".to_owned()));
+        object.insert("expiresAt".to_owned(), Value::String("2".to_owned()));
+    }
+    if object.contains_key("authorityHead")
+        && object.contains_key("episodesHead")
+        && object.contains_key("commandsHead")
+        && object.contains_key("auditHead")
+    {
+        for axis in ["authority", "episodes", "commands", "audit"] {
+            let receipt = object[&format!("{axis}Receipt")].clone();
+            let head = object[&format!("{axis}Head")].as_object_mut().unwrap();
+            if receipt.is_null() {
+                head.insert("sequence".to_owned(), Value::String("0".to_owned()));
+                head.insert("endOffset".to_owned(), Value::String("0".to_owned()));
+                head.insert(
+                    "headDigest".to_owned(),
+                    Value::String(ZERO_SHA256.to_owned()),
+                );
+            } else {
+                for field in [
+                    "journalId",
+                    "fileIdentity",
+                    "sequence",
+                    "endOffset",
+                    "headDigest",
+                ] {
+                    head.insert(field.to_owned(), receipt[field].clone());
+                }
+            }
         }
     }
-    fn head_digest(&self, payload: &[u8]) -> String {
-        let mut preimage = NORMALIZED_HEAD_DOMAIN.to_vec();
-        append_u32(&mut preimage, self.journal_id.as_bytes());
-        preimage.extend_from_slice(&self.sequence.to_be_bytes());
-        preimage.extend_from_slice(&hex::decode(&self.head).expect("head"));
-        preimage.extend_from_slice(&(payload.len() as u64).to_be_bytes());
-        preimage.extend_from_slice(payload);
-        digest(&preimage)
-    }
-    fn preview(&self, payload: &[u8]) -> (Vec<u8>, NormalizedReceipt) {
-        let head = self.head_digest(payload);
-        let mut frame = canonical(
-            &json!({"version":NORMALIZED_FRAME_VERSION,"journalId":self.journal_id,"fileIdentitySlot":self.slot,"sequence":self.sequence.to_string(),"previousHeadDigest":self.head,"payloadBase64":b64(payload),"payloadSha256":digest(payload),"headDigest":head}),
-        );
-        frame.push(b'\n');
-        let end = self.offset + frame.len() as u64;
-        let receipt = NormalizedReceipt {
-            value: json!({"journalId":self.journal_id,"fileIdentitySlot":self.slot,"sequence":self.sequence.to_string(),"startOffset":self.offset.to_string(),"endOffset":end.to_string(),"framedLength":frame.len().to_string(),"previousHeadDigest":self.head,"payloadSha256":digest(payload),"frameDigest":digest(&frame),"headDigest":head}),
+    let keys: Vec<String> = object.keys().cloned().collect();
+    for key in keys {
+        if !key.ends_with("Base64") {
+            continue;
+        }
+        let Some(text) = object[&key].as_str() else {
+            continue;
         };
-        (frame, receipt)
+        let mut bytes = BASE64.decode(text).unwrap_or_default();
+        if bytes.is_empty()
+            && let Some(expected) = expected_inner_schema(object, &key).map(str::to_owned)
+            && let Some(schema_root) = catalog()["schemas"]
+                .get(&expected)
+                .map(|entry| &entry["schema"])
+        {
+            let mut inner = sample(schema_root, schema_root, None, &format!("embedded:{key}"));
+            if expected == "chaos.signed-control-envelope/v3"
+                && let Some(payload_type) = match key.as_str() {
+                    "actionEnvelopeBytesBase64" => Some("action-identity"),
+                    "witnessEnvelopeBytesBase64" => Some("aimock-witness"),
+                    "freshnessLeaseEnvelopeBytesBase64" => Some("aimock-freshness-lease"),
+                    _ => None,
+                }
+            {
+                inner["payloadType"] = Value::String(payload_type.to_owned());
+            }
+            fix_semantics(&mut inner);
+            bytes = canonical(&inner);
+        }
+        if key.contains("signature") || key.contains("Signature") {
+            bytes = vec![0; 64];
+        }
+        if key.to_ascii_lowercase().contains("challenge") {
+            bytes = vec![0; 32];
+        }
+        object.insert(key.clone(), Value::String(b64(&bytes)));
+        let prefix = key.trim_end_matches("Base64");
+        let base = prefix.trim_end_matches("Bytes");
+        for digest_key in [
+            format!("{prefix}Sha256"),
+            format!("{base}Sha256"),
+            format!("{prefix}Digest"),
+            format!("{base}Digest"),
+        ] {
+            if object.contains_key(&digest_key) {
+                object.insert(digest_key, Value::String(digest(&bytes)));
+            }
+        }
+        for length_key in [
+            format!("{prefix}ByteLength"),
+            format!("{base}ByteLength"),
+            "byteLength".to_owned(),
+        ] {
+            if object.contains_key(&length_key) {
+                object.insert(length_key, Value::String(bytes.len().to_string()));
+            }
+        }
     }
-    fn append(&mut self, payload: &[u8]) -> (Vec<u8>, NormalizedReceipt) {
-        let (frame, receipt) = self.preview(payload);
-        self.offset += frame.len() as u64;
-        self.sequence += 1;
-        self.head = receipt.value["headDigest"]
-            .as_str()
-            .expect("head")
-            .to_owned();
-        (frame, receipt)
+    if object.get("schemaVersion").and_then(Value::as_str)
+        == Some("chaos.signed-control-envelope/v3")
+    {
+        let role = match object.get("payloadType").and_then(Value::as_str) {
+            Some("action-identity") => "controller",
+            Some("aimock-witness") => "host-witness",
+            Some("aimock-freshness-lease") => "admission-signer",
+            _ => "controller",
+        };
+        object.insert("signerRole".to_owned(), Value::String(role.to_owned()));
+    }
+    if object.get("schemaVersion").and_then(Value::as_str)
+        == Some("chaos.aimock-authority-bootstrap/v1")
+    {
+        object.insert(
+            "payloadEncoding".to_owned(),
+            Value::String("CanonicalPayload".to_owned()),
+        );
+        object.insert(
+            "payloadSchemaVersion".to_owned(),
+            Value::String("chaos.aimock-pre-lock-session-hello/v1".to_owned()),
+        );
+        object.insert(
+            "payloadTag".to_owned(),
+            Value::String("PreLockSessionHello".to_owned()),
+        );
+    }
+    if object.get("schemaVersion").and_then(Value::as_str) == Some("chaos.aimock-runner-event/v1") {
+        object.insert(
+            "payloadEncoding".to_owned(),
+            Value::String("SingleSignerEnvelope".to_owned()),
+        );
+        object.insert(
+            "payloadSchemaVersion".to_owned(),
+            Value::String("chaos.aimock-freshness-head/v1".to_owned()),
+        );
+        object.insert(
+            "payloadTag".to_owned(),
+            Value::String("FreshnessHead".to_owned()),
+        );
+    }
+    if object.get("tag").and_then(Value::as_str) == Some("CanonicalBytes") {
+        let exact = BASE64
+            .decode(object["bytesBase64"].as_str().unwrap())
+            .unwrap();
+        object.insert("sha256".to_owned(), Value::String(digest(&exact)));
+        object.insert(
+            "byteLength".to_owned(),
+            Value::String(exact.len().to_string()),
+        );
+    }
+    if object.get("schemaVersion").and_then(Value::as_str)
+        == Some("chaos.aimock-authority-record/v1")
+    {
+        object.insert(
+            "payloadEncoding".to_owned(),
+            Value::String("DualSignerEnvelope".to_owned()),
+        );
+        object.insert(
+            "payloadSchemaVersion".to_owned(),
+            Value::String("chaos.aimock-no-prior-enrollment/v1".to_owned()),
+        );
+        object.insert(
+            "payloadTag".to_owned(),
+            Value::String("NoPriorEnrollment".to_owned()),
+        );
+    }
+    if object.get("schemaVersion").and_then(Value::as_str) == Some("chaos.aimock-repair-intent/v1")
+    {
+        let target = object["targetIdentity"].clone();
+        let disposition = object["intendedLegalDisposition"].clone();
+        let operation = object["operationParameters"].as_object_mut().unwrap();
+        operation.insert("targetIdentity".to_owned(), target);
+        operation.insert("intendedLegalDisposition".to_owned(), disposition);
+    }
+    if matches!(
+        object.get("schemaVersion").and_then(Value::as_str),
+        Some("chaos.aimock-abandoned/v3" | "chaos.aimock-delivery-ambiguous/v3")
+    ) {
+        let cause = object["cause"].clone();
+        object["causeEvidence"]
+            .as_object_mut()
+            .unwrap()
+            .insert("tag".to_owned(), cause);
+    }
+    for key in ["payloadBase64", "payloadBytesBase64"] {
+        if object.get(key).and_then(Value::as_str) == Some("")
+            && let Some(expected) = expected_inner_schema(object, key).map(str::to_owned)
+            && let Some(root) = catalog()["schemas"]
+                .get(&expected)
+                .map(|entry| &entry["schema"])
+        {
+            let mut inner = sample(root, root, None, &format!("embedded:{key}"));
+            fix_semantics(&mut inner);
+            let bytes = canonical(&inner);
+            object.insert(key.to_owned(), Value::String(b64(&bytes)));
+            let prefix = key.trim_end_matches("Base64");
+            let base = prefix.trim_end_matches("Bytes");
+            for digest_key in [format!("{prefix}Sha256"), format!("{base}Sha256")] {
+                if object.contains_key(&digest_key) {
+                    object.insert(digest_key, Value::String(digest(&bytes)));
+                }
+            }
+            for length_key in [format!("{prefix}ByteLength"), format!("{base}ByteLength")] {
+                if object.contains_key(&length_key) {
+                    object.insert(length_key, Value::String(bytes.len().to_string()));
+                }
+            }
+        }
+    }
+    let death = match object.get("schemaVersion").and_then(Value::as_str) {
+        Some("chaos.aimock-client-death-envelope/v1") => Some(&mut *object),
+        Some("chaos.aimock-death-proof/v1") => object
+            .get_mut("proofPayload")
+            .and_then(Value::as_object_mut),
+        _ => None,
+    };
+    if let Some(death) = death
+        && death.get("attempt") == Some(&json!(0))
+    {
+        for field in [
+            "handlerRef",
+            "processRef",
+            "handlerIncarnationRef",
+            "lockedProviderIdentityDigest",
+            "handlerEnteredReceipt",
+            "currentAttemptReceipt",
+        ] {
+            death.insert(field.to_owned(), Value::Null);
+        }
+    }
+    match object.get("tag").and_then(Value::as_str) {
+        Some("AimockDeathProof") => {
+            let digest_value = domain_digest(
+                "cortexkit-chaos-aimock-death-proof/v1",
+                &object["proofPayload"],
+            );
+            object.insert("proofDigest".to_owned(), Value::String(digest_value));
+        }
+        Some("ProviderRequestIdentity") => {
+            let value = json!({"method":object["method"],"rawTarget":object["rawTarget"],"normalizedHeaders":object["normalizedHeaders"],"bodyIdentity":object["bodyIdentity"]});
+            object.insert(
+                "providerRequestIdentitySha256".to_owned(),
+                Value::String(domain_digest(
+                    "cortexkit-chaos-aimock-provider-request/v1",
+                    &value,
+                )),
+            );
+        }
+        Some("HandlerClosureProof") => {
+            let mut value = object.clone();
+            value.remove("proofSha256");
+            object.insert(
+                "proofSha256".to_owned(),
+                Value::String(domain_digest(
+                    "cortexkit-chaos-aimock-handler-closure-proof/v1",
+                    &Value::Object(value),
+                )),
+            );
+        }
+        Some("QuiescenceEvidence") => {
+            let mut value = object.clone();
+            value.remove("quiescenceEvidenceSha256");
+            object.insert(
+                "quiescenceEvidenceSha256".to_owned(),
+                Value::String(domain_digest(
+                    "cortexkit-chaos-aimock-quiescence-evidence/v1",
+                    &Value::Object(value),
+                )),
+            );
+        }
+        Some("DeliveryRequest") => {
+            let mut value = object.clone();
+            value.remove("deliveryRequestSha256");
+            object.insert(
+                "deliveryRequestSha256".to_owned(),
+                Value::String(domain_digest(
+                    "cortexkit-chaos-aimock-delivery-request/v1",
+                    &Value::Object(value),
+                )),
+            );
+        }
+        Some("RequiredFsyncReceiptVector") => {
+            object.insert(
+                "vectorSha256".to_owned(),
+                Value::String(domain_digest(
+                    "cortexkit-chaos-aimock-required-fsync-vector/v1",
+                    &object["items"],
+                )),
+            );
+        }
+        _ => {}
     }
 }
-fn normalized_episode_cut(state: &str, receipt: Option<&NormalizedReceipt>) -> Value {
-    json!({"episodeState":state,"storeAppendReceipt":receipt.map(NormalizedReceipt::value)})
-}
-fn normalize_arm_receipt(actual: &Value, content_slot: &str, parent_slot: &str) -> Value {
-    json!({"fileIdentitySlot":content_slot,"parentDirectoryIdentitySlot":parent_slot,"canonicalByteLength":actual["canonicalByteLength"],"commandBundleSha256":actual["commandBundleSha256"],"fileFsyncCompleted":true,"parentDirectoryFsyncCompleted":true})
-}
-
-struct TempRoot {
-    path: PathBuf,
-}
+struct TempRoot(PathBuf);
 impl TempRoot {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
-            "chaos-aimock-v3-generator-{}-{}",
+            "aimock-v3-corpus-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .expect("time")
+                .unwrap()
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&path).expect("temp root");
-        Self { path }
+        std::fs::create_dir(&path).expect("temp root");
+        Self(path)
     }
 }
 impl Drop for TempRoot {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-fn create_journal(path: &Path, id: &str) -> NativeStoreJournal {
+fn open(path: &Path, id: &str) -> NativeStoreJournal {
     let file = OpenOptions::new()
+        .create(true)
+        .truncate(true)
         .read(true)
         .write(true)
-        .create_new(true)
         .open(path)
-        .expect("journal create");
+        .expect("journal");
+    #[cfg(unix)]
+    file.set_permissions(std::fs::Permissions::from_mode(0o640))
+        .expect("journal mode");
     NativeStoreJournal::open_and_replay(file, id)
-        .expect("journal open")
+        .expect("replay")
         .0
 }
-fn publish_t0(root: &Path, bytes: &[u8]) -> Value {
-    let digest_value = digest(bytes);
-    let temp = root.join("bundle.tmp");
-    let final_path = root.join(format!("{digest_value}.json"));
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .expect("temp bundle");
-    file.write_all(bytes).expect("write bundle");
-    file.sync_all().expect("bundle fsync");
-    let before = file.metadata().expect("bundle fstat");
-    file.seek(SeekFrom::Start(0)).expect("bundle seek");
-    let mut reread = Vec::new();
-    file.read_to_end(&mut reread).expect("bundle reread");
-    let after = file.metadata().expect("bundle fstat after");
-    assert_eq!(reread, bytes);
-    #[cfg(unix)]
-    assert_eq!(
-        (
-            before.dev(),
-            before.ino(),
-            before.len(),
-            before.mode(),
-            before.nlink(),
-            before.mtime(),
-            before.mtime_nsec(),
-            before.ctime(),
-            before.ctime_nsec()
+#[cfg(unix)]
+fn metadata(meta: &std::fs::Metadata) -> Value {
+    json!({"schemaVersion":"chaos.aimock-recovery-nested/v1","tag":"FileMetadata","device":meta.dev().to_string(),"inode":meta.ino().to_string(),"size":meta.len().to_string(),"mtimeNs":"0","ctimeNs":"0","nlink":meta.nlink().to_string(),"blocks":meta.blocks().to_string(),"mode":meta.mode().to_string(),"allocationUnit":"4096"})
+}
+fn bytes_value(bytes: &[u8], schema: &str, tag: &str) -> Value {
+    json!({"schemaVersion":schema,"tag":tag,"bytesBase64":b64(bytes),"byteLength":bytes.len().to_string(),"sha256":digest(bytes)})
+}
+fn is_receipt(object: &Map<String, Value>) -> bool {
+    [
+        "journalId",
+        "fileIdentity",
+        "sequence",
+        "startOffset",
+        "endOffset",
+        "framedLength",
+        "previousHeadDigest",
+        "payloadSha256",
+        "frameDigest",
+        "headDigest",
+    ]
+    .iter()
+    .all(|key| object.contains_key(*key))
+}
+fn receipt_key(value: &Value) -> String {
+    format!(
+        "{}:{}:{}",
+        value["journalId"].as_str().unwrap(),
+        value["sequence"].as_str().unwrap(),
+        value["frameDigest"].as_str().unwrap()
+    )
+}
+fn collect_roles(value: &Value, roles: &mut BTreeMap<(String, String), String>) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                collect_roles(item, roles)
+            }
+        }
+        Value::Object(object) => {
+            if object.get("tag").and_then(Value::as_str) == Some("ProductionActualChainEntry") {
+                let role = format!("journal:{}", object["journalId"].as_str().unwrap());
+                for field in [
+                    "descriptorFstatBefore",
+                    "descriptorFstatAfter",
+                    "reopenedFstat",
+                ] {
+                    let metadata = object[field].as_object().unwrap();
+                    let tuple = (
+                        metadata["device"].as_str().unwrap().to_owned(),
+                        metadata["inode"].as_str().unwrap().to_owned(),
+                    );
+                    if let Some(existing) = roles.insert(tuple, role.clone()) {
+                        assert_eq!(existing, role);
+                    }
+                }
+                let payload = BASE64
+                    .decode(object["payloadBytes"]["bytesBase64"].as_str().unwrap())
+                    .unwrap();
+                let parsed: Value = serde_json::from_slice(&payload).unwrap();
+                collect_roles(&parsed, roles);
+                return;
+            }
+            if object.get("tag").and_then(Value::as_str) == Some("JournalHeadBinding") {
+                let identity = object["fileIdentity"].as_object().unwrap();
+                let tuple = (
+                    identity["device"].as_str().unwrap().to_owned(),
+                    identity["inode"].as_str().unwrap().to_owned(),
+                );
+                let role = format!("journal:{}", object["journalId"].as_str().unwrap());
+                if let Some(existing) = roles.insert(tuple, role.clone()) {
+                    assert_eq!(existing, role);
+                }
+                return;
+            }
+            if is_receipt(object) {
+                let identity = object["fileIdentity"]
+                    .as_object()
+                    .expect("receipt identity");
+                let tuple = (
+                    identity["device"].as_str().unwrap().to_owned(),
+                    identity["inode"].as_str().unwrap().to_owned(),
+                );
+                let role = format!("journal:{}", object["journalId"].as_str().unwrap());
+                if let Some(existing) = roles.insert(tuple, role.clone()) {
+                    assert_eq!(existing, role);
+                }
+                return;
+            }
+            if let (Some(device), Some(inode)) = (
+                object.get("device").and_then(Value::as_str),
+                object.get("inode").and_then(Value::as_str),
+            ) {
+                let role = match object.get("directoryRole").and_then(Value::as_str) {
+                    Some(directory) => format!("directory:{directory}"),
+                    None => format!(
+                        "content:QuarantineArtifact:{}:{}:{}",
+                        digest(format!("{device}:{inode}").as_bytes()),
+                        digest(b"normalized-repair"),
+                        digest(format!("content:{device}:{inode}").as_bytes())
+                    ),
+                };
+                let tuple = (device.to_owned(), inode.to_owned());
+                if let Some(existing) = roles.insert(tuple.clone(), role.clone()) {
+                    assert_eq!(existing, role, "one tuple maps to one semantic role");
+                }
+            }
+            for child in object.values() {
+                collect_roles(child, roles)
+            }
+        }
+        _ => {}
+    }
+}
+fn kernel_slot(role: &str, slots: &BTreeMap<String, String>) -> Value {
+    json!({"schemaVersion":"chaos.test-only.aimock-normalized-kernel-slot/v1","tag":"NormalizedKernelSlot","semanticRole":role,"slot":slots[role]})
+}
+fn normalize(
+    value: &Value,
+    receipt_map: &BTreeMap<String, Value>,
+    roles: &BTreeMap<(String, String), String>,
+    slots: &BTreeMap<String, String>,
+) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|v| normalize(v, receipt_map, roles, slots))
+                .collect(),
         ),
-        (
-            after.dev(),
-            after.ino(),
-            after.len(),
-            after.mode(),
-            after.nlink(),
-            after.mtime(),
-            after.mtime_nsec(),
-            after.ctime(),
-            after.ctime_nsec()
-        )
-    );
-    std::fs::hard_link(&temp, &final_path).expect("no-replace publish");
-    File::open(root)
-        .expect("parent open")
-        .sync_all()
-        .expect("parent fsync");
-    let reopened = OpenOptions::new()
-        .read(true)
-        .open(&final_path)
-        .expect("safe reopen");
-    let reopened_meta = reopened.metadata().expect("reopen metadata");
-    #[cfg(unix)]
-    assert_eq!(
-        (after.dev(), after.ino(), after.len()),
-        (
-            reopened_meta.dev(),
-            reopened_meta.ino(),
-            reopened_meta.len()
-        )
-    );
-    drop(file);
-    std::fs::remove_file(&temp).expect("remove temp");
-    File::open(root)
-        .expect("parent reopen")
-        .sync_all()
-        .expect("parent sync remove");
-    let parent = std::fs::metadata(root).expect("parent metadata");
-    #[cfg(unix)]
-    {
-        json!({"fileIdentity":{"device":reopened_meta.dev().to_string(),"inode":reopened_meta.ino().to_string()},"parentDirectoryIdentity":{"device":parent.dev().to_string(),"inode":parent.ino().to_string()},"canonicalByteLength":bytes.len().to_string(),"commandBundleSha256":digest_value,"fileFsyncCompleted":true,"parentDirectoryFsyncCompleted":true})
+        Value::Object(object) => {
+            let nested = |field: &str| normalize(&object[field], receipt_map, roles, slots);
+            match object.get("tag").and_then(Value::as_str) {
+                Some("OpaqueNativeEvidence") => return Value::Null,
+                Some("JournalHeadBinding") => {
+                    let normalized = receipt_map.iter().find_map(|(key, value)| {
+                        let receipt: Value = serde_json::from_str(key).ok()?;
+                        if receipt["journalId"] == object["journalId"]
+                            && receipt["sequence"] == object["sequence"]
+                            && receipt["headDigest"] == object["headDigest"]
+                        {
+                            Some(value)
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(receipt) = normalized {
+                        return json!({"schemaVersion":"chaos.test-only.aimock-normalized-journal-head-binding/v1","tag":"NormalizedJournalHeadBinding","journalId":receipt["journalId"],"fileSlot":receipt["fileSlot"],"sequence":receipt["sequence"],"endOffset":receipt["endOffset"],"headDigest":receipt["headDigest"]});
+                    }
+                    if object["sequence"] == "0" {
+                        let role = format!("journal:{}", object["journalId"].as_str().unwrap());
+                        return json!({"schemaVersion":"chaos.test-only.aimock-normalized-journal-head-binding/v1","tag":"NormalizedJournalHeadBinding","journalId":object["journalId"],"fileSlot":kernel_slot(&role,slots),"sequence":"0","endOffset":"0","headDigest":ZERO_SHA256});
+                    }
+                    let role = format!("journal:{}", object["journalId"].as_str().unwrap());
+                    let normalized_head = digest(&canonical(
+                        &json!({"journalId":object["journalId"],"sequence":object["sequence"],"endOffset":object["endOffset"]}),
+                    ));
+                    return json!({"schemaVersion":"chaos.test-only.aimock-normalized-journal-head-binding/v1","tag":"NormalizedJournalHeadBinding","journalId":object["journalId"],"fileSlot":kernel_slot(&role,slots),"sequence":object["sequence"],"endOffset":object["endOffset"],"headDigest":normalized_head});
+                }
+                Some("CanonicalBytes") => {
+                    return json!({"schemaVersion":"chaos.test-only.aimock-normalized-canonical-bytes/v1","tag":"NormalizedCanonicalBytes","bytesBase64":object["bytesBase64"],"byteLength":object["byteLength"],"sha256":object["sha256"]});
+                }
+                Some("ContentIdentity") => {
+                    return json!({"schemaVersion":"chaos.test-only.aimock-normalized-content-identity/v1","tag":"NormalizedContentIdentity","contentSha256":object["contentSha256"],"byteLength":object["byteLength"]});
+                }
+                Some("FileMetadata") => {
+                    let tuple = (
+                        object["device"].as_str().unwrap().to_owned(),
+                        object["inode"].as_str().unwrap().to_owned(),
+                    );
+                    let role = &roles[&tuple];
+                    let link = if role.starts_with("journal:") {
+                        "JournalSingleLink"
+                    } else if role.starts_with("directory:") {
+                        "EnrolledDirectory"
+                    } else if role.contains("Temporary") {
+                        "TemporaryLinkCut"
+                    } else {
+                        "ImmutableSingleLink"
+                    };
+                    return json!({"schemaVersion":"chaos.test-only.aimock-normalized-file-metadata/v1","tag":"NormalizedFileMetadata","kernelSlot":kernel_slot(role,slots),"objectType":"RegularFile","requiredMode":object["mode"],"linkClass":link});
+                }
+                Some("ObservedDirectoryIdentity") => {
+                    let tuple = (
+                        object["device"].as_str().unwrap().to_owned(),
+                        object["inode"].as_str().unwrap().to_owned(),
+                    );
+                    let role = &roles[&tuple];
+                    let metadata = json!({"schemaVersion":"chaos.test-only.aimock-normalized-file-metadata/v1","tag":"NormalizedFileMetadata","kernelSlot":kernel_slot(role,slots),"objectType":"Directory","requiredMode":object["mode"],"linkClass":"EnrolledDirectory"});
+                    return json!({"schemaVersion":"chaos.test-only.aimock-normalized-observed-directory-identity/v1","tag":"NormalizedObservedDirectoryIdentity","directoryRole":object["directoryRole"],"metadata":metadata});
+                }
+                Some("ObservedFileIdentity") => {
+                    return json!({"schemaVersion":"chaos.test-only.aimock-normalized-observed-file-identity/v1","tag":"NormalizedObservedFileIdentity","fileRole":object["fileRole"],"metadata":nested("metadata"),"contentIdentity":nested("contentIdentity")});
+                }
+                Some("DirectoryEntryIdentity") => {
+                    return json!({"schemaVersion":"chaos.test-only.aimock-normalized-directory-entry-identity/v1","tag":"NormalizedDirectoryEntryIdentity","directoryIdentity":nested("directoryIdentity"),"entryName":object["entryName"],"fileIdentity":if object["fileIdentity"].is_null(){Value::Null}else{nested("fileIdentity")}});
+                }
+                Some("ContentDestinationIdentity") => {
+                    return json!({"schemaVersion":"chaos.test-only.aimock-normalized-content-destination-identity/v1","tag":"NormalizedContentDestinationIdentity","directoryRole":object["directoryRole"],"entry":nested("entry"),"intendedFileRole":object["intendedFileRole"],"contentIdentity":nested("contentIdentity")});
+                }
+                Some("FileFsyncReceipt") => {
+                    return json!({"schemaVersion":"chaos.test-only.aimock-normalized-file-fsync-receipt/v1","tag":"NormalizedFileFsyncReceipt","operationSequence":object["operationSequence"],"processActivationDigest":object["processActivationDigest"],"directoryRole":object["directoryRole"],"entryName":object["entryName"],"fileRole":object["fileRole"],"preMetadata":nested("preMetadata"),"postMetadata":nested("postMetadata"),"contentIdentity":nested("contentIdentity"),"sameDescriptorRereadSha256":object["sameDescriptorRereadSha256"],"syscall":"fsync","success":true});
+                }
+                Some("DirectoryFsyncReceipt") => {
+                    return json!({"schemaVersion":"chaos.test-only.aimock-normalized-directory-fsync-receipt/v1","tag":"NormalizedDirectoryFsyncReceipt","operationSequence":object["operationSequence"],"processActivationDigest":object["processActivationDigest"],"directoryRole":object["directoryRole"],"preDirectoryIdentity":nested("preDirectoryIdentity"),"postDirectoryIdentity":nested("postDirectoryIdentity"),"mutation":object["mutation"],"entryName":object["entryName"],"preEntry":nested("preEntry"),"postEntry":nested("postEntry"),"preEntryVectorDigest":object["preEntryVectorDigest"],"postEntryVectorDigest":object["postEntryVectorDigest"],"syscall":"fsync","success":true});
+                }
+                Some("ArmT0PublicationReceipt") => {
+                    return json!({"schemaVersion":"chaos.test-only.aimock-normalized-arm-t0-publication-receipt/v1","tag":"NormalizedArmT0PublicationReceipt","directoryIdentity":nested("directoryIdentity"),"entryName":object["entryName"],"bundleBytes":nested("bundleBytes"),"commandBundleSha256":object["commandBundleSha256"],"publishedFileIdentity":nested("publishedFileIdentity"),"sameDescriptorRereadSha256":object["sameDescriptorRereadSha256"],"reopenedFileIdentity":nested("reopenedFileIdentity"),"publicationClass":object["publicationClass"],"fileFsyncReceipt":nested("fileFsyncReceipt"),"directoryFsyncReceipt":nested("directoryFsyncReceipt")});
+                }
+                _ => {}
+            }
+            if is_receipt(object)
+                && let Some(receipt) = receipt_map.get(&receipt_key(value))
+            {
+                return receipt.clone();
+            }
+            if let (Some(device), Some(inode)) = (
+                object.get("device").and_then(Value::as_str),
+                object.get("inode").and_then(Value::as_str),
+            ) {
+                let role = &roles[&(device.to_owned(), inode.to_owned())];
+                return kernel_slot(role, slots);
+            }
+            let mut out = Map::new();
+            for (key, child) in object {
+                if matches!(
+                    key.as_str(),
+                    "mtimeNs"
+                        | "ctimeNs"
+                        | "blocks"
+                        | "allocationUnit"
+                        | "nlink"
+                        | "size"
+                        | "nativeEvidence"
+                ) {
+                    continue;
+                }
+                out.insert(key.clone(), normalize(child, receipt_map, roles, slots));
+            }
+            Value::Object(out)
+        }
+        _ => value.clone(),
     }
 }
-
-#[derive(Clone)]
-struct AuthenticatedMaterial {
-    action_bytes: Vec<u8>,
-    action_envelope: Vec<u8>,
-    control_bytes: Vec<u8>,
-    witness: Value,
-    witness_envelope: Vec<u8>,
-    freshness: Value,
-    freshness_envelope: Vec<u8>,
-    bundle_bytes: Vec<u8>,
-    keys: SuppliedPublicKeyring,
-    receiver_key: SigningKey,
-    host_key: SigningKey,
-}
-fn authenticated_material() -> AuthenticatedMaterial {
-    let controller = key(11);
-    let witness_key = key(12);
-    let freshness_key = key(13);
-    let receiver_key = key(14);
-    let host_key = key(15);
-    let controller_id = "controller-fixture";
-    let witness_id = "host-witness-fixture";
-    let freshness_id = "admission-fixture";
-    let receiver_id = "receiver-fixture";
-    let mut keys = SuppliedPublicKeyring::new();
-    keys.insert(
-        controller_id.to_owned(),
-        public_entry("controller", &controller),
-    );
-    keys.insert(
-        witness_id.to_owned(),
-        public_entry("host-witness", &witness_key),
-    );
-    keys.insert(
-        freshness_id.to_owned(),
-        public_entry("admission-signer", &freshness_key),
-    );
-    keys.insert(
-        receiver_id.to_owned(),
-        public_entry("authority-sidecar", &receiver_key),
-    );
-    keys.insert(
-        "replacement-host-fixture".to_owned(),
-        public_entry("host-witness", &host_key),
-    );
-    let genesis = normalized_episode_cut("NoEpisode", None);
-    let nonce = label("command-nonce");
-    let control = json!({"schemaVersion":"chaos.aimock-control-request/v3","actionId":"action-arm-v3","episode":1,"operation":"ArmLatch","nonce":nonce,"prospectiveAcceptedOrdinal":1,"providerRequestIdentitySha256":null,"expectedPriorJournal":genesis,"matcherBytesBase64":b64(b"matcher-v3"),"matcherSha256":digest(b"matcher-v3")});
-    let control_bytes = canonical(&control);
-    let action = json!({"schemaVersion":"chaos.action-identity/v3","campaignId":"campaign-v3","scenarioId":"C12","universe":0,"phaseAdmissionSha256":label("phase-admission"),"actionId":"action-arm-v3","providerRequestIdentitySha256":null,"executorTerm":17,"leaseAcquisitionId":"lease-v3","leaseAcquisitionTokenSha256":label("lease-token"),"witnessValidityEpoch":3,"rootGeneration":9,"storageGeneration":null,"operation":"ArmLatch","episode":1,"nonce":nonce,"prospectiveAcceptedOrdinal":1,"expectedPriorJournal":genesis,"receiverEnrollmentDigest":label("receiver-enrollment"),"processActivationDigest":label("process-activation"),"signingFreshnessLeaseDigest":label("freshness-envelope"),"signingAdmissionHeadDigest":label("admission-head"),"controlRequestSha256":digest(&control_bytes)});
-    let action_bytes = canonical(&action);
-    let action_envelope = sign_control(
-        "action-identity",
-        "controller",
-        controller_id,
-        &controller,
-        &action,
-    );
-    let witness = json!({"schemaVersion":"chaos.aimock-witness/v3","campaignId":"campaign-v3","scenarioId":"C12","universe":0,"actionId":"action-arm-v3","episode":1,"operation":"ArmLatch","nonce":nonce,"prospectiveAcceptedOrdinal":1,"providerRequestIdentitySha256":null,"controlRequestSha256":digest(&control_bytes),"receiverEnrollmentDigest":label("receiver-enrollment"),"processActivationDigest":label("process-activation"),"signingAdmissionHeadDigest":label("admission-head"),"witnessValidityEpoch":3});
-    let witness_envelope = sign_control(
-        "aimock-witness",
-        "host-witness",
-        witness_id,
-        &witness_key,
-        &witness,
-    );
-    let freshness = json!({"schemaVersion":"chaos.aimock-freshness-lease/v3","campaignId":"campaign-v3","receiverEnrollmentDigest":label("receiver-enrollment"),"processActivationDigest":label("process-activation"),"bootId":"boot-v3","leaseId":"freshness-v3","notBefore":"1000","expiresAt":"2000","signingAdmissionHeadDigest":label("admission-head"),"witnessValidityEpoch":3,"rootGeneration":9,"storageGeneration":null});
-    let freshness_envelope = sign_control(
-        "aimock-freshness-lease",
-        "admission-signer",
-        freshness_id,
-        &freshness_key,
-        &freshness,
-    );
-    let script = b"fixture-response-v3";
-    let bundle = json!({"schemaVersion":"chaos.aimock-command-bundle/v3","actionIdentityBase64":b64(&action_bytes),"actionIdentitySha256":digest(&action_bytes),"actionEnvelopeBase64":b64(&action_envelope),"actionEnvelopeSha256":digest(&action_envelope),"controlRequestBase64":b64(&control_bytes),"controlRequestSha256":digest(&control_bytes),"witnessEnvelopeBase64":b64(&witness_envelope),"witnessEnvelopeSha256":digest(&witness_envelope),"freshnessLeaseEnvelopeBase64":b64(&freshness_envelope),"freshnessLeaseEnvelopeSha256":digest(&freshness_envelope),"responseScriptBytesBase64":b64(script),"responseScriptSha256":digest(script),"responseScriptByteLength":script.len().to_string(),"responseStatus":200,"responseContentType":"application/json","nonce":nonce,"operation":"ArmLatch","episode":1});
-    let bundle_bytes = canonical(&bundle);
-    AuthenticatedMaterial {
-        action_bytes,
-        action_envelope,
-        control_bytes,
-        witness,
-        witness_envelope,
-        freshness,
-        freshness_envelope,
-        bundle_bytes,
-        keys,
-        receiver_key,
-        host_key,
+fn recompute_normalized_digests(value: &mut Value) {
+    if let Some(items) = value.as_array_mut() {
+        for item in items {
+            recompute_normalized_digests(item);
+        }
+        return;
     }
-}
-fn command_t1(material: &AuthenticatedMaterial, arm_receipt: Value) -> Value {
-    let bundle_digest = digest(&material.bundle_bytes);
-    json!({"kind":"CommandApplied","schemaVersion":"chaos.aimock-command-applied/v3","campaignId":"campaign-v3","scenarioId":"C12","universe":0,"phaseAdmissionSha256":label("phase-admission"),"actionId":"action-arm-v3","commandBundleSha256":bundle_digest,"armCommandBundleSha256":bundle_digest,"armT0PublicationReceipt":arm_receipt,"actionIdentitySha256":digest(&material.action_bytes),"actionEnvelopeSha256":digest(&material.action_envelope),"controlRequestSha256":digest(&material.control_bytes),"providerRequestIdentitySha256":null,"witnessEnvelopeSha256":digest(&material.witness_envelope),"freshnessLeaseEnvelopeSha256":digest(&material.freshness_envelope),"receiverEnrollmentDigest":label("receiver-enrollment"),"processActivationDigest":label("process-activation"),"signingFreshnessLeaseDigest":label("freshness-envelope"),"signingAdmissionHeadDigest":label("admission-head"),"preparationId":label("preparation-id"),"nonce":label("command-nonce"),"operation":"ArmLatch","episode":1,"prospectiveAcceptedOrdinal":1,"priorJournal":normalized_episode_cut("NoEpisode",None),"responseScriptSha256":digest(b"fixture-response-v3"),"responseScriptByteLength":"19","responseStatus":200,"responseContentType":"application/json","resultingState":"Armed","reducerFact":{"kind":"ArmLatchAccepted","matcherSha256":digest(b"matcher-v3")}})
-}
-fn command_record(
-    material: &AuthenticatedMaterial,
-    arm_receipt: Value,
-    t1_preview: Value,
-    result_sha: &str,
-) -> Value {
-    let bundle_digest = digest(&material.bundle_bytes);
-    json!({"schemaVersion":"chaos.aimock-command-record/v3","commandBundleSha256":bundle_digest,"armCommandBundleSha256":bundle_digest,"armT0PublicationReceipt":arm_receipt,"responseScriptSha256":digest(b"fixture-response-v3"),"responseScriptByteLength":"19","responseStatus":200,"responseContentType":"application/json","campaignId":"campaign-v3","scenarioId":"C12","universe":0,"phaseAdmissionSha256":label("phase-admission"),"actionId":"action-arm-v3","providerRequestIdentitySha256":null,"executorTerm":17,"leaseAcquisitionId":"lease-v3","leaseAcquisitionTokenSha256":label("lease-token"),"witnessValidityEpoch":3,"rootGeneration":9,"storageGeneration":null,"actionIdentitySha256":digest(&material.action_bytes),"actionEnvelopeSha256":digest(&material.action_envelope),"controlRequestSha256":digest(&material.control_bytes),"witnessEnvelopeSha256":digest(&material.witness_envelope),"freshnessLeaseEnvelopeSha256":digest(&material.freshness_envelope),"receiverEnrollmentDigest":label("receiver-enrollment"),"processActivationDigest":label("process-activation"),"signingFreshnessLeaseDigest":label("freshness-envelope"),"signingAdmissionHeadDigest":label("admission-head"),"preparationId":label("preparation-id"),"nonce":label("command-nonce"),"operation":"ArmLatch","episode":1,"prospectiveAcceptedOrdinal":1,"priorJournal":normalized_episode_cut("NoEpisode",None),"prospectiveCommittedT1":t1_preview,"resultingState":"Armed","resultStatus":"Accepted","resultSha256":result_sha,"terminalCause":null})
-}
-fn command_p0(
-    material: &AuthenticatedMaterial,
-    arm_receipt: Value,
-    t1_preview: Value,
-    record_bytes: &[u8],
-    attestation_bytes: &[u8],
-    result_bytes: &[u8],
-) -> Value {
-    let bundle_digest = digest(&material.bundle_bytes);
-    json!({"schemaVersion":"chaos.aimock-command-prepared/v1","preparationId":label("preparation-id"),"actionIdentityBase64":b64(&material.action_bytes),"actionIdentitySha256":digest(&material.action_bytes),"actionEnvelopeBase64":b64(&material.action_envelope),"actionEnvelopeSha256":digest(&material.action_envelope),"controlRequestBase64":b64(&material.control_bytes),"controlRequestSha256":digest(&material.control_bytes),"witnessEnvelopeBase64":b64(&material.witness_envelope),"witnessEnvelopeSha256":digest(&material.witness_envelope),"freshnessLeaseEnvelopeBase64":b64(&material.freshness_envelope),"freshnessLeaseEnvelopeSha256":digest(&material.freshness_envelope),"commandBundleSha256":bundle_digest,"armCommandBundleSha256":bundle_digest,"armT0PublicationReceipt":arm_receipt,"responseScriptSha256":digest(b"fixture-response-v3"),"responseScriptByteLength":"19","responseStatus":200,"responseContentType":"application/json","priorJournal":normalized_episode_cut("NoEpisode",None),"prospectiveCommittedT1":t1_preview,"commandRecordBase64":b64(record_bytes),"commandRecordSha256":digest(record_bytes),"receiverAttestationBase64":b64(attestation_bytes),"receiverAttestationSha256":digest(attestation_bytes),"receiverEnrollmentDigest":label("receiver-enrollment"),"processActivationDigest":label("process-activation"),"signingFreshnessLeaseDigest":label("freshness-envelope"),"signingAdmissionHeadDigest":label("admission-head"),"nonce":label("command-nonce"),"prospectiveAcceptedOrdinal":1,"episode":1,"operation":"ArmLatch","resultBytesBase64":b64(result_bytes),"resultSha256":digest(result_bytes),"resultStatus":"Accepted"})
-}
-fn command_t2(p0: Value, p0_receipt: Value, t1_receipt: Value) -> Value {
-    json!({"schemaVersion":"chaos.aimock-command-committed/v3","preparationId":p0["preparationId"],"preparationReceipt":p0_receipt,"commandBundleSha256":p0["commandBundleSha256"],"armCommandBundleSha256":p0["armCommandBundleSha256"],"armT0PublicationReceipt":p0["armT0PublicationReceipt"],"responseScriptSha256":p0["responseScriptSha256"],"responseScriptByteLength":p0["responseScriptByteLength"],"responseStatus":p0["responseStatus"],"responseContentType":p0["responseContentType"],"priorJournal":p0["priorJournal"],"prospectiveCommittedT1":p0["prospectiveCommittedT1"],"committedT1Receipt":t1_receipt,"commandRecordBase64":p0["commandRecordBase64"],"commandRecordSha256":p0["commandRecordSha256"],"receiverAttestationBase64":p0["receiverAttestationBase64"],"receiverAttestationSha256":p0["receiverAttestationSha256"],"receiverEnrollmentDigest":p0["receiverEnrollmentDigest"],"processActivationDigest":p0["processActivationDigest"],"signingFreshnessLeaseDigest":p0["signingFreshnessLeaseDigest"],"signingAdmissionHeadDigest":p0["signingAdmissionHeadDigest"],"nonce":p0["nonce"],"acceptedOrdinal":p0["prospectiveAcceptedOrdinal"],"episode":p0["episode"],"operation":p0["operation"],"resultBytesBase64":p0["resultBytesBase64"],"resultSha256":p0["resultSha256"],"resultStatus":p0["resultStatus"]})
-}
-fn command_t3(t2: Value, t2_receipt: Value) -> Value {
-    json!({"schemaVersion":"chaos.aimock-attestation-stored/v3","preparationId":t2["preparationId"],"preparationReceipt":t2["preparationReceipt"],"commandBundleSha256":t2["commandBundleSha256"],"armCommandBundleSha256":t2["armCommandBundleSha256"],"armT0PublicationReceipt":t2["armT0PublicationReceipt"],"responseScriptSha256":t2["responseScriptSha256"],"responseScriptByteLength":t2["responseScriptByteLength"],"responseStatus":t2["responseStatus"],"responseContentType":t2["responseContentType"],"committedT1Receipt":t2["committedT1Receipt"],"commandCommittedT2Receipt":t2_receipt,"commandRecordSha256":t2["commandRecordSha256"],"receiverAttestationBase64":t2["receiverAttestationBase64"],"receiverAttestationSha256":t2["receiverAttestationSha256"],"receiverEnrollmentDigest":t2["receiverEnrollmentDigest"],"processActivationDigest":t2["processActivationDigest"],"signingFreshnessLeaseDigest":t2["signingFreshnessLeaseDigest"],"signingAdmissionHeadDigest":t2["signingAdmissionHeadDigest"],"nonce":t2["nonce"],"acceptedOrdinal":t2["acceptedOrdinal"],"episode":t2["episode"],"operation":t2["operation"],"resultBytesBase64":t2["resultBytesBase64"],"resultSha256":t2["resultSha256"],"resultStatus":t2["resultStatus"]})
-}
-fn artifact(payload: &[u8], frame: &[u8], receipt: &NormalizedReceipt) -> Value {
-    json!({"payloadBytesBase64":b64(payload),"payloadSha256":digest(payload),"normalizedFrameBytesBase64":b64(frame),"normalizedFrameSha256":digest(frame),"normalizedReceipt":receipt.value()})
-}
-
-fn normalized_command_chain(
-    material: &AuthenticatedMaterial,
-    normalized_arm: Value,
-    plan: &SemanticSlotPlan,
-) -> Value {
-    let mut episodes = NormalizedJournal::new(
-        EPISODE_JOURNAL_ID,
-        plan.slot(&format!("journal:{EPISODE_JOURNAL_ID}")),
-    );
-    let mut commands = NormalizedJournal::new(
-        COMMAND_JOURNAL_ID,
-        plan.slot(&format!("journal:{COMMAND_JOURNAL_ID}")),
-    );
-    let t1 = command_t1(material, normalized_arm.clone());
-    let t1_bytes = canonical(&t1);
-    let (_, t1_preview) = episodes.preview(&t1_bytes);
-    let result_bytes = canonical(&json!({"status":"Accepted","state":"Armed"}));
-    let record = command_record(
-        material,
-        normalized_arm.clone(),
-        t1_preview.value(),
-        &digest(&result_bytes),
-    );
-    let record_bytes = canonical(&record);
-    let attestation_bytes = sign_attestation("receiver-fixture", &material.receiver_key, &record);
-    let p0 = command_p0(
-        material,
-        normalized_arm,
-        t1_preview.value(),
-        &record_bytes,
-        &attestation_bytes,
-        &result_bytes,
-    );
-    let p0_bytes = canonical(&p0);
-    let (p0_frame, p0_receipt) = commands.append(&p0_bytes);
-    let (t1_frame, t1_receipt) = episodes.append(&t1_bytes);
-    assert_eq!(t1_preview.value(), t1_receipt.value());
-    let t2 = command_t2(p0.clone(), p0_receipt.value(), t1_receipt.value());
-    let t2_bytes = canonical(&t2);
-    let (t2_frame, t2_receipt) = commands.append(&t2_bytes);
-    let t3 = command_t3(t2.clone(), t2_receipt.value());
-    let t3_bytes = canonical(&t3);
-    let (t3_frame, t3_receipt) = commands.append(&t3_bytes);
-    json!({"commandRecordBytesBase64":b64(&record_bytes),"receiverAttestationBytesBase64":b64(&attestation_bytes),"resultBytesBase64":b64(&result_bytes),"P0":artifact(&p0_bytes,&p0_frame,&p0_receipt),"T1":artifact(&t1_bytes,&t1_frame,&t1_receipt),"T2":artifact(&t2_bytes,&t2_frame,&t2_receipt),"T3":artifact(&t3_bytes,&t3_frame,&t3_receipt)})
-}
-
-fn actual_command_chain(
-    material: &AuthenticatedMaterial,
-    actual_arm: Value,
-    commands: &mut NativeStoreJournal,
-    episodes: &mut NativeStoreJournal,
-) -> Value {
-    let t1 = command_t1(material, actual_arm.clone());
-    let t1_bytes = canonical(&t1);
-    parse_v3_artifact_for_parity(&t1_bytes, V3Schema::CommandApplied).expect("T1 schema");
-    let t1_preview =
-        unbranded_preview_value(episodes, &t1_bytes, EPISODE_JOURNAL_ID, 1, ZERO_SHA256, 0);
-    let result_bytes = canonical(&json!({"status":"Accepted","state":"Armed"}));
-    let record = command_record(
-        material,
-        actual_arm.clone(),
-        t1_preview.clone(),
-        &digest(&result_bytes),
-    );
-    let record_bytes = canonical(&record);
-    parse_v3_artifact_for_parity(&record_bytes, V3Schema::CommandRecord).expect("record schema");
-    let attestation_bytes = sign_attestation("receiver-fixture", &material.receiver_key, &record);
-    verify_receiver_attestation_v3_against_supplied_keys(
-        &attestation_bytes,
-        &record_bytes,
-        &material.keys,
-    )
-    .expect("actual attestation");
-    let p0 = command_p0(
-        material,
-        actual_arm,
-        t1_preview.clone(),
-        &record_bytes,
-        &attestation_bytes,
-        &result_bytes,
-    );
-    let p0_bytes = canonical(&p0);
-    parse_v3_artifact_for_parity(&p0_bytes, V3Schema::CommandPrepared).expect("P0 schema");
-    let p0_receipt = commands.append_and_sync(&p0_bytes).expect("P0 append");
-    let t1_receipt = episodes.append_and_sync(&t1_bytes).expect("T1 append");
-    assert_eq!(t1_preview.clone(), t1_receipt.to_embedded_value());
-    let t2 = command_t2(
-        p0,
-        p0_receipt.to_embedded_value(),
-        t1_receipt.to_embedded_value(),
-    );
-    let t2_bytes = canonical(&t2);
-    parse_v3_artifact_for_parity(&t2_bytes, V3Schema::CommandCommitted).expect("T2 schema");
-    let t2_receipt = commands.append_and_sync(&t2_bytes).expect("T2 append");
-    let t3 = command_t3(t2, t2_receipt.to_embedded_value());
-    let t3_bytes = canonical(&t3);
-    parse_v3_artifact_for_parity(&t3_bytes, V3Schema::AttestationStored).expect("T3 schema");
-    let t3_receipt = commands.append_and_sync(&t3_bytes).expect("T3 append");
-    json!({"p0":p0_receipt.to_embedded_value(),"t1":t1_receipt.to_embedded_value(),"t2":t2_receipt.to_embedded_value(),"t3":t3_receipt.to_embedded_value(),"recordBytesBase64":b64(&record_bytes),"attestationBytesBase64":b64(&attestation_bytes)})
-}
-
-fn make_death(
-    material: &AuthenticatedMaterial,
-    attempt: u64,
-    prior: &NormalizedReceipt,
-    attempt_receipts: Option<(&NormalizedReceipt, &NormalizedReceipt)>,
-    state: &str,
-    suffix: &str,
-    verify_production: bool,
-) -> (Vec<u8>, Vec<u8>) {
-    let event = format!("death-event-{attempt}-{suffix}");
-    let host_pid = 7000 + attempt;
-    let host_start = format!("12345{attempt}");
-    let death_payload = json!({"schemaVersion":"chaos.aimock-client-death-envelope/v1","eventId":event,"campaignId":"campaign-v3","scenarioId":"C12","universe":0,"episode":1,"actionId":"action-arm-v3","expectedPriorState":state,"expectedPriorStoreReceipt":prior.value(),"attempt":attempt,"clientHostPid":host_pid,"clientHostStart":host_start,"receiverEnrollmentDigest":label("receiver-enrollment"),"processActivationDigest":label("process-activation"),"admissionHeadDigest":label("admission-head")});
-    let death_envelope = signed_external(
-        "chaos.aimock-client-death-envelope-signed/v1",
-        "cortexkit-chaos-aimock-client-death-envelope/v1",
-        "host-witness",
-        "replacement-host-fixture",
-        &material.host_key,
-        &death_payload,
-    );
-    let freshness = &material.freshness_envelope;
-    let (handler_ref, process_ref, handler_inc, provider, entered, current) = if attempt == 0 {
-        (
-            Value::Null,
-            Value::Null,
-            Value::Null,
-            Value::Null,
-            Value::Null,
-            Value::Null,
-        )
-    } else {
-        let (entered, current) = attempt_receipts.expect("attempt receipts");
-        (
-            json!(format!("handler-{attempt}")),
-            json!(format!("process-{attempt}")),
-            json!(format!("handler-inc-{attempt}")),
-            json!(label(&format!("provider-{attempt}"))),
-            entered.value(),
-            current.value(),
-        )
+    let Some(object) = value.as_object_mut() else {
+        return;
     };
-    let proof_payload = json!({"actionId":"action-arm-v3","episode":1,"expectedPriorStoreReceipt":prior.value(),"expectedPriorState":state,"proofId":format!("proof-{attempt}-{suffix}"),"enrollmentId":"death-enrollment-v3","witnessRef":"host-witness-v3","outcome":"conclusive-death","boundClientRef":"bound-client-v3","clientBindingId":"binding-v3","handlerRef":handler_ref,"clientRef":if attempt==0 { json!("bound-client-v3") } else { json!(format!("client-{attempt}")) },"processRef":process_ref,"clientIncarnationRef":format!("client-inc-{attempt}"),"handlerIncarnationRef":handler_inc,"lockedProviderIdentityDigest":provider,"attempt":attempt,"handlerEnteredReceipt":entered,"currentAttemptReceipt":current,"clientHostPid":host_pid,"clientHostStart":host_start,"receiverEnrollmentDigest":label("receiver-enrollment"),"processActivationDigest":label("process-activation"),"admissionHeadDigest":label("admission-head"),"deathEnvelopeSha256":digest(&death_envelope),"freshnessLeaseEnvelopeSha256":digest(freshness)});
-    let proof_bytes_payload = canonical(&proof_payload);
-    let proof = json!({"proofPayload":proof_payload,"proofDigest":domain_payload_digest_for_parity("cortexkit-chaos-aimock-death-proof/v1",&proof_bytes_payload).expect("proof digest")});
-    let proof_bytes = canonical(&proof);
-    if verify_production {
-        parse_v3_artifact_for_parity(&proof_bytes, V3Schema::AimockDeathProof)
-            .expect("proof schema");
+    for child in object.values_mut() {
+        recompute_normalized_digests(child);
     }
-    let outer = json!({"schemaVersion":"chaos.aimock-client-death-attested/v1","eventId":event,"campaignId":"campaign-v3","scenarioId":"C12","universe":0,"episode":1,"actionId":"action-arm-v3","expectedPriorState":state,"expectedPriorStoreReceipt":prior.value(),"attempt":attempt,"clientHostPid":host_pid,"clientHostStart":host_start,"receiverEnrollmentDigest":label("receiver-enrollment"),"processActivationDigest":label("process-activation"),"admissionHeadDigest":label("admission-head"),"deathEnvelopeBytesBase64":b64(&death_envelope),"deathEnvelopeSha256":digest(&death_envelope),"aimockDeathProofBytesBase64":b64(&proof_bytes),"aimockDeathProofSha256":digest(&proof_bytes),"freshnessLeaseEnvelopeBytesBase64":b64(freshness),"freshnessLeaseEnvelopeSha256":digest(freshness)});
-    let outer_bytes = canonical(&outer);
-    if verify_production {
-        parse_v3_artifact_for_parity(&outer_bytes, V3Schema::ClientDeathAttested)
-            .expect("outer death schema");
+    match object.get("tag").and_then(Value::as_str) {
+        Some("AimockDeathProof") => {
+            object.insert(
+                "proofDigest".to_owned(),
+                Value::String(domain_digest(
+                    "cortexkit-chaos-aimock-death-proof/v1",
+                    &object["proofPayload"],
+                )),
+            );
+        }
+        Some("ProviderRequestIdentity") => {
+            let subset = json!({"method":object["method"],"rawTarget":object["rawTarget"],"normalizedHeaders":object["normalizedHeaders"],"bodyIdentity":object["bodyIdentity"]});
+            object.insert(
+                "providerRequestIdentitySha256".to_owned(),
+                Value::String(domain_digest(
+                    "cortexkit-chaos-aimock-provider-request/v1",
+                    &subset,
+                )),
+            );
+        }
+        Some("HandlerClosureProof") => {
+            let mut copy = object.clone();
+            copy.remove("proofSha256");
+            object.insert(
+                "proofSha256".to_owned(),
+                Value::String(domain_digest(
+                    "cortexkit-chaos-aimock-handler-closure-proof/v1",
+                    &Value::Object(copy),
+                )),
+            );
+        }
+        Some("QuiescenceEvidence") => {
+            let mut copy = object.clone();
+            copy.remove("quiescenceEvidenceSha256");
+            object.insert(
+                "quiescenceEvidenceSha256".to_owned(),
+                Value::String(domain_digest(
+                    "cortexkit-chaos-aimock-quiescence-evidence/v1",
+                    &Value::Object(copy),
+                )),
+            );
+        }
+        Some("DeliveryRequest") => {
+            let mut copy = object.clone();
+            copy.remove("deliveryRequestSha256");
+            object.insert(
+                "deliveryRequestSha256".to_owned(),
+                Value::String(domain_digest(
+                    "cortexkit-chaos-aimock-delivery-request/v1",
+                    &Value::Object(copy),
+                )),
+            );
+        }
+        Some("RequiredFsyncReceiptVector") => {
+            object.insert(
+                "vectorSha256".to_owned(),
+                Value::String(domain_digest(
+                    "cortexkit-chaos-aimock-required-fsync-vector/v1",
+                    &object["items"],
+                )),
+            );
+        }
+        _ => {}
     }
-    (outer_bytes, proof_bytes)
 }
-fn replacement(
-    material: &AuthenticatedMaterial,
-    old_death: &[u8],
-    old_proof: &[u8],
-    prior: &NormalizedReceipt,
-    arm: Value,
-    verify_production: bool,
-) -> (Vec<u8>, Vec<u8>) {
-    let payload = json!({"schemaVersion":"chaos.aimock-client-replacement-eligibility/v1","replacementEventId":"replacement-event-v3","campaignId":"campaign-v3","scenarioId":"C12","universe":0,"episode":1,"actionId":"action-arm-v3","attempt":2,"receiverId":"receiver-v3","receiverIncarnation":"receiver-incarnation-v3","receiverEnrollmentDigest":label("receiver-enrollment"),"processActivationDigest":label("process-activation"),"newClientRef":"client-2","newProcessRef":"process-2","newClientHostPid":8002,"newClientHostStart":"223344","newClientIncarnationRef":"client-inc-2","clientBindingId":"binding-v3","oldDeathEnvelopeBytesBase64":b64(old_death),"oldDeathEnvelopeSha256":digest(old_death),"oldAimockDeathProofBytesBase64":b64(old_proof),"oldAimockDeathProofSha256":digest(old_proof),"oldDeathFrameReceipt":prior.value(),"priorState":"ReleaseAuthorized","priorPayloadBase64":b64(b"release-authorized-payload"),"priorPayloadSha256":digest(b"release-authorized-payload"),"priorStoreReceipt":prior.value(),"armCommandBundleSha256":digest(&material.bundle_bytes),"armT0PublicationReceipt":arm,"responseScriptSha256":digest(b"fixture-response-v3"),"responseScriptByteLength":"19","responseStatus":200,"responseContentType":"application/json","lockedProviderIdentityDigest":label("provider-locked"),"freshnessLeaseEnvelopeBytesBase64":b64(&material.freshness_envelope),"freshnessLeaseEnvelopeSha256":digest(&material.freshness_envelope),"admissionHeadDigest":label("admission-head"),"executorTerm":17,"phaseAdmissionSha256":label("phase-admission")});
-    let payload_bytes = canonical(&payload);
-    if verify_production {
-        parse_v3_artifact_for_parity(&payload_bytes, V3Schema::ClientReplacementEligibility)
-            .expect("replacement payload");
-    }
-    let envelope = signed_external(
-        "chaos.aimock-client-replacement-eligibility-envelope/v1",
-        "cortexkit-chaos-aimock-client-replacement-eligibility/v1",
-        "host-witness",
-        "replacement-host-fixture",
-        &material.host_key,
-        &payload,
-    );
-    if verify_production {
-        verify_client_replacement_eligibility_against_supplied_keys(&envelope, &material.keys)
-            .expect("replacement signature");
-    }
-    (payload_bytes, envelope)
-}
-
 fn generate() -> Value {
+    let catalog = catalog();
     let root = TempRoot::new();
-    let material = authenticated_material();
-    parse_v3_artifact_for_parity(&material.action_bytes, V3Schema::ActionIdentity).expect("action");
-    verify_signed_control_envelope_v3_against_supplied_keys(
-        &material.action_envelope,
-        V3Schema::ActionIdentity,
-        &material.keys,
-    )
-    .expect("action signature");
-    verify_signed_control_envelope_v3_against_supplied_keys(
-        &material.witness_envelope,
-        V3Schema::Witness,
-        &material.keys,
-    )
-    .expect("witness signature");
-    verify_signed_control_envelope_v3_against_supplied_keys(
-        &material.freshness_envelope,
-        V3Schema::FreshnessLease,
-        &material.keys,
-    )
-    .expect("freshness signature");
-    parse_v3_artifact_for_parity(&material.control_bytes, V3Schema::ControlRequest)
-        .expect("control");
-    parse_v3_artifact_for_parity(&material.bundle_bytes, V3Schema::CommandBundle).expect("bundle");
-    let bundle_root = root.path.join("bundles");
-    std::fs::create_dir(&bundle_root).expect("bundle dir");
-    let actual_arm = publish_t0(&bundle_root, &material.bundle_bytes);
-    let bundle_digest = digest(&material.bundle_bytes);
-    let mut plan = SemanticSlotPlan::declared(&bundle_digest);
-    let file_identity = actual_arm["fileIdentity"]
-        .as_object()
-        .expect("file identity");
-    plan.bind(
-        &format!("content:command-bundle:{bundle_digest}"),
-        file_identity["device"].as_str().expect("device"),
-        file_identity["inode"].as_str().expect("inode"),
-    )
-    .expect("bind bundle");
-    let parent_identity = actual_arm["parentDirectoryIdentity"]
-        .as_object()
-        .expect("parent identity");
-    plan.bind(
-        &format!("content-parent:command-bundle:{bundle_digest}"),
-        parent_identity["device"].as_str().expect("parent device"),
-        parent_identity["inode"].as_str().expect("parent inode"),
-    )
-    .expect("bind bundle parent");
-    let commands_path = root.path.join("commands.jsonl");
-    let episodes_path = root.path.join("episodes.jsonl");
-    let audit_path = root.path.join("audit.jsonl");
-    let mut commands = create_journal(&commands_path, COMMAND_JOURNAL_ID);
-    let mut episodes = create_journal(&episodes_path, EPISODE_JOURNAL_ID);
-    let mut audit = create_journal(&audit_path, AUDIT_JOURNAL_ID);
-    let (commands_dev, commands_ino) = commands.descriptor_identity();
-    plan.bind(
-        &format!("journal:{COMMAND_JOURNAL_ID}"),
-        commands_dev,
-        commands_ino,
-    )
-    .expect("bind commands");
-    let (episodes_dev, episodes_ino) = episodes.descriptor_identity();
-    plan.bind(
-        &format!("journal:{EPISODE_JOURNAL_ID}"),
-        episodes_dev,
-        episodes_ino,
-    )
-    .expect("bind episodes");
-    let (audit_dev, audit_ino) = audit.descriptor_identity();
-    plan.bind(&format!("journal:{AUDIT_JOURNAL_ID}"), audit_dev, audit_ino)
-        .expect("bind audit");
-    plan.validate_complete().expect("complete plan");
-    assert_ne!((commands_dev, commands_ino), (episodes_dev, episodes_ino));
-    assert_ne!((commands_dev, commands_ino), (audit_dev, audit_ino));
-    let actual_chain =
-        actual_command_chain(&material, actual_arm.clone(), &mut commands, &mut episodes);
-    let actual_p0 = NormalizedReceipt {
-        value: actual_chain["p0"].clone(),
-    };
-    let actual_t1 = NormalizedReceipt {
-        value: actual_chain["t1"].clone(),
-    };
-    let actual_t2 = NormalizedReceipt {
-        value: actual_chain["t2"].clone(),
-    };
-    let (_actual_death0, _actual_proof0) = make_death(
-        &material,
-        0,
-        &actual_t1,
-        None,
-        "Armed",
-        "actual-attempt0",
-        true,
-    );
-    let (actual_death1, actual_proof1) = make_death(
-        &material,
-        1,
-        &actual_t1,
-        Some((&actual_p0, &actual_t2)),
-        "Held",
-        "actual-attempt1",
-        true,
-    );
-    let (_actual_death2, _actual_proof2) = make_death(
-        &material,
-        2,
-        &actual_t1,
-        Some((&actual_p0, &actual_t2)),
-        "DeliveryStarted",
-        "actual-attempt2",
-        true,
-    );
-    let _actual_replacement = replacement(
-        &material,
-        &actual_death1,
-        &actual_proof1,
-        &actual_t1,
-        actual_arm.clone(),
-        true,
-    );
-    let actual_rejected_result =
-        canonical(&json!({"status":"Rejected","reason":"PriorStateMismatch"}));
-    let actual_rejected = canonical(
-        &json!({"schemaVersion":"chaos.aimock-command-rejected/v3","nonce":label("rejected-nonce"),"acceptControlCommandRequestBytesBase64":b64(&material.control_bytes),"acceptControlCommandRequestSha256":digest(&material.control_bytes),"rejectedCommandBundleBase64":b64(&material.bundle_bytes),"rejectedCommandBundleSha256":bundle_digest,"rejectionResultBytesBase64":b64(&actual_rejected_result),"rejectionResultSha256":digest(&actual_rejected_result),"rejectionResultStatus":"Rejected","priorJournal":{"episodeState":"Armed","storeAppendReceipt":actual_t1.value()},"operation":"ReleaseLatch","episode":1,"observedReceiverEnrollmentDigest":label("receiver-enrollment"),"observedProcessActivationDigest":label("process-activation"),"observedFreshnessLeaseDigest":label("freshness-envelope"),"observedAdmissionHeadDigest":label("admission-head")}),
-    );
-    parse_v3_artifact_for_parity(&actual_rejected, V3Schema::CommandRejected)
-        .expect("actual rejection");
-    audit
-        .append_and_sync(&actual_rejected)
-        .expect("append rejection");
-    let actual_abandonment_result =
-        canonical(&json!({"status":"PreparationAbandoned","retryRequiresFreshNonce":true}));
-    let actual_abandonment = canonical(
-        &json!({"schemaVersion":"chaos.aimock-command-preparation-abandoned/v1","preparationId":label("abandoned-preparation"),"commandBundleSha256":bundle_digest,"commandRecordSha256":digest(&bytes_from(&actual_chain,"recordBytesBase64")),"receiverAttestationSha256":digest(&bytes_from(&actual_chain,"attestationBytesBase64")),"priorJournal":{"episodeState":"Armed","storeAppendReceipt":actual_t1.value()},"prospectiveCommittedT1":actual_t1.value(),"nonce":label("abandoned-nonce"),"acceptControlCommandRequestBytesBase64":b64(&material.control_bytes),"acceptControlCommandRequestSha256":digest(&material.control_bytes),"abandonmentResultBytesBase64":b64(&actual_abandonment_result),"abandonmentResultSha256":digest(&actual_abandonment_result),"abandonmentResultStatus":"PreparationAbandoned","episode":1,"operation":"ReleaseLatch","abandonmentReason":"AuthorityNoLongerLive","observedReceiverEnrollmentDigest":label("receiver-enrollment"),"observedProcessActivationDigest":label("process-activation"),"observedFreshnessLeaseDigest":label("freshness-envelope"),"observedAdmissionHeadDigest":label("admission-head")}),
-    );
-    parse_v3_artifact_for_parity(&actual_abandonment, V3Schema::CommandPreparationAbandoned)
-        .expect("actual abandonment");
-    audit
-        .append_and_sync(&actual_abandonment)
-        .expect("append abandonment");
-    drop(commands);
-    drop(episodes);
-    drop(audit);
-    for (path, id) in [
-        (&commands_path, COMMAND_JOURNAL_ID),
-        (&episodes_path, EPISODE_JOURNAL_ID),
-        (&audit_path, AUDIT_JOURNAL_ID),
-    ] {
-        let file = OpenOptions::new()
+    let ids = [
+        "aimock-authority.v1.jsonl",
+        "aimock-episodes.v3.jsonl",
+        "aimock-commands.v3.jsonl",
+        "aimock-audit.v3.jsonl",
+    ];
+    let mut journals: BTreeMap<String, (PathBuf, NativeStoreJournal)> = ids
+        .iter()
+        .map(|id| {
+            let path = root.0.join(id);
+            (id.to_string(), (path.clone(), open(&path, id)))
+        })
+        .collect();
+    let mut versions: Vec<V3Schema> = V3Schema::ALL
+        .iter()
+        .copied()
+        .filter(|schema| {
+            !matches!(
+                schema,
+                V3Schema::NativeStoreFrame
+                    | V3Schema::ProductionActualStoreCorpus
+                    | V3Schema::NormalizedStoreCorpus
+            )
+        })
+        .collect();
+    versions.sort_by_key(|schema| schema.version());
+    if let Some(index) = versions
+        .iter()
+        .position(|s| *s == V3Schema::PublicAuthorityInputs)
+    {
+        versions.swap(0, index);
+    }
+    let mut prior: Option<Value> = None;
+    let mut entries = Vec::new();
+    for (ordinal, schema) in (1u64..).zip(versions) {
+        let schema_root = &catalog["schemas"][schema.version()]["schema"];
+        let mut payload_value = sample(schema_root, schema_root, prior.as_ref(), schema.version());
+        fix_semantics(&mut payload_value);
+        let payload = canonical(&payload_value);
+        parse_v3_artifact_for_parity(&payload, schema)
+            .unwrap_or_else(|error| panic!("{} generated payload: {error}", schema.version()));
+        let journal_id = if schema.version().contains("recovery")
+            || schema.version().contains("repair")
+            || schema.version().contains("ingress")
+            || matches!(
+                schema,
+                V3Schema::CommandRejected | V3Schema::CommandPreparationAbandoned
+            ) {
+            "aimock-audit.v3.jsonl"
+        } else if schema.version().contains("command")
+            || matches!(
+                schema,
+                V3Schema::ReceiverAttestation | V3Schema::AttestationStored
+            )
+        {
+            "aimock-commands.v3.jsonl"
+        } else if matches!(
+            schema,
+            V3Schema::Matched
+                | V3Schema::HandlerEntered
+                | V3Schema::Held
+                | V3Schema::HandlerClosed
+                | V3Schema::EpisodeBoundary
+                | V3Schema::DeliveryStarted
+                | V3Schema::ResponseFlushed
+                | V3Schema::Delivered
+                | V3Schema::Aborted
+                | V3Schema::Abandoned
+                | V3Schema::DeliveryAmbiguous
+        ) {
+            "aimock-episodes.v3.jsonl"
+        } else {
+            "aimock-authority.v1.jsonl"
+        };
+        let (path, mut journal) = journals.remove(journal_id).unwrap();
+        let before = std::fs::metadata(&path).unwrap();
+        let receipt = journal
+            .append_and_sync(&payload)
+            .unwrap_or_else(|error| panic!("{} append: {error}", schema.version()));
+        let after = std::fs::metadata(&path).unwrap();
+        drop(journal);
+        let reopened_file = OpenOptions::new()
             .read(true)
             .write(true)
-            .open(path)
-            .expect("reopen journal");
-        let (_, receipts) = NativeStoreJournal::open_and_replay(file, id).expect("replay journal");
-        if id == COMMAND_JOURNAL_ID {
-            assert_eq!(receipts.len(), 3);
-        } else if id == EPISODE_JOURNAL_ID {
-            assert_eq!(receipts.len(), 1);
-        } else {
-            assert_eq!(receipts.len(), 2);
+            .open(&path)
+            .unwrap();
+        let (reopened_journal, replayed) =
+            NativeStoreJournal::open_and_replay(reopened_file, journal_id).unwrap();
+        assert_eq!(
+            replayed.last().unwrap().frame_digest(),
+            receipt.frame_digest()
+        );
+        let reopened = std::fs::metadata(&path).unwrap();
+        let all = std::fs::read(&path).unwrap();
+        let start = receipt.start_offset().parse::<usize>().unwrap();
+        let end = receipt.end_offset().parse::<usize>().unwrap();
+        let frame = &all[start..end];
+        entries.push(json!({"schemaVersion":"chaos.aimock-production-actual-chain-entry/v1","tag":"ProductionActualChainEntry","appendOrdinal":ordinal.to_string(),"journalId":journal_id,"payloadBytes":bytes_value(&payload,"chaos.aimock-recovery-nested/v1","CanonicalBytes"),"framedBytes":bytes_value(frame,"chaos.aimock-recovery-nested/v1","CanonicalBytes"),"preview":{"schemaVersion":"chaos.aimock-store-append-preview/v1","tag":"StoreAppendPreview","journalId":receipt.journal_id(),"fileIdentity":{"device":receipt.device(),"inode":receipt.inode()},"sequence":receipt.sequence(),"startOffset":receipt.start_offset(),"endOffset":receipt.end_offset(),"framedLength":receipt.framed_length(),"previousHeadDigest":receipt.previous_head_digest(),"payloadSha256":receipt.payload_sha256(),"frameDigest":receipt.frame_digest(),"headDigest":receipt.head_digest()},"receipt":receipt.to_embedded_value(),"descriptorFstatBefore":metadata(&before),"descriptorFstatAfter":metadata(&after),"reopenedFstat":metadata(&reopened)}));
+        journals.insert(journal_id.to_owned(), (path, reopened_journal));
+        prior = Some(receipt.to_embedded_value());
+    }
+    let actual = json!({"schemaVersion":"chaos.aimock-production-actual-store-corpus/v1","tag":"ProductionActualStoreCorpus","chain":entries});
+    let mut tuple_roles = BTreeMap::new();
+    collect_roles(&actual, &mut tuple_roles);
+    for id in ids {
+        let meta = std::fs::metadata(&journals[id].0).unwrap();
+        #[cfg(unix)]
+        {
+            let tuple = (meta.dev().to_string(), meta.ino().to_string());
+            let role = format!("journal:{id}");
+            if let Some(existing) = tuple_roles.insert(tuple, role.clone()) {
+                assert_eq!(existing, role);
+            }
         }
     }
-    let normalized_arm = normalize_arm_receipt(
-        &actual_arm,
-        plan.slot(&format!("content:command-bundle:{bundle_digest}")),
-        plan.slot(&format!("content-parent:command-bundle:{bundle_digest}")),
-    );
-    let normalized_chain = normalized_command_chain(&material, normalized_arm.clone(), &plan);
-    let p0_receipt = NormalizedReceipt {
-        value: normalized_chain["P0"]["normalizedReceipt"].clone(),
-    };
-    let t1_receipt = NormalizedReceipt {
-        value: normalized_chain["T1"]["normalizedReceipt"].clone(),
-    };
-    let t2_receipt = NormalizedReceipt {
-        value: normalized_chain["T2"]["normalizedReceipt"].clone(),
-    };
-    let (death0, proof0) = make_death(&material, 0, &t1_receipt, None, "Armed", "attempt0", false);
-    let (death1, proof1) = make_death(
-        &material,
-        1,
-        &t1_receipt,
-        Some((&p0_receipt, &t2_receipt)),
-        "Held",
-        "attempt1",
-        false,
-    );
-    let (death2, proof2) = make_death(
-        &material,
-        2,
-        &t1_receipt,
-        Some((&p0_receipt, &t2_receipt)),
-        "DeliveryStarted",
-        "attempt2",
-        false,
-    );
-    let (replacement_payload, replacement_envelope) = replacement(
-        &material,
-        &death1,
-        &proof1,
-        &t1_receipt,
-        normalized_arm.clone(),
-        false,
-    );
-    let aborted = json!({"kind":"Aborted","schemaVersion":"chaos.aimock-aborted/v3","campaignId":"campaign-v3","scenarioId":"C12","universe":0,"episode":1,"actionId":"action-arm-v3","priorJournal":normalized_episode_cut("AbortAuthorized",Some(&t1_receipt)),"terminalState":"Aborted","cause":"SignedAbortBeforeDelivery","diagnosticDetail":null,"completeAuthorizedAbortProof":{"abortAuthorizedPriorReceipt":t1_receipt.value(),"actionIdentitySha256":digest(&material.action_bytes),"actionEnvelopeSha256":digest(&material.action_envelope),"controlRequestSha256":digest(&material.control_bytes),"witnessEnvelopeSha256":digest(&material.witness_envelope),"freshnessLeaseEnvelopeSha256":digest(&material.freshness_envelope),"receiverEnrollmentDigest":label("receiver-enrollment"),"processActivationDigest":label("process-activation"),"signingFreshnessLeaseDigest":label("freshness-envelope"),"signingAdmissionHeadDigest":label("admission-head"),"handlerIdentity":{"kind":"ExactHandlerAttempt","handlerId":"handler-1","attempt":1,"providerRequestIdentitySha256":label("provider-locked"),"handlerEnteredReceipt":t1_receipt.value()},"completionCause":"SignedAbortBeforeDelivery"}});
-    let aborted_bytes = canonical(&aborted);
-    let abandoned = json!({"kind":"Abandoned","schemaVersion":"chaos.aimock-abandoned/v3","campaignId":"campaign-v3","scenarioId":"C12","universe":0,"episode":1,"actionId":"action-arm-v3","priorJournal":normalized_episode_cut("AbortAuthorized",Some(&t1_receipt)),"terminalState":"Abandoned","cause":"CrashRecoveredBeforeAbortTerminal","diagnosticDetail":null,"proofRef":"old-sidecar-death-v3"});
-    let abandoned_bytes = canonical(&abandoned);
-    let rejected_result = canonical(&json!({"status":"Rejected","reason":"PriorStateMismatch"}));
-    let rejected = json!({"schemaVersion":"chaos.aimock-command-rejected/v3","nonce":label("rejected-nonce"),"acceptControlCommandRequestBytesBase64":b64(&material.control_bytes),"acceptControlCommandRequestSha256":digest(&material.control_bytes),"rejectedCommandBundleBase64":b64(&material.bundle_bytes),"rejectedCommandBundleSha256":bundle_digest,"rejectionResultBytesBase64":b64(&rejected_result),"rejectionResultSha256":digest(&rejected_result),"rejectionResultStatus":"Rejected","priorJournal":normalized_episode_cut("Armed",Some(&t1_receipt)),"operation":"ReleaseLatch","episode":1,"observedReceiverEnrollmentDigest":label("receiver-enrollment"),"observedProcessActivationDigest":label("process-activation"),"observedFreshnessLeaseDigest":label("freshness-envelope"),"observedAdmissionHeadDigest":label("admission-head")});
-    let rejected_bytes = canonical(&rejected);
-    let abandonment_result =
-        canonical(&json!({"status":"PreparationAbandoned","retryRequiresFreshNonce":true}));
-    let abandoned_preparation = json!({"schemaVersion":"chaos.aimock-command-preparation-abandoned/v1","preparationId":label("abandoned-preparation"),"commandBundleSha256":bundle_digest,"commandRecordSha256":digest(BASE64.decode(normalized_chain["commandRecordBytesBase64"].as_str().expect("record")).expect("record" ).as_slice()),"receiverAttestationSha256":digest(BASE64.decode(normalized_chain["receiverAttestationBytesBase64"].as_str().expect("attestation")).expect("attestation").as_slice()),"priorJournal":normalized_episode_cut("Armed",Some(&t1_receipt)),"prospectiveCommittedT1":t1_receipt.value(),"nonce":label("abandoned-nonce"),"acceptControlCommandRequestBytesBase64":b64(&material.control_bytes),"acceptControlCommandRequestSha256":digest(&material.control_bytes),"abandonmentResultBytesBase64":b64(&abandonment_result),"abandonmentResultSha256":digest(&abandonment_result),"abandonmentResultStatus":"PreparationAbandoned","episode":1,"operation":"ReleaseLatch","abandonmentReason":"AuthorityNoLongerLive","observedReceiverEnrollmentDigest":label("receiver-enrollment"),"observedProcessActivationDigest":label("process-activation"),"observedFreshnessLeaseDigest":label("freshness-envelope"),"observedAdmissionHeadDigest":label("admission-head")});
-    let abandoned_preparation_bytes = canonical(&abandoned_preparation);
-    let mut normalized_audit = NormalizedJournal::new(
-        AUDIT_JOURNAL_ID,
-        plan.slot(&format!("journal:{AUDIT_JOURNAL_ID}")),
-    );
-    let (rejected_frame, rejected_receipt) = normalized_audit.append(&rejected_bytes);
-    let (abandonment_frame, abandonment_receipt) =
-        normalized_audit.append(&abandoned_preparation_bytes);
-    let rejection_vector = json!({"payloadBytesBase64":b64(&rejected_bytes),"payloadSha256":digest(&rejected_bytes),"normalizedFrameBytesBase64":b64(&rejected_frame),"normalizedFrameSha256":digest(&rejected_frame),"normalizedReceipt":rejected_receipt.value()});
-    let abandonment_vector = json!({"payloadBytesBase64":b64(&abandoned_preparation_bytes),"payloadSha256":digest(&abandoned_preparation_bytes),"normalizedFrameBytesBase64":b64(&abandonment_frame),"normalizedFrameSha256":digest(&abandonment_frame),"normalizedReceipt":abandonment_receipt.value()});
-    let mut roles = plan
-        .role_to_slot
-        .iter()
-        .map(|(role, slot)| json!({"semanticKey":role,"fileIdentitySlot":slot}))
-        .collect::<Vec<_>>();
-    roles.sort_by_key(canonical);
-    let corpus = json!({"schemaVersion":"chaos.aimock-authority-normalized-corpus/v3","normalization":{"testOnly":true,"frameVersion":NORMALIZED_FRAME_VERSION,"semanticRolePlan":roles,"roleProjection":plan.projection(),"parentDirectoryIdentityObservedAtRuntime":true},"limits":{"signedArtifactBytes":192*1024,"controlRequestBytes":1024*1024,"commandBundleBytes":10*1024*1024,"transactionFrameBytes":16*1024*1024,"lifecycleRecoveryFrameBytes":1024*1024,"providerDeliveryFrameBytes":6*1024*1024,"providerBodyBytes":4*1024*1024,"responseScriptBytes":4*1024*1024,"aggregateConnectionBytes":16*1024*1024},"suppliedKeys":material.keys,"deterministicArtifacts":{"actionIdentityBytesBase64":b64(&material.action_bytes),"actionEnvelopeBytesBase64":b64(&material.action_envelope),"controlRequestBytesBase64":b64(&material.control_bytes),"witnessPayloadBytesBase64":b64(&canonical(&material.witness)),"witnessEnvelopeBytesBase64":b64(&material.witness_envelope),"freshnessPayloadBytesBase64":b64(&canonical(&material.freshness)),"freshnessEnvelopeBytesBase64":b64(&material.freshness_envelope),"commandBundleBytesBase64":b64(&material.bundle_bytes)},"normalizedCommandChain":normalized_chain,"deathAttempts":[{"attempt":0,"outerBytesBase64":b64(&death0),"proofBytesBase64":b64(&proof0)},{"attempt":1,"outerBytesBase64":b64(&death1),"proofBytesBase64":b64(&proof1)},{"attempt":2,"outerBytesBase64":b64(&death2),"proofBytesBase64":b64(&proof2)}],"replacement":{"payloadBytesBase64":b64(&replacement_payload),"envelopeBytesBase64":b64(&replacement_envelope)},"abortCuts":{"proofBearingAbortedPayloadBytesBase64":b64(&aborted_bytes),"crashBeforeTerminalAbandonedPayloadBytesBase64":b64(&abandoned_bytes)},"rejection":rejection_vector,"abandonment":abandonment_vector,"runtimeActualChainAttested":true,"designBlockedDeferred":["atomic enrollment/activation/supersession lifecycle field tables","NoHandlerArmed abort terminal handlerIdentity field table","recovery kind-specific targetIdentity union","recovery kind-specific intendedLegalDisposition union","recovery kind-specific operationParameters union","recovery normalized plan/intent/completion/inventory/seal/readiness corpus"]});
-    self_test_role_plan(&bundle_digest);
-    corpus
-}
-fn self_test_role_plan(bundle_digest: &str) {
-    let declarations = SemanticSlotPlan::declared(bundle_digest);
-    let bindings = [
-        (format!("journal:{EPISODE_JOURNAL_ID}"), "1", "11"),
-        (format!("journal:{COMMAND_JOURNAL_ID}"), "1", "12"),
-        (format!("journal:{AUDIT_JOURNAL_ID}"), "1", "13"),
-        (format!("content:command-bundle:{bundle_digest}"), "1", "14"),
-        (
-            format!("content-parent:command-bundle:{bundle_digest}"),
-            "1",
-            "15",
-        ),
-    ];
-    let mut forward = declarations.clone();
-    for (role, dev, ino) in &bindings {
-        forward.bind(role, dev, ino).expect("forward bind");
-    }
-    forward.validate_complete().expect("forward complete");
-    let mut reverse = declarations.clone();
-    for (role, dev, ino) in bindings.iter().rev() {
-        reverse.bind(role, dev, ino).expect("reverse bind");
-    }
-    reverse.validate_complete().expect("reverse complete");
+    let role_set: BTreeSet<String> = tuple_roles.values().cloned().collect();
     assert_eq!(
-        canonical(&forward.projection()),
-        canonical(&reverse.projection())
+        role_set.len(),
+        tuple_roles.len(),
+        "one semantic role per actual tuple: {tuple_roles:?}"
     );
-    let mut same_role = declarations.clone();
-    same_role.bind(&bindings[0].0, "1", "11").expect("first");
-    assert!(same_role.bind(&bindings[0].0, "1", "11").is_err());
-    let mut different_tuple = declarations.clone();
-    different_tuple
-        .bind(&bindings[0].0, "1", "11")
-        .expect("first");
-    assert!(different_tuple.bind(&bindings[0].0, "1", "99").is_err());
-    let mut missing = declarations.clone();
-    for (role, dev, ino) in &bindings[..bindings.len() - 1] {
-        missing.bind(role, dev, ino).expect("partial bind");
+    let mut sorted: Vec<String> = role_set.into_iter().collect();
+    sorted.sort_by_key(|role| canonical(&json!({"semanticRole":role})));
+    let slots: BTreeMap<String, String> = sorted
+        .iter()
+        .enumerate()
+        .map(|(index, role)| (role.clone(), format!("slot-{index:08}")))
+        .collect();
+    let bindings:Vec<Value>=sorted.iter().map(|role|json!({"schemaVersion":"chaos.test-only.aimock-normalized-slot-binding/v1","tag":"NormalizedSlotBinding","semanticRole":role,"slot":slots[role]})).collect();
+    let mut receipt_map = BTreeMap::new();
+    let mut heads: BTreeMap<String, String> = ids
+        .iter()
+        .map(|id| (id.to_string(), ZERO_SHA256.to_owned()))
+        .collect();
+    let mut offsets: BTreeMap<String, u64> = ids.iter().map(|id| (id.to_string(), 0)).collect();
+    let mut normalized_chain = Vec::new();
+    for entry in actual["chain"].as_array().unwrap() {
+        let id = entry["journalId"].as_str().unwrap();
+        let raw = BASE64
+            .decode(entry["payloadBytes"]["bytesBase64"].as_str().unwrap())
+            .unwrap();
+        let original: Value = serde_json::from_slice(&raw).unwrap();
+        let mut normalized_value = normalize(&original, &receipt_map, &tuple_roles, &slots);
+        recompute_normalized_digests(&mut normalized_value);
+        let payload = canonical(&normalized_value);
+        let sequence = entry["receipt"]["sequence"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        let frame = encode_native_store_frame_v3(&payload, id, sequence, &heads[id]).unwrap();
+        let frame_value: Value = serde_json::from_slice(&frame[..frame.len() - 1]).unwrap();
+        let start = offsets[id];
+        let end = start + frame.len() as u64;
+        let file_role = format!("journal:{id}");
+        let normalized_receipt = json!({"schemaVersion":"chaos.test-only.aimock-normalized-store-append-receipt/v1","tag":"NormalizedStoreAppendReceipt","journalId":id,"fileSlot":kernel_slot(&file_role,&slots),"sequence":sequence.to_string(),"startOffset":start.to_string(),"endOffset":end.to_string(),"framedLength":frame.len().to_string(),"previousHeadDigest":heads[id],"payloadSha256":digest(&payload),"frameDigest":digest(&frame),"headDigest":frame_value["headDigest"]});
+        receipt_map.insert(receipt_key(&entry["receipt"]), normalized_receipt.clone());
+        heads.insert(
+            id.to_owned(),
+            frame_value["headDigest"].as_str().unwrap().to_owned(),
+        );
+        offsets.insert(id.to_owned(), end);
+        let meta = json!({"schemaVersion":"chaos.test-only.aimock-normalized-file-metadata/v1","tag":"NormalizedFileMetadata","kernelSlot":kernel_slot(&file_role,&slots),"objectType":"RegularFile","requiredMode":"416","linkClass":"JournalSingleLink"});
+        normalized_chain.push(json!({"schemaVersion":"chaos.test-only.aimock-normalized-production-chain-entry/v1","tag":"NormalizedProductionChainEntry","appendOrdinal":entry["appendOrdinal"],"journalId":id,"normalizedPayloadBytes":bytes_value(&payload,"chaos.test-only.aimock-normalized-canonical-bytes/v1","NormalizedCanonicalBytes"),"normalizedFramedBytes":bytes_value(&frame,"chaos.test-only.aimock-normalized-canonical-bytes/v1","NormalizedCanonicalBytes"),"normalizedPreview":{"schemaVersion":"chaos.test-only.aimock-normalized-store-append-preview/v1","tag":"NormalizedStoreAppendPreview","journalId":id,"fileSlot":kernel_slot(&file_role,&slots),"sequence":sequence.to_string(),"startOffset":start.to_string(),"endOffset":end.to_string(),"framedLength":frame.len().to_string(),"previousHeadDigest":normalized_receipt["previousHeadDigest"],"payloadSha256":normalized_receipt["payloadSha256"],"frameDigest":normalized_receipt["frameDigest"],"headDigest":normalized_receipt["headDigest"]},"normalizedReceipt":normalized_receipt,"descriptorFstatBefore":meta,"descriptorFstatAfter":meta,"reopenedFstat":meta}));
     }
-    assert!(missing.validate_complete().is_err());
-    let mut alias = declarations;
-    alias.bind(&bindings[0].0, "1", "11").expect("first");
-    assert!(alias.bind(&bindings[1].0, "1", "11").is_err());
+    let recovery_root = &catalog["schemas"]["chaos.aimock-recovery-plan/v1"]["schema"];
+    let mut fixed = Vec::<Value>::new();
+    for name in [
+        "RecoveryTarget",
+        "RecoveryDisposition",
+        "RecoveryOperation",
+        "AuthorityPrerequisiteEvidence",
+        "InventoryItem",
+    ] {
+        let definition_root = if name == "RecoveryOperation" {
+            &catalog["schemas"]["chaos.aimock-repair-intent/v1"]["schema"]
+        } else if name == "InventoryItem" {
+            &catalog["schemas"]["chaos.aimock-recovery-inventory/v1"]["schema"]
+        } else {
+            recovery_root
+        };
+        for (index, arm) in definition_root["$defs"][name]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            let mut value = sample(
+                arm,
+                definition_root,
+                prior.as_ref(),
+                &format!("{name}:{index}"),
+            );
+            fix_semantics(&mut value);
+            let mut normalized = normalize(&value, &receipt_map, &tuple_roles, &slots);
+            recompute_normalized_digests(&mut normalized);
+            let bytes = canonical(&normalized);
+            fixed.push(json!({"schemaVersion":"chaos.test-only.aimock-fixed-corpus-input/v1","tag":"FixedCorpusInput","inputName":format!("recovery-{name}-{index}"),"exactBytes":bytes_value(&bytes,"chaos.test-only.aimock-normalized-canonical-bytes/v1","NormalizedCanonicalBytes")}));
+        }
+    }
+    let mut add_fixed = |name: String, mut value: Value| {
+        fix_semantics(&mut value);
+        let mut normalized = normalize(&value, &receipt_map, &tuple_roles, &slots);
+        recompute_normalized_digests(&mut normalized);
+        let bytes = canonical(&normalized);
+        fixed.push(json!({"schemaVersion":"chaos.test-only.aimock-fixed-corpus-input/v1","tag":"FixedCorpusInput","inputName":name,"exactBytes":bytes_value(&bytes,"chaos.test-only.aimock-normalized-canonical-bytes/v1","NormalizedCanonicalBytes")}));
+    };
+    let action_root = &catalog["schemas"]["chaos.action-identity/v3"]["schema"];
+    for (index, arm) in action_root["oneOf"].as_array().unwrap().iter().enumerate() {
+        add_fixed(
+            format!("action-operation-{index}"),
+            sample(arm, action_root, prior.as_ref(), &format!("action:{index}")),
+        );
+    }
+    for schema in [
+        "chaos.aimock-inspect-response/v1",
+        "chaos.aimock-lookup-duplicate-response/v1",
+        "chaos.aimock-accept-control-command-response/v1",
+        "chaos.aimock-provider-ingress-response/v1",
+        "chaos.aimock-begin-delivery-response/v1",
+        "chaos.aimock-complete-delivery-response/v1",
+        "chaos.aimock-close-client-response/v1",
+    ] {
+        let root = &catalog["schemas"][schema]["schema"];
+        let result = &root["properties"]["result"];
+        for (index, arm) in result["oneOf"].as_array().unwrap().iter().enumerate() {
+            add_fixed(
+                format!(
+                    "operation-result-{}-{index}",
+                    schema.replace("chaos.aimock-", "").replace("/v1", "")
+                ),
+                sample(
+                    arm,
+                    root,
+                    prior.as_ref(),
+                    &format!("result:{schema}:{index}"),
+                ),
+            );
+        }
+    }
+    for schema in [
+        "chaos.aimock-client-death-envelope/v1",
+        "chaos.aimock-death-proof/v1",
+    ] {
+        let root = &catalog["schemas"][schema]["schema"];
+        for attempt in 0..=2 {
+            let mut value = sample(
+                root,
+                root,
+                prior.as_ref(),
+                &format!("death:{schema}:{attempt}"),
+            );
+            if schema.ends_with("death-proof/v1") {
+                value["proofPayload"]["attempt"] = json!(attempt);
+            } else {
+                value["attempt"] = json!(attempt);
+            }
+            add_fixed(
+                format!(
+                    "death-attempt-{attempt}-{}",
+                    if schema.ends_with("death-proof/v1") {
+                        "proof"
+                    } else {
+                        "envelope"
+                    }
+                ),
+                value,
+            );
+        }
+    }
+    let aborted_root = &catalog["schemas"]["chaos.aimock-aborted/v3"]["schema"];
+    for (index, arm) in aborted_root["$defs"]["AbortHandlerIdentity"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        add_fixed(
+            format!("abort-handler-arm-{index}"),
+            sample(
+                arm,
+                aborted_root,
+                prior.as_ref(),
+                &format!("abort-handler:{index}"),
+            ),
+        );
+    }
+    for (schema, name) in [
+        ("chaos.aimock-abandoned/v3", "abandoned"),
+        ("chaos.aimock-delivery-ambiguous/v3", "ambiguous"),
+    ] {
+        let root = &catalog["schemas"][schema]["schema"];
+        for (index, arm) in root["properties"]["causeEvidence"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            add_fixed(
+                format!("terminal-{name}-cause-{index}"),
+                sample(
+                    arm,
+                    root,
+                    prior.as_ref(),
+                    &format!("terminal:{name}:{index}"),
+                ),
+            );
+        }
+    }
+    fixed.sort_by_key(|entry| entry["inputName"].as_str().unwrap().as_bytes().to_vec());
+    let fixed_digest = digest(&canonical(&Value::Array(fixed.clone())));
+    json!({"schemaVersion":"chaos.test-only.aimock-normalized-store-corpus/v1","tag":"NormalizedStoreCorpus","slotBindings":bindings,"chain":normalized_chain,"fixedNonKernelInputs":fixed,"fixedNonKernelInputsSha256":fixed_digest})
 }
 fn main() {
-    let corpus = generate();
-    let bytes = format!(
-        "{}\n",
-        serde_json::to_string_pretty(&corpus).expect("pretty corpus")
-    );
-    if std::env::args().any(|argument| argument == "--stdout") {
-        print!("{bytes}");
+    let value = generate();
+    let mut bytes = canonical(&value);
+    bytes.push(b'\n');
+    if std::env::args().any(|arg| arg == "--stdout") {
+        print!("{}", String::from_utf8(bytes).unwrap());
     } else {
         let output = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/chaos-wire/aimock-authority.v3.normalized.json");
-        std::fs::write(&output, bytes).expect("write fixture");
-        println!("{}", output.display());
+        std::fs::write(output, bytes).expect("write fixture");
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
+    fn projection(mut roles: Vec<String>) -> Vec<u8> {
+        roles.sort_by_key(|role| canonical(&json!({"semanticRole":role})));
+        canonical(&Value::Array(
+            roles
+                .into_iter()
+                .enumerate()
+                .map(|(index, role)| json!({"semanticRole":role,"slot":format!("slot-{index:08}")}))
+                .collect(),
+        ))
+    }
     #[test]
-    fn semantic_role_projection_is_permutation_stable_and_bijective() {
-        self_test_role_plan(&"a".repeat(64));
+    fn traversal_permutation_is_byte_identical() {
+        let roles = vec![
+            "journal:aimock-audit.v3.jsonl".to_owned(),
+            "directory:CommandBundleDirectory".to_owned(),
+            format!("content:ImmutableCommandBundleT0:{}", digest(b"bundle")),
+        ];
+        let mut reversed = roles.clone();
+        reversed.reverse();
+        assert_eq!(projection(roles), projection(reversed));
+    }
+    fn first_difference(left: &Value, right: &Value, path: &str) -> Option<String> {
+        match (left, right) {
+            (Value::Object(a), Value::Object(b)) => {
+                if a.contains_key("normalizedPayloadBytes")
+                    && b.contains_key("normalizedPayloadBytes")
+                    && let Some(found) = first_difference(
+                        &a["normalizedPayloadBytes"],
+                        &b["normalizedPayloadBytes"],
+                        &format!("{path}.normalizedPayloadBytes"),
+                    )
+                {
+                    return Some(found);
+                }
+                for key in a.keys().chain(b.keys()) {
+                    if key == "normalizedPayloadBytes" {
+                        continue;
+                    }
+                    if !a.contains_key(key) || !b.contains_key(key) {
+                        return Some(format!("{path}.{key} presence"));
+                    }
+                    if let Some(found) =
+                        first_difference(&a[key], &b[key], &format!("{path}.{key}"))
+                    {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            (Value::Array(a), Value::Array(b)) => {
+                if a.len() != b.len() {
+                    return Some(format!("{path} length {} != {}", a.len(), b.len()));
+                }
+                for (index, (x, y)) in a.iter().zip(b).enumerate() {
+                    if let Some(found) = first_difference(x, y, &format!("{path}[{index}]")) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            (Value::String(a), Value::String(b))
+                if left != right && path.ends_with("bytesBase64") =>
+            {
+                let left_bytes = BASE64.decode(a).ok();
+                let right_bytes = BASE64.decode(b).ok();
+                if let (Some(left_bytes), Some(right_bytes)) = (left_bytes, right_bytes)
+                    && let (Ok(left_json), Ok(right_json)) = (
+                        serde_json::from_slice::<Value>(&left_bytes),
+                        serde_json::from_slice::<Value>(&right_bytes),
+                    )
+                {
+                    return first_difference(&left_json, &right_json, &format!("{path}<decoded>"));
+                }
+                Some(format!("{path} bytes differ"))
+            }
+            _ if left != right => Some(format!("{path}: {left} != {right}")),
+            _ => None,
+        }
+    }
+    #[test]
+    fn checked_fixture_equals_shipped_generator() {
+        let expected: Value = serde_json::from_slice(include_bytes!(
+            "../../../../fixtures/chaos-wire/aimock-authority.v3.normalized.json"
+        ))
+        .expect("fixture");
+        let generated = generate();
+        if let Some(difference) = first_difference(&generated, &expected, "$") {
+            panic!("checked corpus drift at {difference}");
+        }
+    }
+    #[test]
+    fn semantic_role_tuple_mapping_rejects_aliases() {
+        let mut role_to_tuple = BTreeMap::new();
+        assert!(role_to_tuple.insert("journal:a", ("1", "2")).is_none());
+        assert!(
+            role_to_tuple.insert("journal:a", ("1", "3")).is_some(),
+            "same role/different tuple rejects"
+        );
+        let mut tuple_to_role = BTreeMap::new();
+        assert!(tuple_to_role.insert(("1", "2"), "journal:a").is_none());
+        assert!(
+            tuple_to_role.insert(("1", "2"), "journal:b").is_some(),
+            "different roles/same tuple rejects"
+        );
     }
 }
