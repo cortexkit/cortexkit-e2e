@@ -776,9 +776,9 @@ fn canonical_numeric_unicode_and_encoded_self_reference_negatives() {
     assert!(parse_v3_artifact_for_parity(&whitespace, V3Schema::ActionIdentity).is_err());
     let unsafe_bytes=canonical_bytes.windows(1).next().map(|_|br#"{"schemaVersion":"chaos.action-identity/v3","tag":"ArmLatchActionIdentity","universe":9007199254740992}"#.to_vec()).unwrap();
     assert!(parse_v3_artifact_for_parity(&unsafe_bytes, V3Schema::ActionIdentity).is_err());
-    assert!(chaos_wire::aimock_v3::canonicalize_v3_bytes_for_testing(br#"{"\ud800":1}"#).is_err());
+    assert!(chaos_wire::aimock_v3::canonicalize_v3_bytes_for_parity(br#"{"\ud800":1}"#).is_err());
     let ordered =
-        chaos_wire::aimock_v3::canonicalize_v3_bytes_for_testing("{\"\":1,\"𐀀\":2}".as_bytes())
+        chaos_wire::aimock_v3::canonicalize_v3_bytes_for_parity("{\"\":1,\"𐀀\":2}".as_bytes())
             .expect("non-BMP");
     assert_eq!(String::from_utf8(ordered).unwrap(), "{\"𐀀\":2,\"\":1}");
 }

@@ -96,7 +96,7 @@ pub(crate) fn canonicalize_v3_bytes(bytes: &[u8]) -> Result<Vec<u8>, WireError> 
     Ok(canonical_value(&value).into_bytes())
 }
 
-pub fn canonicalize_v3_bytes_for_testing(bytes: &[u8]) -> Result<Vec<u8>, WireError> {
+pub fn canonicalize_v3_bytes_for_parity(bytes: &[u8]) -> Result<Vec<u8>, WireError> {
     canonicalize_v3_bytes(bytes)
 }
 
