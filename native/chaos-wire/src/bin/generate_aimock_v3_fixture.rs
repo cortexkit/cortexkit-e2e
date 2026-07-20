@@ -22,7 +22,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(unix)]
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -119,7 +119,14 @@ fn sample(schema: &Value, root: &Value, prior: Option<&Value>, seed: &str) -> Va
             }
             Value::Object(out)
         }
-        Some("array") => Value::Array(Vec::new()),
+        Some("array") => {
+            let minimum = schema.get("minItems").and_then(Value::as_u64).unwrap_or(0);
+            Value::Array(
+                (0..minimum)
+                    .map(|index| sample(&schema["items"], root, prior, &format!("{seed}:{index}")))
+                    .collect(),
+            )
+        }
         Some("integer") => json!(schema.get("minimum").and_then(Value::as_i64).unwrap_or(0)),
         Some("boolean") => Value::Bool(true),
         Some("null") => Value::Null,
@@ -205,7 +212,21 @@ fn build_required_fields(schema: &Value, root: &Value, prior: Option<&Value>, se
                 })
                 .collect(),
         ),
-        Some("array") => Value::Array(Vec::new()),
+        Some("array") => {
+            let minimum = schema.get("minItems").and_then(Value::as_u64).unwrap_or(0);
+            Value::Array(
+                (0..minimum)
+                    .map(|index| {
+                        build_required_fields(
+                            &schema["items"],
+                            root,
+                            prior,
+                            &format!("{seed}:{index}"),
+                        )
+                    })
+                    .collect(),
+            )
+        }
         Some("integer") => json!(schema.get("minimum").and_then(Value::as_i64).unwrap_or(0)),
         Some("boolean") => Value::Bool(true),
         Some("null") => Value::Null,
@@ -245,7 +266,8 @@ fn fix_semantics(value: &mut Value) {
         object.insert("notBefore".to_owned(), Value::String("1".to_owned()));
         object.insert("expiresAt".to_owned(), Value::String("2".to_owned()));
     }
-    if object.contains_key("authorityHead")
+    if object.contains_key("authorityReceipt")
+        && object.contains_key("authorityHead")
         && object.contains_key("episodesHead")
         && object.contains_key("commandsHead")
         && object.contains_key("auditHead")
@@ -579,6 +601,18 @@ fn bytes_value(bytes: &[u8], schema: &str, tag: &str) -> Value {
 fn declared_bytes_value(bytes: &[u8], declared_schema: &str) -> Value {
     json!({"schemaVersion":"chaos.aimock-production-actual-schema-bytes/v1","tag":"ProductionActualSchemaBytes","declaredSchemaVersion":declared_schema,"bytesBase64":b64(bytes),"byteLength":bytes.len().to_string(),"sha256":digest(bytes)})
 }
+
+fn journal_head_from_receipt(receipt: &Value) -> Value {
+    json!({
+        "schemaVersion": "chaos.aimock-journal-head-binding/v1",
+        "tag": "JournalHeadBinding",
+        "journalId": receipt["journalId"],
+        "fileIdentity": receipt["fileIdentity"],
+        "sequence": receipt["sequence"],
+        "endOffset": receipt["endOffset"],
+        "headDigest": receipt["headDigest"],
+    })
+}
 fn is_receipt(object: &Map<String, Value>) -> bool {
     [
         "journalId",
@@ -735,7 +769,9 @@ fn collect_roles(
                     identity["device"].as_str().unwrap().to_owned(),
                     identity["inode"].as_str().unwrap().to_owned(),
                 );
-                let role = format!("journal:{}", object["journalId"].as_str().unwrap());
+                let role = declared.get(&tuple).cloned().unwrap_or_else(|| {
+                    format!("journal:{}", object["journalId"].as_str().unwrap())
+                });
                 if let Some(existing) = roles.insert(tuple, role.clone()) {
                     assert_eq!(existing, role);
                 }
@@ -749,7 +785,9 @@ fn collect_roles(
                     identity["device"].as_str().unwrap().to_owned(),
                     identity["inode"].as_str().unwrap().to_owned(),
                 );
-                let role = format!("journal:{}", object["journalId"].as_str().unwrap());
+                let role = declared.get(&tuple).cloned().unwrap_or_else(|| {
+                    format!("journal:{}", object["journalId"].as_str().unwrap())
+                });
                 if let Some(existing) = roles.insert(tuple, role.clone()) {
                     assert_eq!(existing, role);
                 }
@@ -2810,6 +2848,7 @@ fn persisted_journal(schema: V3Schema) -> Option<&'static str> {
         schema,
         V3Schema::CommandRejected
             | V3Schema::CommandPreparationAbandoned
+            | V3Schema::HistoricalRecoveryReconciled
             | V3Schema::RecoveryPlan
             | V3Schema::RepairIntent
             | V3Schema::RepairCompletion
@@ -3377,6 +3416,210 @@ fn generate() -> Value {
         &keys,
     )
     .unwrap_or_else(|error|panic!("real P0/T1/T2/T3 command family cross-joins (bundle={},p0={},t1={},record={},attestation={},t2={},t3={}): {error}",bundle.len(),p0_bytes.len(),t1_bytes.len(),record.len(),attestation.len(),t2_bytes.len(),t3_bytes.len()));
+
+    // Bridge receipts use the production Store serializer so fixtures match receipts from the
+    // real chain. Assign their file descriptor a stable semantic slot before normalization,
+    // because that slot makes the normalized fixture deterministic.
+    let bridge_directory = root.0.join("recovery-bridge");
+    std::fs::create_dir(&bridge_directory).expect("recovery bridge directory");
+    std::fs::set_permissions(&bridge_directory, std::fs::Permissions::from_mode(0o750))
+        .expect("recovery bridge directory mode");
+    let bridge_path = bridge_directory.join(AUDIT_JOURNAL_ID);
+    let mut bridge_journal = open(&bridge_path, AUDIT_JOURNAL_ID);
+    let plan_root = &catalog["schemas"][V3Schema::RecoveryPlan.version()]["schema"];
+    let mut bridge_plan = build_required_fields(plan_root, plan_root, None, "recovery-bridge-plan");
+    let bridge_plan_id = bridge_plan["planId"].clone();
+    let bridge_repair_id = Value::String(digest(b"recovery-bridge-repair"));
+    let mut bridge_target = build_required_fields(
+        &plan_root["$defs"]["AbandonPreparedCommandTarget"],
+        plan_root,
+        None,
+        "recovery-bridge-target",
+    );
+    bridge_target["effectAuditAppendRecipe"]["predecessorSource"]["planId"] =
+        bridge_plan_id.clone();
+    bridge_target["effectAuditAppendRecipe"]["predecessorSource"]["repairId"] =
+        bridge_repair_id.clone();
+    let bridge_disposition = plan_root["$defs"]["RecoveryDisposition"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|arm| {
+            arm["properties"]["kind"]["const"] == "AbandonPreparedCommand"
+                && arm["properties"]["tag"]["const"]
+                    == "ExactPreparationAbandonedAndConflictReserved"
+        })
+        .expect("bridge disposition")
+        .clone();
+    let bridge_disposition = build_required_fields(
+        &bridge_disposition,
+        plan_root,
+        None,
+        "recovery-bridge-disposition",
+    );
+    bridge_plan["orderedIntents"] = Value::Array(vec![json!({
+        "schemaVersion": "chaos.aimock-recovery-nested/v1",
+        "tag": "RecoveryPlanElement",
+        "repairId": bridge_repair_id,
+        "kind": "AbandonPreparedCommand",
+        "targetIdentity": bridge_target,
+        "expectedPriorReceipt": null,
+        "plannedDependency": null,
+        "expectedHead": null,
+        "observedTargetBytesSha256": null,
+        "intendedLegalDisposition": bridge_disposition,
+    })]);
+    fix_semantics(&mut bridge_plan);
+    let bridge_plan_bytes = canonical(&bridge_plan);
+    let bridge_plan_receipt = bridge_journal
+        .append_and_sync(&bridge_plan_bytes)
+        .expect("bridge plan append")
+        .to_embedded_value();
+
+    let intent_root = &catalog["schemas"][V3Schema::RepairIntent.version()]["schema"];
+    let element = bridge_plan["orderedIntents"][0].clone();
+    let operation_branch = intent_root["$defs"]["RecoveryOperation"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|arm| arm["properties"]["kind"]["const"] == "AbandonPreparedCommand")
+        .expect("bridge operation");
+    let mut bridge_operation = build_required_fields(
+        operation_branch,
+        intent_root,
+        None,
+        "recovery-bridge-operation",
+    );
+    bridge_operation["targetIdentity"] = element["targetIdentity"].clone();
+    bridge_operation["intendedLegalDisposition"] = element["intendedLegalDisposition"].clone();
+    bridge_operation["effectAuditAppendRecipe"] =
+        element["targetIdentity"]["effectAuditAppendRecipe"].clone();
+    bridge_operation["requiredFsyncPlan"] = Value::Array(Vec::new());
+    let mut bridge_intent =
+        build_required_fields(intent_root, intent_root, None, "recovery-bridge-intent");
+    bridge_intent["planId"] = bridge_plan["planId"].clone();
+    for field in [
+        "repairId",
+        "kind",
+        "targetIdentity",
+        "expectedPriorReceipt",
+        "plannedDependency",
+        "expectedHead",
+        "observedTargetBytesSha256",
+        "intendedLegalDisposition",
+    ] {
+        bridge_intent[field] = element[field].clone();
+    }
+    bridge_intent["resolvedDependency"] = Value::Null;
+    bridge_intent["operationParameters"] = bridge_operation;
+    fix_semantics(&mut bridge_intent);
+    let bridge_intent_bytes = canonical(&bridge_intent);
+    parse_v3_artifact_for_parity(&bridge_intent_bytes, V3Schema::RepairIntent)
+        .expect("schema-valid recovery bridge intent");
+    let bridge_intent_one_receipt = bridge_journal
+        .append_and_sync(&bridge_intent_bytes)
+        .expect("bridge row-1 intent append")
+        .to_embedded_value();
+
+    let completion_root = &catalog["schemas"][V3Schema::RepairCompletion.version()]["schema"];
+    let mut bridge_completion = build_required_fields(
+        completion_root,
+        completion_root,
+        None,
+        "recovery-bridge-completion",
+    );
+    fix_semantics(&mut bridge_completion);
+    let completion_bytes = canonical(&bridge_completion);
+    parse_v3_artifact_for_parity(&completion_bytes, V3Schema::RepairCompletion)
+        .expect("schema-valid recovery bridge completion");
+    let bridge_completion_receipt = bridge_journal
+        .append_and_sync(&completion_bytes)
+        .expect("bridge completion append")
+        .to_embedded_value();
+    let bridge_intent_n_receipt = bridge_journal
+        .append_and_sync(&bridge_intent_bytes)
+        .expect("bridge row-N intent append")
+        .to_embedded_value();
+    let bridge_recipe = bridge_intent["targetIdentity"]["effectAuditAppendRecipe"].clone();
+    let effect_expectation = json!({
+        "schemaVersion": "chaos.aimock-recovery-nested/v1",
+        "tag": "JournalAppendExpectation",
+        "journalId": AUDIT_JOURNAL_ID,
+        "payloadSchemaVersion": bridge_recipe["payloadSchemaVersion"],
+        "payloadBytes": bridge_recipe["payloadBytes"],
+        "priorReceipt": bridge_intent_n_receipt,
+        "genesisJournal": false,
+        "priorHead": journal_head_from_receipt(&bridge_intent_n_receipt),
+    });
+    let intent_one_bytes = bytes_value(
+        &bridge_intent_bytes,
+        "chaos.aimock-recovery-nested/v1",
+        "CanonicalBytes",
+    );
+    let row_one_expectation = json!({
+        "schemaVersion": "chaos.aimock-recovery-nested/v1",
+        "tag": "JournalAppendExpectation",
+        "journalId": AUDIT_JOURNAL_ID,
+        "payloadSchemaVersion": V3Schema::RepairIntent.version(),
+        "payloadBytes": intent_one_bytes,
+        "priorReceipt": bridge_plan_receipt,
+        "genesisJournal": false,
+        "priorHead": journal_head_from_receipt(&bridge_plan_receipt),
+    });
+    let intent_n_bytes = bytes_value(
+        &bridge_intent_bytes,
+        "chaos.aimock-recovery-nested/v1",
+        "CanonicalBytes",
+    );
+    let row_n_expectation = json!({
+        "schemaVersion": "chaos.aimock-recovery-nested/v1",
+        "tag": "JournalAppendExpectation",
+        "journalId": AUDIT_JOURNAL_ID,
+        "payloadSchemaVersion": V3Schema::RepairIntent.version(),
+        "payloadBytes": intent_n_bytes,
+        "priorReceipt": bridge_completion_receipt,
+        "genesisJournal": false,
+        "priorHead": journal_head_from_receipt(&bridge_completion_receipt),
+    });
+    let recovery_bridge_receipts = vec![
+        bridge_plan_receipt.clone(),
+        bridge_intent_one_receipt.clone(),
+        bridge_completion_receipt.clone(),
+        bridge_intent_n_receipt.clone(),
+    ];
+    let recovery_bridge_vectors = vec![
+        json!({
+            "schemaVersion": "chaos.test-only.aimock-recovery-bridge-vector/v1",
+            "tag": "RecoveryBridgeVector",
+            "targetSchemaVersion": V3Schema::RepairIntent.version(),
+            "armIdentifier": "effect-recipe-current-intent-materialization",
+            "bridgeKind": "EffectRecipeMaterialization",
+            "recipe": bridge_recipe,
+            "actualCurrentIntentReceipt": bridge_intent_n_receipt,
+            "postHocMaterializedExpectation": effect_expectation,
+        }),
+        json!({
+            "schemaVersion": "chaos.test-only.aimock-recovery-bridge-vector/v1",
+            "tag": "RecoveryBridgeVector",
+            "targetSchemaVersion": V3Schema::RepairIntent.version(),
+            "armIdentifier": "plan-receipt-to-row-1-intent",
+            "bridgeKind": "PrivateIntentSequenceRow1",
+            "predecessorReceipt": bridge_plan_receipt,
+            "actualIntentReceipt": bridge_intent_one_receipt,
+            "postHocMaterializedExpectation": row_one_expectation,
+        }),
+        json!({
+            "schemaVersion": "chaos.test-only.aimock-recovery-bridge-vector/v1",
+            "tag": "RecoveryBridgeVector",
+            "targetSchemaVersion": V3Schema::RepairIntent.version(),
+            "armIdentifier": "prior-completion-to-row-n-intent",
+            "bridgeKind": "PrivateIntentSequenceRowN",
+            "predecessorReceipt": bridge_completion_receipt,
+            "actualIntentReceipt": bridge_intent_n_receipt,
+            "postHocMaterializedExpectation": row_n_expectation,
+        }),
+    ];
+
     let actual_schema_versions = actual["chain"]
         .as_array()
         .unwrap()
@@ -3392,8 +3635,19 @@ fn generate() -> Value {
             format!("journal:{id}"),
         );
     }
+    let bridge_metadata = std::fs::metadata(&bridge_path).expect("bridge journal metadata");
+    declared_roles.insert(
+        (
+            bridge_metadata.dev().to_string(),
+            bridge_metadata.ino().to_string(),
+        ),
+        "journal:recovery-bridge-audit".to_owned(),
+    );
     let mut tuple_roles = BTreeMap::new();
     collect_roles(&actual, &mut tuple_roles, &declared_roles);
+    for vector in &recovery_bridge_vectors {
+        collect_roles(vector, &mut tuple_roles, &declared_roles);
+    }
     for schema in all_versions
         .iter()
         .copied()
@@ -3510,6 +3764,24 @@ fn generate() -> Value {
         let meta = json!({"schemaVersion":"chaos.test-only.aimock-normalized-file-metadata/v1","tag":"NormalizedFileMetadata","kernelSlot":kernel_slot(&file_role,&slots),"objectType":"RegularFile","requiredMode":"416","linkClass":"JournalSingleLink"});
         normalized_chain.push(json!({"schemaVersion":"chaos.test-only.aimock-normalized-production-chain-entry/v1","tag":"NormalizedProductionChainEntry","appendOrdinal":entry["appendOrdinal"],"journalId":id,"payloadSchemaVersion":entry["payloadSchemaVersion"],"frameSchemaVersion":"chaos.native-store-frame/v3","normalizedPayloadBytes":bytes_value(&payload,"chaos.test-only.aimock-normalized-canonical-bytes/v1","NormalizedCanonicalBytes"),"normalizedFramedBytes":bytes_value(&frame,"chaos.test-only.aimock-normalized-canonical-bytes/v1","NormalizedCanonicalBytes"),"normalizedPreview":{"schemaVersion":"chaos.test-only.aimock-normalized-store-append-preview/v1","tag":"NormalizedStoreAppendPreview","journalId":id,"fileSlot":kernel_slot(&file_role,&slots),"sequence":sequence.to_string(),"startOffset":start.to_string(),"endOffset":end.to_string(),"framedLength":frame.len().to_string(),"previousHeadDigest":normalized_receipt["previousHeadDigest"],"payloadSha256":normalized_receipt["payloadSha256"],"frameDigest":normalized_receipt["frameDigest"],"headDigest":normalized_receipt["headDigest"]},"normalizedReceipt":normalized_receipt,"descriptorFstatBefore":meta,"descriptorFstatAfter":meta,"reopenedFstat":meta}));
     }
+    let bridge_role = "journal:recovery-bridge-audit";
+    for receipt in &recovery_bridge_receipts {
+        let normalized_receipt = json!({
+            "schemaVersion": "chaos.test-only.aimock-normalized-store-append-receipt/v1",
+            "tag": "NormalizedStoreAppendReceipt",
+            "journalId": receipt["journalId"],
+            "fileSlot": kernel_slot(bridge_role, &slots),
+            "sequence": receipt["sequence"],
+            "startOffset": receipt["startOffset"],
+            "endOffset": receipt["endOffset"],
+            "framedLength": receipt["framedLength"],
+            "previousHeadDigest": receipt["previousHeadDigest"],
+            "payloadSha256": receipt["payloadSha256"],
+            "frameDigest": receipt["frameDigest"],
+            "headDigest": receipt["headDigest"],
+        });
+        receipt_map.insert(receipt_key(receipt), normalized_receipt);
+    }
     let recovery_root = &catalog["schemas"]["chaos.aimock-recovery-plan/v1"]["schema"];
     let mut fixed = Vec::<Value>::new();
     for name in [
@@ -3553,6 +3825,28 @@ fn generate() -> Value {
             let bytes = canonical(&normalized);
             fixed.push(json!({"schemaVersion":"chaos.test-only.aimock-fixed-corpus-input/v1","tag":"FixedCorpusInput","inputName":input_name,"normativeSchemaVersion":normative_schema,"armIdentifier":arm_identifier,"exactBytes":bytes_value(&bytes,"chaos.test-only.aimock-normalized-canonical-bytes/v1","NormalizedCanonicalBytes")}));
         }
+    }
+    for vector in recovery_bridge_vectors {
+        let name = format!(
+            "recovery-bridge-{}",
+            vector["armIdentifier"].as_str().expect("bridge identifier")
+        );
+        let (normative_schema, arm_identifier) = fixed_coverage_identity(&vector, &name);
+        let mut normalized = normalize(&vector, &receipt_map, &tuple_roles, &slots);
+        recompute_normalized_digests(&mut normalized);
+        let bytes = canonical(&normalized);
+        fixed.push(json!({
+            "schemaVersion": "chaos.test-only.aimock-fixed-corpus-input/v1",
+            "tag": "FixedCorpusInput",
+            "inputName": name,
+            "normativeSchemaVersion": normative_schema,
+            "armIdentifier": arm_identifier,
+            "exactBytes": bytes_value(
+                &bytes,
+                "chaos.test-only.aimock-normalized-canonical-bytes/v1",
+                "NormalizedCanonicalBytes",
+            ),
+        }));
     }
     let fixed_regular_metadata =
         metadata(&std::fs::metadata(&journals[AUTHORITY_JOURNAL_ID].0).unwrap());
@@ -4251,6 +4545,52 @@ fn generate() -> Value {
         add_fixed(
             format!("order-{arm}"),
             json!({"schemaVersion":"chaos.test-only.aimock-mutation-vector/v1","tag":"CorpusMutationVector","targetSchemaVersion":target,"armIdentifier":arm,"mutationKind":"OrderingMutation","expectedOutcome":"Reject"}),
+        );
+    }
+    for (arm, expected) in [
+        ("empty-plan", "Reject"),
+        ("same-audit-full-expectation-in-plan", "Reject"),
+        ("recipe-receipt-field", "Reject"),
+        ("recipe-head-field", "Reject"),
+        ("recipe-preview-field", "Reject"),
+        ("recipe-position-field", "Reject"),
+        ("recipe-materialized-expectation-field", "Reject"),
+        ("recipe-predecessor-plan-mismatch", "Reject"),
+        ("recipe-predecessor-repair-mismatch", "Reject"),
+        ("recipe-predecessor-unknown-tag", "Reject"),
+        ("copy-only-source-both", "Reject"),
+        ("copy-only-source-neither", "Reject"),
+        ("copy-only-source-wrong-arm", "Reject"),
+        ("copy-only-head-advance", "Reject"),
+        ("copy-only-digest-drift", "Reject"),
+        ("copy-only-producer-mismatch", "Reject"),
+        (
+            "same-audit-immediate-exact-effect",
+            "EffectWithoutCompletion",
+        ),
+        ("same-audit-mismatched-same-row-effect", "Reject"),
+        ("same-audit-unrelated-suffix-absence", "Accept"),
+        ("same-audit-displaced-exact-effect", "Reject"),
+        ("current-plan-receipt-in-reconciliation-payload", "Reject"),
+        ("current-plan-receipt-in-plan-recipe", "Reject"),
+        ("operation-new-plan-receipt-schema-valid", "Accept"),
+        ("recursive-same-locator", "Reject"),
+        ("recursive-later-locator", "Reject"),
+        ("transitive-own-receipt", "Reject"),
+        ("transitive-future-receipt", "Reject"),
+        ("filesystem-absence-missing-source", "Reject"),
+        ("filesystem-absence-unreadable-source", "Reject"),
+    ] {
+        add_fixed(
+            format!("recovery-vector-{arm}"),
+            json!({
+                "schemaVersion": "chaos.test-only.aimock-mutation-vector/v1",
+                "tag": "CorpusMutationVector",
+                "targetSchemaVersion": "chaos.aimock-recovery-plan/v1",
+                "armIdentifier": arm,
+                "mutationKind": "RecoveryCompilerVector",
+                "expectedOutcome": expected,
+            }),
         );
     }
     for (target, arm) in [

@@ -1091,16 +1091,104 @@ fn replay_bytes(
 macro_rules! v3_schemas {
     ($( $variant:ident => $value:literal ),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-        pub enum V3Schema { $( $variant ),+ }
-        impl V3Schema { pub const ALL:&'static [Self]=&[$(Self::$variant),+]; pub const fn version(self)->&'static str { match self { $( Self::$variant => $value ),+ } } pub fn from_version(value:&str)->Option<Self>{Self::ALL.iter().copied().find(|schema|schema.version()==value)} }
+        pub enum V3Schema {
+            $( $variant ),+
+        }
+
+        impl V3Schema {
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+
+            pub const fn version(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $value ),+
+                }
+            }
+
+            pub fn from_version(value: &str) -> Option<Self> {
+                Self::ALL
+                    .iter()
+                    .copied()
+                    .find(|schema| schema.version() == value)
+            }
+        }
     };
 }
+
 v3_schemas! {
-    NativeStoreFrame=>"chaos.native-store-frame/v3", ActionIdentity=>"chaos.action-identity/v3", SignedControlEnvelope=>"chaos.signed-control-envelope/v3", AimockWitness=>"chaos.aimock-witness/v3", AimockFreshnessLease=>"chaos.aimock-freshness-lease/v3", ControlRequest=>"chaos.aimock-control-request/v3", CommandBundle=>"chaos.aimock-command-bundle/v3", ReceiptFreeCommandResult=>"chaos.aimock-receipt-free-command-result/v1", CommandRecord=>"chaos.aimock-command-record/v3", ReceiverAttestation=>"chaos.aimock-receiver-attestation/v3", CommandApplied=>"chaos.aimock-command-applied/v3", CommandPrepared=>"chaos.aimock-command-prepared/v1", CommandPreparationAbandoned=>"chaos.aimock-command-preparation-abandoned/v1", CommandCommitted=>"chaos.aimock-command-committed/v3", AttestationStored=>"chaos.aimock-attestation-stored/v3", CommandRejected=>"chaos.aimock-command-rejected/v3",
-    SingleSignerEnvelope=>"chaos.aimock-single-signer-envelope/v1", DualSignerEnvelope=>"chaos.aimock-dual-signer-envelope/v1", AuthorityBootstrap=>"chaos.aimock-authority-bootstrap/v1", PreLockSessionHello=>"chaos.aimock-pre-lock-session-hello/v1", PublicAuthorityInputs=>"chaos.aimock-public-authority-inputs/v1", ReceiverEnrollment=>"chaos.aimock-receiver-enrollment/v1", ProcessActivation=>"chaos.aimock-process-activation/v1", FreshnessHead=>"chaos.aimock-freshness-head/v1", VolumeEnrollmentHead=>"chaos.aimock-volume-enrollment-head/v1", StoreReplayHeadReceipt=>"chaos.aimock-store-replay-head-receipt/v1", StoreReplayHeadAttestation=>"chaos.aimock-store-replay-head-attestation/v1", ReceiverSupersession=>"chaos.aimock-receiver-supersession/v1", Revocation=>"chaos.aimock-revocation/v1", NoPriorEnrollment=>"chaos.aimock-no-prior-enrollment/v1", AuthorityReadiness=>"chaos.aimock-authority-readiness/v1", AuthorityRecord=>"chaos.aimock-authority-record/v1",
-    ClientDeathEnvelope=>"chaos.aimock-client-death-envelope/v1", ClientDeathEnvelopeSigned=>"chaos.aimock-client-death-envelope-signed/v1", DeathProof=>"chaos.aimock-death-proof/v1", ClientDeathAttested=>"chaos.aimock-client-death-attested/v1", ClientReplacementEligibility=>"chaos.aimock-client-replacement-eligibility/v1", Matched=>"chaos.aimock-matched/v3", HandlerEntered=>"chaos.aimock-handler-entered/v3", Held=>"chaos.aimock-held/v3", HandlerClosed=>"chaos.aimock-handler-closed/v3", EpisodeBoundary=>"chaos.aimock-episode-boundary/v3", DeliveryStarted=>"chaos.aimock-delivery-started/v3", ResponseFlushed=>"chaos.aimock-response-flushed/v3", Delivered=>"chaos.aimock-delivered/v3", Aborted=>"chaos.aimock-aborted/v3", Abandoned=>"chaos.aimock-abandoned/v3", DeliveryAmbiguous=>"chaos.aimock-delivery-ambiguous/v3", IngressAuditReference=>"chaos.aimock-ingress-audit-reference/v1", IngressEpisodeReference=>"chaos.aimock-ingress-episode-reference/v1", DeliveryEvidence=>"chaos.aimock-delivery-evidence/v1",
-    InspectRequest=>"chaos.aimock-inspect-request/v1", LookupDuplicateRequest=>"chaos.aimock-lookup-duplicate/v1", AcceptControlCommandRequest=>"chaos.aimock-accept-control-command/v1", ProviderIngressRequest=>"chaos.aimock-provider-ingress/v1", BeginDeliveryRequest=>"chaos.aimock-begin-delivery/v1", CompleteDeliveryRequest=>"chaos.aimock-complete-delivery/v1", CloseClientRequest=>"chaos.aimock-close-client/v1", InspectResponse=>"chaos.aimock-inspect-response/v1", LookupDuplicateResponse=>"chaos.aimock-lookup-duplicate-response/v1", AcceptControlCommandResponse=>"chaos.aimock-accept-control-command-response/v1", ProviderIngressResponse=>"chaos.aimock-provider-ingress-response/v1", BeginDeliveryResponse=>"chaos.aimock-begin-delivery-response/v1", CompleteDeliveryResponse=>"chaos.aimock-complete-delivery-response/v1", CloseClientResponse=>"chaos.aimock-close-client-response/v1", RunnerEvent=>"chaos.aimock-runner-event/v1",
-    RecoveryPlan=>"chaos.aimock-recovery-plan/v1", RepairIntent=>"chaos.aimock-repair-intent/v1", RepairCompletion=>"chaos.aimock-repair-completion/v1", RecoveryInventory=>"chaos.aimock-recovery-inventory/v1", SafePrefixRecoveryCompleted=>"chaos.aimock-safe-prefix-recovery-completed/v1", ProductionActualStoreCorpus=>"chaos.aimock-production-actual-store-corpus/v1", NormalizedStoreCorpus=>"chaos.test-only.aimock-normalized-store-corpus/v1"
+    NativeStoreFrame => "chaos.native-store-frame/v3",
+    ActionIdentity => "chaos.action-identity/v3",
+    SignedControlEnvelope => "chaos.signed-control-envelope/v3",
+    AimockWitness => "chaos.aimock-witness/v3",
+    AimockFreshnessLease => "chaos.aimock-freshness-lease/v3",
+    ControlRequest => "chaos.aimock-control-request/v3",
+    CommandBundle => "chaos.aimock-command-bundle/v3",
+    ReceiptFreeCommandResult => "chaos.aimock-receipt-free-command-result/v1",
+    CommandRecord => "chaos.aimock-command-record/v3",
+    ReceiverAttestation => "chaos.aimock-receiver-attestation/v3",
+    CommandApplied => "chaos.aimock-command-applied/v3",
+    CommandPrepared => "chaos.aimock-command-prepared/v1",
+    CommandPreparationAbandoned => "chaos.aimock-command-preparation-abandoned/v1",
+    CommandCommitted => "chaos.aimock-command-committed/v3",
+    AttestationStored => "chaos.aimock-attestation-stored/v3",
+    CommandRejected => "chaos.aimock-command-rejected/v3",
+    SingleSignerEnvelope => "chaos.aimock-single-signer-envelope/v1",
+    DualSignerEnvelope => "chaos.aimock-dual-signer-envelope/v1",
+    AuthorityBootstrap => "chaos.aimock-authority-bootstrap/v1",
+    PreLockSessionHello => "chaos.aimock-pre-lock-session-hello/v1",
+    PublicAuthorityInputs => "chaos.aimock-public-authority-inputs/v1",
+    ReceiverEnrollment => "chaos.aimock-receiver-enrollment/v1",
+    ProcessActivation => "chaos.aimock-process-activation/v1",
+    FreshnessHead => "chaos.aimock-freshness-head/v1",
+    VolumeEnrollmentHead => "chaos.aimock-volume-enrollment-head/v1",
+    StoreReplayHeadReceipt => "chaos.aimock-store-replay-head-receipt/v1",
+    StoreReplayHeadAttestation => "chaos.aimock-store-replay-head-attestation/v1",
+    ReceiverSupersession => "chaos.aimock-receiver-supersession/v1",
+    Revocation => "chaos.aimock-revocation/v1",
+    NoPriorEnrollment => "chaos.aimock-no-prior-enrollment/v1",
+    AuthorityReadiness => "chaos.aimock-authority-readiness/v1",
+    AuthorityRecord => "chaos.aimock-authority-record/v1",
+    ClientDeathEnvelope => "chaos.aimock-client-death-envelope/v1",
+    ClientDeathEnvelopeSigned => "chaos.aimock-client-death-envelope-signed/v1",
+    DeathProof => "chaos.aimock-death-proof/v1",
+    ClientDeathAttested => "chaos.aimock-client-death-attested/v1",
+    ClientReplacementEligibility => "chaos.aimock-client-replacement-eligibility/v1",
+    Matched => "chaos.aimock-matched/v3",
+    HandlerEntered => "chaos.aimock-handler-entered/v3",
+    Held => "chaos.aimock-held/v3",
+    HandlerClosed => "chaos.aimock-handler-closed/v3",
+    EpisodeBoundary => "chaos.aimock-episode-boundary/v3",
+    DeliveryStarted => "chaos.aimock-delivery-started/v3",
+    ResponseFlushed => "chaos.aimock-response-flushed/v3",
+    Delivered => "chaos.aimock-delivered/v3",
+    Aborted => "chaos.aimock-aborted/v3",
+    Abandoned => "chaos.aimock-abandoned/v3",
+    DeliveryAmbiguous => "chaos.aimock-delivery-ambiguous/v3",
+    IngressAuditReference => "chaos.aimock-ingress-audit-reference/v1",
+    IngressEpisodeReference => "chaos.aimock-ingress-episode-reference/v1",
+    DeliveryEvidence => "chaos.aimock-delivery-evidence/v1",
+    InspectRequest => "chaos.aimock-inspect-request/v1",
+    LookupDuplicateRequest => "chaos.aimock-lookup-duplicate/v1",
+    AcceptControlCommandRequest => "chaos.aimock-accept-control-command/v1",
+    ProviderIngressRequest => "chaos.aimock-provider-ingress/v1",
+    BeginDeliveryRequest => "chaos.aimock-begin-delivery/v1",
+    CompleteDeliveryRequest => "chaos.aimock-complete-delivery/v1",
+    CloseClientRequest => "chaos.aimock-close-client/v1",
+    InspectResponse => "chaos.aimock-inspect-response/v1",
+    LookupDuplicateResponse => "chaos.aimock-lookup-duplicate-response/v1",
+    AcceptControlCommandResponse => "chaos.aimock-accept-control-command-response/v1",
+    ProviderIngressResponse => "chaos.aimock-provider-ingress-response/v1",
+    BeginDeliveryResponse => "chaos.aimock-begin-delivery-response/v1",
+    CompleteDeliveryResponse => "chaos.aimock-complete-delivery-response/v1",
+    CloseClientResponse => "chaos.aimock-close-client-response/v1",
+    RunnerEvent => "chaos.aimock-runner-event/v1",
+    HistoricalRecoveryReconciled => "chaos.aimock-historical-recovery-reconciled/v1",
+    RecoveryPlan => "chaos.aimock-recovery-plan/v1",
+    RepairIntent => "chaos.aimock-repair-intent/v1",
+    RepairCompletion => "chaos.aimock-repair-completion/v1",
+    RecoveryInventory => "chaos.aimock-recovery-inventory/v1",
+    SafePrefixRecoveryCompleted => "chaos.aimock-safe-prefix-recovery-completed/v1",
+    ProductionActualStoreCorpus => "chaos.aimock-production-actual-store-corpus/v1",
+    NormalizedStoreCorpus => "chaos.test-only.aimock-normalized-store-corpus/v1",
 }
 
 fn schema_catalog() -> Result<&'static Value, WireError> {

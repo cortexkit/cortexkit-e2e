@@ -64,7 +64,14 @@ fn sample(schema: &Value, root: &Value, seed: &str) -> Value {
             }
             Value::Object(out)
         }
-        Some("array") => Value::Array(Vec::new()),
+        Some("array") => {
+            let minimum = schema.get("minItems").and_then(Value::as_u64).unwrap_or(0);
+            Value::Array(
+                (0..minimum)
+                    .map(|index| sample(&schema["items"], root, &format!("{seed}:{index}")))
+                    .collect(),
+            )
+        }
         Some("integer") => json!(schema.get("minimum").and_then(Value::as_i64).unwrap_or(0)),
         Some("boolean") => Value::Bool(true),
         Some("null") => Value::Null,
@@ -104,7 +111,8 @@ fn fix_semantics(value: &mut Value) {
         object.insert("notBefore".to_owned(), Value::String("1".to_owned()));
         object.insert("expiresAt".to_owned(), Value::String("2".to_owned()));
     }
-    if object.contains_key("authorityHead")
+    if object.contains_key("authorityReceipt")
+        && object.contains_key("authorityHead")
         && object.contains_key("episodesHead")
         && object.contains_key("commandsHead")
         && object.contains_key("auditHead")
@@ -527,6 +535,35 @@ fn all_recovery_union_arms_are_closed() {
         }
     }
 }
+#[test]
+fn generated_recovery_kind_registry_has_one_canonical_order_everywhere() {
+    let catalog = catalog();
+    let generated = &catalog["recoveryKinds"];
+    let plan = schema_root(V3Schema::RecoveryPlan);
+    let intent = schema_root(V3Schema::RepairIntent);
+    let historical = schema_root(V3Schema::HistoricalRecoveryReconciled);
+    assert_eq!(
+        generated,
+        &plan["$defs"]["RecoveryPlanElement"]["properties"]["kind"]["enum"]
+    );
+    assert_eq!(generated, &intent["properties"]["kind"]["enum"]);
+    assert_eq!(
+        generated,
+        &historical["properties"]["historicalKind"]["enum"]
+    );
+    let items = generated.as_array().expect("generated recovery kind array");
+    assert_eq!(items.len(), 17);
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| item.as_str().expect("recovery kind string"))
+            .collect::<BTreeSet<_>>()
+            .len(),
+        items.len(),
+        "generated recovery kind registry contains duplicates"
+    );
+}
+
 #[test]
 fn deterministic_frame_and_real_receipt_replay_use_actual_descriptor() {
     let root = temp_path("aimock-v3-real");

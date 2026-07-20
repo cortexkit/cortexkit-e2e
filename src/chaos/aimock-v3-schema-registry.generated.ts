@@ -66,6 +66,7 @@ export const CHAOS_AIMOCK_V3_SCHEMA_FILES = {
   "chaos.aimock-complete-delivery-response/v1": "aimock-complete-delivery-response.v1.schema.json",
   "chaos.aimock-close-client-response/v1": "aimock-close-client-response.v1.schema.json",
   "chaos.aimock-runner-event/v1": "aimock-runner-event.v1.schema.json",
+  "chaos.aimock-historical-recovery-reconciled/v1": "aimock-historical-recovery-reconciled.v1.schema.json",
   "chaos.aimock-recovery-plan/v1": "aimock-recovery-plan.v1.schema.json",
   "chaos.aimock-repair-intent/v1": "aimock-repair-intent.v1.schema.json",
   "chaos.aimock-repair-completion/v1": "aimock-repair-completion.v1.schema.json",
@@ -142,6 +143,7 @@ export const CHAOS_AIMOCK_V3_SCHEMA_CAPS = {
   "chaos.aimock-complete-delivery-response/v1": "operation64",
   "chaos.aimock-close-client-response/v1": "operation64",
   "chaos.aimock-runner-event/v1": "lifecycle",
+  "chaos.aimock-historical-recovery-reconciled/v1": "lifecycle",
   "chaos.aimock-recovery-plan/v1": "lifecycle",
   "chaos.aimock-repair-intent/v1": "lifecycle",
   "chaos.aimock-repair-completion/v1": "lifecycle",
@@ -151,6 +153,25 @@ export const CHAOS_AIMOCK_V3_SCHEMA_CAPS = {
   "chaos.test-only.aimock-normalized-store-corpus/v1": "corpus",
   "chaos.native-store-frame/v3": "nativeFrame"
 } as const;
+export const CHAOS_AIMOCK_V3_RECOVERY_KINDS = [
+  "ReconcileOrphanTemporary",
+  "RetainUnreferencedT0",
+  "CompletePreparedT1",
+  "AbandonPreparedCommand",
+  "RepairCommandCommittedT2",
+  "RepairAttestationStoredT3",
+  "TerminalizePreDeliveryEpisode",
+  "TerminalizeAuthorizedAbortCrash",
+  "TerminalizeDeliveryAmbiguous",
+  "CloseHandlerAttempt",
+  "AppendEpisodeBoundary",
+  "ReconcileIngressBody",
+  "ReconcileIngressAuditReference",
+  "ReconcileRejectedNonceBurn",
+  "ReconcileAbandonedNonceReservation",
+  "ReconcileIncompleteRecoveryArtifact",
+  "ReconcileAuthorityPrerequisite"
+] as const;
 export const CHAOS_AIMOCK_V3_ENCODED_FIELDS = {
   "bytesBase64": {
     "kind": "raw",
@@ -1569,6 +1590,24 @@ export const CHAOS_AIMOCK_V3_ENCODED_FIELD_OCCURRENCES = [
     "classification": {
       "kind": "dynamic-canonical",
       "selectorField": "payloadSchemaVersion"
+    }
+  },
+  {
+    "schemaVersion": "chaos.aimock-historical-recovery-reconciled/v1",
+    "jsonPointer": "/$defs/NativeFsyncEvidence/properties/bytesBase64",
+    "field": "bytesBase64",
+    "classification": {
+      "kind": "raw",
+      "maximumDecodedBytes": 16777216
+    }
+  },
+  {
+    "schemaVersion": "chaos.aimock-historical-recovery-reconciled/v1",
+    "jsonPointer": "/$defs/CanonicalBytes/properties/bytesBase64",
+    "field": "bytesBase64",
+    "classification": {
+      "kind": "raw",
+      "maximumDecodedBytes": 16777216
     }
   },
   {

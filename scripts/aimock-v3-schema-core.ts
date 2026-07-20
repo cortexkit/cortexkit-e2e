@@ -18,7 +18,25 @@ export const EPISODE=en("NoEpisode","Armed","Held","ReleaseAuthorized","AbortAut
 export const TERMINAL_STATE=en("Delivered","Aborted","Abandoned","DeliveryAmbiguous");
 export const TERMINAL_CAUSE=en("ResponseFlushed","SignedAbortBeforeDelivery","UpstreamFailedBeforeDelivery","ClientLostBeforeDelivery","ServiceShutdownBeforeDelivery","CrashRecoveredBeforeDelivery","CrashRecoveredBeforeAbortTerminal","AuthorityRevokedBeforeDelivery","UpstreamFailedAfterDeliveryStarted","ClientLostAfterDeliveryStarted","ServiceShutdownAfterDeliveryStarted","CrashRecoveredAfterDeliveryStarted","AuthorityRevokedAfterDeliveryStarted");
 export const RESPONSE_STATUS=integer(100,599); export const CONTENT_TYPE=str("^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$",3,127);
-export const RECOVERY_KINDS=["ReconcileOrphanTemporary","RetainUnreferencedT0","CompletePreparedT1","AbandonPreparedCommand","RepairCommandCommittedT2","RepairAttestationStoredT3","TerminalizePreDeliveryEpisode","TerminalizeAuthorizedAbortCrash","TerminalizeDeliveryAmbiguous","CloseHandlerAttempt","AppendEpisodeBoundary","ReconcileIngressBody","ReconcileIngressAuditReference","ReconcileRejectedNonceBurn","ReconcileAbandonedNonceReservation","ReconcileIncompleteRecoveryArtifact","ReconcileAuthorityPrerequisite"] as const;
+export const RECOVERY_KINDS = [
+  "ReconcileOrphanTemporary",
+  "RetainUnreferencedT0",
+  "CompletePreparedT1",
+  "AbandonPreparedCommand",
+  "RepairCommandCommittedT2",
+  "RepairAttestationStoredT3",
+  "TerminalizePreDeliveryEpisode",
+  "TerminalizeAuthorizedAbortCrash",
+  "TerminalizeDeliveryAmbiguous",
+  "CloseHandlerAttempt",
+  "AppendEpisodeBoundary",
+  "ReconcileIngressBody",
+  "ReconcileIngressAuditReference",
+  "ReconcileRejectedNonceBurn",
+  "ReconcileAbandonedNonceReservation",
+  "ReconcileIncompleteRecoveryArtifact",
+  "ReconcileAuthorityPrerequisite",
+] as const;
 export const defs:SchemaMap={}; export const add=(name:string,schema:Schema):Schema=>(defs[name]=schema);
 add("StoreFileIdentity",obj({device:U64,inode:U64}));
 add("StoreAppendReceipt",obj({journalId:JOURNAL,fileIdentity:ref("StoreFileIdentity"),sequence:PU64,startOffset:U64,endOffset:U64,framedLength:U64,previousHeadDigest:SHA,payloadSha256:SHA,frameDigest:SHA,headDigest:SHA}));

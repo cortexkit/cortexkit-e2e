@@ -46,6 +46,33 @@ const domainDigest = (domain: string, value: unknown) => {
     Buffer.concat([Buffer.from(domain), Buffer.from([0]), length, bytes]),
   );
 };
+const domainDigestU64 = (domain: string, value: unknown) => {
+  const bytes = Buffer.from(canonicalAimockV3Json(value)),
+    length = Buffer.alloc(8);
+  length.writeBigUInt64BE(BigInt(bytes.byteLength));
+  return sha(
+    Buffer.concat([Buffer.from(domain), Buffer.from([0]), length, bytes]),
+  );
+};
+const sameCanonical = (left: unknown, right: unknown): boolean =>
+  canonicalAimockV3Json(left) === canonicalAimockV3Json(right);
+
+function assertHeadProjectsReceipt(
+  head: Record<string, unknown>,
+  receipt: Record<string, unknown>,
+  label: string,
+): void {
+  for (const field of [
+    "journalId",
+    "fileIdentity",
+    "sequence",
+    "endOffset",
+    "headDigest",
+  ]) {
+    if (!sameCanonical(head[field], receipt[field]))
+      throw new Error(`${label} does not equal the selected prior head`);
+  }
+}
 function compareUtf16(a: string, b: string): number {
   const al = Array.from(a).flatMap((ch) => {
     const cp = ch.codePointAt(0)!;
@@ -247,6 +274,7 @@ function recursiveSemantics(value: unknown, path = "payload"): void {
   )
     throw new Error(`${path} validity interval is empty`);
   if (
+    "authorityReceipt" in object &&
     "authorityHead" in object &&
     "episodesHead" in object &&
     "commandsHead" in object &&
@@ -331,6 +359,73 @@ function recursiveSemantics(value: unknown, path = "payload"): void {
       )
         throw new Error(`${path}.vectorSha256 drift`);
       break;
+    case "JournalAppendCopyOnlyEffectAbsenceEvidence": {
+      const source = object.source as Record<string, unknown>;
+      const expectation =
+        source.tag === "ObservedCopyOnlyAbsenceSource"
+          ? (source.historicalAppendExpectation as Record<string, unknown>)
+          : (source.resolvedAppendExpectation as Record<string, unknown>);
+      if (
+        source.tag === "DependentCopyOnlyAbsenceSource" &&
+        !sameCanonical(
+          source.resolvedDependency,
+          expectation.resolvedDependency,
+        )
+      )
+        throw new Error(`${path} dependent copy-only producer mismatch`);
+      if (
+        !sameCanonical(object.materializedPayloadBytes, expectation.payloadBytes)
+      )
+        throw new Error(`${path} copy-only materialized payload drift`);
+      const payload = object.materializedPayloadBytes as Record<string, unknown>;
+      if (object.materializedPayloadSha256 !== payload.sha256)
+        throw new Error(`${path} copy-only materialized payload digest drift`);
+      assertHeadProjectsReceipt(
+        object.destinationHead as Record<string, unknown>,
+        expectation.priorHead as Record<string, unknown>,
+        `${path}.destinationHead`,
+      );
+      break;
+    }
+    case "SameAuditJournalAppendEffectAbsenceEvidence": {
+      const intent = object.historicalIntentReceipt as Record<string, unknown>;
+      const recipe = object.effectAuditAppendRecipe as Record<string, unknown>;
+      const expectation = object.materializedAppendExpectation as Record<
+        string,
+        unknown
+      >;
+      if (
+        intent.journalId !== "aimock-audit.v3.jsonl" ||
+        recipe.journalId !== "aimock-audit.v3.jsonl" ||
+        expectation.journalId !== "aimock-audit.v3.jsonl" ||
+        expectation.genesisJournal !== false ||
+        !sameCanonical(expectation.priorReceipt, intent) ||
+        expectation.payloadSchemaVersion !== recipe.payloadSchemaVersion ||
+        !sameCanonical(expectation.payloadBytes, recipe.payloadBytes)
+      )
+        throw new Error(`${path} same-audit materialization drift`);
+      assertHeadProjectsReceipt(
+        expectation.priorHead as Record<string, unknown>,
+        intent,
+        `${path}.materializedAppendExpectation.priorHead`,
+      );
+      if (
+        (object.preRecoveryAuditHead as Record<string, unknown>).journalId !==
+        "aimock-audit.v3.jsonl"
+      )
+        throw new Error(`${path} same-audit pre-recovery head drift`);
+      break;
+    }
+    case "FilesystemMutationEffectAbsenceEvidence": {
+      if (
+        !sameCanonical(
+          object.plannedTargetIdentityBytes,
+          object.observedTargetIdentityBytes,
+        )
+      )
+        throw new Error(`${path} filesystem absence descriptor observation drift`);
+      break;
+    }
   }
   for (const [key, child] of Object.entries(object)) {
     if (
@@ -495,6 +590,318 @@ function declaredInnerSchemas(value: unknown, path = "payload"): void {
     }
   }
 }
+function directEffectRecipes(
+  object: Record<string, unknown>,
+): Record<string, unknown>[] {
+  return Object.values(object).filter(
+    (value): value is Record<string, unknown> =>
+      value !== null &&
+      typeof value === "object" &&
+      (value as Record<string, unknown>).tag === "EffectAuditAppendRecipe",
+  );
+}
+
+function validateHistoricalReconciliation(
+  object: Record<string, unknown>,
+): void {
+  const historicalKind = String(object.historicalKind);
+  const intended = object.historicalIntendedDisposition as Record<
+    string,
+    unknown
+  >;
+  const reconciliation = object.reconciliationDisposition as Record<
+    string,
+    unknown
+  >;
+  if (
+    intended.kind !== historicalKind ||
+    reconciliation.kind !== "ReconcileIncompleteRecoveryArtifact" ||
+    object.kind !== "ReconcileIncompleteRecoveryArtifact"
+  )
+    throw new Error("historical reconciliation disposition kind drift");
+  const intendedDigest = domainDigestU64(
+    "cortexkit-chaos-historical-intended-disposition/v1",
+    intended,
+  );
+  if (object.historicalIntendedDispositionSha256 !== intendedDigest)
+    throw new Error("historical intended disposition digest drift");
+  const effect = object.historicalEffect as Record<string, unknown> | null;
+  if (effect !== null && effect.resultingDispositionSha256 !== intendedDigest)
+    throw new Error("historical effect disposition digest drift");
+
+  const hasIntent = object.historicalIntentReceipt !== null;
+  const hasEffect = effect !== null;
+  const hasCompletion = object.historicalCompletionReceipt !== null;
+  const completionTag = object.historicalCompletionResultTag;
+  const inventories = object.historicalInventoryReceipts as unknown[];
+  const phase = String(object.historicalPhase);
+  const validPhase =
+    (phase === "PlanOnly" &&
+      !hasIntent &&
+      !hasEffect &&
+      !hasCompletion &&
+      completionTag === null &&
+      inventories.length === 0) ||
+    (phase === "IntentWithoutEffect" &&
+      hasIntent &&
+      !hasEffect &&
+      !hasCompletion &&
+      completionTag === null &&
+      inventories.length === 0) ||
+    (phase === "EffectWithoutCompletion" &&
+      hasIntent &&
+      hasEffect &&
+      !hasCompletion &&
+      completionTag === null &&
+      inventories.length === 0) ||
+    (phase === "CompletionWithoutInventories" &&
+      hasIntent &&
+      hasCompletion &&
+      completionTag !== null &&
+      inventories.length === 0) ||
+    (phase === "InventoriesWithoutSeal" &&
+      hasIntent &&
+      hasCompletion &&
+      completionTag !== null &&
+      inventories.length >= 1 &&
+      inventories.length <= 4);
+  if (
+    !validPhase ||
+    (completionTag === "Applied" && !hasEffect) ||
+    (completionTag === "NoOp" && hasEffect)
+  )
+    throw new Error("historical reconciliation phase/effect shape drift");
+
+  const proof = object.proofReason !== null;
+  const replay = object.replayEvidence !== null;
+  if (reconciliation.tag === "HistoricalNoOpProven") {
+    if (hasEffect || proof === replay)
+      throw new Error("historical no-op proof/replay xor drift");
+    if (
+      phase === "PlanOnly" &&
+      (proof ||
+        (object.replayEvidence as Record<string, unknown>).tag !==
+          "PlanOnlyReplayAbsenceEvidence")
+    )
+      throw new Error("plan-only reconciliation requires replay absence");
+    if (completionTag === "NoOp" && (!proof || replay))
+      throw new Error("historical NoOp completion requires its proof");
+  } else if (reconciliation.tag === "HistoricalEffectReconciled") {
+    if (!hasEffect || proof || replay)
+      throw new Error("historical effect reconciliation evidence drift");
+  } else throw new Error("historical reconciliation disposition drift");
+
+  const locator = object.historicalArtifactReceipt as Record<string, unknown>;
+  const expectedLocator =
+    phase === "PlanOnly"
+      ? object.historicalRecoveryPlanReceipt
+      : phase === "IntentWithoutEffect"
+        ? object.historicalIntentReceipt
+        : phase === "EffectWithoutCompletion" &&
+            effect?.tag === "HistoricalJournalEffectReceipt" &&
+            (effect.resultingReceipt as Record<string, unknown>).journalId ===
+              "aimock-audit.v3.jsonl"
+          ? effect.resultingReceipt
+          : phase === "EffectWithoutCompletion"
+            ? object.historicalIntentReceipt
+            : phase === "CompletionWithoutInventories"
+              ? object.historicalCompletionReceipt
+              : inventories.at(-1);
+  const auditHead = object.historicalAuditHead as Record<string, unknown>;
+  if (
+    !sameCanonical(locator, expectedLocator) ||
+    locator.journalId !== "aimock-audit.v3.jsonl" ||
+    auditHead.journalId !== "aimock-audit.v3.jsonl" ||
+    BigInt(String(locator.sequence)) > BigInt(String(auditHead.sequence))
+  )
+    throw new Error("historical reconciliation locator drift");
+  if (replay) {
+    const evidence = object.replayEvidence as Record<string, unknown>;
+    if (
+      evidence.historicalPlanId !== object.historicalPlanId ||
+      evidence.historicalRepairId !== object.historicalRepairId ||
+      !sameCanonical(evidence.historicalArtifactReceipt, locator) ||
+      (evidence.tag === "IntentWithoutEffectReplayAbsenceEvidence" &&
+        !sameCanonical(
+          evidence.historicalIntentReceipt,
+          object.historicalIntentReceipt,
+        ))
+    )
+      throw new Error("historical replay evidence locator drift");
+    if (evidence.tag === "IntentWithoutEffectReplayAbsenceEvidence") {
+      const absence = evidence.effectAbsence as Record<string, unknown>;
+      if (
+        "historicalIntentReceipt" in absence &&
+        !sameCanonical(
+          absence.historicalIntentReceipt,
+          object.historicalIntentReceipt,
+        )
+      )
+        throw new Error("historical effect absence intent receipt drift");
+      if (absence.tag === "SameAuditJournalAppendEffectAbsenceEvidence") {
+        const recipe = absence.effectAuditAppendRecipe as Record<
+          string,
+          unknown
+        >;
+        const predecessor = recipe.predecessorSource as Record<string, unknown>;
+        if (
+          predecessor.planId !== object.historicalPlanId ||
+          predecessor.repairId !== object.historicalRepairId ||
+          predecessor.kind !== object.historicalKind ||
+          !sameCanonical(absence.preRecoveryAuditHead, object.historicalAuditHead)
+        )
+          throw new Error("historical same-audit current-row identity drift");
+      }
+    }
+  }
+}
+
+function validateRecoveryPlan(object: Record<string, unknown>): void {
+  const seen = new Map<string, readonly [string, string]>();
+  const consumedProducers = new Set<string>();
+  const observedJournalKinds = new Set([
+    "CompletePreparedT1",
+    "TerminalizePreDeliveryEpisode",
+    "TerminalizeAuthorizedAbortCrash",
+    "TerminalizeDeliveryAmbiguous",
+    "AppendEpisodeBoundary",
+  ]);
+  for (const element of object.orderedIntents as Array<
+    Record<string, unknown>
+  >) {
+    const target = element.targetIdentity as Record<string, unknown>;
+    const disposition = element.intendedLegalDisposition as Record<
+      string,
+      unknown
+    >;
+    const kind = String(element.kind);
+    if (target.kind !== kind || disposition.kind !== kind)
+      throw new Error("recovery plan kind drift");
+    const repairId = String(element.repairId);
+    if (seen.has(repairId)) throw new Error("duplicate repair ID");
+
+    const recipes = directEffectRecipes(target);
+    if (recipes.length > 1)
+      throw new Error("recovery target carries multiple effect recipes");
+    for (const recipe of recipes) {
+      const predecessor = recipe.predecessorSource as Record<string, unknown>;
+      if (
+        predecessor.planId !== object.planId ||
+        predecessor.repairId !== repairId ||
+        predecessor.kind !== kind
+      )
+        throw new Error("effect recipe current intent predecessor mismatch");
+    }
+    if (kind === "CloseHandlerAttempt") {
+      const source = target.closureSource as Record<string, unknown>;
+      const expectedSchema =
+        source.tag === "LiveHandlerClosedEvidence"
+          ? "chaos.aimock-handler-closed/v3"
+          : "chaos.aimock-client-death-attested/v1";
+      if (recipes[0]?.payloadSchemaVersion !== expectedSchema)
+        throw new Error("handler closure source/recipe schema drift");
+    }
+
+    const dependency = element.plannedDependency as Record<
+      string,
+      unknown
+    > | null;
+    const prior = element.expectedPriorReceipt;
+    const head = element.expectedHead;
+    const recipeEffect = recipes.length === 1;
+    const dependentKind =
+      kind === "RepairCommandCommittedT2" ||
+      kind === "RepairAttestationStoredT3";
+    const existingNonce =
+      (kind === "ReconcileRejectedNonceBurn" ||
+        kind === "ReconcileAbandonedNonceReservation") &&
+      target.auditReceipt !== null &&
+      !recipeEffect;
+
+    if (recipeEffect) {
+      if (dependency !== null || prior !== null || head !== null)
+        throw new Error("same-audit recipe generic predecessor matrix drift");
+    } else if (dependentKind) {
+      const historical = target.historicalAppendExpectation !== null;
+      const planned = target.dependentAppendExpectation !== null;
+      if (historical === planned)
+        throw new Error("copy-only observed/dependent target xor drift");
+      if (
+        historical
+          ? dependency !== null || prior === null || head === null
+          : dependency === null || prior !== null || head !== null
+      )
+        throw new Error("copy-only predecessor matrix drift");
+    } else if (observedJournalKinds.has(kind) || existingNonce) {
+      if (dependency !== null || prior === null || head === null)
+        throw new Error("observed journal predecessor matrix drift");
+    } else if (dependency !== null || prior !== null || head !== null)
+      throw new Error("non-journal recovery predecessor matrix drift");
+
+    if (dependency !== null) {
+      const producerId = String(dependency.producerRepairId);
+      const producer = seen.get(producerId);
+      if (producer === undefined)
+        throw new Error("forward or missing recovery dependency");
+      if (
+        dependency.producerKind !== producer[0] ||
+        dependency.producerDispositionTag !== producer[1]
+      )
+        throw new Error("recovery dependency producer identity drift");
+      if (!consumedProducers.add(producerId))
+        throw new Error("duplicate recovery dependency edge");
+      if (element.observedTargetBytesSha256 !== null)
+        throw new Error("planned append cannot carry observed target digest");
+    }
+    seen.set(repairId, [kind, String(disposition.tag)]);
+  }
+}
+
+function validateRepairIntent(object: Record<string, unknown>): void {
+  for (const field of [
+    "targetIdentity",
+    "intendedLegalDisposition",
+    "operationParameters",
+  ])
+    if ((object[field] as Record<string, unknown>).kind !== object.kind)
+      throw new Error("repair intent kind drift");
+  const target = object.targetIdentity as Record<string, unknown>;
+  const operation = object.operationParameters as Record<string, unknown>;
+  if (
+    !sameCanonical(operation.targetIdentity, target) ||
+    !sameCanonical(
+      operation.intendedLegalDisposition,
+      object.intendedLegalDisposition,
+    )
+  )
+    throw new Error("repair operation copy drift");
+  const targetRecipes = directEffectRecipes(target);
+  const operationRecipes = directEffectRecipes(operation);
+  if (
+    targetRecipes.length !== operationRecipes.length ||
+    targetRecipes.some(
+      (recipe, index) => !sameCanonical(recipe, operationRecipes[index]),
+    )
+  )
+    throw new Error("repair operation effect recipe copy drift");
+  for (const recipe of targetRecipes) {
+    const predecessor = recipe.predecessorSource as Record<string, unknown>;
+    if (
+      predecessor.planId !== object.planId ||
+      predecessor.repairId !== object.repairId ||
+      predecessor.kind !== object.kind
+    )
+      throw new Error("effect recipe current intent predecessor mismatch");
+  }
+  if (
+    targetRecipes.length === 1 &&
+    (object.expectedPriorReceipt !== null ||
+      object.plannedDependency !== null ||
+      object.expectedHead !== null)
+  )
+    throw new Error("same-audit intent generic predecessor matrix drift");
+}
+
 function schemaSemantics(
   value: unknown,
   schema: ChaosAimockV3SchemaVersion,
@@ -651,70 +1058,13 @@ function schemaSemantics(
         "AuthorityReadiness",
       ],
     });
-  else if (schema === "chaos.aimock-recovery-plan/v1") {
-    const seen = new Set<string>();
-    const journalKinds = new Set([
-      "CompletePreparedT1",
-      "AbandonPreparedCommand",
-      "RepairCommandCommitted",
-      "RepairAttestationStored",
-      "CopyCompleteCommandChain",
-      "RepairIngressAuditReference",
-      "RepairIngressEpisodeReference",
-      "RepairRejectedCommandRecord",
-      "RepairAbandonedNonceIndex",
-      "RepairHandlerClosure",
-      "RepairEpisodeBoundary",
-    ]);
-    for (const element of object.orderedIntents as Array<
-      Record<string, unknown>
-    >) {
-      if (
-        (element.targetIdentity as Record<string, unknown>).kind !==
-          element.kind ||
-        (element.intendedLegalDisposition as Record<string, unknown>).kind !==
-          element.kind
-      )
-        throw new Error("recovery plan kind drift");
-      const repairId = String(element.repairId);
-      if (seen.has(repairId)) throw new Error("duplicate repair ID");
-      const dependency = element.plannedDependency as Record<
-          string,
-          unknown
-        > | null,
-        prior = element.expectedPriorReceipt;
-      if (journalKinds.has(String(element.kind))) {
-        if ((dependency === null) === (prior === null))
-          throw new Error("journal recovery predecessor xor drift");
-      } else if (dependency !== null || prior !== null)
-        throw new Error(
-          "non-journal recovery cannot consume a journal predecessor",
-        );
-      if (dependency !== null && !seen.has(String(dependency.producerRepairId)))
-        throw new Error("forward or missing recovery dependency");
-      if (dependency !== null && element.expectedHead !== null)
-        throw new Error("dependent append cannot carry observed expected head");
-      if (dependency !== null && element.observedTargetBytesSha256 !== null)
-        throw new Error("planned append cannot carry observed target digest");
-      seen.add(repairId);
-    }
-  } else if (schema === "chaos.aimock-repair-intent/v1") {
-    for (const field of [
-      "targetIdentity",
-      "intendedLegalDisposition",
-      "operationParameters",
-    ])
-      if ((object[field] as Record<string, unknown>).kind !== object.kind)
-        throw new Error("repair intent kind drift");
-    const op = object.operationParameters as Record<string, unknown>;
-    if (
-      canonicalAimockV3Json(op.targetIdentity) !==
-        canonicalAimockV3Json(object.targetIdentity) ||
-      canonicalAimockV3Json(op.intendedLegalDisposition) !==
-        canonicalAimockV3Json(object.intendedLegalDisposition)
-    )
-      throw new Error("repair operation copy drift");
-  } else if (
+  else if (schema === "chaos.aimock-historical-recovery-reconciled/v1")
+    validateHistoricalReconciliation(object);
+  else if (schema === "chaos.aimock-recovery-plan/v1")
+    validateRecoveryPlan(object);
+  else if (schema === "chaos.aimock-repair-intent/v1")
+    validateRepairIntent(object);
+  else if (
     schema === "chaos.aimock-abandoned/v3" ||
     schema === "chaos.aimock-delivery-ambiguous/v3"
   ) {
