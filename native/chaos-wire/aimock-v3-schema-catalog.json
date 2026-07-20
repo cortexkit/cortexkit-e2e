@@ -54286,10 +54286,10 @@
                   "const": "chaos.native-store-frame/v3"
                 },
                 "payloadBytes": {
-                  "$ref": "#/$defs/CanonicalBytes"
+                  "$ref": "#/$defs/ProductionActualSchemaBytes"
                 },
                 "framedBytes": {
-                  "$ref": "#/$defs/CanonicalBytes"
+                  "$ref": "#/$defs/ProductionActualSchemaBytes"
                 },
                 "preview": {
                   "anyOf": [
@@ -54319,22 +54319,29 @@
           }
         },
         "$defs": {
-          "CanonicalBytes": {
+          "ProductionActualSchemaBytes": {
             "type": "object",
             "additionalProperties": false,
             "required": [
               "schemaVersion",
               "tag",
+              "declaredSchemaVersion",
               "bytesBase64",
               "byteLength",
               "sha256"
             ],
             "properties": {
               "schemaVersion": {
-                "const": "chaos.aimock-recovery-nested/v1"
+                "const": "chaos.aimock-production-actual-schema-bytes/v1"
               },
               "tag": {
-                "const": "CanonicalBytes"
+                "const": "ProductionActualSchemaBytes"
+              },
+              "declaredSchemaVersion": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$",
+                "minLength": 1,
+                "maxLength": 256
               },
               "bytesBase64": {
                 "type": "string",
@@ -55074,6 +55081,8 @@
               "schemaVersion",
               "tag",
               "inputName",
+              "normativeSchemaVersion",
+              "armIdentifier",
               "exactBytes"
             ],
             "properties": {
@@ -55084,6 +55093,18 @@
                 "const": "FixedCorpusInput"
               },
               "inputName": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "normativeSchemaVersion": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "armIdentifier": {
                 "type": "string",
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
                 "minLength": 1,
@@ -55100,9 +55121,13 @@
             "required": [
               "schemaVersion",
               "tag",
-              "coveredSchemaVersion",
+              "normativeSchemaVersion",
+              "armIdentifier",
               "vectorName",
               "storage",
+              "appendOrdinal",
+              "fixedInputIndex",
+              "vectorSha256",
               "coverageClass"
             ],
             "properties": {
@@ -55112,9 +55137,15 @@
               "tag": {
                 "const": "CorpusCoverageEntry"
               },
-              "coveredSchemaVersion": {
+              "normativeSchemaVersion": {
                 "type": "string",
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "armIdentifier": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
                 "minLength": 1,
                 "maxLength": 256
               },
@@ -55130,6 +55161,38 @@
                   "FixedInput"
                 ]
               },
+              "appendOrdinal": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[1-9][0-9]*$",
+                    "minLength": 1,
+                    "maxLength": 20
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "fixedInputIndex": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]*)$",
+                    "minLength": 1,
+                    "maxLength": 20
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "vectorSha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$",
+                "minLength": 64,
+                "maxLength": 64
+              },
               "coverageClass": {
                 "enum": [
                   "Schema",
@@ -55137,7 +55200,9 @@
                   "NullArm",
                   "ErrorArm",
                   "CauseArm",
-                  "SignatureVector"
+                  "SignatureVector",
+                  "CapBoundary",
+                  "OrderingMutation"
                 ]
               }
             }
@@ -57196,7 +57261,7 @@
     },
     {
       "schemaVersion": "chaos.aimock-production-actual-store-corpus/v1",
-      "jsonPointer": "/$defs/CanonicalBytes/properties/bytesBase64",
+      "jsonPointer": "/$defs/ProductionActualSchemaBytes/properties/bytesBase64",
       "field": "bytesBase64",
       "classification": {
         "kind": "raw",

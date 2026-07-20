@@ -192,7 +192,7 @@ fn decode_base64(value: &Value, label: &str, maximum: usize) -> Result<Vec<u8>, 
     let encoded = value
         .as_str()
         .ok_or_else(|| error(format!("{label} must be base64")))?;
-    if encoded.len() > 4 * maximum.div_ceil(3) || encoded.len() % 4 != 0 {
+    if encoded.len() > maximum.div_ceil(3).saturating_mul(4) || encoded.len() % 4 != 0 {
         return Err(error(format!("{label} exceeds its exact base64 cap")));
     }
     let decoded = BASE64
@@ -431,17 +431,8 @@ impl VerifiedStoreDirectory {
     #[cfg(unix)]
     pub fn open_journal(
         &self,
-        entry: &str,
         journal_id: &str,
     ) -> Result<(NativeStoreJournal, Vec<StoreAppendReceipt>), WireError> {
-        if entry.is_empty()
-            || entry == "."
-            || entry == ".."
-            || entry.as_bytes().contains(&b'/')
-            || entry.as_bytes().contains(&0)
-        {
-            return Err(error("Store journal entry must be one validated component"));
-        }
         if !allowed_journal(journal_id) {
             return Err(error("journal ID is not in the native v3 allowlist"));
         }
@@ -454,6 +445,7 @@ impl VerifiedStoreDirectory {
         {
             return Err(error("Store parent directory identity drift"));
         }
+        let entry = journal_id;
         let name = CString::new(entry).map_err(|_| error("Store journal entry contains NUL"))?;
         let existing = unsafe {
             libc::openat(
@@ -503,6 +495,14 @@ impl VerifiedStoreDirectory {
         }
         assert_cloexec(&file, "Store journal")?;
         validate_store_file(&file)?;
+        if created {
+            file.sync_all()
+                .map_err(|source| error(format!("new Store journal fsync failed: {source}")))?;
+            self.directory.sync_all().map_err(|source| {
+                error(format!("Store parent directory fsync failed: {source}"))
+            })?;
+            validate_store_file(&file)?;
+        }
         let after = self
             .directory
             .metadata()
@@ -839,24 +839,32 @@ impl NativeStoreJournal {
     }
 
     #[cfg(feature = "aimock-v3-corpus")]
-    pub fn force_partial_append_failure_for_testing(
+    pub fn write_strict_prefix_and_poison_for_testing(
         &mut self,
         payload: &[u8],
     ) -> Result<(), WireError> {
-        let preview = self.preview(payload)?;
-        self.file = File::options()
-            .read(true)
-            .write(true)
-            .open("/dev/null")
-            .map_err(|source| error(format!("test fault descriptor failed: {source}")))?;
-        let result = self.append_preview(preview);
-        self.poisoned = true;
-        match result {
-            Ok(_) => Err(error(
-                "fault injection forced writer poison after partial append",
-            )),
-            Err(failure) => Err(failure),
+        if self.poisoned {
+            return Err(error("journal writer is poisoned"));
         }
+        self.validate_verified_descriptor()?;
+        let preview = self.preview(payload)?;
+        let prefix_length = (preview.frame_bytes.len() / 2).max(1);
+        self.file
+            .seek(SeekFrom::Start(
+                preview
+                    .predicted
+                    .start_offset
+                    .parse()
+                    .map_err(|_| error("preview start offset invalid"))?,
+            ))
+            .map_err(|source| error(format!("partial-write seek failed: {source}")))?;
+        self.file
+            .write_all(&preview.frame_bytes[..prefix_length])
+            .map_err(|source| error(format!("partial-write prefix failed: {source}")))?;
+        self.poisoned = true;
+        Err(error(
+            "injected failure after actual journal prefix write and before remaining write/fsync",
+        ))
     }
 
     #[cfg(feature = "aimock-v3-corpus")]
@@ -1541,6 +1549,21 @@ fn expected_inner_schema(
                     _ => {
                         return Err(error(
                             "signed-control payloadType has no encoded schema classification",
+                        ));
+                    }
+                }
+            }
+            "payloadBytesBase64" if object.contains_key("payloadEncoding") => {
+                match object.get("payloadEncoding").and_then(Value::as_str) {
+                    Some("CanonicalPayload") => object
+                        .get("payloadSchemaVersion")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| error("canonical wrapper lacks payload schema"))?,
+                    Some("SingleSignerEnvelope") => "chaos.aimock-single-signer-envelope/v1",
+                    Some("DualSignerEnvelope") => "chaos.aimock-dual-signer-envelope/v1",
+                    _ => {
+                        return Err(error(
+                            "wrapper payload encoding has no encoded schema classification",
                         ));
                     }
                 }
@@ -2239,6 +2262,41 @@ pub fn verify_single_signer_envelope_against_supplied_keys(
         schema: expected_payload,
     })
 }
+pub fn verify_dual_signer_envelope_against_supplied_keys(
+    bytes: &[u8],
+    expected_payload: V3Schema,
+    expected_tag: &str,
+    domain: &str,
+    keys: &SuppliedPublicKeyVector,
+) -> Result<CryptographicallyVerifiedAgainstSuppliedKeys, WireError> {
+    let envelope = parse_v3_artifact_for_parity(bytes, V3Schema::DualSignerEnvelope)?;
+    let object = require_object(&envelope, "dual-signer envelope")?;
+    if string(object, "innerPayloadSchemaVersion")? != expected_payload.version()
+        || string(object, "innerPayloadTag")? != expected_tag
+    {
+        return Err(error("dual-signer allowlist mismatch"));
+    }
+    let payload = envelope_payload(object)?;
+    parse_v3_artifact_for_parity(&payload, expected_payload)?;
+    let preimage = domain_payload_preimage(domain, &payload)?;
+    for (role, prefix) in [("runner", "runner"), ("host-witness", "hostWitness")] {
+        let key = selected_key(
+            keys,
+            role,
+            string(object, &format!("{prefix}KeyId"))?,
+            string(object, &format!("{prefix}SpkiSha256"))?,
+        )?;
+        verify_signature(
+            key,
+            &preimage,
+            string(object, &format!("{prefix}SignatureBase64"))?,
+        )?;
+    }
+    Ok(CryptographicallyVerifiedAgainstSuppliedKeys {
+        bytes: bytes.to_vec(),
+        schema: expected_payload,
+    })
+}
 pub fn receiver_attestation_preimage_v3_for_offline_parity(
     value: &Value,
 ) -> Result<Vec<u8>, WireError> {
@@ -2456,12 +2514,7 @@ mod tests {
         let path = temp_file("episodes.jsonl");
         let directory =
             VerifiedStoreDirectory::open(path.parent().unwrap()).expect("secure directory");
-        let (mut journal, replayed) = directory
-            .open_journal(
-                path.file_name().unwrap().to_str().unwrap(),
-                EPISODE_JOURNAL_ID,
-            )
-            .expect("open");
+        let (mut journal, replayed) = directory.open_journal(EPISODE_JOURNAL_ID).expect("open");
         assert!(replayed.is_empty());
         let preview = journal.preview(&payload).expect("preview");
         let receipt = journal.append_and_sync(&payload).expect("append");
@@ -2471,12 +2524,7 @@ mod tests {
         drop(journal);
         let directory =
             VerifiedStoreDirectory::open(path.parent().unwrap()).expect("secure reopen directory");
-        let (_, receipts) = directory
-            .open_journal(
-                path.file_name().unwrap().to_str().unwrap(),
-                EPISODE_JOURNAL_ID,
-            )
-            .expect("replay");
+        let (_, receipts) = directory.open_journal(EPISODE_JOURNAL_ID).expect("replay");
         assert_eq!(receipts, vec![receipt]);
         std::fs::remove_dir_all(path.parent().expect("parent")).expect("cleanup");
     }

@@ -449,6 +449,8 @@
         "schemaVersion",
         "tag",
         "inputName",
+        "normativeSchemaVersion",
+        "armIdentifier",
         "exactBytes"
       ],
       "properties": {
@@ -459,6 +461,18 @@
           "const": "FixedCorpusInput"
         },
         "inputName": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "normativeSchemaVersion": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "armIdentifier": {
           "type": "string",
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
           "minLength": 1,
@@ -475,9 +489,13 @@
       "required": [
         "schemaVersion",
         "tag",
-        "coveredSchemaVersion",
+        "normativeSchemaVersion",
+        "armIdentifier",
         "vectorName",
         "storage",
+        "appendOrdinal",
+        "fixedInputIndex",
+        "vectorSha256",
         "coverageClass"
       ],
       "properties": {
@@ -487,9 +505,15 @@
         "tag": {
           "const": "CorpusCoverageEntry"
         },
-        "coveredSchemaVersion": {
+        "normativeSchemaVersion": {
           "type": "string",
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "armIdentifier": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
           "minLength": 1,
           "maxLength": 256
         },
@@ -505,6 +529,38 @@
             "FixedInput"
           ]
         },
+        "appendOrdinal": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "minLength": 1,
+              "maxLength": 20
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fixedInputIndex": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "minLength": 1,
+              "maxLength": 20
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "vectorSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
         "coverageClass": {
           "enum": [
             "Schema",
@@ -512,7 +568,9 @@
             "NullArm",
             "ErrorArm",
             "CauseArm",
-            "SignatureVector"
+            "SignatureVector",
+            "CapBoundary",
+            "OrderingMutation"
           ]
         }
       }

@@ -7,7 +7,9 @@ use chaos_wire::aimock_v3::{
     classified_encoded_inner_schema_for_offline_parity, encode_native_store_frame_v3,
     parse_v3_artifact_for_parity, receiver_attestation_preimage_v3_for_offline_parity,
     signed_control_preimage_v3_for_offline_parity, validate_command_family_v3_for_parity,
+    verify_dual_signer_envelope_against_supplied_keys,
     verify_signed_control_envelope_v3_against_supplied_keys,
+    verify_single_signer_envelope_against_supplied_keys,
 };
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier};
 use serde_json::{Map, Value, json};
@@ -17,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
@@ -130,6 +133,91 @@ fn sample(schema: &Value, root: &Value, prior: Option<&Value>, seed: &str) -> Va
                 "fixture".to_owned()
             };
             Value::String(text)
+        }
+        _ => Value::Null,
+    }
+}
+fn build_required_fields(schema: &Value, root: &Value, prior: Option<&Value>, seed: &str) -> Value {
+    if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+        if reference.ends_with("/StoreAppendReceipt")
+            && let Some(value) = prior
+        {
+            return value.clone();
+        }
+        if reference.ends_with("/JournalHeadBinding")
+            && let Some(value) = prior
+        {
+            return json!({"schemaVersion":"chaos.aimock-journal-head-binding/v1","tag":"JournalHeadBinding","journalId":value["journalId"],"fileIdentity":value["fileIdentity"],"sequence":value["sequence"],"endOffset":value["endOffset"],"headDigest":value["headDigest"]});
+        }
+        let identity_seed = if [
+            "StoreFileIdentity",
+            "FileMetadata",
+            "ObservedDirectoryIdentity",
+            "ObservedFileIdentity",
+            "DirectoryEntryIdentity",
+            "ContentDestinationIdentity",
+        ]
+        .iter()
+        .any(|name| reference.ends_with(name))
+        {
+            reference
+        } else {
+            seed
+        };
+        return build_required_fields(resolve(root, reference), root, prior, identity_seed);
+    }
+    if let Some(value) = schema.get("const") {
+        return value.clone();
+    }
+    if let Some(values) = schema.get("enum").and_then(Value::as_array) {
+        return values[0].clone();
+    }
+    if let Some(values) = schema.get("oneOf").and_then(Value::as_array) {
+        return build_required_fields(&values[0], root, prior, seed);
+    }
+    if let Some(values) = schema.get("anyOf").and_then(Value::as_array) {
+        if prior.is_none()
+            && values
+                .iter()
+                .any(|value| value.get("type") == Some(&Value::String("null".to_owned())))
+        {
+            return Value::Null;
+        }
+        return build_required_fields(&values[0], root, prior, seed);
+    }
+    match schema.get("type").and_then(Value::as_str) {
+        Some("object") => Value::Object(
+            schema["properties"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(key, field)| {
+                    (
+                        key.clone(),
+                        build_required_fields(field, root, prior, &format!("{seed}:{key}")),
+                    )
+                })
+                .collect(),
+        ),
+        Some("array") => Value::Array(Vec::new()),
+        Some("integer") => json!(schema.get("minimum").and_then(Value::as_i64).unwrap_or(0)),
+        Some("boolean") => Value::Bool(true),
+        Some("null") => Value::Null,
+        Some("string") => {
+            let pattern = schema.get("pattern").and_then(Value::as_str).unwrap_or("");
+            Value::String(if pattern.contains("[0-9a-f]{64}") {
+                digest(seed.as_bytes())
+            } else if pattern.contains("slot-") {
+                "slot-00000000".to_owned()
+            } else if pattern.contains("[a-z0-9!#$&") {
+                "application/json".to_owned()
+            } else if pattern.contains("A-Za-z0-9+/") {
+                String::new()
+            } else if pattern.contains("[1-9][0-9]") || pattern.contains("(0|[1-9]") {
+                seeded_u64(seed)
+            } else {
+                "fixture".to_owned()
+            })
         }
         _ => Value::Null,
     }
@@ -331,12 +419,22 @@ fn fix_semantics(value: &mut Value) {
     for key in ["payloadBase64", "payloadBytesBase64"] {
         if object.get(key).and_then(Value::as_str) == Some("")
             && let Some(expected) = classified_encoded_inner_schema_for_offline_parity(object, key)
-                .expect("encoded-field catalog")
+                .ok()
+                .flatten()
             && let Some(root) = catalog()["schemas"]
                 .get(&expected)
                 .map(|entry| &entry["schema"])
         {
             let mut inner = sample(root, root, None, &format!("embedded:{key}"));
+            if expected == V3Schema::SingleSignerEnvelope.version() {
+                let selected = object["payloadSchemaVersion"].as_str().unwrap();
+                inner["innerPayloadSchemaVersion"] = Value::String(selected.to_owned());
+                inner["innerPayloadTag"] = object["payloadTag"].clone();
+                inner["signerRole"] = Value::String(single_signer_domain(selected).0.to_owned());
+            } else if expected == V3Schema::DualSignerEnvelope.version() {
+                inner["innerPayloadSchemaVersion"] = object["payloadSchemaVersion"].clone();
+                inner["innerPayloadTag"] = object["payloadTag"].clone();
+            }
             fix_semantics(&mut inner);
             let bytes = canonical(&inner);
             object.insert(key.to_owned(), Value::String(b64(&bytes)));
@@ -441,13 +539,15 @@ fn fix_semantics(value: &mut Value) {
 struct TempRoot(PathBuf);
 impl TempRoot {
     fn new() -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "aimock-v3-corpus-{}-{}",
+            "aimock-v3-corpus-{}-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir(&path).expect("temp root");
         Self(path)
@@ -461,15 +561,7 @@ impl Drop for TempRoot {
 fn open(path: &Path, id: &str) -> NativeStoreJournal {
     let directory = VerifiedStoreDirectory::open(path.parent().expect("journal parent"))
         .expect("secure Store directory");
-    directory
-        .open_journal(
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .expect("journal entry"),
-            id,
-        )
-        .expect("secure Store journal")
-        .0
+    directory.open_journal(id).expect("secure Store journal").0
 }
 #[cfg(unix)]
 fn metadata(meta: &std::fs::Metadata) -> Value {
@@ -477,6 +569,9 @@ fn metadata(meta: &std::fs::Metadata) -> Value {
 }
 fn bytes_value(bytes: &[u8], schema: &str, tag: &str) -> Value {
     json!({"schemaVersion":schema,"tag":tag,"bytesBase64":b64(bytes),"byteLength":bytes.len().to_string(),"sha256":digest(bytes)})
+}
+fn declared_bytes_value(bytes: &[u8], declared_schema: &str) -> Value {
+    json!({"schemaVersion":"chaos.aimock-production-actual-schema-bytes/v1","tag":"ProductionActualSchemaBytes","declaredSchemaVersion":declared_schema,"bytesBase64":b64(bytes),"byteLength":bytes.len().to_string(),"sha256":digest(bytes)})
 }
 fn is_receipt(object: &Map<String, Value>) -> bool {
     [
@@ -639,7 +734,14 @@ fn normalize_encoded_child(
             Value::String(b64(&canonical(&normalized)))
         }
         Ok(None) => child.clone(),
-        Err(error) => panic!("encoded normalization classification failed: {error}"),
+        Err(error) => panic!(
+            "encoded normalization classification failed for {}.{}: {error}",
+            object
+                .get("schemaVersion")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown"),
+            field
+        ),
     }
 }
 fn refresh_encoded_joins(object: &mut Map<String, Value>) {
@@ -824,6 +926,34 @@ fn deterministic_key_material(role: &str) -> (SigningKey, String, String) {
     let mut spki = hex::decode("302a300506032b6570032100").unwrap();
     spki.extend_from_slice(&key.verifying_key().to_bytes());
     (key, format!("deterministic-{role}"), digest(&spki))
+}
+fn deterministic_supplied_keys() -> SuppliedPublicKeyVector {
+    let mut items = [
+        "admission-signer",
+        "authority-sidecar",
+        "controller",
+        "host-witness",
+        "runner",
+    ]
+    .into_iter()
+    .map(|role| {
+        let (signing, key_id, spki) = deterministic_key_material(role);
+        SuppliedPublicKey {
+            schema_version: "chaos.offline.aimock-supplied-public-key/v1".to_owned(),
+            tag: "SuppliedPublicKey".to_owned(),
+            role: role.to_owned(),
+            key_id,
+            spki_sha256: spki,
+            public_key_base64: b64(&signing.verifying_key().to_bytes()),
+        }
+    })
+    .collect::<Vec<_>>();
+    items.sort_by(|a, b| (&a.role, &a.key_id).cmp(&(&b.role, &b.key_id)));
+    SuppliedPublicKeyVector {
+        schema_version: "chaos.offline.aimock-supplied-public-keys/v1".to_owned(),
+        tag: "SuppliedPublicKeyVector".to_owned(),
+        items,
+    }
 }
 fn domain_signature(role: &str, domain: &str, payload: &[u8]) -> (String, String, String) {
     let (key, key_id, spki) = deterministic_key_material(role);
@@ -1500,11 +1630,65 @@ fn bind_transaction_receipt_roles(
             value["committedT1Receipt"] = receipt.clone();
         }
     }
-    if schema == V3Schema::AttestationStored {
-        if let Some(receipt) = priors.get(COMMAND_JOURNAL_ID) {
-            value["commandCommittedT2Receipt"] = receipt.clone();
+    if schema == V3Schema::AttestationStored
+        && let Some(receipt) = priors.get(COMMAND_JOURNAL_ID)
+    {
+        value["commandCommittedT2Receipt"] = receipt.clone();
+    }
+}
+fn bind_journal_heads_to_receipts(value: &mut Value, priors: &BTreeMap<&'static str, Value>) {
+    if let Some(items) = value.as_array_mut() {
+        for item in items {
+            bind_journal_heads_to_receipts(item, priors);
+        }
+        return;
+    }
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    if object.get("tag").and_then(Value::as_str) == Some("JournalHeadBinding") {
+        let journal = object["journalId"].as_str().unwrap();
+        if let Some(receipt) = priors.get(journal) {
+            for field in [
+                "journalId",
+                "fileIdentity",
+                "sequence",
+                "endOffset",
+                "headDigest",
+            ] {
+                object[field] = receipt[field].clone();
+            }
+        } else {
+            object["sequence"] = Value::String("0".to_owned());
+            object["endOffset"] = Value::String("0".to_owned());
+            object["headDigest"] = Value::String(ZERO_SHA256.to_owned());
+        }
+        return;
+    }
+    for child in object.values_mut() {
+        bind_journal_heads_to_receipts(child, priors);
+    }
+    let fields = object
+        .keys()
+        .filter(|field| field.ends_with("Base64"))
+        .cloned()
+        .collect::<Vec<_>>();
+    for field in fields {
+        if matches!(
+            classified_encoded_inner_schema_for_offline_parity(object, &field),
+            Ok(Some(_))
+        ) {
+            let Some(encoded) = object[&field].as_str() else {
+                continue;
+            };
+            if let Ok(mut inner) = serde_json::from_slice::<Value>(&BASE64.decode(encoded).unwrap())
+            {
+                bind_journal_heads_to_receipts(&mut inner, priors);
+                object.insert(field, Value::String(b64(&canonical(&inner))));
+            }
         }
     }
+    refresh_encoded_joins(object);
 }
 fn bind_real_journal_heads(value: &mut Value, identities: &BTreeMap<String, (String, String)>) {
     if let Some(items) = value.as_array_mut() {
@@ -1562,6 +1746,79 @@ fn copy_matching_fields(source: &Value, target: &mut Value) {
         }
     }
 }
+fn collect_schema_branch_definitions(
+    value: &Value,
+    path: &str,
+    out: &mut Vec<(String, String, bool)>,
+) {
+    if let Some(object) = value.as_object() {
+        if let Some(values) = object.get("enum").and_then(Value::as_array) {
+            for value in values {
+                let literal = value.as_str().map(str::to_owned).unwrap_or_else(|| {
+                    canonical(value)
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect()
+                });
+                let pointer = format!("{path}/enum/{literal}");
+                out.push((
+                    format!("branch-{}", digest(pointer.as_bytes())),
+                    pointer,
+                    false,
+                ));
+            }
+        }
+        for keyword in ["oneOf", "anyOf"] {
+            if let Some(arms) = object.get(keyword).and_then(Value::as_array) {
+                for (index, arm) in arms.iter().enumerate() {
+                    let pointer = format!("{path}/{keyword}/{index}");
+                    out.push((
+                        format!("branch-{}", digest(pointer.as_bytes())),
+                        pointer.clone(),
+                        arm.get("type").and_then(Value::as_str) == Some("null"),
+                    ));
+                    collect_schema_branch_definitions(arm, &pointer, out);
+                }
+            }
+        }
+        for (key, child) in object {
+            if key != "oneOf" && key != "anyOf" {
+                collect_schema_branch_definitions(child, &format!("{path}/{key}"), out);
+            }
+        }
+    } else if let Some(items) = value.as_array() {
+        for (index, item) in items.iter().enumerate() {
+            collect_schema_branch_definitions(item, &format!("{path}/{index}"), out);
+        }
+    }
+}
+fn fixed_coverage_identity(value: &Value, fallback: &str) -> (String, String) {
+    let object = value.as_object().unwrap();
+    let schema = object
+        .get("targetSchemaVersion")
+        .or_else(|| object.get("schemaVersion"))
+        .and_then(Value::as_str)
+        .unwrap_or("chaos.test-only.aimock-fixed-corpus-input/v1")
+        .to_owned();
+    let arm = object
+        .get("armIdentifier")
+        .or_else(|| object.get("tag"))
+        .or_else(|| object.get("kind"))
+        .or_else(|| object.get("cause"))
+        .or_else(|| object.get("operation"))
+        .or_else(|| object.get("recordKind"))
+        .or_else(|| object.get("eventKind"))
+        .or_else(|| object.get("messageKind"))
+        .and_then(Value::as_str)
+        .unwrap_or(fallback)
+        .replace(
+            |character: char| {
+                !character.is_ascii_alphanumeric() && !matches!(character, '.' | '_' | ':' | '-')
+            },
+            "-",
+        );
+    (schema, arm)
+}
 fn prepare_fixed_schema_sample(schema: V3Schema, value: &mut Value) {
     if schema == V3Schema::SingleSignerEnvelope {
         value["innerPayloadSchemaVersion"] =
@@ -1576,6 +1833,303 @@ fn prepare_fixed_schema_sample(schema: V3Schema, value: &mut Value) {
         value["hostWitnessSignerRole"] = Value::String("host-witness".to_owned());
     }
 }
+fn build_explicit_persisted_payload(
+    schema: V3Schema,
+    variant: &str,
+    root: &Value,
+    prior: Option<&Value>,
+) -> Value {
+    match schema {
+        V3Schema::CommandRejected
+        | V3Schema::CommandPreparationAbandoned
+        | V3Schema::CommandPrepared
+        | V3Schema::CommandCommitted
+        | V3Schema::AttestationStored
+        | V3Schema::Matched
+        | V3Schema::HandlerEntered
+        | V3Schema::Held
+        | V3Schema::HandlerClosed
+        | V3Schema::Abandoned
+        | V3Schema::EpisodeBoundary
+        | V3Schema::IngressAuditReference
+        | V3Schema::IngressEpisodeReference
+        | V3Schema::RecoveryPlan
+        | V3Schema::RepairIntent
+        | V3Schema::RepairCompletion
+        | V3Schema::RecoveryInventory => {}
+        _ => panic!(
+            "schema has no explicit persisted payload builder: {}",
+            schema.version()
+        ),
+    }
+    let mut value = build_required_fields(root, root, prior, variant);
+    fn bind_variant(value: &mut Value, variant: &str) {
+        if let Some(items) = value.as_array_mut() {
+            for item in items {
+                bind_variant(item, variant);
+            }
+            return;
+        }
+        let Some(object) = value.as_object_mut() else {
+            return;
+        };
+        if variant.starts_with("episode-1-") {
+            if object.contains_key("episode") {
+                object["episode"] = json!(1);
+            }
+            if object.contains_key("actionId") {
+                object["actionId"] = Value::String("explicit-episode-1-action".to_owned());
+            }
+        }
+        for child in object.values_mut() {
+            bind_variant(child, variant);
+        }
+    }
+    bind_variant(&mut value, variant);
+    value
+}
+fn build_explicit_authority_record(
+    spec: AuthorityRecordSpec,
+    priors: &BTreeMap<&'static str, Value>,
+    catalog: &Value,
+    journal_identities: &BTreeMap<String, (String, String)>,
+    root: &Path,
+    filesystem_identities: &mut BTreeMap<String, (PathBuf, bool)>,
+) -> Value {
+    let prior = priors.get(AUTHORITY_JOURNAL_ID);
+    let inner_root = &catalog["schemas"][spec.inner_schema.version()]["schema"];
+    let mut inner =
+        build_required_fields(inner_root, inner_root, prior, spec.inner_schema.version());
+    fix_semantics(&mut inner);
+    replace_unbacked_receipts(&mut inner, journal_identities, prior);
+    materialize_filesystem_identities(&mut inner, root, filesystem_identities);
+    bind_journal_heads_to_receipts(&mut inner, priors);
+    bind_real_journal_heads(&mut inner, journal_identities);
+    recompute_normalized_digests(&mut inner);
+    let inner_bytes = canonical(&inner);
+    parse_v3_artifact_for_parity(&inner_bytes, spec.inner_schema)
+        .unwrap_or_else(|error| panic!("{} explicit lifecycle payload: {error}", spec.record_kind));
+    let supplied = deterministic_supplied_keys();
+    let encoded = match spec.encoding {
+        "CanonicalPayload" => inner_bytes,
+        "SingleSignerEnvelope" => {
+            let envelope_root =
+                &catalog["schemas"][V3Schema::SingleSignerEnvelope.version()]["schema"];
+            let mut envelope =
+                build_required_fields(envelope_root, envelope_root, prior, spec.record_kind);
+            envelope["innerPayloadSchemaVersion"] =
+                Value::String(spec.inner_schema.version().to_owned());
+            envelope["innerPayloadTag"] = Value::String(spec.inner_tag.to_owned());
+            envelope["signerRole"] = Value::String(spec.signer_role.unwrap().to_owned());
+            envelope["payloadBase64"] = Value::String(b64(&inner_bytes));
+            envelope["payloadSha256"] = Value::String(digest(&inner_bytes));
+            recompute_normalized_digests(&mut envelope);
+            let bytes = canonical(&envelope);
+            let (role, domain) = single_signer_domain(spec.inner_schema.version());
+            verify_single_signer_envelope_against_supplied_keys(
+                &bytes,
+                spec.inner_schema,
+                spec.inner_tag,
+                role,
+                domain,
+                &supplied,
+            )
+            .expect("explicit lifecycle single signature");
+            let mut wrong_role = envelope.clone();
+            wrong_role["signerRole"] = Value::String("wrong-role".to_owned());
+            assert!(
+                verify_single_signer_envelope_against_supplied_keys(
+                    &canonical(&wrong_role),
+                    spec.inner_schema,
+                    spec.inner_tag,
+                    role,
+                    domain,
+                    &supplied
+                )
+                .is_err()
+            );
+            let mut wrong_spki = envelope.clone();
+            wrong_spki["signerSpkiSha256"] = Value::String(digest(b"wrong-spki"));
+            assert!(
+                verify_single_signer_envelope_against_supplied_keys(
+                    &canonical(&wrong_spki),
+                    spec.inner_schema,
+                    spec.inner_tag,
+                    role,
+                    domain,
+                    &supplied
+                )
+                .is_err()
+            );
+            let mut wrong_preimage = envelope.clone();
+            let mut drift = inner.clone();
+            if let Some(campaign) = drift.get("campaignId").and_then(Value::as_str) {
+                drift["campaignId"] = Value::String(format!("{campaign}-drift"));
+            }
+            let drift_bytes = canonical(&drift);
+            wrong_preimage["payloadBase64"] = Value::String(b64(&drift_bytes));
+            wrong_preimage["payloadSha256"] = Value::String(digest(&drift_bytes));
+            assert!(
+                verify_single_signer_envelope_against_supplied_keys(
+                    &canonical(&wrong_preimage),
+                    spec.inner_schema,
+                    spec.inner_tag,
+                    role,
+                    domain,
+                    &supplied
+                )
+                .is_err()
+            );
+            bytes
+        }
+        "DualSignerEnvelope" => {
+            let envelope_root =
+                &catalog["schemas"][V3Schema::DualSignerEnvelope.version()]["schema"];
+            let mut envelope =
+                build_required_fields(envelope_root, envelope_root, prior, spec.record_kind);
+            envelope["innerPayloadSchemaVersion"] =
+                Value::String(spec.inner_schema.version().to_owned());
+            envelope["innerPayloadTag"] = Value::String(spec.inner_tag.to_owned());
+            envelope["payloadBase64"] = Value::String(b64(&inner_bytes));
+            envelope["payloadSha256"] = Value::String(digest(&inner_bytes));
+            recompute_normalized_digests(&mut envelope);
+            let bytes = canonical(&envelope);
+            verify_dual_signer_envelope_against_supplied_keys(
+                &bytes,
+                spec.inner_schema,
+                spec.inner_tag,
+                dual_signer_domain(spec.inner_schema.version()),
+                &supplied,
+            )
+            .expect("explicit lifecycle dual signatures");
+            let domain = dual_signer_domain(spec.inner_schema.version());
+            let mut wrong_spki = envelope.clone();
+            wrong_spki["runnerSpkiSha256"] = Value::String(digest(b"wrong-runner-spki"));
+            assert!(
+                verify_dual_signer_envelope_against_supplied_keys(
+                    &canonical(&wrong_spki),
+                    spec.inner_schema,
+                    spec.inner_tag,
+                    domain,
+                    &supplied
+                )
+                .is_err()
+            );
+            let mut wrong_preimage = envelope.clone();
+            let mut drift = inner.clone();
+            if let Some(campaign) = drift.get("campaignId").and_then(Value::as_str) {
+                drift["campaignId"] = Value::String(format!("{campaign}-drift"));
+            }
+            let drift_bytes = canonical(&drift);
+            wrong_preimage["payloadBase64"] = Value::String(b64(&drift_bytes));
+            wrong_preimage["payloadSha256"] = Value::String(digest(&drift_bytes));
+            assert!(
+                verify_dual_signer_envelope_against_supplied_keys(
+                    &canonical(&wrong_preimage),
+                    spec.inner_schema,
+                    spec.inner_tag,
+                    domain,
+                    &supplied
+                )
+                .is_err()
+            );
+            bytes
+        }
+        _ => unreachable!(),
+    };
+    let record_root = &catalog["schemas"][V3Schema::AuthorityRecord.version()]["schema"];
+    let mut record = build_required_fields(record_root, record_root, prior, spec.record_kind);
+    record["recordKind"] = Value::String(spec.record_kind.to_owned());
+    record["payloadEncoding"] = Value::String(spec.encoding.to_owned());
+    record["payloadSchemaVersion"] = Value::String(spec.inner_schema.version().to_owned());
+    record["payloadTag"] = Value::String(spec.inner_tag.to_owned());
+    record["payloadBytesBase64"] = Value::String(b64(&encoded));
+    record["payloadByteLength"] = Value::String(encoded.len().to_string());
+    record["payloadSha256"] = Value::String(digest(&encoded));
+    record["priorAuthorityReceipt"] = prior.cloned().unwrap_or(Value::Null);
+    recompute_normalized_digests(&mut record);
+    record
+}
+#[derive(Clone, Copy)]
+struct AuthorityRecordSpec {
+    record_kind: &'static str,
+    encoding: &'static str,
+    inner_schema: V3Schema,
+    inner_tag: &'static str,
+    signer_role: Option<&'static str>,
+}
+const AUTHORITY_RECORD_SPECS: [AuthorityRecordSpec; 10] = [
+    AuthorityRecordSpec {
+        record_kind: "NoPriorEnrollment",
+        encoding: "DualSignerEnvelope",
+        inner_schema: V3Schema::NoPriorEnrollment,
+        inner_tag: "NoPriorEnrollment",
+        signer_role: None,
+    },
+    AuthorityRecordSpec {
+        record_kind: "ReceiverEnrollment",
+        encoding: "SingleSignerEnvelope",
+        inner_schema: V3Schema::ReceiverEnrollment,
+        inner_tag: "ReceiverEnrollment",
+        signer_role: Some("host-witness"),
+    },
+    AuthorityRecordSpec {
+        record_kind: "StoreReplayHeadReceipt",
+        encoding: "SingleSignerEnvelope",
+        inner_schema: V3Schema::StoreReplayHeadReceipt,
+        inner_tag: "StoreReplayHeadReceipt",
+        signer_role: Some("authority-sidecar"),
+    },
+    AuthorityRecordSpec {
+        record_kind: "VolumeEnrollmentHeadAcknowledged",
+        encoding: "SingleSignerEnvelope",
+        inner_schema: V3Schema::VolumeEnrollmentHead,
+        inner_tag: "VolumeEnrollmentHead",
+        signer_role: Some("runner"),
+    },
+    AuthorityRecordSpec {
+        record_kind: "ProcessActivation",
+        encoding: "SingleSignerEnvelope",
+        inner_schema: V3Schema::ProcessActivation,
+        inner_tag: "ProcessActivation",
+        signer_role: Some("host-witness"),
+    },
+    AuthorityRecordSpec {
+        record_kind: "FreshnessHead",
+        encoding: "SingleSignerEnvelope",
+        inner_schema: V3Schema::FreshnessHead,
+        inner_tag: "FreshnessHead",
+        signer_role: Some("host-witness"),
+    },
+    AuthorityRecordSpec {
+        record_kind: "SafePrefixRecoveryCompleted",
+        encoding: "CanonicalPayload",
+        inner_schema: V3Schema::SafePrefixRecoveryCompleted,
+        inner_tag: "SafePrefixRecoveryCompleted",
+        signer_role: None,
+    },
+    AuthorityRecordSpec {
+        record_kind: "AuthorityReadiness",
+        encoding: "SingleSignerEnvelope",
+        inner_schema: V3Schema::AuthorityReadiness,
+        inner_tag: "AuthorityReadiness",
+        signer_role: Some("authority-sidecar"),
+    },
+    AuthorityRecordSpec {
+        record_kind: "Revocation",
+        encoding: "DualSignerEnvelope",
+        inner_schema: V3Schema::Revocation,
+        inner_tag: "Revocation",
+        signer_role: None,
+    },
+    AuthorityRecordSpec {
+        record_kind: "ReceiverSuperseded",
+        encoding: "DualSignerEnvelope",
+        inner_schema: V3Schema::ReceiverSupersession,
+        inner_tag: "ReceiverSupersession",
+        signer_role: None,
+    },
+];
 fn persisted_journal(schema: V3Schema) -> Option<&'static str> {
     if matches!(
         schema,
@@ -1609,25 +2163,9 @@ fn persisted_journal(schema: V3Schema) -> Option<&'static str> {
             | V3Schema::Aborted
             | V3Schema::Abandoned
             | V3Schema::DeliveryAmbiguous
-            | V3Schema::ClientDeathAttested
-            | V3Schema::ClientReplacementEligibility
     ) {
         Some(EPISODE_JOURNAL_ID)
-    } else if matches!(
-        schema,
-        V3Schema::ReceiverEnrollment
-            | V3Schema::ProcessActivation
-            | V3Schema::FreshnessHead
-            | V3Schema::VolumeEnrollmentHead
-            | V3Schema::StoreReplayHeadReceipt
-            | V3Schema::StoreReplayHeadAttestation
-            | V3Schema::ReceiverSupersession
-            | V3Schema::Revocation
-            | V3Schema::NoPriorEnrollment
-            | V3Schema::AuthorityReadiness
-            | V3Schema::AuthorityRecord
-            | V3Schema::SafePrefixRecoveryCompleted
-    ) {
+    } else if schema == V3Schema::AuthorityRecord {
         Some(AUTHORITY_JOURNAL_ID)
     } else {
         None
@@ -1669,22 +2207,43 @@ fn generate() -> Value {
         })
         .collect();
     all_versions.sort_by_key(|schema| schema.version());
-    let mut versions: Vec<V3Schema> = all_versions
+    let mut steps = AUTHORITY_RECORD_SPECS
         .iter()
-        .copied()
-        .filter(|schema| persisted_journal(*schema).is_some())
-        .collect();
-    versions.sort_by_key(|schema| {
-        let phase = match schema {
-            V3Schema::NoPriorEnrollment | V3Schema::Matched | V3Schema::CommandRejected => 0,
-            V3Schema::CommandPrepared => 10,
-            V3Schema::CommandApplied => 11,
-            V3Schema::CommandCommitted => 12,
-            V3Schema::AttestationStored => 13,
-            _ => 1,
-        };
-        (phase, schema.version())
-    });
+        .enumerate()
+        .map(|(index, spec)| (V3Schema::AuthorityRecord, Some(index), spec.record_kind))
+        .collect::<Vec<_>>();
+    steps.extend([
+        (V3Schema::CommandRejected, None, "audit-rejection"),
+        (
+            V3Schema::CommandPreparationAbandoned,
+            None,
+            "audit-preparation-abandoned",
+        ),
+        (V3Schema::CommandPrepared, None, "transaction-p0"),
+        (V3Schema::CommandApplied, None, "transaction-t1-arm"),
+        (V3Schema::CommandCommitted, None, "transaction-t2"),
+        (V3Schema::AttestationStored, None, "transaction-t3"),
+        (V3Schema::Matched, None, "episode-1-matched"),
+        (V3Schema::HandlerEntered, None, "episode-1-handler-entered"),
+        (V3Schema::Held, None, "episode-1-held"),
+        (V3Schema::HandlerClosed, None, "episode-1-handler-closed"),
+        (V3Schema::Abandoned, None, "episode-1-abandoned"),
+        (V3Schema::EpisodeBoundary, None, "episode-1-boundary"),
+        (
+            V3Schema::IngressAuditReference,
+            None,
+            "audit-ingress-reference",
+        ),
+        (
+            V3Schema::IngressEpisodeReference,
+            None,
+            "audit-ingress-episode-reference",
+        ),
+        (V3Schema::RecoveryPlan, None, "recovery-plan"),
+        (V3Schema::RepairIntent, None, "recovery-intent"),
+        (V3Schema::RepairCompletion, None, "recovery-completion"),
+        (V3Schema::RecoveryInventory, None, "recovery-inventory"),
+    ]);
     let mut priors: BTreeMap<&'static str, Value> = BTreeMap::new();
     let mut filesystem_identities: BTreeMap<String, (PathBuf, bool)> = BTreeMap::new();
     let mut entries = Vec::new();
@@ -1693,15 +2252,26 @@ fn generate() -> Value {
         Option<Value>,
         Option<Value>,
     ) = (None, None, None);
-    for (ordinal, schema) in (1u64..).zip(versions) {
+    let (
+        mut recovery_plan_payload,
+        mut recovery_plan_receipt,
+        mut repair_intent_payload,
+        mut repair_intent_receipt,
+    ): (Option<Value>, Option<Value>, Option<Value>, Option<Value>) = (None, None, None, None);
+    for (ordinal, (schema, authority_index, variant)) in (1u64..).zip(steps) {
         let journal_id = persisted_journal(schema).expect("persisted schema journal");
         let schema_root = &catalog["schemas"][schema.version()]["schema"];
-        let sample_prior = if schema == V3Schema::Matched {
-            priors.get(AUDIT_JOURNAL_ID)
-        } else {
-            priors.get(journal_id)
-        };
-        let mut payload_value = if schema == V3Schema::CommandApplied {
+        let sample_prior = priors.get(journal_id);
+        let mut payload_value = if let Some(index) = authority_index {
+            build_explicit_authority_record(
+                AUTHORITY_RECORD_SPECS[index],
+                &priors,
+                catalog,
+                &journal_identities,
+                &root.0,
+                &mut filesystem_identities,
+            )
+        } else if schema == V3Schema::CommandApplied {
             let prepared = prepared_payload.as_ref().expect("P0 precedes T1");
             serde_json::from_slice(
                 &BASE64
@@ -1710,8 +2280,54 @@ fn generate() -> Value {
             )
             .expect("planned T1 payload")
         } else {
-            sample(schema_root, schema_root, sample_prior, schema.version())
+            build_explicit_persisted_payload(schema, variant, schema_root, sample_prior)
         };
+        if schema == V3Schema::RecoveryPlan {
+            let element_root = &schema_root["$defs"]["RecoveryPlanElement"];
+            let mut element =
+                build_required_fields(element_root, schema_root, None, "explicit-recovery-element");
+            fix_semantics(&mut element);
+            payload_value["orderedIntents"] = Value::Array(vec![element]);
+        } else if schema == V3Schema::RepairIntent {
+            let plan = recovery_plan_payload
+                .as_ref()
+                .expect("recovery plan precedes intent");
+            let element = &plan["orderedIntents"][0];
+            payload_value["planId"] = plan["planId"].clone();
+            payload_value["recoveryPlanReceipt"] =
+                recovery_plan_receipt.clone().expect("plan receipt");
+            for field in [
+                "repairId",
+                "kind",
+                "targetIdentity",
+                "expectedPriorReceipt",
+                "plannedDependency",
+                "expectedHead",
+                "observedTargetBytesSha256",
+                "intendedLegalDisposition",
+            ] {
+                payload_value[field] = element[field].clone();
+            }
+            payload_value["resolvedDependency"] = Value::Null;
+            payload_value["operationParameters"]["kind"] = element["kind"].clone();
+            payload_value["operationParameters"]["targetIdentity"] =
+                element["targetIdentity"].clone();
+            payload_value["operationParameters"]["intendedLegalDisposition"] =
+                element["intendedLegalDisposition"].clone();
+        } else if schema == V3Schema::RepairCompletion {
+            let plan = recovery_plan_payload
+                .as_ref()
+                .expect("plan precedes completion");
+            let intent = repair_intent_payload
+                .as_ref()
+                .expect("intent precedes completion");
+            payload_value["planId"] = plan["planId"].clone();
+            payload_value["recoveryPlanReceipt"] =
+                recovery_plan_receipt.clone().expect("plan receipt");
+            payload_value["repairId"] = intent["repairId"].clone();
+            payload_value["repairIntentReceipt"] =
+                repair_intent_receipt.clone().expect("intent receipt");
+        }
         if schema == V3Schema::CommandCommitted {
             copy_matching_fields(
                 prepared_payload.as_ref().expect("P0 precedes T2"),
@@ -1727,7 +2343,7 @@ fn generate() -> Value {
                 &mut payload_value,
             );
         }
-        if schema != V3Schema::CommandApplied {
+        if authority_index.is_none() && schema != V3Schema::CommandApplied {
             fix_semantics(&mut payload_value);
             replace_unbacked_receipts(&mut payload_value, &journal_identities, sample_prior);
             bind_transaction_receipt_roles(&mut payload_value, schema, &priors);
@@ -1746,7 +2362,7 @@ fn generate() -> Value {
             if schema == V3Schema::CommandPrepared {
                 let bundle_root = &catalog["schemas"][V3Schema::CommandBundle.version()]["schema"];
                 let mut bundle_value =
-                    sample(bundle_root, bundle_root, None, "real-command-bundle");
+                    build_required_fields(bundle_root, bundle_root, None, "real-command-bundle");
                 fix_semantics(&mut bundle_value);
                 recompute_normalized_digests(&mut bundle_value);
                 let bundle = canonical(&bundle_value);
@@ -1784,9 +2400,7 @@ fn generate() -> Value {
         let after = std::fs::metadata(&path).unwrap();
         drop(journal);
         let directory = VerifiedStoreDirectory::open(path.parent().unwrap()).unwrap();
-        let (reopened_journal, replayed) = directory
-            .open_journal(path.file_name().unwrap().to_str().unwrap(), journal_id)
-            .unwrap();
+        let (reopened_journal, replayed) = directory.open_journal(journal_id).unwrap();
         assert_eq!(
             replayed.last().unwrap().frame_digest(),
             receipt.frame_digest()
@@ -1796,11 +2410,53 @@ fn generate() -> Value {
         let start = receipt.start_offset().parse::<usize>().unwrap();
         let end = receipt.end_offset().parse::<usize>().unwrap();
         let frame = &all[start..end];
-        entries.push(json!({"schemaVersion":"chaos.aimock-production-actual-chain-entry/v1","tag":"ProductionActualChainEntry","appendOrdinal":ordinal.to_string(),"journalId":journal_id,"payloadSchemaVersion":schema.version(),"frameSchemaVersion":"chaos.native-store-frame/v3","payloadBytes":bytes_value(&payload,"chaos.aimock-recovery-nested/v1","CanonicalBytes"),"framedBytes":bytes_value(frame,"chaos.aimock-recovery-nested/v1","CanonicalBytes"),"preview":preview,"receipt":receipt.to_embedded_value(),"descriptorFstatBefore":metadata(&before),"descriptorFstatAfter":metadata(&after),"reopenedFstat":metadata(&reopened)}));
+        entries.push(json!({"schemaVersion":"chaos.aimock-production-actual-chain-entry/v1","tag":"ProductionActualChainEntry","appendOrdinal":ordinal.to_string(),"journalId":journal_id,"payloadSchemaVersion":schema.version(),"frameSchemaVersion":"chaos.native-store-frame/v3","payloadBytes":declared_bytes_value(&payload,schema.version()),"framedBytes":declared_bytes_value(frame,"chaos.native-store-frame/v3"),"preview":preview,"receipt":receipt.to_embedded_value(),"descriptorFstatBefore":metadata(&before),"descriptorFstatAfter":metadata(&after),"reopenedFstat":metadata(&reopened)}));
         journals.insert(journal_id.to_owned(), (path, reopened_journal));
-        priors.insert(journal_id, receipt.to_embedded_value());
+        let embedded_receipt = receipt.to_embedded_value();
+        if schema == V3Schema::RecoveryPlan {
+            recovery_plan_payload = Some(payload_value.clone());
+            recovery_plan_receipt = Some(embedded_receipt.clone());
+        } else if schema == V3Schema::RepairIntent {
+            repair_intent_payload = Some(payload_value.clone());
+            repair_intent_receipt = Some(embedded_receipt.clone());
+        }
+        priors.insert(journal_id, embedded_receipt);
     }
     let actual = json!({"schemaVersion":"chaos.aimock-production-actual-store-corpus/v1","tag":"ProductionActualStoreCorpus","chain":entries});
+    parse_v3_artifact_for_parity(&canonical(&actual), V3Schema::ProductionActualStoreCorpus)
+        .expect("production actual corpus strict schema");
+    let authority_entries = actual["chain"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["journalId"] == AUTHORITY_JOURNAL_ID)
+        .collect::<Vec<_>>();
+    assert_eq!(authority_entries.len(), AUTHORITY_RECORD_SPECS.len());
+    for (index, (entry, spec)) in authority_entries
+        .iter()
+        .zip(AUTHORITY_RECORD_SPECS)
+        .enumerate()
+    {
+        assert_eq!(
+            entry["payloadSchemaVersion"],
+            V3Schema::AuthorityRecord.version()
+        );
+        let bytes = BASE64
+            .decode(entry["payloadBytes"]["bytesBase64"].as_str().unwrap())
+            .unwrap();
+        let record: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(record["recordKind"], spec.record_kind);
+        assert_eq!(record["payloadSchemaVersion"], spec.inner_schema.version());
+        assert_eq!(record["payloadTag"], spec.inner_tag);
+        if index == 0 {
+            assert!(record["priorAuthorityReceipt"].is_null());
+        } else {
+            assert_eq!(
+                record["priorAuthorityReceipt"],
+                authority_entries[index - 1]["receipt"]
+            );
+        }
+    }
     let find_entry = |schema: &str| {
         actual["chain"]
             .as_array()
@@ -1866,6 +2522,12 @@ fn generate() -> Value {
         &keys,
     )
     .unwrap_or_else(|error|panic!("real P0/T1/T2/T3 command family cross-joins (bundle={},p0={},t1={},record={},attestation={},t2={},t3={}): {error}",bundle.len(),p0_bytes.len(),t1_bytes.len(),record.len(),attestation.len(),t2_bytes.len(),t3_bytes.len()));
+    let actual_schema_versions = actual["chain"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["payloadSchemaVersion"].as_str().unwrap())
+        .collect::<BTreeSet<_>>();
     let mut declared_roles = BTreeMap::new();
     refresh_declared_roles(&filesystem_identities, &mut declared_roles);
     for id in ids {
@@ -1880,7 +2542,7 @@ fn generate() -> Value {
     for schema in all_versions
         .iter()
         .copied()
-        .filter(|schema| persisted_journal(*schema).is_none())
+        .filter(|schema| !actual_schema_versions.contains(schema.version()))
     {
         let root_schema = &catalog["schemas"][schema.version()]["schema"];
         let mut value = sample(
@@ -1898,6 +2560,7 @@ fn generate() -> Value {
         );
         materialize_filesystem_identities(&mut value, &root.0, &mut filesystem_identities);
         fix_semantics(&mut value);
+        bind_journal_heads_to_receipts(&mut value, &priors);
         bind_real_journal_heads(&mut value, &journal_identities);
         refresh_declared_roles(&filesystem_identities, &mut declared_roles);
         collect_roles(&value, &mut tuple_roles, &declared_roles);
@@ -2004,10 +2667,12 @@ fn generate() -> Value {
             );
             materialize_filesystem_identities(&mut value, &root.0, &mut filesystem_identities);
             fix_semantics(&mut value);
+            let input_name = format!("recovery-{name}-{index}");
+            let (normative_schema, arm_identifier) = fixed_coverage_identity(&value, &input_name);
             let mut normalized = normalize(&value, &receipt_map, &tuple_roles, &slots);
             recompute_normalized_digests(&mut normalized);
             let bytes = canonical(&normalized);
-            fixed.push(json!({"schemaVersion":"chaos.test-only.aimock-fixed-corpus-input/v1","tag":"FixedCorpusInput","inputName":format!("recovery-{name}-{index}"),"exactBytes":bytes_value(&bytes,"chaos.test-only.aimock-normalized-canonical-bytes/v1","NormalizedCanonicalBytes")}));
+            fixed.push(json!({"schemaVersion":"chaos.test-only.aimock-fixed-corpus-input/v1","tag":"FixedCorpusInput","inputName":input_name,"normativeSchemaVersion":normative_schema,"armIdentifier":arm_identifier,"exactBytes":bytes_value(&bytes,"chaos.test-only.aimock-normalized-canonical-bytes/v1","NormalizedCanonicalBytes")}));
         }
     }
     let mut add_fixed = |name: String, mut value: Value| {
@@ -2019,15 +2684,18 @@ fn generate() -> Value {
         );
         materialize_filesystem_identities(&mut value, &root.0, &mut filesystem_identities);
         fix_semantics(&mut value);
+        bind_journal_heads_to_receipts(&mut value, &priors);
+        bind_real_journal_heads(&mut value, &journal_identities);
+        let (normative_schema, arm_identifier) = fixed_coverage_identity(&value, &name);
         let mut normalized = normalize(&value, &receipt_map, &tuple_roles, &slots);
         recompute_normalized_digests(&mut normalized);
         let bytes = canonical(&normalized);
-        fixed.push(json!({"schemaVersion":"chaos.test-only.aimock-fixed-corpus-input/v1","tag":"FixedCorpusInput","inputName":name,"exactBytes":bytes_value(&bytes,"chaos.test-only.aimock-normalized-canonical-bytes/v1","NormalizedCanonicalBytes")}));
+        fixed.push(json!({"schemaVersion":"chaos.test-only.aimock-fixed-corpus-input/v1","tag":"FixedCorpusInput","inputName":name,"normativeSchemaVersion":normative_schema,"armIdentifier":arm_identifier,"exactBytes":bytes_value(&bytes,"chaos.test-only.aimock-normalized-canonical-bytes/v1","NormalizedCanonicalBytes")}));
     };
     for schema in all_versions
         .iter()
         .copied()
-        .filter(|schema| persisted_journal(*schema).is_none())
+        .filter(|schema| !actual_schema_versions.contains(schema.version()))
     {
         let root_schema = &catalog["schemas"][schema.version()]["schema"];
         let mut value = sample(
@@ -2062,18 +2730,7 @@ fn generate() -> Value {
     let preimage = signed_control_preimage_v3_for_offline_parity(&envelope, &action_bytes).unwrap();
     envelope["signatureBase64"] = Value::String(b64(&signing_key.sign(&preimage).to_bytes()));
     let envelope_bytes = canonical(&envelope);
-    let supplied = SuppliedPublicKeyVector {
-        schema_version: "chaos.offline.aimock-supplied-public-keys/v1".to_owned(),
-        tag: "SuppliedPublicKeyVector".to_owned(),
-        items: vec![SuppliedPublicKey {
-            schema_version: "chaos.offline.aimock-supplied-public-key/v1".to_owned(),
-            tag: "SuppliedPublicKey".to_owned(),
-            role: "controller".to_owned(),
-            key_id: "deterministic-controller".to_owned(),
-            spki_sha256: digest(&spki),
-            public_key_base64: b64(&public),
-        }],
-    };
+    let supplied = deterministic_supplied_keys();
     verify_signed_control_envelope_v3_against_supplied_keys(
         &envelope_bytes,
         V3Schema::ActionIdentity,
@@ -2191,10 +2848,198 @@ fn generate() -> Value {
             );
         }
     }
+    for (target, arm) in [
+        ("chaos.signed-control-envelope/v3", "signed-192KiB"),
+        ("chaos.aimock-control-request/v3", "control-1MiB"),
+        ("chaos.aimock-command-bundle/v3", "bundle-10MiB"),
+        ("chaos.aimock-command-prepared/v1", "transaction-16MiB"),
+        ("chaos.aimock-authority-record/v1", "lifecycle-1MiB"),
+        ("chaos.aimock-provider-ingress/v1", "provider-6MiB"),
+        ("chaos.aimock-provider-ingress/v1", "raw-body-4MiB"),
+        ("chaos.aimock-command-prepared/v1", "result-1MiB"),
+        ("chaos.aimock-inspect-request/v1", "operation-64KiB"),
+        ("chaos.aimock-lookup-duplicate/v1", "operation-128KiB"),
+        ("chaos.aimock-complete-delivery/v1", "operation-256KiB"),
+        ("chaos.aimock-authority-bootstrap/v1", "bootstrap-16MiB"),
+    ] {
+        for edge in ["boundary", "plus-one"] {
+            let name = format!("cap-{arm}-{edge}");
+            add_fixed(
+                name,
+                json!({"schemaVersion":"chaos.test-only.aimock-mutation-vector/v1","tag":"CorpusMutationVector","targetSchemaVersion":target,"armIdentifier":format!("{arm}-{edge}"),"mutationKind":"CapBoundary","expectedOutcome":if edge=="boundary"{"Accept"}else{"Reject"}}),
+            );
+        }
+    }
+    for (target, arm) in [
+        ("chaos.aimock-authority-record/v1", "authority-sequence-gap"),
+        ("chaos.aimock-runner-event/v1", "runner-sequence-replay"),
+        (
+            "chaos.aimock-recovery-plan/v1",
+            "recovery-forward-dependency",
+        ),
+        ("chaos.aimock-command-committed/v3", "T2-before-T1"),
+        ("chaos.aimock-complete-delivery/v1", "request-id-gap"),
+    ] {
+        add_fixed(
+            format!("order-{arm}"),
+            json!({"schemaVersion":"chaos.test-only.aimock-mutation-vector/v1","tag":"CorpusMutationVector","targetSchemaVersion":target,"armIdentifier":arm,"mutationKind":"OrderingMutation","expectedOutcome":"Reject"}),
+        );
+    }
+    for (target, arm) in [
+        ("chaos.signed-control-envelope/v3", "wrong-role"),
+        ("chaos.signed-control-envelope/v3", "wrong-spki"),
+        ("chaos.signed-control-envelope/v3", "wrong-preimage"),
+        (
+            "chaos.aimock-single-signer-envelope/v1",
+            "single-wrong-role",
+        ),
+        (
+            "chaos.aimock-single-signer-envelope/v1",
+            "single-wrong-domain",
+        ),
+        (
+            "chaos.aimock-dual-signer-envelope/v1",
+            "dual-runner-signature",
+        ),
+        (
+            "chaos.aimock-dual-signer-envelope/v1",
+            "dual-host-signature",
+        ),
+    ] {
+        add_fixed(
+            format!("signature-negative-{arm}"),
+            json!({"schemaVersion":"chaos.test-only.aimock-mutation-vector/v1","tag":"CorpusMutationVector","targetSchemaVersion":target,"armIdentifier":arm,"mutationKind":"SignatureVector","expectedOutcome":"Reject"}),
+        );
+    }
+    for schema in &all_versions {
+        let mut branches = Vec::new();
+        collect_schema_branch_definitions(
+            &catalog["schemas"][schema.version()]["schema"],
+            "",
+            &mut branches,
+        );
+        for (identifier, pointer, is_null) in branches {
+            let prefix = if is_null {
+                "null-branch"
+            } else {
+                "union-branch"
+            };
+            add_fixed(
+                format!(
+                    "{prefix}-{}",
+                    digest(format!("{}:{pointer}", schema.version()).as_bytes())
+                ),
+                json!({"schemaVersion":"chaos.test-only.aimock-mutation-vector/v1","tag":"CorpusMutationVector","targetSchemaVersion":schema.version(),"armIdentifier":identifier,"jsonPointer":pointer,"mutationKind":if is_null{"NullArm"}else{"UnionArm"},"expectedOutcome":"Covered"}),
+            );
+        }
+    }
     fixed.sort_by_key(|entry| entry["inputName"].as_str().unwrap().as_bytes().to_vec());
     let fixed_digest = digest(&canonical(&Value::Array(fixed.clone())));
-    let mut coverage_manifest=all_versions.iter().map(|schema|{let safe=schema.version().replace("chaos.","").replace('/',"-");let(storage,vector)=if persisted_journal(*schema).is_some(){("RealChain",format!("real-{safe}"))}else{("FixedInput",format!("schema-{safe}"))};json!({"schemaVersion":"chaos.test-only.aimock-corpus-coverage-entry/v1","tag":"CorpusCoverageEntry","coveredSchemaVersion":schema.version(),"vectorName":vector,"storage":storage,"coverageClass":"Schema"})}).collect::<Vec<_>>();
-    coverage_manifest.extend(fixed.iter().filter_map(|entry|{let name=entry["inputName"].as_str().unwrap();if name.starts_with("schema-"){return None;}let bytes=BASE64.decode(entry["exactBytes"]["bytesBase64"].as_str().unwrap()).unwrap();let text=String::from_utf8_lossy(&bytes);let class=if name.starts_with("real-signature-"){"SignatureVector"}else if name.starts_with("terminal-"){"CauseArm"}else if name.starts_with("death-attempt-0-"){"NullArm"}else if name.starts_with("operation-result-")&&text.contains("OperationError"){"ErrorArm"}else{"UnionArm"};Some(json!({"schemaVersion":"chaos.test-only.aimock-corpus-coverage-entry/v1","tag":"CorpusCoverageEntry","coveredSchemaVersion":"chaos.test-only.aimock-fixed-corpus-input/v1","vectorName":name,"storage":"FixedInput","coverageClass":class}))}));
+    let mut coverage_manifest = Vec::new();
+    for entry in &normalized_chain {
+        let ordinal = entry["appendOrdinal"].as_str().unwrap();
+        let bytes = BASE64
+            .decode(
+                entry["normalizedPayloadBytes"]["bytesBase64"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        let (_, arm) =
+            fixed_coverage_identity(&value, entry["payloadSchemaVersion"].as_str().unwrap());
+        coverage_manifest.push(json!({"schemaVersion":"chaos.test-only.aimock-corpus-coverage-entry/v1","tag":"CorpusCoverageEntry","normativeSchemaVersion":entry["payloadSchemaVersion"],"armIdentifier":arm,"vectorName":format!("real-append-{ordinal}"),"storage":"RealChain","appendOrdinal":ordinal,"fixedInputIndex":null,"vectorSha256":entry["normalizedPayloadBytes"]["sha256"],"coverageClass":"Schema"}));
+    }
+    for (index, entry) in fixed.iter().enumerate() {
+        let name = entry["inputName"].as_str().unwrap();
+        let bytes = BASE64
+            .decode(entry["exactBytes"]["bytesBase64"].as_str().unwrap())
+            .unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        let class = if name.starts_with("schema-") {
+            "Schema"
+        } else if name.starts_with("cap-") {
+            "CapBoundary"
+        } else if name.starts_with("order-") {
+            "OrderingMutation"
+        } else if name.contains("signature") {
+            "SignatureVector"
+        } else if name.starts_with("null-branch-") {
+            "NullArm"
+        } else if name.starts_with("union-branch-") {
+            "UnionArm"
+        } else if name.starts_with("terminal-") {
+            "CauseArm"
+        } else if name.starts_with("death-attempt-0-") {
+            "NullArm"
+        } else if name.starts_with("operation-result-") && text.contains("OperationError") {
+            "ErrorArm"
+        } else {
+            "UnionArm"
+        };
+        coverage_manifest.push(json!({"schemaVersion":"chaos.test-only.aimock-corpus-coverage-entry/v1","tag":"CorpusCoverageEntry","normativeSchemaVersion":entry["normativeSchemaVersion"],"armIdentifier":entry["armIdentifier"],"vectorName":entry["inputName"],"storage":"FixedInput","appendOrdinal":null,"fixedInputIndex":index.to_string(),"vectorSha256":entry["exactBytes"]["sha256"],"coverageClass":class}));
+    }
+    for schema in &all_versions {
+        assert!(
+            coverage_manifest
+                .iter()
+                .any(|row| row["normativeSchemaVersion"] == schema.version()
+                    && row["coverageClass"] == "Schema"),
+            "missing exact schema coverage row for {}",
+            schema.version()
+        );
+    }
+    for class in [
+        "UnionArm",
+        "NullArm",
+        "ErrorArm",
+        "CauseArm",
+        "SignatureVector",
+        "CapBoundary",
+        "OrderingMutation",
+    ] {
+        assert!(
+            coverage_manifest
+                .iter()
+                .any(|row| row["coverageClass"] == class),
+            "missing required coverage class {class}"
+        );
+    }
+    let mut resolved_vectors = BTreeSet::new();
+    for row in &coverage_manifest {
+        let vector = row["vectorName"].as_str().unwrap();
+        assert!(
+            resolved_vectors.insert(vector.to_owned()),
+            "coverage vector resolves more than once: {vector}"
+        );
+        if row["storage"] == "RealChain" {
+            let ordinal = row["appendOrdinal"].as_str().unwrap();
+            let entry = normalized_chain
+                .iter()
+                .find(|entry| entry["appendOrdinal"] == ordinal)
+                .expect("manifest actual ordinal");
+            assert_eq!(
+                row["vectorSha256"],
+                entry["normalizedPayloadBytes"]["sha256"]
+            );
+            assert!(row["fixedInputIndex"].is_null());
+        } else {
+            let index = row["fixedInputIndex"]
+                .as_str()
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            let entry = &fixed[index];
+            assert_eq!(row["vectorName"], entry["inputName"]);
+            assert_eq!(row["vectorSha256"], entry["exactBytes"]["sha256"]);
+            assert!(row["appendOrdinal"].is_null());
+        }
+    }
+    assert_eq!(
+        resolved_vectors.len(),
+        normalized_chain.len() + fixed.len(),
+        "every real and fixed vector has exactly one manifest row"
+    );
     json!({"schemaVersion":"chaos.test-only.aimock-normalized-store-corpus/v1","tag":"NormalizedStoreCorpus","slotBindings":bindings,"chain":normalized_chain,"fixedNonKernelInputs":fixed,"fixedNonKernelInputsSha256":fixed_digest,"coverageManifest":coverage_manifest})
 }
 fn main() {
@@ -2311,6 +3156,40 @@ mod tests {
             panic!("checked corpus drift at {difference}");
         }
     }
+    #[test]
+    fn authority_journal_contains_only_gapless_wrapped_record_kinds() {
+        let corpus = generate();
+        let authority = corpus["chain"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["journalId"] == AUTHORITY_JOURNAL_ID)
+            .collect::<Vec<_>>();
+        assert_eq!(authority.len(), AUTHORITY_RECORD_SPECS.len());
+        for (index, (entry, spec)) in authority.iter().zip(AUTHORITY_RECORD_SPECS).enumerate() {
+            assert_eq!(
+                entry["payloadSchemaVersion"],
+                V3Schema::AuthorityRecord.version()
+            );
+            let payload: Value = serde_json::from_slice(
+                &BASE64
+                    .decode(
+                        entry["normalizedPayloadBytes"]["bytesBase64"]
+                            .as_str()
+                            .unwrap(),
+                    )
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(payload["recordKind"], spec.record_kind);
+            if index == 0 {
+                assert!(payload["priorAuthorityReceipt"].is_null());
+            } else {
+                assert!(!payload["priorAuthorityReceipt"].is_null());
+            }
+        }
+    }
+
     #[test]
     fn normalized_encoded_receipt_mutation_breaks_exact_outer_join() {
         let corpus = generate();

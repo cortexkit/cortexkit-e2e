@@ -529,11 +529,12 @@ fn all_recovery_union_arms_are_closed() {
 }
 #[test]
 fn deterministic_frame_and_real_receipt_replay_use_actual_descriptor() {
-    let path = temp_path("aimock-v3-real");
-    let directory = VerifiedStoreDirectory::open(path.parent().unwrap()).expect("secure directory");
-    let entry = path.file_name().unwrap().to_str().unwrap();
+    let root = temp_path("aimock-v3-real");
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join(AUDIT_JOURNAL_ID);
+    let directory = VerifiedStoreDirectory::open(&root).expect("secure directory");
     let (mut journal, initial) = directory
-        .open_journal(entry, AUDIT_JOURNAL_ID)
+        .open_journal(AUDIT_JOURNAL_ID)
         .expect("secure journal");
     assert!(initial.is_empty());
     #[cfg(feature = "aimock-v3-corpus")]
@@ -551,7 +552,7 @@ fn deterministic_frame_and_real_receipt_replay_use_actual_descriptor() {
     assert_eq!(receipt.frame_digest(), digest(&expected));
     drop(journal);
     let (_, replayed) = directory
-        .open_journal(entry, AUDIT_JOURNAL_ID)
+        .open_journal(AUDIT_JOURNAL_ID)
         .expect("secure replay");
     assert_eq!(replayed.len(), 1);
     assert_eq!(replayed[0].frame_digest(), receipt.frame_digest());
@@ -612,48 +613,92 @@ fn deterministic_frame_and_real_receipt_replay_use_actual_descriptor() {
     file.write_all(b"!").unwrap();
     file.sync_all().unwrap();
     drop(file);
-    assert!(directory.open_journal(entry, AUDIT_JOURNAL_ID).is_err());
-    std::fs::remove_file(path).ok();
+    assert!(directory.open_journal(AUDIT_JOURNAL_ID).is_err());
+    std::fs::remove_dir_all(root).ok();
 }
 #[test]
 fn secure_store_open_rejects_symlink_hardlink_wrong_mode_and_nonregular_entries() {
     use std::os::unix::fs::{PermissionsExt, symlink};
-    let root = temp_path("secure-store");
-    std::fs::create_dir(&root).unwrap();
-    let directory = VerifiedStoreDirectory::open(&root).unwrap();
-    let wrong = root.join("wrong.jsonl");
+    let wrong_root = temp_path("secure-store-wrong-mode");
+    std::fs::create_dir(&wrong_root).unwrap();
+    let wrong = wrong_root.join(AUDIT_JOURNAL_ID);
     std::fs::write(&wrong, b"").unwrap();
     std::fs::set_permissions(&wrong, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert!(
-        directory
-            .open_journal("wrong.jsonl", AUDIT_JOURNAL_ID)
+        VerifiedStoreDirectory::open(&wrong_root)
+            .unwrap()
+            .open_journal(AUDIT_JOURNAL_ID)
             .is_err()
     );
-    let hard = root.join("hard.jsonl");
+    std::fs::remove_dir_all(wrong_root).ok();
+    let hard_root = temp_path("secure-store-hardlink");
+    std::fs::create_dir(&hard_root).unwrap();
+    let hard = hard_root.join(AUDIT_JOURNAL_ID);
     std::fs::write(&hard, b"").unwrap();
     std::fs::set_permissions(&hard, std::fs::Permissions::from_mode(0o640)).unwrap();
-    std::fs::hard_link(&hard, root.join("alias.jsonl")).unwrap();
+    std::fs::hard_link(&hard, hard_root.join("alias")).unwrap();
     assert!(
-        directory
-            .open_journal("hard.jsonl", AUDIT_JOURNAL_ID)
+        VerifiedStoreDirectory::open(&hard_root)
+            .unwrap()
+            .open_journal(AUDIT_JOURNAL_ID)
             .is_err()
     );
-    symlink(&hard, root.join("symlink.jsonl")).unwrap();
+    std::fs::remove_dir_all(hard_root).ok();
+    let symlink_root = temp_path("secure-store-symlink");
+    std::fs::create_dir(&symlink_root).unwrap();
+    let target = symlink_root.join("target");
+    std::fs::write(&target, b"").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+    symlink(&target, symlink_root.join(AUDIT_JOURNAL_ID)).unwrap();
     assert!(
-        directory
-            .open_journal("symlink.jsonl", AUDIT_JOURNAL_ID)
+        VerifiedStoreDirectory::open(&symlink_root)
+            .unwrap()
+            .open_journal(AUDIT_JOURNAL_ID)
             .is_err()
     );
-    std::fs::create_dir(root.join("directory.jsonl")).unwrap();
+    std::fs::remove_dir_all(symlink_root).ok();
+    let directory_root = temp_path("secure-store-directory");
+    std::fs::create_dir(&directory_root).unwrap();
+    std::fs::create_dir(directory_root.join(AUDIT_JOURNAL_ID)).unwrap();
     assert!(
-        directory
-            .open_journal("directory.jsonl", AUDIT_JOURNAL_ID)
+        VerifiedStoreDirectory::open(&directory_root)
+            .unwrap()
+            .open_journal(AUDIT_JOURNAL_ID)
             .is_err()
     );
+    std::fs::remove_dir_all(directory_root).ok();
+    let valid_root = temp_path("secure-store-valid");
+    std::fs::create_dir(&valid_root).unwrap();
+    let directory = VerifiedStoreDirectory::open(&valid_root).unwrap();
     let (journal, _) = directory
-        .open_journal("valid.jsonl", AUDIT_JOURNAL_ID)
+        .open_journal(AUDIT_JOURNAL_ID)
         .expect("secure valid Store journal with live CLOEXEC");
+    #[cfg(feature = "aimock-v3-corpus")]
+    assert!(journal.descriptor_cloexec_is_live_for_testing());
     drop(journal);
+    std::fs::remove_dir_all(valid_root).ok();
+}
+
+#[test]
+fn freshly_created_empty_journal_and_first_frame_survive_reopen() {
+    let root = temp_path("created-journal-durability");
+    std::fs::create_dir(&root).unwrap();
+    let directory = VerifiedStoreDirectory::open(&root).unwrap();
+    let (journal, receipts) = directory.open_journal(AUDIT_JOURNAL_ID).unwrap();
+    assert!(receipts.is_empty());
+    drop(journal);
+    let directory = VerifiedStoreDirectory::open(&root).unwrap();
+    let (mut journal, receipts) = directory.open_journal(AUDIT_JOURNAL_ID).unwrap();
+    assert!(receipts.is_empty());
+    let plan_root = schema_root(V3Schema::RecoveryPlan);
+    let mut plan = sample(&plan_root, &plan_root, "creation-durability");
+    fix_semantics(&mut plan);
+    let payload = canonical(&plan);
+    let receipt = journal.append_and_sync(&payload).unwrap();
+    drop(journal);
+    let directory = VerifiedStoreDirectory::open(&root).unwrap();
+    let (_, replayed) = directory.open_journal(AUDIT_JOURNAL_ID).unwrap();
+    assert_eq!(replayed, vec![receipt]);
     std::fs::remove_dir_all(root).ok();
 }
 
@@ -663,9 +708,7 @@ fn observed_preview_is_preappend_and_all_ten_fields_equal_only_after_success() {
     let root = temp_path("observed-preview");
     std::fs::create_dir(&root).unwrap();
     let directory = VerifiedStoreDirectory::open(&root).unwrap();
-    let (mut journal, _) = directory
-        .open_journal("audit.jsonl", AUDIT_JOURNAL_ID)
-        .unwrap();
+    let (mut journal, _) = directory.open_journal(AUDIT_JOURNAL_ID).unwrap();
     let (observed, receipt) = journal
         .append_and_sync_observing_preview_for_corpus(br#"{"schemaVersion":"preview-test"}"#)
         .unwrap();
@@ -693,21 +736,20 @@ fn observed_preview_is_preappend_and_all_ten_fields_equal_only_after_success() {
 
 #[cfg(feature = "aimock-v3-corpus")]
 #[test]
-fn partial_append_failure_poisons_the_verified_writer() {
-    let root = temp_path("partial-poison");
+fn actual_partial_journal_write_poisons_without_receipt_and_replay_rejects() {
+    let root = temp_path("actual-partial-poison");
     std::fs::create_dir(&root).unwrap();
     let directory = VerifiedStoreDirectory::open(&root).unwrap();
-    let (mut journal, _) = directory
-        .open_journal("audit.jsonl", AUDIT_JOURNAL_ID)
-        .unwrap();
+    let (mut journal, _) = directory.open_journal(AUDIT_JOURNAL_ID).unwrap();
     let failure = journal
-        .force_partial_append_failure_for_testing(br#"{"schemaVersion":"fault"}"#)
+        .write_strict_prefix_and_poison_for_testing(br#"{"schemaVersion":"fault"}"#)
         .unwrap_err();
+    assert!(failure.to_string().contains("actual journal prefix"));
     assert!(
-        failure.to_string().contains("partial append")
-            || failure.to_string().contains("same-descriptor")
-            || failure.to_string().contains("fsync"),
-        "unexpected injected failure: {failure}"
+        std::fs::metadata(root.join(AUDIT_JOURNAL_ID))
+            .unwrap()
+            .len()
+            > 0
     );
     assert!(
         journal
@@ -715,6 +757,12 @@ fn partial_append_failure_poisons_the_verified_writer() {
             .unwrap_err()
             .to_string()
             .contains("poisoned")
+    );
+    drop(journal);
+    let directory = VerifiedStoreDirectory::open(&root).unwrap();
+    assert!(
+        directory.open_journal(AUDIT_JOURNAL_ID).is_err(),
+        "torn persisted prefix cannot replay into receipt authority"
     );
     std::fs::remove_dir_all(root).ok();
 }

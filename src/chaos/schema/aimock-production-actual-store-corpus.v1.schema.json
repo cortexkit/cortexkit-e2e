@@ -67,10 +67,10 @@
             "const": "chaos.native-store-frame/v3"
           },
           "payloadBytes": {
-            "$ref": "#/$defs/CanonicalBytes"
+            "$ref": "#/$defs/ProductionActualSchemaBytes"
           },
           "framedBytes": {
-            "$ref": "#/$defs/CanonicalBytes"
+            "$ref": "#/$defs/ProductionActualSchemaBytes"
           },
           "preview": {
             "anyOf": [
@@ -100,22 +100,29 @@
     }
   },
   "$defs": {
-    "CanonicalBytes": {
+    "ProductionActualSchemaBytes": {
       "type": "object",
       "additionalProperties": false,
       "required": [
         "schemaVersion",
         "tag",
+        "declaredSchemaVersion",
         "bytesBase64",
         "byteLength",
         "sha256"
       ],
       "properties": {
         "schemaVersion": {
-          "const": "chaos.aimock-recovery-nested/v1"
+          "const": "chaos.aimock-production-actual-schema-bytes/v1"
         },
         "tag": {
-          "const": "CanonicalBytes"
+          "const": "ProductionActualSchemaBytes"
+        },
+        "declaredSchemaVersion": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$",
+          "minLength": 1,
+          "maxLength": 256
         },
         "bytesBase64": {
           "type": "string",

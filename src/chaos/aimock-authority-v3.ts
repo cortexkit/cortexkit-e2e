@@ -457,6 +457,8 @@ function declaredInnerSchemas(value: unknown, path = "payload"): void {
         "aimock-witness": "chaos.aimock-witness/v3",
         "aimock-freshness-lease": "chaos.aimock-freshness-lease/v3",
       }[String(object.payloadType)];
+    } else if (!expected && field === "payloadBytesBase64" && "payloadEncoding" in object) {
+      expected = {CanonicalPayload:String(object.payloadSchemaVersion),SingleSignerEnvelope:"chaos.aimock-single-signer-envelope/v1",DualSignerEnvelope:"chaos.aimock-dual-signer-envelope/v1"}[String(object.payloadEncoding)];
     } else if (!expected && field === "priorPayloadBytesBase64") {
       expected = {
         Held: "chaos.aimock-held/v3",
@@ -1022,6 +1024,8 @@ export function verifySingleSignerEnvelopeAgainstSuppliedKeys(
   );
   return token(env);
 }
+export function verifyDualSignerEnvelopeAgainstSuppliedKeys(bytes:Uint8Array,expectedSchema:ChaosAimockV3SchemaVersion,expectedTag:string,domain:string,keys:SuppliedPublicKeyVector):CryptographicallyVerifiedAgainstSuppliedKeys{const env=parseChaosAimockV3ArtifactForParity(bytes,"chaos.aimock-dual-signer-envelope/v1");if(env.innerPayloadSchemaVersion!==expectedSchema||env.innerPayloadTag!==expectedTag)throw new Error("dual-signer mapping mismatch");const payload=Buffer.from(String(env.payloadBase64),"base64");if(sha(payload)!==env.payloadSha256)throw new Error("dual-signer payload digest mismatch");parseChaosAimockV3ArtifactForParity(payload,expectedSchema);const prefix=Buffer.from(`${domain}\0`),payloadLength=length(payload),preimage=Buffer.concat([prefix,payloadLength,payload]);for(const[role,keyPrefix]of[["runner","runner"],["host-witness","hostWitness"]]as const){const key=keyVector(keys,String(env[`${keyPrefix}KeyId`]),role,String(env[`${keyPrefix}SpkiSha256`]));verifyRaw(key,preimage,String(env[`${keyPrefix}SignatureBase64`]));}return token(env);}
+
 export interface ChaosAimockV3CommandFamilyForParity {
   readonly commandBundleBytes: Uint8Array;
   readonly commandPreparedBytes: Uint8Array;

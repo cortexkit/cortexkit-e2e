@@ -1681,7 +1681,7 @@ export const CHAOS_AIMOCK_V3_ENCODED_FIELD_OCCURRENCES = [
   },
   {
     "schemaVersion": "chaos.aimock-production-actual-store-corpus/v1",
-    "jsonPointer": "/$defs/CanonicalBytes/properties/bytesBase64",
+    "jsonPointer": "/$defs/ProductionActualSchemaBytes/properties/bytesBase64",
     "field": "bytesBase64",
     "classification": {
       "kind": "raw",
