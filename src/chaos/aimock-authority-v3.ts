@@ -457,8 +457,16 @@ function declaredInnerSchemas(value: unknown, path = "payload"): void {
         "aimock-witness": "chaos.aimock-witness/v3",
         "aimock-freshness-lease": "chaos.aimock-freshness-lease/v3",
       }[String(object.payloadType)];
-    } else if (!expected && field === "payloadBytesBase64" && "payloadEncoding" in object) {
-      expected = {CanonicalPayload:String(object.payloadSchemaVersion),SingleSignerEnvelope:"chaos.aimock-single-signer-envelope/v1",DualSignerEnvelope:"chaos.aimock-dual-signer-envelope/v1"}[String(object.payloadEncoding)];
+    } else if (
+      !expected &&
+      field === "payloadBytesBase64" &&
+      "payloadEncoding" in object
+    ) {
+      expected = {
+        CanonicalPayload: String(object.payloadSchemaVersion),
+        SingleSignerEnvelope: "chaos.aimock-single-signer-envelope/v1",
+        DualSignerEnvelope: "chaos.aimock-dual-signer-envelope/v1",
+      }[String(object.payloadEncoding)];
     } else if (!expected && field === "priorPayloadBytesBase64") {
       expected = {
         Held: "chaos.aimock-held/v3",
@@ -1036,75 +1044,232 @@ export function verifyClientReplacementEligibilityAgainstSuppliedKeys(
     "cortexkit-chaos-aimock-client-replacement-eligibility/v1",
     keys,
   );
-  const envelope = parseChaosAimockV3ArtifactForParity(bytes, "chaos.aimock-single-signer-envelope/v1");
+  const envelope = parseChaosAimockV3ArtifactForParity(
+    bytes,
+    "chaos.aimock-single-signer-envelope/v1",
+  );
   const replacement = parseChaosAimockV3ArtifactForParity(
     Buffer.from(String(envelope.payloadBase64), "base64"),
     "chaos.aimock-client-replacement-eligibility/v1",
   );
-  const deathEnvelope = Buffer.from(String(replacement.attempt1DeathEnvelopeBytesBase64), "base64");
-  const proofBytes = Buffer.from(String(replacement.attempt1DeathProofBytesBase64), "base64");
-  const freshnessEnvelope = Buffer.from(String(replacement.freshnessLeaseEnvelopeBytesBase64), "base64");
+  const deathEnvelope = Buffer.from(
+    String(replacement.attempt1DeathEnvelopeBytesBase64),
+    "base64",
+  );
+  const proofBytes = Buffer.from(
+    String(replacement.attempt1DeathProofBytesBase64),
+    "base64",
+  );
+  const freshnessEnvelope = Buffer.from(
+    String(replacement.freshnessLeaseEnvelopeBytesBase64),
+    "base64",
+  );
   if (
     replacement.attempt1DeathEnvelopeSha256 !== sha(deathEnvelope) ||
     replacement.attempt1DeathProofSha256 !== sha(proofBytes) ||
     replacement.freshnessLeaseEnvelopeSha256 !== sha(freshnessEnvelope)
-  ) throw new Error("replacement embedded-byte digest drift");
+  ) {
+    throw new Error("replacement embedded-byte digest drift");
+  }
   const { death, proof, freshness } = verifiedDeathEvidenceAgainstSuppliedKeys(
     deathEnvelope,
     proofBytes,
     freshnessEnvelope,
     keys,
   );
-  if (replacement.attempt !== 2 || death.attempt !== 1 || proof.attempt !== 1) throw new Error("replacement attempt drift");
-  for(const field of["campaignId","scenarioId","universe","episode","actionId","receiverEnrollmentDigest","processActivationDigest","admissionHeadDigest","volumeEnrollmentHeadDigest"]){
-    const identity = canonicalAimockV3Json(replacement[field]);
-    if (identity !== canonicalAimockV3Json(death[field]) || identity !== canonicalAimockV3Json(proof[field])) throw new Error(`replacement ${field} death/proof drift`);
+  if (replacement.attempt !== 2 || death.attempt !== 1 || proof.attempt !== 1) {
+    throw new Error("replacement attempt drift");
   }
-  for(const[newField,oldField]of[["newClientRef","clientRef"],["newProcessRef","processRef"],["newClientIncarnationRef","clientIncarnationRef"],["clientBindingId","clientBindingId"]]as const)if(replacement[newField]===death[oldField])throw new Error(`replacement ${newField} must differ from attempt-1 ${oldField}`);
-  if(replacement.newClientHostPid===death.clientHostPid&&replacement.newClientHostStart===death.clientHostStart)throw new Error("replacement host PID/start pair must differ from attempt-1 client");
+  for (const field of [
+    "campaignId",
+    "scenarioId",
+    "universe",
+    "episode",
+    "actionId",
+    "receiverEnrollmentDigest",
+    "processActivationDigest",
+    "admissionHeadDigest",
+    "volumeEnrollmentHeadDigest",
+  ]) {
+    const identity = canonicalAimockV3Json(replacement[field]);
+    if (
+      identity !== canonicalAimockV3Json(death[field]) ||
+      identity !== canonicalAimockV3Json(proof[field])
+    ) {
+      throw new Error(`replacement ${field} death/proof drift`);
+    }
+  }
+  for (const [newField, oldField] of [
+    ["newClientRef", "clientRef"],
+    ["newProcessRef", "processRef"],
+    ["newClientIncarnationRef", "clientIncarnationRef"],
+    ["clientBindingId", "clientBindingId"],
+  ] as const) {
+    if (replacement[newField] === death[oldField]) {
+      throw new Error(
+        `replacement ${newField} must differ from attempt-1 ${oldField}`,
+      );
+    }
+  }
   if (
-    replacement.providerRequestIdentitySha256 !== death.lockedProviderIdentityDigest ||
-    replacement.providerRequestIdentitySha256 !== proof.lockedProviderIdentityDigest
-  ) throw new Error("replacement client/provider attempt identity drift");
+    replacement.newClientHostPid === death.clientHostPid &&
+    replacement.newClientHostStart === death.clientHostStart
+  ) {
+    throw new Error(
+      "replacement host PID/start pair must differ from attempt-1 client",
+    );
+  }
+  if (
+    replacement.providerRequestIdentitySha256 !==
+      death.lockedProviderIdentityDigest ||
+    replacement.providerRequestIdentitySha256 !==
+      proof.lockedProviderIdentityDigest
+  ) {
+    throw new Error("replacement client/provider attempt identity drift");
+  }
   if (
     replacement.priorState !== death.expectedPriorState ||
-    canonicalAimockV3Json(replacement.priorStateReceipt) !== canonicalAimockV3Json(death.expectedPriorStoreReceipt) ||
-    canonicalAimockV3Json(replacement.priorStateReceipt) !== canonicalAimockV3Json(proof.expectedPriorStoreReceipt)
-  ) throw new Error("replacement prior state/receipt death drift");
-  const prior = Buffer.from(String(replacement.priorPayloadBytesBase64), "base64");
+    canonicalAimockV3Json(replacement.priorStateReceipt) !==
+      canonicalAimockV3Json(death.expectedPriorStoreReceipt) ||
+    canonicalAimockV3Json(replacement.priorStateReceipt) !==
+      canonicalAimockV3Json(proof.expectedPriorStoreReceipt)
+  ) {
+    throw new Error("replacement prior state/receipt death drift");
+  }
+  const prior = Buffer.from(
+    String(replacement.priorPayloadBytesBase64),
+    "base64",
+  );
   if (
     replacement.priorPayloadSha256 !== sha(prior) ||
-    (replacement.priorStateReceipt as Record<string, unknown>).payloadSha256 !== sha(prior)
-  ) throw new Error("replacement prior payload/receipt digest drift");
-  let priorPayload:Record<string,unknown>;
-  if(replacement.priorState==="Held")priorPayload=parseChaosAimockV3ArtifactForParity(prior,"chaos.aimock-held/v3");
-  else if(replacement.priorState==="ReleaseAuthorized"){priorPayload=parseChaosAimockV3ArtifactForParity(prior,"chaos.aimock-command-applied/v3");if(priorPayload.resultingState!=="ReleaseAuthorized")throw new Error("replacement prior release state drift");}
-  else throw new Error("replacement prior state is not allowlisted");
-  const priorProvider=priorPayload.lockedProviderIdentityDigest??priorPayload.providerRequestIdentitySha256;
-  if(replacement.providerRequestIdentitySha256!==priorProvider)throw new Error("replacement prior/provider identity drift");for(const field of["campaignId","scenarioId","universe","episode","actionId","receiverEnrollmentDigest","processActivationDigest","armCommandBundleSha256","responseScriptSha256","responseScriptByteLength","responseStatus","responseContentType"])if(priorPayload[field]!==undefined&&canonicalAimockV3Json(replacement[field])!==canonicalAimockV3Json(priorPayload[field]))throw new Error(`replacement prior ${field} lineage drift`);
+    (replacement.priorStateReceipt as Record<string, unknown>).payloadSha256 !==
+      sha(prior)
+  ) {
+    throw new Error("replacement prior payload/receipt digest drift");
+  }
+  let priorPayload: Record<string, unknown>;
+  if (replacement.priorState === "Held") {
+    priorPayload = parseChaosAimockV3ArtifactForParity(
+      prior,
+      "chaos.aimock-held/v3",
+    );
+  } else if (replacement.priorState === "ReleaseAuthorized") {
+    priorPayload = parseChaosAimockV3ArtifactForParity(
+      prior,
+      "chaos.aimock-command-applied/v3",
+    );
+    if (priorPayload.resultingState !== "ReleaseAuthorized") {
+      throw new Error("replacement prior release state drift");
+    }
+  } else {
+    throw new Error("replacement prior state is not allowlisted");
+  }
+  const priorProvider =
+    priorPayload.lockedProviderIdentityDigest ??
+    priorPayload.providerRequestIdentitySha256;
+  if (replacement.providerRequestIdentitySha256 !== priorProvider) {
+    throw new Error("replacement prior/provider identity drift");
+  }
+  for (const field of [
+    "campaignId",
+    "scenarioId",
+    "universe",
+    "episode",
+    "actionId",
+    "receiverEnrollmentDigest",
+    "processActivationDigest",
+    "armCommandBundleSha256",
+    "responseScriptSha256",
+    "responseScriptByteLength",
+    "responseStatus",
+    "responseContentType",
+  ]) {
+    if (
+      priorPayload[field] !== undefined &&
+      canonicalAimockV3Json(replacement[field]) !==
+        canonicalAimockV3Json(priorPayload[field])
+    ) {
+      throw new Error(`replacement prior ${field} lineage drift`);
+    }
+  }
   const arm = replacement.armT0PublicationReceipt as Record<string, unknown>;
   const bundleBytesObject = arm.bundleBytes as Record<string, unknown>;
-  const bundleBytes = Buffer.from(String(bundleBytesObject.bytesBase64), "base64");
+  const bundleBytes = Buffer.from(
+    String(bundleBytesObject.bytesBase64),
+    "base64",
+  );
   if (
     bundleBytesObject.sha256 !== sha(bundleBytes) ||
     bundleBytesObject.byteLength !== String(bundleBytes.byteLength) ||
     replacement.armCommandBundleSha256 !== sha(bundleBytes) ||
     arm.commandBundleSha256 !== replacement.armCommandBundleSha256
-  ) throw new Error("replacement Arm bundle publication drift");
-  const bundle = parseChaosAimockV3ArtifactForParity(bundleBytes, "chaos.aimock-command-bundle/v3");
-  const actionBytes=Buffer.from(String(bundle.actionIdentityBase64),"base64");
-  if(bundle.actionIdentitySha256!==sha(actionBytes))throw new Error("Arm action identity digest drift");
-  const action=parseChaosAimockV3ArtifactForParity(actionBytes,"chaos.action-identity/v3");
-  for (const field of ["campaignId", "scenarioId", "universe", "actionId", "receiverEnrollmentDigest", "processActivationDigest", "volumeEnrollmentHeadDigest", "executorTerm", "phaseAdmissionSha256"]) {
-    if (canonicalAimockV3Json(replacement[field]) !== canonicalAimockV3Json(action[field])) throw new Error(`replacement Arm action ${field} drift`);
+  ) {
+    throw new Error("replacement Arm bundle publication drift");
   }
-  for (const field of ["responseScriptSha256", "responseScriptByteLength", "responseStatus", "responseContentType"]) {
-    if (canonicalAimockV3Json(replacement[field]) !== canonicalAimockV3Json(bundle[field])) throw new Error(`replacement Arm response ${field} drift`);
+  const bundle = parseChaosAimockV3ArtifactForParity(
+    bundleBytes,
+    "chaos.aimock-command-bundle/v3",
+  );
+  const actionBytes = Buffer.from(
+    String(bundle.actionIdentityBase64),
+    "base64",
+  );
+  if (bundle.actionIdentitySha256 !== sha(actionBytes)) {
+    throw new Error("Arm action identity digest drift");
   }
-  for (const field of ["campaignId", "scenarioId", "universe", "receiverEnrollmentDigest", "processActivationDigest", "volumeEnrollmentHeadDigest"]) {
-    if (canonicalAimockV3Json(replacement[field]) !== canonicalAimockV3Json(freshness[field])) throw new Error(`replacement freshness ${field} drift`);
+  const action = parseChaosAimockV3ArtifactForParity(
+    actionBytes,
+    "chaos.action-identity/v3",
+  );
+  for (const field of [
+    "campaignId",
+    "scenarioId",
+    "universe",
+    "actionId",
+    "receiverEnrollmentDigest",
+    "processActivationDigest",
+    "volumeEnrollmentHeadDigest",
+    "executorTerm",
+    "phaseAdmissionSha256",
+  ]) {
+    if (
+      canonicalAimockV3Json(replacement[field]) !==
+      canonicalAimockV3Json(action[field])
+    ) {
+      throw new Error(`replacement Arm action ${field} drift`);
+    }
   }
-  if (replacement.admissionHeadDigest !== freshness.signingAdmissionHeadDigest) throw new Error("replacement freshness admission drift");
+  for (const field of [
+    "responseScriptSha256",
+    "responseScriptByteLength",
+    "responseStatus",
+    "responseContentType",
+  ]) {
+    if (
+      canonicalAimockV3Json(replacement[field]) !==
+      canonicalAimockV3Json(bundle[field])
+    ) {
+      throw new Error(`replacement Arm response ${field} drift`);
+    }
+  }
+  for (const field of [
+    "campaignId",
+    "scenarioId",
+    "universe",
+    "receiverEnrollmentDigest",
+    "processActivationDigest",
+    "volumeEnrollmentHeadDigest",
+  ]) {
+    if (
+      canonicalAimockV3Json(replacement[field]) !==
+      canonicalAimockV3Json(freshness[field])
+    ) {
+      throw new Error(`replacement freshness ${field} drift`);
+    }
+  }
+  if (replacement.admissionHeadDigest !== freshness.signingAdmissionHeadDigest) {
+    throw new Error("replacement freshness admission drift");
+  }
   return verified;
 }
 
@@ -1154,21 +1319,92 @@ function verifiedDeathEvidenceAgainstSuppliedKeys(
   proofBytes: Uint8Array,
   freshnessEnvelope: Uint8Array,
   keys: SuppliedPublicKeyVector,
-): { death: Record<string, unknown>; proof: Record<string, unknown>; freshness: Record<string, unknown> } {
+): {
+  death: Record<string, unknown>;
+  proof: Record<string, unknown>;
+  freshness: Record<string, unknown>;
+} {
   verifyClientDeathEnvelopeSignedAgainstSuppliedKeys(deathEnvelope, keys);
-  const signed = parseChaosAimockV3ArtifactForParity(deathEnvelope, "chaos.aimock-client-death-envelope-signed/v1");
-  const death = parseChaosAimockV3ArtifactForParity(Buffer.from(String(signed.payloadBase64), "base64"), "chaos.aimock-client-death-envelope/v1");
-  const proofOuter = parseChaosAimockV3ArtifactForParity(proofBytes, "chaos.aimock-death-proof/v1");
+  const signed = parseChaosAimockV3ArtifactForParity(
+    deathEnvelope,
+    "chaos.aimock-client-death-envelope-signed/v1",
+  );
+  const death = parseChaosAimockV3ArtifactForParity(
+    Buffer.from(String(signed.payloadBase64), "base64"),
+    "chaos.aimock-client-death-envelope/v1",
+  );
+  const proofOuter = parseChaosAimockV3ArtifactForParity(
+    proofBytes,
+    "chaos.aimock-death-proof/v1",
+  );
   const proof = proofOuter.proofPayload as Record<string, unknown>;
-  verifySignedControlEnvelopeV3AgainstSuppliedKeys(freshnessEnvelope, "chaos.aimock-freshness-lease/v3", keys);
-  const freshnessSigned = parseChaosAimockV3ArtifactForParity(freshnessEnvelope, "chaos.signed-control-envelope/v3");
-  const freshness = parseChaosAimockV3ArtifactForParity(Buffer.from(String(freshnessSigned.payloadBase64), "base64"), "chaos.aimock-freshness-lease/v3");
-  if (proof.deathEnvelopeSha256 !== sha(deathEnvelope) || proof.freshnessLeaseEnvelopeSha256 !== sha(freshnessEnvelope)) throw new Error("death proof envelope digest drift");
-  for (const field of ["campaignId", "scenarioId", "universe", "episode", "actionId", "expectedPriorState", "expectedPriorStoreReceipt", "attempt", "boundClientRef", "clientBindingId", "clientRef", "clientIncarnationRef", "handlerRef", "processRef", "handlerIncarnationRef", "lockedProviderIdentityDigest", "handlerEnteredReceipt", "currentAttemptReceipt", "clientHostPid", "clientHostStart", "receiverEnrollmentDigest", "processActivationDigest", "admissionHeadDigest", "volumeEnrollmentHeadDigest"]) {
-    if (canonicalAimockV3Json(death[field]) !== canonicalAimockV3Json(proof[field])) throw new Error(`death/proof ${field} drift`);
+  verifySignedControlEnvelopeV3AgainstSuppliedKeys(
+    freshnessEnvelope,
+    "chaos.aimock-freshness-lease/v3",
+    keys,
+  );
+  const freshnessSigned = parseChaosAimockV3ArtifactForParity(
+    freshnessEnvelope,
+    "chaos.signed-control-envelope/v3",
+  );
+  const freshness = parseChaosAimockV3ArtifactForParity(
+    Buffer.from(String(freshnessSigned.payloadBase64), "base64"),
+    "chaos.aimock-freshness-lease/v3",
+  );
+  if (
+    proof.deathEnvelopeSha256 !== sha(deathEnvelope) ||
+    proof.freshnessLeaseEnvelopeSha256 !== sha(freshnessEnvelope)
+  ) {
+    throw new Error("death proof envelope digest drift");
   }
-  for (const [deathField, freshnessField] of [["campaignId", "campaignId"], ["scenarioId", "scenarioId"], ["universe", "universe"], ["receiverEnrollmentDigest", "receiverEnrollmentDigest"], ["processActivationDigest", "processActivationDigest"], ["admissionHeadDigest", "signingAdmissionHeadDigest"], ["volumeEnrollmentHeadDigest", "volumeEnrollmentHeadDigest"]] as const) {
-    if (canonicalAimockV3Json(death[deathField]) !== canonicalAimockV3Json(freshness[freshnessField])) throw new Error(`death/freshness ${deathField} drift`);
+  for (const field of [
+    "campaignId",
+    "scenarioId",
+    "universe",
+    "episode",
+    "actionId",
+    "expectedPriorState",
+    "expectedPriorStoreReceipt",
+    "attempt",
+    "boundClientRef",
+    "clientBindingId",
+    "clientRef",
+    "clientIncarnationRef",
+    "handlerRef",
+    "processRef",
+    "handlerIncarnationRef",
+    "lockedProviderIdentityDigest",
+    "handlerEnteredReceipt",
+    "currentAttemptReceipt",
+    "clientHostPid",
+    "clientHostStart",
+    "receiverEnrollmentDigest",
+    "processActivationDigest",
+    "admissionHeadDigest",
+    "volumeEnrollmentHeadDigest",
+  ]) {
+    if (
+      canonicalAimockV3Json(death[field]) !==
+      canonicalAimockV3Json(proof[field])
+    ) {
+      throw new Error(`death/proof ${field} drift`);
+    }
+  }
+  for (const [deathField, freshnessField] of [
+    ["campaignId", "campaignId"],
+    ["scenarioId", "scenarioId"],
+    ["universe", "universe"],
+    ["receiverEnrollmentDigest", "receiverEnrollmentDigest"],
+    ["processActivationDigest", "processActivationDigest"],
+    ["admissionHeadDigest", "signingAdmissionHeadDigest"],
+    ["volumeEnrollmentHeadDigest", "volumeEnrollmentHeadDigest"],
+  ] as const) {
+    if (
+      canonicalAimockV3Json(death[deathField]) !==
+      canonicalAimockV3Json(freshness[freshnessField])
+    ) {
+      throw new Error(`death/freshness ${deathField} drift`);
+    }
   }
   return { death, proof, freshness };
 }
@@ -1177,15 +1413,59 @@ export function verifyClientDeathAttestedAgainstSuppliedKeys(
   bytes: Uint8Array,
   keys: SuppliedPublicKeyVector,
 ): CryptographicallyVerifiedAgainstSuppliedKeys {
-  const outer = parseChaosAimockV3ArtifactForParity(bytes, "chaos.aimock-client-death-attested/v1");
-  const deathEnvelope = Buffer.from(String(outer.deathEnvelopeBytesBase64), "base64");
-  const proofBytes = Buffer.from(String(outer.aimockDeathProofBytesBase64), "base64");
-  const freshnessEnvelope = Buffer.from(String(outer.freshnessLeaseEnvelopeBytesBase64), "base64");
-  if (outer.deathEnvelopeSha256 !== sha(deathEnvelope) || outer.aimockDeathProofSha256 !== sha(proofBytes) || outer.freshnessLeaseEnvelopeSha256 !== sha(freshnessEnvelope)) throw new Error("outer death exact-byte digest drift");
-  const { death, proof } = verifiedDeathEvidenceAgainstSuppliedKeys(deathEnvelope, proofBytes, freshnessEnvelope, keys);
-  for (const field of ["eventId", "campaignId", "scenarioId", "universe", "episode", "actionId", "expectedPriorState", "expectedPriorStoreReceipt", "attempt", "clientHostPid", "clientHostStart", "receiverEnrollmentDigest", "processActivationDigest", "admissionHeadDigest", "volumeEnrollmentHeadDigest"]) {
+  const outer = parseChaosAimockV3ArtifactForParity(
+    bytes,
+    "chaos.aimock-client-death-attested/v1",
+  );
+  const deathEnvelope = Buffer.from(
+    String(outer.deathEnvelopeBytesBase64),
+    "base64",
+  );
+  const proofBytes = Buffer.from(
+    String(outer.aimockDeathProofBytesBase64),
+    "base64",
+  );
+  const freshnessEnvelope = Buffer.from(
+    String(outer.freshnessLeaseEnvelopeBytesBase64),
+    "base64",
+  );
+  if (
+    outer.deathEnvelopeSha256 !== sha(deathEnvelope) ||
+    outer.aimockDeathProofSha256 !== sha(proofBytes) ||
+    outer.freshnessLeaseEnvelopeSha256 !== sha(freshnessEnvelope)
+  ) {
+    throw new Error("outer death exact-byte digest drift");
+  }
+  const { death, proof } = verifiedDeathEvidenceAgainstSuppliedKeys(
+    deathEnvelope,
+    proofBytes,
+    freshnessEnvelope,
+    keys,
+  );
+  for (const field of [
+    "eventId",
+    "campaignId",
+    "scenarioId",
+    "universe",
+    "episode",
+    "actionId",
+    "expectedPriorState",
+    "expectedPriorStoreReceipt",
+    "attempt",
+    "clientHostPid",
+    "clientHostStart",
+    "receiverEnrollmentDigest",
+    "processActivationDigest",
+    "admissionHeadDigest",
+    "volumeEnrollmentHeadDigest",
+  ]) {
     const identity = canonicalAimockV3Json(outer[field]);
-    if (identity !== canonicalAimockV3Json(death[field]) || (field !== "eventId" && identity !== canonicalAimockV3Json(proof[field]))) throw new Error(`outer death ${field} drift`);
+    if (
+      identity !== canonicalAimockV3Json(death[field]) ||
+      (field !== "eventId" && identity !== canonicalAimockV3Json(proof[field]))
+    ) {
+      throw new Error(`outer death ${field} drift`);
+    }
   }
   return token(outer);
 }
