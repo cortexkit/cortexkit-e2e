@@ -90,10 +90,14 @@ const HEAD_DOMAIN: &[u8] = b"cortexkit-chaos-native-store-head/v3\0";
 pub fn canonicalize_v3_value_for_testing(value: &Value) -> Vec<u8> {
     canonical_value(value).into_bytes()
 }
-pub fn canonicalize_v3_bytes_for_testing(bytes: &[u8]) -> Result<Vec<u8>, WireError> {
+pub(crate) fn canonicalize_v3_bytes(bytes: &[u8]) -> Result<Vec<u8>, WireError> {
     let value: Value =
         serde_json::from_slice(bytes).map_err(|source| error(format!("invalid JSON: {source}")))?;
     Ok(canonical_value(&value).into_bytes())
+}
+
+pub fn canonicalize_v3_bytes_for_testing(bytes: &[u8]) -> Result<Vec<u8>, WireError> {
+    canonicalize_v3_bytes(bytes)
 }
 
 fn error(message: impl Into<String>) -> WireError {
@@ -347,6 +351,27 @@ impl StoreAppendReceipt {
     }
     pub fn to_embedded_value(&self) -> Value {
         serde_json::to_value(self).expect("StoreAppendReceipt serialization is infallible")
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn store_append_receipt_for_transport_test(seed: u64) -> StoreAppendReceipt {
+    let digest = format!("{seed:064x}");
+    StoreAppendReceipt {
+        journal_id: AUTHORITY_JOURNAL_ID.to_owned(),
+        file_identity: FileIdentity {
+            device: seed.to_string(),
+            inode: seed.saturating_add(1).to_string(),
+        },
+        sequence: seed.to_string(),
+        start_offset: seed.saturating_mul(10).to_string(),
+        end_offset: seed.saturating_mul(10).saturating_add(1).to_string(),
+        framed_length: "1".to_owned(),
+        previous_head_digest: digest.clone(),
+        payload_sha256: digest.clone(),
+        frame_digest: digest.clone(),
+        head_digest: digest,
     }
 }
 
