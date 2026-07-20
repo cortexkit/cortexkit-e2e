@@ -3,6 +3,7 @@ use std::fmt::{Display, Formatter};
 
 #[cfg(target_os = "linux")]
 use crate::WireError;
+use crate::aimock_v3::StoreAppendReceipt;
 #[cfg(target_os = "linux")]
 use crate::aimock_v3::V3CapClass;
 
@@ -141,8 +142,15 @@ impl HardenedProcess {
 /// use chaos_wire::aimock_v3_transport::VerifiedTransportSession;
 /// let _unverified = VerifiedTransportSession {};
 /// ```
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub struct VerifiedTransportSession {
-    _private: (),
+    authority_session_id: [u8; 32],
+    receiver_enrollment_digest: [u8; 32],
+    process_activation_digest: [u8; 32],
+    freshness_head_digest: [u8; 32],
+    admission_head_digest: [u8; 32],
+    volume_enrollment_head_digest: [u8; 32],
+    expected_peer: PeerCredentials,
 }
 
 #[allow(dead_code)]
@@ -158,8 +166,23 @@ enum StaleSocketName {
 /// use chaos_wire::aimock_v3_transport::VerifiedStaleSocketCleanup;
 /// let _unverified = VerifiedStaleSocketCleanup {};
 /// ```
+///
+/// ```compile_fail
+/// use chaos_wire::aimock_v3_transport::VerifiedStaleSocketCleanup;
+/// fn require_clone<T: Clone>() {}
+/// require_clone::<VerifiedStaleSocketCleanup>();
+/// ```
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub struct VerifiedStaleSocketCleanup {
+    old_receiver_enrollment_digest: [u8; 32],
+    old_process_activation_digest: [u8; 32],
+    old_sidecar_death_proof_digest: [u8; 32],
+    old_sidecar_identity_digest: [u8; 32],
+    receiver_supersession_digest: [u8; 32],
+    receiver_supersession_receipt: StoreAppendReceipt,
+    new_process_activation_digest: [u8; 32],
+    authority_ready_digest: [u8; 32],
+    authority_ready_receipt: StoreAppendReceipt,
     directory_device: u64,
     directory_inode: u64,
     socket_device: u64,
@@ -351,14 +374,19 @@ mod platform {
         // Consuming the raw transport and verification token prevents authentication or sequencing resets.
         #[allow(dead_code)]
         pub(crate) fn into_authenticated(
-            self,
-            _verified: VerifiedTransportSession,
-        ) -> AuthenticatedUnixSession {
-            AuthenticatedUnixSession {
+            mut self,
+            verified: VerifiedTransportSession,
+        ) -> Result<AuthenticatedUnixSession, TransportError> {
+            if self.peer != verified.expected_peer {
+                self.poison();
+                return Err(TransportError::PeerCredentialPolicy);
+            }
+            Ok(AuthenticatedUnixSession {
                 transport: self,
+                bindings: verified,
                 next_request_id: 1,
                 pending: None,
-            }
+            })
         }
 
         fn receive_frame_inner(&mut self, class: V3CapClass) -> Result<Vec<u8>, TransportError> {
@@ -466,11 +494,12 @@ mod platform {
     struct PendingRequest {
         request_id: u64,
         operation: String,
-        authority_session_id: String,
+        authority_session_id: [u8; 32],
     }
 
     pub struct AuthenticatedUnixSession {
         transport: UnixFrameTransport,
+        bindings: VerifiedTransportSession,
         next_request_id: u64,
         pending: Option<PendingRequest>,
     }
@@ -492,10 +521,13 @@ mod platform {
                 return Err(self.close_for_protocol(TransportError::AuthenticationState));
             }
             let bytes = self.transport.receive_frame(class)?;
-            let metadata = extract_protocol_metadata(&bytes).inspect_err(|_| {
+            let metadata = extract_request_metadata(&bytes).inspect_err(|_| {
                 self.transport.poison();
             })?;
-            if metadata.request_id != self.next_request_id {
+            if !metadata.matches(&self.bindings) {
+                return Err(self.close_for_protocol(TransportError::AuthenticationState));
+            }
+            if metadata.exchange.request_id != self.next_request_id {
                 return Err(self.close_for_protocol(TransportError::RequestSequence));
             }
             let next = self.next_request_id.checked_add(1).ok_or_else(|| {
@@ -507,9 +539,9 @@ mod platform {
                 TransportError::ExactParserRejected
             })?;
             self.pending = Some(PendingRequest {
-                request_id: metadata.request_id,
-                operation: metadata.operation,
-                authority_session_id: metadata.authority_session_id,
+                request_id: metadata.exchange.request_id,
+                operation: metadata.exchange.operation,
+                authority_session_id: metadata.exchange.authority_session_id,
             });
             self.next_request_id = next;
             Ok(parsed)
@@ -530,7 +562,7 @@ mod platform {
             validate_canonical_json(canonical_json).inspect_err(|_| {
                 self.transport.poison();
             })?;
-            let metadata = extract_protocol_metadata(canonical_json).inspect_err(|_| {
+            let metadata = extract_exchange_metadata(canonical_json).inspect_err(|_| {
                 self.transport.poison();
             })?;
             let parsed = exact_parser(canonical_json).map_err(|_| {
@@ -709,6 +741,33 @@ mod platform {
         policy: SocketPolicy,
         verified: VerifiedStaleSocketCleanup,
     ) -> Result<(), TransportError> {
+        let VerifiedStaleSocketCleanup {
+            old_receiver_enrollment_digest,
+            old_process_activation_digest,
+            old_sidecar_death_proof_digest,
+            old_sidecar_identity_digest,
+            receiver_supersession_digest,
+            receiver_supersession_receipt,
+            new_process_activation_digest,
+            authority_ready_digest,
+            authority_ready_receipt,
+            directory_device,
+            directory_inode,
+            socket_device,
+            socket_inode,
+            name: stale_name,
+        } = verified;
+        let _authority_lineage = (
+            old_receiver_enrollment_digest,
+            old_process_activation_digest,
+            old_sidecar_death_proof_digest,
+            old_sidecar_identity_digest,
+            receiver_supersession_digest,
+            receiver_supersession_receipt,
+            new_process_activation_digest,
+            authority_ready_digest,
+            authority_ready_receipt,
+        );
         let directory = open_directory(directory_path)?;
         let directory_metadata =
             fstat(directory.as_raw_fd()).map_err(|_| TransportError::SocketPolicy)?;
@@ -718,12 +777,12 @@ mod platform {
                 mode(&directory_metadata),
                 AUTHORITY_DIRECTORY_BIRTH_MODE | AUTHORITY_DIRECTORY_STEADY_MODE
             )
-            || directory_metadata.st_dev != verified.directory_device
-            || directory_metadata.st_ino != verified.directory_inode
+            || directory_metadata.st_dev != directory_device
+            || directory_metadata.st_ino != directory_inode
         {
             return Err(TransportError::SocketPolicy);
         }
-        let name = match verified.name {
+        let name = match stale_name {
             StaleSocketName::Pending => CString::new("authority.sock.pending")
                 .expect("fixed pending socket name contains no NUL"),
             StaleSocketName::Authority => {
@@ -735,14 +794,14 @@ mod platform {
         let current = stat_at(directory.as_raw_fd(), &name)?;
         verify_socket_metadata(&held, policy)?;
         verify_socket_metadata(&current, policy)?;
-        if held.st_dev != verified.socket_device
-            || held.st_ino != verified.socket_inode
-            || current.st_dev != verified.socket_device
-            || current.st_ino != verified.socket_inode
+        if held.st_dev != socket_device
+            || held.st_ino != socket_inode
+            || current.st_dev != socket_device
+            || current.st_ino != socket_inode
         {
             return Err(TransportError::SocketPolicy);
         }
-        if matches!(verified.name, StaleSocketName::Authority)
+        if matches!(stale_name, StaleSocketName::Authority)
             && socket_accepts_connections(directory.as_raw_fd(), &name)?
         {
             return Err(TransportError::SocketPolicy);
@@ -751,8 +810,8 @@ mod platform {
             directory.as_raw_fd(),
             &name,
             FileIdentity {
-                device: verified.socket_device,
-                inode: verified.socket_inode,
+                device: socket_device,
+                inode: socket_inode,
             },
         );
         if stat_at(directory.as_raw_fd(), &name).is_ok() {
@@ -959,15 +1018,57 @@ mod platform {
         Ok(())
     }
 
-    struct ProtocolMetadata {
+    struct ExchangeMetadata {
         request_id: u64,
         operation: String,
-        authority_session_id: String,
+        authority_session_id: [u8; 32],
     }
 
-    fn extract_protocol_metadata(bytes: &[u8]) -> Result<ProtocolMetadata, TransportError> {
+    struct RequestMetadata {
+        exchange: ExchangeMetadata,
+        receiver_enrollment_digest: [u8; 32],
+        process_activation_digest: [u8; 32],
+        freshness_head_digest: [u8; 32],
+        admission_head_digest: [u8; 32],
+        volume_enrollment_head_digest: [u8; 32],
+    }
+
+    impl RequestMetadata {
+        fn matches(&self, verified: &VerifiedTransportSession) -> bool {
+            self.exchange.authority_session_id == verified.authority_session_id
+                && self.receiver_enrollment_digest == verified.receiver_enrollment_digest
+                && self.process_activation_digest == verified.process_activation_digest
+                && self.freshness_head_digest == verified.freshness_head_digest
+                && self.admission_head_digest == verified.admission_head_digest
+                && self.volume_enrollment_head_digest == verified.volume_enrollment_head_digest
+        }
+    }
+
+    fn extract_request_metadata(bytes: &[u8]) -> Result<RequestMetadata, TransportError> {
         let value: Value = serde_json::from_slice(bytes).map_err(|_| TransportError::RequestId)?;
         let object = value.as_object().ok_or(TransportError::RequestId)?;
+        Ok(RequestMetadata {
+            exchange: extract_exchange_metadata_from_object(object)?,
+            receiver_enrollment_digest: decode_hex32_field(object, "receiverEnrollmentDigest")?,
+            process_activation_digest: decode_hex32_field(object, "processActivationDigest")?,
+            freshness_head_digest: decode_hex32_field(object, "freshnessHeadDigest")?,
+            admission_head_digest: decode_hex32_field(object, "admissionHeadDigest")?,
+            volume_enrollment_head_digest: decode_hex32_field(
+                object,
+                "volumeEnrollmentHeadDigest",
+            )?,
+        })
+    }
+
+    fn extract_exchange_metadata(bytes: &[u8]) -> Result<ExchangeMetadata, TransportError> {
+        let value: Value = serde_json::from_slice(bytes).map_err(|_| TransportError::RequestId)?;
+        let object = value.as_object().ok_or(TransportError::RequestId)?;
+        extract_exchange_metadata_from_object(object)
+    }
+
+    fn extract_exchange_metadata_from_object(
+        object: &serde_json::Map<String, Value>,
+    ) -> Result<ExchangeMetadata, TransportError> {
         let request_id = object
             .get("requestId")
             .and_then(Value::as_str)
@@ -988,16 +1089,41 @@ mod platform {
             .and_then(Value::as_str)
             .ok_or(TransportError::AuthenticationState)?
             .to_owned();
-        let authority_session_id = object
-            .get("authoritySessionId")
-            .and_then(Value::as_str)
-            .ok_or(TransportError::AuthenticationState)?
-            .to_owned();
-        Ok(ProtocolMetadata {
+        Ok(ExchangeMetadata {
             request_id,
             operation,
-            authority_session_id,
+            authority_session_id: decode_hex32_field(object, "authoritySessionId")?,
         })
+    }
+
+    fn decode_hex32_field(
+        object: &serde_json::Map<String, Value>,
+        field: &str,
+    ) -> Result<[u8; 32], TransportError> {
+        let value = object
+            .get(field)
+            .and_then(Value::as_str)
+            .ok_or(TransportError::AuthenticationState)?;
+        if value.len() != 64
+            || !value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(TransportError::AuthenticationState);
+        }
+        let mut decoded = [0_u8; 32];
+        for (index, chunk) in value.as_bytes().chunks_exact(2).enumerate() {
+            decoded[index] = (hex_nibble(chunk[0])? << 4) | hex_nibble(chunk[1])?;
+        }
+        Ok(decoded)
+    }
+
+    fn hex_nibble(value: u8) -> Result<u8, TransportError> {
+        match value {
+            b'0'..=b'9' => Ok(value - b'0'),
+            b'a'..=b'f' => Ok(value - b'a' + 10),
+            _ => Err(TransportError::AuthenticationState),
+        }
     }
 
     fn frame_limit(class: V3CapClass) -> Result<usize, TransportError> {
@@ -1818,6 +1944,7 @@ mod platform {
         use super::*;
         use crate::aimock_v3::{
             V3Schema, canonicalize_v3_value_for_testing, parse_v3_artifact_for_parity,
+            store_append_receipt_for_transport_test,
         };
         use crate::aimock_v3_transport::HardenedProcess;
 
@@ -1921,7 +2048,8 @@ mod platform {
             let parser_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let (receiver, mut sender) = TestUnixStream::pair().expect("socketpair");
             let mut session = test_transport(receiver, Duration::from_secs(1))
-                .into_authenticated(verified_transport_session_for_test());
+                .into_authenticated(verified_transport_session_for_authority_test('1'))
+                .expect("verified test session");
             let first = close_client_request("1", &session_id('1'));
             sender.write_all(&framed(&first)).expect("request one");
             let calls = Arc::clone(&parser_calls);
@@ -1962,7 +2090,8 @@ mod platform {
             for rejected in ["2", "18446744073709551616", "0", "01"] {
                 let (receiver, mut sender) = TestUnixStream::pair().expect("fresh socketpair");
                 let mut fresh = test_transport(receiver, Duration::from_secs(1))
-                    .into_authenticated(verified_transport_session_for_test());
+                    .into_authenticated(verified_transport_session_for_authority_test('2'))
+                    .expect("verified test session");
                 sender
                     .write_all(&framed(&close_client_request(rejected, &session_id('2'))))
                     .expect("rejected request");
@@ -1984,7 +2113,8 @@ mod platform {
 
             let (receiver, mut sender) = TestUnixStream::pair().expect("overflow socketpair");
             let mut overflow = test_transport(receiver, Duration::from_secs(1))
-                .into_authenticated(verified_transport_session_for_test());
+                .into_authenticated(verified_transport_session_for_authority_test('3'))
+                .expect("verified test session");
             overflow.next_request_id = u64::MAX;
             sender
                 .write_all(&framed(&close_client_request(
@@ -2004,7 +2134,8 @@ mod platform {
 
             let (receiver, mut sender) = TestUnixStream::pair().expect("reset socketpair");
             let mut reset = test_transport(receiver, Duration::from_secs(1))
-                .into_authenticated(verified_transport_session_for_test());
+                .into_authenticated(verified_transport_session_for_authority_test('4'))
+                .expect("verified test session");
             sender
                 .write_all(&framed(&close_client_request("1", &session_id('4'))))
                 .expect("fresh request one");
@@ -2016,12 +2147,89 @@ mod platform {
         }
 
         #[test]
+        fn every_verified_request_binding_drift_closes_before_operation_parser() {
+            for field in [
+                "authoritySessionId",
+                "receiverEnrollmentDigest",
+                "processActivationDigest",
+                "freshnessHeadDigest",
+                "admissionHeadDigest",
+                "volumeEnrollmentHeadDigest",
+            ] {
+                let expected = distinct_request_bindings_for_test();
+                let verified = verified_transport_session_with_bindings_for_test(&expected);
+                let mut drifted = expected.clone();
+                match field {
+                    "authoritySessionId" => drifted.authority_session_id = session_id('f'),
+                    "receiverEnrollmentDigest" => {
+                        drifted.receiver_enrollment_digest = session_id('f')
+                    }
+                    "processActivationDigest" => {
+                        drifted.process_activation_digest = session_id('f')
+                    }
+                    "freshnessHeadDigest" => drifted.freshness_head_digest = session_id('f'),
+                    "admissionHeadDigest" => drifted.admission_head_digest = session_id('f'),
+                    "volumeEnrollmentHeadDigest" => {
+                        drifted.volume_enrollment_head_digest = session_id('f')
+                    }
+                    _ => unreachable!(),
+                }
+                let request = close_client_request_with_bindings("1", &drifted);
+                let (receiver, mut peer) = TestUnixStream::pair().expect("binding socketpair");
+                let mut session = test_transport(receiver, Duration::from_secs(1))
+                    .into_authenticated(verified)
+                    .expect("verified binding session");
+                peer.write_all(&framed(&request)).expect("drifted request");
+                let parser_called = AtomicBool::new(false);
+                assert_eq!(
+                    session.receive_request(V3CapClass::Operation64, |bytes| {
+                        parser_called.store(true, Ordering::SeqCst);
+                        parse_v3_artifact_for_parity(bytes, V3Schema::CloseClientRequest)
+                    }),
+                    Err(TransportError::AuthenticationState),
+                    "binding field {field}"
+                );
+                assert!(
+                    !parser_called.load(Ordering::SeqCst),
+                    "binding field {field}"
+                );
+                assert_closed_without_response(&mut peer);
+                assert_eq!(
+                    session.receive_request(V3CapClass::Operation64, unreachable_parser),
+                    Err(TransportError::ConnectionClosed)
+                );
+            }
+        }
+
+        #[test]
+        fn verified_peer_uid_and_gid_mismatches_close_before_authentication() {
+            for peer_field in ["uid", "gid"] {
+                let (receiver, mut peer) = TestUnixStream::pair().expect("peer socketpair");
+                let mut verified = verified_transport_session_for_test();
+                match peer_field {
+                    "uid" => {
+                        verified.expected_peer.uid = verified.expected_peer.uid.wrapping_add(1)
+                    }
+                    "gid" => {
+                        verified.expected_peer.gid = verified.expected_peer.gid.wrapping_add(1)
+                    }
+                    _ => unreachable!(),
+                }
+                let result =
+                    test_transport(receiver, Duration::from_secs(1)).into_authenticated(verified);
+                assert!(matches!(result, Err(TransportError::PeerCredentialPolicy)));
+                assert_closed_without_response(&mut peer);
+            }
+        }
+
+        #[test]
         fn pending_request_and_response_binding_violations_close_permanently() {
             let response = close_client_response("1", &session_id('a'));
 
             let (receiver, mut peer) = TestUnixStream::pair().expect("unsolicited socketpair");
             let mut unsolicited = test_transport(receiver, Duration::from_secs(1))
-                .into_authenticated(verified_transport_session_for_test());
+                .into_authenticated(verified_transport_session_for_test())
+                .expect("verified test session");
             assert_eq!(
                 unsolicited.send_response(V3CapClass::Operation64, &response, |bytes| {
                     parse_v3_artifact_for_parity(bytes, V3Schema::CloseClientResponse)
@@ -2036,7 +2244,8 @@ mod platform {
 
             let (receiver, mut peer) = TestUnixStream::pair().expect("pending socketpair");
             let mut pending = test_transport(receiver, Duration::from_secs(1))
-                .into_authenticated(verified_transport_session_for_test());
+                .into_authenticated(verified_transport_session_for_authority_test('a'))
+                .expect("verified test session");
             peer.write_all(&framed(&close_client_request("1", &session_id('a'))))
                 .expect("pending request one");
             pending
@@ -2058,8 +2267,14 @@ mod platform {
 
             for mismatch in ["request", "session", "operation"] {
                 let (receiver, mut peer) = TestUnixStream::pair().expect("mismatch socketpair");
+                let verified = if mismatch == "operation" {
+                    verified_transport_session_for_authority_test('0')
+                } else {
+                    verified_transport_session_for_authority_test('a')
+                };
                 let mut session = test_transport(receiver, Duration::from_secs(1))
-                    .into_authenticated(verified_transport_session_for_test());
+                    .into_authenticated(verified)
+                    .expect("verified test session");
                 let request = if mismatch == "operation" {
                     inspect_request("1")
                 } else {
@@ -2100,7 +2315,8 @@ mod platform {
         fn one_bound_response_clears_pending_once_and_allows_next_sequence() {
             let (receiver, mut peer) = TestUnixStream::pair().expect("response socketpair");
             let mut session = test_transport(receiver, Duration::from_secs(1))
-                .into_authenticated(verified_transport_session_for_test());
+                .into_authenticated(verified_transport_session_for_authority_test('c'))
+                .expect("verified test session");
             for request_id in ["1", "2"] {
                 let request = close_client_request(request_id, &session_id('c'));
                 peer.write_all(&framed(&request))
@@ -2141,7 +2357,8 @@ mod platform {
             let unknown = canonicalize_v3_value_for_testing(&value);
             let (receiver, mut sender) = TestUnixStream::pair().expect("socketpair");
             let mut session = test_transport(receiver, Duration::from_secs(1))
-                .into_authenticated(verified_transport_session_for_test());
+                .into_authenticated(verified_transport_session_for_test())
+                .expect("verified test session");
             sender
                 .write_all(&framed(&unknown))
                 .expect("unknown request");
@@ -2167,7 +2384,8 @@ mod platform {
 
             let (receiver, sender) = TestUnixStream::pair().expect("rights socketpair");
             let mut session = test_transport(receiver, Duration::from_secs(1))
-                .into_authenticated(verified_transport_session_for_test());
+                .into_authenticated(verified_transport_session_for_test())
+                .expect("verified test session");
             let file = File::open("/dev/null").expect("rights file");
             send_rights(&sender, &frame, &[file.as_raw_fd()]);
             assert_parser_not_called_for_ancillary(&mut session);
@@ -2175,13 +2393,15 @@ mod platform {
             let (receiver, sender) = TestUnixStream::pair().expect("credentials socketpair");
             set_passcred(receiver.as_raw_fd());
             let mut session = test_transport(receiver, Duration::from_secs(1))
-                .into_authenticated(verified_transport_session_for_test());
+                .into_authenticated(verified_transport_session_for_test())
+                .expect("verified test session");
             send_credentials(&sender, &frame);
             assert_parser_not_called_for_ancillary(&mut session);
 
             let (receiver, sender) = TestUnixStream::pair().expect("truncation socketpair");
             let mut session = test_transport(receiver, Duration::from_secs(1))
-                .into_authenticated(verified_transport_session_for_test());
+                .into_authenticated(verified_transport_session_for_test())
+                .expect("verified test session");
             let files: Vec<File> = (0..200)
                 .map(|_| File::open("/dev/null").expect("truncation file"))
                 .collect();
@@ -2583,6 +2803,47 @@ mod platform {
                     drop(replacement);
                     std::fs::remove_file(published).expect("remove replacement socket");
                     std::fs::remove_file(original).expect("remove original socket");
+
+                    std::fs::set_permissions(
+                        &directory,
+                        Permissions::from_mode(AUTHORITY_DIRECTORY_BIRTH_MODE),
+                    )
+                    .expect("rearm one-shot cleanup");
+                    assert!(matches!(
+                        bind_secure_listener_inner(
+                            &directory,
+                            policy,
+                            Some(PostBindFailure::CrashAfterBind),
+                        ),
+                        Err(TransportError::SocketCleanupQuarantine)
+                    ));
+                    let first_token =
+                        stale_socket_token_for_test(&directory, StaleSocketName::Pending);
+                    let mut hardened = HardenedProcess {
+                        runner_channel_available: true,
+                        bun_listener_available: true,
+                        stale_cleanup_available: true,
+                    };
+                    assert_eq!(hardened.consume_stale_cleanup(), Ok(()));
+                    cleanup_verified_stale_socket(&directory, policy, first_token)
+                        .expect("first one-shot cleanup");
+                    assert!(matches!(
+                        bind_secure_listener_inner(
+                            &directory,
+                            policy,
+                            Some(PostBindFailure::CrashAfterBind),
+                        ),
+                        Err(TransportError::SocketCleanupQuarantine)
+                    ));
+                    assert_eq!(
+                        hardened.consume_stale_cleanup(),
+                        Err(TransportError::CapabilityConsumed)
+                    );
+                    assert!(directory.join("authority.sock.pending").exists());
+                    let teardown_token =
+                        stale_socket_token_for_test(&directory, StaleSocketName::Pending);
+                    cleanup_verified_stale_socket(&directory, policy, teardown_token)
+                        .expect("teardown second stale socket");
                 }
                 other => panic!("unknown secure socket helper role {other}"),
             }
@@ -2703,7 +2964,39 @@ mod platform {
         }
 
         fn verified_transport_session_for_test() -> VerifiedTransportSession {
-            VerifiedTransportSession { _private: () }
+            verified_transport_session_for_authority_test('0')
+        }
+
+        fn verified_transport_session_for_authority_test(
+            authority_session: char,
+        ) -> VerifiedTransportSession {
+            verified_transport_session_with_bindings_for_test(&request_bindings_for_test(
+                authority_session,
+            ))
+        }
+
+        fn verified_transport_session_with_bindings_for_test(
+            bindings: &RequestBindingsForTest,
+        ) -> VerifiedTransportSession {
+            VerifiedTransportSession {
+                authority_session_id: decode_test_hex(&bindings.authority_session_id),
+                receiver_enrollment_digest: decode_test_hex(&bindings.receiver_enrollment_digest),
+                process_activation_digest: decode_test_hex(&bindings.process_activation_digest),
+                freshness_head_digest: decode_test_hex(&bindings.freshness_head_digest),
+                admission_head_digest: decode_test_hex(&bindings.admission_head_digest),
+                volume_enrollment_head_digest: decode_test_hex(
+                    &bindings.volume_enrollment_head_digest,
+                ),
+                expected_peer: PeerCredentials {
+                    uid: effective_uid(),
+                    gid: effective_gid(),
+                },
+            }
+        }
+
+        fn decode_test_hex(value: &str) -> [u8; 32] {
+            let object = serde_json::Map::from_iter([("value".to_owned(), json!(value))]);
+            decode_hex32_field(&object, "value").expect("test hex32")
         }
 
         fn test_transport(stream: UnixStream, timeout: Duration) -> UnixFrameTransport {
@@ -2718,22 +3011,66 @@ mod platform {
             frame
         }
 
+        #[derive(Clone)]
+        struct RequestBindingsForTest {
+            authority_session_id: String,
+            receiver_enrollment_digest: String,
+            process_activation_digest: String,
+            freshness_head_digest: String,
+            admission_head_digest: String,
+            volume_enrollment_head_digest: String,
+        }
+
+        fn request_bindings_for_test(authority_session: char) -> RequestBindingsForTest {
+            RequestBindingsForTest {
+                authority_session_id: session_id(authority_session),
+                receiver_enrollment_digest: session_id('0'),
+                process_activation_digest: session_id('0'),
+                freshness_head_digest: session_id('0'),
+                admission_head_digest: session_id('0'),
+                volume_enrollment_head_digest: session_id('0'),
+            }
+        }
+
+        fn distinct_request_bindings_for_test() -> RequestBindingsForTest {
+            RequestBindingsForTest {
+                authority_session_id: session_id('a'),
+                receiver_enrollment_digest: session_id('1'),
+                process_activation_digest: session_id('2'),
+                freshness_head_digest: session_id('3'),
+                admission_head_digest: session_id('4'),
+                volume_enrollment_head_digest: session_id('5'),
+            }
+        }
+
         fn session_id(byte: char) -> String {
             byte.to_string().repeat(64)
         }
 
         fn close_client_request(request_id: &str, authority_session_id: &str) -> Vec<u8> {
-            let digest = "0".repeat(64);
+            let bindings = request_bindings_for_test(
+                authority_session_id
+                    .chars()
+                    .next()
+                    .expect("authority session byte"),
+            );
+            close_client_request_with_bindings(request_id, &bindings)
+        }
+
+        fn close_client_request_with_bindings(
+            request_id: &str,
+            bindings: &RequestBindingsForTest,
+        ) -> Vec<u8> {
             canonicalize_v3_value_for_testing(&json!({
                 "schemaVersion":"chaos.aimock-close-client/v1",
                 "operation":"CloseClient",
                 "requestId":request_id,
-                "authoritySessionId":authority_session_id,
-                "receiverEnrollmentDigest":digest,
-                "processActivationDigest":digest,
-                "freshnessHeadDigest":digest,
-                "admissionHeadDigest":digest,
-                "volumeEnrollmentHeadDigest":digest,
+                "authoritySessionId":bindings.authority_session_id,
+                "receiverEnrollmentDigest":bindings.receiver_enrollment_digest,
+                "processActivationDigest":bindings.process_activation_digest,
+                "freshnessHeadDigest":bindings.freshness_head_digest,
+                "admissionHeadDigest":bindings.admission_head_digest,
+                "volumeEnrollmentHeadDigest":bindings.volume_enrollment_head_digest,
                 "closeReason":"ClientRequested"
             }))
         }
@@ -2917,13 +3254,37 @@ mod platform {
             };
             let socket_metadata = std::fs::symlink_metadata(directory.join(socket_name))
                 .expect("stale socket metadata");
-            VerifiedStaleSocketCleanup {
+            let token = VerifiedStaleSocketCleanup {
+                old_receiver_enrollment_digest: decode_test_hex(&session_id('1')),
+                old_process_activation_digest: decode_test_hex(&session_id('2')),
+                old_sidecar_death_proof_digest: decode_test_hex(&session_id('3')),
+                old_sidecar_identity_digest: decode_test_hex(&session_id('4')),
+                receiver_supersession_digest: decode_test_hex(&session_id('5')),
+                receiver_supersession_receipt: store_append_receipt_for_transport_test(6),
+                new_process_activation_digest: decode_test_hex(&session_id('7')),
+                authority_ready_digest: decode_test_hex(&session_id('8')),
+                authority_ready_receipt: store_append_receipt_for_transport_test(9),
                 directory_device: directory_metadata.dev(),
                 directory_inode: directory_metadata.ino(),
                 socket_device: socket_metadata.dev(),
                 socket_inode: socket_metadata.ino(),
                 name,
-            }
+            };
+            let distinct_lineage = BTreeSet::from([
+                token.old_receiver_enrollment_digest,
+                token.old_process_activation_digest,
+                token.old_sidecar_death_proof_digest,
+                token.old_sidecar_identity_digest,
+                token.receiver_supersession_digest,
+                token.new_process_activation_digest,
+                token.authority_ready_digest,
+            ]);
+            assert_eq!(distinct_lineage.len(), 7);
+            assert_ne!(
+                token.receiver_supersession_receipt.sequence(),
+                token.authority_ready_receipt.sequence()
+            );
+            token
         }
 
         fn socket_exec_lock() -> &'static Mutex<()> {

@@ -354,6 +354,27 @@ impl StoreAppendReceipt {
     }
 }
 
+#[cfg(test)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn store_append_receipt_for_transport_test(seed: u64) -> StoreAppendReceipt {
+    let digest = format!("{seed:064x}");
+    StoreAppendReceipt {
+        journal_id: AUTHORITY_JOURNAL_ID.to_owned(),
+        file_identity: FileIdentity {
+            device: seed.to_string(),
+            inode: seed.saturating_add(1).to_string(),
+        },
+        sequence: seed.to_string(),
+        start_offset: seed.saturating_mul(10).to_string(),
+        end_offset: seed.saturating_mul(10).saturating_add(1).to_string(),
+        framed_length: "1".to_owned(),
+        previous_head_digest: digest.clone(),
+        payload_sha256: digest.clone(),
+        frame_digest: digest.clone(),
+        head_digest: digest,
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct MetadataSnapshot {
     device: u64,
