@@ -1,10 +1,19 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use chaos_wire::aimock_v3::{
-    AUDIT_JOURNAL_ID, COMMAND_JOURNAL_ID, CryptographicallyVerifiedAgainstSuppliedKeys,
-    EPISODE_JOURNAL_ID, SuppliedPublicKey, SuppliedPublicKeyVector, V3CapClass, V3Schema,
-    VerifiedStoreDirectory, ZERO_SHA256, classified_encoded_inner_schema_for_offline_parity,
-    encode_native_store_frame_v3, enforce_v3_cap_for_testing, parse_v3_artifact_for_parity,
+    AUDIT_JOURNAL_ID, CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS, COMMAND_JOURNAL_ID,
+    CryptographicallyVerifiedAgainstSuppliedKeys, EPISODE_JOURNAL_ID, MAX_COMMAND_BUNDLE_BYTES,
+    MAX_PRE_RECOVERY_EMBEDDED_INVENTORY_BYTES, MAX_PRE_RECOVERY_INVENTORY_CONTENT_SCAN_BYTES,
+    MAX_PROVIDER_BODY_BYTES, PreRecoveryEmbeddedInventoryCategorySizes,
+    PreRecoveryInventoryCategoryForParity, PreRecoveryInventoryContentScanBudgetForParity,
+    PreRecoveryInventoryScopeForParity, PreRecoveryPhysicalInventoryObservationForParity,
+    RetainedStoreReplayEntryForParity, SuppliedPublicKey, SuppliedPublicKeyVector, V3CapClass,
+    V3Schema, VerifiedStoreDirectory, ZERO_SHA256,
+    build_pre_recovery_journal_inventory_root_for_parity,
+    build_pre_recovery_physical_inventory_root_for_parity,
+    classified_encoded_inner_schema_for_offline_parity, encode_native_store_frame_v3,
+    enforce_pre_recovery_embedded_inventory_cap_for_parity, enforce_v3_cap_for_testing,
+    parse_v3_artifact_for_parity, validate_pre_recovery_inventory_root_preimage_for_parity,
     verify_signed_control_envelope_v3_against_supplied_keys,
 };
 use ed25519_dalek::{Signer, SigningKey};
@@ -599,6 +608,7 @@ fn all_recovery_union_arms_are_closed() {
         "RecoveryDisposition",
         "RecoveryOperation",
         "AuthorityPrerequisiteEvidence",
+        "PreRecoveryInventoryRootPreimage",
         "InventoryItem",
     ] {
         let definition_root = if name == "RecoveryOperation" {
@@ -1603,4 +1613,424 @@ fn normalized_corpus_global_append_schedule_and_cross_journal_joins_are_exact() 
     for (index, entry) in chain.iter().enumerate() {
         assert_eq!(entry["appendOrdinal"], (index + 1).to_string());
     }
+}
+
+fn normalized_fixed_value(name: &str) -> Value {
+    let corpus: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/chaos-wire/aimock-authority.v3.normalized.json"
+    ))
+    .expect("normalized corpus");
+    let fixed = corpus["fixedNonKernelInputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["inputName"] == name)
+        .expect("named fixed input");
+    let bytes = BASE64
+        .decode(fixed["exactBytes"]["bytesBase64"].as_str().unwrap())
+        .unwrap();
+    serde_json::from_slice(&bytes).expect("fixed input JSON")
+}
+
+fn generated_domain_for_test(id: &str) -> &'static str {
+    CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS
+        .iter()
+        .find_map(|(candidate, value)| (*candidate == id).then_some(*value))
+        .expect("generated domain")
+}
+
+fn representative_pre_recovery_plan() -> (Value, Vec<u8>) {
+    let historical = normalized_fixed_value("pre-recovery-historical-plan-durability");
+    let bytes = BASE64
+        .decode(
+            historical["historicalPlanBytes"]["bytesBase64"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+    let plan = serde_json::from_slice(&bytes).expect("historical representative plan");
+    (plan, bytes)
+}
+
+fn refresh_pre_recovery_preimage(plan: &mut Value, preimage_field: &str, root_field: &str) {
+    plan[preimage_field]["vectorDigest"] = Value::String(domain_digest_u64(
+        generated_domain_for_test("preRecoveryInventoryVector"),
+        &plan[preimage_field]["items"],
+    ));
+    plan[root_field] = Value::String(domain_digest_u64(
+        generated_domain_for_test("preRecoveryInventoryRoot"),
+        &plan[preimage_field],
+    ));
+}
+
+#[test]
+fn pre_recovery_inventory_preimages_have_exact_dual_parser_parity() {
+    assert_eq!(MAX_PRE_RECOVERY_EMBEDDED_INVENTORY_BYTES, 262_144);
+    assert_eq!(
+        catalog()["caps"]["maxPreRecoveryEmbeddedInventoryBytes"],
+        MAX_PRE_RECOVERY_EMBEDDED_INVENTORY_BYTES
+    );
+    assert_eq!(
+        catalog()["domainSeparations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| (
+                entry["id"].as_str().unwrap(),
+                entry["value"].as_str().unwrap()
+            ))
+            .collect::<Vec<_>>(),
+        CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS
+    );
+    let boundary = PreRecoveryEmbeddedInventoryCategorySizes {
+        immutable_bundles: MAX_PRE_RECOVERY_EMBEDDED_INVENTORY_BYTES,
+        ingress_bodies: 0,
+        handler_closures: 0,
+        episode_boundaries: 0,
+    };
+    assert_eq!(
+        enforce_pre_recovery_embedded_inventory_cap_for_parity(boundary),
+        Ok(MAX_PRE_RECOVERY_EMBEDDED_INVENTORY_BYTES)
+    );
+    let over = PreRecoveryEmbeddedInventoryCategorySizes {
+        ingress_bodies: 1,
+        ..boundary
+    };
+    let cap = enforce_pre_recovery_embedded_inventory_cap_for_parity(over)
+        .expect_err("plus one must reject");
+    assert_eq!(cap.category_sizes, over);
+    assert_eq!(cap.total_bytes, 262_145);
+    assert_eq!(cap.maximum_bytes, 262_144);
+    assert_eq!(MAX_PRE_RECOVERY_INVENTORY_CONTENT_SCAN_BYTES, 134_217_728);
+    assert_eq!(
+        catalog()["caps"]["maxPreRecoveryInventoryContentScanBytes"],
+        MAX_PRE_RECOVERY_INVENTORY_CONTENT_SCAN_BYTES
+    );
+    let mut scan = PreRecoveryInventoryContentScanBudgetForParity::default();
+    for _ in 0..12 {
+        scan.admit_file_before_read(
+            PreRecoveryInventoryCategoryForParity::ImmutableBundles,
+            MAX_COMMAND_BUNDLE_BYTES,
+        )
+        .unwrap();
+    }
+    for _ in 0..2 {
+        scan.admit_file_before_read(
+            PreRecoveryInventoryCategoryForParity::IngressBodies,
+            MAX_PROVIDER_BODY_BYTES,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        scan.bytes_scanned(),
+        MAX_PRE_RECOVERY_INVENTORY_CONTENT_SCAN_BYTES
+    );
+    let scan_error = scan
+        .admit_file_before_read(PreRecoveryInventoryCategoryForParity::IngressBodies, 1)
+        .expect_err("content scan plus one must reject before read");
+    assert_eq!(scan_error.bytes_scanned, 134_217_728);
+    assert_eq!(scan_error.offending_file_size, 1);
+    assert_eq!(scan_error.category_totals.immutable_bundles, 125_829_120);
+    assert_eq!(scan_error.category_totals.ingress_bodies, 8_388_608);
+
+    let measurements = normalized_fixed_value("pre-recovery-inventory-measurements");
+    assert_eq!(measurements["totalCanonicalPreimageBytes"], "39032");
+    assert_eq!(measurements["selectedMaximumBytes"], "262144");
+    assert_eq!(measurements["selectedHeadroomBytes"], "223112");
+    assert_eq!(measurements["totalPhysicalContentBytes"], "1808");
+    assert_eq!(measurements["selectedContentScanMaximumBytes"], "134217728");
+    assert_eq!(
+        measurements["physicalContent"],
+        json!([
+            {"category":"CommandBundles","fileCount":"8","maxFileBytes":"115","totalContentBytes":"920"},
+            {"category":"IngressBodies","fileCount":"8","maxFileBytes":"111","totalContentBytes":"888"},
+        ])
+    );
+    assert_eq!(
+        measurements["categories"],
+        json!([
+            {"canonicalPreimageBytes":"15549","category":"ImmutableBundles","itemCount":"8","maxCanonicalItemBytes":"1664"},
+            {"canonicalPreimageBytes":"15546","category":"IngressBodies","itemCount":"8","maxCanonicalItemBytes":"1664"},
+            {"canonicalPreimageBytes":"4103","category":"HandlerClosures","itemCount":"8","maxCanonicalItemBytes":"272"},
+            {"canonicalPreimageBytes":"3834","category":"EpisodeBoundaries","itemCount":"7","maxCanonicalItemBytes":"272"},
+        ])
+    );
+
+    let (plan, bytes) = representative_pre_recovery_plan();
+    parse_v3_artifact_for_parity(&bytes, V3Schema::RecoveryPlan)
+        .expect("representative production preimage plan");
+    let roots = [
+        plan["preRecoveryImmutableBundleInventoryRoot"]
+            .as_str()
+            .unwrap(),
+        plan["preRecoveryIngressBodyInventoryRoot"]
+            .as_str()
+            .unwrap(),
+        plan["preRecoveryHandlerClosureInventoryRoot"]
+            .as_str()
+            .unwrap(),
+        plan["preRecoveryEpisodeBoundaryInventoryRoot"]
+            .as_str()
+            .unwrap(),
+    ]
+    .into_iter()
+    .collect::<BTreeSet<_>>();
+    assert_eq!(roots.len(), 4, "category-specific roots differ");
+
+    let heads: [Value; 4] = [
+        plan["preRecoveryAuthorityHead"].clone(),
+        plan["preRecoveryEpisodesHead"].clone(),
+        plan["preRecoveryCommandsHead"].clone(),
+        plan["preRecoveryAuditHead"].clone(),
+    ];
+    let scope = PreRecoveryInventoryScopeForParity {
+        new_receiver_enrollment_digest: plan["newReceiverEnrollmentDigest"].as_str().unwrap(),
+        new_process_activation_digest: plan["newProcessActivationDigest"].as_str().unwrap(),
+        volume_generation: plan["volumeGeneration"].as_str().unwrap(),
+        volume_enrollment_head_digest: plan["volumeEnrollmentHeadDigest"].as_str().unwrap(),
+        pre_recovery_heads: &heads,
+    };
+    let immutable = &plan["preRecoveryImmutableBundlesInventory"];
+    let mut observations = immutable["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            (
+                BASE64
+                    .decode(item["relPath"]["bytesBase64"].as_str().unwrap())
+                    .unwrap(),
+                item["directoryEntryIdentity"].clone(),
+                item["contentIdentity"].clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    observations.reverse();
+    let observation_refs = observations
+        .iter()
+        .map(|(rel_path, directory_entry_identity, content_identity)| {
+            PreRecoveryPhysicalInventoryObservationForParity {
+                rel_path,
+                directory_entry_identity,
+                content_identity,
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut content_scan = PreRecoveryInventoryContentScanBudgetForParity::default();
+    let rebuilt = build_pre_recovery_physical_inventory_root_for_parity(
+        PreRecoveryInventoryCategoryForParity::ImmutableBundles,
+        &scope,
+        &immutable["directoryIdentity"],
+        &mut content_scan,
+        &observation_refs,
+    )
+    .expect("physical builder");
+    assert_eq!(rebuilt.preimage, *immutable);
+    assert_eq!(
+        rebuilt.root_digest,
+        plan["preRecoveryImmutableBundleInventoryRoot"]
+    );
+    assert_eq!(content_scan.bytes_scanned(), 920);
+    assert_eq!(content_scan.category_totals().immutable_bundles, 920);
+    assert!(
+        build_pre_recovery_physical_inventory_root_for_parity(
+            PreRecoveryInventoryCategoryForParity::ImmutableBundles,
+            &scope,
+            &immutable["directoryIdentity"],
+            &mut PreRecoveryInventoryContentScanBudgetForParity::default(),
+            &[observation_refs[0], observation_refs[0]],
+        )
+        .is_err(),
+        "duplicate relPath refuses"
+    );
+
+    let payload_one = b"retained-handler-one";
+    let payload_two = b"retained-handler-two";
+    let frame_one = b"retained-frame-one\n";
+    let frame_two = b"retained-frame-two\n";
+    let receipts = [
+        json!({"journalId":AUDIT_JOURNAL_ID,"sequence":"2","payloadSha256":digest(payload_two),"frameDigest":digest(frame_two)}),
+        json!({"journalId":AUDIT_JOURNAL_ID,"sequence":"1","payloadSha256":digest(payload_one),"frameDigest":digest(frame_one)}),
+    ];
+    let replay = [
+        RetainedStoreReplayEntryForParity {
+            receipt: &receipts[0],
+            payload_bytes: payload_two,
+            framed_bytes: frame_two,
+        },
+        RetainedStoreReplayEntryForParity {
+            receipt: &receipts[1],
+            payload_bytes: payload_one,
+            framed_bytes: frame_one,
+        },
+    ];
+    let journal = build_pre_recovery_journal_inventory_root_for_parity(
+        PreRecoveryInventoryCategoryForParity::HandlerClosures,
+        &scope,
+        &replay,
+        &["2", "1"],
+    )
+    .expect("journal builder");
+    assert_eq!(
+        journal.preimage["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["position"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["1", "2"]
+    );
+    assert!(
+        build_pre_recovery_journal_inventory_root_for_parity(
+            PreRecoveryInventoryCategoryForParity::HandlerClosures,
+            &scope,
+            &replay,
+            &["1", "1"],
+        )
+        .is_err()
+    );
+    let mut drift_receipt = receipts[0].clone();
+    drift_receipt["payloadSha256"] = Value::String(digest(b"wrong"));
+    let drift_replay = [RetainedStoreReplayEntryForParity {
+        receipt: &drift_receipt,
+        payload_bytes: payload_two,
+        framed_bytes: frame_two,
+    }];
+    assert!(
+        build_pre_recovery_journal_inventory_root_for_parity(
+            PreRecoveryInventoryCategoryForParity::HandlerClosures,
+            &scope,
+            &drift_replay,
+            &["2"],
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn pre_recovery_inventory_mutations_reject_and_historical_bytes_remain_durable() {
+    let (mut unsorted, _) = representative_pre_recovery_plan();
+    unsorted["preRecoveryImmutableBundlesInventory"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    refresh_pre_recovery_preimage(
+        &mut unsorted,
+        "preRecoveryImmutableBundlesInventory",
+        "preRecoveryImmutableBundleInventoryRoot",
+    );
+    assert!(
+        parse_v3_artifact_for_parity(&canonical(&unsorted), V3Schema::RecoveryPlan)
+            .unwrap_err()
+            .to_string()
+            .contains("unsorted")
+    );
+
+    let (mut wrong_head, _) = representative_pre_recovery_plan();
+    wrong_head["preRecoveryHandlerClosuresInventory"]["preRecoveryHeads"]
+        .as_array_mut()
+        .unwrap()
+        .swap(0, 1);
+    refresh_pre_recovery_preimage(
+        &mut wrong_head,
+        "preRecoveryHandlerClosuresInventory",
+        "preRecoveryHandlerClosureInventoryRoot",
+    );
+    assert!(parse_v3_artifact_for_parity(&canonical(&wrong_head), V3Schema::RecoveryPlan).is_err());
+
+    let (mut directory_drift, _) = representative_pre_recovery_plan();
+    directory_drift["preRecoveryIngressBodiesInventory"]["items"][0]["directoryEntryIdentity"]["directoryIdentity"]
+        ["inode"] = Value::String("1".to_owned());
+    refresh_pre_recovery_preimage(
+        &mut directory_drift,
+        "preRecoveryIngressBodiesInventory",
+        "preRecoveryIngressBodyInventoryRoot",
+    );
+    assert!(
+        parse_v3_artifact_for_parity(&canonical(&directory_drift), V3Schema::RecoveryPlan).is_err()
+    );
+
+    let (mut content_drift, _) = representative_pre_recovery_plan();
+    content_drift["preRecoveryImmutableBundlesInventory"]["items"][0]["contentIdentity"]["contentSha256"] =
+        Value::String(digest(b"content drift"));
+    refresh_pre_recovery_preimage(
+        &mut content_drift,
+        "preRecoveryImmutableBundlesInventory",
+        "preRecoveryImmutableBundleInventoryRoot",
+    );
+    assert!(
+        parse_v3_artifact_for_parity(&canonical(&content_drift), V3Schema::RecoveryPlan).is_err()
+    );
+
+    let (mut digest_drift, _) = representative_pre_recovery_plan();
+    digest_drift["preRecoveryHandlerClosuresInventory"]["vectorDigest"] =
+        Value::String(ZERO_SHA256.to_owned());
+    assert!(
+        parse_v3_artifact_for_parity(&canonical(&digest_drift), V3Schema::RecoveryPlan).is_err()
+    );
+    let (mut receipt_insertion, _) = representative_pre_recovery_plan();
+    receipt_insertion["preRecoveryHandlerClosuresInventory"]["futureReceipt"] = json!({});
+    assert!(
+        parse_v3_artifact_for_parity(&canonical(&receipt_insertion), V3Schema::RecoveryPlan)
+            .unwrap_err()
+            .to_string()
+            .contains("schema validation failed")
+    );
+
+    let historical = normalized_fixed_value("pre-recovery-historical-plan-durability");
+    let historical_bytes = BASE64
+        .decode(
+            historical["historicalPlanBytes"]["bytesBase64"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+    let historical_plan: Value = serde_json::from_slice(&historical_bytes).unwrap();
+    let historical_roots = historical["historicalRoots"].clone();
+    let mut changed_current_state = historical.clone();
+    changed_current_state["hypotheticalCurrentPhysicalStateMutation"]["replacementContentSha256"] =
+        Value::String(digest(b"another-current-state"));
+    assert_eq!(changed_current_state["historicalRoots"], historical_roots);
+    assert_eq!(
+        changed_current_state["historicalPlanBytes"]["bytesBase64"],
+        historical["historicalPlanBytes"]["bytesBase64"]
+    );
+    parse_v3_artifact_for_parity(&historical_bytes, V3Schema::RecoveryPlan)
+        .expect("historical plan remains independently parseable");
+    for (preimage, root) in [
+        (
+            "preRecoveryImmutableBundlesInventory",
+            "preRecoveryImmutableBundleInventoryRoot",
+        ),
+        (
+            "preRecoveryIngressBodiesInventory",
+            "preRecoveryIngressBodyInventoryRoot",
+        ),
+        (
+            "preRecoveryHandlerClosuresInventory",
+            "preRecoveryHandlerClosureInventoryRoot",
+        ),
+        (
+            "preRecoveryEpisodeBoundariesInventory",
+            "preRecoveryEpisodeBoundaryInventoryRoot",
+        ),
+    ] {
+        assert_eq!(
+            validate_pre_recovery_inventory_root_preimage_for_parity(
+                &historical_plan[preimage],
+                None
+            )
+            .unwrap(),
+            historical_plan[root]
+        );
+    }
+
+    let normalized = normalized_fixed_value("pre-recovery-representative-plan");
+    assert!(
+        parse_v3_artifact_for_parity(&canonical(&normalized), V3Schema::RecoveryPlan)
+            .unwrap_err()
+            .to_string()
+            .contains("schema validation failed"),
+        "test-only normalized preimages cannot enter the production parser"
+    );
 }

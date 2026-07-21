@@ -153,6 +153,12 @@ export const CHAOS_AIMOCK_V3_SCHEMA_CAPS = {
   "chaos.test-only.aimock-normalized-store-corpus/v1": "corpus",
   "chaos.native-store-frame/v3": "nativeFrame"
 } as const;
+export const MAX_PRE_RECOVERY_EMBEDDED_INVENTORY_BYTES = 262144 as const;
+export const MAX_PRE_RECOVERY_INVENTORY_CONTENT_SCAN_BYTES = 134217728 as const;
+export const CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS = {
+  "preRecoveryInventoryVector": "cortexkit-chaos-aimock-pre-recovery-inventory-vector/v1",
+  "preRecoveryInventoryRoot": "cortexkit-chaos-aimock-pre-recovery-inventory-root/v1"
+} as const;
 export const CHAOS_AIMOCK_V3_RECOVERY_KINDS = [
   "ReconcileOrphanTemporary",
   "RetainUnreferencedT0",

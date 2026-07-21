@@ -41,6 +41,15 @@ pub const MAX_AGGREGATE_CONNECTION_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_IDENTITY_BYTES: usize = 256;
 pub const MAX_DIAGNOSTIC_DETAIL_BYTES: usize = 512;
 
+include!("aimock_v3_registry.generated.rs");
+
+fn generated_domain_separation(id: &str) -> Result<&'static str, WireError> {
+    CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS
+        .iter()
+        .find_map(|(candidate, value)| (*candidate == id).then_some(*value))
+        .ok_or_else(|| error("generated v3 domain separation is absent"))
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum V3CapClass {
     SignedArtifact,
@@ -1377,6 +1386,676 @@ fn domain_value_digest_u64(domain: &str, value: &Value) -> String {
     sha256_hex(&preimage)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PreRecoveryInventoryCategoryForParity {
+    ImmutableBundles,
+    IngressBodies,
+    HandlerClosures,
+    EpisodeBoundaries,
+}
+impl PreRecoveryInventoryCategoryForParity {
+    pub const fn value(self) -> &'static str {
+        match self {
+            Self::ImmutableBundles => "ImmutableBundles",
+            Self::IngressBodies => "IngressBodies",
+            Self::HandlerClosures => "HandlerClosures",
+            Self::EpisodeBoundaries => "EpisodeBoundaries",
+        }
+    }
+    fn tag(self) -> &'static str {
+        match self {
+            Self::ImmutableBundles => "PreRecoveryImmutableBundlesInventoryRootPreimage",
+            Self::IngressBodies => "PreRecoveryIngressBodiesInventoryRootPreimage",
+            Self::HandlerClosures => "PreRecoveryHandlerClosuresInventoryRootPreimage",
+            Self::EpisodeBoundaries => "PreRecoveryEpisodeBoundariesInventoryRootPreimage",
+        }
+    }
+    fn from_value(value: &str) -> Option<Self> {
+        match value {
+            "ImmutableBundles" => Some(Self::ImmutableBundles),
+            "IngressBodies" => Some(Self::IngressBodies),
+            "HandlerClosures" => Some(Self::HandlerClosures),
+            "EpisodeBoundaries" => Some(Self::EpisodeBoundaries),
+            _ => None,
+        }
+    }
+    fn expected_journal(self) -> Option<&'static str> {
+        match self {
+            Self::HandlerClosures => Some(AUDIT_JOURNAL_ID),
+            Self::EpisodeBoundaries => Some(EPISODE_JOURNAL_ID),
+            _ => None,
+        }
+    }
+}
+
+pub struct PreRecoveryInventoryScopeForParity<'a> {
+    pub new_receiver_enrollment_digest: &'a str,
+    pub new_process_activation_digest: &'a str,
+    pub volume_generation: &'a str,
+    pub volume_enrollment_head_digest: &'a str,
+    pub pre_recovery_heads: &'a [Value; 4],
+}
+#[derive(Clone, Copy, Debug)]
+pub struct PreRecoveryPhysicalInventoryObservationForParity<'a> {
+    pub rel_path: &'a [u8],
+    pub directory_entry_identity: &'a Value,
+    pub content_identity: &'a Value,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct RetainedStoreReplayEntryForParity<'a> {
+    pub receipt: &'a Value,
+    pub payload_bytes: &'a [u8],
+    pub framed_bytes: &'a [u8],
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BuiltPreRecoveryInventoryRootForParity {
+    pub preimage: Value,
+    pub root_digest: String,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PreRecoveryEmbeddedInventoryCategorySizes {
+    pub immutable_bundles: usize,
+    pub ingress_bodies: usize,
+    pub handler_closures: usize,
+    pub episode_boundaries: usize,
+}
+impl PreRecoveryEmbeddedInventoryCategorySizes {
+    pub const fn total(self) -> usize {
+        self.immutable_bundles
+            .saturating_add(self.ingress_bodies)
+            .saturating_add(self.handler_closures)
+            .saturating_add(self.episode_boundaries)
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PreRecoveryEmbeddedInventoryCapError {
+    pub category_sizes: PreRecoveryEmbeddedInventoryCategorySizes,
+    pub total_bytes: usize,
+    pub maximum_bytes: usize,
+}
+impl std::fmt::Display for PreRecoveryEmbeddedInventoryCapError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "pre-recovery embedded inventory cap exceeded: ImmutableBundles={}, IngressBodies={}, HandlerClosures={}, EpisodeBoundaries={}, total={}, maximum={}",
+            self.category_sizes.immutable_bundles,
+            self.category_sizes.ingress_bodies,
+            self.category_sizes.handler_closures,
+            self.category_sizes.episode_boundaries,
+            self.total_bytes,
+            self.maximum_bytes,
+        )
+    }
+}
+pub fn enforce_pre_recovery_embedded_inventory_cap_for_parity(
+    category_sizes: PreRecoveryEmbeddedInventoryCategorySizes,
+) -> Result<usize, PreRecoveryEmbeddedInventoryCapError> {
+    let total_bytes = category_sizes.total();
+    if total_bytes > MAX_PRE_RECOVERY_EMBEDDED_INVENTORY_BYTES {
+        Err(PreRecoveryEmbeddedInventoryCapError {
+            category_sizes,
+            total_bytes,
+            maximum_bytes: MAX_PRE_RECOVERY_EMBEDDED_INVENTORY_BYTES,
+        })
+    } else {
+        Ok(total_bytes)
+    }
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PreRecoveryInventoryContentScanCategoryTotals {
+    pub immutable_bundles: usize,
+    pub ingress_bodies: usize,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PreRecoveryInventoryContentScanCapError {
+    pub bytes_scanned: usize,
+    pub offending_file_size: usize,
+    pub category_totals: PreRecoveryInventoryContentScanCategoryTotals,
+    pub maximum_bytes: usize,
+}
+impl std::fmt::Display for PreRecoveryInventoryContentScanCapError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "pre-recovery inventory content scan cap exceeded before file read: bytesScanned={}, offendingFileSize={}, ImmutableBundles={}, IngressBodies={}, maximum={}",
+            self.bytes_scanned,
+            self.offending_file_size,
+            self.category_totals.immutable_bundles,
+            self.category_totals.ingress_bodies,
+            self.maximum_bytes,
+        )
+    }
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PreRecoveryInventoryContentScanBudgetForParity {
+    bytes_scanned: usize,
+    category_totals: PreRecoveryInventoryContentScanCategoryTotals,
+}
+impl PreRecoveryInventoryContentScanBudgetForParity {
+    pub fn admit_file_before_read(
+        &mut self,
+        category: PreRecoveryInventoryCategoryForParity,
+        file_size: usize,
+    ) -> Result<(), PreRecoveryInventoryContentScanCapError> {
+        if file_size > MAX_PRE_RECOVERY_INVENTORY_CONTENT_SCAN_BYTES - self.bytes_scanned {
+            return Err(PreRecoveryInventoryContentScanCapError {
+                bytes_scanned: self.bytes_scanned,
+                offending_file_size: file_size,
+                category_totals: self.category_totals,
+                maximum_bytes: MAX_PRE_RECOVERY_INVENTORY_CONTENT_SCAN_BYTES,
+            });
+        }
+        self.bytes_scanned += file_size;
+        match category {
+            PreRecoveryInventoryCategoryForParity::ImmutableBundles => {
+                self.category_totals.immutable_bundles += file_size
+            }
+            PreRecoveryInventoryCategoryForParity::IngressBodies => {
+                self.category_totals.ingress_bodies += file_size
+            }
+            _ => unreachable!("journal category cannot consume physical content scan budget"),
+        }
+        Ok(())
+    }
+    pub const fn bytes_scanned(self) -> usize {
+        self.bytes_scanned
+    }
+    pub const fn category_totals(self) -> PreRecoveryInventoryContentScanCategoryTotals {
+        self.category_totals
+    }
+}
+
+fn pre_recovery_vector_digest(items: &Value) -> Result<String, WireError> {
+    Ok(domain_value_digest_u64(
+        generated_domain_separation("preRecoveryInventoryVector")?,
+        items,
+    ))
+}
+fn pre_recovery_root_digest(preimage: &Value) -> Result<String, WireError> {
+    Ok(domain_value_digest_u64(
+        generated_domain_separation("preRecoveryInventoryRoot")?,
+        preimage,
+    ))
+}
+fn pre_recovery_canonical_bytes(bytes: &[u8]) -> Value {
+    json!({
+        "schemaVersion": "chaos.aimock-recovery-nested/v1",
+        "tag": "CanonicalBytes",
+        "bytesBase64": BASE64.encode(bytes),
+        "byteLength": bytes.len().to_string(),
+        "sha256": sha256_hex(bytes),
+    })
+}
+fn validate_pre_recovery_heads(heads: &Value) -> Result<(), WireError> {
+    let heads = heads
+        .as_array()
+        .ok_or_else(|| error("preRecoveryHeads must be an array"))?;
+    let journals = [
+        AUTHORITY_JOURNAL_ID,
+        EPISODE_JOURNAL_ID,
+        COMMAND_JOURNAL_ID,
+        AUDIT_JOURNAL_ID,
+    ];
+    if heads.len() != journals.len() {
+        return Err(error(
+            "preRecoveryHeads must contain the exact four-journal vector",
+        ));
+    }
+    for (index, (head, journal)) in heads.iter().zip(journals).enumerate() {
+        if string(require_object(head, "preRecoveryHeads item")?, "journalId")? != journal {
+            return Err(error(format!(
+                "preRecoveryHeads[{index}] wrong journal role or order"
+            )));
+        }
+    }
+    Ok(())
+}
+fn pre_recovery_name_matches(category: PreRecoveryInventoryCategoryForParity, name: &str) -> bool {
+    match category {
+        PreRecoveryInventoryCategoryForParity::ImmutableBundles => {
+            name.len() == 69
+                && name.ends_with(".json")
+                && name[..64]
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        }
+        PreRecoveryInventoryCategoryForParity::IngressBodies => {
+            let Some(stem) = name.strip_suffix(".bin") else {
+                return false;
+            };
+            let Some((ordinal, digest)) = stem.split_once('-') else {
+                return false;
+            };
+            !ordinal.contains('-')
+                && canonical_u64(ordinal, "ingress relPath ordinal", true).is_ok()
+                && digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        }
+        _ => false,
+    }
+}
+fn physical_inventory_path_bytes(
+    item: &Map<String, Value>,
+    directory_identity: &Value,
+    category: PreRecoveryInventoryCategoryForParity,
+) -> Result<Vec<u8>, WireError> {
+    let rel_path = require_object(&item["relPath"], "physical inventory relPath")?;
+    if string(rel_path, "tag")? != "CanonicalBytes" {
+        return Err(error("physical inventory relPath is not CanonicalBytes"));
+    }
+    let encoded = string(rel_path, "bytesBase64")?;
+    let bytes = BASE64
+        .decode(encoded)
+        .map_err(|_| error("physical inventory relPath is invalid base64"))?;
+    if BASE64.encode(&bytes) != encoded
+        || string(rel_path, "byteLength")? != bytes.len().to_string()
+        || string(rel_path, "sha256")? != sha256_hex(&bytes)
+    {
+        return Err(error("physical inventory relPath CanonicalBytes drift"));
+    }
+    let entry = require_object(
+        &item["directoryEntryIdentity"],
+        "physical inventory DirectoryEntryIdentity",
+    )?;
+    let entry_name = string(entry, "entryName")?;
+    if bytes != entry_name.as_bytes() {
+        return Err(error("physical inventory relPath/entryName byte mismatch"));
+    }
+    if bytes.is_empty()
+        || bytes.len() > 255
+        || matches!(entry_name, "." | "..")
+        || bytes
+            .iter()
+            .any(|byte| *byte == 0 || *byte < 0x20 || matches!(*byte, b'/' | b'\\'))
+        || !pre_recovery_name_matches(category, entry_name)
+    {
+        return Err(error(
+            "physical inventory relPath violates its category entry-name grammar",
+        ));
+    }
+    if entry["directoryIdentity"] != *directory_identity {
+        return Err(error("physical inventory directory identity drift"));
+    }
+    let file_identity = entry["fileIdentity"]
+        .as_object()
+        .ok_or_else(|| error("physical inventory file identity must be present"))?;
+    if file_identity["contentIdentity"] != item["contentIdentity"] {
+        return Err(error("physical inventory content identity drift"));
+    }
+    let (expected_directory_role, expected_file_role) = match category {
+        PreRecoveryInventoryCategoryForParity::ImmutableBundles => {
+            ("CommandBundleDirectory", "ImmutableCommandBundleT0")
+        }
+        PreRecoveryInventoryCategoryForParity::IngressBodies => {
+            ("IngressBodyDirectory", "ImmutableIngressBody")
+        }
+        _ => return Err(error("journal category used as physical inventory")),
+    };
+    let directory = require_object(directory_identity, "physical inventory directory identity")?;
+    if string(directory, "directoryRole")? != expected_directory_role
+        || string(file_identity, "fileRole")? != expected_file_role
+    {
+        return Err(error("physical inventory category identity role drift"));
+    }
+    Ok(bytes)
+}
+
+pub fn validate_pre_recovery_inventory_root_preimage_for_parity(
+    value: &Value,
+    expected_category: Option<PreRecoveryInventoryCategoryForParity>,
+) -> Result<String, WireError> {
+    let object = require_object(value, "pre-recovery inventory root preimage")?;
+    let category = PreRecoveryInventoryCategoryForParity::from_value(string(object, "category")?)
+        .ok_or_else(|| error("unknown pre-recovery inventory category"))?;
+    if expected_category.is_some_and(|expected| expected != category) {
+        return Err(error("pre-recovery inventory category substitution"));
+    }
+    if string(object, "schemaVersion")? != "chaos.aimock-recovery-nested/v1"
+        || string(object, "tag")? != category.tag()
+    {
+        return Err(error("pre-recovery inventory arm version/tag drift"));
+    }
+    validate_pre_recovery_heads(&object["preRecoveryHeads"])?;
+    let items = object["items"]
+        .as_array()
+        .ok_or_else(|| error("pre-recovery inventory items must be an array"))?;
+    if canonical_u64(string(object, "itemCount")?, "itemCount", false)? != items.len() as u64 {
+        return Err(error("pre-recovery inventory itemCount drift"));
+    }
+    if string(object, "vectorDigest")? != pre_recovery_vector_digest(&object["items"])? {
+        return Err(error("pre-recovery inventory vectorDigest drift"));
+    }
+    match category {
+        PreRecoveryInventoryCategoryForParity::ImmutableBundles
+        | PreRecoveryInventoryCategoryForParity::IngressBodies => {
+            let directory_identity = &object["directoryIdentity"];
+            let directory =
+                require_object(directory_identity, "physical inventory directory identity")?;
+            let expected_directory_role = match category {
+                PreRecoveryInventoryCategoryForParity::ImmutableBundles => "CommandBundleDirectory",
+                PreRecoveryInventoryCategoryForParity::IngressBodies => "IngressBodyDirectory",
+                _ => unreachable!(),
+            };
+            if string(directory, "directoryRole")? != expected_directory_role {
+                return Err(error("physical inventory category directory role drift"));
+            }
+            let mut prior: Option<Vec<u8>> = None;
+            for item in items {
+                let item = require_object(item, "physical inventory item")?;
+                if string(item, "tag")? != "PreRecoveryPhysicalInventoryItem" {
+                    return Err(error("physical inventory item tag drift"));
+                }
+                let key = physical_inventory_path_bytes(item, directory_identity, category)?;
+                if prior.as_ref().is_some_and(|prior| prior >= &key) {
+                    return Err(error(
+                        "physical inventory items are unsorted or duplicate relPath identities",
+                    ));
+                }
+                prior = Some(key);
+            }
+        }
+        PreRecoveryInventoryCategoryForParity::HandlerClosures
+        | PreRecoveryInventoryCategoryForParity::EpisodeBoundaries => {
+            let mut prior = None;
+            for item in items {
+                let item = require_object(item, "journal inventory item")?;
+                if string(item, "tag")? != "PreRecoveryJournalInventoryItem" {
+                    return Err(error("journal inventory item tag drift"));
+                }
+                let position = canonical_u64(string(item, "position")?, "position", true)?;
+                if prior.is_some_and(|prior| prior >= position) {
+                    return Err(error(
+                        "journal inventory items are unsorted or duplicate positions",
+                    ));
+                }
+                prior = Some(position);
+            }
+        }
+    }
+    pre_recovery_root_digest(value)
+}
+
+pub fn build_pre_recovery_physical_inventory_root_for_parity(
+    category: PreRecoveryInventoryCategoryForParity,
+    scope: &PreRecoveryInventoryScopeForParity<'_>,
+    directory_identity: &Value,
+    content_scan: &mut PreRecoveryInventoryContentScanBudgetForParity,
+    observations: &[PreRecoveryPhysicalInventoryObservationForParity<'_>],
+) -> Result<BuiltPreRecoveryInventoryRootForParity, WireError> {
+    if !matches!(
+        category,
+        PreRecoveryInventoryCategoryForParity::ImmutableBundles
+            | PreRecoveryInventoryCategoryForParity::IngressBodies
+    ) {
+        return Err(error("journal category used as physical inventory"));
+    }
+    let mut items = observations
+        .iter()
+        .map(|observation| {
+            json!({
+                "schemaVersion": "chaos.aimock-recovery-nested/v1",
+                "tag": "PreRecoveryPhysicalInventoryItem",
+                "relPath": pre_recovery_canonical_bytes(observation.rel_path),
+                "directoryEntryIdentity": observation.directory_entry_identity,
+                "contentIdentity": observation.content_identity,
+            })
+        })
+        .collect::<Vec<_>>();
+    items.sort_by(|left, right| {
+        let left = BASE64
+            .decode(left["relPath"]["bytesBase64"].as_str().unwrap())
+            .unwrap();
+        let right = BASE64
+            .decode(right["relPath"]["bytesBase64"].as_str().unwrap())
+            .unwrap();
+        left.cmp(&right)
+    });
+    let mut prior_path: Option<Vec<u8>> = None;
+    for item in &items {
+        let item = require_object(item, "physical inventory item")?;
+        let path = physical_inventory_path_bytes(item, directory_identity, category)?;
+        if prior_path.as_ref().is_some_and(|prior| prior >= &path) {
+            return Err(error(
+                "physical inventory items are unsorted or duplicate relPath identities",
+            ));
+        }
+        prior_path = Some(path);
+        let content = require_object(&item["contentIdentity"], "physical content identity")?;
+        let size = canonical_u64(string(content, "byteLength")?, "content byteLength", false)?;
+        let size = usize::try_from(size)
+            .map_err(|_| error("physical content size exceeds platform scan accounting"))?;
+        let per_file_maximum = match category {
+            PreRecoveryInventoryCategoryForParity::ImmutableBundles => MAX_COMMAND_BUNDLE_BYTES,
+            PreRecoveryInventoryCategoryForParity::IngressBodies => MAX_PROVIDER_BODY_BYTES,
+            _ => unreachable!(),
+        };
+        if size > per_file_maximum {
+            return Err(error(format!(
+                "pre-recovery {} file exceeds its per-file cap",
+                category.value()
+            )));
+        }
+        content_scan
+            .admit_file_before_read(category, size)
+            .map_err(|cap| error(cap.to_string()))?;
+    }
+    let items = Value::Array(items);
+    let item_count = items.as_array().unwrap().len().to_string();
+    let vector_digest = pre_recovery_vector_digest(&items)?;
+    let preimage = json!({
+        "schemaVersion": "chaos.aimock-recovery-nested/v1",
+        "tag": category.tag(),
+        "category": category.value(),
+        "newReceiverEnrollmentDigest": scope.new_receiver_enrollment_digest,
+        "newProcessActivationDigest": scope.new_process_activation_digest,
+        "volumeGeneration": scope.volume_generation,
+        "volumeEnrollmentHeadDigest": scope.volume_enrollment_head_digest,
+        "preRecoveryHeads": scope.pre_recovery_heads,
+        "directoryIdentity": directory_identity,
+        "items": items,
+        "itemCount": item_count,
+        "vectorDigest": vector_digest,
+    });
+    let root_digest =
+        validate_pre_recovery_inventory_root_preimage_for_parity(&preimage, Some(category))?;
+    Ok(BuiltPreRecoveryInventoryRootForParity {
+        preimage,
+        root_digest,
+    })
+}
+
+pub fn build_pre_recovery_journal_inventory_root_for_parity(
+    category: PreRecoveryInventoryCategoryForParity,
+    scope: &PreRecoveryInventoryScopeForParity<'_>,
+    retained_replay: &[RetainedStoreReplayEntryForParity<'_>],
+    retained_positions: &[&str],
+) -> Result<BuiltPreRecoveryInventoryRootForParity, WireError> {
+    let expected_journal = category
+        .expected_journal()
+        .ok_or_else(|| error("physical category used as journal inventory"))?;
+    let mut replay_by_position = BTreeMap::new();
+    for replay in retained_replay {
+        let receipt = require_object(replay.receipt, "retained Store replay receipt")?;
+        if string(receipt, "journalId")? != expected_journal {
+            continue;
+        }
+        let position = string(receipt, "sequence")?;
+        canonical_u64(position, "retained replay sequence", true)?;
+        if string(receipt, "payloadSha256")? != sha256_hex(replay.payload_bytes)
+            || string(receipt, "frameDigest")? != sha256_hex(replay.framed_bytes)
+        {
+            return Err(error(
+                "retained descriptor replay receipt frame/payload drift",
+            ));
+        }
+        if replay_by_position.insert(position, replay).is_some() {
+            return Err(error("retained descriptor replay has a duplicate position"));
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let mut items = Vec::new();
+    for position in retained_positions {
+        canonical_u64(position, "retained inventory position", true)?;
+        if !seen.insert(*position) {
+            return Err(error("duplicate retained journal inventory position"));
+        }
+        let replay = replay_by_position.get(position).ok_or_else(|| {
+            error("retained journal inventory position is absent from descriptor replay")
+        })?;
+        let receipt = require_object(replay.receipt, "retained Store replay receipt")?;
+        items.push(json!({
+            "schemaVersion": "chaos.aimock-recovery-nested/v1",
+            "tag": "PreRecoveryJournalInventoryItem",
+            "position": position,
+            "receiptDigest": receipt["frameDigest"],
+            "payloadDigest": receipt["payloadSha256"],
+        }));
+    }
+    items.sort_by_key(|item| item["position"].as_str().unwrap().parse::<u64>().unwrap());
+    let items = Value::Array(items);
+    let item_count = items.as_array().unwrap().len().to_string();
+    let vector_digest = pre_recovery_vector_digest(&items)?;
+    let preimage = json!({
+        "schemaVersion": "chaos.aimock-recovery-nested/v1",
+        "tag": category.tag(),
+        "category": category.value(),
+        "newReceiverEnrollmentDigest": scope.new_receiver_enrollment_digest,
+        "newProcessActivationDigest": scope.new_process_activation_digest,
+        "volumeGeneration": scope.volume_generation,
+        "volumeEnrollmentHeadDigest": scope.volume_enrollment_head_digest,
+        "preRecoveryHeads": scope.pre_recovery_heads,
+        "items": items,
+        "itemCount": item_count,
+        "vectorDigest": vector_digest,
+    });
+    let root_digest =
+        validate_pre_recovery_inventory_root_preimage_for_parity(&preimage, Some(category))?;
+    Ok(BuiltPreRecoveryInventoryRootForParity {
+        preimage,
+        root_digest,
+    })
+}
+
+fn validate_pre_recovery_plan_inventories(object: &Map<String, Value>) -> Result<(), WireError> {
+    let bindings = [
+        (
+            PreRecoveryInventoryCategoryForParity::ImmutableBundles,
+            "preRecoveryImmutableBundlesInventory",
+            "preRecoveryImmutableBundleInventoryRoot",
+        ),
+        (
+            PreRecoveryInventoryCategoryForParity::IngressBodies,
+            "preRecoveryIngressBodiesInventory",
+            "preRecoveryIngressBodyInventoryRoot",
+        ),
+        (
+            PreRecoveryInventoryCategoryForParity::HandlerClosures,
+            "preRecoveryHandlerClosuresInventory",
+            "preRecoveryHandlerClosureInventoryRoot",
+        ),
+        (
+            PreRecoveryInventoryCategoryForParity::EpisodeBoundaries,
+            "preRecoveryEpisodeBoundariesInventory",
+            "preRecoveryEpisodeBoundaryInventoryRoot",
+        ),
+    ];
+    let head_fields = [
+        "preRecoveryAuthorityHead",
+        "preRecoveryEpisodesHead",
+        "preRecoveryCommandsHead",
+        "preRecoveryAuditHead",
+    ];
+    let mut category_sizes = PreRecoveryEmbeddedInventoryCategorySizes {
+        immutable_bundles: 0,
+        ingress_bodies: 0,
+        handler_closures: 0,
+        episode_boundaries: 0,
+    };
+    let mut content_scan = PreRecoveryInventoryContentScanBudgetForParity::default();
+    for (category, preimage_field, root_field) in bindings {
+        let preimage = require_object(&object[preimage_field], preimage_field)?;
+        let root = validate_pre_recovery_inventory_root_preimage_for_parity(
+            &object[preimage_field],
+            Some(category),
+        )?;
+        for field in [
+            "newReceiverEnrollmentDigest",
+            "newProcessActivationDigest",
+            "volumeGeneration",
+            "volumeEnrollmentHeadDigest",
+        ] {
+            if preimage[field] != object[field] {
+                return Err(error(format!("{preimage_field}.{field} plan scope drift")));
+            }
+        }
+        let heads = preimage["preRecoveryHeads"]
+            .as_array()
+            .ok_or_else(|| error("preRecoveryHeads must be an array"))?;
+        for (index, field) in head_fields.iter().enumerate() {
+            if heads[index] != object[*field] {
+                return Err(error(format!(
+                    "{preimage_field}.preRecoveryHeads plan head drift"
+                )));
+            }
+        }
+        if object[root_field].as_str() != Some(&root) {
+            return Err(error(format!("{root_field} embedded preimage root drift")));
+        }
+        let size = canonical_value(&object[preimage_field]).len();
+        match category {
+            PreRecoveryInventoryCategoryForParity::ImmutableBundles => {
+                category_sizes.immutable_bundles = size
+            }
+            PreRecoveryInventoryCategoryForParity::IngressBodies => {
+                category_sizes.ingress_bodies = size
+            }
+            PreRecoveryInventoryCategoryForParity::HandlerClosures => {
+                category_sizes.handler_closures = size
+            }
+            PreRecoveryInventoryCategoryForParity::EpisodeBoundaries => {
+                category_sizes.episode_boundaries = size
+            }
+        }
+        if matches!(
+            category,
+            PreRecoveryInventoryCategoryForParity::ImmutableBundles
+                | PreRecoveryInventoryCategoryForParity::IngressBodies
+        ) {
+            for item in preimage["items"]
+                .as_array()
+                .ok_or_else(|| error("physical inventory items must be an array"))?
+            {
+                let content = require_object(&item["contentIdentity"], "contentIdentity")?;
+                let size =
+                    canonical_u64(string(content, "byteLength")?, "content byteLength", false)?;
+                let size = usize::try_from(size)
+                    .map_err(|_| error("physical content size exceeds platform scan accounting"))?;
+                let per_file_maximum = match category {
+                    PreRecoveryInventoryCategoryForParity::ImmutableBundles => {
+                        MAX_COMMAND_BUNDLE_BYTES
+                    }
+                    PreRecoveryInventoryCategoryForParity::IngressBodies => MAX_PROVIDER_BODY_BYTES,
+                    _ => unreachable!(),
+                };
+                if size > per_file_maximum {
+                    return Err(error(format!(
+                        "pre-recovery {} file exceeds its per-file cap",
+                        category.value()
+                    )));
+                }
+                content_scan
+                    .admit_file_before_read(category, size)
+                    .map_err(|cap| error(cap.to_string()))?;
+            }
+        }
+    }
+    enforce_pre_recovery_embedded_inventory_cap_for_parity(category_sizes)
+        .map_err(|cap| error(cap.to_string()))?;
+    Ok(())
+}
+
 fn recursive_semantics(value: &Value, path: &str) -> Result<(), WireError> {
     match value {
         Value::Array(items) => {
@@ -2213,6 +2892,7 @@ fn assert_schema_semantics(value: &Value, schema: V3Schema) -> Result<(), WireEr
             validate_historical_reconciliation(object)?;
         }
         V3Schema::RecoveryPlan => {
+            validate_pre_recovery_plan_inventories(object)?;
             let mut seen = BTreeMap::<String, (String, String)>::new();
             let mut consumed_producers = BTreeSet::new();
             let plan_id = string(object, "planId")?;

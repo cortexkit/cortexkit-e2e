@@ -18,6 +18,20 @@ export const EPISODE=en("NoEpisode","Armed","Held","ReleaseAuthorized","AbortAut
 export const TERMINAL_STATE=en("Delivered","Aborted","Abandoned","DeliveryAmbiguous");
 export const TERMINAL_CAUSE=en("ResponseFlushed","SignedAbortBeforeDelivery","UpstreamFailedBeforeDelivery","ClientLostBeforeDelivery","ServiceShutdownBeforeDelivery","CrashRecoveredBeforeDelivery","CrashRecoveredBeforeAbortTerminal","AuthorityRevokedBeforeDelivery","UpstreamFailedAfterDeliveryStarted","ClientLostAfterDeliveryStarted","ServiceShutdownAfterDeliveryStarted","CrashRecoveredAfterDeliveryStarted","AuthorityRevokedAfterDeliveryStarted");
 export const RESPONSE_STATUS=integer(100,599); export const CONTENT_TYPE=str("^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$",3,127);
+export const MAX_PRE_RECOVERY_EMBEDDED_INVENTORY_BYTES = 262_144;
+export const MAX_PRE_RECOVERY_INVENTORY_CONTENT_SCAN_BYTES = 134_217_728;
+export const AIMOCK_V3_DOMAIN_SEPARATIONS = [
+  {
+    id: "preRecoveryInventoryVector",
+    value: "cortexkit-chaos-aimock-pre-recovery-inventory-vector/v1",
+    lengthEncoding: "U64BE",
+  },
+  {
+    id: "preRecoveryInventoryRoot",
+    value: "cortexkit-chaos-aimock-pre-recovery-inventory-root/v1",
+    lengthEncoding: "U64BE",
+  },
+] as const;
 export const RECOVERY_KINDS = [
   "ReconcileOrphanTemporary",
   "RetainUnreferencedT0",

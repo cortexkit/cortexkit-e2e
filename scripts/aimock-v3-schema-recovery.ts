@@ -1248,6 +1248,15 @@ add("FilesystemAppliedEffectReceipt",obj({schemaVersion:c(N),tag:c("FilesystemAp
 add("AppliedEffectReceipt",one(ref("JournalAppliedEffectReceipt"),ref("FilesystemAppliedEffectReceipt")));
 add("AppliedCompletion",obj({schemaVersion:c(N),tag:c("Applied"),resultingReceipt:ref("AppliedEffectReceipt"),resultingDisposition:ref("RecoveryDisposition"),requiredFsyncReceiptVector:ref("RequiredFsyncReceiptVector")}));
 add("NoOpCompletion",obj({schemaVersion:c(N),tag:c("NoOp"),priorTargetReceipt:nullable(ref("StoreAppendReceipt")),priorTargetDigest:nullable(SHA),priorTargetHead:nullable(ref("JournalHeadBinding")),intendedDisposition:ref("RecoveryDisposition"),proofReason:en("AlreadyAtExactDisposition","ContentAddressedTargetAlreadyDurable")}));
+add("PreRecoveryPhysicalInventoryItem",obj({schemaVersion:c(N),tag:c("PreRecoveryPhysicalInventoryItem"),relPath:ref("CanonicalBytes"),directoryEntryIdentity:ref("DirectoryEntryIdentity"),contentIdentity:ref("ContentIdentity")}));
+add("PreRecoveryJournalInventoryItem",obj({schemaVersion:c(N),tag:c("PreRecoveryJournalInventoryItem"),position:PU64,receiptDigest:SHA,payloadDigest:SHA}));
+const preRecoveryHeads:Schema={type:"array",items:ref("JournalHeadBinding"),minItems:4,maxItems:4};
+const preRecoveryPreimageBase=(tag:string,category:string,items:Schema,physical=false):Schema=>obj({schemaVersion:c(N),tag:c(tag),category:c(category),newReceiverEnrollmentDigest:SHA,newProcessActivationDigest:SHA,volumeGeneration:PU64,volumeEnrollmentHeadDigest:SHA,preRecoveryHeads, ...(physical?{directoryIdentity:ref("ObservedDirectoryIdentity")}:{}) ,items:arr(items),itemCount:U64,vectorDigest:SHA});
+add("PreRecoveryImmutableBundlesInventoryRootPreimage",preRecoveryPreimageBase("PreRecoveryImmutableBundlesInventoryRootPreimage","ImmutableBundles",ref("PreRecoveryPhysicalInventoryItem"),true));
+add("PreRecoveryIngressBodiesInventoryRootPreimage",preRecoveryPreimageBase("PreRecoveryIngressBodiesInventoryRootPreimage","IngressBodies",ref("PreRecoveryPhysicalInventoryItem"),true));
+add("PreRecoveryHandlerClosuresInventoryRootPreimage",preRecoveryPreimageBase("PreRecoveryHandlerClosuresInventoryRootPreimage","HandlerClosures",ref("PreRecoveryJournalInventoryItem")));
+add("PreRecoveryEpisodeBoundariesInventoryRootPreimage",preRecoveryPreimageBase("PreRecoveryEpisodeBoundariesInventoryRootPreimage","EpisodeBoundaries",ref("PreRecoveryJournalInventoryItem")));
+add("PreRecoveryInventoryRootPreimage",one(ref("PreRecoveryImmutableBundlesInventoryRootPreimage"),ref("PreRecoveryIngressBodiesInventoryRootPreimage"),ref("PreRecoveryHandlerClosuresInventoryRootPreimage"),ref("PreRecoveryEpisodeBoundariesInventoryRootPreimage")));
 add("ImmutableBundleInventoryItem",obj({schemaVersion:c(N),tag:c("ImmutableBundleInventoryItem"),bundleContentIdentity:ref("ContentIdentity"),bundleFileIdentity:ref("ObservedFileIdentity"),armT0PublicationReceipt:ref("ArmT0PublicationReceipt"),responseScriptIdentity:ref("ResponseScriptIdentity"),sourceT0Receipt:nullable(ref("StoreAppendReceipt")),referenceStatus:en("ReferencedByAcceptedArm","Unreferenced"),legalDisposition:en("ReferencedT0Retained","UnreferencedT0Retained")}));
 add("IngressBodyInventoryItem",obj({schemaVersion:c(N),tag:c("IngressBodyInventoryItem"),bodyContentIdentity:ref("ContentIdentity"),bodyFileIdentity:ref("ObservedFileIdentity"),auditReferenceReceipts:ref("ReferenceReceiptVector"),episodeReferenceReceipts:ref("ReferenceReceiptVector"),legalDisposition:en("ReferencedIngressBodyRetained","UnreferencedIngressBodyRetained","ContradictoryIngressBodyQuarantined")}));
 add("HandlerClosureInventoryItem",obj({schemaVersion:c(N),tag:c("HandlerClosureInventoryItem"),actionId:ID,episode:POSINT,attempt:ATTEMPT,handlerId:ID,handlerIncarnationId:ID,sourceKind:en("HandlerClosed","ClientDeathAttested"),proofSha256:SHA,payloadByteLength:U64,payloadSha256:SHA,auditReceipt:ref("StoreAppendReceipt"),terminalReceipt:ref("StoreAppendReceipt"),legalDisposition:en("ClosedByExactHandlerClosed","ClosedByExactClientDeathAttested")}));
@@ -1556,9 +1565,13 @@ reg(
     preRecoveryCommandsHead: ref("JournalHeadBinding"),
     preRecoveryAuditHead: ref("JournalHeadBinding"),
     preRecoveryImmutableBundleInventoryRoot: SHA,
+    preRecoveryImmutableBundlesInventory: ref("PreRecoveryImmutableBundlesInventoryRootPreimage"),
     preRecoveryIngressBodyInventoryRoot: SHA,
+    preRecoveryIngressBodiesInventory: ref("PreRecoveryIngressBodiesInventoryRootPreimage"),
     preRecoveryHandlerClosureInventoryRoot: SHA,
+    preRecoveryHandlerClosuresInventory: ref("PreRecoveryHandlerClosuresInventoryRootPreimage"),
     preRecoveryEpisodeBoundaryInventoryRoot: SHA,
+    preRecoveryEpisodeBoundariesInventory: ref("PreRecoveryEpisodeBoundariesInventoryRootPreimage"),
     orderedIntents: arr(ref("RecoveryPlanElement"), 1),
   }),
 );

@@ -1,9 +1,12 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 import {
+  CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS,
   CHAOS_AIMOCK_V3_ENCODED_FIELDS,
   CHAOS_AIMOCK_V3_RECOVERY_SEMANTIC_CLASSIFICATIONS,
   CHAOS_AIMOCK_V3_SCHEMA_CAPS,
   CHAOS_AIMOCK_V3_SCHEMA_FILES,
+  MAX_PRE_RECOVERY_EMBEDDED_INVENTORY_BYTES,
+  MAX_PRE_RECOVERY_INVENTORY_CONTENT_SCAN_BYTES,
   type ChaosAimockV3SchemaVersion,
 } from "./aimock-v3-schema-registry.generated.js";
 import {
@@ -13,6 +16,8 @@ import {
 } from "./schema.js";
 export {
   CHAOS_AIMOCK_V3_SCHEMA_FILES,
+  MAX_PRE_RECOVERY_EMBEDDED_INVENTORY_BYTES,
+  MAX_PRE_RECOVERY_INVENTORY_CONTENT_SCAN_BYTES,
   type ChaosAimockV3SchemaVersion,
 } from "./aimock-v3-schema-registry.generated.js";
 export const CHAOS_AIMOCK_V3_LIMITS = Object.freeze({
@@ -32,6 +37,10 @@ export const CHAOS_AIMOCK_V3_LIMITS = Object.freeze({
   bootstrapEpochBytes: 16 * 1024 * 1024,
   diagnosticBytes: 512,
   identityBytes: 256,
+  preRecoveryEmbeddedInventoryBytes:
+    MAX_PRE_RECOVERY_EMBEDDED_INVENTORY_BYTES,
+  preRecoveryInventoryContentScanBytes:
+    MAX_PRE_RECOVERY_INVENTORY_CONTENT_SCAN_BYTES,
 });
 const SHA = /^[0-9a-f]{64}$/;
 const U64 = /^(0|[1-9][0-9]*)$/;
@@ -768,7 +777,511 @@ function validateHistoricalReconciliation(
   }
 }
 
+export type PreRecoveryInventoryCategoryForParity =
+  | "ImmutableBundles"
+  | "IngressBodies"
+  | "HandlerClosures"
+  | "EpisodeBoundaries";
+export interface PreRecoveryInventoryScopeForParity {
+  readonly newReceiverEnrollmentDigest: string;
+  readonly newProcessActivationDigest: string;
+  readonly volumeGeneration: string;
+  readonly volumeEnrollmentHeadDigest: string;
+  readonly preRecoveryHeads: readonly [
+    Readonly<Record<string, unknown>>,
+    Readonly<Record<string, unknown>>,
+    Readonly<Record<string, unknown>>,
+    Readonly<Record<string, unknown>>,
+  ];
+}
+export interface PreRecoveryPhysicalInventoryObservationForParity {
+  readonly relPath: Uint8Array;
+  readonly directoryEntryIdentity: Readonly<Record<string, unknown>>;
+  readonly contentIdentity: Readonly<Record<string, unknown>>;
+}
+export interface RetainedStoreReplayEntryForParity {
+  readonly receipt: Readonly<Record<string, unknown>>;
+  readonly payloadBytes: Uint8Array;
+  readonly framedBytes: Uint8Array;
+}
+export interface BuiltPreRecoveryInventoryRootForParity {
+  readonly preimage: Readonly<Record<string, unknown>>;
+  readonly rootDigest: string;
+}
+export interface PreRecoveryEmbeddedInventoryCategorySizes {
+  readonly ImmutableBundles: number;
+  readonly IngressBodies: number;
+  readonly HandlerClosures: number;
+  readonly EpisodeBoundaries: number;
+}
+export class PreRecoveryEmbeddedInventoryCapError extends Error {
+  readonly categorySizes: Readonly<PreRecoveryEmbeddedInventoryCategorySizes>;
+  readonly totalBytes: number;
+  readonly maximumBytes = MAX_PRE_RECOVERY_EMBEDDED_INVENTORY_BYTES;
+  constructor(categorySizes: PreRecoveryEmbeddedInventoryCategorySizes) {
+    const totalBytes = Object.values(categorySizes).reduce(
+      (total, size) => total + size,
+      0,
+    );
+    super(
+      `pre-recovery embedded inventory cap exceeded: ImmutableBundles=${categorySizes.ImmutableBundles}, IngressBodies=${categorySizes.IngressBodies}, HandlerClosures=${categorySizes.HandlerClosures}, EpisodeBoundaries=${categorySizes.EpisodeBoundaries}, total=${totalBytes}, maximum=${MAX_PRE_RECOVERY_EMBEDDED_INVENTORY_BYTES}`,
+    );
+    this.name = "PreRecoveryEmbeddedInventoryCapError";
+    this.categorySizes = Object.freeze({ ...categorySizes });
+    this.totalBytes = totalBytes;
+  }
+}
+export function enforcePreRecoveryEmbeddedInventoryCapForParity(
+  categorySizes: PreRecoveryEmbeddedInventoryCategorySizes,
+): number {
+  const sizes = Object.values(categorySizes);
+  const total = sizes.reduce((sum, size) => sum + size, 0);
+  if (
+    sizes.some((size) => !Number.isSafeInteger(size) || size < 0) ||
+    total > MAX_PRE_RECOVERY_EMBEDDED_INVENTORY_BYTES
+  )
+    throw new PreRecoveryEmbeddedInventoryCapError(categorySizes);
+  return total;
+}
+export interface PreRecoveryInventoryContentScanCategoryTotals {
+  readonly ImmutableBundles: number;
+  readonly IngressBodies: number;
+}
+export class PreRecoveryInventoryContentScanCapError extends Error {
+  readonly bytesScanned: number;
+  readonly offendingFileSize: number;
+  readonly categoryTotals: Readonly<PreRecoveryInventoryContentScanCategoryTotals>;
+  readonly maximumBytes = MAX_PRE_RECOVERY_INVENTORY_CONTENT_SCAN_BYTES;
+  constructor(
+    bytesScanned: number,
+    offendingFileSize: number,
+    categoryTotals: PreRecoveryInventoryContentScanCategoryTotals,
+  ) {
+    super(
+      `pre-recovery inventory content scan cap exceeded before file read: bytesScanned=${bytesScanned}, offendingFileSize=${offendingFileSize}, ImmutableBundles=${categoryTotals.ImmutableBundles}, IngressBodies=${categoryTotals.IngressBodies}, maximum=${MAX_PRE_RECOVERY_INVENTORY_CONTENT_SCAN_BYTES}`,
+    );
+    this.name = "PreRecoveryInventoryContentScanCapError";
+    this.bytesScanned = bytesScanned;
+    this.offendingFileSize = offendingFileSize;
+    this.categoryTotals = Object.freeze({ ...categoryTotals });
+  }
+}
+export class PreRecoveryInventoryContentScanBudgetForParity {
+  #bytesScanned = 0;
+  #categoryTotals: PreRecoveryInventoryContentScanCategoryTotals = {
+    ImmutableBundles: 0,
+    IngressBodies: 0,
+  };
+  admitFileBeforeRead(
+    category: "ImmutableBundles" | "IngressBodies",
+    fileSize: number,
+  ): void {
+    if (!Number.isSafeInteger(fileSize) || fileSize < 0)
+      throw new Error("pre-recovery inventory content size is not a safe nonnegative integer");
+    const perFileMaximum =
+      category === "ImmutableBundles"
+        ? CHAOS_AIMOCK_V3_LIMITS.commandBundleBytes
+        : CHAOS_AIMOCK_V3_LIMITS.providerBodyBytes;
+    if (fileSize > perFileMaximum)
+      throw new Error(`pre-recovery ${category} file exceeds its per-file cap`);
+    if (
+      fileSize >
+      MAX_PRE_RECOVERY_INVENTORY_CONTENT_SCAN_BYTES - this.#bytesScanned
+    )
+      throw new PreRecoveryInventoryContentScanCapError(
+        this.#bytesScanned,
+        fileSize,
+        this.#categoryTotals,
+      );
+    this.#bytesScanned += fileSize;
+    this.#categoryTotals = {
+      ...this.#categoryTotals,
+      [category]: this.#categoryTotals[category] + fileSize,
+    };
+  }
+  snapshot(): Readonly<{
+    bytesScanned: number;
+    categoryTotals: PreRecoveryInventoryContentScanCategoryTotals;
+  }> {
+    return Object.freeze({
+      bytesScanned: this.#bytesScanned,
+      categoryTotals: Object.freeze({ ...this.#categoryTotals }),
+    });
+  }
+}
+const PRE_RECOVERY_HEAD_JOURNALS = [
+  "aimock-authority.v1.jsonl",
+  "aimock-episodes.v3.jsonl",
+  "aimock-commands.v3.jsonl",
+  "aimock-audit.v3.jsonl",
+] as const;
+const PRE_RECOVERY_ARM_TAGS = {
+  ImmutableBundles: "PreRecoveryImmutableBundlesInventoryRootPreimage",
+  IngressBodies: "PreRecoveryIngressBodiesInventoryRootPreimage",
+  HandlerClosures: "PreRecoveryHandlerClosuresInventoryRootPreimage",
+  EpisodeBoundaries: "PreRecoveryEpisodeBoundariesInventoryRootPreimage",
+} as const;
+const PRE_RECOVERY_PLAN_BINDINGS = [
+  [
+    "ImmutableBundles",
+    "preRecoveryImmutableBundlesInventory",
+    "preRecoveryImmutableBundleInventoryRoot",
+  ],
+  [
+    "IngressBodies",
+    "preRecoveryIngressBodiesInventory",
+    "preRecoveryIngressBodyInventoryRoot",
+  ],
+  [
+    "HandlerClosures",
+    "preRecoveryHandlerClosuresInventory",
+    "preRecoveryHandlerClosureInventoryRoot",
+  ],
+  [
+    "EpisodeBoundaries",
+    "preRecoveryEpisodeBoundariesInventory",
+    "preRecoveryEpisodeBoundaryInventoryRoot",
+  ],
+] as const;
+const PRE_RECOVERY_PLAN_HEAD_FIELDS = [
+  "preRecoveryAuthorityHead",
+  "preRecoveryEpisodesHead",
+  "preRecoveryCommandsHead",
+  "preRecoveryAuditHead",
+] as const;
+const compareBytes = (left: Uint8Array, right: Uint8Array): number =>
+  Buffer.compare(Buffer.from(left), Buffer.from(right));
+const preRecoveryVectorDigest = (items: unknown): string =>
+  domainDigestU64(
+    CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS.preRecoveryInventoryVector,
+    items,
+  );
+const preRecoveryRootDigest = (preimage: unknown): string =>
+  domainDigestU64(
+    CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS.preRecoveryInventoryRoot,
+    preimage,
+  );
+function canonicalBytesForPreRecoveryPath(bytes: Uint8Array): Record<string, unknown> {
+  return {
+    schemaVersion: "chaos.aimock-recovery-nested/v1",
+    tag: "CanonicalBytes",
+    bytesBase64: Buffer.from(bytes).toString("base64"),
+    byteLength: String(bytes.byteLength),
+    sha256: sha(bytes),
+  };
+}
+function clonePreRecoveryValue<T>(value: T): T {
+  return structuredClone(value);
+}
+function validatePreRecoveryHeads(heads: unknown): asserts heads is Array<Record<string, unknown>> {
+  if (!Array.isArray(heads) || heads.length !== PRE_RECOVERY_HEAD_JOURNALS.length)
+    throw new Error("preRecoveryHeads must contain the exact four-journal vector");
+  heads.forEach((head, index) => {
+    if (
+      head === null ||
+      typeof head !== "object" ||
+      (head as Record<string, unknown>).journalId !==
+        PRE_RECOVERY_HEAD_JOURNALS[index]
+    )
+      throw new Error(`preRecoveryHeads[${index}] wrong journal role or order`);
+  });
+}
+function physicalInventoryPathBytes(
+  item: Record<string, unknown>,
+  directoryIdentity: Record<string, unknown>,
+  category: "ImmutableBundles" | "IngressBodies",
+): Buffer {
+  const relPath = item.relPath as Record<string, unknown>;
+  if (relPath?.tag !== "CanonicalBytes" || typeof relPath.bytesBase64 !== "string")
+    throw new Error("physical inventory relPath is not CanonicalBytes");
+  const bytes = Buffer.from(relPath.bytesBase64, "base64");
+  if (
+    bytes.toString("base64") !== relPath.bytesBase64 ||
+    relPath.byteLength !== String(bytes.byteLength) ||
+    relPath.sha256 !== sha(bytes)
+  )
+    throw new Error("physical inventory relPath CanonicalBytes drift");
+  const entry = item.directoryEntryIdentity as Record<string, unknown>;
+  const entryName = entry?.entryName;
+  if (typeof entryName !== "string")
+    throw new Error("physical inventory entryName is absent");
+  if (!bytes.equals(Buffer.from(entryName, "utf8")))
+    throw new Error("physical inventory relPath/entryName byte mismatch");
+  if (
+    bytes.byteLength === 0 ||
+    bytes.byteLength > 255 ||
+    entryName === "." ||
+    entryName === ".." ||
+    bytes.some((byte) => byte === 0 || byte < 0x20 || byte === 0x2f || byte === 0x5c)
+  )
+    throw new Error("physical inventory relPath is not one legal entry-name component");
+  const expectedName =
+    category === "ImmutableBundles"
+      ? /^[0-9a-f]{64}\.json$/u
+      : /^[1-9][0-9]*-[0-9a-f]{64}\.bin$/u;
+  if (!expectedName.test(entryName))
+    throw new Error("physical inventory relPath violates its category grammar");
+  if (!sameCanonical(entry.directoryIdentity, directoryIdentity))
+    throw new Error("physical inventory directory identity drift");
+  const fileIdentity = entry.fileIdentity as Record<string, unknown> | null;
+  if (fileIdentity === null || typeof fileIdentity !== "object")
+    throw new Error("physical inventory file identity must be present");
+  if (!sameCanonical(fileIdentity.contentIdentity, item.contentIdentity))
+    throw new Error("physical inventory content identity drift");
+  const expectedDirectoryRole =
+    category === "ImmutableBundles"
+      ? "CommandBundleDirectory"
+      : "IngressBodyDirectory";
+  const expectedFileRole =
+    category === "ImmutableBundles"
+      ? "ImmutableCommandBundleT0"
+      : "ImmutableIngressBody";
+  if (
+    directoryIdentity.directoryRole !== expectedDirectoryRole ||
+    fileIdentity.fileRole !== expectedFileRole
+  )
+    throw new Error("physical inventory category identity role drift");
+  return bytes;
+}
+export function validatePreRecoveryInventoryRootPreimageForParity(
+  value: unknown,
+  expectedCategory?: PreRecoveryInventoryCategoryForParity,
+): string {
+  if (value === null || typeof value !== "object" || Array.isArray(value))
+    throw new Error("pre-recovery inventory root preimage must be an object");
+  const object = value as Record<string, unknown>;
+  const category = object.category as PreRecoveryInventoryCategoryForParity;
+  if (!(category in PRE_RECOVERY_ARM_TAGS))
+    throw new Error("unknown pre-recovery inventory category");
+  if (expectedCategory !== undefined && category !== expectedCategory)
+    throw new Error("pre-recovery inventory category substitution");
+  if (
+    object.schemaVersion !== "chaos.aimock-recovery-nested/v1" ||
+    object.tag !== PRE_RECOVERY_ARM_TAGS[category]
+  )
+    throw new Error("pre-recovery inventory arm version/tag drift");
+  validatePreRecoveryHeads(object.preRecoveryHeads);
+  const items = object.items;
+  if (!Array.isArray(items)) throw new Error("pre-recovery inventory items must be an array");
+  if (
+    typeof object.itemCount !== "string" ||
+    assertCanonicalU64ForParity(object.itemCount) !== BigInt(items.length)
+  )
+    throw new Error("pre-recovery inventory itemCount drift");
+  if (object.vectorDigest !== preRecoveryVectorDigest(items))
+    throw new Error("pre-recovery inventory vectorDigest drift");
+  if (category === "ImmutableBundles" || category === "IngressBodies") {
+    const directoryIdentity = object.directoryIdentity as Record<string, unknown>;
+    if (directoryIdentity === null || typeof directoryIdentity !== "object")
+      throw new Error("physical inventory directory identity is absent");
+    const expectedDirectoryRole =
+      category === "ImmutableBundles"
+        ? "CommandBundleDirectory"
+        : "IngressBodyDirectory";
+    if (directoryIdentity.directoryRole !== expectedDirectoryRole)
+      throw new Error("physical inventory category directory role drift");
+    let prior: Buffer | undefined;
+    for (const itemValue of items) {
+      const item = itemValue as Record<string, unknown>;
+      if (item?.tag !== "PreRecoveryPhysicalInventoryItem")
+        throw new Error("physical inventory item tag drift");
+      const key = physicalInventoryPathBytes(item, directoryIdentity, category);
+      if (prior !== undefined && compareBytes(prior, key) >= 0)
+        throw new Error("physical inventory items are unsorted or duplicate relPath identities");
+      prior = key;
+    }
+  } else {
+    let prior: bigint | undefined;
+    for (const itemValue of items) {
+      const item = itemValue as Record<string, unknown>;
+      if (item?.tag !== "PreRecoveryJournalInventoryItem")
+        throw new Error("journal inventory item tag drift");
+      if (typeof item.position !== "string")
+        throw new Error("journal inventory position is not a PositiveU64");
+      const position = assertCanonicalU64ForParity(item.position, true);
+      if (prior !== undefined && prior >= position)
+        throw new Error("journal inventory items are unsorted or duplicate positions");
+      prior = position;
+    }
+  }
+  return preRecoveryRootDigest(object);
+}
+export function buildPreRecoveryPhysicalInventoryRootForParity(
+  category: "ImmutableBundles" | "IngressBodies",
+  scope: PreRecoveryInventoryScopeForParity,
+  directoryIdentity: Readonly<Record<string, unknown>>,
+  contentScan: PreRecoveryInventoryContentScanBudgetForParity,
+  observations: readonly PreRecoveryPhysicalInventoryObservationForParity[],
+): BuiltPreRecoveryInventoryRootForParity {
+  const items = observations.map((observation) => ({
+    schemaVersion: "chaos.aimock-recovery-nested/v1",
+    tag: "PreRecoveryPhysicalInventoryItem",
+    relPath: canonicalBytesForPreRecoveryPath(observation.relPath),
+    directoryEntryIdentity: clonePreRecoveryValue(observation.directoryEntryIdentity),
+    contentIdentity: clonePreRecoveryValue(observation.contentIdentity),
+  }));
+  items.sort((left, right) =>
+    compareBytes(
+      Buffer.from(left.relPath.bytesBase64 as string, "base64"),
+      Buffer.from(right.relPath.bytesBase64 as string, "base64"),
+    ),
+  );
+  let priorPath: Buffer | undefined;
+  for (const item of items) {
+    const path = physicalInventoryPathBytes(
+      item,
+      directoryIdentity as Record<string, unknown>,
+      category,
+    );
+    if (priorPath !== undefined && compareBytes(priorPath, path) >= 0)
+      throw new Error(
+        "physical inventory items are unsorted or duplicate relPath identities",
+      );
+    priorPath = path;
+    const byteLength = (item.contentIdentity as Record<string, unknown>)
+      .byteLength;
+    if (typeof byteLength !== "string")
+      throw new Error("physical inventory content byteLength is absent");
+    const size = assertCanonicalU64ForParity(byteLength);
+    if (size > BigInt(Number.MAX_SAFE_INTEGER))
+      throw new Error("physical inventory content byteLength exceeds safe scan accounting");
+    contentScan.admitFileBeforeRead(category, Number(size));
+  }
+  const preimage = {
+    schemaVersion: "chaos.aimock-recovery-nested/v1",
+    tag: PRE_RECOVERY_ARM_TAGS[category],
+    category,
+    newReceiverEnrollmentDigest: scope.newReceiverEnrollmentDigest,
+    newProcessActivationDigest: scope.newProcessActivationDigest,
+    volumeGeneration: scope.volumeGeneration,
+    volumeEnrollmentHeadDigest: scope.volumeEnrollmentHeadDigest,
+    preRecoveryHeads: clonePreRecoveryValue(scope.preRecoveryHeads),
+    directoryIdentity: clonePreRecoveryValue(directoryIdentity),
+    items,
+    itemCount: String(items.length),
+    vectorDigest: preRecoveryVectorDigest(items),
+  };
+  const rootDigest = validatePreRecoveryInventoryRootPreimageForParity(
+    preimage,
+    category,
+  );
+  return Object.freeze({ preimage: Object.freeze(preimage), rootDigest });
+}
+export function buildPreRecoveryJournalInventoryRootForParity(
+  category: "HandlerClosures" | "EpisodeBoundaries",
+  scope: PreRecoveryInventoryScopeForParity,
+  retainedReplay: readonly RetainedStoreReplayEntryForParity[],
+  retainedPositions: readonly string[],
+): BuiltPreRecoveryInventoryRootForParity {
+  const expectedJournal =
+    category === "HandlerClosures"
+      ? "aimock-audit.v3.jsonl"
+      : "aimock-episodes.v3.jsonl";
+  const replayByPosition = new Map<string, RetainedStoreReplayEntryForParity>();
+  for (const replay of retainedReplay) {
+    const receipt = replay.receipt;
+    if (receipt.journalId !== expectedJournal) continue;
+    const position = String(receipt.sequence);
+    assertCanonicalU64ForParity(position, true);
+    if (replayByPosition.has(position))
+      throw new Error("retained descriptor replay has a duplicate position");
+    if (
+      receipt.payloadSha256 !== sha(replay.payloadBytes) ||
+      receipt.frameDigest !== sha(replay.framedBytes)
+    )
+      throw new Error("retained descriptor replay receipt frame/payload drift");
+    replayByPosition.set(position, replay);
+  }
+  const seen = new Set<string>();
+  const items = retainedPositions.map((position) => {
+    assertCanonicalU64ForParity(position, true);
+    if (!seen.add(position))
+      throw new Error("duplicate retained journal inventory position");
+    const replay = replayByPosition.get(position);
+    if (replay === undefined)
+      throw new Error("retained journal inventory position is absent from descriptor replay");
+    return {
+      schemaVersion: "chaos.aimock-recovery-nested/v1",
+      tag: "PreRecoveryJournalInventoryItem",
+      position,
+      receiptDigest: replay.receipt.frameDigest,
+      payloadDigest: replay.receipt.payloadSha256,
+    };
+  });
+  items.sort((left, right) =>
+    assertCanonicalU64ForParity(left.position, true) <
+    assertCanonicalU64ForParity(right.position, true)
+      ? -1
+      : 1,
+  );
+  const preimage = {
+    schemaVersion: "chaos.aimock-recovery-nested/v1",
+    tag: PRE_RECOVERY_ARM_TAGS[category],
+    category,
+    newReceiverEnrollmentDigest: scope.newReceiverEnrollmentDigest,
+    newProcessActivationDigest: scope.newProcessActivationDigest,
+    volumeGeneration: scope.volumeGeneration,
+    volumeEnrollmentHeadDigest: scope.volumeEnrollmentHeadDigest,
+    preRecoveryHeads: clonePreRecoveryValue(scope.preRecoveryHeads),
+    items,
+    itemCount: String(items.length),
+    vectorDigest: preRecoveryVectorDigest(items),
+  };
+  const rootDigest = validatePreRecoveryInventoryRootPreimageForParity(
+    preimage,
+    category,
+  );
+  return Object.freeze({ preimage: Object.freeze(preimage), rootDigest });
+}
+function validatePreRecoveryPlanInventories(object: Record<string, unknown>): void {
+  const categorySizes = {} as Record<
+    PreRecoveryInventoryCategoryForParity,
+    number
+  >;
+  const contentScan = new PreRecoveryInventoryContentScanBudgetForParity();
+  for (const [category, preimageField, rootField] of PRE_RECOVERY_PLAN_BINDINGS) {
+    const preimage = object[preimageField] as Record<string, unknown>;
+    const root = validatePreRecoveryInventoryRootPreimageForParity(
+      preimage,
+      category,
+    );
+    for (const field of [
+      "newReceiverEnrollmentDigest",
+      "newProcessActivationDigest",
+      "volumeGeneration",
+      "volumeEnrollmentHeadDigest",
+    ])
+      if (!sameCanonical(preimage[field], object[field]))
+        throw new Error(`${preimageField}.${field} plan scope drift`);
+    const heads = preimage.preRecoveryHeads as Array<unknown>;
+    PRE_RECOVERY_PLAN_HEAD_FIELDS.forEach((field, index) => {
+      if (!sameCanonical(heads[index], object[field]))
+        throw new Error(`${preimageField}.preRecoveryHeads plan head drift`);
+    });
+    if (object[rootField] !== root)
+      throw new Error(`${rootField} embedded preimage root drift`);
+    categorySizes[category] = Buffer.byteLength(
+      canonicalAimockV3Json(preimage),
+    );
+    if (category === "ImmutableBundles" || category === "IngressBodies") {
+      for (const item of preimage.items as Array<Record<string, unknown>>) {
+        const byteLength = (item.contentIdentity as Record<string, unknown>)
+          .byteLength;
+        if (typeof byteLength !== "string")
+          throw new Error("physical inventory content byteLength is absent");
+        const size = assertCanonicalU64ForParity(byteLength);
+        if (size > BigInt(Number.MAX_SAFE_INTEGER))
+          throw new Error(
+            "physical inventory content byteLength exceeds safe scan accounting",
+          );
+        contentScan.admitFileBeforeRead(category, Number(size));
+      }
+    }
+  }
+  enforcePreRecoveryEmbeddedInventoryCapForParity(categorySizes);
+}
 function validateRecoveryPlan(object: Record<string, unknown>): void {
+  validatePreRecoveryPlanInventories(object);
   const seen = new Map<string, readonly [string, string]>();
   const consumedProducers = new Set<string>();
   for (const element of object.orderedIntents as Array<
