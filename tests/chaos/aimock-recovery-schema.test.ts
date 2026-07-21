@@ -3,10 +3,12 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
 import Ajv, { type ValidateFunction } from "ajv";
 import {
+  CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS,
   CHAOS_AIMOCK_V3_RECOVERY_KINDS,
   CHAOS_AIMOCK_V3_RECOVERY_SEMANTIC_CLASSIFICATIONS,
   CHAOS_AIMOCK_V3_SAME_AUDIT_RECOVERY_MODES,
   CHAOS_AIMOCK_V3_SCHEMA_FILES,
+  type ChaosAimockV3DomainSeparationId,
   type ChaosAimockV3SchemaVersion,
 } from "../../src/chaos/aimock-v3-schema-registry.generated.js";
 import {
@@ -20,6 +22,12 @@ type JsonSchema = Record<string, unknown>;
 
 const NESTED_VERSION = "chaos.aimock-recovery-nested/v1";
 const AUDIT_JOURNAL = "aimock-audit.v3.jsonl";
+const PRE_RECOVERY_JOURNALS = [
+  "aimock-authority.v1.jsonl",
+  "aimock-episodes.v3.jsonl",
+  "aimock-commands.v3.jsonl",
+  AUDIT_JOURNAL,
+] as const;
 const ZERO_SHA256 = "0".repeat(64);
 const ajv = new Ajv({ strict: true, allErrors: true });
 
@@ -131,21 +139,27 @@ function repairSample(value: unknown): void {
     ).sha256;
   }
   if (object.tag === "RequiredFsyncReceiptVector") {
-    object.vectorSha256 = domainDigest(
-      "cortexkit-chaos-aimock-required-fsync-receipts/v1",
+    object.vectorSha256 = registeredDomainDigest(
+      "requiredFsyncVector",
       object.items,
-      4,
     );
   }
 }
 
-function domainDigest(domain: string, value: unknown, lengthBytes: 4 | 8): string {
+function registeredDomainDigest(
+  id: ChaosAimockV3DomainSeparationId,
+  value: unknown,
+): string {
+  const row = CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS.find(
+    (candidate) => candidate.id === id,
+  );
+  if (row === undefined) throw new Error(`missing generated domain row ${id}`);
   const bytes = Buffer.from(canonicalAimockV3Json(value));
-  const length = Buffer.alloc(lengthBytes);
-  if (lengthBytes === 4) length.writeUInt32BE(bytes.length);
+  const length = Buffer.alloc(row.lengthEncoding === "U32BE" ? 4 : 8);
+  if (row.lengthEncoding === "U32BE") length.writeUInt32BE(bytes.length);
   else length.writeBigUInt64BE(BigInt(bytes.length));
   return sha256(
-    Buffer.concat([Buffer.from(domain), Buffer.from([0]), length, bytes]),
+    Buffer.concat([Buffer.from(row.value), Buffer.from([0]), length, bytes]),
   );
 }
 
@@ -187,6 +201,54 @@ function head(receiptValue: JsonObject): JsonObject {
     endOffset: receiptValue.endOffset,
     headDigest: receiptValue.headDigest,
   };
+}
+
+function repairRecoveryPlanSample(plan: JsonObject): void {
+  const heads = PRE_RECOVERY_JOURNALS.map((journalId, index) =>
+    head(receipt(index + 1, journalId, `pre-recovery:${journalId}`)),
+  );
+  for (const [field, value] of [
+    ["preRecoveryAuthorityHead", heads[0]],
+    ["preRecoveryEpisodesHead", heads[1]],
+    ["preRecoveryCommandsHead", heads[2]],
+    ["preRecoveryAuditHead", heads[3]],
+  ] as const)
+    plan[field] = structuredClone(value);
+
+  for (const [preimageField, rootField] of [
+    [
+      "preRecoveryImmutableBundlesInventory",
+      "preRecoveryImmutableBundleInventoryRoot",
+    ],
+    ["preRecoveryIngressBodiesInventory", "preRecoveryIngressBodyInventoryRoot"],
+    [
+      "preRecoveryHandlerClosuresInventory",
+      "preRecoveryHandlerClosureInventoryRoot",
+    ],
+    [
+      "preRecoveryEpisodeBoundariesInventory",
+      "preRecoveryEpisodeBoundaryInventoryRoot",
+    ],
+  ] as const) {
+    const preimage = plan[preimageField] as JsonObject;
+    if (preimageField === "preRecoveryImmutableBundlesInventory")
+      (preimage.directoryIdentity as JsonObject).directoryRole =
+        "CommandBundleDirectory";
+    if (preimageField === "preRecoveryIngressBodiesInventory")
+      (preimage.directoryIdentity as JsonObject).directoryRole = "IngressBodyDirectory";
+    preimage.newReceiverEnrollmentDigest = plan.newReceiverEnrollmentDigest;
+    preimage.newProcessActivationDigest = plan.newProcessActivationDigest;
+    preimage.volumeGeneration = plan.volumeGeneration;
+    preimage.volumeEnrollmentHeadDigest = plan.volumeEnrollmentHeadDigest;
+    preimage.preRecoveryHeads = structuredClone(heads);
+    const items = preimage.items as unknown[];
+    preimage.itemCount = String(items.length);
+    preimage.vectorDigest = registeredDomainDigest(
+      "preRecoveryInventoryVector",
+      items,
+    );
+    plan[rootField] = registeredDomainDigest("preRecoveryInventoryRoot", preimage);
+  }
 }
 
 function canonicalBytes(value: unknown): JsonObject {
@@ -238,6 +300,7 @@ function planFor(
 ): JsonObject {
   const value = sample(root, root, `plan:${kind}`) as JsonObject;
   repairSample(value);
+  repairRecoveryPlanSample(value);
   const planId = String(value.planId);
   const repairId = sha256(Buffer.from(`repair:${kind}`));
   const target = sample(
@@ -374,10 +437,9 @@ function historicalPlanOnly(root: JsonSchema): JsonObject {
     "ReconcileOrphanTemporary",
     "PublishExactTemporaryContent",
   );
-  value.historicalIntendedDispositionSha256 = domainDigest(
-    "cortexkit-chaos-historical-intended-disposition/v1",
+  value.historicalIntendedDispositionSha256 = registeredDomainDigest(
+    "historicalIntendedDisposition",
     value.historicalIntendedDisposition,
-    8,
   );
   value.reconciliationDisposition = findDisposition(
     root,
@@ -418,10 +480,9 @@ function historicalIntentAbsence(
     historicalKind,
     dispositionTag,
   );
-  value.historicalIntendedDispositionSha256 = domainDigest(
-    "cortexkit-chaos-historical-intended-disposition/v1",
+  value.historicalIntendedDispositionSha256 = registeredDomainDigest(
+    "historicalIntendedDisposition",
     value.historicalIntendedDisposition,
-    8,
   );
   const replay = sample(
     resolve(root, "#/$defs/IntentWithoutEffectReplayAbsenceEvidence"),
@@ -640,6 +701,28 @@ describe("aimock v3 recovery schema delta", () => {
         "chaos.aimock-recovery-plan/v1",
       ),
     ).not.toThrow();
+
+    const wrongNestedOrder = structuredClone(plan);
+    const wrongPreimage =
+      wrongNestedOrder.preRecoveryHandlerClosuresInventory as JsonObject;
+    const wrongHeads = wrongPreimage.preRecoveryHeads as JsonObject[];
+    [wrongHeads[1], wrongHeads[2]] = [wrongHeads[2]!, wrongHeads[1]!];
+    wrongNestedOrder.preRecoveryHandlerClosureInventoryRoot =
+      registeredDomainDigest("preRecoveryInventoryRoot", wrongPreimage);
+    let wrongOrderError: unknown;
+    try {
+      parseChaosAimockV3ArtifactForParity(
+        Buffer.from(canonicalAimockV3Json(wrongNestedOrder)),
+        "chaos.aimock-recovery-plan/v1",
+      );
+    } catch (error) {
+      wrongOrderError = error;
+    }
+    expect(wrongOrderError).toBeInstanceOf(Error);
+    expect((wrongOrderError as Error).message).toBe(
+      "preRecoveryHeads[1] wrong journal role or order",
+    );
+
     const element = (plan.orderedIntents as JsonObject[])[0]!;
     expect(() =>
       validateVersionedDocument(
