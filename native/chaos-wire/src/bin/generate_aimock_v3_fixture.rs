@@ -36,31 +36,27 @@ use std::time::{SystemTime, UNIX_EPOCH};
 fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
-fn domain_digest(domain: &str, value: &Value) -> String {
-    let bytes = canonical(value);
-    let mut preimage = Vec::new();
-    preimage.extend_from_slice(domain.as_bytes());
-    preimage.push(0);
-    preimage.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
-    preimage.extend_from_slice(&bytes);
-    digest(&preimage)
-}
-fn generated_domain(id: &str) -> &'static str {
-    catalog()["domainSeparations"]
+fn generated_domain_digest(id: &str, value: &Value) -> String {
+    let row = catalog()["domainSeparations"]
         .as_array()
         .unwrap()
         .iter()
         .find(|entry| entry["id"] == id)
-        .and_then(|entry| entry["value"].as_str())
-        .expect("generated domain separation")
-}
-fn generated_domain_digest_u64(id: &str, value: &Value) -> String {
-    let domain = generated_domain(id);
+        .expect("generated domain separation");
+    let domain = row["value"].as_str().unwrap();
     let bytes = canonical(value);
     let mut preimage = Vec::with_capacity(domain.len() + 1 + 8 + bytes.len());
     preimage.extend_from_slice(domain.as_bytes());
     preimage.push(0);
-    preimage.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+    match row["lengthEncoding"].as_str().unwrap() {
+        "U32BE" => preimage.extend_from_slice(
+            &u32::try_from(bytes.len())
+                .expect("generated U32BE domain payload length")
+                .to_be_bytes(),
+        ),
+        "U64BE" => preimage.extend_from_slice(&(bytes.len() as u64).to_be_bytes()),
+        other => panic!("unknown generated domain length encoding: {other}"),
+    }
     preimage.extend_from_slice(&bytes);
     digest(&preimage)
 }
@@ -546,20 +542,14 @@ fn fix_semantics(value: &mut Value) {
     }
     match object.get("tag").and_then(Value::as_str) {
         Some("AimockDeathProof") => {
-            let digest_value = domain_digest(
-                "cortexkit-chaos-aimock-death-proof/v1",
-                &object["proofPayload"],
-            );
+            let digest_value = generated_domain_digest("deathProof", &object["proofPayload"]);
             object.insert("proofDigest".to_owned(), Value::String(digest_value));
         }
         Some("ProviderRequestIdentity") => {
             let value = json!({"method":object["method"],"rawTarget":object["rawTarget"],"normalizedHeaders":object["normalizedHeaders"],"bodyIdentity":object["bodyIdentity"]});
             object.insert(
                 "providerRequestIdentitySha256".to_owned(),
-                Value::String(domain_digest(
-                    "cortexkit-chaos-aimock-provider-request/v1",
-                    &value,
-                )),
+                Value::String(generated_domain_digest("providerRequest", &value)),
             );
         }
         Some("HandlerClosureProof") => {
@@ -567,8 +557,8 @@ fn fix_semantics(value: &mut Value) {
             value.remove("proofSha256");
             object.insert(
                 "proofSha256".to_owned(),
-                Value::String(domain_digest(
-                    "cortexkit-chaos-aimock-handler-closure-proof/v1",
+                Value::String(generated_domain_digest(
+                    "handlerClosureProof",
                     &Value::Object(value),
                 )),
             );
@@ -578,8 +568,8 @@ fn fix_semantics(value: &mut Value) {
             value.remove("quiescenceEvidenceSha256");
             object.insert(
                 "quiescenceEvidenceSha256".to_owned(),
-                Value::String(domain_digest(
-                    "cortexkit-chaos-aimock-quiescence-evidence/v1",
+                Value::String(generated_domain_digest(
+                    "quiescenceEvidence",
                     &Value::Object(value),
                 )),
             );
@@ -589,8 +579,8 @@ fn fix_semantics(value: &mut Value) {
             value.remove("deliveryRequestSha256");
             object.insert(
                 "deliveryRequestSha256".to_owned(),
-                Value::String(domain_digest(
-                    "cortexkit-chaos-aimock-delivery-request/v1",
+                Value::String(generated_domain_digest(
+                    "deliveryRequest",
                     &Value::Object(value),
                 )),
             );
@@ -598,8 +588,8 @@ fn fix_semantics(value: &mut Value) {
         Some("RequiredFsyncReceiptVector") => {
             object.insert(
                 "vectorSha256".to_owned(),
-                Value::String(domain_digest(
-                    "cortexkit-chaos-aimock-required-fsync-vector/v1",
+                Value::String(generated_domain_digest(
+                    "requiredFsyncVector",
                     &object["items"],
                 )),
             );
@@ -1580,8 +1570,8 @@ fn recompute_normalized_digests(value: &mut Value) {
         Some("AimockDeathProof") => {
             object.insert(
                 "proofDigest".to_owned(),
-                Value::String(domain_digest(
-                    "cortexkit-chaos-aimock-death-proof/v1",
+                Value::String(generated_domain_digest(
+                    "deathProof",
                     &object["proofPayload"],
                 )),
             );
@@ -1590,10 +1580,7 @@ fn recompute_normalized_digests(value: &mut Value) {
             let subset = json!({"method":object["method"],"rawTarget":object["rawTarget"],"normalizedHeaders":object["normalizedHeaders"],"bodyIdentity":object["bodyIdentity"]});
             object.insert(
                 "providerRequestIdentitySha256".to_owned(),
-                Value::String(domain_digest(
-                    "cortexkit-chaos-aimock-provider-request/v1",
-                    &subset,
-                )),
+                Value::String(generated_domain_digest("providerRequest", &subset)),
             );
         }
         Some("HandlerClosureProof") => {
@@ -1601,8 +1588,8 @@ fn recompute_normalized_digests(value: &mut Value) {
             copy.remove("proofSha256");
             object.insert(
                 "proofSha256".to_owned(),
-                Value::String(domain_digest(
-                    "cortexkit-chaos-aimock-handler-closure-proof/v1",
+                Value::String(generated_domain_digest(
+                    "handlerClosureProof",
                     &Value::Object(copy),
                 )),
             );
@@ -1612,8 +1599,8 @@ fn recompute_normalized_digests(value: &mut Value) {
             copy.remove("quiescenceEvidenceSha256");
             object.insert(
                 "quiescenceEvidenceSha256".to_owned(),
-                Value::String(domain_digest(
-                    "cortexkit-chaos-aimock-quiescence-evidence/v1",
+                Value::String(generated_domain_digest(
+                    "quiescenceEvidence",
                     &Value::Object(copy),
                 )),
             );
@@ -1623,8 +1610,8 @@ fn recompute_normalized_digests(value: &mut Value) {
             copy.remove("deliveryRequestSha256");
             object.insert(
                 "deliveryRequestSha256".to_owned(),
-                Value::String(domain_digest(
-                    "cortexkit-chaos-aimock-delivery-request/v1",
+                Value::String(generated_domain_digest(
+                    "deliveryRequest",
                     &Value::Object(copy),
                 )),
             );
@@ -1636,8 +1623,8 @@ fn recompute_normalized_digests(value: &mut Value) {
         Some("RequiredFsyncReceiptVector") => {
             object.insert(
                 "vectorSha256".to_owned(),
-                Value::String(domain_digest(
-                    "cortexkit-chaos-aimock-required-fsync-vector/v1",
+                Value::String(generated_domain_digest(
+                    "requiredFsyncVector",
                     &object["items"],
                 )),
             );
@@ -1654,7 +1641,7 @@ fn recompute_normalized_digests(value: &mut Value) {
             );
             object.insert(
                 "vectorDigest".to_owned(),
-                Value::String(generated_domain_digest_u64(
+                Value::String(generated_domain_digest(
                     "preRecoveryInventoryVector",
                     &object["items"],
                 )),
@@ -1684,7 +1671,7 @@ fn recompute_normalized_digests(value: &mut Value) {
         ] {
             object.insert(
                 root.to_owned(),
-                Value::String(generated_domain_digest_u64(
+                Value::String(generated_domain_digest(
                     "preRecoveryInventoryRoot",
                     &object[preimage],
                 )),

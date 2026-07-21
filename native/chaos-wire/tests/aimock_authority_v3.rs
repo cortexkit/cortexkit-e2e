@@ -28,21 +28,20 @@ use std::time::{SystemTime, UNIX_EPOCH};
 fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
-fn domain_digest(domain: &str, value: &Value) -> String {
+fn registered_domain_digest(id: &str, value: &Value) -> String {
+    let (_, domain, length_encoding) = CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS
+        .iter()
+        .find(|(candidate, _, _)| *candidate == id)
+        .expect("generated domain");
     let bytes = canonical(value);
     let mut preimage = Vec::new();
     preimage.extend_from_slice(domain.as_bytes());
     preimage.push(0);
-    preimage.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
-    preimage.extend_from_slice(&bytes);
-    digest(&preimage)
-}
-fn domain_digest_u64(domain: &str, value: &Value) -> String {
-    let bytes = canonical(value);
-    let mut preimage = Vec::new();
-    preimage.extend_from_slice(domain.as_bytes());
-    preimage.push(0);
-    preimage.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+    match *length_encoding {
+        "U32BE" => preimage.extend_from_slice(&(bytes.len() as u32).to_be_bytes()),
+        "U64BE" => preimage.extend_from_slice(&(bytes.len() as u64).to_be_bytes()),
+        other => panic!("unknown generated domain length encoding: {other}"),
+    }
     preimage.extend_from_slice(&bytes);
     digest(&preimage)
 }
@@ -368,20 +367,14 @@ fn fix_semantics(value: &mut Value) {
     }
     match object.get("tag").and_then(Value::as_str) {
         Some("AimockDeathProof") => {
-            let digest_value = domain_digest(
-                "cortexkit-chaos-aimock-death-proof/v1",
-                &object["proofPayload"],
-            );
+            let digest_value = registered_domain_digest("deathProof", &object["proofPayload"]);
             object.insert("proofDigest".to_owned(), Value::String(digest_value));
         }
         Some("ProviderRequestIdentity") => {
             let value = json!({"method":object["method"],"rawTarget":object["rawTarget"],"normalizedHeaders":object["normalizedHeaders"],"bodyIdentity":object["bodyIdentity"]});
             object.insert(
                 "providerRequestIdentitySha256".to_owned(),
-                Value::String(domain_digest(
-                    "cortexkit-chaos-aimock-provider-request/v1",
-                    &value,
-                )),
+                Value::String(registered_domain_digest("providerRequest", &value)),
             );
         }
         Some("HandlerClosureProof") => {
@@ -389,8 +382,8 @@ fn fix_semantics(value: &mut Value) {
             value.remove("proofSha256");
             object.insert(
                 "proofSha256".to_owned(),
-                Value::String(domain_digest(
-                    "cortexkit-chaos-aimock-handler-closure-proof/v1",
+                Value::String(registered_domain_digest(
+                    "handlerClosureProof",
                     &Value::Object(value),
                 )),
             );
@@ -400,8 +393,8 @@ fn fix_semantics(value: &mut Value) {
             value.remove("quiescenceEvidenceSha256");
             object.insert(
                 "quiescenceEvidenceSha256".to_owned(),
-                Value::String(domain_digest(
-                    "cortexkit-chaos-aimock-quiescence-evidence/v1",
+                Value::String(registered_domain_digest(
+                    "quiescenceEvidence",
                     &Value::Object(value),
                 )),
             );
@@ -411,8 +404,8 @@ fn fix_semantics(value: &mut Value) {
             value.remove("deliveryRequestSha256");
             object.insert(
                 "deliveryRequestSha256".to_owned(),
-                Value::String(domain_digest(
-                    "cortexkit-chaos-aimock-delivery-request/v1",
+                Value::String(registered_domain_digest(
+                    "deliveryRequest",
                     &Value::Object(value),
                 )),
             );
@@ -420,8 +413,8 @@ fn fix_semantics(value: &mut Value) {
         Some("RequiredFsyncReceiptVector") => {
             object.insert(
                 "vectorSha256".to_owned(),
-                Value::String(domain_digest(
-                    "cortexkit-chaos-aimock-required-fsync-vector/v1",
+                Value::String(registered_domain_digest(
+                    "requiredFsyncVector",
                     &object["items"],
                 )),
             );
@@ -491,8 +484,8 @@ fn historical_plan_only_value() -> Value {
         Value::String(AUDIT_JOURNAL_ID.to_owned());
     value["historicalArtifactReceipt"] = value["historicalRecoveryPlanReceipt"].clone();
     value["historicalAuditHead"] = receipt_head(&value["historicalArtifactReceipt"]);
-    value["historicalIntendedDispositionSha256"] = Value::String(domain_digest_u64(
-        "cortexkit-chaos-historical-intended-disposition/v1",
+    value["historicalIntendedDispositionSha256"] = Value::String(registered_domain_digest(
+        "historicalIntendedDisposition",
         &value["historicalIntendedDisposition"],
     ));
     value["replayEvidence"]["historicalPlanId"] = value["historicalPlanId"].clone();
@@ -980,8 +973,8 @@ fn historical_reconciliation_matches_typescript_parity_semantics() {
     let mut same_audit = intent_replay.clone();
     same_audit["historicalKind"] = Value::String("AbandonPreparedCommand".to_owned());
     same_audit["historicalIntendedDisposition"] = sample(disposition, &root, "abandon-disposition");
-    same_audit["historicalIntendedDispositionSha256"] = Value::String(domain_digest_u64(
-        "cortexkit-chaos-historical-intended-disposition/v1",
+    same_audit["historicalIntendedDispositionSha256"] = Value::String(registered_domain_digest(
+        "historicalIntendedDisposition",
         &same_audit["historicalIntendedDisposition"],
     ));
     let mut absence = sample(
@@ -1632,13 +1625,6 @@ fn normalized_fixed_value(name: &str) -> Value {
     serde_json::from_slice(&bytes).expect("fixed input JSON")
 }
 
-fn generated_domain_for_test(id: &str) -> &'static str {
-    CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS
-        .iter()
-        .find_map(|(candidate, value)| (*candidate == id).then_some(*value))
-        .expect("generated domain")
-}
-
 fn representative_pre_recovery_plan() -> (Value, Vec<u8>) {
     let historical = normalized_fixed_value("pre-recovery-historical-plan-durability");
     let bytes = BASE64
@@ -1653,12 +1639,12 @@ fn representative_pre_recovery_plan() -> (Value, Vec<u8>) {
 }
 
 fn refresh_pre_recovery_preimage(plan: &mut Value, preimage_field: &str, root_field: &str) {
-    plan[preimage_field]["vectorDigest"] = Value::String(domain_digest_u64(
-        generated_domain_for_test("preRecoveryInventoryVector"),
+    plan[preimage_field]["vectorDigest"] = Value::String(registered_domain_digest(
+        "preRecoveryInventoryVector",
         &plan[preimage_field]["items"],
     ));
-    plan[root_field] = Value::String(domain_digest_u64(
-        generated_domain_for_test("preRecoveryInventoryRoot"),
+    plan[root_field] = Value::String(registered_domain_digest(
+        "preRecoveryInventoryRoot",
         &plan[preimage_field],
     ));
 }
@@ -1677,7 +1663,8 @@ fn pre_recovery_inventory_preimages_have_exact_dual_parser_parity() {
             .iter()
             .map(|entry| (
                 entry["id"].as_str().unwrap(),
-                entry["value"].as_str().unwrap()
+                entry["value"].as_str().unwrap(),
+                entry["lengthEncoding"].as_str().unwrap()
             ))
             .collect::<Vec<_>>(),
         CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS
@@ -1970,6 +1957,15 @@ fn pre_recovery_inventory_mutations_reject_and_historical_bytes_remain_durable()
     );
     let (mut receipt_insertion, _) = representative_pre_recovery_plan();
     receipt_insertion["preRecoveryHandlerClosuresInventory"]["futureReceipt"] = json!({});
+    assert!(
+        validate_pre_recovery_inventory_root_preimage_for_parity(
+            &receipt_insertion["preRecoveryHandlerClosuresInventory"],
+            Some(PreRecoveryInventoryCategoryForParity::HandlerClosures),
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("closed field set")
+    );
     assert!(
         parse_v3_artifact_for_parity(&canonical(&receipt_insertion), V3Schema::RecoveryPlan)
             .unwrap_err()

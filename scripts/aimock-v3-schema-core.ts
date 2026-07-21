@@ -22,6 +22,41 @@ export const MAX_PRE_RECOVERY_EMBEDDED_INVENTORY_BYTES = 262_144;
 export const MAX_PRE_RECOVERY_INVENTORY_CONTENT_SCAN_BYTES = 134_217_728;
 export const AIMOCK_V3_DOMAIN_SEPARATIONS = [
   {
+    id: "deathProof",
+    value: "cortexkit-chaos-aimock-death-proof/v1",
+    lengthEncoding: "U32BE",
+  },
+  {
+    id: "providerRequest",
+    value: "cortexkit-chaos-aimock-provider-request/v1",
+    lengthEncoding: "U32BE",
+  },
+  {
+    id: "handlerClosureProof",
+    value: "cortexkit-chaos-aimock-handler-closure-proof/v1",
+    lengthEncoding: "U32BE",
+  },
+  {
+    id: "quiescenceEvidence",
+    value: "cortexkit-chaos-aimock-quiescence-evidence/v1",
+    lengthEncoding: "U32BE",
+  },
+  {
+    id: "deliveryRequest",
+    value: "cortexkit-chaos-aimock-delivery-request/v1",
+    lengthEncoding: "U32BE",
+  },
+  {
+    id: "requiredFsyncVector",
+    value: "cortexkit-chaos-aimock-required-fsync-vector/v1",
+    lengthEncoding: "U32BE",
+  },
+  {
+    id: "historicalIntendedDisposition",
+    value: "cortexkit-chaos-historical-intended-disposition/v1",
+    lengthEncoding: "U64BE",
+  },
+  {
     id: "preRecoveryInventoryVector",
     value: "cortexkit-chaos-aimock-pre-recovery-inventory-vector/v1",
     lengthEncoding: "U64BE",

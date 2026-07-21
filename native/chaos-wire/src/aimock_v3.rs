@@ -43,10 +43,12 @@ pub const MAX_DIAGNOSTIC_DETAIL_BYTES: usize = 512;
 
 include!("aimock_v3_registry.generated.rs");
 
-fn generated_domain_separation(id: &str) -> Result<&'static str, WireError> {
+fn generated_domain_separation(id: &str) -> Result<(&'static str, &'static str), WireError> {
     CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS
         .iter()
-        .find_map(|(candidate, value)| (*candidate == id).then_some(*value))
+        .find_map(|(candidate, value, length_encoding)| {
+            (*candidate == id).then_some((*value, *length_encoding))
+        })
         .ok_or_else(|| error("generated v3 domain separation is absent"))
 }
 
@@ -1363,27 +1365,33 @@ fn canonical_subset(object: &Map<String, Value>, fields: &[&str]) -> Value {
     }
     Value::Object(out)
 }
+fn registered_domain_value_digest(id: &str, value: &Value) -> Result<String, WireError> {
+    let (domain, length_encoding) = generated_domain_separation(id)?;
+    let bytes = canonical_value(value).into_bytes();
+    match length_encoding {
+        "U32BE" => domain_payload_digest_for_parity(domain, &bytes),
+        "U64BE" => {
+            let mut preimage = Vec::with_capacity(domain.len() + 1 + 8 + bytes.len());
+            preimage.extend_from_slice(domain.as_bytes());
+            preimage.push(0);
+            preimage.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+            preimage.extend_from_slice(&bytes);
+            Ok(sha256_hex(&preimage))
+        }
+        _ => Err(error("generated v3 domain length encoding is unknown")),
+    }
+}
 fn assert_domain_value_digest(
     value: &Value,
-    domain: &str,
+    domain_id: &str,
     expected: &Value,
     label: &str,
 ) -> Result<(), WireError> {
-    let bytes = canonical_value(value).into_bytes();
-    let digest = domain_payload_digest_for_parity(domain, &bytes)?;
+    let digest = registered_domain_value_digest(domain_id, value)?;
     if expected.as_str() != Some(&digest) {
         return Err(error(format!("{label} domain digest drift")));
     }
     Ok(())
-}
-fn domain_value_digest_u64(domain: &str, value: &Value) -> String {
-    let bytes = canonical_value(value).into_bytes();
-    let mut preimage = Vec::with_capacity(domain.len() + 1 + 8 + bytes.len());
-    preimage.extend_from_slice(domain.as_bytes());
-    preimage.push(0);
-    preimage.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
-    preimage.extend_from_slice(&bytes);
-    sha256_hex(&preimage)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1566,16 +1574,10 @@ impl PreRecoveryInventoryContentScanBudgetForParity {
 }
 
 fn pre_recovery_vector_digest(items: &Value) -> Result<String, WireError> {
-    Ok(domain_value_digest_u64(
-        generated_domain_separation("preRecoveryInventoryVector")?,
-        items,
-    ))
+    registered_domain_value_digest("preRecoveryInventoryVector", items)
 }
 fn pre_recovery_root_digest(preimage: &Value) -> Result<String, WireError> {
-    Ok(domain_value_digest_u64(
-        generated_domain_separation("preRecoveryInventoryRoot")?,
-        preimage,
-    ))
+    registered_domain_value_digest("preRecoveryInventoryRoot", preimage)
 }
 fn pre_recovery_canonical_bytes(bytes: &[u8]) -> Value {
     json!({
@@ -1712,6 +1714,38 @@ pub fn validate_pre_recovery_inventory_root_preimage_for_parity(
     if expected_category.is_some_and(|expected| expected != category) {
         return Err(error("pre-recovery inventory category substitution"));
     }
+    let fields = match category {
+        PreRecoveryInventoryCategoryForParity::ImmutableBundles
+        | PreRecoveryInventoryCategoryForParity::IngressBodies => &[
+            "schemaVersion",
+            "tag",
+            "category",
+            "newReceiverEnrollmentDigest",
+            "newProcessActivationDigest",
+            "volumeGeneration",
+            "volumeEnrollmentHeadDigest",
+            "preRecoveryHeads",
+            "directoryIdentity",
+            "items",
+            "itemCount",
+            "vectorDigest",
+        ][..],
+        PreRecoveryInventoryCategoryForParity::HandlerClosures
+        | PreRecoveryInventoryCategoryForParity::EpisodeBoundaries => &[
+            "schemaVersion",
+            "tag",
+            "category",
+            "newReceiverEnrollmentDigest",
+            "newProcessActivationDigest",
+            "volumeGeneration",
+            "volumeEnrollmentHeadDigest",
+            "preRecoveryHeads",
+            "items",
+            "itemCount",
+            "vectorDigest",
+        ][..],
+    };
+    let object = exact_fields(value, fields, "pre-recovery inventory root preimage")?;
     if string(object, "schemaVersion")? != "chaos.aimock-recovery-nested/v1"
         || string(object, "tag")? != category.tag()
     {
@@ -2075,7 +2109,7 @@ fn recursive_semantics(value: &Value, path: &str) -> Result<(), WireError> {
             match object.get("tag").and_then(Value::as_str) {
                 Some("AimockDeathProof") => assert_domain_value_digest(
                     &object["proofPayload"],
-                    "cortexkit-chaos-aimock-death-proof/v1",
+                    "deathProof",
                     &object["proofDigest"],
                     path,
                 )?,
@@ -2084,7 +2118,7 @@ fn recursive_semantics(value: &Value, path: &str) -> Result<(), WireError> {
                         object,
                         &["method", "rawTarget", "normalizedHeaders", "bodyIdentity"],
                     ),
-                    "cortexkit-chaos-aimock-provider-request/v1",
+                    "providerRequest",
                     &object["providerRequestIdentitySha256"],
                     path,
                 )?,
@@ -2093,7 +2127,7 @@ fn recursive_semantics(value: &Value, path: &str) -> Result<(), WireError> {
                     let expected = fields.remove("proofSha256").unwrap();
                     assert_domain_value_digest(
                         &Value::Object(fields),
-                        "cortexkit-chaos-aimock-handler-closure-proof/v1",
+                        "handlerClosureProof",
                         &expected,
                         path,
                     )?
@@ -2103,7 +2137,7 @@ fn recursive_semantics(value: &Value, path: &str) -> Result<(), WireError> {
                     let expected = fields.remove("quiescenceEvidenceSha256").unwrap();
                     assert_domain_value_digest(
                         &Value::Object(fields),
-                        "cortexkit-chaos-aimock-quiescence-evidence/v1",
+                        "quiescenceEvidence",
                         &expected,
                         path,
                     )?
@@ -2113,14 +2147,14 @@ fn recursive_semantics(value: &Value, path: &str) -> Result<(), WireError> {
                     let expected = fields.remove("deliveryRequestSha256").unwrap();
                     assert_domain_value_digest(
                         &Value::Object(fields),
-                        "cortexkit-chaos-aimock-delivery-request/v1",
+                        "deliveryRequest",
                         &expected,
                         path,
                     )?
                 }
                 Some("RequiredFsyncReceiptVector") => assert_domain_value_digest(
                     &object["items"],
-                    "cortexkit-chaos-aimock-required-fsync-vector/v1",
+                    "requiredFsyncVector",
                     &object["vectorSha256"],
                     path,
                 )?,
@@ -2553,10 +2587,10 @@ fn validate_historical_reconciliation(object: &Map<String, Value>) -> Result<(),
     {
         return Err(error("historical reconciliation disposition kind drift"));
     }
-    let intended_digest = domain_value_digest_u64(
-        "cortexkit-chaos-historical-intended-disposition/v1",
+    let intended_digest = registered_domain_value_digest(
+        "historicalIntendedDisposition",
         &object["historicalIntendedDisposition"],
-    );
+    )?;
     if string(object, "historicalIntendedDispositionSha256")? != intended_digest {
         return Err(error("historical intended disposition digest drift"));
     }

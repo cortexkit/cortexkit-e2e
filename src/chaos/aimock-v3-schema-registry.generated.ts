@@ -155,10 +155,54 @@ export const CHAOS_AIMOCK_V3_SCHEMA_CAPS = {
 } as const;
 export const MAX_PRE_RECOVERY_EMBEDDED_INVENTORY_BYTES = 262144 as const;
 export const MAX_PRE_RECOVERY_INVENTORY_CONTENT_SCAN_BYTES = 134217728 as const;
-export const CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS = {
-  "preRecoveryInventoryVector": "cortexkit-chaos-aimock-pre-recovery-inventory-vector/v1",
-  "preRecoveryInventoryRoot": "cortexkit-chaos-aimock-pre-recovery-inventory-root/v1"
-} as const;
+export const CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS = [
+  {
+    "id": "deathProof",
+    "value": "cortexkit-chaos-aimock-death-proof/v1",
+    "lengthEncoding": "U32BE"
+  },
+  {
+    "id": "providerRequest",
+    "value": "cortexkit-chaos-aimock-provider-request/v1",
+    "lengthEncoding": "U32BE"
+  },
+  {
+    "id": "handlerClosureProof",
+    "value": "cortexkit-chaos-aimock-handler-closure-proof/v1",
+    "lengthEncoding": "U32BE"
+  },
+  {
+    "id": "quiescenceEvidence",
+    "value": "cortexkit-chaos-aimock-quiescence-evidence/v1",
+    "lengthEncoding": "U32BE"
+  },
+  {
+    "id": "deliveryRequest",
+    "value": "cortexkit-chaos-aimock-delivery-request/v1",
+    "lengthEncoding": "U32BE"
+  },
+  {
+    "id": "requiredFsyncVector",
+    "value": "cortexkit-chaos-aimock-required-fsync-vector/v1",
+    "lengthEncoding": "U32BE"
+  },
+  {
+    "id": "historicalIntendedDisposition",
+    "value": "cortexkit-chaos-historical-intended-disposition/v1",
+    "lengthEncoding": "U64BE"
+  },
+  {
+    "id": "preRecoveryInventoryVector",
+    "value": "cortexkit-chaos-aimock-pre-recovery-inventory-vector/v1",
+    "lengthEncoding": "U64BE"
+  },
+  {
+    "id": "preRecoveryInventoryRoot",
+    "value": "cortexkit-chaos-aimock-pre-recovery-inventory-root/v1",
+    "lengthEncoding": "U64BE"
+  }
+] as const;
+export type ChaosAimockV3DomainSeparationId = typeof CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS[number]["id"];
 export const CHAOS_AIMOCK_V3_RECOVERY_KINDS = [
   "ReconcileOrphanTemporary",
   "RetainUnreferencedT0",

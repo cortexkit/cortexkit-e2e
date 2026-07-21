@@ -7,6 +7,7 @@ import {
   CHAOS_AIMOCK_V3_SCHEMA_FILES,
   MAX_PRE_RECOVERY_EMBEDDED_INVENTORY_BYTES,
   MAX_PRE_RECOVERY_INVENTORY_CONTENT_SCAN_BYTES,
+  type ChaosAimockV3DomainSeparationId,
   type ChaosAimockV3SchemaVersion,
 } from "./aimock-v3-schema-registry.generated.js";
 import {
@@ -48,20 +49,21 @@ const MAX_U64 = 18446744073709551615n;
 const SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 const sha = (bytes: Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex");
-const domainDigest = (domain: string, value: unknown) => {
-  const bytes = Buffer.from(canonicalAimockV3Json(value)),
-    length = Buffer.alloc(4);
-  length.writeUInt32BE(bytes.byteLength);
-  return sha(
-    Buffer.concat([Buffer.from(domain), Buffer.from([0]), length, bytes]),
+const registeredDomainDigest = (
+  id: ChaosAimockV3DomainSeparationId,
+  value: unknown,
+): string => {
+  const row = CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS.find(
+    (candidate) => candidate.id === id,
   );
-};
-const domainDigestU64 = (domain: string, value: unknown) => {
-  const bytes = Buffer.from(canonicalAimockV3Json(value)),
-    length = Buffer.alloc(8);
-  length.writeBigUInt64BE(BigInt(bytes.byteLength));
+  if (row === undefined)
+    throw new Error(`generated aimock-v3 domain separation is absent: ${id}`);
+  const bytes = Buffer.from(canonicalAimockV3Json(value));
+  const length = Buffer.alloc(row.lengthEncoding === "U32BE" ? 4 : 8);
+  if (row.lengthEncoding === "U32BE") length.writeUInt32BE(bytes.byteLength);
+  else length.writeBigUInt64BE(BigInt(bytes.byteLength));
   return sha(
-    Buffer.concat([Buffer.from(domain), Buffer.from([0]), length, bytes]),
+    Buffer.concat([Buffer.from(row.value), Buffer.from([0]), length, bytes]),
   );
 };
 const sameCanonical = (left: unknown, right: unknown): boolean =>
@@ -319,17 +321,14 @@ function recursiveSemantics(value: unknown, path = "payload"): void {
     case "AimockDeathProof":
       if (
         object.proofDigest !==
-        domainDigest(
-          "cortexkit-chaos-aimock-death-proof/v1",
-          object.proofPayload,
-        )
+        registeredDomainDigest("deathProof", object.proofPayload)
       )
         throw new Error(`${path}.proofDigest drift`);
       break;
     case "ProviderRequestIdentity":
       if (
         object.providerRequestIdentitySha256 !==
-        domainDigest("cortexkit-chaos-aimock-provider-request/v1", {
+        registeredDomainDigest("providerRequest", {
           method: object.method,
           rawTarget: object.rawTarget,
           normalizedHeaders: object.normalizedHeaders,
@@ -347,25 +346,22 @@ function recursiveSemantics(value: unknown, path = "payload"): void {
             : object.tag === "QuiescenceEvidence"
               ? "quiescenceEvidenceSha256"
               : "deliveryRequestSha256",
-        domain =
+        domainId: ChaosAimockV3DomainSeparationId =
           object.tag === "HandlerClosureProof"
-            ? "cortexkit-chaos-aimock-handler-closure-proof/v1"
+            ? "handlerClosureProof"
             : object.tag === "QuiescenceEvidence"
-              ? "cortexkit-chaos-aimock-quiescence-evidence/v1"
-              : "cortexkit-chaos-aimock-delivery-request/v1",
+              ? "quiescenceEvidence"
+              : "deliveryRequest",
         copy = { ...object };
       delete copy[field];
-      if (object[field] !== domainDigest(domain, copy))
+      if (object[field] !== registeredDomainDigest(domainId, copy))
         throw new Error(`${path}.${field} drift`);
       break;
     }
     case "RequiredFsyncReceiptVector":
       if (
         object.vectorSha256 !==
-        domainDigest(
-          "cortexkit-chaos-aimock-required-fsync-vector/v1",
-          object.items,
-        )
+        registeredDomainDigest("requiredFsyncVector", object.items)
       )
         throw new Error(`${path}.vectorSha256 drift`);
       break;
@@ -640,8 +636,8 @@ function validateHistoricalReconciliation(
     object.kind !== "ReconcileIncompleteRecoveryArtifact"
   )
     throw new Error("historical reconciliation disposition kind drift");
-  const intendedDigest = domainDigestU64(
-    "cortexkit-chaos-historical-intended-disposition/v1",
+  const intendedDigest = registeredDomainDigest(
+    "historicalIntendedDisposition",
     intended,
   );
   if (object.historicalIntendedDispositionSha256 !== intendedDigest)
@@ -952,15 +948,9 @@ const PRE_RECOVERY_PLAN_HEAD_FIELDS = [
 const compareBytes = (left: Uint8Array, right: Uint8Array): number =>
   Buffer.compare(Buffer.from(left), Buffer.from(right));
 const preRecoveryVectorDigest = (items: unknown): string =>
-  domainDigestU64(
-    CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS.preRecoveryInventoryVector,
-    items,
-  );
+  registeredDomainDigest("preRecoveryInventoryVector", items);
 const preRecoveryRootDigest = (preimage: unknown): string =>
-  domainDigestU64(
-    CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS.preRecoveryInventoryRoot,
-    preimage,
-  );
+  registeredDomainDigest("preRecoveryInventoryRoot", preimage);
 function canonicalBytesForPreRecoveryPath(bytes: Uint8Array): Record<string, unknown> {
   return {
     schemaVersion: "chaos.aimock-recovery-nested/v1",
@@ -1055,6 +1045,28 @@ export function validatePreRecoveryInventoryRootPreimageForParity(
     throw new Error("unknown pre-recovery inventory category");
   if (expectedCategory !== undefined && category !== expectedCategory)
     throw new Error("pre-recovery inventory category substitution");
+  const expectedFields = [
+    "schemaVersion",
+    "tag",
+    "category",
+    "newReceiverEnrollmentDigest",
+    "newProcessActivationDigest",
+    "volumeGeneration",
+    "volumeEnrollmentHeadDigest",
+    "preRecoveryHeads",
+    ...(category === "ImmutableBundles" || category === "IngressBodies"
+      ? ["directoryIdentity"]
+      : []),
+    "items",
+    "itemCount",
+    "vectorDigest",
+  ];
+  const actualFields = Object.keys(object);
+  if (
+    actualFields.length !== expectedFields.length ||
+    actualFields.some((field) => !expectedFields.includes(field))
+  )
+    throw new Error("pre-recovery inventory root preimage fields drift");
   if (
     object.schemaVersion !== "chaos.aimock-recovery-nested/v1" ||
     object.tag !== PRE_RECOVERY_ARM_TAGS[category]
