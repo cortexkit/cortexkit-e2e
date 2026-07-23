@@ -2,8 +2,14 @@
   "schemaVersion": "chaos.bootstrap-v2-schema-definitions/v1",
   "tag": "BootstrapV2SchemaDefinitions",
   "primaryRowCount": 78,
-  "semanticValidationCount": 442,
+  "semanticValidationCount": 443,
   "semanticValidators": [
+    {
+      "semanticValidationId": "artifact.admission-signed-frame.action-kind-equality",
+      "validationClass": "ArtifactLocalParity",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-action-kind-amendment.md#lines-13-13",
+      "normativeRule": "After the child `CanonicalBytesV2` digest, canonical-base64, decoded-byte parse, route order, and child closed-schema checks pass, `artifact.admission-signed-frame.action-kind-equality` SHALL require byte-for-byte `decoded.actionKind === outer.recordKind`; the relevant outer `recordKind` range and child `actionKind` are each exactly the byte-for-value closed set `{EnrollmentActivated,SubjectReplaced,SubjectRevoked,CampaignClosed,PolicyRotation}`, with no extra, missing, renamed, or alias arm, and no aliasing, coercion, normalization, fallback, or unreachable arm is permitted; a divergence (for example, outer `EnrollmentActivated` with child `SubjectRevoked`) is authority confusion and SHALL reject with `EncodedInnerDiscriminatorMismatch` at `/payload` before parity parse success and before authority promotion."
+    },
     {
       "semanticValidationId": "artifact.argv-entry.decoded-length-no-nul",
       "validationClass": "ArtifactLocalParity",
@@ -2892,6 +2898,7 @@
     {
       "registrationId": "schema.admission-authority-signed-frame",
       "semanticValidationIds": [
+        "artifact.admission-signed-frame.action-kind-equality",
         "artifact.encoding.canonical-json-v2",
         "artifact.registration-contract.schema.admission-authority-signed-frame",
         "authority.source-policy.admission-authority-canonical-bytes"

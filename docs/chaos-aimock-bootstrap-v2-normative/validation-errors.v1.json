@@ -1,7 +1,7 @@
 {
   "schemaVersion": "chaos.bootstrap-v2-validation-errors/v1",
   "tag": "BootstrapV2ValidationErrors",
-  "primaryRowCount": 56,
+  "primaryRowCount": 57,
   "rowSortKey": [
     "stageOrdinal",
     "propertyOrdinal",
@@ -1022,6 +1022,21 @@
       "propertyOrdinal": 0,
       "logicalPathOrdinal": 0,
       "validationOrdinal": 4,
+      "encodedInnerOrdinal": 1,
+      "path": "/payload",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "EncodedInnerDiscriminatorMismatch",
+      "stage": "RecursiveEncodedInner",
+      "stageOrdinal": 13,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 5,
       "encodedInnerOrdinal": 1,
       "path": "/payload",
       "applicableOperations": [

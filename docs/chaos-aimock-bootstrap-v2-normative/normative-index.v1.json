@@ -8,12 +8,17 @@
   "bunLockSha256": "32d1de799d3b385c19ecd9fabd389912c200d27b1f2656495951ded20b375523",
   "rawHashAlgorithm": "SHA-256 over exact repository file bytes",
   "semanticHashAlgorithm": "SHA-256 over RFC 8785 JSON Canonicalization Scheme bytes of the parsed JSON value",
-  "selfExclusionRule": "normative-index.v1.json, README.md, and the schema-definition amendment are not members of appendices and are not included in this hash inventory",
+  "selfExclusionRule": "normative-index.v1.json, README.md, and the schema-definition and action-kind amendments are not members of appendices and are not included in this hash inventory",
   "appendixSortKey": "path",
   "status": "ready_for_f0_final_adjudication",
   "adjudicationStatus": "final",
   "pendingRegistrationId": null,
   "normativeSources": [
+    {
+      "path": "docs/chaos-aimock-bootstrap-v2-action-kind-amendment.md",
+      "sourceCommit": "0016c6507bffa5df998191e9cc8b1bdf1a18f395",
+      "rawFileSha256": "9ca1ac5c277fde83a59ddfb66bbe55f522f7fad81ab76b59efa520f3b8a2856a"
+    },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-regate.md",
       "sourceCommit": "a00428d697c093e5c8deb61fb4aa2d1dec5e4f74",
@@ -79,25 +84,25 @@
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json",
-      "rawFileSha256": "a7f8f3be3897986d2edd8638fea68d8aaba7adf23530f2b0de008e17ffbf2b6c",
-      "rfc8785SemanticSha256": "a9fdbc02683513d45ef354aa9b35b8e777bb7fbd2a7188c6cb3cb78e92d2b682",
+      "rawFileSha256": "64b134fa5e32bc07493981b3c7f748d41166031708adae2324bfb182f754f986",
+      "rfc8785SemanticSha256": "df674aac1a82880913c274c0b9f5686f21180c83d2a4d02775a60cd597547e7b",
       "rowCount": 3,
       "rowCountBasis": "language-paired runtime operation rows",
       "status": "final"
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json",
-      "rawFileSha256": "328ffc24f55d010c51273eb192399d6f9f533bdeef031032036220f164630c37",
-      "rfc8785SemanticSha256": "07081dd3edbcde523531c84ac5109b609f1d2eb636312df201c73588b0a20693",
+      "rawFileSha256": "65d7fae313822210df2a5637f987396e2ed20ef46e7f881a78ea447c12f53f05",
+      "rfc8785SemanticSha256": "cb93578bb68fdf80ecd3a5e986631eafd861625fba444194ae44fd45f7650b64",
       "rowCount": 78,
       "rowCountBasis": "generated closed schema definition rows",
       "status": "final"
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json",
-      "rawFileSha256": "48f43fa35b11394670c7ace3ce5a5a318512ea576d5d2e642f307d5c58cc832d",
-      "rfc8785SemanticSha256": "18949e8f2316d1391672256e3a1b06992cd6e016a7645f1f8c37bbb7459a11ae",
-      "rowCount": 56,
+      "rawFileSha256": "ab33c2adc753849011b82f3732372b2d3b46cbe5adbb6c9a5b9eceaddef2a2c0",
+      "rfc8785SemanticSha256": "8250266cfeba9e763e83d6b3cf42a97296170056aa64ea1058beb917fda325db",
+      "rowCount": 57,
       "rowCountBasis": "normalized error-code precedence rows",
       "status": "final"
     }

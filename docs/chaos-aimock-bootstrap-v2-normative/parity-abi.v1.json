@@ -301,6 +301,7 @@
     "DuplicateYamlKey",
     "EncodedInnerCapExceeded",
     "EncodedInnerDigestMismatch",
+    "EncodedInnerDiscriminatorMismatch",
     "EncodedInnerParseRejected",
     "FrameCountOutOfRange",
     "FrameDispatchMismatch",
