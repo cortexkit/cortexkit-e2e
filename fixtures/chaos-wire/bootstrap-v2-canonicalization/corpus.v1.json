@@ -1,8 +1,8 @@
 {
   "schemaVersion": "chaos.bootstrap-v2-canonicalization-corpus/v1",
   "tag": "BootstrapV2CanonicalizationCorpus",
-  "caseCount": 27,
-  "rowArrayRfc8785Sha256": "81d33181c6d1d64adfa54d0eaef67bd6bbb5c232ff622cde802e8a4a1b3d3c18",
+  "caseCount": 28,
+  "rowArrayRfc8785Sha256": "d3808d79855776d3eecbd6d38700bfe3b3a840e8dc40f94d7ea6c7bb69ff87eb",
   "blobs": [
     {
       "blobId": "canonical.json-bmp-non-bmp-escapes-numbers",
@@ -186,9 +186,15 @@
     },
     {
       "blobId": "source.yaml-merge-key",
-      "bytesBase64": "ZGVmYXVsdHM6ICZkZWZhdWx0cwogIGE6IDEKb2JqZWN0OgogIDw8OiAqZGVmYXVsdHMK",
-      "byteLength": 51,
-      "sha256": "263054dd95e3fa239d029b48913f331dd6adfa3ce4aeac55edc392929aab73e9"
+      "bytesBase64": "PDw6IHt4OiAxfQo=",
+      "byteLength": 11,
+      "sha256": "6baed0ff6ca1f56421db2519b798d247fdf4b410dcd1fb977f6cda06bc45e453"
+    },
+    {
+      "blobId": "source.yaml-mixed-anchor-alias-merge",
+      "bytesBase64": "YW5jaG9yOiAmeCAxCmFsaWFzOiAqeAo8PDoge3g6IDF9Cg==",
+      "byteLength": 34,
+      "sha256": "b601473095e54771430e5d80fb6f3b3b88e4aafca293417a28fffe1d0fc89b34"
     },
     {
       "blobId": "source.yaml-non-json-scalar",
@@ -549,6 +555,19 @@
       }
     },
     {
+      "caseId": "yaml-mixed-anchor-alias-merge",
+      "sourceFormat": "CanonicalYaml",
+      "sourceBlobId": "source.yaml-mixed-anchor-alias-merge",
+      "expected": {
+        "tag": "Rejected",
+        "error": {
+          "code": "YamlAnchorForbidden",
+          "path": "/payload"
+        },
+        "semanticAuthority": false
+      }
+    },
+    {
       "caseId": "yaml-non-json-scalar",
       "sourceFormat": "CanonicalYaml",
       "sourceBlobId": "source.yaml-non-json-scalar",
@@ -688,6 +707,12 @@
       "predicateId": "yaml-lone-surrogates",
       "caseIds": [
         "yaml-lone-surrogate"
+      ]
+    },
+    {
+      "predicateId": "yaml-mixed-precedence",
+      "caseIds": [
+        "yaml-mixed-anchor-alias-merge"
       ]
     },
     {

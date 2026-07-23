@@ -9,6 +9,7 @@ import {
   canonicalizeSource,
   generateCorpus,
   serialize,
+  isSourceCanonicalizationFailure,
   verifyBoundaryProofArithmetic,
   verifyCorpusShape,
   verifyImmutableInputs,
@@ -109,7 +110,17 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
         expect(expected.tag).toBe("Rejected");
         const error = object(expected.error);
         expect(expectedCodes.has(String(error.code))).toBe(true);
-        expect(() => canonicalizeSource(sourceBytes, String(row.sourceFormat) as never)).toThrow();
+        let thrown: unknown;
+        try {
+          canonicalizeSource(sourceBytes, String(row.sourceFormat) as never);
+        } catch (error) {
+          thrown = error;
+        }
+        expect(isSourceCanonicalizationFailure(thrown)).toBe(true);
+        if (isSourceCanonicalizationFailure(thrown)) {
+          expect(String(thrown.code)).toBe(String(error.code));
+          expect(thrown.path).toBe(String(error.path));
+        }
       }
     }
     const capRows = (capInputs.caps.rows as unknown[]).map(object);
@@ -128,6 +139,27 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
     expect(second).toEqual(first);
     expect(third).toEqual(first);
     expect(await readFile(CORPUS)).toEqual(Buffer.from(first));
+  });
+
+  test("selects YAML precedence structurally and preserves quoted merge keys", () => {
+    expect(canonicalizeSource(new TextEncoder().encode('"<<": {x: 1}\n'), "ExactSourceYaml").tag).toBe("JsonData");
+    expect(canonicalizeSource(new TextEncoder().encode("'<<': {x: 1}\n"), "ExactSourceYaml").tag).toBe("JsonData");
+    const expectFailure = (source: string, code: string, path = "/payload"): void => {
+      let thrown: unknown;
+      try {
+        canonicalizeSource(new TextEncoder().encode(source), "ExactSourceYaml");
+      } catch (error) {
+        thrown = error;
+      }
+      expect(isSourceCanonicalizationFailure(thrown)).toBe(true);
+      if (isSourceCanonicalizationFailure(thrown)) {
+        expect(thrown.code).toBe(code as never);
+        expect(thrown.path).toBe(path);
+      }
+    };
+    expectFailure("<<: {x: 1}\n", "YamlMergeKeyForbidden");
+    expectFailure("anchor: &x 1\nalias: *x\n<<: {x: 1}\n", "YamlAnchorForbidden");
+    expectFailure("a: [\n  &x 1\n", "YamlSyntaxInvalid");
   });
 
   test("rejects removed and inserted catalog registrations through the immutable raw-hash gate", async () => {

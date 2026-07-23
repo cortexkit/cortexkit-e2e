@@ -74,9 +74,39 @@ type Corpus = {
 };
 
 type JsonScanError = "syntax" | "duplicate" | "lone-surrogate" | "unsafe-integer";
+
+class JsonScanSignal extends Error {
+  readonly kind: JsonScanError;
+
+  constructor(kind: JsonScanError) {
+    super(kind);
+    this.kind = kind;
+  }
+}
 type JsonDataCanonicalization = { readonly tag: "JsonData"; readonly semanticValue: JsonValue; readonly canonicalBytes: Uint8Array; readonly semanticAuthority: false };
 type OpaqueCanonicalization = { readonly tag: "OpaqueBinary"; readonly canonicalBytes: Uint8Array; readonly semanticAuthority: false };
 type CanonicalizationResult = JsonDataCanonicalization | OpaqueCanonicalization;
+type SourceFailureCode = typeof REQUIRED_CANONICALIZE_ERROR_CODES[number];
+
+class SourceCanonicalizationFailure extends Error {
+  readonly code: SourceFailureCode;
+  readonly path: string;
+
+  constructor(code: SourceFailureCode, path: string) {
+    super(code);
+    this.name = "SourceCanonicalizationFailure";
+    this.code = code;
+    this.path = path;
+  }
+}
+
+function sourceFailure(code: SourceFailureCode, path: string): never {
+  throw new SourceCanonicalizationFailure(code, path);
+}
+
+export function isSourceCanonicalizationFailure(error: unknown): error is SourceCanonicalizationFailure {
+  return error instanceof SourceCanonicalizationFailure;
+}
 
 const REQUIRED_SOURCE_FORMATS = ["CanonicalJson", "CanonicalYaml", "ExactSourceJson", "ExactSourceYaml", "OpaqueBinary"] as const;
 const REQUIRED_CASE_IDS = [
@@ -104,6 +134,7 @@ const REQUIRED_CASE_IDS = [
   "yaml-anchor",
   "yaml-alias",
   "yaml-merge-key",
+  "yaml-mixed-anchor-alias-merge",
   "yaml-custom-tag",
   "yaml-non-json-scalar",
   "opaque-invalid-utf8",
@@ -122,6 +153,7 @@ const REQUIRED_PREDICATE_CASES: Record<string, readonly string[]> = {
   "yaml-plain-metacharacter-contrast": ["yaml-plain-metacharacters"],
   "yaml-duplicate-keys": ["yaml-duplicate-key"],
   "yaml-anchors-aliases-merges": ["yaml-anchor", "yaml-alias", "yaml-merge-key"],
+  "yaml-mixed-precedence": ["yaml-mixed-anchor-alias-merge"],
   "yaml-custom-tags": ["yaml-custom-tag"],
   "yaml-non-json-scalars": ["yaml-non-json-scalar"],
   "yaml-invalid-utf8-and-syntax": ["yaml-invalid-utf8", "yaml-invalid-syntax"],
@@ -142,6 +174,7 @@ const REQUIRED_PREDICATE_IDS = [
   "yaml-plain-metacharacter-contrast",
   "yaml-duplicate-keys",
   "yaml-anchors-aliases-merges",
+  "yaml-mixed-precedence",
   "yaml-custom-tags",
   "yaml-non-json-scalars",
   "yaml-invalid-utf8-and-syntax",
@@ -267,28 +300,28 @@ function parseStringToken(source: string, start: number): { readonly end: number
   while (index < source.length) {
     const code = source.charCodeAt(index);
     if (code === 0x22) return { end: index + 1, value };
-    if (code < 0x20) throw new Error("syntax");
+    if (code < 0x20) throw new JsonScanSignal("syntax");
     if (code !== 0x5c) {
       value += source[index];
       index += 1;
       continue;
     }
     index += 1;
-    if (index >= source.length) throw new Error("syntax");
+    if (index >= source.length) throw new JsonScanSignal("syntax");
     const escape = source[index] ?? "";
     if (escape === "u") {
       const hex = source.slice(index + 1, index + 5);
-      if (!/^[0-9a-fA-F]{4}$/.test(hex)) throw new Error("syntax");
+      if (!/^[0-9a-fA-F]{4}$/.test(hex)) throw new JsonScanSignal("syntax");
       const codeUnit = Number.parseInt(hex, 16);
       index += 5;
       if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
-        if (source.slice(index, index + 2) !== "\\u") throw new Error("lone-surrogate");
+        if (source.slice(index, index + 2) !== "\\u") throw new JsonScanSignal("lone-surrogate");
         const lowHex = source.slice(index + 2, index + 6);
-        if (!/^[dD][c-fC][0-9a-fA-F]{2}$/.test(lowHex)) throw new Error("lone-surrogate");
+        if (!/^[dD][c-fC][0-9a-fA-F]{2}$/.test(lowHex)) throw new JsonScanSignal("lone-surrogate");
         value += String.fromCodePoint(0x10000 + ((codeUnit - 0xd800) << 10) + (Number.parseInt(lowHex, 16) - 0xdc00));
         index += 6;
       } else if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) {
-        throw new Error("lone-surrogate");
+        throw new JsonScanSignal("lone-surrogate");
       } else {
         value += String.fromCharCode(codeUnit);
       }
@@ -296,11 +329,11 @@ function parseStringToken(source: string, start: number): { readonly end: number
     }
     const escapes: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
     const replacement = escapes[escape];
-    if (replacement === undefined) throw new Error("syntax");
+    if (replacement === undefined) throw new JsonScanSignal("syntax");
     value += replacement;
     index += 1;
   }
-  throw new Error("syntax");
+  throw new JsonScanSignal("syntax");
 }
 
 function scanJson(source: string): void {
@@ -326,13 +359,13 @@ function scanJson(source: string): void {
       }
       while (index < source.length) {
         whitespace();
-        if (source[index] !== '"') throw new Error("syntax");
+        if (source[index] !== '"') throw new JsonScanSignal("syntax");
         const key = parseStringToken(source, index);
-        if (keys.has(key.value)) throw new Error("duplicate");
+        if (keys.has(key.value)) throw new JsonScanSignal("duplicate");
         keys.add(key.value);
         index = key.end;
         whitespace();
-        if (source[index] !== ":") throw new Error("syntax");
+        if (source[index] !== ":") throw new JsonScanSignal("syntax");
         index += 1;
         value();
         whitespace();
@@ -340,10 +373,10 @@ function scanJson(source: string): void {
           index += 1;
           return;
         }
-        if (source[index] !== ",") throw new Error("syntax");
+        if (source[index] !== ",") throw new JsonScanSignal("syntax");
         index += 1;
       }
-      throw new Error("syntax");
+      throw new JsonScanSignal("syntax");
     }
     if (current === "[") {
       index += 1;
@@ -359,10 +392,10 @@ function scanJson(source: string): void {
           index += 1;
           return;
         }
-        if (source[index] !== ",") throw new Error("syntax");
+        if (source[index] !== ",") throw new JsonScanSignal("syntax");
         index += 1;
       }
-      throw new Error("syntax");
+      throw new JsonScanSignal("syntax");
     }
     if (source.startsWith("true", index)) {
       index += 4;
@@ -380,36 +413,41 @@ function scanJson(source: string): void {
     if (numberMatch?.[0] !== undefined) {
       const token = numberMatch[0];
       const parsed = Number(token);
-      if (!Number.isFinite(parsed)) throw new Error("unsafe-integer");
-      if (Number.isInteger(parsed) && !Number.isSafeInteger(parsed)) throw new Error("unsafe-integer");
+      if (!Number.isFinite(parsed)) throw new JsonScanSignal("unsafe-integer");
+      if (Number.isInteger(parsed) && !Number.isSafeInteger(parsed)) throw new JsonScanSignal("unsafe-integer");
       index += token.length;
       return;
     }
-    throw new Error("syntax");
+    throw new JsonScanSignal("syntax");
   };
   value();
   whitespace();
-  if (index !== source.length) throw new Error("syntax");
+  if (index !== source.length) throw new JsonScanSignal("syntax");
 }
 
 function strictJson(bytes: Uint8Array): JsonValue {
-  const source = utf8(bytes, "JSON source");
+  let source: string;
+  try {
+    source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    sourceFailure("JsonInvalidUtf8", "");
+  }
   try {
     scanJson(source);
   } catch (error) {
-    const kind = String(error) as JsonScanError;
-    if (kind === "duplicate") fail("JSON source contains a duplicate object key");
-    if (kind === "lone-surrogate") fail("JSON source contains a lone surrogate escape");
-    if (kind === "unsafe-integer") fail("JSON source contains a non-safe integer");
-    fail("JSON source has invalid syntax");
+    if (!(error instanceof JsonScanSignal)) throw error;
+    if (error.kind === "duplicate") sourceFailure("DuplicateJsonKey", "");
+    if (error.kind === "lone-surrogate") sourceFailure("JsonForbiddenLoneSurrogate", "");
+    if (error.kind === "unsafe-integer") sourceFailure("IntegerNotSafe", "");
+    sourceFailure("JsonSyntaxInvalid", "");
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(source) as unknown;
   } catch {
-    fail("JSON source has invalid syntax");
+    sourceFailure("JsonSyntaxInvalid", "");
   }
-  assertJsonValue(parsed, "JSON source");
+  assertSourceJsonValue(parsed);
   return parsed;
 }
 
@@ -422,6 +460,29 @@ function assertWellFormedString(value: string, path: string): void {
       index += 1;
     } else assert(!(codeUnit >= 0xdc00 && codeUnit <= 0xdfff), `${path} contains a lone surrogate`);
   }
+}
+
+function assertSourceJsonValue(value: unknown): asserts value is JsonValue {
+  if (value === null || typeof value === "boolean" || typeof value === "string") {
+    if (typeof value === "string") {
+      try {
+        assertWellFormedString(value, "");
+      } catch {
+        sourceFailure("JsonForbiddenLoneSurrogate", "");
+      }
+    }
+    return;
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value))) sourceFailure("IntegerNotSafe", "");
+    return;
+  }
+  if (Array.isArray(value)) {
+    value.forEach((child) => assertSourceJsonValue(child));
+    return;
+  }
+  assert(isObject(value), "JSON source is not JSON data");
+  for (const child of Object.values(value)) assertSourceJsonValue(child);
 }
 
 function assertJsonValue(value: unknown, path: string): asserts value is JsonValue {
@@ -481,54 +542,72 @@ function walkYamlNode(node: Node | Pair<Node, Node | null> | null | undefined, v
   return null;
 }
 
-function classifyYamlForbidden(document: ReturnType<typeof parseDocument>): string | null {
+type YamlForbiddenCode = "YamlAnchorForbidden" | "YamlAliasForbidden" | "YamlMergeKeyForbidden" | "YamlCustomTagForbidden";
+
+function yamlHasCategory(document: ReturnType<typeof parseDocument>, category: YamlForbiddenCode): boolean {
   const root = document.contents as Node | null;
-  const merge = walkYamlNode(root, (node) => {
-    if ("key" in node && isScalar(node.key) && node.key.value === "<<") return "YamlMergeKeyForbidden";
+  return walkYamlNode(root, (node) => {
+    if (category === "YamlAliasForbidden") return isAlias(node) ? category : null;
+    if (category === "YamlAnchorForbidden") return isNode(node) && "anchor" in node && node.anchor !== undefined ? category : null;
+    if (category === "YamlCustomTagForbidden") return isNode(node) && "tag" in node && node.tag !== undefined ? category : null;
+    if ("key" in node && isScalar(node.key)) return node.key.type === "PLAIN" && node.key.value === "<<" ? category : null;
     return null;
-  });
-  if (merge !== null) return merge;
-  const alias = walkYamlNode(root, (node) => (isAlias(node) ? "YamlAliasForbidden" : null));
-  if (alias !== null) return alias;
-  const anchor = walkYamlNode(root, (node) => (isNode(node) && "anchor" in node && node.anchor !== undefined ? "YamlAnchorForbidden" : null));
-  if (anchor !== null) return anchor;
-  return walkYamlNode(root, (node) => ("tag" in node && node.tag !== undefined ? "YamlCustomTagForbidden" : null));
+  }) !== null;
 }
 
-function assertYamlJsonData(value: unknown, path: string): asserts value is JsonValue {
+function classifyYamlForbidden(document: ReturnType<typeof parseDocument>): YamlForbiddenCode | null {
+  const categories: YamlForbiddenCode[] = ["YamlAnchorForbidden", "YamlAliasForbidden", "YamlMergeKeyForbidden", "YamlCustomTagForbidden"];
+  return categories.find((category) => yamlHasCategory(document, category)) ?? null;
+}
+
+function assertSourceYamlJsonData(value: unknown): asserts value is JsonValue {
   if (value === null || typeof value === "boolean") return;
   if (typeof value === "string") {
-    assertWellFormedString(value, path);
+    try {
+      assertWellFormedString(value, "");
+    } catch {
+      sourceFailure("JsonForbiddenLoneSurrogate", "");
+    }
     return;
   }
   if (typeof value === "number") {
-    assert(Number.isFinite(value), `${path} contains a non-JSON scalar`);
-    if (Number.isInteger(value)) assert(Number.isSafeInteger(value), `${path} contains a non-safe integer`);
+    if (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value))) sourceFailure("YamlNonJsonScalarForbidden", "/payload");
     return;
   }
   if (Array.isArray(value)) {
-    value.forEach((child, index) => assertYamlJsonData(child, `${path}/${index}`));
+    value.forEach((child) => assertSourceYamlJsonData(child));
     return;
   }
-  if (value instanceof Date || value instanceof Uint8Array || value instanceof Map || value instanceof Set) fail(`${path} contains a non-JSON scalar`);
-  assert(isObject(value), `${path} is not JSON data`);
-  for (const [key, child] of Object.entries(value)) assertYamlJsonData(child, `${path}/${key}`);
+  if (value instanceof Date || value instanceof Uint8Array || value instanceof Map || value instanceof Set || !isObject(value)) sourceFailure("YamlNonJsonScalarForbidden", "/payload");
+  for (const [key, child] of Object.entries(value)) {
+    try {
+      assertWellFormedString(key, "");
+    } catch {
+      sourceFailure("JsonForbiddenLoneSurrogate", "");
+    }
+    assertSourceYamlJsonData(child);
+  }
 }
 
 function strictYaml(bytes: Uint8Array): JsonValue {
-  const source = utf8(bytes, "YAML source");
+  let source: string;
+  try {
+    source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    sourceFailure("YamlInvalidUtf8", "/payload");
+  }
   const document = parseDocument(source, { uniqueKeys: true });
+  if (document.errors.some((error) => error.code !== "DUPLICATE_KEY")) sourceFailure("YamlSyntaxInvalid", "/payload");
+  if (document.errors.some((error) => error.code === "DUPLICATE_KEY")) sourceFailure("DuplicateYamlKey", "/payload");
   const forbidden = classifyYamlForbidden(document);
-  if (forbidden !== null) fail(`YAML source uses forbidden construct ${forbidden}`);
-  if (document.errors.some((error) => error.message.includes("Map keys must be unique"))) fail("YAML source contains a duplicate mapping key");
-  if (document.errors.length > 0) fail("YAML source has invalid syntax");
+  if (forbidden !== null) sourceFailure(forbidden, "/payload");
   let value: unknown;
   try {
     value = document.toJS({ mapAsMap: false });
   } catch {
-    fail("YAML source has invalid syntax");
+    sourceFailure("YamlSyntaxInvalid", "/payload");
   }
-  assertYamlJsonData(value, "YAML source");
+  assertSourceYamlJsonData(value);
   return value;
 }
 
@@ -894,7 +973,8 @@ function generateCorpus(inputs: NormativeInputs): Corpus {
   rejected("yaml-duplicate-key", "ExactSourceYaml", text('a: 1\na: 2\n'), "DuplicateYamlKey");
   rejected("yaml-anchor", "CanonicalYaml", text('a: &value 1\n'), "YamlAnchorForbidden");
   rejected("yaml-alias", "CanonicalYaml", text('a: *value\n'), "YamlAliasForbidden");
-  rejected("yaml-merge-key", "CanonicalYaml", text('defaults: &defaults\n  a: 1\nobject:\n  <<: *defaults\n'), "YamlMergeKeyForbidden");
+  rejected("yaml-merge-key", "CanonicalYaml", text('<<: {x: 1}\n'), "YamlMergeKeyForbidden");
+  rejected("yaml-mixed-anchor-alias-merge", "CanonicalYaml", text('anchor: &x 1\nalias: *x\n<<: {x: 1}\n'), "YamlAnchorForbidden");
   rejected("yaml-custom-tag", "CanonicalYaml", text('a: !!timestamp 2020-01-01\n'), "YamlCustomTagForbidden");
   rejected("yaml-non-json-scalar", "CanonicalYaml", text('a: .nan\n'), "YamlNonJsonScalarForbidden");
   const capRows = array(inputs.caps.rows, "caps rows").map((value) => object(value, "caps row"));
@@ -915,6 +995,7 @@ function generateCorpus(inputs: NormativeInputs): Corpus {
     { predicateId: "yaml-plain-metacharacter-contrast", caseIds: ["yaml-plain-metacharacters"] },
     { predicateId: "yaml-duplicate-keys", caseIds: ["yaml-duplicate-key"] },
     { predicateId: "yaml-anchors-aliases-merges", caseIds: ["yaml-anchor", "yaml-alias", "yaml-merge-key"] },
+    { predicateId: "yaml-mixed-precedence", caseIds: ["yaml-mixed-anchor-alias-merge"] },
     { predicateId: "yaml-custom-tags", caseIds: ["yaml-custom-tag"] },
     { predicateId: "yaml-non-json-scalars", caseIds: ["yaml-non-json-scalar"] },
     { predicateId: "yaml-invalid-utf8-and-syntax", caseIds: ["yaml-invalid-utf8", "yaml-invalid-syntax"] },
@@ -1028,13 +1109,14 @@ function verifyCorpusShape(corpus: JsonObject): void {
       errorCodes.add(error.code);
       if (error.observed !== undefined) assert(typeof error.observed === "number" && Number.isSafeInteger(error.observed) && error.observed >= 0, `${id} observed value is invalid`);
       if (error.limit !== undefined) assert(typeof error.limit === "number" && Number.isSafeInteger(error.limit) && error.limit >= 0, `${id} limit value is invalid`);
-      let rejected = false;
+      let thrown: unknown;
       try {
         canonicalizeSource(source, format as SourceFormat);
-      } catch {
-        rejected = true;
+      } catch (error) {
+        thrown = error;
       }
-      assert(rejected, `${id} expected rejection was accepted`);
+      assert(isSourceCanonicalizationFailure(thrown), `${id} did not throw the typed source failure`);
+      assert(thrown.code === error.code && thrown.path === error.path, `${id} source failure tuple mismatch`);
     }
   }
   assert([...rowIds].sort().join("|") === [...REQUIRED_CASE_IDS].sort().join("|"), "canonicalization corpus case ID set mismatch");
