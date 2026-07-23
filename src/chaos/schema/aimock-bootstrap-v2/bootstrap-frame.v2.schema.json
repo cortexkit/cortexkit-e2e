@@ -1,0 +1,1663 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.bootstrap-frame/v2",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "BootstrapEpochManifest"
+        },
+        "schemaId": {
+          "const": "chaos.bootstrap-epoch-manifest/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "CampaignAdmitted"
+        },
+        "schemaId": {
+          "const": "chaos.campaign-admitted-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "CampaignManifestMember"
+        },
+        "schemaId": {
+          "const": "SelectedValuesExactYaml/v2"
+        },
+        "encoding": {
+          "const": "ExactSourceYaml"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "CampaignManifestMember"
+        },
+        "schemaId": {
+          "const": "chaos.artifact-manifest/v1"
+        },
+        "encoding": {
+          "const": "ExactSourceJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "CampaignManifestMember"
+        },
+        "schemaId": {
+          "const": "chaos.campaign-provenance-admission/v1"
+        },
+        "encoding": {
+          "const": "ExactSourceJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "CampaignManifestMember"
+        },
+        "schemaId": {
+          "const": "chaos.capability-manifest/v1"
+        },
+        "encoding": {
+          "const": "ExactSourceYaml"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "CampaignManifestMember"
+        },
+        "schemaId": {
+          "const": "chaos.checkout-record/v1"
+        },
+        "encoding": {
+          "const": "ExactSourceJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "CampaignManifestMember"
+        },
+        "schemaId": {
+          "const": "chaos.host-witness-manifest/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "CampaignManifestMember"
+        },
+        "schemaId": {
+          "const": "chaos.network-allowlist/v1"
+        },
+        "encoding": {
+          "const": "ExactSourceJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "CampaignManifestMember"
+        },
+        "schemaId": {
+          "const": "chaos.network-compiler-input/v1"
+        },
+        "encoding": {
+          "const": "ExactSourceJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "CampaignManifestMember"
+        },
+        "schemaId": {
+          "const": "chaos.network-forbidden/v1"
+        },
+        "encoding": {
+          "const": "ExactSourceJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "CampaignManifestMember"
+        },
+        "schemaId": {
+          "const": "chaos.release-manifest/v1"
+        },
+        "encoding": {
+          "const": "ExactSourceJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "CampaignManifestMember"
+        },
+        "schemaId": {
+          "const": "chaos.reviewed-dependency-provenance/v1"
+        },
+        "encoding": {
+          "const": "CanonicalYaml"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "CampaignManifestMember"
+        },
+        "schemaId": {
+          "const": "chaos.runtime-image-policy/v1"
+        },
+        "encoding": {
+          "const": "ExactSourceJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "CampaignManifestMember"
+        },
+        "schemaId": {
+          "const": "chaos.scenario-catalog/v1"
+        },
+        "encoding": {
+          "const": "ExactSourceJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "CampaignManifestMember"
+        },
+        "schemaId": {
+          "const": "chaos.source-lock/v1"
+        },
+        "encoding": {
+          "const": "ExactSourceJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "CampaignManifestMember"
+        },
+        "schemaId": {
+          "const": "chaos.workload-catalog/v1"
+        },
+        "encoding": {
+          "const": "ExactSourceJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "ChallengeAccepted"
+        },
+        "schemaId": {
+          "const": "chaos.bootstrap-challenge-acceptance-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "ChallengeRefused"
+        },
+        "schemaId": {
+          "const": "chaos.bootstrap-challenge-refusal-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "CredentialLeaseConsumed"
+        },
+        "schemaId": {
+          "const": "chaos.credential-unseal-lease-consumed/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "CredentialLeaseIssued"
+        },
+        "schemaId": {
+          "const": "chaos.credential-unseal-lease-issued/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "CredentialReceiveReleased"
+        },
+        "schemaId": {
+          "const": "chaos.credential-receive-released/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "CredentiallessAttestation"
+        },
+        "schemaId": {
+          "const": "chaos.credentialless-executor-attestation/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "EadDurableDecision"
+        },
+        "schemaId": {
+          "const": "chaos.ead-durable-decision-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "EnrollmentStatusRecord"
+        },
+        "schemaId": {
+          "const": "chaos.bootstrap-executor-admission-verifier-enrollment-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "EnrollmentStatusRecord"
+        },
+        "schemaId": {
+          "const": "chaos.bootstrap-host-witness-enrollment-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "EnrollmentStatusRecord"
+        },
+        "schemaId": {
+          "const": "chaos.bootstrap-runner-enrollment-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "EnrollmentStatusRecord"
+        },
+        "schemaId": {
+          "const": "chaos.bootstrap-trust-status-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "ExecutorAdmissionProof"
+        },
+        "schemaId": {
+          "const": "chaos.executor-admission-proof/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "ExecutorEpochAdmission"
+        },
+        "schemaId": {
+          "const": "chaos.executor-epoch-admission-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "HostBootstrapBranchWitness"
+        },
+        "schemaId": {
+          "const": "chaos.host-bootstrap-branch-witness/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "PostReleaseEvidence"
+        },
+        "schemaId": {
+          "const": "chaos.executor-post-release-evidence/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "PreLeaseEvidence"
+        },
+        "schemaId": {
+          "const": "chaos.executor-pre-lease-admission-evidence/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "PreLockSessionHello"
+        },
+        "schemaId": {
+          "const": "chaos.pre-lock-session-hello/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "PreMarkerAuthorityBundle"
+        },
+        "schemaId": {
+          "const": "chaos.pre-marker-authority-bundle/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "RosterRecord"
+        },
+        "schemaId": {
+          "const": "chaos.bootstrap-trust-roster-genesis-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "RosterRecord"
+        },
+        "schemaId": {
+          "const": "chaos.bootstrap-trust-roster-rotation-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "RuntimeObservation"
+        },
+        "schemaId": {
+          "const": "chaos.runtime-process-observation/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "SecretFreeDeliveryReceipt"
+        },
+        "schemaId": {
+          "const": "chaos.secret-free-delivery-receipt/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "TokenRequestObservation"
+        },
+        "schemaId": {
+          "const": "chaos.tokenrequest-response-observation/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "VolumeEnrollmentHead"
+        },
+        "schemaId": {
+          "const": "chaos.aimock-volume-enrollment-head/v1"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    }
+  ],
+  "definitions": {
+    "CanonicalBase64": {
+      "type": "string",
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "U53": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  }
+}

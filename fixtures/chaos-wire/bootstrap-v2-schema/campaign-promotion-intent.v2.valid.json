@@ -1,0 +1,23 @@
+{
+  "schemaVersion": "chaos.campaign-promotion-intent/v2",
+  "tag": "CampaignPromotionIntent",
+  "campaignId": "a",
+  "releaseManifestSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "runtimeImagePolicySha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "releaseIdentity": {
+    "repository": "A/A",
+    "runId": 1,
+    "runAttempt": 1,
+    "headSha": "0000000000000000000000000000000000000000",
+    "headRef": "refs/heads/"
+  },
+  "machineIdSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "bootId": "x",
+  "nodeUid": "x",
+  "hostIncarnation": "x",
+  "hostLeaseId": "0000000000000000000000000000000000000000000000000000000000000000",
+  "rootGeneration": 1,
+  "exclusive": true,
+  "exclusiveHostLeaseSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "campaignPromotionIntentSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

@@ -1,0 +1,9 @@
+{
+  "schemaVersion": "chaos.runtime-environment-pairs/v2",
+  "tag": "RuntimeEnvironmentPairs",
+  "pairCount": 0,
+  "expectedRawValueAllowlistCount": 0,
+  "pairs": [],
+  "pairsSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "runtimeEnvironmentPairsSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

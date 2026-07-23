@@ -1,0 +1,26 @@
+{
+  "schemaVersion": "chaos.network-compiled-output/v2",
+  "tag": "NetworkCompiledOutput",
+  "compilerId": "CortexKitNativeNetworkCompilerV2",
+  "compilerInputSchemaId": "chaos.network-compiler-input/v1",
+  "networkCompilerInputSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "controllerFirewallGeneration": 1,
+  "artifactCount": 2,
+  "artifacts": [
+    {
+      "kind": "NetworkAllowlist",
+      "schemaId": "chaos.network-allowlist/v1",
+      "encoding": "ExactSourceJson",
+      "byteLength": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "kind": "NetworkForbidden",
+      "schemaId": "chaos.network-forbidden/v1",
+      "encoding": "ExactSourceJson",
+      "byteLength": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "networkCompiledOutputSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

@@ -1,0 +1,65 @@
+{
+  "schemaVersion": "chaos.runner-durable-record/v2",
+  "recordKind": "ChallengeAccepted",
+  "signedRecipe": {
+    "schemaVersion": "chaos.canonical-bytes/v2",
+    "schemaId": "chaos.bootstrap-challenge-acceptance-recipe/v2",
+    "encoding": "CanonicalJson",
+    "bytesBase64": "",
+    "byteLength": 0,
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "receipt": {
+    "schemaVersion": "chaos.runner-ledger-receipt/v2",
+    "ledgerId": "bootstrap-session.v2.jsonl",
+    "fileIdentity": {
+      "device": "0",
+      "inode": "0",
+      "nodeType": "Regular",
+      "uid": 0,
+      "gid": 0,
+      "mode": "0000",
+      "nlink": 0
+    },
+    "fileObservationBefore": {
+      "stableIdentity": {
+        "device": "0",
+        "inode": "0",
+        "nodeType": "Regular",
+        "uid": 0,
+        "gid": 0,
+        "mode": "0000",
+        "nlink": 0
+      },
+      "size": "0"
+    },
+    "fileObservationAfter": {
+      "stableIdentity": {
+        "device": "0",
+        "inode": "0",
+        "nodeType": "Regular",
+        "uid": 0,
+        "gid": 0,
+        "mode": "0000",
+        "nlink": 0
+      },
+      "size": "0"
+    },
+    "sequence": 0,
+    "startOffset": 0,
+    "endOffset": 0,
+    "framedLength": 0,
+    "previousHeadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "payloadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "frameSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "resultingHead": {
+    "ledgerId": "bootstrap-session.v2.jsonl",
+    "fileIdentitySha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "sequence": 0,
+    "endOffset": 0,
+    "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "recordSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

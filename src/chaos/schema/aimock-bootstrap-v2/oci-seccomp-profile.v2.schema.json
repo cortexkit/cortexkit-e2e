@@ -1,0 +1,833 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.oci-seccomp-profile/v2",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "profileRole",
+        "architecture",
+        "defaultAction",
+        "defaultErrnoRet",
+        "sourceProfileSha256",
+        "syscallGroupCount",
+        "syscallGroups",
+        "policyValidationStatus",
+        "semanticAuthority",
+        "ociSeccompProfileSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.oci-seccomp-profile/v2"
+        },
+        "tag": {
+          "const": "OciSeccompProfile"
+        },
+        "profileRole": {
+          "const": "Executor"
+        },
+        "architecture": {
+          "const": "SCMP_ARCH_X86_64"
+        },
+        "defaultAction": {
+          "const": "SCMP_ACT_ERRNO"
+        },
+        "defaultErrnoRet": {
+          "const": 1
+        },
+        "sourceProfileSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "syscallGroupCount": {
+          "const": 1
+        },
+        "syscallGroups": {
+          "type": "array",
+          "items": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "groupId",
+                "action",
+                "errnoRet",
+                "syscalls"
+              ],
+              "properties": {
+                "groupId": {
+                  "const": "kill-process"
+                },
+                "action": {
+                  "const": "SCMP_ACT_KILL_PROCESS"
+                },
+                "errnoRet": {
+                  "type": "null"
+                },
+                "syscalls": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9_]+$",
+                    "minLength": 1
+                  },
+                  "minItems": 1,
+                  "maxItems": 512,
+                  "uniqueItems": true
+                }
+              }
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 1,
+          "maxItems": 1
+        },
+        "policyValidationStatus": {
+          "const": "PendingReviewedSeccompPolicy"
+        },
+        "semanticAuthority": {
+          "const": false
+        },
+        "ociSeccompProfileSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "profileRole",
+        "architecture",
+        "defaultAction",
+        "defaultErrnoRet",
+        "sourceProfileSha256",
+        "syscallGroupCount",
+        "syscallGroups",
+        "policyValidationStatus",
+        "semanticAuthority",
+        "ociSeccompProfileSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.oci-seccomp-profile/v2"
+        },
+        "tag": {
+          "const": "OciSeccompProfile"
+        },
+        "profileRole": {
+          "const": "Executor"
+        },
+        "architecture": {
+          "const": "SCMP_ARCH_X86_64"
+        },
+        "defaultAction": {
+          "const": "SCMP_ACT_ERRNO"
+        },
+        "defaultErrnoRet": {
+          "const": 1
+        },
+        "sourceProfileSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "syscallGroupCount": {
+          "const": 1
+        },
+        "syscallGroups": {
+          "type": "array",
+          "items": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "groupId",
+                "action",
+                "errnoRet",
+                "syscalls"
+              ],
+              "properties": {
+                "groupId": {
+                  "const": "errno"
+                },
+                "action": {
+                  "const": "SCMP_ACT_ERRNO"
+                },
+                "errnoRet": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4095
+                },
+                "syscalls": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9_]+$",
+                    "minLength": 1
+                  },
+                  "minItems": 1,
+                  "maxItems": 512,
+                  "uniqueItems": true
+                }
+              }
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 1,
+          "maxItems": 1
+        },
+        "policyValidationStatus": {
+          "const": "PendingReviewedSeccompPolicy"
+        },
+        "semanticAuthority": {
+          "const": false
+        },
+        "ociSeccompProfileSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "profileRole",
+        "architecture",
+        "defaultAction",
+        "defaultErrnoRet",
+        "sourceProfileSha256",
+        "syscallGroupCount",
+        "syscallGroups",
+        "policyValidationStatus",
+        "semanticAuthority",
+        "ociSeccompProfileSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.oci-seccomp-profile/v2"
+        },
+        "tag": {
+          "const": "OciSeccompProfile"
+        },
+        "profileRole": {
+          "const": "Executor"
+        },
+        "architecture": {
+          "const": "SCMP_ARCH_X86_64"
+        },
+        "defaultAction": {
+          "const": "SCMP_ACT_ERRNO"
+        },
+        "defaultErrnoRet": {
+          "const": 1
+        },
+        "sourceProfileSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "syscallGroupCount": {
+          "const": 1
+        },
+        "syscallGroups": {
+          "type": "array",
+          "items": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "groupId",
+                "action",
+                "errnoRet",
+                "syscalls"
+              ],
+              "properties": {
+                "groupId": {
+                  "const": "allow"
+                },
+                "action": {
+                  "const": "SCMP_ACT_ALLOW"
+                },
+                "errnoRet": {
+                  "type": "null"
+                },
+                "syscalls": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9_]+$",
+                    "minLength": 1
+                  },
+                  "minItems": 1,
+                  "maxItems": 512,
+                  "uniqueItems": true
+                }
+              }
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 1,
+          "maxItems": 1
+        },
+        "policyValidationStatus": {
+          "const": "PendingReviewedSeccompPolicy"
+        },
+        "semanticAuthority": {
+          "const": false
+        },
+        "ociSeccompProfileSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "profileRole",
+        "architecture",
+        "defaultAction",
+        "defaultErrnoRet",
+        "sourceProfileSha256",
+        "syscallGroupCount",
+        "syscallGroups",
+        "policyValidationStatus",
+        "semanticAuthority",
+        "ociSeccompProfileSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.oci-seccomp-profile/v2"
+        },
+        "tag": {
+          "const": "OciSeccompProfile"
+        },
+        "profileRole": {
+          "const": "Executor"
+        },
+        "architecture": {
+          "const": "SCMP_ARCH_X86_64"
+        },
+        "defaultAction": {
+          "const": "SCMP_ACT_ERRNO"
+        },
+        "defaultErrnoRet": {
+          "const": 1
+        },
+        "sourceProfileSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "syscallGroupCount": {
+          "const": 2
+        },
+        "syscallGroups": {
+          "type": "array",
+          "items": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "groupId",
+                "action",
+                "errnoRet",
+                "syscalls"
+              ],
+              "properties": {
+                "groupId": {
+                  "const": "kill-process"
+                },
+                "action": {
+                  "const": "SCMP_ACT_KILL_PROCESS"
+                },
+                "errnoRet": {
+                  "type": "null"
+                },
+                "syscalls": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9_]+$",
+                    "minLength": 1
+                  },
+                  "minItems": 1,
+                  "maxItems": 512,
+                  "uniqueItems": true
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "groupId",
+                "action",
+                "errnoRet",
+                "syscalls"
+              ],
+              "properties": {
+                "groupId": {
+                  "const": "errno"
+                },
+                "action": {
+                  "const": "SCMP_ACT_ERRNO"
+                },
+                "errnoRet": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4095
+                },
+                "syscalls": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9_]+$",
+                    "minLength": 1
+                  },
+                  "minItems": 1,
+                  "maxItems": 512,
+                  "uniqueItems": true
+                }
+              }
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "policyValidationStatus": {
+          "const": "PendingReviewedSeccompPolicy"
+        },
+        "semanticAuthority": {
+          "const": false
+        },
+        "ociSeccompProfileSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "profileRole",
+        "architecture",
+        "defaultAction",
+        "defaultErrnoRet",
+        "sourceProfileSha256",
+        "syscallGroupCount",
+        "syscallGroups",
+        "policyValidationStatus",
+        "semanticAuthority",
+        "ociSeccompProfileSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.oci-seccomp-profile/v2"
+        },
+        "tag": {
+          "const": "OciSeccompProfile"
+        },
+        "profileRole": {
+          "const": "Executor"
+        },
+        "architecture": {
+          "const": "SCMP_ARCH_X86_64"
+        },
+        "defaultAction": {
+          "const": "SCMP_ACT_ERRNO"
+        },
+        "defaultErrnoRet": {
+          "const": 1
+        },
+        "sourceProfileSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "syscallGroupCount": {
+          "const": 2
+        },
+        "syscallGroups": {
+          "type": "array",
+          "items": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "groupId",
+                "action",
+                "errnoRet",
+                "syscalls"
+              ],
+              "properties": {
+                "groupId": {
+                  "const": "kill-process"
+                },
+                "action": {
+                  "const": "SCMP_ACT_KILL_PROCESS"
+                },
+                "errnoRet": {
+                  "type": "null"
+                },
+                "syscalls": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9_]+$",
+                    "minLength": 1
+                  },
+                  "minItems": 1,
+                  "maxItems": 512,
+                  "uniqueItems": true
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "groupId",
+                "action",
+                "errnoRet",
+                "syscalls"
+              ],
+              "properties": {
+                "groupId": {
+                  "const": "allow"
+                },
+                "action": {
+                  "const": "SCMP_ACT_ALLOW"
+                },
+                "errnoRet": {
+                  "type": "null"
+                },
+                "syscalls": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9_]+$",
+                    "minLength": 1
+                  },
+                  "minItems": 1,
+                  "maxItems": 512,
+                  "uniqueItems": true
+                }
+              }
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "policyValidationStatus": {
+          "const": "PendingReviewedSeccompPolicy"
+        },
+        "semanticAuthority": {
+          "const": false
+        },
+        "ociSeccompProfileSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "profileRole",
+        "architecture",
+        "defaultAction",
+        "defaultErrnoRet",
+        "sourceProfileSha256",
+        "syscallGroupCount",
+        "syscallGroups",
+        "policyValidationStatus",
+        "semanticAuthority",
+        "ociSeccompProfileSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.oci-seccomp-profile/v2"
+        },
+        "tag": {
+          "const": "OciSeccompProfile"
+        },
+        "profileRole": {
+          "const": "Executor"
+        },
+        "architecture": {
+          "const": "SCMP_ARCH_X86_64"
+        },
+        "defaultAction": {
+          "const": "SCMP_ACT_ERRNO"
+        },
+        "defaultErrnoRet": {
+          "const": 1
+        },
+        "sourceProfileSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "syscallGroupCount": {
+          "const": 2
+        },
+        "syscallGroups": {
+          "type": "array",
+          "items": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "groupId",
+                "action",
+                "errnoRet",
+                "syscalls"
+              ],
+              "properties": {
+                "groupId": {
+                  "const": "errno"
+                },
+                "action": {
+                  "const": "SCMP_ACT_ERRNO"
+                },
+                "errnoRet": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4095
+                },
+                "syscalls": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9_]+$",
+                    "minLength": 1
+                  },
+                  "minItems": 1,
+                  "maxItems": 512,
+                  "uniqueItems": true
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "groupId",
+                "action",
+                "errnoRet",
+                "syscalls"
+              ],
+              "properties": {
+                "groupId": {
+                  "const": "allow"
+                },
+                "action": {
+                  "const": "SCMP_ACT_ALLOW"
+                },
+                "errnoRet": {
+                  "type": "null"
+                },
+                "syscalls": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9_]+$",
+                    "minLength": 1
+                  },
+                  "minItems": 1,
+                  "maxItems": 512,
+                  "uniqueItems": true
+                }
+              }
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "policyValidationStatus": {
+          "const": "PendingReviewedSeccompPolicy"
+        },
+        "semanticAuthority": {
+          "const": false
+        },
+        "ociSeccompProfileSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "profileRole",
+        "architecture",
+        "defaultAction",
+        "defaultErrnoRet",
+        "sourceProfileSha256",
+        "syscallGroupCount",
+        "syscallGroups",
+        "policyValidationStatus",
+        "semanticAuthority",
+        "ociSeccompProfileSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.oci-seccomp-profile/v2"
+        },
+        "tag": {
+          "const": "OciSeccompProfile"
+        },
+        "profileRole": {
+          "const": "Executor"
+        },
+        "architecture": {
+          "const": "SCMP_ARCH_X86_64"
+        },
+        "defaultAction": {
+          "const": "SCMP_ACT_ERRNO"
+        },
+        "defaultErrnoRet": {
+          "const": 1
+        },
+        "sourceProfileSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "syscallGroupCount": {
+          "const": 3
+        },
+        "syscallGroups": {
+          "type": "array",
+          "items": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "groupId",
+                "action",
+                "errnoRet",
+                "syscalls"
+              ],
+              "properties": {
+                "groupId": {
+                  "const": "kill-process"
+                },
+                "action": {
+                  "const": "SCMP_ACT_KILL_PROCESS"
+                },
+                "errnoRet": {
+                  "type": "null"
+                },
+                "syscalls": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9_]+$",
+                    "minLength": 1
+                  },
+                  "minItems": 1,
+                  "maxItems": 512,
+                  "uniqueItems": true
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "groupId",
+                "action",
+                "errnoRet",
+                "syscalls"
+              ],
+              "properties": {
+                "groupId": {
+                  "const": "errno"
+                },
+                "action": {
+                  "const": "SCMP_ACT_ERRNO"
+                },
+                "errnoRet": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4095
+                },
+                "syscalls": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9_]+$",
+                    "minLength": 1
+                  },
+                  "minItems": 1,
+                  "maxItems": 512,
+                  "uniqueItems": true
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "groupId",
+                "action",
+                "errnoRet",
+                "syscalls"
+              ],
+              "properties": {
+                "groupId": {
+                  "const": "allow"
+                },
+                "action": {
+                  "const": "SCMP_ACT_ALLOW"
+                },
+                "errnoRet": {
+                  "type": "null"
+                },
+                "syscalls": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9_]+$",
+                    "minLength": 1
+                  },
+                  "minItems": 1,
+                  "maxItems": 512,
+                  "uniqueItems": true
+                }
+              }
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "policyValidationStatus": {
+          "const": "PendingReviewedSeccompPolicy"
+        },
+        "semanticAuthority": {
+          "const": false
+        },
+        "ociSeccompProfileSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    }
+  ],
+  "definitions": {
+    "Sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    }
+  }
+}

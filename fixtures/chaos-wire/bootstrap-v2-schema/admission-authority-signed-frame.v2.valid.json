@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "chaos.admission-authority-signed-frame/v2",
+  "recordKind": "FenceAcquisition",
+  "signedRecipe": {
+    "schemaVersion": "chaos.canonical-bytes/v2",
+    "schemaId": "chaos.fence-acquisition-recipe/v2",
+    "encoding": "CanonicalJson",
+    "bytesBase64": "",
+    "byteLength": 0,
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "signatures": [
+    {
+      "keyId": "x",
+      "role": "Runner",
+      "spkiDerBase64": "",
+      "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "algorithm": "Ed25519",
+      "signatureBase64": ""
+    },
+    {
+      "keyId": "x",
+      "role": "HostWitness",
+      "spkiDerBase64": "",
+      "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "algorithm": "Ed25519",
+      "signatureBase64": ""
+    }
+  ]
+}

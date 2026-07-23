@@ -1,0 +1,125 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.network-compiled-output/v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "tag",
+    "compilerId",
+    "compilerInputSchemaId",
+    "networkCompilerInputSha256",
+    "controllerFirewallGeneration",
+    "artifactCount",
+    "artifacts",
+    "networkCompiledOutputSha256"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "chaos.network-compiled-output/v2"
+    },
+    "tag": {
+      "const": "NetworkCompiledOutput"
+    },
+    "compilerId": {
+      "const": "CortexKitNativeNetworkCompilerV2"
+    },
+    "compilerInputSchemaId": {
+      "const": "chaos.network-compiler-input/v1"
+    },
+    "networkCompilerInputSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "controllerFirewallGeneration": {
+      "$ref": "#/definitions/PositiveU53"
+    },
+    "artifactCount": {
+      "const": 2
+    },
+    "artifacts": {
+      "type": "array",
+      "items": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "schemaId",
+            "encoding",
+            "byteLength",
+            "sha256"
+          ],
+          "properties": {
+            "kind": {
+              "const": "NetworkAllowlist"
+            },
+            "schemaId": {
+              "const": "chaos.network-allowlist/v1"
+            },
+            "encoding": {
+              "const": "ExactSourceJson"
+            },
+            "byteLength": {
+              "$ref": "#/definitions/U53"
+            },
+            "sha256": {
+              "$ref": "#/definitions/Sha256"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "schemaId",
+            "encoding",
+            "byteLength",
+            "sha256"
+          ],
+          "properties": {
+            "kind": {
+              "const": "NetworkForbidden"
+            },
+            "schemaId": {
+              "const": "chaos.network-forbidden/v1"
+            },
+            "encoding": {
+              "const": "ExactSourceJson"
+            },
+            "byteLength": {
+              "$ref": "#/definitions/U53"
+            },
+            "sha256": {
+              "$ref": "#/definitions/Sha256"
+            }
+          }
+        }
+      ],
+      "additionalItems": false,
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "networkCompiledOutputSha256": {
+      "$ref": "#/definitions/Sha256"
+    }
+  },
+  "definitions": {
+    "PositiveU53": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "U53": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  }
+}

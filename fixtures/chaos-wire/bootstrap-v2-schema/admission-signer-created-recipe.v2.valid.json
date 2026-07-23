@@ -1,0 +1,27 @@
+{
+  "schemaVersion": "chaos.admission-signer-created-recipe/v2",
+  "tag": "AdmissionSignerCreatedRecipe",
+  "campaignId": "a",
+  "campaignPromotionIntentSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "campaignCaRecordSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "admissionSigner": {
+    "role": "AdmissionSigner",
+    "keyId": "x",
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "algorithm": "Ed25519"
+  },
+  "priorHead": {
+    "sourceId": "chaos-admission-authority",
+    "fileId": "0000000000000000000000000000000000000000000000000000000000000000",
+    "executorTerm": 0,
+    "sequence": 0,
+    "endOffset": 0,
+    "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "validity": {
+    "notBeforeBoottime": "0",
+    "expiresAtBoottime": "0"
+  },
+  "admissionSignerCreatedRecipeSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

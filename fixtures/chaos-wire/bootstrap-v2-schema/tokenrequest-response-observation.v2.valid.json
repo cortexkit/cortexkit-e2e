@@ -1,0 +1,301 @@
+{
+  "schemaVersion": "chaos.tokenrequest-response-observation/v2",
+  "tag": "TokenRequestResponseObservation",
+  "campaign": {
+    "campaignId": "x",
+    "activeMarkerDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+    "rosterVersion": 0,
+    "rosterSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "verifierAuthority": {
+    "subjectRole": "ExecutorAdmissionVerifier",
+    "subject": {
+      "role": "ExecutorAdmissionVerifier",
+      "machineIdSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "bootId": "x",
+      "nodeUid": "x",
+      "hostIncarnation": "x",
+      "process": {
+        "hostPid": 0,
+        "startTicks": "0",
+        "executable": {
+          "role": "Executable",
+          "path": "",
+          "openFlags": [],
+          "resolveFlags": [],
+          "before": {
+            "stableIdentity": {
+              "device": "0",
+              "inode": "0",
+              "nodeType": "Regular",
+              "uid": 0,
+              "gid": 0,
+              "mode": "0000",
+              "nlink": 0
+            },
+            "size": "0"
+          },
+          "after": {
+            "stableIdentity": {
+              "device": "0",
+              "inode": "0",
+              "nodeType": "Regular",
+              "uid": 0,
+              "gid": 0,
+              "mode": "0000",
+              "nlink": 0
+            },
+            "size": "0"
+          },
+          "stableIdentityEqual": true,
+          "sizePolicy": "MustEqual"
+        },
+        "executableSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "cgroupPath": "",
+        "cgroupId": "x",
+        "namespaces": {
+          "userNsInode": "0",
+          "mountNsInode": "0",
+          "pidNsInode": "0",
+          "networkNsInode": "0",
+          "ipcNsInode": "0",
+          "utsNsInode": "0",
+          "cgroupNsInode": "0"
+        },
+        "uid": 0,
+        "gid": 0
+      }
+    },
+    "subjectKey": {
+      "role": "ExecutorAdmissionVerifier",
+      "keyId": "x",
+      "spkiDerBase64": "",
+      "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "algorithm": "Ed25519"
+    },
+    "enrollment": {
+      "carrierSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "receipt": {
+        "schemaVersion": "chaos.runner-ledger-receipt/v2",
+        "ledgerId": "bootstrap-status.v2.jsonl",
+        "fileIdentity": {
+          "device": "0",
+          "inode": "0",
+          "nodeType": "Regular",
+          "uid": 0,
+          "gid": 0,
+          "mode": "0000",
+          "nlink": 0
+        },
+        "fileObservationBefore": {
+          "stableIdentity": {
+            "device": "0",
+            "inode": "0",
+            "nodeType": "Regular",
+            "uid": 0,
+            "gid": 0,
+            "mode": "0000",
+            "nlink": 0
+          },
+          "size": "0"
+        },
+        "fileObservationAfter": {
+          "stableIdentity": {
+            "device": "0",
+            "inode": "0",
+            "nodeType": "Regular",
+            "uid": 0,
+            "gid": 0,
+            "mode": "0000",
+            "nlink": 0
+          },
+          "size": "0"
+        },
+        "sequence": 0,
+        "startOffset": 0,
+        "endOffset": 0,
+        "framedLength": 0,
+        "previousHeadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "payloadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "frameSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "head": {
+        "ledgerId": "bootstrap-status.v2.jsonl",
+        "fileIdentitySha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "sequence": 0,
+        "endOffset": 0,
+        "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "status": {
+      "carrierSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "receipt": {
+        "schemaVersion": "chaos.runner-ledger-receipt/v2",
+        "ledgerId": "bootstrap-status.v2.jsonl",
+        "fileIdentity": {
+          "device": "0",
+          "inode": "0",
+          "nodeType": "Regular",
+          "uid": 0,
+          "gid": 0,
+          "mode": "0000",
+          "nlink": 0
+        },
+        "fileObservationBefore": {
+          "stableIdentity": {
+            "device": "0",
+            "inode": "0",
+            "nodeType": "Regular",
+            "uid": 0,
+            "gid": 0,
+            "mode": "0000",
+            "nlink": 0
+          },
+          "size": "0"
+        },
+        "fileObservationAfter": {
+          "stableIdentity": {
+            "device": "0",
+            "inode": "0",
+            "nodeType": "Regular",
+            "uid": 0,
+            "gid": 0,
+            "mode": "0000",
+            "nlink": 0
+          },
+          "size": "0"
+        },
+        "sequence": 0,
+        "startOffset": 0,
+        "endOffset": 0,
+        "framedLength": 0,
+        "previousHeadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "payloadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "frameSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "head": {
+        "ledgerId": "bootstrap-status.v2.jsonl",
+        "fileIdentitySha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "sequence": 0,
+        "endOffset": 0,
+        "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    }
+  },
+  "challenge": {
+    "connectionAttemptId": "0000000000000000000000000000000000000000000000000000000000000000",
+    "bootstrapEpochId": "0000000000000000000000000000000000000000000000000000000000000000",
+    "challengeUniquenessKey": "0000000000000000000000000000000000000000000000000000000000000000",
+    "challengeBase64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    "challengeSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "accepted": {
+      "carrierSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "receipt": {
+        "schemaVersion": "chaos.runner-ledger-receipt/v2",
+        "ledgerId": "bootstrap-session.v2.jsonl",
+        "fileIdentity": {
+          "device": "0",
+          "inode": "0",
+          "nodeType": "Regular",
+          "uid": 0,
+          "gid": 0,
+          "mode": "0000",
+          "nlink": 0
+        },
+        "fileObservationBefore": {
+          "stableIdentity": {
+            "device": "0",
+            "inode": "0",
+            "nodeType": "Regular",
+            "uid": 0,
+            "gid": 0,
+            "mode": "0000",
+            "nlink": 0
+          },
+          "size": "0"
+        },
+        "fileObservationAfter": {
+          "stableIdentity": {
+            "device": "0",
+            "inode": "0",
+            "nodeType": "Regular",
+            "uid": 0,
+            "gid": 0,
+            "mode": "0000",
+            "nlink": 0
+          },
+          "size": "0"
+        },
+        "sequence": 0,
+        "startOffset": 0,
+        "endOffset": 0,
+        "framedLength": 0,
+        "previousHeadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "payloadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "frameSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "head": {
+        "ledgerId": "bootstrap-session.v2.jsonl",
+        "fileIdentitySha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "sequence": 0,
+        "endOffset": 0,
+        "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    }
+  },
+  "apiServer": {
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "endpointHost": "x",
+    "endpointPort": 0,
+    "endpointIdentitySha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "tokenRequestAuditId": "x",
+  "requestStartedAt": "0000-01-01T00:00:00Z",
+  "responseObservedAt": "0000-01-01T00:00:00Z",
+  "requestStartedAtBoottime": "0",
+  "responseObservedAtBoottime": "0",
+  "serviceAccount": {
+    "namespace": "x",
+    "name": "x",
+    "uid": "x",
+    "resourceVersion": "x",
+    "getAuditId": "x"
+  },
+  "method": "POST",
+  "path": "/api/v1/namespaces/x/serviceaccounts/x/token",
+  "requestProjection": {
+    "schemaVersion": "chaos.canonical-bytes/v2",
+    "schemaId": "chaos.kubernetes-tokenrequest-request-projection/v2",
+    "encoding": "CanonicalJson",
+    "bytesBase64": "",
+    "byteLength": 0,
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "requestProjectionSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "responseStatusProjection": {
+    "schemaVersion": "chaos.canonical-bytes/v2",
+    "schemaId": "chaos.kubernetes-tokenrequest-status-projection/v2",
+    "encoding": "CanonicalJson",
+    "bytesBase64": "",
+    "byteLength": 0,
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "responseStatusProjectionSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "validity": {
+    "notBeforeBoottime": "0",
+    "expiresAtBoottime": "0"
+  },
+  "tokenRequestObservationSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "verifierSignature": {
+    "keyId": "x",
+    "role": "ExecutorAdmissionVerifier",
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "algorithm": "Ed25519",
+    "signatureBase64": ""
+  }
+}

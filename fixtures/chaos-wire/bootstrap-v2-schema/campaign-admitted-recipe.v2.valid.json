@@ -1,0 +1,104 @@
+{
+  "schemaVersion": "chaos.campaign-admitted-recipe/v2",
+  "tag": "CampaignAdmittedRecipe",
+  "campaign": {
+    "campaignId": "x",
+    "activeMarkerDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+    "rosterVersion": 0,
+    "rosterSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "admissionHeadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "eadEvidenceSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "executorAdmissionProofSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "durableDecision": {
+    "recordSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "receipt": {
+      "schemaVersion": "chaos.admission-authority-receipt/v2",
+      "sourceId": "chaos-admission-authority",
+      "fileIdentity": {
+        "device": "0",
+        "inode": "0",
+        "nodeType": "Regular",
+        "uid": 0,
+        "gid": 0,
+        "mode": "0000",
+        "nlink": 0
+      },
+      "fileObservationBefore": {
+        "stableIdentity": {
+          "device": "0",
+          "inode": "0",
+          "nodeType": "Regular",
+          "uid": 0,
+          "gid": 0,
+          "mode": "0000",
+          "nlink": 0
+        },
+        "size": "0"
+      },
+      "fileObservationAfter": {
+        "stableIdentity": {
+          "device": "0",
+          "inode": "0",
+          "nodeType": "Regular",
+          "uid": 0,
+          "gid": 0,
+          "mode": "0000",
+          "nlink": 0
+        },
+        "size": "0"
+      },
+      "fileId": "0000000000000000000000000000000000000000000000000000000000000000",
+      "executorTerm": 0,
+      "sequence": 0,
+      "startOffset": 0,
+      "endOffset": 0,
+      "framedLength": 0,
+      "previousHeadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "payloadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "frameSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "headSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "position": {
+        "sourceId": "chaos-admission-authority",
+        "fileId": "0000000000000000000000000000000000000000000000000000000000000000",
+        "executorTerm": 0,
+        "sequence": 0,
+        "offset": 0,
+        "recordSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "head": {
+      "sourceId": "chaos-admission-authority",
+      "fileId": "0000000000000000000000000000000000000000000000000000000000000000",
+      "executorTerm": 0,
+      "sequence": 0,
+      "endOffset": 0,
+      "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "position": {
+      "sourceId": "chaos-admission-authority",
+      "fileId": "0000000000000000000000000000000000000000000000000000000000000000",
+      "executorTerm": 0,
+      "sequence": 0,
+      "offset": 0,
+      "recordSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "declaredLifecycle": {
+    "schemaVersion": "chaos.canonical-bytes/v2",
+    "schemaId": "chaos.campaign-lifecycle/v1",
+    "encoding": "CanonicalJson",
+    "bytesBase64": "",
+    "byteLength": 0,
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "priorHead": {
+    "sourceId": "chaos-admission-authority",
+    "fileId": "0000000000000000000000000000000000000000000000000000000000000000",
+    "executorTerm": 0,
+    "sequence": 0,
+    "endOffset": 0,
+    "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "campaignAdmittedRecipeSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

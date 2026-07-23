@@ -1,0 +1,48 @@
+{
+  "schemaVersion": "chaos.cgroup-events/v2",
+  "tag": "CgroupEvents",
+  "hierarchy": "cgroup-v2",
+  "cgroupMountRoot": "/sys/fs/cgroup",
+  "subjectCgroupPath": "",
+  "subjectCgroupId": "x",
+  "eventsPath": "",
+  "fileIdentity": {
+    "device": "0",
+    "inode": "0",
+    "nodeType": "Regular",
+    "uid": 0,
+    "gid": 0,
+    "mode": "0000",
+    "nlink": 0
+  },
+  "fileObservationBefore": {
+    "stableIdentity": {
+      "device": "0",
+      "inode": "0",
+      "nodeType": "Regular",
+      "uid": 0,
+      "gid": 0,
+      "mode": "0000",
+      "nlink": 0
+    },
+    "size": "0"
+  },
+  "fileObservationAfter": {
+    "stableIdentity": {
+      "device": "0",
+      "inode": "0",
+      "nodeType": "Regular",
+      "uid": 0,
+      "gid": 0,
+      "mode": "0000",
+      "nlink": 0
+    },
+    "size": "0"
+  },
+  "observedByteLength": 0,
+  "observedBytesSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "populated": 0,
+  "frozen": 0,
+  "observedAtBoottime": "0",
+  "cgroupEventsSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

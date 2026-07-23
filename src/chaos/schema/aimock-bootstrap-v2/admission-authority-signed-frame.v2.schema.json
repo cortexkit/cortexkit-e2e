@@ -1,0 +1,1381 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.admission-authority-signed-frame/v2",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "signatures"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.admission-authority-signed-frame/v2"
+        },
+        "recordKind": {
+          "const": "FenceAcquisition"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/FenceAcquisitionAdmissionSignedRecipeBytesV2"
+        },
+        "signatures": {
+          "type": "array",
+          "items": [
+            {
+              "$ref": "#/definitions/RunnerSignatureV2"
+            },
+            {
+              "$ref": "#/definitions/HostWitnessSignatureV2"
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 2,
+          "maxItems": 2
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "signatures"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.admission-authority-signed-frame/v2"
+        },
+        "recordKind": {
+          "const": "HostLeaseAcquired"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/HostLeaseAcquiredAdmissionSignedRecipeBytesV2"
+        },
+        "signatures": {
+          "type": "array",
+          "items": [
+            {
+              "$ref": "#/definitions/RunnerSignatureV2"
+            },
+            {
+              "$ref": "#/definitions/HostWitnessSignatureV2"
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 2,
+          "maxItems": 2
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "signatures"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.admission-authority-signed-frame/v2"
+        },
+        "recordKind": {
+          "const": "CampaignCaCreated"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/CampaignCaCreatedAdmissionSignedRecipeBytesV2"
+        },
+        "signatures": {
+          "type": "array",
+          "items": [
+            {
+              "$ref": "#/definitions/RunnerSignatureV2"
+            },
+            {
+              "$ref": "#/definitions/HostWitnessSignatureV2"
+            },
+            {
+              "$ref": "#/definitions/CampaignCaSignatureV2"
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 3,
+          "maxItems": 3
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "signatures"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.admission-authority-signed-frame/v2"
+        },
+        "recordKind": {
+          "const": "AdmissionSignerCreated"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/AdmissionSignerCreatedAdmissionSignedRecipeBytesV2"
+        },
+        "signatures": {
+          "type": "array",
+          "items": [
+            {
+              "$ref": "#/definitions/CampaignCaSignatureV2"
+            },
+            {
+              "$ref": "#/definitions/AdmissionSignerSignatureV2"
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 2,
+          "maxItems": 2
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "signatures"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.admission-authority-signed-frame/v2"
+        },
+        "recordKind": {
+          "const": "CapabilityEvaluated"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/CapabilityEvaluatedAdmissionSignedRecipeBytesV2"
+        },
+        "signatures": {
+          "type": "array",
+          "items": [
+            {
+              "$ref": "#/definitions/AdmissionSignerSignatureV2"
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 1,
+          "maxItems": 1
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "signatures"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.admission-authority-signed-frame/v2"
+        },
+        "recordKind": {
+          "const": "NetworkCompiled"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/NetworkCompiledAdmissionSignedRecipeBytesV2"
+        },
+        "signatures": {
+          "type": "array",
+          "items": [
+            {
+              "$ref": "#/definitions/AdmissionSignerSignatureV2"
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 1,
+          "maxItems": 1
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "signatures"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.admission-authority-signed-frame/v2"
+        },
+        "recordKind": {
+          "const": "CampaignDeclared"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/CampaignDeclaredAdmissionSignedRecipeBytesV2"
+        },
+        "signatures": {
+          "type": "array",
+          "items": [
+            {
+              "$ref": "#/definitions/AdmissionSignerSignatureV2"
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 1,
+          "maxItems": 1
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "signatures"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.admission-authority-signed-frame/v2"
+        },
+        "recordKind": {
+          "const": "EnrollmentActivated"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/EnrollmentActivatedAdmissionSignedRecipeBytesV2"
+        },
+        "signatures": {
+          "type": "array",
+          "items": [
+            {
+              "$ref": "#/definitions/AdmissionSignerSignatureV2"
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 1,
+          "maxItems": 1
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "signatures"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.admission-authority-signed-frame/v2"
+        },
+        "recordKind": {
+          "const": "SubjectReplaced"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/SubjectReplacedAdmissionSignedRecipeBytesV2"
+        },
+        "signatures": {
+          "type": "array",
+          "items": [
+            {
+              "$ref": "#/definitions/AdmissionSignerSignatureV2"
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 1,
+          "maxItems": 1
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "signatures"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.admission-authority-signed-frame/v2"
+        },
+        "recordKind": {
+          "const": "SubjectRevoked"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/SubjectRevokedAdmissionSignedRecipeBytesV2"
+        },
+        "signatures": {
+          "type": "array",
+          "items": [
+            {
+              "$ref": "#/definitions/AdmissionSignerSignatureV2"
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 1,
+          "maxItems": 1
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "signatures"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.admission-authority-signed-frame/v2"
+        },
+        "recordKind": {
+          "const": "CampaignClosed"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/CampaignClosedAdmissionSignedRecipeBytesV2"
+        },
+        "signatures": {
+          "type": "array",
+          "items": [
+            {
+              "$ref": "#/definitions/AdmissionSignerSignatureV2"
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 1,
+          "maxItems": 1
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "signatures"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.admission-authority-signed-frame/v2"
+        },
+        "recordKind": {
+          "const": "PolicyRotation"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/PolicyRotationAdmissionSignedRecipeBytesV2"
+        },
+        "signatures": {
+          "type": "array",
+          "items": [
+            {
+              "$ref": "#/definitions/AdmissionSignerSignatureV2"
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 1,
+          "maxItems": 1
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "signatures"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.admission-authority-signed-frame/v2"
+        },
+        "recordKind": {
+          "const": "ExecutorEpochAdmission"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/ExecutorEpochAdmissionAdmissionSignedRecipeBytesV2"
+        },
+        "signatures": {
+          "type": "array",
+          "items": [
+            {
+              "$ref": "#/definitions/AdmissionSignerSignatureV2"
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 1,
+          "maxItems": 1
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "signatures"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.admission-authority-signed-frame/v2"
+        },
+        "recordKind": {
+          "const": "CredentialUnsealLeaseIssued"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/CredentialUnsealLeaseIssuedAdmissionSignedRecipeBytesV2"
+        },
+        "signatures": {
+          "type": "array",
+          "items": [
+            {
+              "$ref": "#/definitions/ExecutorAdmissionVerifierSignatureV2"
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 1,
+          "maxItems": 1
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "signatures"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.admission-authority-signed-frame/v2"
+        },
+        "recordKind": {
+          "const": "CredentialUnsealLeaseConsumed"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/CredentialUnsealLeaseConsumedAdmissionSignedRecipeBytesV2"
+        },
+        "signatures": {
+          "type": "array",
+          "items": [
+            {
+              "$ref": "#/definitions/ExecutorAdmissionVerifierSignatureV2"
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 1,
+          "maxItems": 1
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "signatures"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.admission-authority-signed-frame/v2"
+        },
+        "recordKind": {
+          "const": "CredentialReceiveReleased"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/CredentialReceiveReleasedAdmissionSignedRecipeBytesV2"
+        },
+        "signatures": {
+          "type": "array",
+          "items": [
+            {
+              "$ref": "#/definitions/ExecutorAdmissionVerifierSignatureV2"
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 1,
+          "maxItems": 1
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "signatures"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.admission-authority-signed-frame/v2"
+        },
+        "recordKind": {
+          "const": "EadDurableDecision"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/EadDurableDecisionAdmissionSignedRecipeBytesV2"
+        },
+        "signatures": {
+          "type": "array",
+          "items": [
+            {
+              "$ref": "#/definitions/ExecutorAdmissionVerifierSignatureV2"
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 1,
+          "maxItems": 1
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "signatures"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.admission-authority-signed-frame/v2"
+        },
+        "recordKind": {
+          "const": "CampaignAdmitted"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/CampaignAdmittedAdmissionSignedRecipeBytesV2"
+        },
+        "signatures": {
+          "type": "array",
+          "items": [
+            {
+              "$ref": "#/definitions/AdmissionSignerSignatureV2"
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 1,
+          "maxItems": 1
+        }
+      }
+    }
+  ],
+  "definitions": {
+    "AdmissionSignerCreatedAdmissionSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.admission-signer-created-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "AdmissionSignerSignatureV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "keyId",
+        "role",
+        "spkiDerBase64",
+        "spkiSha256",
+        "algorithm",
+        "signatureBase64"
+      ],
+      "properties": {
+        "keyId": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "role": {
+          "const": "AdmissionSigner"
+        },
+        "spkiDerBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "spkiSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "algorithm": {
+          "type": "string",
+          "enum": [
+            "Ed25519",
+            "EcdsaP256Sha256LowS",
+            "RsaPssSha256Salt32"
+          ]
+        },
+        "signatureBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        }
+      }
+    },
+    "CampaignAdmittedAdmissionSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.campaign-admitted-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "CampaignCaCreatedAdmissionSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.campaign-ca-created-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "CampaignCaSignatureV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "keyId",
+        "role",
+        "spkiDerBase64",
+        "spkiSha256",
+        "algorithm",
+        "signatureBase64"
+      ],
+      "properties": {
+        "keyId": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "role": {
+          "const": "CampaignCa"
+        },
+        "spkiDerBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "spkiSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "algorithm": {
+          "type": "string",
+          "enum": [
+            "Ed25519",
+            "EcdsaP256Sha256LowS",
+            "RsaPssSha256Salt32"
+          ]
+        },
+        "signatureBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        }
+      }
+    },
+    "CampaignClosedAdmissionSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.admission-control-action-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "CampaignDeclaredAdmissionSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.campaign-declared-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "CanonicalBase64": {
+      "type": "string",
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+    },
+    "CapabilityEvaluatedAdmissionSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.capability-evaluated-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "CredentialReceiveReleasedAdmissionSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.credential-receive-released-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "CredentialUnsealLeaseConsumedAdmissionSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.credential-unseal-lease-consumed-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "CredentialUnsealLeaseIssuedAdmissionSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.credential-unseal-lease-issued-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "EadDurableDecisionAdmissionSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.ead-durable-decision-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "EnrollmentActivatedAdmissionSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.admission-control-action-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "ExecutorAdmissionVerifierSignatureV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "keyId",
+        "role",
+        "spkiDerBase64",
+        "spkiSha256",
+        "algorithm",
+        "signatureBase64"
+      ],
+      "properties": {
+        "keyId": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "role": {
+          "const": "ExecutorAdmissionVerifier"
+        },
+        "spkiDerBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "spkiSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "algorithm": {
+          "type": "string",
+          "enum": [
+            "Ed25519",
+            "EcdsaP256Sha256LowS",
+            "RsaPssSha256Salt32"
+          ]
+        },
+        "signatureBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        }
+      }
+    },
+    "ExecutorEpochAdmissionAdmissionSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.executor-epoch-admission-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "FenceAcquisitionAdmissionSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.fence-acquisition-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "HostLeaseAcquiredAdmissionSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.host-lease-acquired-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "HostWitnessSignatureV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "keyId",
+        "role",
+        "spkiDerBase64",
+        "spkiSha256",
+        "algorithm",
+        "signatureBase64"
+      ],
+      "properties": {
+        "keyId": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "role": {
+          "const": "HostWitness"
+        },
+        "spkiDerBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "spkiSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "algorithm": {
+          "type": "string",
+          "enum": [
+            "Ed25519",
+            "EcdsaP256Sha256LowS",
+            "RsaPssSha256Salt32"
+          ]
+        },
+        "signatureBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        }
+      }
+    },
+    "NetworkCompiledAdmissionSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.network-compiled-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "NonEmptyText": {
+      "type": "string",
+      "pattern": "^[^\\u0000]+$",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "PolicyRotationAdmissionSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.admission-control-action-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "RunnerSignatureV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "keyId",
+        "role",
+        "spkiDerBase64",
+        "spkiSha256",
+        "algorithm",
+        "signatureBase64"
+      ],
+      "properties": {
+        "keyId": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "role": {
+          "const": "Runner"
+        },
+        "spkiDerBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "spkiSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "algorithm": {
+          "type": "string",
+          "enum": [
+            "Ed25519",
+            "EcdsaP256Sha256LowS",
+            "RsaPssSha256Salt32"
+          ]
+        },
+        "signatureBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        }
+      }
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "SubjectReplacedAdmissionSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.admission-control-action-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "SubjectRevokedAdmissionSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.admission-control-action-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "U53": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  }
+}

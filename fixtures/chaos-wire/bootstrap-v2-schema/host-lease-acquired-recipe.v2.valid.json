@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "chaos.host-lease-acquired-recipe/v2",
+  "tag": "HostLeaseAcquiredRecipe",
+  "campaignId": "a",
+  "hostPromotionAuthoritySha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "campaignPromotionIntentSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "fenceAuthorityRecordSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "hostLease": {
+    "schemaVersion": "chaos.canonical-bytes/v2",
+    "schemaId": "chaos.exclusive-host-promotion-lease/v2",
+    "encoding": "CanonicalJson",
+    "bytesBase64": "",
+    "byteLength": 0,
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "priorHead": {
+    "sourceId": "chaos-admission-authority",
+    "fileId": "0000000000000000000000000000000000000000000000000000000000000000",
+    "executorTerm": 0,
+    "sequence": 0,
+    "endOffset": 0,
+    "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "validity": {
+    "notBeforeBoottime": "0",
+    "expiresAtBoottime": "0"
+  },
+  "hostLeaseAcquiredRecipeSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

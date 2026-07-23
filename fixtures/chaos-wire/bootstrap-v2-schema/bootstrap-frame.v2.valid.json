@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "chaos.bootstrap-frame/v2",
+  "tag": "BootstrapFrame",
+  "frameKind": "BootstrapEpochManifest",
+  "schemaId": "chaos.bootstrap-epoch-manifest/v2",
+  "encoding": "CanonicalJson",
+  "payloadBase64": "",
+  "decodedLength": 0,
+  "payloadSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

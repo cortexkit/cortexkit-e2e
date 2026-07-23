@@ -1,0 +1,34 @@
+{
+  "schemaVersion": "chaos.enrollment-role-proof-of-possession/v2",
+  "tag": "EnrollmentRoleProofOfPossession",
+  "subjectRole": "Runner",
+  "subjectKey": {
+    "role": "Runner",
+    "keyId": "x",
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "algorithm": "Ed25519"
+  },
+  "enrollmentId": "0000000000000000000000000000000000000000000000000000000000000000",
+  "enrollmentEpoch": 0,
+  "admissionChallengeBase64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+  "challengeAuthorityHead": {
+    "sourceId": "chaos-admission-authority",
+    "fileId": "0000000000000000000000000000000000000000000000000000000000000000",
+    "executorTerm": 0,
+    "sequence": 0,
+    "endOffset": 0,
+    "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "fenceRecordSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "observedAtBoottime": "0",
+  "roleProofOfPossessionSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "subjectSignature": {
+    "keyId": "x",
+    "role": "Runner",
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "algorithm": "Ed25519",
+    "signatureBase64": ""
+  }
+}

@@ -1,0 +1,762 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.pre-lock-session-hello/v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "tag",
+    "campaign",
+    "challenge",
+    "campaignManifestSetSha256",
+    "manifestMemberVectorSha256",
+    "preMarkerAuthority",
+    "rosterRecordCount",
+    "rosterVectorSha256",
+    "statusRecordCount",
+    "statusVectorSha256",
+    "eadFrameCount",
+    "eadFrameDigests",
+    "eadVectorSha256",
+    "executorAdmissionProofSha256",
+    "campaignAdmitted",
+    "campaignLifecycle",
+    "campaignLifecycleSha256",
+    "volumeHeadCount",
+    "volumeHeadVectorSha256",
+    "currentVolumeHeadSha256",
+    "runnerRuntimeObservationSha256",
+    "sidecarRuntimeObservationSha256",
+    "validity",
+    "preLockSessionHelloSha256",
+    "runnerSignature",
+    "hostWitnessSignature"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "chaos.pre-lock-session-hello/v2"
+    },
+    "tag": {
+      "const": "PreLockSessionHello"
+    },
+    "campaign": {
+      "$ref": "#/definitions/CampaignScopeV2"
+    },
+    "challenge": {
+      "$ref": "#/definitions/ChallengeBindingV2"
+    },
+    "campaignManifestSetSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "manifestMemberVectorSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "preMarkerAuthority": {
+      "$ref": "#/definitions/PreMarkerAuthorityPointerV2"
+    },
+    "rosterRecordCount": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4
+    },
+    "rosterVectorSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "statusRecordCount": {
+      "type": "integer",
+      "minimum": 6,
+      "maximum": 12
+    },
+    "statusVectorSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "eadFrameCount": {
+      "const": 12
+    },
+    "eadFrameDigests": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Sha256"
+      },
+      "minItems": 12,
+      "maxItems": 12
+    },
+    "eadVectorSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "executorAdmissionProofSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "campaignAdmitted": {
+      "$ref": "#/definitions/AdmissionRecordPointerV2"
+    },
+    "campaignLifecycle": {
+      "$ref": "#/definitions/CampaignLifecycleBytesV1"
+    },
+    "campaignLifecycleSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "volumeHeadCount": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 16
+    },
+    "volumeHeadVectorSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "currentVolumeHeadSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "runnerRuntimeObservationSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "sidecarRuntimeObservationSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "validity": {
+      "$ref": "#/definitions/ValidityWindowV2"
+    },
+    "preLockSessionHelloSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "runnerSignature": {
+      "$ref": "#/definitions/RunnerSignatureV2"
+    },
+    "hostWitnessSignature": {
+      "$ref": "#/definitions/HostWitnessSignatureV2"
+    }
+  },
+  "definitions": {
+    "AdmissionAuthorityHeadV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourceId",
+        "fileId",
+        "executorTerm",
+        "sequence",
+        "endOffset",
+        "headSha256"
+      ],
+      "properties": {
+        "sourceId": {
+          "const": "chaos-admission-authority"
+        },
+        "fileId": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "executorTerm": {
+          "$ref": "#/definitions/U53"
+        },
+        "sequence": {
+          "$ref": "#/definitions/U53"
+        },
+        "endOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "headSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "AdmissionAuthorityPositionV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourceId",
+        "fileId",
+        "executorTerm",
+        "sequence",
+        "offset",
+        "recordSha256"
+      ],
+      "properties": {
+        "sourceId": {
+          "const": "chaos-admission-authority"
+        },
+        "fileId": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "executorTerm": {
+          "$ref": "#/definitions/U53"
+        },
+        "sequence": {
+          "$ref": "#/definitions/U53"
+        },
+        "offset": {
+          "$ref": "#/definitions/U53"
+        },
+        "recordSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "AdmissionAuthorityReceiptV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "sourceId",
+        "fileIdentity",
+        "fileObservationBefore",
+        "fileObservationAfter",
+        "fileId",
+        "executorTerm",
+        "sequence",
+        "startOffset",
+        "endOffset",
+        "framedLength",
+        "previousHeadSha256",
+        "payloadSha256",
+        "frameSha256",
+        "headSha256",
+        "position"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.admission-authority-receipt/v2"
+        },
+        "sourceId": {
+          "const": "chaos-admission-authority"
+        },
+        "fileIdentity": {
+          "$ref": "#/definitions/StableFileIdentityV2"
+        },
+        "fileObservationBefore": {
+          "$ref": "#/definitions/FileObservationV2"
+        },
+        "fileObservationAfter": {
+          "$ref": "#/definitions/FileObservationV2"
+        },
+        "fileId": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "executorTerm": {
+          "$ref": "#/definitions/U53"
+        },
+        "sequence": {
+          "$ref": "#/definitions/U53"
+        },
+        "startOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "endOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "framedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "previousHeadSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "frameSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "headSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "position": {
+          "$ref": "#/definitions/AdmissionAuthorityPositionV2"
+        }
+      }
+    },
+    "AdmissionRecordPointerV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "recordSha256",
+        "receipt",
+        "head",
+        "position"
+      ],
+      "properties": {
+        "recordSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "receipt": {
+          "$ref": "#/definitions/AdmissionAuthorityReceiptV2"
+        },
+        "head": {
+          "$ref": "#/definitions/AdmissionAuthorityHeadV2"
+        },
+        "position": {
+          "$ref": "#/definitions/AdmissionAuthorityPositionV2"
+        }
+      }
+    },
+    "BoottimeNs": {
+      "$ref": "#/definitions/DecimalU64"
+    },
+    "CampaignLifecycleBytesV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.campaign-lifecycle/v1"
+        },
+        "encoding": {
+          "type": "string",
+          "enum": [
+            "CanonicalJson",
+            "CanonicalYaml",
+            "ExactSourceJson",
+            "ExactSourceYaml"
+          ]
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "CampaignScopeV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "campaignId",
+        "activeMarkerDigest",
+        "rosterVersion",
+        "rosterSha256"
+      ],
+      "properties": {
+        "campaignId": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "activeMarkerDigest": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "rosterVersion": {
+          "$ref": "#/definitions/U53"
+        },
+        "rosterSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "CanonicalBase64": {
+      "type": "string",
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+    },
+    "CanonicalBase64_32": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$",
+      "minLength": 44,
+      "maxLength": 44
+    },
+    "ChallengeBindingV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "connectionAttemptId",
+        "bootstrapEpochId",
+        "challengeUniquenessKey",
+        "challengeBase64",
+        "challengeSha256",
+        "accepted"
+      ],
+      "properties": {
+        "connectionAttemptId": {
+          "$ref": "#/definitions/Hex32"
+        },
+        "bootstrapEpochId": {
+          "$ref": "#/definitions/Hex32"
+        },
+        "challengeUniquenessKey": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "challengeBase64": {
+          "$ref": "#/definitions/CanonicalBase64_32"
+        },
+        "challengeSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "accepted": {
+          "$ref": "#/definitions/SessionRunnerCarrierPointerV2"
+        }
+      }
+    },
+    "DecimalU64": {
+      "type": "string",
+      "pattern": "^(?:0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]{1}|1844674407370955161[0-4]|18446744073709551615)$",
+      "minLength": 1,
+      "maxLength": 20
+    },
+    "FileObservationV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stableIdentity",
+        "size"
+      ],
+      "properties": {
+        "stableIdentity": {
+          "$ref": "#/definitions/StableFileIdentityV2"
+        },
+        "size": {
+          "$ref": "#/definitions/DecimalU64"
+        }
+      }
+    },
+    "Hex32": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "HostWitnessSignatureV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "keyId",
+        "role",
+        "spkiDerBase64",
+        "spkiSha256",
+        "algorithm",
+        "signatureBase64"
+      ],
+      "properties": {
+        "keyId": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "role": {
+          "const": "HostWitness"
+        },
+        "spkiDerBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "spkiSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "algorithm": {
+          "type": "string",
+          "enum": [
+            "Ed25519",
+            "EcdsaP256Sha256LowS",
+            "RsaPssSha256Salt32"
+          ]
+        },
+        "signatureBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        }
+      }
+    },
+    "NonEmptyText": {
+      "type": "string",
+      "pattern": "^[^\\u0000]+$",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "OctalMode": {
+      "type": "string",
+      "pattern": "^[0-7]{4}$",
+      "minLength": 4,
+      "maxLength": 4
+    },
+    "PreMarkerAuthorityPointerV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "bundleFrameSha256",
+        "bundleSha256",
+        "activeMarkerDigest",
+        "sourceId",
+        "fileId",
+        "executorTerm",
+        "campaignPromotionIntentSha256",
+        "hostLeaseAcquiredPosition",
+        "campaignCaCreatedPosition",
+        "admissionSignerCreatedPosition",
+        "capabilityEvaluatedPosition",
+        "networkCompiledPosition",
+        "admissionPosition",
+        "admissionHeadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.pre-marker-authority-pointer/v2"
+        },
+        "tag": {
+          "const": "PreMarkerAuthorityPointer"
+        },
+        "bundleFrameSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "bundleSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "activeMarkerDigest": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "sourceId": {
+          "const": "chaos-admission-authority"
+        },
+        "fileId": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "executorTerm": {
+          "$ref": "#/definitions/U53"
+        },
+        "campaignPromotionIntentSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "hostLeaseAcquiredPosition": {
+          "$ref": "#/definitions/AdmissionAuthorityPositionV2"
+        },
+        "campaignCaCreatedPosition": {
+          "$ref": "#/definitions/AdmissionAuthorityPositionV2"
+        },
+        "admissionSignerCreatedPosition": {
+          "$ref": "#/definitions/AdmissionAuthorityPositionV2"
+        },
+        "capabilityEvaluatedPosition": {
+          "$ref": "#/definitions/AdmissionAuthorityPositionV2"
+        },
+        "networkCompiledPosition": {
+          "$ref": "#/definitions/AdmissionAuthorityPositionV2"
+        },
+        "admissionPosition": {
+          "$ref": "#/definitions/AdmissionAuthorityPositionV2"
+        },
+        "admissionHeadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "RunnerSignatureV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "keyId",
+        "role",
+        "spkiDerBase64",
+        "spkiSha256",
+        "algorithm",
+        "signatureBase64"
+      ],
+      "properties": {
+        "keyId": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "role": {
+          "const": "Runner"
+        },
+        "spkiDerBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "spkiSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "algorithm": {
+          "type": "string",
+          "enum": [
+            "Ed25519",
+            "EcdsaP256Sha256LowS",
+            "RsaPssSha256Salt32"
+          ]
+        },
+        "signatureBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        }
+      }
+    },
+    "SessionRunnerCarrierPointerV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "carrierSha256",
+        "receipt",
+        "head"
+      ],
+      "properties": {
+        "carrierSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "receipt": {
+          "$ref": "#/definitions/SessionRunnerLedgerReceiptV2"
+        },
+        "head": {
+          "$ref": "#/definitions/SessionRunnerLedgerHeadV2"
+        }
+      }
+    },
+    "SessionRunnerLedgerHeadV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ledgerId",
+        "fileIdentitySha256",
+        "sequence",
+        "endOffset",
+        "headSha256"
+      ],
+      "properties": {
+        "ledgerId": {
+          "const": "bootstrap-session.v2.jsonl"
+        },
+        "fileIdentitySha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "sequence": {
+          "$ref": "#/definitions/U53"
+        },
+        "endOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "headSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "SessionRunnerLedgerReceiptV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "ledgerId",
+        "fileIdentity",
+        "fileObservationBefore",
+        "fileObservationAfter",
+        "sequence",
+        "startOffset",
+        "endOffset",
+        "framedLength",
+        "previousHeadSha256",
+        "payloadSha256",
+        "frameSha256",
+        "headSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.runner-ledger-receipt/v2"
+        },
+        "ledgerId": {
+          "const": "bootstrap-session.v2.jsonl"
+        },
+        "fileIdentity": {
+          "$ref": "#/definitions/StableFileIdentityV2"
+        },
+        "fileObservationBefore": {
+          "$ref": "#/definitions/FileObservationV2"
+        },
+        "fileObservationAfter": {
+          "$ref": "#/definitions/FileObservationV2"
+        },
+        "sequence": {
+          "$ref": "#/definitions/U53"
+        },
+        "startOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "endOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "framedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "previousHeadSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "frameSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "headSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "StableFileIdentityV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "device",
+        "inode",
+        "nodeType",
+        "uid",
+        "gid",
+        "mode",
+        "nlink"
+      ],
+      "properties": {
+        "device": {
+          "$ref": "#/definitions/DecimalU64"
+        },
+        "inode": {
+          "$ref": "#/definitions/DecimalU64"
+        },
+        "nodeType": {
+          "type": "string",
+          "enum": [
+            "Regular",
+            "Directory",
+            "Socket",
+            "ProcFile",
+            "ProcDirectory"
+          ]
+        },
+        "uid": {
+          "$ref": "#/definitions/U53"
+        },
+        "gid": {
+          "$ref": "#/definitions/U53"
+        },
+        "mode": {
+          "$ref": "#/definitions/OctalMode"
+        },
+        "nlink": {
+          "$ref": "#/definitions/U53"
+        }
+      }
+    },
+    "U53": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "ValidityWindowV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "notBeforeBoottime",
+        "expiresAtBoottime"
+      ],
+      "properties": {
+        "notBeforeBoottime": {
+          "$ref": "#/definitions/BoottimeNs"
+        },
+        "expiresAtBoottime": {
+          "$ref": "#/definitions/BoottimeNs"
+        }
+      }
+    }
+  }
+}

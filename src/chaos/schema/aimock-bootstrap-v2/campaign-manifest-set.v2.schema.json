@@ -1,0 +1,580 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.campaign-manifest-set/v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "tag",
+    "activeMarkerDigest",
+    "campaignPromotionIntentSha256",
+    "campaignProvenancePayloadSha256",
+    "projections",
+    "projectionCount",
+    "transmittedMemberCount",
+    "manifestMemberVectorSha256",
+    "campaignManifestSetSha256"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "chaos.campaign-manifest-set/v2"
+    },
+    "tag": {
+      "const": "CampaignManifestSet"
+    },
+    "activeMarkerDigest": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "campaignPromotionIntentSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "campaignProvenancePayloadSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "projections": {
+      "type": "array",
+      "items": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "memberKind",
+            "encoding",
+            "schemaId",
+            "byteLength",
+            "sha256",
+            "source"
+          ],
+          "properties": {
+            "memberKind": {
+              "const": "ActiveCampaignMarker"
+            },
+            "encoding": {
+              "const": "ExactSourceJson"
+            },
+            "schemaId": {
+              "const": "chaos.active-campaign-marker/v1"
+            },
+            "byteLength": {
+              "$ref": "#/definitions/U53"
+            },
+            "sha256": {
+              "$ref": "#/definitions/Sha256"
+            },
+            "source": {
+              "const": "LocalFixedMarker"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "memberKind",
+            "encoding",
+            "schemaId",
+            "byteLength",
+            "sha256",
+            "source"
+          ],
+          "properties": {
+            "memberKind": {
+              "const": "CampaignProvenanceAdmission"
+            },
+            "encoding": {
+              "const": "ExactSourceJson"
+            },
+            "schemaId": {
+              "const": "chaos.campaign-provenance-admission/v1"
+            },
+            "byteLength": {
+              "$ref": "#/definitions/U53"
+            },
+            "sha256": {
+              "$ref": "#/definitions/Sha256"
+            },
+            "source": {
+              "const": "RunnerExactBytes"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "memberKind",
+            "encoding",
+            "schemaId",
+            "byteLength",
+            "sha256",
+            "source"
+          ],
+          "properties": {
+            "memberKind": {
+              "const": "ReleaseManifest"
+            },
+            "encoding": {
+              "const": "ExactSourceJson"
+            },
+            "schemaId": {
+              "const": "chaos.release-manifest/v1"
+            },
+            "byteLength": {
+              "$ref": "#/definitions/U53"
+            },
+            "sha256": {
+              "$ref": "#/definitions/Sha256"
+            },
+            "source": {
+              "const": "RunnerExactBytes"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "memberKind",
+            "encoding",
+            "schemaId",
+            "byteLength",
+            "sha256",
+            "source"
+          ],
+          "properties": {
+            "memberKind": {
+              "const": "RuntimeImagePolicy"
+            },
+            "encoding": {
+              "const": "ExactSourceJson"
+            },
+            "schemaId": {
+              "const": "chaos.runtime-image-policy/v1"
+            },
+            "byteLength": {
+              "$ref": "#/definitions/U53"
+            },
+            "sha256": {
+              "$ref": "#/definitions/Sha256"
+            },
+            "source": {
+              "const": "RunnerExactBytes"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "memberKind",
+            "encoding",
+            "schemaId",
+            "byteLength",
+            "sha256",
+            "source"
+          ],
+          "properties": {
+            "memberKind": {
+              "const": "SourceLock"
+            },
+            "encoding": {
+              "const": "ExactSourceJson"
+            },
+            "schemaId": {
+              "const": "chaos.source-lock/v1"
+            },
+            "byteLength": {
+              "$ref": "#/definitions/U53"
+            },
+            "sha256": {
+              "$ref": "#/definitions/Sha256"
+            },
+            "source": {
+              "const": "RunnerExactBytes"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "memberKind",
+            "encoding",
+            "schemaId",
+            "byteLength",
+            "sha256",
+            "source"
+          ],
+          "properties": {
+            "memberKind": {
+              "const": "CheckoutRecordSet"
+            },
+            "encoding": {
+              "const": "ExactSourceJson"
+            },
+            "schemaId": {
+              "const": "chaos.checkout-record/v1"
+            },
+            "byteLength": {
+              "$ref": "#/definitions/U53"
+            },
+            "sha256": {
+              "$ref": "#/definitions/Sha256"
+            },
+            "source": {
+              "const": "RunnerExactBytes"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "memberKind",
+            "encoding",
+            "schemaId",
+            "byteLength",
+            "sha256",
+            "source"
+          ],
+          "properties": {
+            "memberKind": {
+              "const": "ReviewedBrocaProvenance"
+            },
+            "encoding": {
+              "const": "CanonicalYaml"
+            },
+            "schemaId": {
+              "const": "chaos.reviewed-dependency-provenance/v1"
+            },
+            "byteLength": {
+              "$ref": "#/definitions/U53"
+            },
+            "sha256": {
+              "$ref": "#/definitions/Sha256"
+            },
+            "source": {
+              "const": "RunnerExactBytes"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "memberKind",
+            "encoding",
+            "schemaId",
+            "byteLength",
+            "sha256",
+            "source"
+          ],
+          "properties": {
+            "memberKind": {
+              "const": "ArtifactManifest"
+            },
+            "encoding": {
+              "const": "ExactSourceJson"
+            },
+            "schemaId": {
+              "const": "chaos.artifact-manifest/v1"
+            },
+            "byteLength": {
+              "$ref": "#/definitions/U53"
+            },
+            "sha256": {
+              "$ref": "#/definitions/Sha256"
+            },
+            "source": {
+              "const": "RunnerExactBytes"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "memberKind",
+            "encoding",
+            "schemaId",
+            "byteLength",
+            "sha256",
+            "source"
+          ],
+          "properties": {
+            "memberKind": {
+              "const": "CapabilityManifest"
+            },
+            "encoding": {
+              "const": "ExactSourceYaml"
+            },
+            "schemaId": {
+              "const": "chaos.capability-manifest/v1"
+            },
+            "byteLength": {
+              "$ref": "#/definitions/U53"
+            },
+            "sha256": {
+              "$ref": "#/definitions/Sha256"
+            },
+            "source": {
+              "const": "RunnerExactBytes"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "memberKind",
+            "encoding",
+            "schemaId",
+            "byteLength",
+            "sha256",
+            "source"
+          ],
+          "properties": {
+            "memberKind": {
+              "const": "ScenarioCatalog"
+            },
+            "encoding": {
+              "const": "ExactSourceJson"
+            },
+            "schemaId": {
+              "const": "chaos.scenario-catalog/v1"
+            },
+            "byteLength": {
+              "$ref": "#/definitions/U53"
+            },
+            "sha256": {
+              "$ref": "#/definitions/Sha256"
+            },
+            "source": {
+              "const": "RunnerExactBytes"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "memberKind",
+            "encoding",
+            "schemaId",
+            "byteLength",
+            "sha256",
+            "source"
+          ],
+          "properties": {
+            "memberKind": {
+              "const": "WorkloadCatalog"
+            },
+            "encoding": {
+              "const": "ExactSourceJson"
+            },
+            "schemaId": {
+              "const": "chaos.workload-catalog/v1"
+            },
+            "byteLength": {
+              "$ref": "#/definitions/U53"
+            },
+            "sha256": {
+              "$ref": "#/definitions/Sha256"
+            },
+            "source": {
+              "const": "RunnerExactBytes"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "memberKind",
+            "encoding",
+            "schemaId",
+            "byteLength",
+            "sha256",
+            "source"
+          ],
+          "properties": {
+            "memberKind": {
+              "const": "HostWitnessManifest"
+            },
+            "encoding": {
+              "const": "CanonicalJson"
+            },
+            "schemaId": {
+              "const": "chaos.host-witness-manifest/v2"
+            },
+            "byteLength": {
+              "$ref": "#/definitions/U53"
+            },
+            "sha256": {
+              "$ref": "#/definitions/Sha256"
+            },
+            "source": {
+              "const": "RunnerExactBytes"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "memberKind",
+            "encoding",
+            "schemaId",
+            "byteLength",
+            "sha256",
+            "source"
+          ],
+          "properties": {
+            "memberKind": {
+              "const": "SelectedValues"
+            },
+            "encoding": {
+              "const": "ExactSourceYaml"
+            },
+            "schemaId": {
+              "const": null
+            },
+            "byteLength": {
+              "$ref": "#/definitions/U53"
+            },
+            "sha256": {
+              "$ref": "#/definitions/Sha256"
+            },
+            "source": {
+              "const": "RunnerExactBytes"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "memberKind",
+            "encoding",
+            "schemaId",
+            "byteLength",
+            "sha256",
+            "source"
+          ],
+          "properties": {
+            "memberKind": {
+              "const": "NetworkCompilerInput"
+            },
+            "encoding": {
+              "const": "ExactSourceJson"
+            },
+            "schemaId": {
+              "const": "chaos.network-compiler-input/v1"
+            },
+            "byteLength": {
+              "$ref": "#/definitions/U53"
+            },
+            "sha256": {
+              "$ref": "#/definitions/Sha256"
+            },
+            "source": {
+              "const": "RunnerExactBytes"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "memberKind",
+            "encoding",
+            "schemaId",
+            "byteLength",
+            "sha256",
+            "source"
+          ],
+          "properties": {
+            "memberKind": {
+              "const": "NetworkAllowlist"
+            },
+            "encoding": {
+              "const": "ExactSourceJson"
+            },
+            "schemaId": {
+              "const": "chaos.network-allowlist/v1"
+            },
+            "byteLength": {
+              "$ref": "#/definitions/U53"
+            },
+            "sha256": {
+              "$ref": "#/definitions/Sha256"
+            },
+            "source": {
+              "const": "RunnerExactBytes"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "memberKind",
+            "encoding",
+            "schemaId",
+            "byteLength",
+            "sha256",
+            "source"
+          ],
+          "properties": {
+            "memberKind": {
+              "const": "NetworkForbidden"
+            },
+            "encoding": {
+              "const": "ExactSourceJson"
+            },
+            "schemaId": {
+              "const": "chaos.network-forbidden/v1"
+            },
+            "byteLength": {
+              "$ref": "#/definitions/U53"
+            },
+            "sha256": {
+              "$ref": "#/definitions/Sha256"
+            },
+            "source": {
+              "const": "RunnerExactBytes"
+            }
+          }
+        }
+      ],
+      "additionalItems": false,
+      "minItems": 16,
+      "maxItems": 16
+    },
+    "projectionCount": {
+      "const": 16
+    },
+    "transmittedMemberCount": {
+      "const": 15
+    },
+    "manifestMemberVectorSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "campaignManifestSetSha256": {
+      "$ref": "#/definitions/Sha256"
+    }
+  },
+  "definitions": {
+    "Sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "U53": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  }
+}

@@ -1,0 +1,98 @@
+{
+  "schemaVersion": "chaos.revocation-source-report/v2",
+  "tag": "RevocationSourceReport",
+  "revocationKind": "KeyCompromise",
+  "campaign": {
+    "campaignId": "x",
+    "activeMarkerDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+    "rosterVersion": 0,
+    "rosterSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "subject": {
+    "role": "AdmissionAuthority",
+    "machineIdSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "bootId": "x",
+    "nodeUid": "x",
+    "hostIncarnation": "x",
+    "process": {
+      "hostPid": 0,
+      "startTicks": "0",
+      "executable": {
+        "role": "Executable",
+        "path": "",
+        "openFlags": [],
+        "resolveFlags": [],
+        "before": {
+          "stableIdentity": {
+            "device": "0",
+            "inode": "0",
+            "nodeType": "Regular",
+            "uid": 0,
+            "gid": 0,
+            "mode": "0000",
+            "nlink": 0
+          },
+          "size": "0"
+        },
+        "after": {
+          "stableIdentity": {
+            "device": "0",
+            "inode": "0",
+            "nodeType": "Regular",
+            "uid": 0,
+            "gid": 0,
+            "mode": "0000",
+            "nlink": 0
+          },
+          "size": "0"
+        },
+        "stableIdentityEqual": true,
+        "sizePolicy": "MustEqual"
+      },
+      "executableSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "cgroupPath": "",
+      "cgroupId": "x",
+      "namespaces": {
+        "userNsInode": "0",
+        "mountNsInode": "0",
+        "pidNsInode": "0",
+        "networkNsInode": "0",
+        "ipcNsInode": "0",
+        "utsNsInode": "0",
+        "cgroupNsInode": "0"
+      },
+      "uid": 0,
+      "gid": 0
+    }
+  },
+  "observedAtBoottime": "0",
+  "compromiseReportId": "0000000000000000000000000000000000000000000000000000000000000000",
+  "detectionSource": "HostWitnessKeyScan",
+  "affectedSignature": {
+    "keyId": "x",
+    "role": "HostPromotionProvisioner",
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "algorithm": "Ed25519",
+    "signatureBase64": ""
+  },
+  "affectedSignatureSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "firstBadPosition": {
+    "sourceId": "chaos-admission-authority",
+    "fileId": "0000000000000000000000000000000000000000000000000000000000000000",
+    "executorTerm": 0,
+    "sequence": 0,
+    "offset": 0,
+    "recordSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "lastGoodStatusCarrierSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "revocationSourceReportSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "reporterSignature": {
+    "keyId": "x",
+    "role": "HostWitness",
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "algorithm": "Ed25519",
+    "signatureBase64": ""
+  }
+}

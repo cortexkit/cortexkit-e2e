@@ -1,0 +1,121 @@
+{
+  "schemaVersion": "chaos.generation-key-possession-proof/v2",
+  "tag": "GenerationKeyPossessionProof",
+  "phase": "PreLease",
+  "executor": {
+    "namespace": "x",
+    "podName": "x",
+    "podUid": "x",
+    "serviceAccountName": "x",
+    "canonicalContainerId": "a://0000000000000000000000000000000000000000000000000000000000000000",
+    "rootGeneration": 0
+  },
+  "executorEpochId": "0000000000000000000000000000000000000000000000000000000000000000",
+  "generationKey": {
+    "role": "ExecutorGenerationKey",
+    "keyId": "x",
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "algorithm": "Ed25519"
+  },
+  "challengeBase64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+  "authorityRecordSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "receiveGate": {
+    "gateKind": "SocketReceiveGate",
+    "owner": {
+      "hostPid": 0,
+      "startTicks": "0",
+      "executable": {
+        "role": "Executable",
+        "path": "",
+        "openFlags": [],
+        "resolveFlags": [],
+        "before": {
+          "stableIdentity": {
+            "device": "0",
+            "inode": "0",
+            "nodeType": "Regular",
+            "uid": 0,
+            "gid": 0,
+            "mode": "0000",
+            "nlink": 0
+          },
+          "size": "0"
+        },
+        "after": {
+          "stableIdentity": {
+            "device": "0",
+            "inode": "0",
+            "nodeType": "Regular",
+            "uid": 0,
+            "gid": 0,
+            "mode": "0000",
+            "nlink": 0
+          },
+          "size": "0"
+        },
+        "stableIdentityEqual": true,
+        "sizePolicy": "MustEqual"
+      },
+      "executableSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "cgroupPath": "",
+      "cgroupId": "x",
+      "namespaces": {
+        "userNsInode": "0",
+        "mountNsInode": "0",
+        "pidNsInode": "0",
+        "networkNsInode": "0",
+        "ipcNsInode": "0",
+        "utsNsInode": "0",
+        "cgroupNsInode": "0"
+      },
+      "uid": 0,
+      "gid": 0
+    },
+    "descriptorNumber": 0,
+    "descriptor": {
+      "role": "Marker",
+      "path": "",
+      "openFlags": [],
+      "resolveFlags": [],
+      "before": {
+        "stableIdentity": {
+          "device": "0",
+          "inode": "0",
+          "nodeType": "Regular",
+          "uid": 0,
+          "gid": 0,
+          "mode": "0000",
+          "nlink": 0
+        },
+        "size": "0"
+      },
+      "after": {
+        "stableIdentity": {
+          "device": "0",
+          "inode": "0",
+          "nodeType": "Regular",
+          "uid": 0,
+          "gid": 0,
+          "mode": "0000",
+          "nlink": 0
+        },
+        "size": "0"
+      },
+      "stableIdentityEqual": true,
+      "sizePolicy": "MustEqual"
+    },
+    "gateGeneration": 0,
+    "state": "Held"
+  },
+  "observedAtBoottime": "0",
+  "generationKeyPossessionProofSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "generationKeySignature": {
+    "keyId": "x",
+    "role": "ExecutorGenerationKey",
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "algorithm": "Ed25519",
+    "signatureBase64": ""
+  }
+}

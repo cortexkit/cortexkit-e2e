@@ -1,0 +1,222 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.cgroup-events/v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "tag",
+    "hierarchy",
+    "cgroupMountRoot",
+    "subjectCgroupPath",
+    "subjectCgroupId",
+    "eventsPath",
+    "fileIdentity",
+    "fileObservationBefore",
+    "fileObservationAfter",
+    "observedByteLength",
+    "observedBytesSha256",
+    "populated",
+    "frozen",
+    "observedAtBoottime",
+    "cgroupEventsSha256"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "chaos.cgroup-events/v2"
+    },
+    "tag": {
+      "const": "CgroupEvents"
+    },
+    "hierarchy": {
+      "const": "cgroup-v2"
+    },
+    "cgroupMountRoot": {
+      "const": "/sys/fs/cgroup"
+    },
+    "subjectCgroupPath": {
+      "$ref": "#/definitions/AbsolutePath"
+    },
+    "subjectCgroupId": {
+      "$ref": "#/definitions/CgroupIdV2"
+    },
+    "eventsPath": {
+      "$ref": "#/definitions/AbsolutePath"
+    },
+    "fileIdentity": {
+      "$ref": "#/definitions/CgroupEventsFileIdentityV2"
+    },
+    "fileObservationBefore": {
+      "$ref": "#/definitions/FileObservationV2"
+    },
+    "fileObservationAfter": {
+      "$ref": "#/definitions/FileObservationV2"
+    },
+    "observedByteLength": {
+      "$ref": "#/definitions/ObservedByteLength128"
+    },
+    "observedBytesSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "populated": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "frozen": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "observedAtBoottime": {
+      "$ref": "#/definitions/BoottimeNs"
+    },
+    "cgroupEventsSha256": {
+      "$ref": "#/definitions/Sha256"
+    }
+  },
+  "definitions": {
+    "AbsolutePath": {
+      "$ref": "#/definitions/CanonicalBase64"
+    },
+    "BoottimeNs": {
+      "$ref": "#/definitions/DecimalU64"
+    },
+    "CanonicalBase64": {
+      "type": "string",
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+    },
+    "CgroupEventsFileIdentityV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "device",
+        "inode",
+        "nodeType",
+        "uid",
+        "gid",
+        "mode",
+        "nlink"
+      ],
+      "properties": {
+        "device": {
+          "$ref": "#/definitions/DecimalU64"
+        },
+        "inode": {
+          "$ref": "#/definitions/DecimalU64"
+        },
+        "nodeType": {
+          "const": "Regular"
+        },
+        "uid": {
+          "$ref": "#/definitions/U53"
+        },
+        "gid": {
+          "$ref": "#/definitions/U53"
+        },
+        "mode": {
+          "$ref": "#/definitions/OctalMode"
+        },
+        "nlink": {
+          "$ref": "#/definitions/U53"
+        }
+      }
+    },
+    "CgroupIdV2": {
+      "$ref": "#/definitions/NonEmptyText"
+    },
+    "DecimalU64": {
+      "type": "string",
+      "pattern": "^(?:0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]{1}|1844674407370955161[0-4]|18446744073709551615)$",
+      "minLength": 1,
+      "maxLength": 20
+    },
+    "FileObservationV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stableIdentity",
+        "size"
+      ],
+      "properties": {
+        "stableIdentity": {
+          "$ref": "#/definitions/StableFileIdentityV2"
+        },
+        "size": {
+          "$ref": "#/definitions/DecimalU64"
+        }
+      }
+    },
+    "NonEmptyText": {
+      "type": "string",
+      "pattern": "^[^\\u0000]+$",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "ObservedByteLength128": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 128
+    },
+    "OctalMode": {
+      "type": "string",
+      "pattern": "^[0-7]{4}$",
+      "minLength": 4,
+      "maxLength": 4
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "StableFileIdentityV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "device",
+        "inode",
+        "nodeType",
+        "uid",
+        "gid",
+        "mode",
+        "nlink"
+      ],
+      "properties": {
+        "device": {
+          "$ref": "#/definitions/DecimalU64"
+        },
+        "inode": {
+          "$ref": "#/definitions/DecimalU64"
+        },
+        "nodeType": {
+          "type": "string",
+          "enum": [
+            "Regular",
+            "Directory",
+            "Socket",
+            "ProcFile",
+            "ProcDirectory"
+          ]
+        },
+        "uid": {
+          "$ref": "#/definitions/U53"
+        },
+        "gid": {
+          "$ref": "#/definitions/U53"
+        },
+        "mode": {
+          "$ref": "#/definitions/OctalMode"
+        },
+        "nlink": {
+          "$ref": "#/definitions/U53"
+        }
+      }
+    },
+    "U53": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  }
+}

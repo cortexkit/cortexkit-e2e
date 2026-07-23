@@ -1,0 +1,271 @@
+{
+  "schemaVersion": "chaos.process-death-proof/v2",
+  "tag": "ProcessDeathProof",
+  "subject": {
+    "role": "AdmissionAuthority",
+    "machineIdSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "bootId": "x",
+    "nodeUid": "x",
+    "hostIncarnation": "x",
+    "process": {
+      "hostPid": 0,
+      "startTicks": "0",
+      "executable": {
+        "role": "Executable",
+        "path": "",
+        "openFlags": [],
+        "resolveFlags": [],
+        "before": {
+          "stableIdentity": {
+            "device": "0",
+            "inode": "0",
+            "nodeType": "Regular",
+            "uid": 0,
+            "gid": 0,
+            "mode": "0000",
+            "nlink": 0
+          },
+          "size": "0"
+        },
+        "after": {
+          "stableIdentity": {
+            "device": "0",
+            "inode": "0",
+            "nodeType": "Regular",
+            "uid": 0,
+            "gid": 0,
+            "mode": "0000",
+            "nlink": 0
+          },
+          "size": "0"
+        },
+        "stableIdentityEqual": true,
+        "sizePolicy": "MustEqual"
+      },
+      "executableSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "cgroupPath": "",
+      "cgroupId": "x",
+      "namespaces": {
+        "userNsInode": "0",
+        "mountNsInode": "0",
+        "pidNsInode": "0",
+        "networkNsInode": "0",
+        "ipcNsInode": "0",
+        "utsNsInode": "0",
+        "cgroupNsInode": "0"
+      },
+      "uid": 0,
+      "gid": 0
+    }
+  },
+  "deathKind": "PidfdExited",
+  "expectedHostPid": 0,
+  "expectedStartTicks": "0",
+  "pidfdInode": "0",
+  "waitStatus": 0,
+  "procStartTicksObserved": null,
+  "cgroupEvents": null,
+  "observerArm": "CampaignHostWitness",
+  "campaignObserver": {
+    "subjectRole": "HostWitness",
+    "subject": {
+      "role": "HostWitness",
+      "machineIdSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "bootId": "x",
+      "nodeUid": "x",
+      "hostIncarnation": "x",
+      "process": {
+        "hostPid": 0,
+        "startTicks": "0",
+        "executable": {
+          "role": "Executable",
+          "path": "",
+          "openFlags": [],
+          "resolveFlags": [],
+          "before": {
+            "stableIdentity": {
+              "device": "0",
+              "inode": "0",
+              "nodeType": "Regular",
+              "uid": 0,
+              "gid": 0,
+              "mode": "0000",
+              "nlink": 0
+            },
+            "size": "0"
+          },
+          "after": {
+            "stableIdentity": {
+              "device": "0",
+              "inode": "0",
+              "nodeType": "Regular",
+              "uid": 0,
+              "gid": 0,
+              "mode": "0000",
+              "nlink": 0
+            },
+            "size": "0"
+          },
+          "stableIdentityEqual": true,
+          "sizePolicy": "MustEqual"
+        },
+        "executableSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "cgroupPath": "",
+        "cgroupId": "x",
+        "namespaces": {
+          "userNsInode": "0",
+          "mountNsInode": "0",
+          "pidNsInode": "0",
+          "networkNsInode": "0",
+          "ipcNsInode": "0",
+          "utsNsInode": "0",
+          "cgroupNsInode": "0"
+        },
+        "uid": 0,
+        "gid": 0
+      }
+    },
+    "subjectKey": {
+      "role": "HostWitness",
+      "keyId": "x",
+      "spkiDerBase64": "",
+      "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "algorithm": "Ed25519"
+    },
+    "enrollment": {
+      "carrierSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "receipt": {
+        "schemaVersion": "chaos.runner-ledger-receipt/v2",
+        "ledgerId": "bootstrap-status.v2.jsonl",
+        "fileIdentity": {
+          "device": "0",
+          "inode": "0",
+          "nodeType": "Regular",
+          "uid": 0,
+          "gid": 0,
+          "mode": "0000",
+          "nlink": 0
+        },
+        "fileObservationBefore": {
+          "stableIdentity": {
+            "device": "0",
+            "inode": "0",
+            "nodeType": "Regular",
+            "uid": 0,
+            "gid": 0,
+            "mode": "0000",
+            "nlink": 0
+          },
+          "size": "0"
+        },
+        "fileObservationAfter": {
+          "stableIdentity": {
+            "device": "0",
+            "inode": "0",
+            "nodeType": "Regular",
+            "uid": 0,
+            "gid": 0,
+            "mode": "0000",
+            "nlink": 0
+          },
+          "size": "0"
+        },
+        "sequence": 0,
+        "startOffset": 0,
+        "endOffset": 0,
+        "framedLength": 0,
+        "previousHeadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "payloadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "frameSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "head": {
+        "ledgerId": "bootstrap-status.v2.jsonl",
+        "fileIdentitySha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "sequence": 0,
+        "endOffset": 0,
+        "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "status": {
+      "carrierSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "receipt": {
+        "schemaVersion": "chaos.runner-ledger-receipt/v2",
+        "ledgerId": "bootstrap-status.v2.jsonl",
+        "fileIdentity": {
+          "device": "0",
+          "inode": "0",
+          "nodeType": "Regular",
+          "uid": 0,
+          "gid": 0,
+          "mode": "0000",
+          "nlink": 0
+        },
+        "fileObservationBefore": {
+          "stableIdentity": {
+            "device": "0",
+            "inode": "0",
+            "nodeType": "Regular",
+            "uid": 0,
+            "gid": 0,
+            "mode": "0000",
+            "nlink": 0
+          },
+          "size": "0"
+        },
+        "fileObservationAfter": {
+          "stableIdentity": {
+            "device": "0",
+            "inode": "0",
+            "nodeType": "Regular",
+            "uid": 0,
+            "gid": 0,
+            "mode": "0000",
+            "nlink": 0
+          },
+          "size": "0"
+        },
+        "sequence": 0,
+        "startOffset": 0,
+        "endOffset": 0,
+        "framedLength": 0,
+        "previousHeadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "payloadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "frameSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "head": {
+        "ledgerId": "bootstrap-status.v2.jsonl",
+        "fileIdentitySha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "sequence": 0,
+        "endOffset": 0,
+        "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    }
+  },
+  "preMarkerObserver": null,
+  "priorMarkerDigest": null,
+  "priorFence": null,
+  "observedAtBoottime": "0",
+  "validity": {
+    "notBeforeBoottime": "0",
+    "expiresAtBoottime": "0"
+  },
+  "priorHead": {
+    "sourceId": "chaos-admission-authority",
+    "fileId": "0000000000000000000000000000000000000000000000000000000000000000",
+    "executorTerm": 0,
+    "sequence": 0,
+    "endOffset": 0,
+    "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "processDeathProofSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "hostWitnessSignature": {
+    "keyId": "x",
+    "role": "HostWitness",
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "algorithm": "Ed25519",
+    "signatureBase64": ""
+  }
+}

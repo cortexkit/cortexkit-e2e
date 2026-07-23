@@ -1,0 +1,119 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.pre-marker-authority-pointer/v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "tag",
+    "bundleFrameSha256",
+    "bundleSha256",
+    "activeMarkerDigest",
+    "sourceId",
+    "fileId",
+    "executorTerm",
+    "campaignPromotionIntentSha256",
+    "hostLeaseAcquiredPosition",
+    "campaignCaCreatedPosition",
+    "admissionSignerCreatedPosition",
+    "capabilityEvaluatedPosition",
+    "networkCompiledPosition",
+    "admissionPosition",
+    "admissionHeadSha256"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "chaos.pre-marker-authority-pointer/v2"
+    },
+    "tag": {
+      "const": "PreMarkerAuthorityPointer"
+    },
+    "bundleFrameSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "bundleSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "activeMarkerDigest": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "sourceId": {
+      "const": "chaos-admission-authority"
+    },
+    "fileId": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "executorTerm": {
+      "$ref": "#/definitions/U53"
+    },
+    "campaignPromotionIntentSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "hostLeaseAcquiredPosition": {
+      "$ref": "#/definitions/AdmissionAuthorityPositionV2"
+    },
+    "campaignCaCreatedPosition": {
+      "$ref": "#/definitions/AdmissionAuthorityPositionV2"
+    },
+    "admissionSignerCreatedPosition": {
+      "$ref": "#/definitions/AdmissionAuthorityPositionV2"
+    },
+    "capabilityEvaluatedPosition": {
+      "$ref": "#/definitions/AdmissionAuthorityPositionV2"
+    },
+    "networkCompiledPosition": {
+      "$ref": "#/definitions/AdmissionAuthorityPositionV2"
+    },
+    "admissionPosition": {
+      "$ref": "#/definitions/AdmissionAuthorityPositionV2"
+    },
+    "admissionHeadSha256": {
+      "$ref": "#/definitions/Sha256"
+    }
+  },
+  "definitions": {
+    "AdmissionAuthorityPositionV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourceId",
+        "fileId",
+        "executorTerm",
+        "sequence",
+        "offset",
+        "recordSha256"
+      ],
+      "properties": {
+        "sourceId": {
+          "const": "chaos-admission-authority"
+        },
+        "fileId": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "executorTerm": {
+          "$ref": "#/definitions/U53"
+        },
+        "sequence": {
+          "$ref": "#/definitions/U53"
+        },
+        "offset": {
+          "$ref": "#/definitions/U53"
+        },
+        "recordSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "U53": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  }
+}

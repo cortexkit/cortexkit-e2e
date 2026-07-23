@@ -1,0 +1,78 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.kubernetes-tokenrequest-request-projection/v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "apiVersion",
+    "kind",
+    "spec"
+  ],
+  "properties": {
+    "apiVersion": {
+      "const": "authentication.k8s.io/v1"
+    },
+    "kind": {
+      "const": "TokenRequest"
+    },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "audiences",
+        "expirationSeconds",
+        "boundObjectRef"
+      ],
+      "properties": {
+        "audiences": {
+          "type": "array",
+          "items": [
+            {
+              "const": "chaos.cortexkit.dev/executor"
+            }
+          ],
+          "additionalItems": false,
+          "minItems": 1,
+          "maxItems": 1
+        },
+        "expirationSeconds": {
+          "type": "integer",
+          "minimum": 600,
+          "maximum": 4294967295
+        },
+        "boundObjectRef": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "apiVersion",
+            "kind",
+            "name",
+            "uid"
+          ],
+          "properties": {
+            "apiVersion": {
+              "const": "v1"
+            },
+            "kind": {
+              "const": "Pod"
+            },
+            "name": {
+              "$ref": "#/definitions/NonEmptyText"
+            },
+            "uid": {
+              "$ref": "#/definitions/NonEmptyText"
+            }
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "NonEmptyText": {
+      "type": "string",
+      "pattern": "^[^\\u0000]+$",
+      "minLength": 1,
+      "maxLength": 4096
+    }
+  }
+}

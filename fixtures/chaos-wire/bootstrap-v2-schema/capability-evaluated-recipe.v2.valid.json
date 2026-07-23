@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "chaos.capability-evaluated-recipe/v2",
+  "tag": "CapabilityEvaluatedRecipe",
+  "campaignId": "a",
+  "campaignPromotionIntentSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "admissionSignerRecordSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "capabilityManifest": {
+    "schemaVersion": "chaos.canonical-bytes/v2",
+    "schemaId": "chaos.capability-manifest/v1",
+    "encoding": "CanonicalJson",
+    "bytesBase64": "",
+    "byteLength": 0,
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "decision": "Accepted",
+  "priorHead": {
+    "sourceId": "chaos-admission-authority",
+    "fileId": "0000000000000000000000000000000000000000000000000000000000000000",
+    "executorTerm": 0,
+    "sequence": 0,
+    "endOffset": 0,
+    "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "validity": {
+    "notBeforeBoottime": "0",
+    "expiresAtBoottime": "0"
+  },
+  "capabilityEvaluatedRecipeSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

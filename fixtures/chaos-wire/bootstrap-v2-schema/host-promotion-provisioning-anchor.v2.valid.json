@@ -1,0 +1,63 @@
+{
+  "schemaVersion": "chaos.host-promotion-provisioning-anchor/v2",
+  "tag": "HostPromotionProvisioningAnchor",
+  "anchorId": "0000000000000000000000000000000000000000000000000000000000000000",
+  "anchorGeneration": 1,
+  "machineIdSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "provisionerKey": {
+    "role": "HostPromotionProvisioner",
+    "keyId": "x",
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "algorithm": "Ed25519"
+  },
+  "provisionerKeyDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+  "ledgerBindings": [
+    {
+      "kind": "Machine",
+      "ledgerId": "host-promotion-machine-enrollment.v2.jsonl",
+      "path": "",
+      "fileIdentity": {
+        "device": "0",
+        "inode": "0",
+        "nodeType": "Regular",
+        "uid": 0,
+        "gid": 0,
+        "mode": "0600",
+        "nlink": 1
+      },
+      "fileIdentitySha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "kind": "Runner",
+      "ledgerId": "host-promotion-runner-enrollment.v2.jsonl",
+      "path": "",
+      "fileIdentity": {
+        "device": "0",
+        "inode": "0",
+        "nodeType": "Regular",
+        "uid": 0,
+        "gid": 0,
+        "mode": "0600",
+        "nlink": 1
+      },
+      "fileIdentitySha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "kind": "HostWitness",
+      "ledgerId": "host-promotion-host-witness-enrollment.v2.jsonl",
+      "path": "",
+      "fileIdentity": {
+        "device": "0",
+        "inode": "0",
+        "nodeType": "Regular",
+        "uid": 0,
+        "gid": 0,
+        "mode": "0600",
+        "nlink": 1
+      },
+      "fileIdentitySha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "hostPromotionProvisioningAnchorSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

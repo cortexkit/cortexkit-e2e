@@ -1,0 +1,137 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.campaign-promotion-intent/v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "tag",
+    "campaignId",
+    "releaseManifestSha256",
+    "runtimeImagePolicySha256",
+    "releaseIdentity",
+    "machineIdSha256",
+    "bootId",
+    "nodeUid",
+    "hostIncarnation",
+    "hostLeaseId",
+    "rootGeneration",
+    "exclusive",
+    "exclusiveHostLeaseSha256",
+    "campaignPromotionIntentSha256"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "chaos.campaign-promotion-intent/v2"
+    },
+    "tag": {
+      "const": "CampaignPromotionIntent"
+    },
+    "campaignId": {
+      "$ref": "#/definitions/CampaignIdV1"
+    },
+    "releaseManifestSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "runtimeImagePolicySha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "releaseIdentity": {
+      "$ref": "#/definitions/ActiveMarkerReleaseIdentityV1"
+    },
+    "machineIdSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "bootId": {
+      "$ref": "#/definitions/NonEmptyText"
+    },
+    "nodeUid": {
+      "$ref": "#/definitions/NonEmptyText"
+    },
+    "hostIncarnation": {
+      "$ref": "#/definitions/NonEmptyText"
+    },
+    "hostLeaseId": {
+      "$ref": "#/definitions/Hex32"
+    },
+    "rootGeneration": {
+      "$ref": "#/definitions/PositiveU53"
+    },
+    "exclusive": {
+      "const": true
+    },
+    "exclusiveHostLeaseSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "campaignPromotionIntentSha256": {
+      "$ref": "#/definitions/Sha256"
+    }
+  },
+  "definitions": {
+    "ActiveMarkerReleaseIdentityV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "runId",
+        "runAttempt",
+        "headSha",
+        "headRef"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+        },
+        "runId": {
+          "$ref": "#/definitions/PositiveU53"
+        },
+        "runAttempt": {
+          "const": 1
+        },
+        "headSha": {
+          "$ref": "#/definitions/GitSha40"
+        },
+        "headRef": {
+          "type": "string",
+          "pattern": "^refs/heads/"
+        }
+      }
+    },
+    "CampaignIdV1": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "GitSha40": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$",
+      "minLength": 40,
+      "maxLength": 40
+    },
+    "Hex32": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "NonEmptyText": {
+      "type": "string",
+      "pattern": "^[^\\u0000]+$",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "PositiveU53": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    }
+  }
+}

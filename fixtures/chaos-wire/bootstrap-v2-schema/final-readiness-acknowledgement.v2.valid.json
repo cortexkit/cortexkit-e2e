@@ -1,0 +1,42 @@
+{
+  "schemaVersion": "chaos.final-readiness-acknowledgement/v2",
+  "tag": "FinalReadinessAcknowledgement",
+  "executor": {
+    "namespace": "x",
+    "podName": "x",
+    "podUid": "x",
+    "serviceAccountName": "x",
+    "canonicalContainerId": "a://0000000000000000000000000000000000000000000000000000000000000000",
+    "rootGeneration": 0
+  },
+  "executorEpochId": "0000000000000000000000000000000000000000000000000000000000000000",
+  "generationKeyFingerprintSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "tokenRequest": {
+    "tokenRequestObservationSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "tokenAudience": "chaos.cortexkit.dev/executor",
+    "tokenPodUid": "x",
+    "tokenExpiresAt": "0000-01-01T00:00:00Z"
+  },
+  "credentialReceiveReleasedSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "secretFreeDeliveryReceiptSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "postReleaseScanResultsSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "releasePosition": {
+    "sourceId": "chaos-admission-authority",
+    "fileId": "0000000000000000000000000000000000000000000000000000000000000000",
+    "executorTerm": 0,
+    "sequence": 0,
+    "offset": 0,
+    "recordSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "readinessState": "Ready",
+  "observedAtBoottime": "0",
+  "finalReadinessAcknowledgementSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "generationKeySignature": {
+    "keyId": "x",
+    "role": "ExecutorGenerationKey",
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "algorithm": "Ed25519",
+    "signatureBase64": ""
+  }
+}

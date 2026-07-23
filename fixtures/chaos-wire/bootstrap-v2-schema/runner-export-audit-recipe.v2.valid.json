@@ -1,0 +1,59 @@
+{
+  "schemaVersion": "chaos.runner-export-audit-recipe/v2",
+  "tag": "RunnerExportAuditRecipe",
+  "transportedRecordSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "runnerSessionReceipt": {
+    "schemaVersion": "chaos.runner-ledger-receipt/v2",
+    "ledgerId": "bootstrap-session.v2.jsonl",
+    "fileIdentity": {
+      "device": "0",
+      "inode": "0",
+      "nodeType": "Regular",
+      "uid": 0,
+      "gid": 0,
+      "mode": "0000",
+      "nlink": 0
+    },
+    "fileObservationBefore": {
+      "stableIdentity": {
+        "device": "0",
+        "inode": "0",
+        "nodeType": "Regular",
+        "uid": 0,
+        "gid": 0,
+        "mode": "0000",
+        "nlink": 0
+      },
+      "size": "0"
+    },
+    "fileObservationAfter": {
+      "stableIdentity": {
+        "device": "0",
+        "inode": "0",
+        "nodeType": "Regular",
+        "uid": 0,
+        "gid": 0,
+        "mode": "0000",
+        "nlink": 0
+      },
+      "size": "0"
+    },
+    "sequence": 0,
+    "startOffset": 0,
+    "endOffset": 0,
+    "framedLength": 0,
+    "previousHeadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "payloadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "frameSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "exportAuditRecipeSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "runnerSignature": {
+    "keyId": "x",
+    "role": "Runner",
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "algorithm": "Ed25519",
+    "signatureBase64": ""
+  }
+}

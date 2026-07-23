@@ -1,0 +1,907 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.tokenrequest-response-observation/v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "tag",
+    "campaign",
+    "verifierAuthority",
+    "challenge",
+    "apiServer",
+    "tokenRequestAuditId",
+    "requestStartedAt",
+    "responseObservedAt",
+    "requestStartedAtBoottime",
+    "responseObservedAtBoottime",
+    "serviceAccount",
+    "method",
+    "path",
+    "requestProjection",
+    "requestProjectionSha256",
+    "responseStatusProjection",
+    "responseStatusProjectionSha256",
+    "validity",
+    "tokenRequestObservationSha256",
+    "verifierSignature"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "chaos.tokenrequest-response-observation/v2"
+    },
+    "tag": {
+      "const": "TokenRequestResponseObservation"
+    },
+    "campaign": {
+      "$ref": "#/definitions/CampaignScopeV2"
+    },
+    "verifierAuthority": {
+      "$ref": "#/definitions/ExecutorAdmissionVerifierStatusPointerV2"
+    },
+    "challenge": {
+      "$ref": "#/definitions/ChallengeBindingV2"
+    },
+    "apiServer": {
+      "$ref": "#/definitions/KubernetesApiServerV2"
+    },
+    "tokenRequestAuditId": {
+      "$ref": "#/definitions/NonEmptyText"
+    },
+    "requestStartedAt": {
+      "$ref": "#/definitions/Rfc3339Utc"
+    },
+    "responseObservedAt": {
+      "$ref": "#/definitions/Rfc3339Utc"
+    },
+    "requestStartedAtBoottime": {
+      "$ref": "#/definitions/BoottimeNs"
+    },
+    "responseObservedAtBoottime": {
+      "$ref": "#/definitions/BoottimeNs"
+    },
+    "serviceAccount": {
+      "$ref": "#/definitions/ServiceAccountIdentityV2"
+    },
+    "method": {
+      "const": "POST"
+    },
+    "path": {
+      "type": "string",
+      "pattern": "^/api/v1/namespaces/[^/]+/serviceaccounts/[^/]+/token$"
+    },
+    "requestProjection": {
+      "$ref": "#/definitions/TokenRequestRequestProjectionBytesV2"
+    },
+    "requestProjectionSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "responseStatusProjection": {
+      "$ref": "#/definitions/TokenRequestStatusProjectionBytesV2"
+    },
+    "responseStatusProjectionSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "validity": {
+      "$ref": "#/definitions/ValidityWindowV2"
+    },
+    "tokenRequestObservationSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "verifierSignature": {
+      "$ref": "#/definitions/ExecutorAdmissionVerifierSignatureV2"
+    }
+  },
+  "definitions": {
+    "AbsolutePath": {
+      "$ref": "#/definitions/CanonicalBase64"
+    },
+    "BoottimeNs": {
+      "$ref": "#/definitions/DecimalU64"
+    },
+    "CampaignScopeV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "campaignId",
+        "activeMarkerDigest",
+        "rosterVersion",
+        "rosterSha256"
+      ],
+      "properties": {
+        "campaignId": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "activeMarkerDigest": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "rosterVersion": {
+          "$ref": "#/definitions/U53"
+        },
+        "rosterSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "CanonicalBase64": {
+      "type": "string",
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+    },
+    "CanonicalBase64_32": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$",
+      "minLength": 44,
+      "maxLength": 44
+    },
+    "ChallengeBindingV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "connectionAttemptId",
+        "bootstrapEpochId",
+        "challengeUniquenessKey",
+        "challengeBase64",
+        "challengeSha256",
+        "accepted"
+      ],
+      "properties": {
+        "connectionAttemptId": {
+          "$ref": "#/definitions/Hex32"
+        },
+        "bootstrapEpochId": {
+          "$ref": "#/definitions/Hex32"
+        },
+        "challengeUniquenessKey": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "challengeBase64": {
+          "$ref": "#/definitions/CanonicalBase64_32"
+        },
+        "challengeSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "accepted": {
+          "$ref": "#/definitions/SessionRunnerCarrierPointerV2"
+        }
+      }
+    },
+    "DecimalU64": {
+      "type": "string",
+      "pattern": "^(?:0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]{1}|1844674407370955161[0-4]|18446744073709551615)$",
+      "minLength": 1,
+      "maxLength": 20
+    },
+    "ExecutableDescriptorObservationV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "path",
+        "openFlags",
+        "resolveFlags",
+        "before",
+        "after",
+        "stableIdentityEqual",
+        "sizePolicy"
+      ],
+      "properties": {
+        "role": {
+          "const": "Executable"
+        },
+        "path": {
+          "$ref": "#/definitions/AbsolutePath"
+        },
+        "openFlags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "O_RDONLY",
+              "O_DIRECTORY",
+              "O_NOFOLLOW",
+              "O_CLOEXEC"
+            ]
+          },
+          "minItems": 0,
+          "maxItems": 4,
+          "uniqueItems": true
+        },
+        "resolveFlags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "RESOLVE_BENEATH",
+              "RESOLVE_NO_SYMLINKS"
+            ]
+          },
+          "minItems": 0,
+          "maxItems": 2,
+          "uniqueItems": true
+        },
+        "before": {
+          "$ref": "#/definitions/FileObservationV2"
+        },
+        "after": {
+          "$ref": "#/definitions/FileObservationV2"
+        },
+        "stableIdentityEqual": {
+          "const": true
+        },
+        "sizePolicy": {
+          "type": "string",
+          "enum": [
+            "MustEqual",
+            "MayChange"
+          ]
+        }
+      }
+    },
+    "ExecutorAdmissionVerifierKeyV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "keyId",
+        "spkiDerBase64",
+        "spkiSha256",
+        "algorithm"
+      ],
+      "properties": {
+        "role": {
+          "const": "ExecutorAdmissionVerifier"
+        },
+        "keyId": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "spkiDerBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "spkiSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "algorithm": {
+          "type": "string",
+          "enum": [
+            "Ed25519",
+            "EcdsaP256Sha256LowS",
+            "RsaPssSha256Salt32"
+          ]
+        }
+      }
+    },
+    "ExecutorAdmissionVerifierSignatureV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "keyId",
+        "role",
+        "spkiDerBase64",
+        "spkiSha256",
+        "algorithm",
+        "signatureBase64"
+      ],
+      "properties": {
+        "keyId": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "role": {
+          "const": "ExecutorAdmissionVerifier"
+        },
+        "spkiDerBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "spkiSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "algorithm": {
+          "type": "string",
+          "enum": [
+            "Ed25519",
+            "EcdsaP256Sha256LowS",
+            "RsaPssSha256Salt32"
+          ]
+        },
+        "signatureBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        }
+      }
+    },
+    "ExecutorAdmissionVerifierStatusPointerV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "subjectRole",
+        "subject",
+        "subjectKey",
+        "enrollment",
+        "status"
+      ],
+      "properties": {
+        "subjectRole": {
+          "const": "ExecutorAdmissionVerifier"
+        },
+        "subject": {
+          "$ref": "#/definitions/ExecutorAdmissionVerifierSubjectV2"
+        },
+        "subjectKey": {
+          "$ref": "#/definitions/ExecutorAdmissionVerifierKeyV2"
+        },
+        "enrollment": {
+          "$ref": "#/definitions/StatusRunnerCarrierPointerV2"
+        },
+        "status": {
+          "$ref": "#/definitions/StatusRunnerCarrierPointerV2"
+        }
+      }
+    },
+    "ExecutorAdmissionVerifierSubjectV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "machineIdSha256",
+        "bootId",
+        "nodeUid",
+        "hostIncarnation",
+        "process"
+      ],
+      "properties": {
+        "role": {
+          "const": "ExecutorAdmissionVerifier"
+        },
+        "machineIdSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "bootId": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "nodeUid": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "hostIncarnation": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "process": {
+          "$ref": "#/definitions/ProcessIdentityV2"
+        }
+      }
+    },
+    "FileObservationV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stableIdentity",
+        "size"
+      ],
+      "properties": {
+        "stableIdentity": {
+          "$ref": "#/definitions/StableFileIdentityV2"
+        },
+        "size": {
+          "$ref": "#/definitions/DecimalU64"
+        }
+      }
+    },
+    "Hex32": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "KubernetesApiServerV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "spkiDerBase64",
+        "spkiSha256",
+        "endpointHost",
+        "endpointPort",
+        "endpointIdentitySha256"
+      ],
+      "properties": {
+        "spkiDerBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "spkiSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "endpointHost": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "endpointPort": {
+          "$ref": "#/definitions/U53"
+        },
+        "endpointIdentitySha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "NamespaceIdentityV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "userNsInode",
+        "mountNsInode",
+        "pidNsInode",
+        "networkNsInode",
+        "ipcNsInode",
+        "utsNsInode",
+        "cgroupNsInode"
+      ],
+      "properties": {
+        "userNsInode": {
+          "$ref": "#/definitions/DecimalU64"
+        },
+        "mountNsInode": {
+          "$ref": "#/definitions/DecimalU64"
+        },
+        "pidNsInode": {
+          "$ref": "#/definitions/DecimalU64"
+        },
+        "networkNsInode": {
+          "$ref": "#/definitions/DecimalU64"
+        },
+        "ipcNsInode": {
+          "$ref": "#/definitions/DecimalU64"
+        },
+        "utsNsInode": {
+          "$ref": "#/definitions/DecimalU64"
+        },
+        "cgroupNsInode": {
+          "$ref": "#/definitions/DecimalU64"
+        }
+      }
+    },
+    "NonEmptyText": {
+      "type": "string",
+      "pattern": "^[^\\u0000]+$",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "OctalMode": {
+      "type": "string",
+      "pattern": "^[0-7]{4}$",
+      "minLength": 4,
+      "maxLength": 4
+    },
+    "ProcessIdentityV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hostPid",
+        "startTicks",
+        "executable",
+        "executableSha256",
+        "cgroupPath",
+        "cgroupId",
+        "namespaces",
+        "uid",
+        "gid"
+      ],
+      "properties": {
+        "hostPid": {
+          "$ref": "#/definitions/U53"
+        },
+        "startTicks": {
+          "$ref": "#/definitions/DecimalU64"
+        },
+        "executable": {
+          "$ref": "#/definitions/ExecutableDescriptorObservationV2"
+        },
+        "executableSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "cgroupPath": {
+          "$ref": "#/definitions/AbsolutePath"
+        },
+        "cgroupId": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "namespaces": {
+          "$ref": "#/definitions/NamespaceIdentityV2"
+        },
+        "uid": {
+          "$ref": "#/definitions/U53"
+        },
+        "gid": {
+          "$ref": "#/definitions/U53"
+        }
+      }
+    },
+    "Rfc3339Utc": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\\.[0-9]{1,9})?Z$"
+    },
+    "ServiceAccountIdentityV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "namespace",
+        "name",
+        "uid",
+        "resourceVersion",
+        "getAuditId"
+      ],
+      "properties": {
+        "namespace": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "name": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "uid": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "resourceVersion": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "getAuditId": {
+          "$ref": "#/definitions/NonEmptyText"
+        }
+      }
+    },
+    "SessionRunnerCarrierPointerV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "carrierSha256",
+        "receipt",
+        "head"
+      ],
+      "properties": {
+        "carrierSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "receipt": {
+          "$ref": "#/definitions/SessionRunnerLedgerReceiptV2"
+        },
+        "head": {
+          "$ref": "#/definitions/SessionRunnerLedgerHeadV2"
+        }
+      }
+    },
+    "SessionRunnerLedgerHeadV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ledgerId",
+        "fileIdentitySha256",
+        "sequence",
+        "endOffset",
+        "headSha256"
+      ],
+      "properties": {
+        "ledgerId": {
+          "const": "bootstrap-session.v2.jsonl"
+        },
+        "fileIdentitySha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "sequence": {
+          "$ref": "#/definitions/U53"
+        },
+        "endOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "headSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "SessionRunnerLedgerReceiptV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "ledgerId",
+        "fileIdentity",
+        "fileObservationBefore",
+        "fileObservationAfter",
+        "sequence",
+        "startOffset",
+        "endOffset",
+        "framedLength",
+        "previousHeadSha256",
+        "payloadSha256",
+        "frameSha256",
+        "headSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.runner-ledger-receipt/v2"
+        },
+        "ledgerId": {
+          "const": "bootstrap-session.v2.jsonl"
+        },
+        "fileIdentity": {
+          "$ref": "#/definitions/StableFileIdentityV2"
+        },
+        "fileObservationBefore": {
+          "$ref": "#/definitions/FileObservationV2"
+        },
+        "fileObservationAfter": {
+          "$ref": "#/definitions/FileObservationV2"
+        },
+        "sequence": {
+          "$ref": "#/definitions/U53"
+        },
+        "startOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "endOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "framedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "previousHeadSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "frameSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "headSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "StableFileIdentityV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "device",
+        "inode",
+        "nodeType",
+        "uid",
+        "gid",
+        "mode",
+        "nlink"
+      ],
+      "properties": {
+        "device": {
+          "$ref": "#/definitions/DecimalU64"
+        },
+        "inode": {
+          "$ref": "#/definitions/DecimalU64"
+        },
+        "nodeType": {
+          "type": "string",
+          "enum": [
+            "Regular",
+            "Directory",
+            "Socket",
+            "ProcFile",
+            "ProcDirectory"
+          ]
+        },
+        "uid": {
+          "$ref": "#/definitions/U53"
+        },
+        "gid": {
+          "$ref": "#/definitions/U53"
+        },
+        "mode": {
+          "$ref": "#/definitions/OctalMode"
+        },
+        "nlink": {
+          "$ref": "#/definitions/U53"
+        }
+      }
+    },
+    "StatusRunnerCarrierPointerV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "carrierSha256",
+        "receipt",
+        "head"
+      ],
+      "properties": {
+        "carrierSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "receipt": {
+          "$ref": "#/definitions/StatusRunnerLedgerReceiptV2"
+        },
+        "head": {
+          "$ref": "#/definitions/StatusRunnerLedgerHeadV2"
+        }
+      }
+    },
+    "StatusRunnerLedgerHeadV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ledgerId",
+        "fileIdentitySha256",
+        "sequence",
+        "endOffset",
+        "headSha256"
+      ],
+      "properties": {
+        "ledgerId": {
+          "const": "bootstrap-status.v2.jsonl"
+        },
+        "fileIdentitySha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "sequence": {
+          "$ref": "#/definitions/U53"
+        },
+        "endOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "headSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "StatusRunnerLedgerReceiptV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "ledgerId",
+        "fileIdentity",
+        "fileObservationBefore",
+        "fileObservationAfter",
+        "sequence",
+        "startOffset",
+        "endOffset",
+        "framedLength",
+        "previousHeadSha256",
+        "payloadSha256",
+        "frameSha256",
+        "headSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.runner-ledger-receipt/v2"
+        },
+        "ledgerId": {
+          "const": "bootstrap-status.v2.jsonl"
+        },
+        "fileIdentity": {
+          "$ref": "#/definitions/StableFileIdentityV2"
+        },
+        "fileObservationBefore": {
+          "$ref": "#/definitions/FileObservationV2"
+        },
+        "fileObservationAfter": {
+          "$ref": "#/definitions/FileObservationV2"
+        },
+        "sequence": {
+          "$ref": "#/definitions/U53"
+        },
+        "startOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "endOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "framedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "previousHeadSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "frameSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "headSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "TokenRequestRequestProjectionBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.kubernetes-tokenrequest-request-projection/v2"
+        },
+        "encoding": {
+          "type": "string",
+          "enum": [
+            "CanonicalJson",
+            "CanonicalYaml",
+            "ExactSourceJson",
+            "ExactSourceYaml"
+          ]
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "TokenRequestStatusProjectionBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.kubernetes-tokenrequest-status-projection/v2"
+        },
+        "encoding": {
+          "type": "string",
+          "enum": [
+            "CanonicalJson",
+            "CanonicalYaml",
+            "ExactSourceJson",
+            "ExactSourceYaml"
+          ]
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "U53": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "ValidityWindowV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "notBeforeBoottime",
+        "expiresAtBoottime"
+      ],
+      "properties": {
+        "notBeforeBoottime": {
+          "$ref": "#/definitions/BoottimeNs"
+        },
+        "expiresAtBoottime": {
+          "$ref": "#/definitions/BoottimeNs"
+        }
+      }
+    }
+  }
+}

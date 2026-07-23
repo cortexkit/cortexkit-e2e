@@ -1,0 +1,73 @@
+{
+  "schemaVersion": "chaos.exclusive-host-promotion-lease/v2",
+  "tag": "ExclusiveHostPromotionLease",
+  "leaseId": "0000000000000000000000000000000000000000000000000000000000000000",
+  "machineIdSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "bootId": "x",
+  "nodeUid": "x",
+  "hostIncarnation": "x",
+  "rootGeneration": 1,
+  "holder": {
+    "role": "AdmissionAuthority",
+    "machineIdSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "bootId": "x",
+    "nodeUid": "x",
+    "hostIncarnation": "x",
+    "process": {
+      "hostPid": 0,
+      "startTicks": "0",
+      "executable": {
+        "role": "Executable",
+        "path": "",
+        "openFlags": [],
+        "resolveFlags": [],
+        "before": {
+          "stableIdentity": {
+            "device": "0",
+            "inode": "0",
+            "nodeType": "Regular",
+            "uid": 0,
+            "gid": 0,
+            "mode": "0000",
+            "nlink": 0
+          },
+          "size": "0"
+        },
+        "after": {
+          "stableIdentity": {
+            "device": "0",
+            "inode": "0",
+            "nodeType": "Regular",
+            "uid": 0,
+            "gid": 0,
+            "mode": "0000",
+            "nlink": 0
+          },
+          "size": "0"
+        },
+        "stableIdentityEqual": true,
+        "sizePolicy": "MustEqual"
+      },
+      "executableSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "cgroupPath": "",
+      "cgroupId": "x",
+      "namespaces": {
+        "userNsInode": "0",
+        "mountNsInode": "0",
+        "pidNsInode": "0",
+        "networkNsInode": "0",
+        "ipcNsInode": "0",
+        "utsNsInode": "0",
+        "cgroupNsInode": "0"
+      },
+      "uid": 0,
+      "gid": 0
+    }
+  },
+  "validity": {
+    "notBeforeBoottime": "0",
+    "expiresAtBoottime": "0"
+  },
+  "exclusive": true,
+  "hostLeaseSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

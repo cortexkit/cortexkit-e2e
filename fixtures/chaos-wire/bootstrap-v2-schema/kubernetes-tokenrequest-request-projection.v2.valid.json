@@ -1,0 +1,16 @@
+{
+  "apiVersion": "authentication.k8s.io/v1",
+  "kind": "TokenRequest",
+  "spec": {
+    "audiences": [
+      "chaos.cortexkit.dev/executor"
+    ],
+    "expirationSeconds": 600,
+    "boundObjectRef": {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "name": "x",
+      "uid": "x"
+    }
+  }
+}

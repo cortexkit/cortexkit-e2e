@@ -1,0 +1,23 @@
+{
+  "schemaVersion": "chaos.oci-seccomp-profile/v2",
+  "tag": "OciSeccompProfile",
+  "profileRole": "Executor",
+  "architecture": "SCMP_ARCH_X86_64",
+  "defaultAction": "SCMP_ACT_ERRNO",
+  "defaultErrnoRet": 1,
+  "sourceProfileSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "syscallGroupCount": 1,
+  "syscallGroups": [
+    {
+      "groupId": "kill-process",
+      "action": "SCMP_ACT_KILL_PROCESS",
+      "errnoRet": null,
+      "syscalls": [
+        "a"
+      ]
+    }
+  ],
+  "policyValidationStatus": "PendingReviewedSeccompPolicy",
+  "semanticAuthority": false,
+  "ociSeccompProfileSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

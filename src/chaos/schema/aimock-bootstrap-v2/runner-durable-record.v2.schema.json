@@ -1,0 +1,1022 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.runner-durable-record/v2",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "receipt",
+        "resultingHead",
+        "recordSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.runner-durable-record/v2"
+        },
+        "recordKind": {
+          "const": "ChallengeAccepted"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/ChallengeAcceptedRunnerSignedRecipeBytesV2"
+        },
+        "receipt": {
+          "$ref": "#/definitions/SessionRunnerLedgerReceiptV2"
+        },
+        "resultingHead": {
+          "$ref": "#/definitions/SessionRunnerLedgerHeadV2"
+        },
+        "recordSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "receipt",
+        "resultingHead",
+        "recordSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.runner-durable-record/v2"
+        },
+        "recordKind": {
+          "const": "ChallengeRefused"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/ChallengeRefusedRunnerSignedRecipeBytesV2"
+        },
+        "receipt": {
+          "$ref": "#/definitions/SessionRunnerLedgerReceiptV2"
+        },
+        "resultingHead": {
+          "$ref": "#/definitions/SessionRunnerLedgerHeadV2"
+        },
+        "recordSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "receipt",
+        "resultingHead",
+        "recordSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.runner-durable-record/v2"
+        },
+        "recordKind": {
+          "const": "RosterGenesis"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/RosterGenesisRunnerSignedRecipeBytesV2"
+        },
+        "receipt": {
+          "$ref": "#/definitions/RosterRunnerLedgerReceiptV2"
+        },
+        "resultingHead": {
+          "$ref": "#/definitions/RosterRunnerLedgerHeadV2"
+        },
+        "recordSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "receipt",
+        "resultingHead",
+        "recordSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.runner-durable-record/v2"
+        },
+        "recordKind": {
+          "const": "RosterRotation"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/RosterRotationRunnerSignedRecipeBytesV2"
+        },
+        "receipt": {
+          "$ref": "#/definitions/RosterRunnerLedgerReceiptV2"
+        },
+        "resultingHead": {
+          "$ref": "#/definitions/RosterRunnerLedgerHeadV2"
+        },
+        "recordSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "receipt",
+        "resultingHead",
+        "recordSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.runner-durable-record/v2"
+        },
+        "recordKind": {
+          "const": "RunnerEnrollment"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/RunnerEnrollmentRunnerSignedRecipeBytesV2"
+        },
+        "receipt": {
+          "$ref": "#/definitions/StatusRunnerLedgerReceiptV2"
+        },
+        "resultingHead": {
+          "$ref": "#/definitions/StatusRunnerLedgerHeadV2"
+        },
+        "recordSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "receipt",
+        "resultingHead",
+        "recordSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.runner-durable-record/v2"
+        },
+        "recordKind": {
+          "const": "HostWitnessEnrollment"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/HostWitnessEnrollmentRunnerSignedRecipeBytesV2"
+        },
+        "receipt": {
+          "$ref": "#/definitions/StatusRunnerLedgerReceiptV2"
+        },
+        "resultingHead": {
+          "$ref": "#/definitions/StatusRunnerLedgerHeadV2"
+        },
+        "recordSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "receipt",
+        "resultingHead",
+        "recordSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.runner-durable-record/v2"
+        },
+        "recordKind": {
+          "const": "VerifierEnrollment"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/VerifierEnrollmentRunnerSignedRecipeBytesV2"
+        },
+        "receipt": {
+          "$ref": "#/definitions/StatusRunnerLedgerReceiptV2"
+        },
+        "resultingHead": {
+          "$ref": "#/definitions/StatusRunnerLedgerHeadV2"
+        },
+        "recordSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "receipt",
+        "resultingHead",
+        "recordSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.runner-durable-record/v2"
+        },
+        "recordKind": {
+          "const": "TrustStatus"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/TrustStatusRunnerSignedRecipeBytesV2"
+        },
+        "receipt": {
+          "$ref": "#/definitions/StatusRunnerLedgerReceiptV2"
+        },
+        "resultingHead": {
+          "$ref": "#/definitions/StatusRunnerLedgerHeadV2"
+        },
+        "recordSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "receipt",
+        "resultingHead",
+        "recordSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.runner-durable-record/v2"
+        },
+        "recordKind": {
+          "const": "ExportAudit"
+        },
+        "signedRecipe": {
+          "$ref": "#/definitions/ExportAuditRunnerSignedRecipeBytesV2"
+        },
+        "receipt": {
+          "$ref": "#/definitions/ExportAuditRunnerLedgerReceiptV2"
+        },
+        "resultingHead": {
+          "$ref": "#/definitions/ExportAuditRunnerLedgerHeadV2"
+        },
+        "recordSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    }
+  ],
+  "definitions": {
+    "CanonicalBase64": {
+      "type": "string",
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+    },
+    "ChallengeAcceptedRunnerSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.bootstrap-challenge-acceptance-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "ChallengeRefusedRunnerSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.bootstrap-challenge-refusal-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "DecimalU64": {
+      "type": "string",
+      "pattern": "^(?:0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]{1}|1844674407370955161[0-4]|18446744073709551615)$",
+      "minLength": 1,
+      "maxLength": 20
+    },
+    "ExportAuditRunnerLedgerHeadV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ledgerId",
+        "fileIdentitySha256",
+        "sequence",
+        "endOffset",
+        "headSha256"
+      ],
+      "properties": {
+        "ledgerId": {
+          "const": "bootstrap-export-audit.v2.jsonl"
+        },
+        "fileIdentitySha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "sequence": {
+          "$ref": "#/definitions/U53"
+        },
+        "endOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "headSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "ExportAuditRunnerLedgerReceiptV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "ledgerId",
+        "fileIdentity",
+        "fileObservationBefore",
+        "fileObservationAfter",
+        "sequence",
+        "startOffset",
+        "endOffset",
+        "framedLength",
+        "previousHeadSha256",
+        "payloadSha256",
+        "frameSha256",
+        "headSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.runner-ledger-receipt/v2"
+        },
+        "ledgerId": {
+          "const": "bootstrap-export-audit.v2.jsonl"
+        },
+        "fileIdentity": {
+          "$ref": "#/definitions/StableFileIdentityV2"
+        },
+        "fileObservationBefore": {
+          "$ref": "#/definitions/FileObservationV2"
+        },
+        "fileObservationAfter": {
+          "$ref": "#/definitions/FileObservationV2"
+        },
+        "sequence": {
+          "$ref": "#/definitions/U53"
+        },
+        "startOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "endOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "framedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "previousHeadSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "frameSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "headSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "ExportAuditRunnerSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.runner-export-audit-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "FileObservationV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stableIdentity",
+        "size"
+      ],
+      "properties": {
+        "stableIdentity": {
+          "$ref": "#/definitions/StableFileIdentityV2"
+        },
+        "size": {
+          "$ref": "#/definitions/DecimalU64"
+        }
+      }
+    },
+    "HostWitnessEnrollmentRunnerSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.bootstrap-host-witness-enrollment-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "OctalMode": {
+      "type": "string",
+      "pattern": "^[0-7]{4}$",
+      "minLength": 4,
+      "maxLength": 4
+    },
+    "RosterGenesisRunnerSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.bootstrap-trust-roster-genesis-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "RosterRotationRunnerSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.bootstrap-trust-roster-rotation-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "RosterRunnerLedgerHeadV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ledgerId",
+        "fileIdentitySha256",
+        "sequence",
+        "endOffset",
+        "headSha256"
+      ],
+      "properties": {
+        "ledgerId": {
+          "const": "bootstrap-roster.v2.jsonl"
+        },
+        "fileIdentitySha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "sequence": {
+          "$ref": "#/definitions/U53"
+        },
+        "endOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "headSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "RosterRunnerLedgerReceiptV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "ledgerId",
+        "fileIdentity",
+        "fileObservationBefore",
+        "fileObservationAfter",
+        "sequence",
+        "startOffset",
+        "endOffset",
+        "framedLength",
+        "previousHeadSha256",
+        "payloadSha256",
+        "frameSha256",
+        "headSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.runner-ledger-receipt/v2"
+        },
+        "ledgerId": {
+          "const": "bootstrap-roster.v2.jsonl"
+        },
+        "fileIdentity": {
+          "$ref": "#/definitions/StableFileIdentityV2"
+        },
+        "fileObservationBefore": {
+          "$ref": "#/definitions/FileObservationV2"
+        },
+        "fileObservationAfter": {
+          "$ref": "#/definitions/FileObservationV2"
+        },
+        "sequence": {
+          "$ref": "#/definitions/U53"
+        },
+        "startOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "endOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "framedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "previousHeadSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "frameSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "headSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "RunnerEnrollmentRunnerSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.bootstrap-runner-enrollment-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "SessionRunnerLedgerHeadV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ledgerId",
+        "fileIdentitySha256",
+        "sequence",
+        "endOffset",
+        "headSha256"
+      ],
+      "properties": {
+        "ledgerId": {
+          "const": "bootstrap-session.v2.jsonl"
+        },
+        "fileIdentitySha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "sequence": {
+          "$ref": "#/definitions/U53"
+        },
+        "endOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "headSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "SessionRunnerLedgerReceiptV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "ledgerId",
+        "fileIdentity",
+        "fileObservationBefore",
+        "fileObservationAfter",
+        "sequence",
+        "startOffset",
+        "endOffset",
+        "framedLength",
+        "previousHeadSha256",
+        "payloadSha256",
+        "frameSha256",
+        "headSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.runner-ledger-receipt/v2"
+        },
+        "ledgerId": {
+          "const": "bootstrap-session.v2.jsonl"
+        },
+        "fileIdentity": {
+          "$ref": "#/definitions/StableFileIdentityV2"
+        },
+        "fileObservationBefore": {
+          "$ref": "#/definitions/FileObservationV2"
+        },
+        "fileObservationAfter": {
+          "$ref": "#/definitions/FileObservationV2"
+        },
+        "sequence": {
+          "$ref": "#/definitions/U53"
+        },
+        "startOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "endOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "framedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "previousHeadSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "frameSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "headSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "StableFileIdentityV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "device",
+        "inode",
+        "nodeType",
+        "uid",
+        "gid",
+        "mode",
+        "nlink"
+      ],
+      "properties": {
+        "device": {
+          "$ref": "#/definitions/DecimalU64"
+        },
+        "inode": {
+          "$ref": "#/definitions/DecimalU64"
+        },
+        "nodeType": {
+          "type": "string",
+          "enum": [
+            "Regular",
+            "Directory",
+            "Socket",
+            "ProcFile",
+            "ProcDirectory"
+          ]
+        },
+        "uid": {
+          "$ref": "#/definitions/U53"
+        },
+        "gid": {
+          "$ref": "#/definitions/U53"
+        },
+        "mode": {
+          "$ref": "#/definitions/OctalMode"
+        },
+        "nlink": {
+          "$ref": "#/definitions/U53"
+        }
+      }
+    },
+    "StatusRunnerLedgerHeadV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ledgerId",
+        "fileIdentitySha256",
+        "sequence",
+        "endOffset",
+        "headSha256"
+      ],
+      "properties": {
+        "ledgerId": {
+          "const": "bootstrap-status.v2.jsonl"
+        },
+        "fileIdentitySha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "sequence": {
+          "$ref": "#/definitions/U53"
+        },
+        "endOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "headSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "StatusRunnerLedgerReceiptV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "ledgerId",
+        "fileIdentity",
+        "fileObservationBefore",
+        "fileObservationAfter",
+        "sequence",
+        "startOffset",
+        "endOffset",
+        "framedLength",
+        "previousHeadSha256",
+        "payloadSha256",
+        "frameSha256",
+        "headSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.runner-ledger-receipt/v2"
+        },
+        "ledgerId": {
+          "const": "bootstrap-status.v2.jsonl"
+        },
+        "fileIdentity": {
+          "$ref": "#/definitions/StableFileIdentityV2"
+        },
+        "fileObservationBefore": {
+          "$ref": "#/definitions/FileObservationV2"
+        },
+        "fileObservationAfter": {
+          "$ref": "#/definitions/FileObservationV2"
+        },
+        "sequence": {
+          "$ref": "#/definitions/U53"
+        },
+        "startOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "endOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "framedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "previousHeadSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "frameSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "headSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "TrustStatusRunnerSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.bootstrap-trust-status-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "U53": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "VerifierEnrollmentRunnerSignedRecipeBytesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "schemaId": {
+          "const": "chaos.bootstrap-executor-admission-verifier-enrollment-recipe/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "bytesBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "byteLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "sha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    }
+  }
+}

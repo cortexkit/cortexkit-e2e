@@ -1,0 +1,141 @@
+{
+  "schemaVersion": "chaos.campaign-manifest-set/v2",
+  "tag": "CampaignManifestSet",
+  "activeMarkerDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+  "campaignPromotionIntentSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "campaignProvenancePayloadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "projections": [
+    {
+      "memberKind": "ActiveCampaignMarker",
+      "encoding": "ExactSourceJson",
+      "schemaId": "chaos.active-campaign-marker/v1",
+      "byteLength": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "source": "LocalFixedMarker"
+    },
+    {
+      "memberKind": "CampaignProvenanceAdmission",
+      "encoding": "ExactSourceJson",
+      "schemaId": "chaos.campaign-provenance-admission/v1",
+      "byteLength": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "source": "RunnerExactBytes"
+    },
+    {
+      "memberKind": "ReleaseManifest",
+      "encoding": "ExactSourceJson",
+      "schemaId": "chaos.release-manifest/v1",
+      "byteLength": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "source": "RunnerExactBytes"
+    },
+    {
+      "memberKind": "RuntimeImagePolicy",
+      "encoding": "ExactSourceJson",
+      "schemaId": "chaos.runtime-image-policy/v1",
+      "byteLength": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "source": "RunnerExactBytes"
+    },
+    {
+      "memberKind": "SourceLock",
+      "encoding": "ExactSourceJson",
+      "schemaId": "chaos.source-lock/v1",
+      "byteLength": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "source": "RunnerExactBytes"
+    },
+    {
+      "memberKind": "CheckoutRecordSet",
+      "encoding": "ExactSourceJson",
+      "schemaId": "chaos.checkout-record/v1",
+      "byteLength": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "source": "RunnerExactBytes"
+    },
+    {
+      "memberKind": "ReviewedBrocaProvenance",
+      "encoding": "CanonicalYaml",
+      "schemaId": "chaos.reviewed-dependency-provenance/v1",
+      "byteLength": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "source": "RunnerExactBytes"
+    },
+    {
+      "memberKind": "ArtifactManifest",
+      "encoding": "ExactSourceJson",
+      "schemaId": "chaos.artifact-manifest/v1",
+      "byteLength": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "source": "RunnerExactBytes"
+    },
+    {
+      "memberKind": "CapabilityManifest",
+      "encoding": "ExactSourceYaml",
+      "schemaId": "chaos.capability-manifest/v1",
+      "byteLength": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "source": "RunnerExactBytes"
+    },
+    {
+      "memberKind": "ScenarioCatalog",
+      "encoding": "ExactSourceJson",
+      "schemaId": "chaos.scenario-catalog/v1",
+      "byteLength": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "source": "RunnerExactBytes"
+    },
+    {
+      "memberKind": "WorkloadCatalog",
+      "encoding": "ExactSourceJson",
+      "schemaId": "chaos.workload-catalog/v1",
+      "byteLength": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "source": "RunnerExactBytes"
+    },
+    {
+      "memberKind": "HostWitnessManifest",
+      "encoding": "CanonicalJson",
+      "schemaId": "chaos.host-witness-manifest/v2",
+      "byteLength": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "source": "RunnerExactBytes"
+    },
+    {
+      "memberKind": "SelectedValues",
+      "encoding": "ExactSourceYaml",
+      "schemaId": null,
+      "byteLength": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "source": "RunnerExactBytes"
+    },
+    {
+      "memberKind": "NetworkCompilerInput",
+      "encoding": "ExactSourceJson",
+      "schemaId": "chaos.network-compiler-input/v1",
+      "byteLength": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "source": "RunnerExactBytes"
+    },
+    {
+      "memberKind": "NetworkAllowlist",
+      "encoding": "ExactSourceJson",
+      "schemaId": "chaos.network-allowlist/v1",
+      "byteLength": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "source": "RunnerExactBytes"
+    },
+    {
+      "memberKind": "NetworkForbidden",
+      "encoding": "ExactSourceJson",
+      "schemaId": "chaos.network-forbidden/v1",
+      "byteLength": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "source": "RunnerExactBytes"
+    }
+  ],
+  "projectionCount": 16,
+  "transmittedMemberCount": 15,
+  "manifestMemberVectorSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "campaignManifestSetSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

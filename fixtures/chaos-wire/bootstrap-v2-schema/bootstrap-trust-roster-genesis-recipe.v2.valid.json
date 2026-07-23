@@ -1,0 +1,47 @@
+{
+  "schemaVersion": "chaos.bootstrap-trust-roster-genesis-recipe/v2",
+  "tag": "BootstrapTrustRosterGenesisRecipe",
+  "activeMarkerDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+  "rosterVersion": 1,
+  "campaignCa": {
+    "role": "CampaignCa",
+    "keyId": "x",
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "algorithm": "Ed25519"
+  },
+  "admissionSigner": {
+    "role": "AdmissionSigner",
+    "keyId": "x",
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "algorithm": "Ed25519"
+  },
+  "policy": "CampaignControlRootsTwoOfTwoPlusNewMarkerCeremony/v2",
+  "observedPriorRosterReceipt": null,
+  "observedPriorRosterHead": {
+    "ledgerId": "bootstrap-roster.v2.jsonl",
+    "fileIdentitySha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "sequence": 0,
+    "endOffset": 0,
+    "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "rosterSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "rosterGenesisRecipeSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "campaignCaSignature": {
+    "keyId": "x",
+    "role": "CampaignCa",
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "algorithm": "Ed25519",
+    "signatureBase64": ""
+  },
+  "admissionSignerSignature": {
+    "keyId": "x",
+    "role": "AdmissionSigner",
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "algorithm": "Ed25519",
+    "signatureBase64": ""
+  }
+}

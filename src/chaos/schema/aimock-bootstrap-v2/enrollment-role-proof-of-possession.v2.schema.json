@@ -1,0 +1,460 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.enrollment-role-proof-of-possession/v2",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "subjectRole",
+        "subjectKey",
+        "enrollmentId",
+        "enrollmentEpoch",
+        "admissionChallengeBase64",
+        "challengeAuthorityHead",
+        "fenceRecordSha256",
+        "observedAtBoottime",
+        "roleProofOfPossessionSha256",
+        "subjectSignature"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.enrollment-role-proof-of-possession/v2"
+        },
+        "tag": {
+          "const": "EnrollmentRoleProofOfPossession"
+        },
+        "subjectRole": {
+          "const": "Runner"
+        },
+        "subjectKey": {
+          "$ref": "#/definitions/RunnerKeyV2"
+        },
+        "enrollmentId": {
+          "$ref": "#/definitions/Hex32"
+        },
+        "enrollmentEpoch": {
+          "$ref": "#/definitions/U53"
+        },
+        "admissionChallengeBase64": {
+          "$ref": "#/definitions/CanonicalBase64_32"
+        },
+        "challengeAuthorityHead": {
+          "$ref": "#/definitions/AdmissionAuthorityHeadV2"
+        },
+        "fenceRecordSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "observedAtBoottime": {
+          "$ref": "#/definitions/BoottimeNs"
+        },
+        "roleProofOfPossessionSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "subjectSignature": {
+          "$ref": "#/definitions/RunnerSignatureV2"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "subjectRole",
+        "subjectKey",
+        "enrollmentId",
+        "enrollmentEpoch",
+        "admissionChallengeBase64",
+        "challengeAuthorityHead",
+        "fenceRecordSha256",
+        "observedAtBoottime",
+        "roleProofOfPossessionSha256",
+        "subjectSignature"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.enrollment-role-proof-of-possession/v2"
+        },
+        "tag": {
+          "const": "EnrollmentRoleProofOfPossession"
+        },
+        "subjectRole": {
+          "const": "HostWitness"
+        },
+        "subjectKey": {
+          "$ref": "#/definitions/HostWitnessKeyV2"
+        },
+        "enrollmentId": {
+          "$ref": "#/definitions/Hex32"
+        },
+        "enrollmentEpoch": {
+          "$ref": "#/definitions/U53"
+        },
+        "admissionChallengeBase64": {
+          "$ref": "#/definitions/CanonicalBase64_32"
+        },
+        "challengeAuthorityHead": {
+          "$ref": "#/definitions/AdmissionAuthorityHeadV2"
+        },
+        "fenceRecordSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "observedAtBoottime": {
+          "$ref": "#/definitions/BoottimeNs"
+        },
+        "roleProofOfPossessionSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "subjectSignature": {
+          "$ref": "#/definitions/HostWitnessSignatureV2"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "subjectRole",
+        "subjectKey",
+        "enrollmentId",
+        "enrollmentEpoch",
+        "admissionChallengeBase64",
+        "challengeAuthorityHead",
+        "fenceRecordSha256",
+        "observedAtBoottime",
+        "roleProofOfPossessionSha256",
+        "subjectSignature"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.enrollment-role-proof-of-possession/v2"
+        },
+        "tag": {
+          "const": "EnrollmentRoleProofOfPossession"
+        },
+        "subjectRole": {
+          "const": "ExecutorAdmissionVerifier"
+        },
+        "subjectKey": {
+          "$ref": "#/definitions/ExecutorAdmissionVerifierKeyV2"
+        },
+        "enrollmentId": {
+          "$ref": "#/definitions/Hex32"
+        },
+        "enrollmentEpoch": {
+          "$ref": "#/definitions/U53"
+        },
+        "admissionChallengeBase64": {
+          "$ref": "#/definitions/CanonicalBase64_32"
+        },
+        "challengeAuthorityHead": {
+          "$ref": "#/definitions/AdmissionAuthorityHeadV2"
+        },
+        "fenceRecordSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "observedAtBoottime": {
+          "$ref": "#/definitions/BoottimeNs"
+        },
+        "roleProofOfPossessionSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "subjectSignature": {
+          "$ref": "#/definitions/ExecutorAdmissionVerifierSignatureV2"
+        }
+      }
+    }
+  ],
+  "definitions": {
+    "AdmissionAuthorityHeadV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourceId",
+        "fileId",
+        "executorTerm",
+        "sequence",
+        "endOffset",
+        "headSha256"
+      ],
+      "properties": {
+        "sourceId": {
+          "const": "chaos-admission-authority"
+        },
+        "fileId": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "executorTerm": {
+          "$ref": "#/definitions/U53"
+        },
+        "sequence": {
+          "$ref": "#/definitions/U53"
+        },
+        "endOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "headSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "BoottimeNs": {
+      "$ref": "#/definitions/DecimalU64"
+    },
+    "CanonicalBase64": {
+      "type": "string",
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+    },
+    "CanonicalBase64_32": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$",
+      "minLength": 44,
+      "maxLength": 44
+    },
+    "DecimalU64": {
+      "type": "string",
+      "pattern": "^(?:0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]{1}|1844674407370955161[0-4]|18446744073709551615)$",
+      "minLength": 1,
+      "maxLength": 20
+    },
+    "ExecutorAdmissionVerifierKeyV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "keyId",
+        "spkiDerBase64",
+        "spkiSha256",
+        "algorithm"
+      ],
+      "properties": {
+        "role": {
+          "const": "ExecutorAdmissionVerifier"
+        },
+        "keyId": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "spkiDerBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "spkiSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "algorithm": {
+          "type": "string",
+          "enum": [
+            "Ed25519",
+            "EcdsaP256Sha256LowS",
+            "RsaPssSha256Salt32"
+          ]
+        }
+      }
+    },
+    "ExecutorAdmissionVerifierSignatureV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "keyId",
+        "role",
+        "spkiDerBase64",
+        "spkiSha256",
+        "algorithm",
+        "signatureBase64"
+      ],
+      "properties": {
+        "keyId": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "role": {
+          "const": "ExecutorAdmissionVerifier"
+        },
+        "spkiDerBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "spkiSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "algorithm": {
+          "type": "string",
+          "enum": [
+            "Ed25519",
+            "EcdsaP256Sha256LowS",
+            "RsaPssSha256Salt32"
+          ]
+        },
+        "signatureBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        }
+      }
+    },
+    "Hex32": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "HostWitnessKeyV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "keyId",
+        "spkiDerBase64",
+        "spkiSha256",
+        "algorithm"
+      ],
+      "properties": {
+        "role": {
+          "const": "HostWitness"
+        },
+        "keyId": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "spkiDerBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "spkiSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "algorithm": {
+          "type": "string",
+          "enum": [
+            "Ed25519",
+            "EcdsaP256Sha256LowS",
+            "RsaPssSha256Salt32"
+          ]
+        }
+      }
+    },
+    "HostWitnessSignatureV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "keyId",
+        "role",
+        "spkiDerBase64",
+        "spkiSha256",
+        "algorithm",
+        "signatureBase64"
+      ],
+      "properties": {
+        "keyId": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "role": {
+          "const": "HostWitness"
+        },
+        "spkiDerBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "spkiSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "algorithm": {
+          "type": "string",
+          "enum": [
+            "Ed25519",
+            "EcdsaP256Sha256LowS",
+            "RsaPssSha256Salt32"
+          ]
+        },
+        "signatureBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        }
+      }
+    },
+    "NonEmptyText": {
+      "type": "string",
+      "pattern": "^[^\\u0000]+$",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "RunnerKeyV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "keyId",
+        "spkiDerBase64",
+        "spkiSha256",
+        "algorithm"
+      ],
+      "properties": {
+        "role": {
+          "const": "Runner"
+        },
+        "keyId": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "spkiDerBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "spkiSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "algorithm": {
+          "type": "string",
+          "enum": [
+            "Ed25519",
+            "EcdsaP256Sha256LowS",
+            "RsaPssSha256Salt32"
+          ]
+        }
+      }
+    },
+    "RunnerSignatureV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "keyId",
+        "role",
+        "spkiDerBase64",
+        "spkiSha256",
+        "algorithm",
+        "signatureBase64"
+      ],
+      "properties": {
+        "keyId": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "role": {
+          "const": "Runner"
+        },
+        "spkiDerBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "spkiSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "algorithm": {
+          "type": "string",
+          "enum": [
+            "Ed25519",
+            "EcdsaP256Sha256LowS",
+            "RsaPssSha256Salt32"
+          ]
+        },
+        "signatureBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        }
+      }
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "U53": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  }
+}

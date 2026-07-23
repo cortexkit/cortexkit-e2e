@@ -1,0 +1,155 @@
+{
+  "schemaVersion": "chaos.long-lived-host-witness-enrollment-recipe/v2",
+  "tag": "LongLivedHostWitnessEnrollmentRecipe",
+  "kind": "HostWitness",
+  "provisioningAnchorId": "0000000000000000000000000000000000000000000000000000000000000000",
+  "provisioningAnchorGeneration": 1,
+  "provisioningAnchorSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "provisionerKeyDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+  "machineIdSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "bootId": "x",
+  "nodeUid": "x",
+  "hostIncarnation": "x",
+  "enrollmentId": "0000000000000000000000000000000000000000000000000000000000000000",
+  "enrollmentEpoch": 1,
+  "subject": {
+    "role": "HostWitness",
+    "machineIdSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "bootId": "x",
+    "nodeUid": "x",
+    "hostIncarnation": "x",
+    "process": {
+      "hostPid": 0,
+      "startTicks": "0",
+      "executable": {
+        "role": "Executable",
+        "path": "",
+        "openFlags": [],
+        "resolveFlags": [],
+        "before": {
+          "stableIdentity": {
+            "device": "0",
+            "inode": "0",
+            "nodeType": "Regular",
+            "uid": 0,
+            "gid": 0,
+            "mode": "0000",
+            "nlink": 0
+          },
+          "size": "0"
+        },
+        "after": {
+          "stableIdentity": {
+            "device": "0",
+            "inode": "0",
+            "nodeType": "Regular",
+            "uid": 0,
+            "gid": 0,
+            "mode": "0000",
+            "nlink": 0
+          },
+          "size": "0"
+        },
+        "stableIdentityEqual": true,
+        "sizePolicy": "MustEqual"
+      },
+      "executableSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "cgroupPath": "",
+      "cgroupId": "x",
+      "namespaces": {
+        "userNsInode": "0",
+        "mountNsInode": "0",
+        "pidNsInode": "0",
+        "networkNsInode": "0",
+        "ipcNsInode": "0",
+        "utsNsInode": "0",
+        "cgroupNsInode": "0"
+      },
+      "uid": 0,
+      "gid": 0
+    }
+  },
+  "subjectKey": {
+    "role": "HostWitness",
+    "keyId": "x",
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "algorithm": "Ed25519"
+  },
+  "subjectPopChallengeBase64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+  "subjectPopChallengeSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "validity": {
+    "notBeforeBoottime": "0",
+    "expiresAtBoottime": "0"
+  },
+  "observedPriorLedgerReceipt": {
+    "schemaVersion": "chaos.host-promotion-ledger-receipt/v2",
+    "ledgerId": "host-promotion-host-witness-enrollment.v2.jsonl",
+    "fileIdentity": {
+      "device": "0",
+      "inode": "0",
+      "nodeType": "Regular",
+      "uid": 0,
+      "gid": 0,
+      "mode": "0600",
+      "nlink": 1
+    },
+    "fileObservationBefore": {
+      "stableIdentity": {
+        "device": "0",
+        "inode": "0",
+        "nodeType": "Regular",
+        "uid": 0,
+        "gid": 0,
+        "mode": "0000",
+        "nlink": 0
+      },
+      "size": "0"
+    },
+    "fileObservationAfter": {
+      "stableIdentity": {
+        "device": "0",
+        "inode": "0",
+        "nodeType": "Regular",
+        "uid": 0,
+        "gid": 0,
+        "mode": "0000",
+        "nlink": 0
+      },
+      "size": "0"
+    },
+    "sequence": 1,
+    "startOffset": 0,
+    "endOffset": 0,
+    "framedLength": 0,
+    "previousHeadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "payloadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "frameSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "observedPriorLedgerHead": {
+    "ledgerId": "host-promotion-host-witness-enrollment.v2.jsonl",
+    "fileIdentitySha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "sequence": 0,
+    "endOffset": 0,
+    "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "subjectPopSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "subjectPopSignature": {
+    "keyId": "x",
+    "role": "HostWitness",
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "algorithm": "Ed25519",
+    "signatureBase64": ""
+  },
+  "longLivedHostWitnessEnrollmentRecipeSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "provisionerSignature": {
+    "keyId": "x",
+    "role": "HostPromotionProvisioner",
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "algorithm": "Ed25519",
+    "signatureBase64": ""
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "chaos.network-compiled-recipe/v2",
+  "tag": "NetworkCompiledRecipe",
+  "campaignId": "a",
+  "campaignPromotionIntentSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "capabilityRecordSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "networkCompilerInputSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "networkOutput": {
+    "schemaVersion": "chaos.canonical-bytes/v2",
+    "schemaId": "chaos.network-compiled-output/v2",
+    "encoding": "CanonicalJson",
+    "bytesBase64": "",
+    "byteLength": 0,
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "decision": "Accepted",
+  "priorHead": {
+    "sourceId": "chaos-admission-authority",
+    "fileId": "0000000000000000000000000000000000000000000000000000000000000000",
+    "executorTerm": 0,
+    "sequence": 0,
+    "endOffset": 0,
+    "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "validity": {
+    "notBeforeBoottime": "0",
+    "expiresAtBoottime": "0"
+  },
+  "networkCompiledRecipeSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

@@ -1,0 +1,66 @@
+{
+  "schemaVersion": "chaos.long-lived-machine-enrollment/v2",
+  "recordKind": "Machine",
+  "tag": "LongLivedEnrollmentRecord",
+  "recipe": {
+    "schemaVersion": "chaos.canonical-bytes/v2",
+    "schemaId": "chaos.long-lived-machine-enrollment-recipe/v2",
+    "encoding": "CanonicalJson",
+    "bytesBase64": "",
+    "byteLength": 0,
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "receipt": {
+    "schemaVersion": "chaos.host-promotion-ledger-receipt/v2",
+    "ledgerId": "host-promotion-machine-enrollment.v2.jsonl",
+    "fileIdentity": {
+      "device": "0",
+      "inode": "0",
+      "nodeType": "Regular",
+      "uid": 0,
+      "gid": 0,
+      "mode": "0600",
+      "nlink": 1
+    },
+    "fileObservationBefore": {
+      "stableIdentity": {
+        "device": "0",
+        "inode": "0",
+        "nodeType": "Regular",
+        "uid": 0,
+        "gid": 0,
+        "mode": "0000",
+        "nlink": 0
+      },
+      "size": "0"
+    },
+    "fileObservationAfter": {
+      "stableIdentity": {
+        "device": "0",
+        "inode": "0",
+        "nodeType": "Regular",
+        "uid": 0,
+        "gid": 0,
+        "mode": "0000",
+        "nlink": 0
+      },
+      "size": "0"
+    },
+    "sequence": 1,
+    "startOffset": 0,
+    "endOffset": 0,
+    "framedLength": 0,
+    "previousHeadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "payloadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "frameSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "resultingHead": {
+    "ledgerId": "host-promotion-machine-enrollment.v2.jsonl",
+    "fileIdentitySha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "sequence": 0,
+    "endOffset": 0,
+    "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "recordSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

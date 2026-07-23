@@ -1,0 +1,45 @@
+{
+  "schemaVersion": "chaos.runner-ledger-receipt/v2",
+  "ledgerId": "bootstrap-roster.v2.jsonl",
+  "fileIdentity": {
+    "device": "0",
+    "inode": "0",
+    "nodeType": "Regular",
+    "uid": 0,
+    "gid": 0,
+    "mode": "0000",
+    "nlink": 0
+  },
+  "fileObservationBefore": {
+    "stableIdentity": {
+      "device": "0",
+      "inode": "0",
+      "nodeType": "Regular",
+      "uid": 0,
+      "gid": 0,
+      "mode": "0000",
+      "nlink": 0
+    },
+    "size": "0"
+  },
+  "fileObservationAfter": {
+    "stableIdentity": {
+      "device": "0",
+      "inode": "0",
+      "nodeType": "Regular",
+      "uid": 0,
+      "gid": 0,
+      "mode": "0000",
+      "nlink": 0
+    },
+    "size": "0"
+  },
+  "sequence": 0,
+  "startOffset": 0,
+  "endOffset": 0,
+  "framedLength": 0,
+  "previousHeadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "payloadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "frameSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

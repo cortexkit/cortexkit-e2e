@@ -1,0 +1,28 @@
+{
+  "schemaVersion": "chaos.campaign-ca-created-recipe/v2",
+  "tag": "CampaignCaCreatedRecipe",
+  "campaignId": "a",
+  "hostPromotionAuthoritySha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "campaignPromotionIntentSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "hostLeaseRecordSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "campaignCa": {
+    "role": "CampaignCa",
+    "keyId": "x",
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "algorithm": "Ed25519"
+  },
+  "priorHead": {
+    "sourceId": "chaos-admission-authority",
+    "fileId": "0000000000000000000000000000000000000000000000000000000000000000",
+    "executorTerm": 0,
+    "sequence": 0,
+    "endOffset": 0,
+    "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "validity": {
+    "notBeforeBoottime": "0",
+    "expiresAtBoottime": "0"
+  },
+  "campaignCaCreatedRecipeSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

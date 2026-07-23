@@ -1,0 +1,199 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "chaos.campaign-declared-recipe/v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "tag",
+    "campaignId",
+    "campaignPromotionIntentSha256",
+    "releaseManifestSha256",
+    "runtimeImagePolicySha256",
+    "releaseIdentity",
+    "campaignProvenanceAdmissionSha256",
+    "fenceAuthorityRecordSha256",
+    "hostLeaseRecordSha256",
+    "campaignCaRecordSha256",
+    "admissionSignerRecordSha256",
+    "capabilityRecordSha256",
+    "networkRecordSha256",
+    "fencedExecutorTerm",
+    "priorHead",
+    "validity",
+    "campaignDeclaredRecipeSha256"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "chaos.campaign-declared-recipe/v2"
+    },
+    "tag": {
+      "const": "CampaignDeclaredRecipe"
+    },
+    "campaignId": {
+      "$ref": "#/definitions/CampaignIdV1"
+    },
+    "campaignPromotionIntentSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "releaseManifestSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "runtimeImagePolicySha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "releaseIdentity": {
+      "$ref": "#/definitions/ActiveMarkerReleaseIdentityV1"
+    },
+    "campaignProvenanceAdmissionSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "fenceAuthorityRecordSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "hostLeaseRecordSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "campaignCaRecordSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "admissionSignerRecordSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "capabilityRecordSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "networkRecordSha256": {
+      "$ref": "#/definitions/Sha256"
+    },
+    "fencedExecutorTerm": {
+      "$ref": "#/definitions/U53"
+    },
+    "priorHead": {
+      "$ref": "#/definitions/AdmissionAuthorityHeadV2"
+    },
+    "validity": {
+      "$ref": "#/definitions/ValidityWindowV2"
+    },
+    "campaignDeclaredRecipeSha256": {
+      "$ref": "#/definitions/Sha256"
+    }
+  },
+  "definitions": {
+    "ActiveMarkerReleaseIdentityV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "runId",
+        "runAttempt",
+        "headSha",
+        "headRef"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+        },
+        "runId": {
+          "$ref": "#/definitions/PositiveU53"
+        },
+        "runAttempt": {
+          "const": 1
+        },
+        "headSha": {
+          "$ref": "#/definitions/GitSha40"
+        },
+        "headRef": {
+          "type": "string",
+          "pattern": "^refs/heads/"
+        }
+      }
+    },
+    "AdmissionAuthorityHeadV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourceId",
+        "fileId",
+        "executorTerm",
+        "sequence",
+        "endOffset",
+        "headSha256"
+      ],
+      "properties": {
+        "sourceId": {
+          "const": "chaos-admission-authority"
+        },
+        "fileId": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "executorTerm": {
+          "$ref": "#/definitions/U53"
+        },
+        "sequence": {
+          "$ref": "#/definitions/U53"
+        },
+        "endOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "headSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "BoottimeNs": {
+      "$ref": "#/definitions/DecimalU64"
+    },
+    "CampaignIdV1": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "DecimalU64": {
+      "type": "string",
+      "pattern": "^(?:0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]{1}|1844674407370955161[0-4]|18446744073709551615)$",
+      "minLength": 1,
+      "maxLength": 20
+    },
+    "GitSha40": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$",
+      "minLength": 40,
+      "maxLength": 40
+    },
+    "PositiveU53": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "U53": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "ValidityWindowV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "notBeforeBoottime",
+        "expiresAtBoottime"
+      ],
+      "properties": {
+        "notBeforeBoottime": {
+          "$ref": "#/definitions/BoottimeNs"
+        },
+        "expiresAtBoottime": {
+          "$ref": "#/definitions/BoottimeNs"
+        }
+      }
+    }
+  }
+}
