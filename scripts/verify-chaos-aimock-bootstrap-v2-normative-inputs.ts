@@ -2,12 +2,13 @@ import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseDocument } from "yaml";
+import { isAlias, isMap, isNode, isScalar, isSeq, parseDocument } from "yaml";
+import type { Node, Pair } from "yaml";
 
 type JsonPrimitive = null | boolean | number | string;
 type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
 type JsonObject = { [key: string]: JsonValue };
-type SourceFormat = "CanonicalJson" | "CanonicalYaml" | "ExactSourceJson" | "ExactSourceYaml";
+type SourceFormat = "CanonicalJson" | "CanonicalYaml" | "ExactSourceJson" | "ExactSourceYaml" | "OpaqueBinary";
 type CorpusError = { readonly code: string; readonly path: string; readonly observed?: number; readonly limit?: number };
 
 type NormativeInputs = {
@@ -32,22 +33,30 @@ type CorpusRow = {
   readonly sourceBlobId: string;
   readonly expected:
     | {
-        readonly tag: "Canonicalized";
+        readonly tag: "JsonData";
         readonly canonicalBlobId: string;
         readonly canonicalSha256: string;
         readonly semanticValue: JsonValue;
+        readonly semanticAuthority: false;
+      }
+    | {
+        readonly tag: "OpaqueBinary";
+        readonly canonicalBlobId: string;
+        readonly canonicalSha256: string;
         readonly semanticAuthority: false;
       }
     | { readonly tag: "Rejected"; readonly error: CorpusError; readonly semanticAuthority: false };
 };
 
 type CoveragePredicate = { readonly predicateId: string; readonly caseIds: string[] };
-type BoundaryObservation = { readonly observed: number; readonly expected: "Within" | "Rejected" };
+type BoundaryObservation = { readonly observed: number; readonly expectedDisposition: "ExpectedWithinCap" | "ExpectedOverCap" };
 type BoundaryProof = {
   readonly proofId: string;
   readonly boundaryKind: "bytes" | "count" | "formula";
   readonly capId: string | null;
   readonly accountingDomain: string | null;
+  readonly evaluated: false;
+  readonly evaluationOwner: "F2";
   readonly observations: BoundaryObservation[];
 };
 
@@ -59,10 +68,101 @@ type Corpus = {
   readonly blobs: CorpusBlob[];
   readonly rows: CorpusRow[];
   readonly coveragePredicates: CoveragePredicate[];
+  readonly deferredSentinels: [{ readonly sentinelId: "YamlParserDifferential"; readonly operation: "canonicalize"; readonly status: "deferred"; readonly evaluationOwner: "F2" }];
+  readonly boundaryEvaluation: { readonly evaluated: false; readonly evaluationOwner: "F2" };
   readonly boundaryProofs: BoundaryProof[];
 };
 
 type JsonScanError = "syntax" | "duplicate" | "lone-surrogate" | "unsafe-integer";
+type JsonDataCanonicalization = { readonly tag: "JsonData"; readonly semanticValue: JsonValue; readonly canonicalBytes: Uint8Array; readonly semanticAuthority: false };
+type OpaqueCanonicalization = { readonly tag: "OpaqueBinary"; readonly canonicalBytes: Uint8Array; readonly semanticAuthority: false };
+type CanonicalizationResult = JsonDataCanonicalization | OpaqueCanonicalization;
+
+const REQUIRED_SOURCE_FORMATS = ["CanonicalJson", "CanonicalYaml", "ExactSourceJson", "ExactSourceYaml", "OpaqueBinary"] as const;
+const REQUIRED_CASE_IDS = [
+  "json-bmp-non-bmp-escapes-numbers",
+  "json-canonical-empty-array",
+  "json-exact-source-reordered",
+  "json-invalid-utf8",
+  "json-invalid-syntax",
+  "json-duplicate-key",
+  "json-lone-surrogate",
+  "json-noncanonical-numbers",
+  "json-safe-integer-boundary",
+  "json-unsafe-integer",
+  "json-scalar-string",
+  "json-nested-unicode-array",
+  "yaml-canonical-data",
+  "yaml-exact-source-reordered",
+  "yaml-json-array",
+  "yaml-quoted-metacharacters",
+  "yaml-plain-metacharacters",
+  "yaml-invalid-utf8",
+  "yaml-invalid-syntax",
+  "yaml-lone-surrogate",
+  "yaml-duplicate-key",
+  "yaml-anchor",
+  "yaml-alias",
+  "yaml-merge-key",
+  "yaml-custom-tag",
+  "yaml-non-json-scalar",
+  "opaque-invalid-utf8",
+] as const;
+const REQUIRED_PREDICATE_CASES: Record<string, readonly string[]> = {
+  "json-bmp-and-non-bmp": ["json-bmp-non-bmp-escapes-numbers", "json-nested-unicode-array"],
+  "json-key-order-and-number": ["json-bmp-non-bmp-escapes-numbers", "json-exact-source-reordered"],
+  "json-exact-source-retention": ["json-exact-source-reordered", "json-scalar-string"],
+  "json-duplicate-keys": ["json-duplicate-key"],
+  "json-lone-surrogates": ["json-lone-surrogate"],
+  "json-invalid-utf8-and-syntax": ["json-invalid-utf8", "json-invalid-syntax"],
+  "json-noncanonical-number-lexemes": ["json-noncanonical-numbers"],
+  "json-unsafe-integer-rejection": ["json-unsafe-integer"],
+  "yaml-canonical-and-exact-source": ["yaml-canonical-data", "yaml-exact-source-reordered", "yaml-json-array"],
+  "yaml-quoted-metacharacter-contrast": ["yaml-quoted-metacharacters"],
+  "yaml-plain-metacharacter-contrast": ["yaml-plain-metacharacters"],
+  "yaml-duplicate-keys": ["yaml-duplicate-key"],
+  "yaml-anchors-aliases-merges": ["yaml-anchor", "yaml-alias", "yaml-merge-key"],
+  "yaml-custom-tags": ["yaml-custom-tag"],
+  "yaml-non-json-scalars": ["yaml-non-json-scalar"],
+  "yaml-invalid-utf8-and-syntax": ["yaml-invalid-utf8", "yaml-invalid-syntax"],
+  "yaml-lone-surrogates": ["yaml-lone-surrogate"],
+  "opaque-exact-byte-retention": ["opaque-invalid-utf8"],
+};
+const REQUIRED_PREDICATE_IDS = [
+  "json-bmp-and-non-bmp",
+  "json-key-order-and-number",
+  "json-exact-source-retention",
+  "json-duplicate-keys",
+  "json-lone-surrogates",
+  "json-invalid-utf8-and-syntax",
+  "json-noncanonical-number-lexemes",
+  "json-unsafe-integer-rejection",
+  "yaml-canonical-and-exact-source",
+  "yaml-quoted-metacharacter-contrast",
+  "yaml-plain-metacharacter-contrast",
+  "yaml-duplicate-keys",
+  "yaml-anchors-aliases-merges",
+  "yaml-custom-tags",
+  "yaml-non-json-scalars",
+  "yaml-invalid-utf8-and-syntax",
+  "yaml-lone-surrogates",
+  "opaque-exact-byte-retention",
+] as const;
+const REQUIRED_CANONICALIZE_ERROR_CODES = [
+  "JsonInvalidUtf8",
+  "JsonSyntaxInvalid",
+  "DuplicateJsonKey",
+  "JsonForbiddenLoneSurrogate",
+  "IntegerNotSafe",
+  "YamlInvalidUtf8",
+  "YamlSyntaxInvalid",
+  "DuplicateYamlKey",
+  "YamlAnchorForbidden",
+  "YamlAliasForbidden",
+  "YamlMergeKeyForbidden",
+  "YamlCustomTagForbidden",
+  "YamlNonJsonScalarForbidden",
+] as const;
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const NORMATIVE_ROOT = join(ROOT, "docs/chaos-aimock-bootstrap-v2-normative");
@@ -70,10 +170,10 @@ const CORPUS_PATH = join(ROOT, "fixtures/chaos-wire/bootstrap-v2-canonicalizatio
 const CAMPAIGN_BASE = "3cd333305918da3cffb5def7e10ea9756b589f72";
 const DESIGN_CONTENT_COMMIT = "a00428d697c093e5c8deb61fb4aa2d1dec5e4f74";
 const AUTHORIZATION_COMMIT = "3cd333305918da3cffb5def7e10ea9756b589f72";
-const CAMPAIGN_START = "b01914a06b489232ac91bbc654ca3a908f0ddafe";
+const PREF0_SUCCESSOR = "f6b05ea135e3c3c2cecf6fd23c2ea74cf7419ab9";
 const CARGO_LOCK_SHA256 = "fde5e1c25d09ce5bb4333db16aeaff4f2047972c8806473464246726d9306069";
 const BUN_LOCK_SHA256 = "32d1de799d3b385c19ecd9fabd389912c200d27b1f2656495951ded20b375523";
-const NORMATIVE_INDEX_SHA256 = "aff9d25c2b3fdeddcce96763fbc22bcd0f26a157a17ceeb425418460997aa552";
+const NORMATIVE_INDEX_SHA256 = "9926394ba68319df6bf000ea85d80bd8b58fd2f55dd9e2744c2bca817158a429";
 const SELECTED_VALUES_RULING = "pm_01825a7a";
 const SELECTED_VALUES_OBLIGATION_RULING = "pm_01825a7a";
 const PREF0_PATHS = [
@@ -97,7 +197,7 @@ const EXPECTED_APPENDIX_RAW_HASHES: Record<string, string> = {
   "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json": "f802683b71045679ccfdcb312fdc61eb30bc538b0dcd0cf2bac8613da8a8e343",
   "docs/chaos-aimock-bootstrap-v2-normative/existing-v1-bindings.v1.json": "aa9ac9c4446b7f7131709175844c85e6361119117dbf5ee1efebcfac6810815b",
   "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json": "a7f8f3be3897986d2edd8638fea68d8aaba7adf23530f2b0de008e17ffbf2b6c",
-  "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json": "e4f7f480f8f4ef352f0b1f784b83ffbdc3cb87e1c8cea3cb6586aa950828a471",
+  "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json": "48f43fa35b11394670c7ace3ce5a5a318512ea576d5d2e642f307d5c58cc832d",
 };
 const EXPECTED_ROW_COUNTS: Record<string, number> = {
   "caps-counts.v1.json": 103,
@@ -313,18 +413,20 @@ function strictJson(bytes: Uint8Array): JsonValue {
   return parsed;
 }
 
+function assertWellFormedString(value: string, path: string): void {
+  for (let index = 0; index < value.length; index += 1) {
+    const codeUnit = value.charCodeAt(index);
+    if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      assert(next >= 0xdc00 && next <= 0xdfff, `${path} contains a lone surrogate`);
+      index += 1;
+    } else assert(!(codeUnit >= 0xdc00 && codeUnit <= 0xdfff), `${path} contains a lone surrogate`);
+  }
+}
+
 function assertJsonValue(value: unknown, path: string): asserts value is JsonValue {
   if (value === null || typeof value === "boolean" || typeof value === "string") {
-    if (typeof value === "string") {
-      for (let index = 0; index < value.length; index += 1) {
-        const codeUnit = value.charCodeAt(index);
-        if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
-          const next = value.charCodeAt(index + 1);
-          assert(next >= 0xdc00 && next <= 0xdfff, `${path} contains a lone surrogate`);
-          index += 1;
-        } else assert(!(codeUnit >= 0xdc00 && codeUnit <= 0xdfff), `${path} contains a lone surrogate`);
-      }
-    }
+    if (typeof value === "string") assertWellFormedString(value, path);
     return;
   }
   if (typeof value === "number") {
@@ -357,16 +459,48 @@ function canonicalJson(value: JsonValue): string {
   return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key] as JsonValue)}`).join(",")}}`;
 }
 
-function classifyYamlForbidden(source: string): string | null {
-  if (/(^|[\s\[{,:])&[A-Za-z0-9_-]+/.test(source)) return "YamlAnchorForbidden";
-  if (/(^|[\s\[{,:])\*[A-Za-z0-9_-]+/.test(source)) return "YamlAliasForbidden";
-  if (/(^|\n)[ \t]*<<[ \t]*:/.test(source)) return "YamlMergeKeyForbidden";
-  if (/(^|[\s\[{,:])!!?[A-Za-z][A-Za-z0-9_-]*/.test(source)) return "YamlCustomTagForbidden";
+function walkYamlNode(node: Node | Pair<Node, Node | null> | null | undefined, visit: (current: Node | Pair<Node, Node | null>) => string | null): string | null {
+  if (node === null || node === undefined) return null;
+  const found = visit(node);
+  if (found !== null) return found;
+  if (isMap(node)) {
+    for (const pair of node.items) {
+      const pairResult = walkYamlNode(pair as Pair<Node, Node | null>, visit);
+      if (pairResult !== null) return pairResult;
+    }
+  } else if (isSeq(node)) {
+    for (const item of node.items) {
+      const itemResult = walkYamlNode(item as Node | null, visit);
+      if (itemResult !== null) return itemResult;
+    }
+  } else if ("key" in node && "value" in node) {
+    const keyResult = walkYamlNode(node.key as Node | null, visit);
+    if (keyResult !== null) return keyResult;
+    return walkYamlNode(node.value as Node | null, visit);
+  }
   return null;
 }
 
+function classifyYamlForbidden(document: ReturnType<typeof parseDocument>): string | null {
+  const root = document.contents as Node | null;
+  const merge = walkYamlNode(root, (node) => {
+    if ("key" in node && isScalar(node.key) && node.key.value === "<<") return "YamlMergeKeyForbidden";
+    return null;
+  });
+  if (merge !== null) return merge;
+  const alias = walkYamlNode(root, (node) => (isAlias(node) ? "YamlAliasForbidden" : null));
+  if (alias !== null) return alias;
+  const anchor = walkYamlNode(root, (node) => (isNode(node) && "anchor" in node && node.anchor !== undefined ? "YamlAnchorForbidden" : null));
+  if (anchor !== null) return anchor;
+  return walkYamlNode(root, (node) => ("tag" in node && node.tag !== undefined ? "YamlCustomTagForbidden" : null));
+}
+
 function assertYamlJsonData(value: unknown, path: string): asserts value is JsonValue {
-  if (value === null || typeof value === "boolean" || typeof value === "string") return;
+  if (value === null || typeof value === "boolean") return;
+  if (typeof value === "string") {
+    assertWellFormedString(value, path);
+    return;
+  }
   if (typeof value === "number") {
     assert(Number.isFinite(value), `${path} contains a non-JSON scalar`);
     if (Number.isInteger(value)) assert(Number.isSafeInteger(value), `${path} contains a non-safe integer`);
@@ -383,9 +517,9 @@ function assertYamlJsonData(value: unknown, path: string): asserts value is Json
 
 function strictYaml(bytes: Uint8Array): JsonValue {
   const source = utf8(bytes, "YAML source");
-  const forbidden = classifyYamlForbidden(source);
-  if (forbidden !== null) fail(`YAML source uses forbidden construct ${forbidden}`);
   const document = parseDocument(source, { uniqueKeys: true });
+  const forbidden = classifyYamlForbidden(document);
+  if (forbidden !== null) fail(`YAML source uses forbidden construct ${forbidden}`);
   if (document.errors.some((error) => error.message.includes("Map keys must be unique"))) fail("YAML source contains a duplicate mapping key");
   if (document.errors.length > 0) fail("YAML source has invalid syntax");
   let value: unknown;
@@ -402,9 +536,12 @@ function parseSource(bytes: Uint8Array, format: SourceFormat): JsonValue {
   return format.endsWith("Json") ? strictJson(bytes) : strictYaml(bytes);
 }
 
-function canonicalizeSource(bytes: Uint8Array, format: SourceFormat): { readonly semanticValue: JsonValue; readonly canonicalBytes: Uint8Array } {
-  const semanticValue = parseSource(bytes, format);
-  return { semanticValue, canonicalBytes: new TextEncoder().encode(canonicalJson(semanticValue)) };
+function canonicalizeSource(bytes: Uint8Array, format: SourceFormat): CanonicalizationResult {
+  if (format === "OpaqueBinary") return { tag: "OpaqueBinary", canonicalBytes: bytes.slice(), semanticAuthority: false };
+  const parsedValue = parseSource(bytes, format);
+  const canonicalText = canonicalJson(parsedValue);
+  const semanticValue = JSON.parse(canonicalText) as JsonValue;
+  return { tag: "JsonData", semanticValue, canonicalBytes: new TextEncoder().encode(canonicalText), semanticAuthority: false };
 }
 
 async function readJson(relativePath: string): Promise<{ readonly bytes: Uint8Array; readonly value: JsonObject }> {
@@ -560,6 +697,14 @@ function verifyValidationShape(validation: JsonObject, parity: JsonObject): void
     assert(typeof row.allowsObserved === "boolean" && typeof row.allowsLimit === "boolean", `${code} optional-field flags are invalid`);
     if (code.includes("Prefix") || code.includes("Aggregate") || code === "FrameCountOutOfRange" || code === "TrailingFrameForbidden") assert(array(row.applicableOperations, `${code}.applicableOperations`).every((operation) => operation === "future-private-transport"), `${code} leaks future transport into public operations`);
   }
+  const operationSet = (code: string): string[] => {
+    const row = rows.map((value) => object(value, "validation error row")).find((candidate) => candidate.errorCode === code);
+    assert(row !== undefined, `validation error row ${code} is missing`);
+    return array(row.applicableOperations, `${code}.applicableOperations`).map((operation) => String(operation));
+  };
+  assert(operationSet("JsonTopLevelKindInvalid").join("|") === "parse", "JsonTopLevelKindInvalid must remain parse-only");
+  assert(operationSet("NonCanonicalNumber").join("|") === "parse", "NonCanonicalNumber must remain parse-only");
+  assert(operationSet("IntegerNotSafe").join("|") === "canonicalize|parse", "IntegerNotSafe must apply to canonicalize and parse");
   const errorVocabulary = array(parity.errorCodeVocabulary, "parity.errorCodeVocabulary").map((value, index) => string(value, `parity.errorCodeVocabulary[${index}]`));
   assert(errorVocabulary.length === codes.size && errorVocabulary.every((code) => codes.has(code)), "parity and validation error vocabularies differ");
   const parserOrder = array(validation.publicParserValidationOrder, "validation publicParserValidationOrder").map((value, index) => string(value, `parser validation order[${index}]`));
@@ -615,10 +760,26 @@ function verifyCapsShape(caps: JsonObject): void {
   exactKeys(proofs, ["byteRule", "countRule", "aggregateRule", "metadataRule", "frameMigrationRule", "designCitation"], "caps requiredBoundaryProofs");
 }
 
+export function verifySuppliedAppendixRawHashes(appendixBytes: ReadonlyMap<string, Uint8Array>): void {
+  assert(appendixBytes.size === APPENDIX_PATHS.length, "supplied appendix set is not exact");
+  for (const relativePath of APPENDIX_PATHS) {
+    const bytes = appendixBytes.get(relativePath);
+    assert(bytes !== undefined, `supplied appendix is missing: ${relativePath}`);
+    assert(sha256(bytes) === EXPECTED_APPENDIX_RAW_HASHES[relativePath], `supplied appendix raw SHA-256 mismatch: ${relativePath}`);
+    const value = strictJson(bytes);
+    const appendixName = relativePath.split("/").at(-1) as string;
+    const expectedCount = EXPECTED_ROW_COUNTS[appendixName];
+    const parsed = object(value, relativePath);
+    const rowField = appendixName === "catalog-registrations.v1.json" ? "registrations" : appendixName === "validation-errors.v1.json" ? "errorRows" : appendixName === "caps-counts.v1.json" || appendixName === "existing-v1-bindings.v1.json" ? "rows" : null;
+    if (rowField !== null) assert(array(parsed[rowField], `${relativePath}.${rowField}`).length === expectedCount, `${relativePath} supplied row count mismatch`);
+    if (appendixName === "parity-abi.v1.json") assert(parsed.primaryRowCount === expectedCount, `${relativePath} supplied primaryRowCount mismatch`);
+  }
+}
+
 async function verifyImmutableInputs(): Promise<NormativeInputs> {
   for (const relativePath of PREF0_PATHS) {
     const current = await readFile(join(ROOT, relativePath));
-    const campaignBytes = await gitShow(relativePath, CAMPAIGN_START);
+    const campaignBytes = await gitShow(relativePath, PREF0_SUCCESSOR);
     assert(bytesEqual(current, campaignBytes), `immutable PreF0 path changed: ${relativePath}`);
   }
   const indexData = await readJson("docs/chaos-aimock-bootstrap-v2-normative/normative-index.v1.json");
@@ -634,6 +795,9 @@ async function verifyImmutableInputs(): Promise<NormativeInputs> {
   const bun = await readFile(join(ROOT, "bun.lock"));
   assert(sha256(cargo) === CARGO_LOCK_SHA256, "Cargo.lock SHA-256 mismatch");
   assert(sha256(bun) === BUN_LOCK_SHA256, "bun.lock SHA-256 mismatch");
+  const appendixBytes = new Map<string, Uint8Array>();
+  for (const relativePath of APPENDIX_PATHS) appendixBytes.set(relativePath, await readFile(join(ROOT, relativePath)));
+  verifySuppliedAppendixRawHashes(appendixBytes);
   const values = new Map<string, JsonObject>();
   for (const relativePath of APPENDIX_PATHS) {
     const data = await readJson(relativePath);
@@ -700,7 +864,7 @@ function generateCorpus(inputs: NormativeInputs): Corpus {
     const sourceBlobId = addBlob(`source.${caseId}`, source);
     const result = canonicalizeSource(source, sourceFormat);
     const canonicalBlobId = addBlob(`canonical.${caseId}`, result.canonicalBytes);
-    rows.push({ caseId, sourceFormat, sourceBlobId, expected: { tag: "Canonicalized", canonicalBlobId, canonicalSha256: sha256(result.canonicalBytes), semanticValue: result.semanticValue, semanticAuthority: false } });
+    rows.push({ caseId, sourceFormat, sourceBlobId, expected: result.tag === "JsonData" ? { tag: "JsonData", canonicalBlobId, canonicalSha256: sha256(result.canonicalBytes), semanticValue: result.semanticValue, semanticAuthority: false } : { tag: "OpaqueBinary", canonicalBlobId, canonicalSha256: sha256(result.canonicalBytes), semanticAuthority: false } });
   };
   const rejected = (caseId: string, sourceFormat: SourceFormat, source: Uint8Array, code: string): void => {
     const sourceBlobId = addBlob(`source.${caseId}`, source);
@@ -713,15 +877,20 @@ function generateCorpus(inputs: NormativeInputs): Corpus {
   accepted("json-scalar-string", "ExactSourceJson", text('"plain text"'));
   accepted("json-safe-integer-boundary", "CanonicalJson", text('{"maximum":9007199254740991,"minimum":0}'));
   accepted("json-nested-unicode-array", "ExactSourceJson", text('{"items":["é","𝄞",null,false]}'));
+  accepted("json-noncanonical-numbers", "CanonicalJson", text('{"one":1.0,"negativeZero":-0,"exponent":1E+0,"small":1e-7}'));
   accepted("yaml-canonical-data", "CanonicalYaml", text('name: Ada\ncount: 2\nactive: true\n'));
   accepted("yaml-exact-source-reordered", "ExactSourceYaml", text('b: 2\na: 1\n'));
   accepted("yaml-json-array", "ExactSourceYaml", text('- 1\n- 2\n- 3\n'));
+  accepted("yaml-quoted-metacharacters", "ExactSourceYaml", text('text: "&name *name !tag <<"\n'));
+  accepted("yaml-plain-metacharacters", "ExactSourceYaml", text('text: contains &name *name !tag <<\n'));
+  accepted("opaque-invalid-utf8", "OpaqueBinary", new Uint8Array([0xff, 0x00, 0x26, 0x6e, 0x61, 0x6d, 0x65]));
   rejected("json-invalid-utf8", "CanonicalJson", new Uint8Array([0x7b, 0x22, 0x61, 0x22, 0x3a, 0xc3, 0x28, 0x7d]), "JsonInvalidUtf8");
   rejected("json-invalid-syntax", "CanonicalJson", text('{"a":}'), "JsonSyntaxInvalid");
   rejected("json-duplicate-key", "ExactSourceJson", text('{"a":1,"a":2}'), "DuplicateJsonKey");
   rejected("json-lone-surrogate", "CanonicalJson", text('{"bad":"\\ud800"}'), "JsonForbiddenLoneSurrogate");
-  rejected("yaml-invalid-utf8", "CanonicalYaml", new Uint8Array([0x61, 0x3a, 0x20, 0xc3, 0x28, 0x0a]), "YamlInvalidUtf8");
+  rejected("json-unsafe-integer", "CanonicalJson", text('{"tooLarge":9007199254740992}'), "IntegerNotSafe");  rejected("yaml-invalid-utf8", "CanonicalYaml", new Uint8Array([0x61, 0x3a, 0x20, 0xc3, 0x28, 0x0a]), "YamlInvalidUtf8");
   rejected("yaml-invalid-syntax", "ExactSourceYaml", text('a: [\n'), "YamlSyntaxInvalid");
+  rejected("yaml-lone-surrogate", "ExactSourceYaml", text('a: "\\ud800"\n'), "JsonForbiddenLoneSurrogate");
   rejected("yaml-duplicate-key", "ExactSourceYaml", text('a: 1\na: 2\n'), "DuplicateYamlKey");
   rejected("yaml-anchor", "CanonicalYaml", text('a: &value 1\n'), "YamlAnchorForbidden");
   rejected("yaml-alias", "CanonicalYaml", text('a: *value\n'), "YamlAliasForbidden");
@@ -733,41 +902,46 @@ function generateCorpus(inputs: NormativeInputs): Corpus {
   assert(byteCap !== undefined && typeof byteCap.inclusiveLimitBytes === "number", "bootstrap v2 payload cap missing");
   const byteLimit = byteCap.inclusiveLimitBytes as number;
   const coveragePredicates: CoveragePredicate[] = [
-    { predicateId: "json-bmp-and-non-bmp", caseIds: ["json-bmp-non-bmp-escapes-numbers"] },
+    { predicateId: "json-bmp-and-non-bmp", caseIds: ["json-bmp-non-bmp-escapes-numbers", "json-nested-unicode-array"] },
     { predicateId: "json-key-order-and-number", caseIds: ["json-bmp-non-bmp-escapes-numbers", "json-exact-source-reordered"] },
     { predicateId: "json-exact-source-retention", caseIds: ["json-exact-source-reordered", "json-scalar-string"] },
     { predicateId: "json-duplicate-keys", caseIds: ["json-duplicate-key"] },
     { predicateId: "json-lone-surrogates", caseIds: ["json-lone-surrogate"] },
     { predicateId: "json-invalid-utf8-and-syntax", caseIds: ["json-invalid-utf8", "json-invalid-syntax"] },
-    { predicateId: "yaml-canonical-and-exact-source", caseIds: ["yaml-canonical-data", "yaml-exact-source-reordered"] },
+    { predicateId: "json-noncanonical-number-lexemes", caseIds: ["json-noncanonical-numbers"] },
+    { predicateId: "json-unsafe-integer-rejection", caseIds: ["json-unsafe-integer"] },
+    { predicateId: "yaml-canonical-and-exact-source", caseIds: ["yaml-canonical-data", "yaml-exact-source-reordered", "yaml-json-array"] },
+    { predicateId: "yaml-quoted-metacharacter-contrast", caseIds: ["yaml-quoted-metacharacters"] },
+    { predicateId: "yaml-plain-metacharacter-contrast", caseIds: ["yaml-plain-metacharacters"] },
     { predicateId: "yaml-duplicate-keys", caseIds: ["yaml-duplicate-key"] },
     { predicateId: "yaml-anchors-aliases-merges", caseIds: ["yaml-anchor", "yaml-alias", "yaml-merge-key"] },
     { predicateId: "yaml-custom-tags", caseIds: ["yaml-custom-tag"] },
     { predicateId: "yaml-non-json-scalars", caseIds: ["yaml-non-json-scalar"] },
     { predicateId: "yaml-invalid-utf8-and-syntax", caseIds: ["yaml-invalid-utf8", "yaml-invalid-syntax"] },
-    { predicateId: "all-registered-source-formats", caseIds: rows.map((row) => row.caseId).filter((caseId) => rows.find((row) => row.caseId === caseId)?.sourceFormat !== undefined) },
+    { predicateId: "yaml-lone-surrogates", caseIds: ["yaml-lone-surrogate"] },
+    { predicateId: "opaque-exact-byte-retention", caseIds: ["opaque-invalid-utf8"] },
   ];
   const boundaryProofs: BoundaryProof[] = [];
   for (const rowValue of capRows) {
     const capId = string(rowValue.capId, "cap row capId");
     if (rowValue.boundaryKind === "bytes") {
       const limit = number(rowValue.inclusiveLimitBytes, `${capId}.inclusiveLimitBytes`);
-      boundaryProofs.push({ proofId: `${capId}.boundary`, boundaryKind: "bytes", capId, accountingDomain: string(rowValue.accountingDomain, `${capId}.accountingDomain`), observations: [{ observed: Math.max(0, limit - 1), expected: "Within" }, { observed: limit, expected: "Within" }, { observed: limit + 1, expected: "Rejected" }] });
+      boundaryProofs.push({ proofId: `${capId}.boundary`, boundaryKind: "bytes", capId, accountingDomain: string(rowValue.accountingDomain, `${capId}.accountingDomain`), evaluated: false, evaluationOwner: "F2", observations: [{ observed: Math.max(0, limit - 1), expectedDisposition: "ExpectedWithinCap" }, { observed: limit, expectedDisposition: "ExpectedWithinCap" }, { observed: limit + 1, expectedDisposition: "ExpectedOverCap" }] });
     } else {
       const range = object(rowValue.inclusiveCountRange, `${capId}.inclusiveCountRange`);
       const minimum = number(range.minimum, `${capId}.minimum`);
       const maximum = number(range.maximum, `${capId}.maximum`);
       const observations: BoundaryObservation[] = [];
-      if (minimum > 0) observations.push({ observed: minimum - 1, expected: "Rejected" });
-      observations.push({ observed: minimum, expected: "Within" }, { observed: maximum, expected: "Within" }, { observed: maximum + 1, expected: "Rejected" });
-      boundaryProofs.push({ proofId: `${capId}.boundary`, boundaryKind: "count", capId, accountingDomain: string(rowValue.accountingDomain, `${capId}.accountingDomain`), observations });
+      if (minimum > 0) observations.push({ observed: minimum - 1, expectedDisposition: "ExpectedOverCap" });
+      observations.push({ observed: minimum, expectedDisposition: "ExpectedWithinCap" }, { observed: maximum, expectedDisposition: "ExpectedWithinCap" }, { observed: maximum + 1, expectedDisposition: "ExpectedOverCap" });
+      boundaryProofs.push({ proofId: `${capId}.boundary`, boundaryKind: "count", capId, accountingDomain: string(rowValue.accountingDomain, `${capId}.accountingDomain`), evaluated: false, evaluationOwner: "F2", observations });
     }
   }
   const metadataCap = capRows.find((row) => row.capId === "cap.metadata.bootstrap-frame");
   assert(metadataCap !== undefined && typeof metadataCap.inclusiveLimitBytes === "number", "metadata cap missing");
-  boundaryProofs.push({ proofId: "formula.metadata-boundary", boundaryKind: "formula", capId: "cap.metadata.bootstrap-frame", accountingDomain: "metadata-bytes", observations: [{ observed: (metadataCap.inclusiveLimitBytes as number), expected: "Within" }, { observed: (metadataCap.inclusiveLimitBytes as number) + 1, expected: "Rejected" }] });
-  boundaryProofs.push({ proofId: "formula.frame-migration-boundary", boundaryKind: "formula", capId: "cap.frame.bootstrap-v2-payload", accountingDomain: "canonical-frame-payload-bytes", observations: [{ observed: 1048576, expected: "Rejected" }, { observed: 2097152, expected: "Within" }, { observed: 2097153, expected: "Rejected" }] });
-  boundaryProofs.push({ proofId: "formula.aggregate-boundary", boundaryKind: "formula", capId: "cap.aggregate.bootstrap-v2", accountingDomain: "transport-wire-bytes", observations: [{ observed: 25165824, expected: "Within" }, { observed: 25165825, expected: "Rejected" }] });
+  boundaryProofs.push({ proofId: "formula.metadata-boundary", boundaryKind: "formula", capId: "cap.metadata.bootstrap-frame", accountingDomain: "metadata-bytes", evaluated: false, evaluationOwner: "F2", observations: [{ observed: (metadataCap.inclusiveLimitBytes as number), expectedDisposition: "ExpectedWithinCap" }, { observed: (metadataCap.inclusiveLimitBytes as number) + 1, expectedDisposition: "ExpectedOverCap" }] });
+  boundaryProofs.push({ proofId: "formula.frame-migration-boundary", boundaryKind: "formula", capId: "cap.frame.bootstrap-v2-payload", accountingDomain: "canonical-frame-payload-bytes", evaluated: false, evaluationOwner: "F2", observations: [{ observed: 1048576, expectedDisposition: "ExpectedOverCap" }, { observed: 2097152, expectedDisposition: "ExpectedWithinCap" }, { observed: 2097153, expectedDisposition: "ExpectedOverCap" }] });
+  boundaryProofs.push({ proofId: "formula.aggregate-boundary", boundaryKind: "formula", capId: "cap.aggregate.bootstrap-v2", accountingDomain: "transport-wire-bytes", evaluated: false, evaluationOwner: "F2", observations: [{ observed: 25165824, expectedDisposition: "ExpectedWithinCap" }, { observed: 25165825, expectedDisposition: "ExpectedOverCap" }] });
   assert(byteLimit === 2097152, "bootstrap v2 payload cap changed from the fixed boundary");
   rows.sort((left, right) => left.caseId.localeCompare(right.caseId));
   const rowArrayRfc8785Sha256 = sha256(new TextEncoder().encode(canonicalJson(rows as unknown as JsonValue)));
@@ -779,6 +953,8 @@ function generateCorpus(inputs: NormativeInputs): Corpus {
     blobs: [...blobs.values()].sort((left, right) => left.blobId.localeCompare(right.blobId)),
     rows,
     coveragePredicates: coveragePredicates.sort((left, right) => left.predicateId.localeCompare(right.predicateId)),
+    deferredSentinels: [{ sentinelId: "YamlParserDifferential", operation: "canonicalize", status: "deferred", evaluationOwner: "F2" }],
+    boundaryEvaluation: { evaluated: false, evaluationOwner: "F2" },
     boundaryProofs: boundaryProofs.sort((left, right) => left.proofId.localeCompare(right.proofId)),
   };
 }
@@ -788,14 +964,15 @@ function serialize(value: JsonValue): Uint8Array {
 }
 
 function verifyCorpusShape(corpus: JsonObject): void {
-  exactKeys(corpus, ["schemaVersion", "tag", "caseCount", "rowArrayRfc8785Sha256", "blobs", "rows", "coveragePredicates", "boundaryProofs"], "canonicalization corpus");
+  exactKeys(corpus, ["schemaVersion", "tag", "caseCount", "rowArrayRfc8785Sha256", "blobs", "rows", "coveragePredicates", "deferredSentinels", "boundaryEvaluation", "boundaryProofs"], "canonicalization corpus");
   assert(corpus.schemaVersion === "chaos.bootstrap-v2-canonicalization-corpus/v1" && corpus.tag === "BootstrapV2CanonicalizationCorpus", "canonicalization corpus identity mismatch");
   const rows = array(corpus.rows, "canonicalization corpus rows");
-  assert(corpus.caseCount === rows.length && corpus.caseCount === 21, "canonicalization corpus case count mismatch");
+  assert(corpus.caseCount === rows.length && corpus.caseCount === REQUIRED_CASE_IDS.length, "canonicalization corpus case count mismatch");
   assert(corpus.rowArrayRfc8785Sha256 === sha256(new TextEncoder().encode(canonicalJson(rows as unknown as JsonValue))), "canonicalization corpus row-array digest mismatch");
   const blobs = array(corpus.blobs, "canonicalization corpus blobs");
   const blobIds = new Set<string>();
   const blobHashes = new Set<string>();
+  const blobValues = new Map<string, Uint8Array>();
   for (const [index, value] of blobs.entries()) {
     const blob = object(value, `canonicalization corpus blob ${index}`);
     exactKeys(blob, ["blobId", "bytesBase64", "byteLength", "sha256"], "canonicalization corpus blob");
@@ -807,79 +984,163 @@ function verifyCorpusShape(corpus: JsonObject): void {
     assert(decoded.toString("base64") === encoded, `${id} is not canonical base64`);
     assert(blob.byteLength === decoded.byteLength && blob.sha256 === sha256(decoded), `${id} length or hash mismatch`);
     blobHashes.add(String(blob.sha256));
+    blobValues.set(id, decoded);
   }
   const rowIds = new Set<string>();
+  const formats = new Set<string>();
+  const errorCodes = new Set<string>();
   for (const [index, value] of rows.entries()) {
     const row = object(value, `canonicalization corpus row ${index}`);
     exactKeys(row, ["caseId", "sourceFormat", "sourceBlobId", "expected"], "canonicalization corpus row");
     const id = string(row.caseId, "corpus case ID");
     assert(!rowIds.has(id), `duplicate corpus case ${id}`);
     rowIds.add(id);
-    assert(blobIds.has(string(row.sourceBlobId, `${id}.sourceBlobId`)), `${id} references an unknown source blob`);
+    const format = string(row.sourceFormat, `${id}.sourceFormat`);
+    assert(REQUIRED_SOURCE_FORMATS.includes(format as (typeof REQUIRED_SOURCE_FORMATS)[number]), `${id} has an unknown source format`);
+    formats.add(format);
+    const source = blobValues.get(string(row.sourceBlobId, `${id}.sourceBlobId`));
+    assert(source !== undefined, `${id} references an unknown source blob`);
     const expected = object(row.expected, `${id}.expected`);
     const expectedTag = string(expected.tag, `${id}.expected.tag`);
     assert(expected.semanticAuthority === false, `${id} expected result is authoritative`);
-    if (expectedTag === "Canonicalized") {
+    if (expectedTag === "JsonData") {
+      assert(format !== "OpaqueBinary", `${id} uses JsonData for opaque input`);
       exactKeys(expected, ["tag", "canonicalBlobId", "canonicalSha256", "semanticValue", "semanticAuthority"], `${id}.expected`);
-      assert(blobIds.has(string(expected.canonicalBlobId, `${id}.canonicalBlobId`)), `${id} references an unknown canonical blob`);
-      assert(typeof expected.canonicalSha256 === "string" && blobHashes.has(expected.canonicalSha256), `${id} canonical hash is not inventoried`);
       assertJsonValue(expected.semanticValue, `${id}.semanticValue`);
+      const canonical = blobValues.get(string(expected.canonicalBlobId, `${id}.canonicalBlobId`));
+      assert(canonical !== undefined && typeof expected.canonicalSha256 === "string" && expected.canonicalSha256 === sha256(canonical), `${id} canonical bytes/hash are not inventoried`);
+      const result = canonicalizeSource(source, format as SourceFormat);
+      assert(result.tag === "JsonData" && bytesEqual(result.canonicalBytes, canonical), `${id} canonical result mismatch`);
+      assert(bytesEqual(result.canonicalBytes, new TextEncoder().encode(canonicalJson(expected.semanticValue))), `${id} semantic value does not produce canonical bytes`);
+    } else if (expectedTag === "OpaqueBinary") {
+      assert(format === "OpaqueBinary", `${id} uses OpaqueBinary for textual input`);
+      exactKeys(expected, ["tag", "canonicalBlobId", "canonicalSha256", "semanticAuthority"], `${id}.expected`);
+      const canonical = blobValues.get(string(expected.canonicalBlobId, `${id}.canonicalBlobId`));
+      assert(canonical !== undefined && bytesEqual(source, canonical) && expected.canonicalSha256 === sha256(canonical), `${id} opaque bytes/hash mismatch`);
+      const result = canonicalizeSource(source, "OpaqueBinary");
+      assert(result.tag === "OpaqueBinary" && bytesEqual(result.canonicalBytes, source), `${id} opaque retention mismatch`);
     } else {
       assert(expectedTag === "Rejected", `${id} has an unknown result tag`);
       exactKeys(expected, ["tag", "error", "semanticAuthority"], `${id}.expected`);
       const error = object(expected.error, `${id}.expected.error`);
       assert(Object.keys(error).every((key) => ["code", "path", "observed", "limit"].includes(key)), `${id} error contains an unknown member`);
-      assert(typeof error.code === "string" && typeof error.path === "string", `${id} error tuple is incomplete`);
+      assert(typeof error.code === "string" && typeof error.path === "string" && REQUIRED_CANONICALIZE_ERROR_CODES.includes(error.code as (typeof REQUIRED_CANONICALIZE_ERROR_CODES)[number]), `${id} error tuple is not an inventoried canonicalize error`);
+      errorCodes.add(error.code);
       if (error.observed !== undefined) assert(typeof error.observed === "number" && Number.isSafeInteger(error.observed) && error.observed >= 0, `${id} observed value is invalid`);
       if (error.limit !== undefined) assert(typeof error.limit === "number" && Number.isSafeInteger(error.limit) && error.limit >= 0, `${id} limit value is invalid`);
+      let rejected = false;
+      try {
+        canonicalizeSource(source, format as SourceFormat);
+      } catch {
+        rejected = true;
+      }
+      assert(rejected, `${id} expected rejection was accepted`);
     }
   }
+  assert([...rowIds].sort().join("|") === [...REQUIRED_CASE_IDS].sort().join("|"), "canonicalization corpus case ID set mismatch");
+  assert([...formats].sort().join("|") === [...REQUIRED_SOURCE_FORMATS].sort().join("|"), "canonicalization corpus source-format set mismatch");
+  assert([...errorCodes].sort().join("|") === [...REQUIRED_CANONICALIZE_ERROR_CODES].sort().join("|"), "canonicalization corpus canonicalize error coverage mismatch");
+  assert(!errorCodes.has("JsonTopLevelKindInvalid") && !errorCodes.has("NonCanonicalNumber"), "parse-only errors leaked into canonicalization corpus");
   const predicates = array(corpus.coveragePredicates, "canonicalization corpus coveragePredicates");
   const predicateIds = new Set<string>();
   for (const [index, value] of predicates.entries()) {
     const predicate = object(value, `coverage predicate ${index}`);
     exactKeys(predicate, ["predicateId", "caseIds"], "coverage predicate");
     const id = string(predicate.predicateId, "coverage predicate ID");
-    assert(!predicateIds.has(id), `duplicate coverage predicate ${id}`);
+    assert(!predicateIds.has(id) && REQUIRED_PREDICATE_IDS.includes(id as (typeof REQUIRED_PREDICATE_IDS)[number]), `unknown or duplicate coverage predicate ${id}`);
     predicateIds.add(id);
-    assert(array(predicate.caseIds, `${id}.caseIds`).every((caseId) => rowIds.has(String(caseId))), `${id} references an unknown case`);
+    const caseIds = array(predicate.caseIds, `${id}.caseIds`).map((caseId) => string(caseId, `${id}.caseId`));
+    assert(caseIds.join("|") === (REQUIRED_PREDICATE_CASES[id] ?? []).join("|"), `${id} coverage cases are not exact`);
+    assert(caseIds.length > 0 && caseIds.every((caseId) => rowIds.has(caseId)), `${id} is vacuous or references an unknown case`);
   }
-  assert(predicateIds.size >= 13, "canonicalization corpus coverage predicates are incomplete");
+  assert([...predicateIds].sort().join("|") === [...REQUIRED_PREDICATE_IDS].sort().join("|"), "canonicalization corpus predicate set mismatch");
+  const deferred = array(corpus.deferredSentinels, "canonicalization corpus deferredSentinels");
+  assert(deferred.length === 1, "canonicalization corpus deferred sentinel count mismatch");
+  const sentinel = object(deferred[0], "deferred sentinel");
+  exactKeys(sentinel, ["sentinelId", "operation", "status", "evaluationOwner"], "deferred sentinel");
+  assert(sentinel.sentinelId === "YamlParserDifferential" && sentinel.operation === "canonicalize" && sentinel.status === "deferred" && sentinel.evaluationOwner === "F2", "YAML differential sentinel mismatch");
+  const evaluation = object(corpus.boundaryEvaluation, "canonicalization corpus boundaryEvaluation");
+  exactKeys(evaluation, ["evaluated", "evaluationOwner"], "boundary evaluation");
+  assert(evaluation.evaluated === false && evaluation.evaluationOwner === "F2", "F0 must not claim runtime boundary evaluation");
   const proofIds = new Set<string>();
   for (const [index, value] of array(corpus.boundaryProofs, "canonicalization corpus boundaryProofs").entries()) {
     const proof = object(value, `boundary proof ${index}`);
-    exactKeys(proof, ["proofId", "boundaryKind", "capId", "accountingDomain", "observations"], "boundary proof");
+    exactKeys(proof, ["proofId", "boundaryKind", "capId", "accountingDomain", "evaluated", "evaluationOwner", "observations"], "boundary proof");
     const id = string(proof.proofId, "boundary proof ID");
     assert(!proofIds.has(id), `duplicate boundary proof ${id}`);
     proofIds.add(id);
+    assert(proof.evaluated === false && proof.evaluationOwner === "F2", `${id} claims F0 runtime evaluation`);
     for (const observation of array(proof.observations, `${id}.observations`)) {
       const item = object(observation, `${id}.observation`);
-      exactKeys(item, ["observed", "expected"], "boundary observation");
-      assert(typeof item.observed === "number" && Number.isSafeInteger(item.observed) && item.observed >= 0 && (item.expected === "Within" || item.expected === "Rejected"), `${id} contains an invalid boundary observation`);
+      exactKeys(item, ["observed", "expectedDisposition"], "boundary observation");
+      assert(typeof item.observed === "number" && Number.isSafeInteger(item.observed) && item.observed >= 0 && (item.expectedDisposition === "ExpectedWithinCap" || item.expectedDisposition === "ExpectedOverCap"), `${id} contains an invalid expected boundary vector`);
     }
   }
-  assert(proofIds.has("formula.aggregate-boundary") && proofIds.has("formula.metadata-boundary") && proofIds.has("formula.frame-migration-boundary"), "required formula boundary proofs are missing");
+  assert(proofIds.size === 106 && proofIds.has("formula.aggregate-boundary") && proofIds.has("formula.metadata-boundary") && proofIds.has("formula.frame-migration-boundary"), "required boundary vectors are missing");
+}
+
+function verifyBoundaryProofArithmetic(corpus: JsonObject, caps: JsonObject): void {
+  const proofValues = array(corpus.boundaryProofs, "corpus boundaryProofs").map((value) => object(value, "boundary proof"));
+  const proofs = new Map(proofValues.map((proof) => [String(proof.proofId), proof]));
+  const capRows = array(caps.rows, "caps rows").map((value) => object(value, "caps row"));
+  for (const cap of capRows) {
+    const capId = string(cap.capId, "cap ID");
+    const proof = proofs.get(`${capId}.boundary`);
+    assert(proof !== undefined, `boundary proof is missing for ${capId}`);
+    const observations = array(proof.observations, `${capId}.observations`).map((value) => object(value, `${capId}.observation`));
+    const expected: Array<{ observed: number; expectedDisposition: string }> = [];
+    if (cap.boundaryKind === "bytes") {
+      const limit = number(cap.inclusiveLimitBytes, `${capId}.inclusiveLimitBytes`);
+      expected.push({ observed: Math.max(0, limit - 1), expectedDisposition: "ExpectedWithinCap" }, { observed: limit, expectedDisposition: "ExpectedWithinCap" }, { observed: limit + 1, expectedDisposition: "ExpectedOverCap" });
+    } else {
+      const range = object(cap.inclusiveCountRange, `${capId}.inclusiveCountRange`);
+      const minimum = number(range.minimum, `${capId}.minimum`);
+      const maximum = number(range.maximum, `${capId}.maximum`);
+      if (minimum > 0) expected.push({ observed: minimum - 1, expectedDisposition: "ExpectedOverCap" });
+      expected.push({ observed: minimum, expectedDisposition: "ExpectedWithinCap" }, { observed: maximum, expectedDisposition: "ExpectedWithinCap" }, { observed: maximum + 1, expectedDisposition: "ExpectedOverCap" });
+    }
+    assert(observations.length === expected.length && observations.every((observation, index) => observation.observed === expected[index]?.observed && observation.expectedDisposition === expected[index]?.expectedDisposition), `${capId} boundary arithmetic mismatch`);
+  }
+  const metadata = proofs.get("formula.metadata-boundary");
+  const metadataCap = capRows.find((cap) => cap.capId === "cap.metadata.bootstrap-frame");
+  assert(metadata !== undefined && metadataCap !== undefined, "metadata formula proof inputs are missing");
+  const metadataLimit = number(metadataCap.inclusiveLimitBytes, "metadata cap");
+  const metadataObservations = array(metadata.observations, "metadata formula observations").map((value) => object(value, "metadata formula observation"));
+  assert(metadataObservations.length === 2 && metadataObservations[0]?.observed === metadataLimit && metadataObservations[1]?.observed === metadataLimit + 1, "metadata formula boundary mismatch");
+  const migration = proofs.get("formula.frame-migration-boundary");
+  const v1 = capRows.find((cap) => cap.capId === "cap.frame.bootstrap-v1-payload");
+  const v2 = capRows.find((cap) => cap.capId === "cap.frame.bootstrap-v2-payload");
+  assert(migration !== undefined && v1 !== undefined && v2 !== undefined, "frame migration formula inputs are missing");
+  const migrationObservations = array(migration.observations, "frame migration observations").map((value) => object(value, "frame migration observation"));
+  assert(migrationObservations.length === 3 && migrationObservations[0]?.observed === v1.inclusiveLimitBytes && migrationObservations[1]?.observed === v2.inclusiveLimitBytes && migrationObservations[2]?.observed === number(v2.inclusiveLimitBytes, "v2 frame cap") + 1, "frame migration formula boundary mismatch");
+  const aggregate = proofs.get("formula.aggregate-boundary");
+  const aggregateCap = capRows.find((cap) => cap.capId === "cap.aggregate.bootstrap-v2");
+  assert(aggregate !== undefined && aggregateCap !== undefined, "aggregate formula inputs are missing");
+  const aggregateObservations = array(aggregate.observations, "aggregate observations").map((value) => object(value, "aggregate observation"));
+  assert(aggregateObservations.length === 2 && aggregateObservations[0]?.observed === aggregateCap.inclusiveLimitBytes && aggregateObservations[1]?.observed === number(aggregateCap.inclusiveLimitBytes, "aggregate cap") + 1, "aggregate formula boundary mismatch");
 }
 
 function compareBytes(actual: Uint8Array, expected: Uint8Array, label: string): void {
   assert(bytesEqual(actual, expected), `${label} is not byte-identical to the generated corpus`);
 }
 
-export { canonicalJson, canonicalizeSource, generateCorpus, serialize, verifyCorpusShape, verifyImmutableInputs };
+export { canonicalJson, canonicalizeSource, generateCorpus, serialize, verifyBoundaryProofArithmetic, verifyCorpusShape, verifyImmutableInputs };
 
 async function main(): Promise<void> {
   const inputs = await verifyImmutableInputs();
   const generated = generateCorpus(inputs);
   verifyCorpusShape(generated as unknown as JsonObject);
+  verifyBoundaryProofArithmetic(generated as unknown as JsonObject, inputs.caps);
   const generatedBytes = serialize(generated as unknown as JsonValue);
-  const outputArgument = process.argv.find((argument) => argument.startsWith("--output="));
+  assert(process.argv.every((argument) => argument === process.argv[0] || argument === process.argv[1] || argument === "--write"), "unsupported CLI argument; output paths are not configurable");
   if (process.argv.includes("--write")) await writeFile(CORPUS_PATH, generatedBytes);
-  if (outputArgument !== undefined) await writeFile(outputArgument.slice("--output=".length), generatedBytes);
-  if (!process.argv.includes("--write") && outputArgument === undefined) {
+  if (!process.argv.includes("--write")) {
     const storedBytes = await readFile(CORPUS_PATH);
     compareBytes(storedBytes, generatedBytes, "stored corpus");
     const stored = strictJson(storedBytes);
-    verifyCorpusShape(object(stored, "stored corpus"));
+    const storedCorpus = object(stored, "stored corpus");
+    verifyCorpusShape(storedCorpus);
+    verifyBoundaryProofArithmetic(storedCorpus, inputs.caps);
   }
   const second = serialize(generateCorpus(inputs) as unknown as JsonValue);
   const third = serialize(generateCorpus(inputs) as unknown as JsonValue);

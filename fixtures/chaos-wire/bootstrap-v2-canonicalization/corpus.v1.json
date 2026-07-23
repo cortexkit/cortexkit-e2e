@@ -1,8 +1,8 @@
 {
   "schemaVersion": "chaos.bootstrap-v2-canonicalization-corpus/v1",
   "tag": "BootstrapV2CanonicalizationCorpus",
-  "caseCount": 21,
-  "rowArrayRfc8785Sha256": "7f0d1269769978cb3e6069ae2ee6ad850b62a14cb3fc8701f7ed5bd7df58d575",
+  "caseCount": 27,
+  "rowArrayRfc8785Sha256": "81d33181c6d1d64adfa54d0eaef67bd6bbb5c232ff622cde802e8a4a1b3d3c18",
   "blobs": [
     {
       "blobId": "canonical.json-bmp-non-bmp-escapes-numbers",
@@ -17,6 +17,12 @@
       "sha256": "43258cff783fe7036d8a43033f830adfc60ec037382473548ac742b888292777"
     },
     {
+      "blobId": "canonical.json-noncanonical-numbers",
+      "bytesBase64": "eyJleHBvbmVudCI6MSwibmVnYXRpdmVaZXJvIjowLCJvbmUiOjEsInNtYWxsIjoxZS03fQ==",
+      "byteLength": 52,
+      "sha256": "85b4f8b5644b416df9068e43eb204f0d917323751a3b6d5f44421cba91792557"
+    },
+    {
       "blobId": "canonical.yaml-canonical-data",
       "bytesBase64": "eyJhY3RpdmUiOnRydWUsImNvdW50IjoyLCJuYW1lIjoiQWRhIn0=",
       "byteLength": 38,
@@ -27,6 +33,18 @@
       "bytesBase64": "WzEsMiwzXQ==",
       "byteLength": 7,
       "sha256": "a615eeaee21de5179de080de8c3052c8da901138406ba71c38c032845f7d54f4"
+    },
+    {
+      "blobId": "canonical.yaml-plain-metacharacters",
+      "bytesBase64": "eyJ0ZXh0IjoiY29udGFpbnMgJm5hbWUgKm5hbWUgIXRhZyA8PCJ9",
+      "byteLength": 39,
+      "sha256": "5f872925327900b404c7fbd49cbbe8f2ad926218b5ae9a2fd5771ed4ca3db4f1"
+    },
+    {
+      "blobId": "canonical.yaml-quoted-metacharacters",
+      "bytesBase64": "eyJ0ZXh0IjoiJm5hbWUgKm5hbWUgIXRhZyA8PCJ9",
+      "byteLength": 30,
+      "sha256": "d19d02c171e03d515a26ce8fb3721c6c8aa0e2d96dc4c7a22e567d426bfdb657"
     },
     {
       "blobId": "source.json-bmp-non-bmp-escapes-numbers",
@@ -77,6 +95,12 @@
       "sha256": "e6ba70bab2258a0d69934abba4d5799ff125202af65be8d11acbfa56eb8ca858"
     },
     {
+      "blobId": "source.json-noncanonical-numbers",
+      "bytesBase64": "eyJvbmUiOjEuMCwibmVnYXRpdmVaZXJvIjotMCwiZXhwb25lbnQiOjFFKzAsInNtYWxsIjoxZS03fQ==",
+      "byteLength": 58,
+      "sha256": "eb2c9017256f4b33788c416645c4a621d93179610c5fef7b57b44d4b35f4f556"
+    },
+    {
       "blobId": "source.json-safe-integer-boundary",
       "bytesBase64": "eyJtYXhpbXVtIjo5MDA3MTk5MjU0NzQwOTkxLCJtaW5pbXVtIjowfQ==",
       "byteLength": 40,
@@ -87,6 +111,18 @@
       "bytesBase64": "InBsYWluIHRleHQi",
       "byteLength": 12,
       "sha256": "86696ae0a7dd4789bb5a8256f0a58a13243fe65bafb37c44f3c73e2228fd78b7"
+    },
+    {
+      "blobId": "source.json-unsafe-integer",
+      "bytesBase64": "eyJ0b29MYXJnZSI6OTAwNzE5OTI1NDc0MDk5Mn0=",
+      "byteLength": 29,
+      "sha256": "66b54a981e022bffdfde586a6918a5851c8bece22bf91341c6c38cc50ae88786"
+    },
+    {
+      "blobId": "source.opaque-invalid-utf8",
+      "bytesBase64": "/wAmbmFtZQ==",
+      "byteLength": 7,
+      "sha256": "b003d7f001d8b75657bff8b219e3b7395be89f6a7e2a7e3bde33088a7cbe2794"
     },
     {
       "blobId": "source.yaml-alias",
@@ -143,6 +179,12 @@
       "sha256": "b432591d5ecf67bb24a0aab2f05eb575cc61abfacf540844f694bc83c55e6ec9"
     },
     {
+      "blobId": "source.yaml-lone-surrogate",
+      "bytesBase64": "YTogIlx1ZDgwMCIK",
+      "byteLength": 12,
+      "sha256": "062c3fb5ad87f301fb9ca14896fbe702cba673f71544f8bc0fc1ca3f6aa5699e"
+    },
+    {
       "blobId": "source.yaml-merge-key",
       "bytesBase64": "ZGVmYXVsdHM6ICZkZWZhdWx0cwogIGE6IDEKb2JqZWN0OgogIDw8OiAqZGVmYXVsdHMK",
       "byteLength": 51,
@@ -153,6 +195,18 @@
       "bytesBase64": "YTogLm5hbgo=",
       "byteLength": 8,
       "sha256": "6ce4d820b5b7ad7404d38f907582e301c0e5b5ca11a844ab8d650af997bce2d2"
+    },
+    {
+      "blobId": "source.yaml-plain-metacharacters",
+      "bytesBase64": "dGV4dDogY29udGFpbnMgJm5hbWUgKm5hbWUgIXRhZyA8PAo=",
+      "byteLength": 35,
+      "sha256": "06b43253821b367c38ae864dbcf795bb887a6a09a395c26c89c9475017e38465"
+    },
+    {
+      "blobId": "source.yaml-quoted-metacharacters",
+      "bytesBase64": "dGV4dDogIiZuYW1lICpuYW1lICF0YWcgPDwiCg==",
+      "byteLength": 28,
+      "sha256": "9aa3d274b9c06247041ad8ff2ec3f4c821e2e9b26e31e2f01060d1574e2cb2ef"
     }
   ],
   "rows": [
@@ -161,18 +215,18 @@
       "sourceFormat": "CanonicalJson",
       "sourceBlobId": "source.json-bmp-non-bmp-escapes-numbers",
       "expected": {
-        "tag": "Canonicalized",
+        "tag": "JsonData",
         "canonicalBlobId": "canonical.json-bmp-non-bmp-escapes-numbers",
         "canonicalSha256": "74eaf03b833557b9bfd28c95549de7e573d7800dcffe3d03d0afc7ac8672f8ff",
         "semanticValue": {
-          "z": "é",
           "a": "𝄞",
           "number": 1e-7,
           "order": [
             3,
             2,
             1
-          ]
+          ],
+          "z": "é"
         },
         "semanticAuthority": false
       }
@@ -182,7 +236,7 @@
       "sourceFormat": "CanonicalJson",
       "sourceBlobId": "source.json-canonical-empty-array",
       "expected": {
-        "tag": "Canonicalized",
+        "tag": "JsonData",
         "canonicalBlobId": "source.json-canonical-empty-array",
         "canonicalSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
         "semanticValue": [],
@@ -207,12 +261,12 @@
       "sourceFormat": "ExactSourceJson",
       "sourceBlobId": "source.json-exact-source-reordered",
       "expected": {
-        "tag": "Canonicalized",
+        "tag": "JsonData",
         "canonicalBlobId": "canonical.json-exact-source-reordered",
         "canonicalSha256": "43258cff783fe7036d8a43033f830adfc60ec037382473548ac742b888292777",
         "semanticValue": {
-          "b": 2,
-          "a": 1
+          "a": 1,
+          "b": 2
         },
         "semanticAuthority": false
       }
@@ -261,7 +315,7 @@
       "sourceFormat": "ExactSourceJson",
       "sourceBlobId": "source.json-nested-unicode-array",
       "expected": {
-        "tag": "Canonicalized",
+        "tag": "JsonData",
         "canonicalBlobId": "source.json-nested-unicode-array",
         "canonicalSha256": "e6ba70bab2258a0d69934abba4d5799ff125202af65be8d11acbfa56eb8ca858",
         "semanticValue": {
@@ -276,11 +330,28 @@
       }
     },
     {
+      "caseId": "json-noncanonical-numbers",
+      "sourceFormat": "CanonicalJson",
+      "sourceBlobId": "source.json-noncanonical-numbers",
+      "expected": {
+        "tag": "JsonData",
+        "canonicalBlobId": "canonical.json-noncanonical-numbers",
+        "canonicalSha256": "85b4f8b5644b416df9068e43eb204f0d917323751a3b6d5f44421cba91792557",
+        "semanticValue": {
+          "exponent": 1,
+          "negativeZero": 0,
+          "one": 1,
+          "small": 1e-7
+        },
+        "semanticAuthority": false
+      }
+    },
+    {
       "caseId": "json-safe-integer-boundary",
       "sourceFormat": "CanonicalJson",
       "sourceBlobId": "source.json-safe-integer-boundary",
       "expected": {
-        "tag": "Canonicalized",
+        "tag": "JsonData",
         "canonicalBlobId": "source.json-safe-integer-boundary",
         "canonicalSha256": "9373b1bf183e75bec410cf4c7b3ca743eb54e4193d9c1bf93fd456a16d75b8f6",
         "semanticValue": {
@@ -295,10 +366,34 @@
       "sourceFormat": "ExactSourceJson",
       "sourceBlobId": "source.json-scalar-string",
       "expected": {
-        "tag": "Canonicalized",
+        "tag": "JsonData",
         "canonicalBlobId": "source.json-scalar-string",
         "canonicalSha256": "86696ae0a7dd4789bb5a8256f0a58a13243fe65bafb37c44f3c73e2228fd78b7",
         "semanticValue": "plain text",
+        "semanticAuthority": false
+      }
+    },
+    {
+      "caseId": "json-unsafe-integer",
+      "sourceFormat": "CanonicalJson",
+      "sourceBlobId": "source.json-unsafe-integer",
+      "expected": {
+        "tag": "Rejected",
+        "error": {
+          "code": "IntegerNotSafe",
+          "path": ""
+        },
+        "semanticAuthority": false
+      }
+    },
+    {
+      "caseId": "opaque-invalid-utf8",
+      "sourceFormat": "OpaqueBinary",
+      "sourceBlobId": "source.opaque-invalid-utf8",
+      "expected": {
+        "tag": "OpaqueBinary",
+        "canonicalBlobId": "source.opaque-invalid-utf8",
+        "canonicalSha256": "b003d7f001d8b75657bff8b219e3b7395be89f6a7e2a7e3bde33088a7cbe2794",
         "semanticAuthority": false
       }
     },
@@ -333,13 +428,13 @@
       "sourceFormat": "CanonicalYaml",
       "sourceBlobId": "source.yaml-canonical-data",
       "expected": {
-        "tag": "Canonicalized",
+        "tag": "JsonData",
         "canonicalBlobId": "canonical.yaml-canonical-data",
         "canonicalSha256": "fb7cf186cc69f244bec254fccedfb2636ffcc3736dd9984dfa74c0df1eb8c24f",
         "semanticValue": {
-          "name": "Ada",
+          "active": true,
           "count": 2,
-          "active": true
+          "name": "Ada"
         },
         "semanticAuthority": false
       }
@@ -375,12 +470,12 @@
       "sourceFormat": "ExactSourceYaml",
       "sourceBlobId": "source.yaml-exact-source-reordered",
       "expected": {
-        "tag": "Canonicalized",
+        "tag": "JsonData",
         "canonicalBlobId": "canonical.json-exact-source-reordered",
         "canonicalSha256": "43258cff783fe7036d8a43033f830adfc60ec037382473548ac742b888292777",
         "semanticValue": {
-          "b": 2,
-          "a": 1
+          "a": 1,
+          "b": 2
         },
         "semanticAuthority": false
       }
@@ -416,7 +511,7 @@
       "sourceFormat": "ExactSourceYaml",
       "sourceBlobId": "source.yaml-json-array",
       "expected": {
-        "tag": "Canonicalized",
+        "tag": "JsonData",
         "canonicalBlobId": "canonical.yaml-json-array",
         "canonicalSha256": "a615eeaee21de5179de080de8c3052c8da901138406ba71c38c032845f7d54f4",
         "semanticValue": [
@@ -424,6 +519,19 @@
           2,
           3
         ],
+        "semanticAuthority": false
+      }
+    },
+    {
+      "caseId": "yaml-lone-surrogate",
+      "sourceFormat": "ExactSourceYaml",
+      "sourceBlobId": "source.yaml-lone-surrogate",
+      "expected": {
+        "tag": "Rejected",
+        "error": {
+          "code": "JsonForbiddenLoneSurrogate",
+          "path": ""
+        },
         "semanticAuthority": false
       }
     },
@@ -452,39 +560,42 @@
         },
         "semanticAuthority": false
       }
+    },
+    {
+      "caseId": "yaml-plain-metacharacters",
+      "sourceFormat": "ExactSourceYaml",
+      "sourceBlobId": "source.yaml-plain-metacharacters",
+      "expected": {
+        "tag": "JsonData",
+        "canonicalBlobId": "canonical.yaml-plain-metacharacters",
+        "canonicalSha256": "5f872925327900b404c7fbd49cbbe8f2ad926218b5ae9a2fd5771ed4ca3db4f1",
+        "semanticValue": {
+          "text": "contains &name *name !tag <<"
+        },
+        "semanticAuthority": false
+      }
+    },
+    {
+      "caseId": "yaml-quoted-metacharacters",
+      "sourceFormat": "ExactSourceYaml",
+      "sourceBlobId": "source.yaml-quoted-metacharacters",
+      "expected": {
+        "tag": "JsonData",
+        "canonicalBlobId": "canonical.yaml-quoted-metacharacters",
+        "canonicalSha256": "d19d02c171e03d515a26ce8fb3721c6c8aa0e2d96dc4c7a22e567d426bfdb657",
+        "semanticValue": {
+          "text": "&name *name !tag <<"
+        },
+        "semanticAuthority": false
+      }
     }
   ],
   "coveragePredicates": [
     {
-      "predicateId": "all-registered-source-formats",
-      "caseIds": [
-        "json-bmp-non-bmp-escapes-numbers",
-        "json-exact-source-reordered",
-        "json-canonical-empty-array",
-        "json-scalar-string",
-        "json-safe-integer-boundary",
-        "json-nested-unicode-array",
-        "yaml-canonical-data",
-        "yaml-exact-source-reordered",
-        "yaml-json-array",
-        "json-invalid-utf8",
-        "json-invalid-syntax",
-        "json-duplicate-key",
-        "json-lone-surrogate",
-        "yaml-invalid-utf8",
-        "yaml-invalid-syntax",
-        "yaml-duplicate-key",
-        "yaml-anchor",
-        "yaml-alias",
-        "yaml-merge-key",
-        "yaml-custom-tag",
-        "yaml-non-json-scalar"
-      ]
-    },
-    {
       "predicateId": "json-bmp-and-non-bmp",
       "caseIds": [
-        "json-bmp-non-bmp-escapes-numbers"
+        "json-bmp-non-bmp-escapes-numbers",
+        "json-nested-unicode-array"
       ]
     },
     {
@@ -521,6 +632,24 @@
       ]
     },
     {
+      "predicateId": "json-noncanonical-number-lexemes",
+      "caseIds": [
+        "json-noncanonical-numbers"
+      ]
+    },
+    {
+      "predicateId": "json-unsafe-integer-rejection",
+      "caseIds": [
+        "json-unsafe-integer"
+      ]
+    },
+    {
+      "predicateId": "opaque-exact-byte-retention",
+      "caseIds": [
+        "opaque-invalid-utf8"
+      ]
+    },
+    {
       "predicateId": "yaml-anchors-aliases-merges",
       "caseIds": [
         "yaml-anchor",
@@ -532,7 +661,8 @@
       "predicateId": "yaml-canonical-and-exact-source",
       "caseIds": [
         "yaml-canonical-data",
-        "yaml-exact-source-reordered"
+        "yaml-exact-source-reordered",
+        "yaml-json-array"
       ]
     },
     {
@@ -555,30 +685,62 @@
       ]
     },
     {
+      "predicateId": "yaml-lone-surrogates",
+      "caseIds": [
+        "yaml-lone-surrogate"
+      ]
+    },
+    {
       "predicateId": "yaml-non-json-scalars",
       "caseIds": [
         "yaml-non-json-scalar"
       ]
+    },
+    {
+      "predicateId": "yaml-plain-metacharacter-contrast",
+      "caseIds": [
+        "yaml-plain-metacharacters"
+      ]
+    },
+    {
+      "predicateId": "yaml-quoted-metacharacter-contrast",
+      "caseIds": [
+        "yaml-quoted-metacharacters"
+      ]
     }
   ],
+  "deferredSentinels": [
+    {
+      "sentinelId": "YamlParserDifferential",
+      "operation": "canonicalize",
+      "status": "deferred",
+      "evaluationOwner": "F2"
+    }
+  ],
+  "boundaryEvaluation": {
+    "evaluated": false,
+    "evaluationOwner": "F2"
+  },
   "boundaryProofs": [
     {
       "proofId": "cap.aggregate.bootstrap-v2.boundary",
       "boundaryKind": "bytes",
       "capId": "cap.aggregate.bootstrap-v2",
       "accountingDomain": "transport-wire-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 25165823,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 25165824,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 25165825,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -587,18 +749,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.aggregate.ead-payload-maximum",
       "accountingDomain": "canonical-frame-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 1759291,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 1759292,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 1759293,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -607,18 +771,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.aggregate.ead-wire-maximum",
       "accountingDomain": "transport-wire-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 1759387,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 1759388,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 1759389,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -627,18 +793,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.aggregate.inbound-payload-maximum",
       "accountingDomain": "canonical-frame-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 17312913,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 17312914,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 17312915,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -647,18 +815,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.aggregate.inbound-wire-maximum",
       "accountingDomain": "transport-wire-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 17313441,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 17313442,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 17313443,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -667,18 +837,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.aggregate.member-payload-maximum",
       "accountingDomain": "canonical-frame-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 7913508,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 7913509,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 7913510,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -687,18 +859,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.aggregate.member-raw-maximum",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 5924183,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 5924184,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 5924185,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -707,18 +881,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.aggregate.member-wire-maximum",
       "accountingDomain": "transport-wire-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 7913628,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 7913629,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 7913630,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -727,18 +903,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.aggregate.nonmember-payload-maximum",
       "accountingDomain": "canonical-frame-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 9399404,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 9399405,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 9399406,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -747,18 +925,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.aggregate.nonmember-raw-maximum",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 7012351,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 7012352,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 7012353,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -767,18 +947,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.aggregate.nonmember-wire-maximum",
       "accountingDomain": "transport-wire-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 9399812,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 9399813,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 9399814,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -787,18 +969,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.aggregate.refusal-wire",
       "accountingDomain": "transport-wire-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 557071,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 557072,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 557073,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -807,18 +991,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.aggregate.runtime-payload-maximum",
       "accountingDomain": "canonical-frame-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 265064,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 265065,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 265066,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -827,18 +1013,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.aggregate.runtime-raw-maximum",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 196607,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 196608,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 196609,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -847,18 +1035,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.aggregate.runtime-wire-maximum",
       "accountingDomain": "transport-wire-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 265088,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 265089,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 265090,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -867,18 +1057,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.aggregate.success-payload-maximum",
       "accountingDomain": "canonical-frame-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 17345681,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 17345682,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 17345683,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -887,18 +1079,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.aggregate.success-wire-maximum",
       "accountingDomain": "transport-wire-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 17346217,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 17346218,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 17346219,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -907,22 +1101,24 @@
       "boundaryKind": "count",
       "capId": "cap.count.connection-inbound-frames",
       "accountingDomain": "record-count",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 41,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         },
         {
           "observed": 42,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 66,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 67,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -931,22 +1127,24 @@
       "boundaryKind": "count",
       "capId": "cap.count.ead-frame-digests-in-proof",
       "accountingDomain": "record-count",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 9,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         },
         {
           "observed": 10,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 10,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 11,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -955,22 +1153,24 @@
       "boundaryKind": "count",
       "capId": "cap.count.ead-frames",
       "accountingDomain": "record-count",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 11,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         },
         {
           "observed": 12,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 12,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 13,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -979,22 +1179,24 @@
       "boundaryKind": "count",
       "capId": "cap.count.epoch-frames",
       "accountingDomain": "record-count",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 40,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         },
         {
           "observed": 41,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 66,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1003,22 +1205,24 @@
       "boundaryKind": "count",
       "capId": "cap.count.manifest-projections",
       "accountingDomain": "record-count",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 15,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         },
         {
           "observed": 16,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 16,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 17,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1027,22 +1231,24 @@
       "boundaryKind": "count",
       "capId": "cap.count.nonmember-frames-maximum",
       "accountingDomain": "record-count",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 50,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         },
         {
           "observed": 51,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 51,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 52,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1051,22 +1257,24 @@
       "boundaryKind": "count",
       "capId": "cap.count.pre-marker-position-vector",
       "accountingDomain": "record-count",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 6,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         },
         {
           "observed": 7,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 7,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 8,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1075,22 +1283,24 @@
       "boundaryKind": "count",
       "capId": "cap.count.roster-records",
       "accountingDomain": "record-count",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 0,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         },
         {
           "observed": 1,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 4,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 5,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1099,22 +1309,24 @@
       "boundaryKind": "count",
       "capId": "cap.count.runtime-observations",
       "accountingDomain": "record-count",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 1,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         },
         {
           "observed": 2,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 2,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 3,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1123,22 +1335,24 @@
       "boundaryKind": "count",
       "capId": "cap.count.status-records",
       "accountingDomain": "record-count",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 5,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         },
         {
           "observed": 6,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 12,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 13,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1147,22 +1361,24 @@
       "boundaryKind": "count",
       "capId": "cap.count.transmitted-manifest-members",
       "accountingDomain": "record-count",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 14,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         },
         {
           "observed": 15,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 15,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 16,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1171,22 +1387,24 @@
       "boundaryKind": "count",
       "capId": "cap.count.volume-heads",
       "accountingDomain": "record-count",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 0,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         },
         {
           "observed": 1,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 16,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 17,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1195,18 +1413,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.ead.t0-token-request-observation",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 65535,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65536,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65537,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1215,18 +1435,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.ead.t1-credentialless-attestation",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 131071,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 131072,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 131073,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1235,18 +1457,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.ead.t11-executor-admission-proof",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 196607,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 196608,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 196609,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1255,18 +1479,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.ead.t12-campaign-admitted",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 131071,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 131072,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 131073,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1275,18 +1501,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.ead.t2-executor-epoch-admission",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 65535,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65536,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65537,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1295,18 +1523,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.ead.t3-pre-lease-evidence",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 131071,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 131072,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 131073,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1315,18 +1545,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.ead.t4-credential-lease-issued",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 98303,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 98304,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 98305,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1335,18 +1567,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.ead.t5-credential-lease-consumed",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 98303,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 98304,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 98305,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1355,18 +1589,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.ead.t6-credential-receive-released",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 98303,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 98304,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 98305,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1375,18 +1611,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.ead.t7-secret-free-delivery-receipt",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 65535,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65536,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65537,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1395,18 +1633,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.ead.t8-post-release-evidence",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 131071,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 131072,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 131073,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1415,18 +1655,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.ead.t9-durable-decision",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 98303,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 98304,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 98305,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1435,18 +1677,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.frame.accepted-carrier",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 131071,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 131072,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 131073,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1455,18 +1699,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.frame.bootstrap-epoch-manifest",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 65535,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65536,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65537,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1475,18 +1721,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.frame.bootstrap-v1-payload",
       "accountingDomain": "canonical-frame-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 1048575,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 1048576,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 1048577,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1495,18 +1743,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.frame.bootstrap-v2-payload",
       "accountingDomain": "canonical-frame-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 2097151,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 2097152,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 2097153,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1515,18 +1765,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.frame.branch-witness",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 196607,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 196608,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 196609,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1535,18 +1787,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.frame.enrollment-status-record",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 262143,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262144,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262145,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1555,18 +1809,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.frame.pre-lock-session-hello",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 65535,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65536,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65537,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1575,18 +1831,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.frame.pre-marker-authority-bundle",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 1048575,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 1048576,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 1048577,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1595,18 +1853,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.frame.refused-carrier",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 524287,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 524288,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 524289,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1615,18 +1875,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.frame.roster-record",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 98303,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 98304,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 98305,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1635,18 +1897,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.frame.runtime-observation",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 65535,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65536,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65537,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1655,18 +1919,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.frame.volume-enrollment-head",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 32767,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 32768,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 32769,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1675,18 +1941,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.inner.campaign-lifecycle",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 32767,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 32768,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 32769,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1695,18 +1963,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.inner.campaign-promotion-intent",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 16383,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 16384,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 16385,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1715,18 +1985,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.inner.campaign-provenance-payload",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 1048575,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 1048576,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 1048577,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1735,18 +2007,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.inner.fence-record-ref",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 262143,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262144,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262145,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1755,18 +2029,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.inner.host-promotion-authority",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 262143,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262144,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262145,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1775,18 +2051,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.inner.host-promotion-ledger-head",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 1023,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 1024,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 1025,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1795,18 +2073,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.inner.host-promotion-ledger-receipt",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 4095,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 4096,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 4097,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1815,18 +2095,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.inner.host-promotion-provisioning-anchor",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 8191,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 8192,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 8193,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1835,18 +2117,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.inner.long-lived-enrollment-recipe",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 65535,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65536,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65537,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1855,18 +2139,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.inner.long-lived-enrollment-record",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 65535,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65536,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65537,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1875,18 +2161,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.inner.long-lived-enrollment-root",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 4095,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 4096,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 4097,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1895,18 +2183,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.inner.process-death-proof",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 65535,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65536,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65537,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1915,18 +2205,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.inner.revocation-source-report",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 65535,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65536,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65537,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1935,18 +2227,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.inner.runner-connection-observation",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 16383,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 16384,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 16385,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1955,18 +2249,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.inner.sidecar-local-observation",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 16383,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 16384,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 16385,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1975,18 +2271,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.inner.subject-replacement-request",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 32767,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 32768,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 32769,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -1995,18 +2293,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.local.active-campaign-marker",
       "accountingDomain": "raw-parser-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 1048575,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 1048576,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 1048577,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2015,18 +2315,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.member.artifact-manifest",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 524287,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 524288,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 524289,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2035,18 +2337,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.member.campaign-provenance-admission",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 1402199,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 1402200,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 1402201,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2055,18 +2359,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.member.capability-manifest",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 262143,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262144,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262145,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2075,18 +2381,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.member.checkout-record-set",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 262143,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262144,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262145,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2095,18 +2403,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.member.host-witness-manifest",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 262143,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262144,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262145,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2115,18 +2425,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.member.network-allowlist",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 524287,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 524288,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 524289,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2135,18 +2447,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.member.network-compiler-input",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 524287,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 524288,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 524289,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2155,18 +2469,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.member.network-forbidden",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 524287,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 524288,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 524289,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2175,18 +2491,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.member.release-manifest",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 262143,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262144,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262145,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2195,18 +2513,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.member.reviewed-broca-provenance",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 65535,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65536,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65537,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2215,18 +2535,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.member.runtime-image-policy",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 262143,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262144,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262145,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2235,18 +2557,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.member.scenario-catalog",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 262143,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262144,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262145,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2255,18 +2579,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.member.selected-values",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 262143,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262144,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262145,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2275,18 +2601,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.member.source-lock",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 262143,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262144,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262145,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2295,18 +2623,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.member.workload-catalog",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 262143,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262144,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 262145,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2315,18 +2645,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.metadata.bootstrap-frame",
       "accountingDomain": "metadata-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 970,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 971,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 972,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2335,18 +2667,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.outbound.sidecar-challenge-generated-maximum",
       "accountingDomain": "canonical-frame-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 24575,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 24576,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 24577,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2355,18 +2689,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.outbound.sidecar-challenge-payload",
       "accountingDomain": "canonical-frame-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 32767,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 32768,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 32769,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2375,18 +2711,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.outbound.sidecar-challenge-v1",
       "accountingDomain": "canonical-frame-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 4095,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 4096,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 4097,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2395,18 +2733,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.pre-marker.admission-signer-created-record",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 32767,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 32768,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 32769,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2415,18 +2755,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.pre-marker.campaign-ca-created-record",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 32767,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 32768,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 32769,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2435,18 +2777,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.pre-marker.campaign-declared-record",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 32767,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 32768,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 32769,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2455,18 +2799,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.pre-marker.capability-evaluated-record",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 131071,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 131072,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 131073,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2475,18 +2821,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.pre-marker.fence-acquisition-record",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 32767,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 32768,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 32769,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2495,18 +2843,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.pre-marker.host-lease-acquired-record",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 32767,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 32768,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 32769,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2515,18 +2865,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.pre-marker.network-compiled-record",
       "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 131071,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 131072,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 131073,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2535,18 +2887,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.raw-parser.existing-v1-default",
       "accountingDomain": "raw-parser-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 1048575,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 1048576,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 1048577,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2555,18 +2909,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.scan.aggregate-content",
       "accountingDomain": "content-scan-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 33554431,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 33554432,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 33554433,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2575,18 +2931,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.scan.per-proc-source",
       "accountingDomain": "content-scan-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 65535,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65536,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65537,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2595,18 +2953,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.scan.per-writable-root-content",
       "accountingDomain": "content-scan-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 8388607,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 8388608,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 8388609,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2615,18 +2975,20 @@
       "boundaryKind": "count",
       "capId": "cap.scan.per-writable-root-entries",
       "accountingDomain": "record-count",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 0,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65536,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65537,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2635,22 +2997,24 @@
       "boundaryKind": "count",
       "capId": "cap.scan.root-count",
       "accountingDomain": "record-count",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 5,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         },
         {
           "observed": 6,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 64,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 65,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2659,18 +3023,20 @@
       "boundaryKind": "bytes",
       "capId": "cap.transport-prefix",
       "accountingDomain": "transport-wire-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 7,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 8,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 9,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2679,14 +3045,16 @@
       "boundaryKind": "formula",
       "capId": "cap.aggregate.bootstrap-v2",
       "accountingDomain": "transport-wire-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 25165824,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 25165825,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2695,18 +3063,20 @@
       "boundaryKind": "formula",
       "capId": "cap.frame.bootstrap-v2-payload",
       "accountingDomain": "canonical-frame-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 1048576,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         },
         {
           "observed": 2097152,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 2097153,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     },
@@ -2715,14 +3085,16 @@
       "boundaryKind": "formula",
       "capId": "cap.metadata.bootstrap-frame",
       "accountingDomain": "metadata-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
       "observations": [
         {
           "observed": 971,
-          "expected": "Within"
+          "expectedDisposition": "ExpectedWithinCap"
         },
         {
           "observed": 972,
-          "expected": "Rejected"
+          "expectedDisposition": "ExpectedOverCap"
         }
       ]
     }
