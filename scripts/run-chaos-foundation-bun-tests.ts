@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 
 import { foundationTestInventory } from "./chaos-foundation-test-inventory.js";
 
-const FOUNDATION_TEST_COUNT = 27;
+const FOUNDATION_TEST_COUNT = 28;
 const foundationTestPathPattern = /^tests\/chaos\/[^/]+\.test\.ts$/;
 let activeChild: ReturnType<typeof Bun.spawn> | undefined;
 let interruptedSignal: NodeJS.Signals | undefined;
