@@ -13,6 +13,18 @@
   "status": "ready_for_f0_final_adjudication",
   "adjudicationStatus": "final",
   "pendingRegistrationId": null,
+  "normativeSources": [
+    {
+      "path": "docs/chaos-aimock-bootstrap-v2-regate.md",
+      "sourceCommit": "a00428d697c093e5c8deb61fb4aa2d1dec5e4f74",
+      "rawFileSha256": "4bfd555d2dce6b809ef35fa311b54aac31b0b55a8977fb231c368b8d329d9de2"
+    },
+    {
+      "path": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md",
+      "sourceCommit": "f9e81bceadcde2a10ecb520c4325994682c10508",
+      "rawFileSha256": "651374461e4763c45f6d74d93b58d01824726997d9496a50be5fcbcc26b7ef47"
+    }
+  ],
   "deferredObligations": [
     {
       "obligationId": "selected-values-chart-validation",
@@ -75,8 +87,8 @@
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json",
-      "rawFileSha256": "6fb8734497cb544693933fc2bfcf1b698e657998a9fa30db5ac3875c7605d752",
-      "rfc8785SemanticSha256": "5ec63292ce257064a399ca7aa543861b4accde68473598f36c228f7276b7084a",
+      "rawFileSha256": "95a5b48d814ceb9057777f4eede5186420035300d43e1eff10b62d76239f2bce",
+      "rfc8785SemanticSha256": "d3eddbee7b334bd3bea6ff6f717f369e7242396375cc0f529eaa6913f9e7bb75",
       "rowCount": 78,
       "rowCountBasis": "generated closed schema definition rows",
       "status": "final"
