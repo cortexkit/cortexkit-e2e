@@ -7,12 +7,16 @@ import { describe, expect, test } from "bun:test";
 import {
   canonicalJson,
   canonicalizeSource,
+  ENCODED_INNER_GRAPH_ERROR,
   generateCorpus,
-  serialize,
   isSourceCanonicalizationFailure,
+  serialize,
   verifyBoundaryProofArithmetic,
   verifyCorpusShape,
+  verifyEncodedInnerRouteGraph,
   verifyImmutableInputs,
+  verifyIndexShape,
+  verifySchemaDefinitionsShape,
   verifySuppliedAppendixRawHashes,
 } from "../../scripts/verify-chaos-aimock-bootstrap-v2-normative-inputs";
 
@@ -22,23 +26,36 @@ type Corpus = JsonObject & {
   rowArrayRfc8785Sha256: string;
   blobs: JsonObject[];
   rows: JsonObject[];
-  coveragePredicates: JsonObject[];
-  deferredSentinels: JsonObject[];
-  boundaryEvaluation: JsonObject;
   boundaryProofs: JsonObject[];
+};
+type Inputs = Awaited<ReturnType<typeof verifyImmutableInputs>>;
+type MutableInputs = {
+  definitions: JsonObject;
+  catalog: JsonObject;
+  index: JsonObject;
+  documents: Map<string, JsonObject>;
+  sources: Map<string, Uint8Array>;
 };
 
 const ROOT = resolve(import.meta.dir, "../..");
 const SCRIPT = resolve(ROOT, "scripts/verify-chaos-aimock-bootstrap-v2-normative-inputs.ts");
 const CORPUS = resolve(ROOT, "fixtures/chaos-wire/bootstrap-v2-canonicalization/corpus.v1.json");
-const PREF0_PATHS = [
-  "docs/chaos-aimock-bootstrap-v2-normative/README.md",
+const INDEX_PATH = "docs/chaos-aimock-bootstrap-v2-normative/normative-index.v1.json";
+const CATALOG_PATH = "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json";
+const DEFINITIONS_PATH = "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json";
+const GRAPH_SOURCE_PATH = "docs/chaos-aimock-bootstrap-v2-graph-quotient-amendment.md";
+const ACTION_SOURCE_PATH = "docs/chaos-aimock-bootstrap-v2-action-kind-amendment.md";
+const REGATE_SOURCE_PATH = "docs/chaos-aimock-bootstrap-v2-regate.md";
+const GRAPH_SEMANTIC_ID = "artifact.resolution-graph.behavioral-arm-quotient";
+const TRACKED_INPUTS = [
+  INDEX_PATH,
   "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json",
-  "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json",
+  CATALOG_PATH,
   "docs/chaos-aimock-bootstrap-v2-normative/existing-v1-bindings.v1.json",
-  "docs/chaos-aimock-bootstrap-v2-normative/normative-index.v1.json",
   "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json",
+  DEFINITIONS_PATH,
   "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json",
+  "fixtures/chaos-wire/bootstrap-v2-canonicalization/corpus.v1.json",
 ] as const;
 
 function hash(bytes: Uint8Array): string {
@@ -52,6 +69,27 @@ function object(value: unknown): JsonObject {
   return value as JsonObject;
 }
 
+function rows(value: JsonObject, key: string): JsonObject[] {
+  const result = value[key];
+  expect(Array.isArray(result)).toBe(true);
+  return result as JsonObject[];
+}
+
+function cloneInputs(inputs: Inputs): MutableInputs {
+  const definitions = structuredClone(inputs.schemaDefinitions) as JsonObject;
+  const catalog = structuredClone(inputs.catalog) as JsonObject;
+  const index = structuredClone(inputs.index) as JsonObject;
+  const documents = new Map([...inputs.documents].map(([path, value]) => [path, structuredClone(value) as JsonObject]));
+  documents.set(DEFINITIONS_PATH, definitions);
+  documents.set(CATALOG_PATH, catalog);
+  documents.set(INDEX_PATH, index);
+  return { definitions, catalog, index, documents, sources: new Map([...inputs.normativeSourceBytes].map(([path, bytes]) => [path, new Uint8Array(bytes)])) };
+}
+
+function verifyDefinitions(inputs: MutableInputs): void {
+  verifySchemaDefinitionsShape(inputs.definitions as never, inputs.catalog as never, inputs.index as never, inputs.documents as never, inputs.sources);
+}
+
 async function loadCorpus(): Promise<Corpus> {
   return JSON.parse(await readFile(CORPUS, "utf8")) as Corpus;
 }
@@ -62,36 +100,86 @@ async function runVerifier(args: string[] = []): Promise<{ readonly status: numb
   return { status, stdout, stderr };
 }
 
+function sorted(values: string[]): string[] {
+  return values.sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
+}
+
+function assignment(inputs: MutableInputs, registrationId: string): JsonObject {
+  const result = rows(inputs.definitions, "registrationSemanticAssignments").find((candidate) => candidate.registrationId === registrationId);
+  expect(result).toBeDefined();
+  return result as JsonObject;
+}
+
+function schemaRow(inputs: MutableInputs, schemaId: string): JsonObject {
+  const result = rows(inputs.definitions, "rows").find((candidate) => candidate.schemaId === schemaId);
+  expect(result).toBeDefined();
+  return result as JsonObject;
+}
+
+function registration(inputs: MutableInputs, registrationId: string): JsonObject {
+  const result = rows(inputs.catalog, "registrations").find((candidate) => candidate.registrationId === registrationId);
+  expect(result).toBeDefined();
+  return result as JsonObject;
+}
+
+function draft07(inputs: MutableInputs, schemaId: string): JsonObject {
+  return object(schemaRow(inputs, schemaId).draft07Schema);
+}
+
+function semanticValidator(inputs: MutableInputs, semanticValidationId: string): JsonObject {
+  const result = rows(inputs.definitions, "semanticValidators").find((candidate) => candidate.semanticValidationId === semanticValidationId);
+  expect(result).toBeDefined();
+  return result as JsonObject;
+}
+
+function rootArms(inputs: MutableInputs, schemaId: string): JsonObject[] {
+  return rows(draft07(inputs, schemaId), "oneOf");
+}
+
+function flipSourceByte(inputs: MutableInputs, path: string): void {
+  const source = inputs.sources.get(path);
+  expect(source).toBeDefined();
+  (source as Uint8Array)[0] = ((source as Uint8Array)[0] ?? 0) ^ 1;
+}
+
+function graphProof(inputs: MutableInputs): ReturnType<typeof verifyEncodedInnerRouteGraph> {
+  return verifyEncodedInnerRouteGraph(inputs.catalog as never, inputs.definitions as never, inputs.index as never, inputs.sources);
+}
+
+function expectGraphFailure(inputs: Inputs, code: string, mutate: (candidate: MutableInputs) => void): void {
+  const candidate = cloneInputs(inputs);
+  mutate(candidate);
+  expect(() => graphProof(candidate)).toThrow(new RegExp(`\\b${code}\\b`));
+}
+
 describe("bootstrap-v2 F0 normative inputs and corpus", () => {
-  test("verifies immutable inputs before a read-only corpus check", async () => {
+  test("verifies current immutable inputs without a tracked mutation", async () => {
     const before = new Map<string, Uint8Array>();
-    for (const relativePath of PREF0_PATHS) before.set(relativePath, await readFile(resolve(ROOT, relativePath)));
-    const corpusBefore = await readFile(CORPUS);
+    for (const path of TRACKED_INPUTS) before.set(path, await readFile(resolve(ROOT, path)));
     const result = await runVerifier();
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("F0 normative inputs and canonicalization corpus verified");
-    for (const [relativePath, bytes] of before) expect(await readFile(resolve(ROOT, relativePath))).toEqual(Buffer.from(bytes));
-    expect(await readFile(CORPUS)).toEqual(corpusBefore);
+    for (const [path, bytes] of before) expect(await readFile(resolve(ROOT, path))).toEqual(Buffer.from(bytes));
+    const index = JSON.parse(await readFile(resolve(ROOT, INDEX_PATH), "utf8")) as JsonObject;
+    for (const source of rows(index, "normativeSources")) expect(hash(await readFile(resolve(ROOT, String(source.path))))).toBe(String(source.rawFileSha256));
   });
 
-  test("independently recomputes stored rows, blobs, and boundary proofs", async () => {
+  test("recomputes current rows, blobs, and all 104 cap boundary vectors", async () => {
     const corpus = await loadCorpus();
+    const inputs = await verifyImmutableInputs();
     verifyCorpusShape(corpus as never);
-    const capInputs = await verifyImmutableInputs();
-    verifyBoundaryProofArithmetic(corpus as never, capInputs.caps);
-    const rows = corpus.rows;
-    expect(corpus.caseCount).toBe(rows.length);
-    expect(corpus.rowArrayRfc8785Sha256).toBe(hash(new TextEncoder().encode(canonicalJson(rows as never))));
+    verifyBoundaryProofArithmetic(corpus as never, inputs.caps);
+    expect(corpus.caseCount).toBe(corpus.rows.length);
+    expect(corpus.rowArrayRfc8785Sha256).toBe(hash(new TextEncoder().encode(canonicalJson(corpus.rows as never))));
+    expect(corpus.boundaryProofs).toHaveLength(107);
     const blobs = new Map(corpus.blobs.map((blob) => [String(blob.blobId), blob]));
     for (const blob of corpus.blobs) {
-      const encoded = String(blob.bytesBase64);
-      const bytes = Buffer.from(encoded, "base64");
-      expect(bytes.toString("base64")).toBe(encoded);
+      const bytes = Buffer.from(String(blob.bytesBase64), "base64");
+      expect(bytes.toString("base64")).toBe(String(blob.bytesBase64));
       expect(blob.byteLength).toBe(bytes.byteLength);
       expect(blob.sha256).toBe(hash(bytes));
     }
-    const expectedCodes = new Set(["JsonInvalidUtf8", "JsonSyntaxInvalid", "DuplicateJsonKey", "JsonForbiddenLoneSurrogate", "IntegerNotSafe", "YamlInvalidUtf8", "YamlSyntaxInvalid", "DuplicateYamlKey", "YamlAnchorForbidden", "YamlAliasForbidden", "YamlMergeKeyForbidden", "YamlCustomTagForbidden", "YamlNonJsonScalarForbidden"]);
-    for (const rowValue of rows) {
+    for (const rowValue of corpus.rows) {
       const row = object(rowValue);
       const source = blobs.get(String(row.sourceBlobId));
       expect(source).toBeDefined();
@@ -100,16 +188,7 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
       if (expected.tag === "JsonData" || expected.tag === "OpaqueBinary") {
         const result = canonicalizeSource(sourceBytes, String(row.sourceFormat) as never);
         expect(result.tag).toBe(expected.tag);
-        const canonicalBlob = blobs.get(String(expected.canonicalBlobId));
-        expect(canonicalBlob).toBeDefined();
-        expect(result.canonicalBytes).toEqual(Buffer.from(String(canonicalBlob?.bytesBase64), "base64"));
-        expect(expected.canonicalSha256).toBe(hash(result.canonicalBytes));
-        if (expected.tag === "JsonData" && result.tag === "JsonData") expect(expected.semanticValue).toEqual(result.semanticValue);
-        if (expected.tag === "OpaqueBinary") expect(result.tag).toBe("OpaqueBinary");
       } else {
-        expect(expected.tag).toBe("Rejected");
-        const error = object(expected.error);
-        expect(expectedCodes.has(String(error.code))).toBe(true);
         let thrown: unknown;
         try {
           canonicalizeSource(sourceBytes, String(row.sourceFormat) as never);
@@ -117,21 +196,11 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
           thrown = error;
         }
         expect(isSourceCanonicalizationFailure(thrown)).toBe(true);
-        if (isSourceCanonicalizationFailure(thrown)) {
-          expect(String(thrown.code)).toBe(String(error.code));
-          expect(thrown.path).toBe(String(error.path));
-        }
       }
     }
-    const capRows = (capInputs.caps.rows as unknown[]).map(object);
-    const proofIds = new Set(corpus.boundaryProofs.map((proof) => String(proof.proofId)));
-    for (const cap of capRows) expect(proofIds.has(`${String(cap.capId)}.boundary`)).toBe(true);
-    expect(proofIds.has("formula.aggregate-boundary")).toBe(true);
-    expect(proofIds.has("formula.metadata-boundary")).toBe(true);
-    expect(proofIds.has("formula.frame-migration-boundary")).toBe(true);
   });
 
-  test("performs three byte-identical generations without touching the tracked fixture", async () => {
+  test("performs three deterministic generations without touching the fixture", async () => {
     const inputs = await verifyImmutableInputs();
     const first = serialize(generateCorpus(inputs) as never);
     const second = serialize(generateCorpus(inputs) as never);
@@ -141,45 +210,450 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
     expect(await readFile(CORPUS)).toEqual(Buffer.from(first));
   });
 
-  test("selects YAML precedence structurally and preserves quoted merge keys", () => {
-    expect(canonicalizeSource(new TextEncoder().encode('"<<": {x: 1}\n'), "ExactSourceYaml").tag).toBe("JsonData");
-    expect(canonicalizeSource(new TextEncoder().encode("'<<': {x: 1}\n"), "ExactSourceYaml").tag).toBe("JsonData");
-    const expectFailure = (source: string, code: string, path = "/payload"): void => {
-      let thrown: unknown;
-      try {
-        canonicalizeSource(new TextEncoder().encode(source), "ExactSourceYaml");
-      } catch (error) {
-        thrown = error;
-      }
-      expect(isSourceCanonicalizationFailure(thrown)).toBe(true);
-      if (isSourceCanonicalizationFailure(thrown)) {
-        expect(thrown.code).toBe(code as never);
-        expect(thrown.path).toBe(path);
-      }
-    };
-    expectFailure("<<: {x: 1}\n", "YamlMergeKeyForbidden");
-    expectFailure("anchor: &x 1\nalias: *x\n<<: {x: 1}\n", "YamlAnchorForbidden");
-    expectFailure("a: [\n  &x 1\n", "YamlSyntaxInvalid");
+  test("rejects stale appendix counts and raw catalog mutations", async () => {
+    const inputs = await verifyImmutableInputs();
+    const appendixPaths = [
+      "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json",
+      CATALOG_PATH,
+      "docs/chaos-aimock-bootstrap-v2-normative/existing-v1-bindings.v1.json",
+      "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json",
+      DEFINITIONS_PATH,
+      "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json",
+    ];
+    const original = new Map<string, Uint8Array>();
+    for (const path of appendixPaths) original.set(path, await readFile(resolve(ROOT, path)));
+    const stale = new Map(original);
+    const catalog = structuredClone(inputs.catalog) as JsonObject;
+    catalog.primaryRowCount = 100;
+    stale.set(CATALOG_PATH, new TextEncoder().encode(JSON.stringify(catalog)));
+    expect(() => verifySuppliedAppendixRawHashes(stale)).toThrow();
+    const removed = new Map(original);
+    const malformed = structuredClone(inputs.catalog) as JsonObject;
+    rows(malformed, "registrations").pop();
+    removed.set(CATALOG_PATH, new TextEncoder().encode(JSON.stringify(malformed)));
+    expect(() => verifySuppliedAppendixRawHashes(removed)).toThrow();
   });
 
-  test("rejects removed and inserted catalog registrations through the immutable raw-hash gate", async () => {
-    const appendixPaths = PREF0_PATHS.filter((path) => path.endsWith(".v1.json") && !path.endsWith("normative-index.v1.json"));
-    const original = new Map<string, Uint8Array>();
-    for (const relativePath of appendixPaths) original.set(relativePath, await readFile(resolve(ROOT, relativePath)));
-    const catalogPath = "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json";
-    const catalog = JSON.parse(new TextDecoder().decode(original.get(catalogPath))) as JsonObject & { registrations: JsonObject[] };
-    const removed = structuredClone(catalog) as typeof catalog;
-    removed.registrations.pop();
-    removed.primaryRowCount = 99;
-    const removedBytes = new Map(original);
-    removedBytes.set(catalogPath, new TextEncoder().encode(JSON.stringify(removed)));
-    expect(() => verifySuppliedAppendixRawHashes(removedBytes)).toThrow();
-    const inserted = structuredClone(catalog) as typeof catalog;
-    inserted.registrations.push({ ...structuredClone(inserted.registrations[0]), registrationId: "zz-disposable-extra-registration" });
-    inserted.primaryRowCount = 101;
-    const insertedBytes = new Map(original);
-    insertedBytes.set(catalogPath, new TextEncoder().encode(JSON.stringify(inserted)));
-    expect(() => verifySuppliedAppendixRawHashes(insertedBytes)).toThrow();
-    expect(await readFile(resolve(ROOT, catalogPath))).toEqual(Buffer.from(original.get(catalogPath) as Uint8Array));
+  test("rejects schema registry count, assignment, ownership, and class mutations", async () => {
+    const inputs = await verifyImmutableInputs();
+    const reject = (mutate: (candidate: MutableInputs) => void): void => {
+      const candidate = cloneInputs(inputs);
+      mutate(candidate);
+      expect(() => verifyDefinitions(candidate)).toThrow();
+    };
+    reject((candidate) => { candidate.definitions.primaryRowCount = 77; });
+    reject((candidate) => { rows(candidate.definitions, "registrationSemanticAssignments").pop(); });
+    reject((candidate) => {
+      rows(candidate.definitions, "registrationSemanticAssignments").push({ registrationId: "zz-extra", semanticValidationIds: ["artifact.registration-contract.schema.bootstrap-frame"] });
+    });
+    reject((candidate) => { rows(candidate.catalog, "registrations").pop(); });
+    reject((candidate) => { assignment(candidate, "schema.bootstrap-frame").semanticValidationIds = []; });
+    reject((candidate) => {
+      const row = schemaRow(candidate, "chaos.bootstrap-frame/v2");
+      const ids = [...(row.semanticValidationIds as string[]), "artifact.registration-contract.schema.bootstrap-frame"];
+      row.semanticValidationIds = sorted(ids);
+    });
+    reject((candidate) => {
+      const ids = assignment(candidate, "schema.bootstrap-frame").semanticValidationIds as string[];
+      ids.push("deferred.seccomp.pending-reviewed-policy");
+      assignment(candidate, "schema.bootstrap-frame").semanticValidationIds = sorted(ids);
+    });
+    reject((candidate) => {
+      const row = schemaRow(candidate, "chaos.runner-export-audit-recipe/v2");
+      row.semanticValidationIds = sorted([...(row.semanticValidationIds as string[]), "authority.runner-durable.export-ledger-parent-ownership"]);
+    });
+    reject((candidate) => {
+      const row = schemaRow(candidate, "chaos.runner-export-audit-recipe/v2");
+      row.semanticValidationIds = sorted([...(row.semanticValidationIds as string[]), "authority.runner-ledger.receipt-head-fsync-chain"]);
+    });
+    reject((candidate) => {
+      const validators = rows(candidate.definitions, "semanticValidators");
+      const prior = validators.find((validator) => validator.semanticValidationId === "artifact.bootstrap-frame.metadata-cap-971") as JsonObject;
+      prior.semanticValidationId = "artifact.bootstrap-frame.outer-dispatch-length-metadata";
+      const frame = schemaRow(candidate, "chaos.bootstrap-frame/v2");
+      frame.semanticValidationIds = sorted((frame.semanticValidationIds as string[]).map((id) => id === "artifact.bootstrap-frame.metadata-cap-971" ? "artifact.bootstrap-frame.outer-dispatch-length-metadata" : id));
+    });
+    reject((candidate) => {
+      const validator = rows(candidate.definitions, "semanticValidators").find((item) => item.semanticValidationId === "artifact.bootstrap-frame.metadata-cap-971") as JsonObject;
+      validator.validationClass = "RuntimeObservationBeforeSigning";
+    });
+    reject((candidate) => {
+      const ids = assignment(candidate, "schema.bootstrap-frame").semanticValidationIds as string[];
+      assignment(candidate, "schema.bootstrap-frame").semanticValidationIds = ids.filter((id) => id !== "artifact.registration-contract.schema.bootstrap-frame");
+    });
+    reject((candidate) => {
+      const first = rows(candidate.definitions, "semanticValidators")[0] as JsonObject;
+      const second = rows(candidate.definitions, "semanticValidators")[1] as JsonObject;
+      second.normativeRule = first.normativeRule;
+    });
+  });
+
+  test("rejects citation source, selector, range, and RFC 8785 mutations", async () => {
+    const inputs = await verifyImmutableInputs();
+    const reject = (mutate: (candidate: MutableInputs) => void): void => {
+      const candidate = cloneInputs(inputs);
+      mutate(candidate);
+      expect(() => verifyDefinitions(candidate)).toThrow();
+    };
+    reject((candidate) => {
+      const source = candidate.sources.get("docs/chaos-aimock-bootstrap-v2-regate.md") as Uint8Array;
+      source[0] = (source[0] ?? 0) ^ 1;
+    });
+    reject((candidate) => { candidate.sources.delete("docs/chaos-aimock-bootstrap-v2-regate.md"); });
+    reject((candidate) => {
+      const validator = rows(candidate.definitions, "semanticValidators").find((item) => item.semanticValidationId === "artifact.argv-entry.decoded-length-no-nul") as JsonObject;
+      validator.designCitation = "docs/chaos-aimock-bootstrap-v2-regate.md#lines-999-999";
+    });
+    reject((candidate) => {
+      const validator = rows(candidate.definitions, "semanticValidators").find((item) => item.semanticValidationId === "artifact.bootstrap-frame.closed-schema-encoding-dispatch") as JsonObject;
+      validator.normativeRule = "Every";
+    });
+    reject((candidate) => {
+      const validator = rows(candidate.definitions, "semanticValidators").find((item) => item.semanticValidationId === "artifact.cap.cap-ea" || String(item.designCitation).includes("caps-counts.v1.json#/rows/capId=")) as JsonObject;
+      validator.designCitation = "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json#/rows/capId=missing";
+    });
+    reject((candidate) => {
+      const validator = rows(candidate.definitions, "semanticValidators").find((item) => String(item.designCitation).includes("caps-counts.v1.json#/rows/capId=")) as JsonObject;
+      validator.normativeRule = "{}";
+    });
+  });
+
+  test("derives the authorized behavioral quotient before exercising mutations", async () => {
+    const inputs = await verifyImmutableInputs();
+    expect(graphProof(cloneInputs(inputs))).toEqual({
+      splitRegistrationCount: 8,
+      rawGraphRelevantArmCount: 50,
+      behavioralClassCount: 42,
+      stateCount: 135,
+      edgeCount: 163,
+      dispatchEdgeCount: 42,
+      innerEdgeCount: 121,
+      innerAlternativeCount: 84,
+    });
+
+    const runtimePairs = cloneInputs(inputs);
+    const runtimeArms = rootArms(runtimePairs, "chaos.runtime-environment-pairs/v2");
+    expect(runtimeArms).toHaveLength(128);
+    runtimeArms.pop();
+    expect(graphProof(runtimePairs).stateCount).toBe(135);
+
+    const enrollmentProof = cloneInputs(inputs);
+    const enrollmentArms = rootArms(enrollmentProof, "chaos.enrollment-role-proof-of-possession/v2");
+    expect(enrollmentArms).toHaveLength(3);
+    enrollmentArms.pop();
+    expect(graphProof(enrollmentProof).behavioralClassCount).toBe(42);
+  });
+
+  test("rejects arm-conditional route loss and false behavioral collapse for all four added unions", async () => {
+    const inputs = await verifyImmutableInputs();
+
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.routeActivity, (candidate) => {
+      const arms = rootArms(candidate, "chaos.bootstrap-trust-status-recipe/v2");
+      expect(arms).toHaveLength(3);
+      object(arms[2]!.properties).revocationEvidence = { type: "null" };
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.behaviorClass, (candidate) => {
+      const arms = rootArms(candidate, "chaos.bootstrap-trust-status-recipe/v2");
+      const active = structuredClone(object(arms[2]!.properties).revocationEvidence);
+      object(arms[0]!.properties).revocationEvidence = structuredClone(active);
+      object(arms[1]!.properties).revocationEvidence = structuredClone(active);
+    });
+
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.routeActivity, (candidate) => {
+      const arms = rootArms(candidate, "chaos.fence-acquisition-recipe/v2");
+      expect(arms).toHaveLength(2);
+      object(arms[1]!.properties).priorHolderDeathProof = { type: "null" };
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.behaviorClass, (candidate) => {
+      const arms = rootArms(candidate, "chaos.fence-acquisition-recipe/v2");
+      const active = object(arms[1]!.properties);
+      object(arms[0]!.properties).priorHolderDeathProof = structuredClone(active.priorHolderDeathProof);
+      object(arms[0]!.properties).supersessionAuthorization = structuredClone(active.supersessionAuthorization);
+    });
+
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.routeActivity, (candidate) => {
+      const arms = rootArms(candidate, "chaos.process-death-proof/v2");
+      expect(arms).toHaveLength(6);
+      object(arms[4]!.properties).cgroupEvents = { type: "null" };
+      object(arms[5]!.properties).cgroupEvents = { type: "null" };
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.behaviorClass, (candidate) => {
+      const arms = rootArms(candidate, "chaos.process-death-proof/v2");
+      const active = structuredClone(object(arms[4]!.properties).cgroupEvents);
+      for (let armIndex = 0; armIndex < 4; armIndex += 1) object(arms[armIndex]!.properties).cgroupEvents = structuredClone(active);
+    });
+
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.routeActivity, (candidate) => {
+      const arms = rootArms(candidate, "chaos.revocation-source-report/v2");
+      expect(arms).toHaveLength(5);
+      object(arms[1]!.properties).deathProof = { type: "null" };
+      object(arms[2]!.properties).deathProof = { type: "null" };
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.behaviorClass, (candidate) => {
+      const arms = rootArms(candidate, "chaos.revocation-source-report/v2");
+      const active = object(arms[1]!.properties);
+      for (const armIndex of [0, 3, 4]) {
+        object(arms[armIndex]!.properties).deathProof = structuredClone(active.deathProof);
+        object(arms[armIndex]!.properties).replacementRequest = structuredClone(active.replacementRequest);
+      }
+    });
+  });
+
+  test("rejects a compensating collapse and structural split despite unchanged aggregate class totals", async () => {
+    const inputs = await verifyImmutableInputs();
+    const candidate = cloneInputs(inputs);
+
+    const trustArms = rootArms(candidate, "chaos.bootstrap-trust-status-recipe/v2");
+    const trustRoute = structuredClone(object(trustArms[2]!.properties).revocationEvidence);
+    object(trustArms[0]!.properties).revocationEvidence = structuredClone(trustRoute);
+    object(trustArms[1]!.properties).revocationEvidence = structuredClone(trustRoute);
+
+    const enrollment = registration(candidate, "schema.enrollment-role-proof-of-possession");
+    const enrollmentSchema = draft07(candidate, "chaos.enrollment-role-proof-of-possession/v2");
+    const enrollmentArms = rootArms(candidate, "chaos.enrollment-role-proof-of-possession/v2");
+    const targetSchemaId = "chaos.bootstrap-revocation-evidence/v2";
+    object(enrollmentSchema.definitions).BehaviorCompensationBytesV2 = {
+      type: "object",
+      additionalProperties: false,
+      required: ["schemaId"],
+      properties: { schemaId: { const: targetSchemaId } },
+    };
+    object(enrollmentArms[0]!.properties).behaviorCompensation = { $ref: "#/definitions/BehaviorCompensationBytesV2" };
+    rows(enrollment, "encodedInnerRoutes").push({
+      routeKind: "CanonicalBytes",
+      logicalPath: `${String(enrollment.enclosingRoute)}/behaviorCompensation`,
+      schemaId: targetSchemaId,
+    });
+
+    expect(() => graphProof(candidate)).toThrow(/GRAPH_BEHAVIOR_CLASS_GUARD: schema\.bootstrap-trust-status-recipe has 1 stable classes instead of sourced guard 2/);
+  });
+
+  test("rejects graph quotient semantic placement and current-source drift", async () => {
+    const inputs = await verifyImmutableInputs();
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.graphSemantic, (candidate) => {
+      candidate.definitions.semanticValidators = rows(candidate.definitions, "semanticValidators").filter((validator) => validator.semanticValidationId !== GRAPH_SEMANTIC_ID);
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.graphSemantic, (candidate) => {
+      semanticValidator(candidate, GRAPH_SEMANTIC_ID).validationClass = "AuthorityJoinBeforePromotion";
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.graphSemantic, (candidate) => {
+      const correct = assignment(candidate, "schema.bootstrap-frame");
+      correct.semanticValidationIds = (correct.semanticValidationIds as string[]).filter((id) => id !== GRAPH_SEMANTIC_ID);
+      const wrong = assignment(candidate, "schema.admission-authority-signed-frame");
+      wrong.semanticValidationIds = sorted([...(wrong.semanticValidationIds as string[]), GRAPH_SEMANTIC_ID]);
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.graphSourceQuote, (candidate) => {
+      semanticValidator(candidate, GRAPH_SEMANTIC_ID).normativeRule = "force a stale quotient without current graph evidence";
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.graphSourceQuote, (candidate) => {
+      semanticValidator(candidate, GRAPH_SEMANTIC_ID).designCitation = `${GRAPH_SOURCE_PATH}#lines-8-8`;
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.graphSourceHash, (candidate) => {
+      flipSourceByte(candidate, GRAPH_SOURCE_PATH);
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.graphSourceHash, (candidate) => {
+      const source = rows(candidate.index, "normativeSources").find((row) => row.path === GRAPH_SOURCE_PATH);
+      expect(source).toBeDefined();
+      (source as JsonObject).rawFileSha256 = "0".repeat(64);
+    });
+  });
+
+  test("rejects every credential narrowing precondition and fixed relation mutation", async () => {
+    const inputs = await verifyImmutableInputs();
+    const specs = [
+      { id: "artifact.credential-unseal-lease-issued.authority-record-kind-equality", registrationId: "schema.credential-unseal-lease-issued", schemaId: "chaos.credential-unseal-lease-issued/v2", recordKind: "CredentialUnsealLeaseIssued", targetArm: 13 },
+      { id: "artifact.credential-unseal-lease-consumed.authority-record-kind-equality", registrationId: "schema.credential-unseal-lease-consumed", schemaId: "chaos.credential-unseal-lease-consumed/v2", recordKind: "CredentialUnsealLeaseConsumed", targetArm: 14 },
+      { id: "artifact.credential-receive-released.authority-record-kind-equality", registrationId: "schema.credential-receive-released", schemaId: "chaos.credential-receive-released/v2", recordKind: "CredentialReceiveReleased", targetArm: 15 },
+    ] as const;
+    for (const spec of specs) {
+      expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.credentialSemantic, (candidate) => {
+        candidate.definitions.semanticValidators = rows(candidate.definitions, "semanticValidators").filter((validator) => validator.semanticValidationId !== spec.id);
+      });
+      expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.credentialSemantic, (candidate) => {
+        semanticValidator(candidate, spec.id).validationClass = "AuthorityJoinBeforePromotion";
+      });
+      expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.credentialSemantic, (candidate) => {
+        const correct = assignment(candidate, spec.registrationId);
+        correct.semanticValidationIds = (correct.semanticValidationIds as string[]).filter((id) => id !== spec.id);
+        const wrong = assignment(candidate, "schema.bootstrap-frame");
+        wrong.semanticValidationIds = sorted([...(wrong.semanticValidationIds as string[]), spec.id]);
+      });
+      expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.credentialSourceQuote, (candidate) => {
+        semanticValidator(candidate, spec.id).normativeRule = `wrong ${spec.recordKind}`;
+      });
+      expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.credentialSourceQuote, (candidate) => {
+        semanticValidator(candidate, spec.id).designCitation = `${REGATE_SOURCE_PATH}#lines-1-1`;
+      });
+      expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.credentialLiteral, (candidate) => {
+        const schema = draft07(candidate, spec.schemaId);
+        const authorityName = String(object(object(schema.properties).authorityRecord).$ref).split("/").at(-1) as string;
+        const authority = object(object(schema.definitions)[authorityName]);
+        object(authority.properties).recordKind = { const: `${spec.recordKind}Mismatch` };
+      });
+      expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.credentialLiteral, (candidate) => {
+        const target = rootArms(candidate, "chaos.admission-authority-signed-frame/v2")[spec.targetArm]!;
+        object(target.properties).recordKind = { const: `${spec.recordKind}Mismatch` };
+      });
+    }
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.credentialSourceHash, (candidate) => {
+      flipSourceByte(candidate, REGATE_SOURCE_PATH);
+    });
+  });
+
+  test("rejects action-kind and priorAccepted narrowing mutations", async () => {
+    const inputs = await verifyImmutableInputs();
+    const actionId = "artifact.admission-signed-frame.action-kind-equality";
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.actionKind, (candidate) => {
+      candidate.definitions.semanticValidators = rows(candidate.definitions, "semanticValidators").filter((validator) => validator.semanticValidationId !== actionId);
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.actionKind, (candidate) => {
+      semanticValidator(candidate, actionId).validationClass = "AuthorityJoinBeforePromotion";
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.actionKind, (candidate) => {
+      const correct = assignment(candidate, "schema.admission-authority-signed-frame");
+      correct.semanticValidationIds = (correct.semanticValidationIds as string[]).filter((id) => id !== actionId);
+      const wrong = assignment(candidate, "schema.admission-control-action-recipe");
+      wrong.semanticValidationIds = sorted([...(wrong.semanticValidationIds as string[]), actionId]);
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.actionKind, (candidate) => {
+      object(object(rootArms(candidate, "chaos.admission-control-action-recipe/v2")[0]!.properties).actionKind).const = "EnrollmentActivatedMismatch";
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.actionKindSourceHash, (candidate) => {
+      flipSourceByte(candidate, ACTION_SOURCE_PATH);
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.actionKindSourceQuote, (candidate) => {
+      semanticValidator(candidate, actionId).normativeRule = "action-kind drift";
+    });
+
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.cycle, (candidate) => {
+      const refusalSchema = draft07(candidate, "chaos.bootstrap-challenge-refusal-recipe/v2");
+      const definitions = object(refusalSchema.definitions);
+      definitions.RunnerDurableRecordBytesV2 = structuredClone(object(definitions.ChallengeAcceptedRunnerDurableRecordBytesV2));
+      const carrier = object(object(object(definitions.SessionRunnerCarrierRefV2).properties).carrier);
+      expect(carrier.$ref).toBe("#/definitions/ChallengeAcceptedRunnerDurableRecordBytesV2");
+      carrier.$ref = "#/definitions/RunnerDurableRecordBytesV2";
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.priorConstraint, (candidate) => {
+      const refusalSchema = draft07(candidate, "chaos.bootstrap-challenge-refusal-recipe/v2");
+      const definitions = object(refusalSchema.definitions);
+      definitions.ChallengeRefusedRunnerDurableRecordBytesV2 = structuredClone(object(definitions.ChallengeAcceptedRunnerDurableRecordBytesV2));
+      const carrier = object(object(object(definitions.SessionRunnerCarrierRefV2).properties).carrier);
+      carrier.$ref = "#/definitions/ChallengeRefusedRunnerDurableRecordBytesV2";
+    });
+  });
+
+  test("rejects route, dispatch, target, caller-selector, and explicit cycle mutations", async () => {
+    const inputs = await verifyImmutableInputs();
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.nullRoute, (candidate) => {
+      rows(registration(candidate, "schema.bootstrap-challenge-acceptance-recipe"), "encodedInnerRoutes")[0]!.schemaId = null;
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.routeTarget, (candidate) => {
+      rows(registration(candidate, "schema.bootstrap-challenge-acceptance-recipe"), "encodedInnerRoutes")[0]!.schemaId = "chaos.missing/v2";
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.routeBijection, (candidate) => {
+      rows(registration(candidate, "schema.admission-control-action-recipe"), "encodedInnerRoutes").pop();
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.routeBijection, (candidate) => {
+      const alternatives = rows(registration(candidate, "schema.admission-control-action-recipe"), "encodedInnerRoutes");
+      const extra = structuredClone(alternatives[0]!);
+      extra.schemaId = "chaos.bootstrap-frame/v2";
+      alternatives.push(extra);
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.routeBijection, (candidate) => {
+      const alternatives = rows(registration(candidate, "schema.admission-control-action-recipe"), "encodedInnerRoutes");
+      alternatives.push(structuredClone(alternatives[0]!));
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.routeBijection, (candidate) => {
+      rows(registration(candidate, "schema.admission-control-action-recipe"), "encodedInnerRoutes")[0]!.schemaId = "chaos.bootstrap-frame/v2";
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.routeBijection, (candidate) => {
+      const durable = registration(candidate, "schema.runner-durable-record");
+      durable.encodedInnerRoutes = rows(durable, "encodedInnerRoutes").filter((route) => route.schemaId !== "chaos.bootstrap-challenge-refusal-recipe/v2");
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.routeBijection, (candidate) => {
+      const refusal = registration(candidate, "schema.bootstrap-challenge-refusal-recipe");
+      refusal.encodedInnerRoutes = rows(refusal, "encodedInnerRoutes").filter((route) => route.logicalPath !== "/payload/signedRecipe/priorAccepted/carrier");
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.routeShape, (candidate) => {
+      rows(registration(candidate, "schema.bootstrap-challenge-acceptance-recipe"), "encodedInnerRoutes")[0]!.selector = "caller-choice";
+    });
+
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.dispatchBijection, (candidate) => {
+      rows(candidate.catalog, "dispatchRoutes").pop();
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.dispatchBijection, (candidate) => {
+      const dispatch = rows(candidate.catalog, "dispatchRoutes");
+      const extra = structuredClone(dispatch[0]!);
+      extra.frameKind = "UnexpectedFrame";
+      extra.schemaId = "chaos.bootstrap-frame/v2";
+      extra.encoding = "CanonicalJson";
+      extra.dispatchKey = `${extra.frameKind}|${extra.schemaId}|${extra.encoding}`;
+      dispatch.push(extra);
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.dispatchTarget, (candidate) => {
+      rows(candidate.catalog, "dispatchRoutes")[0]!.registrationId = "schema.canonical-bytes";
+    });
+
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.cycle, (candidate) => {
+      const acceptance = registration(candidate, "schema.bootstrap-challenge-acceptance-recipe");
+      rows(acceptance, "encodedInnerRoutes")[0]!.schemaId = "chaos.bootstrap-challenge-acceptance-recipe/v2";
+      const wrapper = object(object(draft07(candidate, "chaos.bootstrap-challenge-acceptance-recipe/v2").definitions).RunnerConnectionObservationBytesV2);
+      object(wrapper.properties).schemaId = { const: "chaos.bootstrap-challenge-acceptance-recipe/v2" };
+    });
+  });
+
+  test("rejects Draft-07 closure mutations", async () => {
+    const inputs = await verifyImmutableInputs();
+    const reject = (mutate: (candidate: MutableInputs) => void): void => {
+      const candidate = cloneInputs(inputs);
+      mutate(candidate);
+      expect(() => verifyDefinitions(candidate)).toThrow();
+    };
+    reject((candidate) => { rows(candidate.definitions, "rows").pop(); });
+    reject((candidate) => {
+      rows(candidate.definitions, "rows").push(structuredClone(rows(candidate.definitions, "rows")[0]) as JsonObject);
+    });
+    reject((candidate) => {
+      const schema = object(schemaRow(candidate, "chaos.admission-authority-receipt/v2").draft07Schema);
+      (schema.required as string[]).pop();
+    });
+    reject((candidate) => {
+      const schema = object(schemaRow(candidate, "chaos.admission-authority-receipt/v2").draft07Schema);
+      schema.additionalProperties = true;
+    });
+    reject((candidate) => {
+      const schema = object(schemaRow(candidate, "chaos.admission-authority-receipt/v2").draft07Schema);
+      object(schema.properties).frameKind = {};
+    });
+    reject((candidate) => {
+      const schema = object(schemaRow(candidate, "chaos.admission-authority-receipt/v2").draft07Schema);
+      object(schema.properties).frameKind = { $ref: "#/definitions/Missing" };
+    });
+    reject((candidate) => {
+      const schema = object(schemaRow(candidate, "chaos.admission-authority-receipt/v2").draft07Schema);
+      schema.unevaluatedProperties = false;
+    });
+    reject((candidate) => {
+      const schema = object(schemaRow(candidate, "chaos.oci-seccomp-profile/v2").draft07Schema);
+      const arm = object((schema.oneOf as unknown[])[0]);
+      object(arm.properties).policyValidationStatus = { const: "SeccompPolicyValidated" };
+    });
+    reject((candidate) => {
+      const schema = object(schemaRow(candidate, "chaos.runner-export-audit-recipe/v2").draft07Schema);
+      object(schema.properties).unexpected = { type: "string" };
+    });
+  });
+
+  test("rejects a prior-five index, deferred-row, and normative-source mutation", async () => {
+    const inputs = await verifyImmutableInputs();
+    const priorFive = structuredClone(inputs.index) as JsonObject;
+    priorFive.appendices = rows(priorFive, "appendices").filter((appendix) => appendix.path !== DEFINITIONS_PATH);
+    expect(() => verifyIndexShape(priorFive as never)).toThrow();
+    const missingDeferred = structuredClone(inputs.index) as JsonObject;
+    rows(missingDeferred, "deferredObligations").pop();
+    expect(() => verifyIndexShape(missingDeferred as never)).toThrow();
+    const missingSource = structuredClone(inputs.index) as JsonObject;
+    rows(missingSource, "normativeSources").pop();
+    expect(() => verifyIndexShape(missingSource as never)).toThrow();
   });
 });

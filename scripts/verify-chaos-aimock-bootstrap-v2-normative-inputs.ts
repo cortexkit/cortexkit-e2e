@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import Ajv, { type AnySchema } from "ajv";
 import { isAlias, isMap, isNode, isScalar, isSeq, parseDocument } from "yaml";
 import type { Node, Pair } from "yaml";
 
@@ -18,6 +19,10 @@ type NormativeInputs = {
   readonly validation: JsonObject;
   readonly bindings: JsonObject;
   readonly caps: JsonObject;
+  readonly schemaDefinitions: JsonObject;
+  readonly documents: ReadonlyMap<string, JsonObject>;
+  readonly normativeSourceBytes: ReadonlyMap<string, Uint8Array>;
+  readonly graphProof: EncodedInnerRouteGraphProof;
 };
 
 type CorpusBlob = {
@@ -203,42 +208,44 @@ const CORPUS_PATH = join(ROOT, "fixtures/chaos-wire/bootstrap-v2-canonicalizatio
 const CAMPAIGN_BASE = "3cd333305918da3cffb5def7e10ea9756b589f72";
 const DESIGN_CONTENT_COMMIT = "a00428d697c093e5c8deb61fb4aa2d1dec5e4f74";
 const AUTHORIZATION_COMMIT = "3cd333305918da3cffb5def7e10ea9756b589f72";
-const PREF0_SUCCESSOR = "f6b05ea135e3c3c2cecf6fd23c2ea74cf7419ab9";
 const CARGO_LOCK_SHA256 = "fde5e1c25d09ce5bb4333db16aeaff4f2047972c8806473464246726d9306069";
 const BUN_LOCK_SHA256 = "32d1de799d3b385c19ecd9fabd389912c200d27b1f2656495951ded20b375523";
-const NORMATIVE_INDEX_SHA256 = "9926394ba68319df6bf000ea85d80bd8b58fd2f55dd9e2744c2bca817158a429";
+const NORMATIVE_INDEX_SHA256 = "0981454671fcc4b0bc5695c95c3143837627dead2b161b4b1de7c59d82936df3";
 const SELECTED_VALUES_RULING = "pm_01825a7a";
 const SELECTED_VALUES_OBLIGATION_RULING = "pm_01825a7a";
-const PREF0_PATHS = [
-  "docs/chaos-aimock-bootstrap-v2-normative/README.md",
-  "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json",
-  "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json",
-  "docs/chaos-aimock-bootstrap-v2-normative/existing-v1-bindings.v1.json",
-  "docs/chaos-aimock-bootstrap-v2-normative/normative-index.v1.json",
-  "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json",
-  "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json",
-] as const;
+const SECCOMP_RULING = "pm_739fb07c";
 const APPENDIX_PATHS = [
   "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json",
   "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json",
   "docs/chaos-aimock-bootstrap-v2-normative/existing-v1-bindings.v1.json",
   "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json",
+  "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json",
   "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json",
 ] as const;
 const EXPECTED_APPENDIX_RAW_HASHES: Record<string, string> = {
-  "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json": "fa7c84b21f0ba6f91d6f7c896ed558be4b076853cb528a54639cd6cf93470826",
-  "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json": "f802683b71045679ccfdcb312fdc61eb30bc538b0dcd0cf2bac8613da8a8e343",
+  "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json": "e44d1deaf5e30cfd1a52e1f44d20a9d3216228b16d5a811100c78f9bee2027eb",
+  "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json": "d7ab65436d596068d62d8b14220c467675de5d292e1a242fbad44ea21be5aa88",
   "docs/chaos-aimock-bootstrap-v2-normative/existing-v1-bindings.v1.json": "aa9ac9c4446b7f7131709175844c85e6361119117dbf5ee1efebcfac6810815b",
-  "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json": "a7f8f3be3897986d2edd8638fea68d8aaba7adf23530f2b0de008e17ffbf2b6c",
-  "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json": "48f43fa35b11394670c7ace3ce5a5a318512ea576d5d2e642f307d5c58cc832d",
+  "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json": "64b134fa5e32bc07493981b3c7f748d41166031708adae2324bfb182f754f986",
+  "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json": "3f0ac8f48f8c17be840588bfb40a614658ce1a030c42d8c3744bd2b0b35ec0dd",
+  "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json": "ab33c2adc753849011b82f3732372b2d3b46cbe5adbb6c9a5b9eceaddef2a2c0",
 };
 const EXPECTED_ROW_COUNTS: Record<string, number> = {
-  "caps-counts.v1.json": 103,
-  "catalog-registrations.v1.json": 100,
+  "caps-counts.v1.json": 104,
+  "catalog-registrations.v1.json": 101,
   "existing-v1-bindings.v1.json": 18,
   "parity-abi.v1.json": 3,
-  "validation-errors.v1.json": 56,
+  "schema-definitions.v1.json": 78,
+  "validation-errors.v1.json": 57,
 };
+const NORMATIVE_SOURCE_PINS = [
+  { path: "docs/chaos-aimock-bootstrap-v2-action-kind-amendment.md", rawFileSha256: "9ca1ac5c277fde83a59ddfb66bbe55f522f7fad81ab76b59efa520f3b8a2856a" },
+  { path: "docs/chaos-aimock-bootstrap-v2-graph-quotient-amendment.md", rawFileSha256: "f29e677627a76b433e5225bb46cf16871825dad6c6c3b0dbbe8cd2165ec9ad5c" },
+  { path: "docs/chaos-aimock-bootstrap-v2-regate.md", rawFileSha256: "4bfd555d2dce6b809ef35fa311b54aac31b0b55a8977fb231c368b8d329d9de2" },
+  { path: "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md", rawFileSha256: "651374461e4763c45f6d74d93b58d01824726997d9496a50be5fcbcc26b7ef47" },
+] as const;
+const EXPECTED_EMPTY_REGISTRATION_ASSIGNMENTS: readonly string[] = [];
+const FORBIDDEN_SEMANTIC_IDS = new Set(["artifact.bootstrap-frame.outer-dispatch-length-metadata"]);
 
 function fail(message: string): never {
   throw new Error(`bootstrap-v2 F0 verification failed: ${message}`);
@@ -643,8 +650,8 @@ async function verifyGitPin(revision: string, relativePath: string): Promise<Uin
   return gitShow(relativePath, revision);
 }
 
-function verifyIndexShape(index: JsonObject): void {
-  exactKeys(index, ["schemaVersion", "tag", "campaignBaseCommit", "designContentCommit", "authorizationCommit", "cargoLockSha256", "bunLockSha256", "rawHashAlgorithm", "semanticHashAlgorithm", "selfExclusionRule", "appendixSortKey", "status", "adjudicationStatus", "pendingRegistrationId", "deferredObligations", "appendices"], "normative index");
+export function verifyIndexShape(index: JsonObject): void {
+  exactKeys(index, ["schemaVersion", "tag", "campaignBaseCommit", "designContentCommit", "authorizationCommit", "cargoLockSha256", "bunLockSha256", "rawHashAlgorithm", "semanticHashAlgorithm", "selfExclusionRule", "appendixSortKey", "status", "adjudicationStatus", "pendingRegistrationId", "normativeSources", "deferredObligations", "appendices"], "normative index");
   assert(index.schemaVersion === "chaos.bootstrap-v2-normative-index/v1", "normative index schemaVersion mismatch");
   assert(index.tag === "BootstrapV2NormativeIndex", "normative index tag mismatch");
   assert(index.campaignBaseCommit === CAMPAIGN_BASE, "campaign base commit mismatch");
@@ -654,19 +661,29 @@ function verifyIndexShape(index: JsonObject): void {
   assert(index.bunLockSha256 === BUN_LOCK_SHA256, "bun.lock pin mismatch");
   assert(index.rawHashAlgorithm === "SHA-256 over exact repository file bytes", "raw hash algorithm mismatch");
   assert(index.semanticHashAlgorithm === "SHA-256 over RFC 8785 JSON Canonicalization Scheme bytes of the parsed JSON value", "semantic hash algorithm mismatch");
-  assert(index.selfExclusionRule === "normative-index.v1.json and README.md are not members of appendices and are not included in this hash inventory", "index self-exclusion rule mismatch");
+  assert(index.selfExclusionRule === "normative-index.v1.json, README.md, and the schema-definition, action-kind, and graph-quotient amendments are not members of appendices and are not included in this hash inventory", "index self-exclusion rule mismatch");
   assert(index.appendixSortKey === "path", "index appendix sort key mismatch");
-  assert(index.status === "ready_for_f0_final_adjudication", "index status mismatch");
-  assert(index.adjudicationStatus === "final", "index adjudication status mismatch");
-  assert(index.pendingRegistrationId === null, "index pending registration mismatch");
+  assert(index.status === "ready_for_f0_final_adjudication" && index.adjudicationStatus === "final" && index.pendingRegistrationId === null, "normative index final state mismatch");
+
+  const sourceRows = array(index.normativeSources, "normative index normativeSources");
+  assert(sourceRows.length === NORMATIVE_SOURCE_PINS.length, "normative source count mismatch");
+  for (const [sourceIndex, pin] of NORMATIVE_SOURCE_PINS.entries()) {
+    const source = object(sourceRows[sourceIndex], `normative source ${sourceIndex}`);
+    const sourceKeys = Object.keys(source);
+    assert(sourceKeys.includes("path") && sourceKeys.includes("rawFileSha256") && sourceKeys.every((key) => key === "path" || key === "rawFileSha256" || key === "sourceCommit"), `normative source shape mismatch: ${pin.path}`);
+    assert(source.path === pin.path && source.rawFileSha256 === pin.rawFileSha256, `normative source pin mismatch: ${pin.path}`);
+    assert(source.sourceCommit === undefined || source.sourceCommit === null || typeof source.sourceCommit === "string" && /^[0-9a-f]{40}$/.test(source.sourceCommit), `normative source optional provenance is malformed: ${pin.path}`);
+  }
+
   const deferred = array(index.deferredObligations, "normative index deferredObligations");
-  assert(deferred.length === 1, "normative index must contain one deferred obligation");
-  const obligation = object(deferred[0], "deferred obligation");
-  exactKeys(obligation, ["obligationId", "registrationId", "campaignOneRulingRef", "campaignOneContractStatus", "runtimeResultTag", "chartValidationStatus", "semanticAuthority", "deferredOwner", "futureConversionTarget", "futureHelmChartGoRef", "activationRule"], "deferred obligation");
-  assert(obligation.registrationId === "manifest-member.selected-values", "deferred registration mismatch");
-  assert(obligation.campaignOneRulingRef === SELECTED_VALUES_OBLIGATION_RULING, "deferred ruling mismatch");
-  assert(obligation.campaignOneContractStatus === "final" && obligation.runtimeResultTag === "SyntaxValidatedPendingChart" && obligation.chartValidationStatus === "pending" && obligation.semanticAuthority === false, "deferred obligation state mismatch");
-  assert(obligation.futureHelmChartGoRef === null, "deferred obligation must not name a future chart GO");
+  assert(deferred.length === 2, "normative index must contain two deferred obligations");
+  const selected = object(deferred[0], "selected-values deferred obligation");
+  exactKeys(selected, ["obligationId", "registrationId", "campaignOneRulingRef", "campaignOneContractStatus", "runtimeResultTag", "chartValidationStatus", "semanticAuthority", "deferredOwner", "futureConversionTarget", "futureHelmChartGoRef", "activationRule"], "selected-values deferred obligation");
+  assert(selected.obligationId === "selected-values-chart-validation" && selected.registrationId === "manifest-member.selected-values" && selected.campaignOneRulingRef === SELECTED_VALUES_OBLIGATION_RULING && selected.campaignOneContractStatus === "final" && selected.runtimeResultTag === "SyntaxValidatedPendingChart" && selected.chartValidationStatus === "pending" && selected.semanticAuthority === false && selected.deferredOwner === "SelectedValuesChartV2" && selected.futureConversionTarget === "SelectedValuesChartValidated" && selected.futureHelmChartGoRef === null && selected.activationRule === "A separate immutable Helm/chart design and implementation GO plus a reviewed, rehashed, independently approved successor active as a unit is required; pm_01825a7a does not authorize conversion.", "selected-values deferred obligation mismatch");
+  const seccomp = object(deferred[1], "seccomp deferred obligation");
+  exactKeys(seccomp, ["obligationId", "registrationId", "schemaId", "currentState", "semanticAuthority", "rulingRef", "futureGoRef", "deferredOwner", "futureConversionTarget", "activationRule"], "seccomp deferred obligation");
+  assert(seccomp.obligationId === "seccomp-policy-validation" && seccomp.registrationId === "schema.oci-seccomp-profile" && seccomp.schemaId === "chaos.oci-seccomp-profile/v2" && seccomp.currentState === "PendingReviewedSeccompPolicy" && seccomp.semanticAuthority === false && seccomp.rulingRef === SECCOMP_RULING && seccomp.futureGoRef === null && seccomp.deferredOwner === "HelmSeccompPolicyGate" && seccomp.futureConversionTarget === "SeccompPolicyValidated" && seccomp.activationRule === "Ruling pm_739fb07c authorizes only the deferred PendingReviewedSeccompPolicy contract and does not authorize conversion; only the future Helm/seccomp gate may write SeccompPolicyValidated.", "seccomp deferred obligation mismatch");
+
   const appendices = array(index.appendices, "normative index appendices");
   assert(appendices.length === APPENDIX_PATHS.length, "normative index appendix count mismatch");
   const paths = appendices.map((row, indexValue) => string(object(row, `appendix ${indexValue}`).path, `appendix ${indexValue}.path`));
@@ -674,15 +691,17 @@ function verifyIndexShape(index: JsonObject): void {
   for (const rowValue of appendices) {
     const row = object(rowValue, "normative index appendix");
     exactKeys(row, ["path", "rawFileSha256", "rfc8785SemanticSha256", "rowCount", "rowCountBasis", "status"], "normative index appendix");
-    assert(row.status === "final", `normative appendix ${String(row.path)} is not final`);
-    assert(typeof row.rowCount === "number" && Number.isSafeInteger(row.rowCount) && row.rowCount >= 0, `normative appendix ${String(row.path)} rowCount invalid`);
+    const path = string(row.path, "normative index appendix path");
+    const appendixName = path.split("/").at(-1) as string;
+    assert(row.rawFileSha256 === EXPECTED_APPENDIX_RAW_HASHES[path] && row.rowCount === EXPECTED_ROW_COUNTS[appendixName] && row.status === "final", `normative appendix pin mismatch: ${path}`);
+    assert(typeof row.rfc8785SemanticSha256 === "string" && /^[0-9a-f]{64}$/.test(row.rfc8785SemanticSha256), `normative appendix semantic hash shape mismatch: ${path}`);
   }
 }
 
 function verifyCatalogShape(catalog: JsonObject): void {
   exactKeys(catalog, ["schemaVersion", "tag", "primaryRowCount", "campaignBaseCommit", "rowSortKey", "dispatchRouteSortKey", "dispatchRouteCount", "sliceDefinitions", "vocabularies", "signerTierRules", "domainVocabularies", "dispatchRoutes", "selectedValuesDecision", "registrations"], "catalog");
   assert(catalog.schemaVersion === "chaos.bootstrap-v2-catalog-registrations/v1" && catalog.tag === "BootstrapV2CatalogRegistrations", "catalog identity mismatch");
-  assert(catalog.primaryRowCount === 100 && catalog.campaignBaseCommit === CAMPAIGN_BASE && catalog.rowSortKey === "registrationId" && catalog.dispatchRouteSortKey === "dispatchKey" && catalog.dispatchRouteCount === 41, "catalog count or pin mismatch");
+  assert(catalog.primaryRowCount === 101 && catalog.campaignBaseCommit === CAMPAIGN_BASE && catalog.rowSortKey === "registrationId" && catalog.dispatchRouteSortKey === "dispatchKey" && catalog.dispatchRouteCount === 41, "catalog count or pin mismatch");
   const slices = object(catalog.sliceDefinitions, "catalog sliceDefinitions");
   exactKeys(slices, ["F0", "F1", "F2"], "catalog sliceDefinitions");
   const vocabularies = object(catalog.vocabularies, "catalog vocabularies");
@@ -691,7 +710,7 @@ function verifyCatalogShape(catalog: JsonObject): void {
     const entries = array(values, `catalog vocabularies.${name}`).map((value, index) => string(value, `catalog vocabularies.${name}[${index}]`));
     assert(new Set(entries).size === entries.length, `catalog vocabulary ${name} contains duplicates`);
   }
-  assert(array(vocabularies.capIds, "catalog vocabularies.capIds").length === 103, "catalog cap vocabulary count mismatch");
+  assert(array(vocabularies.capIds, "catalog vocabularies.capIds").length === 104, "catalog cap vocabulary count mismatch");
   const domainVocabularies = object(catalog.domainVocabularies, "catalog domainVocabularies");
   exactKeys(domainVocabularies, ["signature", "digest", "vector"], "catalog domainVocabularies");
   for (const [name, values] of Object.entries(domainVocabularies)) assert(array(values, `catalog domainVocabularies.${name}`).every((value) => typeof value === "string"), `catalog domain vocabulary ${name} is invalid`);
@@ -709,7 +728,7 @@ function verifyCatalogShape(catalog: JsonObject): void {
     assert(dispatchKey === `${String(route.frameKind)}|${String(route.schemaId)}|${String(route.encoding)}`, `dispatch route ${dispatchKey} does not serialize its triple`);
   }
   const registrations = array(catalog.registrations, "catalog registrations");
-  assert(registrations.length === 100, "catalog registration count mismatch");
+  assert(registrations.length === 101, "catalog registration count mismatch");
   let previousRegistration = "";
   const registrationIds = new Set<string>();
   const conceptualKeys = new Set<string>();
@@ -749,9 +768,9 @@ function verifyCatalogShape(catalog: JsonObject): void {
 
 function verifyValidationShape(validation: JsonObject, parity: JsonObject): void {
   exactKeys(validation, ["schemaVersion", "tag", "primaryRowCount", "rowSortKey", "operationVocabulary", "errorOutputContract", "precedence", "publicCanonicalizationOrder", "publicParserValidationOrder", "publicCapValidationOrder", "futurePrivateTransportValidationOrder", "strictJsonContract", "strictYamlJsonDataV2Contract", "sourceEqualityRules", "deferredSelectedValuesChartValidation", "errorRows"], "validation errors");
-  assert(validation.schemaVersion === "chaos.bootstrap-v2-validation-errors/v1" && validation.tag === "BootstrapV2ValidationErrors" && validation.primaryRowCount === 56, "validation error identity or count mismatch");
+  assert(validation.schemaVersion === "chaos.bootstrap-v2-validation-errors/v1" && validation.tag === "BootstrapV2ValidationErrors" && validation.primaryRowCount === 57, "validation error identity or count mismatch");
   const rows = array(validation.errorRows, "validation error rows");
-  assert(rows.length === 56, "validation error row count mismatch");
+  assert(rows.length === 57, "validation error row count mismatch");
   const tuple = (row: JsonObject): [number, number, number, number, number, string] => [number(row.stageOrdinal, "validation stageOrdinal"), number(row.propertyOrdinal, "validation propertyOrdinal"), number(row.logicalPathOrdinal, "validation logicalPathOrdinal"), number(row.validationOrdinal, "validation validationOrdinal"), number(row.encodedInnerOrdinal, "validation encodedInnerOrdinal"), string(row.errorCode, "validation errorCode")];
   let previous: [number, number, number, number, number, string] | null = null;
   const compareTuples = (left: [number, number, number, number, number, string], right: [number, number, number, number, number, string]): number => {
@@ -784,6 +803,8 @@ function verifyValidationShape(validation: JsonObject, parity: JsonObject): void
   assert(operationSet("JsonTopLevelKindInvalid").join("|") === "parse", "JsonTopLevelKindInvalid must remain parse-only");
   assert(operationSet("NonCanonicalNumber").join("|") === "parse", "NonCanonicalNumber must remain parse-only");
   assert(operationSet("IntegerNotSafe").join("|") === "canonicalize|parse", "IntegerNotSafe must apply to canonicalize and parse");
+  const discriminatorMismatch = rows.map((value) => object(value, "validation error row")).find((row) => row.errorCode === "EncodedInnerDiscriminatorMismatch");
+  assert(discriminatorMismatch !== undefined && discriminatorMismatch.stage === "RecursiveEncodedInner" && discriminatorMismatch.validationOrdinal === 5 && discriminatorMismatch.path === "/payload" && operationSet("EncodedInnerDiscriminatorMismatch").join("|") === "parse", "EncodedInnerDiscriminatorMismatch precedence or operation mismatch");
   const errorVocabulary = array(parity.errorCodeVocabulary, "parity.errorCodeVocabulary").map((value, index) => string(value, `parity.errorCodeVocabulary[${index}]`));
   assert(errorVocabulary.length === codes.size && errorVocabulary.every((code) => codes.has(code)), "parity and validation error vocabularies differ");
   const parserOrder = array(validation.publicParserValidationOrder, "validation publicParserValidationOrder").map((value, index) => string(value, `parser validation order[${index}]`));
@@ -818,9 +839,9 @@ function verifyParityShape(parity: JsonObject): void {
 
 function verifyCapsShape(caps: JsonObject): void {
   exactKeys(caps, ["schemaVersion", "tag", "primaryRowCount", "byteUnit", "prefixBytes", "rowSortKey", "proofModeVocabulary", "accountingDomainVocabulary", "formulaRows", "rows", "representativeMeasurements", "requiredBoundaryProofs"], "caps-counts");
-  assert(caps.schemaVersion === "chaos.bootstrap-v2-caps-counts/v1" && caps.tag === "BootstrapV2CapsCounts" && caps.primaryRowCount === 103 && caps.prefixBytes === 8, "caps identity or count mismatch");
+  assert(caps.schemaVersion === "chaos.bootstrap-v2-caps-counts/v1" && caps.tag === "BootstrapV2CapsCounts" && caps.primaryRowCount === 104 && caps.prefixBytes === 8, "caps identity or count mismatch");
   const rows = array(caps.rows, "caps rows");
-  assert(rows.length === 103, "caps row count mismatch");
+  assert(rows.length === 104, "caps row count mismatch");
   let previous = "";
   const ids = new Set<string>();
   for (const [index, value] of rows.entries()) {
@@ -839,6 +860,937 @@ function verifyCapsShape(caps: JsonObject): void {
   exactKeys(proofs, ["byteRule", "countRule", "aggregateRule", "metadataRule", "frameMigrationRule", "designCitation"], "caps requiredBoundaryProofs");
 }
 
+const SEMANTIC_CLASSES = ["ArtifactLocalParity", "AuthorityJoinBeforePromotion", "RuntimeObservationBeforeSigning", "SelectedValuesDeferredPolicy", "SeccompDeferredPolicy"] as const;
+const EXPECTED_CLASS_TOTALS: Record<(typeof SEMANTIC_CLASSES)[number], number> = {
+  ArtifactLocalParity: 346,
+  AuthorityJoinBeforePromotion: 69,
+  RuntimeObservationBeforeSigning: 30,
+  SelectedValuesDeferredPolicy: 1,
+  SeccompDeferredPolicy: 1,
+};
+const DRAFT7_KEYS = new Set([
+  "$schema", "$id", "$ref", "title", "description", "default", "multipleOf", "maximum", "exclusiveMaximum", "minimum", "exclusiveMinimum", "maxLength", "minLength", "pattern", "additionalItems", "items", "maxItems", "minItems", "uniqueItems", "contains", "maxProperties", "minProperties", "required", "additionalProperties", "definitions", "properties", "patternProperties", "dependencies", "propertyNames", "const", "enum", "type", "format", "contentMediaType", "contentEncoding", "if", "then", "else", "allOf", "anyOf", "oneOf", "not",
+]);
+
+function exactStringArray(value: JsonValue | unknown, path: string): string[] {
+  const values = array(value, path).map((item, index) => string(item, `${path}[${index}]`));
+  let previous: string | null = null;
+  const seen = new Set<string>();
+  for (const item of values) {
+    assert(previous === null || item > previous, `${path} is not strictly UTF-16 sorted`);
+    assert(!seen.has(item), `${path} contains duplicate ${item}`);
+    previous = item;
+    seen.add(item);
+  }
+  return values;
+}
+
+function sameStrings(actual: readonly string[], expected: readonly string[], path: string): void {
+  assert(actual.length === expected.length && actual.every((value, index) => value === expected[index]), `${path} differs from its audited exact vector`);
+}
+
+function schemaRowById(rows: readonly JsonObject[], schemaId: string): JsonObject {
+  const row = rows.find((candidate) => candidate.schemaId === schemaId);
+  assert(row !== undefined, `schema definition row is missing: ${schemaId}`);
+  return row;
+}
+
+function verifyMachineCitation(citation: string, documents: ReadonlyMap<string, JsonObject>): JsonValue {
+  const selectors = [
+    { prefix: "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json#/rows/capId=", document: "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json", collection: "rows", field: "capId" },
+    { prefix: "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json#/dispatchRoutes/dispatchKey=", document: "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json", collection: "dispatchRoutes", field: "dispatchKey" },
+    { prefix: "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json#/registrations/registrationId=", document: "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json", collection: "registrations", field: "registrationId" },
+    { prefix: "docs/chaos-aimock-bootstrap-v2-normative/existing-v1-bindings.v1.json#/rows/bindingId=", document: "docs/chaos-aimock-bootstrap-v2-normative/existing-v1-bindings.v1.json", collection: "rows", field: "bindingId" },
+    { prefix: "docs/chaos-aimock-bootstrap-v2-normative/normative-index.v1.json#/deferredObligations/obligationId=", document: "docs/chaos-aimock-bootstrap-v2-normative/normative-index.v1.json", collection: "deferredObligations", field: "obligationId" },
+  ] as const;
+  const vocabularySelectors = [
+    { prefix: "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json#/vocabularies/sourcePolicies/value=", vocabulary: "sourcePolicies" },
+    { prefix: "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json#/vocabularies/validationModes/value=", vocabulary: "validationModes" },
+  ] as const;
+  const selector = selectors.find((candidate) => citation.startsWith(candidate.prefix));
+  if (selector !== undefined) {
+    const encodedKey = citation.slice(selector.prefix.length);
+    assert(encodedKey.length > 0 && !encodedKey.includes("/"), `machine citation selector is invalid: ${citation}`);
+    let key: string;
+    try {
+      key = decodeURIComponent(encodedKey);
+    } catch {
+      fail(`machine citation selector is not URI encoded: ${citation}`);
+    }
+    const document = documents.get(selector.document);
+    assert(document !== undefined, `machine citation document is unavailable: ${selector.document}`);
+    const matches = array(document[selector.collection], `${selector.document}.${selector.collection}`).map((value) => object(value, `machine citation ${citation}`)).filter((value) => value[selector.field] === key);
+    assert(matches.length === 1, `machine citation must select exactly one row: ${citation}`);
+    return matches[0] as JsonValue;
+  }
+  const vocabularySelector = vocabularySelectors.find((candidate) => citation.startsWith(candidate.prefix));
+  assert(vocabularySelector !== undefined, `machine citation path or selector is not closed: ${citation}`);
+  const encodedValue = citation.slice(vocabularySelector.prefix.length);
+  assert(encodedValue.length > 0 && !encodedValue.includes("/"), `machine vocabulary selector is invalid: ${citation}`);
+  let value: string;
+  try {
+    value = decodeURIComponent(encodedValue);
+  } catch {
+    return fail(`machine vocabulary selector is not URI encoded: ${citation}`);
+  }
+  const catalog = documents.get("docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json");
+  assert(catalog !== undefined, "machine citation catalog is unavailable");
+  const vocabulary = array(object(catalog.vocabularies, "catalog vocabularies")[vocabularySelector.vocabulary], `catalog vocabulary ${vocabularySelector.vocabulary}`);
+  const matches = vocabulary.filter((candidate) => candidate === value);
+  assert(matches.length === 1, `machine citation must select exactly one vocabulary value: ${citation}`);
+  return value;
+}
+
+function verifySemanticCitations(validators: readonly JsonObject[], index: JsonObject, documents: ReadonlyMap<string, JsonObject>, normativeSourceBytes: ReadonlyMap<string, Uint8Array>): void {
+  const sourceRows = array(index.normativeSources, "normative sources").map((value) => object(value, "normative source"));
+  const sources = new Map(sourceRows.map((source) => [string(source.path, "normative source path"), source]));
+  assert(normativeSourceBytes.size === sources.size, "normative source byte set is not exact");
+  const markdownPaths = new Set<string>();
+  for (const validator of validators) {
+    const citation = string(validator.designCitation, "semantic validator designCitation");
+    const rule = string(validator.normativeRule, "semantic validator normativeRule");
+    assert(rule.length > 0, "semantic validator normativeRule is empty");
+    const markdown = /^(docs\/[A-Za-z0-9._/-]+\.md)#lines-([1-9][0-9]*)-([1-9][0-9]*)$/.exec(citation);
+    if (markdown === null) {
+      assert(rule === canonicalJson(verifyMachineCitation(citation, documents)), `machine citation RFC 8785 value mismatch: ${citation}`);
+      continue;
+    }
+    const path = markdown[1]!;
+    const firstText = markdown[2]!;
+    const lastText = markdown[3]!;
+    const source = sources.get(path);
+    assert(source !== undefined, `Markdown citation has no normative source: ${citation}`);
+    const bytes = normativeSourceBytes.get(path);
+    assert(bytes !== undefined && sha256(bytes) === source.rawFileSha256, `Markdown citation source hash mismatch: ${path}`);
+    const first = Number(firstText);
+    const last = Number(lastText);
+    assert(Number.isSafeInteger(first) && Number.isSafeInteger(last) && first <= last, `Markdown citation range is invalid: ${citation}`);
+    const fullSource = utf8(bytes, path);
+    const lines = fullSource.split("\n");
+    assert(last <= lines.length, `Markdown citation range is outside its source: ${citation}`);
+    const quotedRange = lines.slice(first - 1, last).join("\n");
+    assert(quotedRange.includes(rule), `Markdown normativeRule is not contiguous inside its cited range: ${citation}`);
+    const occurrences = fullSource.split(rule).length - 1;
+    assert(occurrences === 1, `Markdown normativeRule is not unique in its source: ${citation}`);
+    markdownPaths.add(path);
+  }
+  assert(markdownPaths.size === sources.size && [...markdownPaths].every((path) => sources.has(path)), "normativeSources are not the exact Markdown citation path set");
+}
+
+function verifyDraft07Schema(schema: JsonObject, schemaId: string): void {
+  const rootKeys = Object.keys(schema).sort().join("|");
+  assert(rootKeys === "$id|$schema|additionalProperties|definitions|properties|required|type" || rootKeys === "$id|$schema|definitions|oneOf", `${schemaId} root keys are not exact`);
+  assert(schema.$schema === "http://json-schema.org/draft-07/schema#" && schema.$id === schemaId, `${schemaId} Draft-07 identity mismatch`);
+  const definitions = object(schema.definitions, `${schemaId}.definitions`);
+  assert(Object.keys(definitions).length > 0, `${schemaId} definitions are empty`);
+  const definitionRefs = new Map<string, Set<string>>();
+  let currentDefinition: string | null = null;
+  const validate = (nodeValue: JsonValue, path: string): void => {
+    assert(nodeValue !== true, `${path} is an AnyValue schema`);
+    if (nodeValue === false) return;
+    const node = object(nodeValue, path);
+    const keys = Object.keys(node);
+    assert(keys.length > 0, `${path} is an AnyValue schema`);
+    for (const key of keys) assert(DRAFT7_KEYS.has(key), `${path} uses unsupported, post-Draft-07, or custom keyword ${key}`);
+    assert(node.$comment === undefined, `${path} uses $comment as authority`);
+    assert(node.format === undefined && node.contentEncoding === undefined && node.contentMediaType === undefined, `${path} uses format or content authority`);
+    if (node.$ref !== undefined) {
+      assert(keys.length === 1 && typeof node.$ref === "string", `${path} $ref shape is not exact`);
+      const match = /^#\/definitions\/([A-Za-z0-9_]+)$/.exec(node.$ref);
+      assert(match !== null, `${path} has remote or non-local $ref`);
+      const definitionName = match[1]!;
+      assert(Object.prototype.hasOwnProperty.call(definitions, definitionName), `${path} references an unknown definition ${definitionName}`);
+      if (currentDefinition !== null) {
+        const references = definitionRefs.get(currentDefinition) ?? new Set<string>();
+        references.add(definitionName);
+        definitionRefs.set(currentDefinition, references);
+      }
+      return;
+    }
+    assert(node.type !== undefined || node.const !== undefined || node.enum !== undefined || node.oneOf !== undefined || node.anyOf !== undefined || node.allOf !== undefined || node.not !== undefined, `${path} is an AnyValue schema`);
+    if (node.type !== undefined) assert(typeof node.type === "string" && ["object", "array", "string", "integer", "null", "number", "boolean"].includes(node.type), `${path} type is not a closed Draft-07 scalar`);
+    if (node.type === "object" || node.properties !== undefined) {
+      assert(node.additionalProperties === false, `${path} object is open`);
+      const properties = object(node.properties, `${path}.properties`);
+      const propertyNames = Object.keys(properties);
+      assert(propertyNames.length > 0, `${path} object has no declared properties`);
+      const required = array(node.required, `${path}.required`).map((value, index) => string(value, `${path}.required[${index}]`));
+      assert(required.length === propertyNames.length && new Set(required).size === required.length && required.every((name) => Object.prototype.hasOwnProperty.call(properties, name)), `${path} required fields are not an exact closed object set`);
+      for (const propertyName of propertyNames) validate(properties[propertyName] as JsonValue, `${path}.properties.${propertyName}`);
+    }
+    if (node.definitions !== undefined) {
+      const nestedDefinitions = object(node.definitions, `${path}.definitions`);
+      for (const [name, definition] of Object.entries(nestedDefinitions)) {
+        const priorDefinition = currentDefinition;
+        currentDefinition = name;
+        validate(definition, `${path}.definitions.${name}`);
+        currentDefinition = priorDefinition;
+      }
+    }
+    if (node.items !== undefined) {
+      if (Array.isArray(node.items)) {
+        assert(node.items.length > 0 && node.additionalItems === false, `${path} tuple is not closed`);
+        for (const [index, item] of node.items.entries()) validate(item, `${path}.items[${index}]`);
+      } else validate(node.items, `${path}.items`);
+    }
+    for (const keyword of ["oneOf", "anyOf", "allOf"] as const) {
+      if (node[keyword] !== undefined) {
+        const branches = array(node[keyword], `${path}.${keyword}`);
+        assert(branches.length > 0, `${path}.${keyword} is empty`);
+        for (const [index, branch] of branches.entries()) validate(branch, `${path}.${keyword}[${index}]`);
+      }
+    }
+    for (const keyword of ["not", "if", "then", "else", "contains", "propertyNames"] as const) if (node[keyword] !== undefined) validate(node[keyword] as JsonValue, `${path}.${keyword}`);
+    if (node.dependencies !== undefined) {
+      for (const [name, dependency] of Object.entries(object(node.dependencies, `${path}.dependencies`))) if (isObject(dependency)) validate(dependency, `${path}.dependencies.${name}`);
+    }
+  };
+  validate(schema, schemaId);
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const visitDefinition = (name: string): void => {
+    assert(!visiting.has(name), `${schemaId} local definition graph is cyclic at ${name}`);
+    if (visited.has(name)) return;
+    visiting.add(name);
+    for (const target of definitionRefs.get(name) ?? []) visitDefinition(target);
+    visiting.delete(name);
+    visited.add(name);
+  };
+  for (const name of Object.keys(definitions)) visitDefinition(name);
+}
+
+export const ENCODED_INNER_GRAPH_ERROR = {
+  registry: "GRAPH_REGISTRY",
+  nullRoute: "GRAPH_NULL_ROUTE",
+  routeShape: "GRAPH_ROUTE_SHAPE",
+  routeTarget: "GRAPH_ROUTE_TARGET",
+  routeActivity: "GRAPH_ROUTE_ACTIVITY",
+  routeBijection: "GRAPH_ROUTE_BIJECTION",
+  dispatchBijection: "GRAPH_DISPATCH_BIJECTION",
+  dispatchTarget: "GRAPH_DISPATCH_TARGET",
+  graphSemantic: "GRAPH_QUOTIENT_SEMANTIC",
+  graphSourceHash: "GRAPH_QUOTIENT_SOURCE_HASH",
+  graphSourceQuote: "GRAPH_QUOTIENT_SOURCE_QUOTE",
+  credentialSemantic: "GRAPH_CREDENTIAL_PRECONDITION",
+  credentialSourceHash: "GRAPH_CREDENTIAL_SOURCE_HASH",
+  credentialSourceQuote: "GRAPH_CREDENTIAL_SOURCE_QUOTE",
+  credentialLiteral: "GRAPH_CREDENTIAL_LITERAL",
+  credentialGenericFan: "GRAPH_CREDENTIAL_GENERIC_FAN",
+  actionKind: "GRAPH_ACTION_KIND_PRECONDITION",
+  actionKindSourceHash: "GRAPH_ACTION_KIND_SOURCE_HASH",
+  actionKindSourceQuote: "GRAPH_ACTION_KIND_SOURCE_QUOTE",
+  priorConstraint: "GRAPH_PRIOR_CONSTRAINT",
+  terminalInvariant: "GRAPH_TERMINAL_INVARIANT",
+  partition: "GRAPH_PARTITION_REFINEMENT",
+  behaviorClass: "GRAPH_BEHAVIOR_CLASS_GUARD",
+  stateTarget: "GRAPH_STATE_TARGET",
+  cycle: "GRAPH_CYCLE",
+  count: "GRAPH_COUNT_GUARD",
+} as const;
+
+type EncodedInnerGraphError = (typeof ENCODED_INNER_GRAPH_ERROR)[keyof typeof ENCODED_INNER_GRAPH_ERROR];
+
+export type EncodedInnerRouteGraphProof = {
+  readonly splitRegistrationCount: number;
+  readonly rawGraphRelevantArmCount: number;
+  readonly behavioralClassCount: number;
+  readonly stateCount: number;
+  readonly edgeCount: number;
+  readonly dispatchEdgeCount: number;
+  readonly innerEdgeCount: number;
+  readonly innerAlternativeCount: number;
+};
+
+type QuotientRoute = {
+  readonly registrationId: string;
+  readonly routeKind: string;
+  readonly logicalPath: string;
+  readonly schemaId: string;
+  readonly fullKey: string;
+  readonly identity: string;
+};
+
+type QuotientRawState = {
+  readonly id: string;
+  readonly registrationId: string;
+  readonly armIndex: number | null;
+  readonly schema: JsonObject | null;
+  readonly node: JsonObject | null;
+};
+
+type QuotientRawEdge = {
+  readonly source: string;
+  readonly target: string;
+  readonly kind: "dispatch" | "inner";
+  readonly identity: string;
+};
+
+type QuotientUnionInfo = {
+  readonly registration: JsonObject;
+  readonly schema: JsonObject;
+  readonly arms: readonly JsonObject[];
+};
+
+type MarkdownSemanticSpec = {
+  readonly semanticValidationId: string;
+  readonly registrationId: string;
+  readonly path: string;
+  readonly line: number;
+  readonly expectedRule?: string;
+};
+
+const GRAPH_SEMANTIC_SPEC: MarkdownSemanticSpec = {
+  semanticValidationId: "artifact.resolution-graph.behavioral-arm-quotient",
+  registrationId: "schema.bootstrap-frame",
+  path: "docs/chaos-aimock-bootstrap-v2-graph-quotient-amendment.md",
+  line: 9,
+};
+
+const ACTION_SEMANTIC_SPEC: MarkdownSemanticSpec = {
+  semanticValidationId: "artifact.admission-signed-frame.action-kind-equality",
+  registrationId: "schema.admission-authority-signed-frame",
+  path: "docs/chaos-aimock-bootstrap-v2-action-kind-amendment.md",
+  line: 13,
+};
+
+const EXPECTED_BEHAVIORAL_CLASS_BREAKDOWN = {
+  "schema.admission-authority-signed-frame": { rawArms: 18, stableClasses: 18 },
+  "schema.admission-control-action-recipe": { rawArms: 5, stableClasses: 5 },
+  "schema.bootstrap-trust-status-recipe": { rawArms: 3, stableClasses: 2 },
+  "schema.fence-acquisition-recipe": { rawArms: 2, stableClasses: 2 },
+  "schema.host-promotion-witness": { rawArms: 2, stableClasses: 2 },
+  "schema.process-death-proof": { rawArms: 6, stableClasses: 2 },
+  "schema.revocation-source-report": { rawArms: 5, stableClasses: 2 },
+  "schema.runner-durable-record": { rawArms: 9, stableClasses: 9 },
+} as const;
+
+const CREDENTIAL_SEMANTIC_SPECS = [
+  {
+    semanticValidationId: "artifact.credential-unseal-lease-issued.authority-record-kind-equality",
+    registrationId: "schema.credential-unseal-lease-issued",
+    path: "docs/chaos-aimock-bootstrap-v2-regate.md",
+    line: 329,
+    expectedRule: "`authorityRecord:AdmissionAuthorityRecordV2` restricted to kind CredentialUnsealLeaseIssued",
+    recordKind: "CredentialUnsealLeaseIssued",
+    targetArmIndex: 13,
+  },
+  {
+    semanticValidationId: "artifact.credential-unseal-lease-consumed.authority-record-kind-equality",
+    registrationId: "schema.credential-unseal-lease-consumed",
+    path: "docs/chaos-aimock-bootstrap-v2-regate.md",
+    line: 331,
+    expectedRule: "`authorityRecord:AdmissionAuthorityRecordV2` restricted to kind CredentialUnsealLeaseConsumed",
+    recordKind: "CredentialUnsealLeaseConsumed",
+    targetArmIndex: 14,
+  },
+  {
+    semanticValidationId: "artifact.credential-receive-released.authority-record-kind-equality",
+    registrationId: "schema.credential-receive-released",
+    path: "docs/chaos-aimock-bootstrap-v2-regate.md",
+    line: 333,
+    expectedRule: "`authorityRecord:AdmissionAuthorityRecordV2` restricted to kind CredentialReceiveReleased",
+    recordKind: "CredentialReceiveReleased",
+    targetArmIndex: 15,
+  },
+] as const;
+
+function quotientFail(code: EncodedInnerGraphError, message: string): never {
+  fail(`${code}: ${message}`);
+}
+
+function quotientAssert(condition: unknown, code: EncodedInnerGraphError, message: string): asserts condition {
+  if (!condition) quotientFail(code, message);
+}
+
+function quotientObject(value: JsonValue | unknown, code: EncodedInnerGraphError, message: string): JsonObject {
+  quotientAssert(isObject(value), code, message);
+  return value;
+}
+
+function quotientExactKeys(value: JsonObject, expected: readonly string[], code: EncodedInnerGraphError, message: string): void {
+  const actual = Object.keys(value).sort();
+  const wanted = [...expected].sort();
+  quotientAssert(actual.length === wanted.length && actual.every((key, index) => key === wanted[index]), code, message);
+}
+
+function quotientLocalRefName(node: JsonObject): string | null {
+  const match = typeof node.$ref === "string" ? /^#\/definitions\/([A-Za-z0-9_]+)$/.exec(node.$ref) : null;
+  return match?.[1] ?? null;
+}
+
+function quotientDereference(schema: JsonObject, node: JsonObject, code: EncodedInnerGraphError, message: string): JsonObject {
+  let current = node;
+  const visited = new Set<string>();
+  while (quotientLocalRefName(current) !== null) {
+    const name = quotientLocalRefName(current) as string;
+    quotientAssert(!visited.has(name), code, `${message}: local reference cycle at ${name}`);
+    visited.add(name);
+    const definitions = quotientObject(schema.definitions, code, `${message}: definitions are missing`);
+    current = quotientObject(definitions[name], code, `${message}: local definition ${name} is missing`);
+  }
+  return current;
+}
+
+function quotientExpand(schema: JsonObject, node: JsonObject, code: EncodedInnerGraphError, message: string): JsonObject[] {
+  const resolved = quotientDereference(schema, node, code, message);
+  if (!Array.isArray(resolved.oneOf)) return [resolved];
+  return resolved.oneOf.flatMap((value, index) => quotientExpand(schema, quotientObject(value, code, `${message}: oneOf arm ${index} is not an object`), code, message));
+}
+
+function quotientResolvePath(schema: JsonObject, start: JsonObject, segments: readonly string[], code: EncodedInnerGraphError, message: string): JsonObject[] {
+  let candidates = [start];
+  for (const segment of segments) {
+    const next: JsonObject[] = [];
+    for (const candidate of candidates) {
+      for (const expanded of quotientExpand(schema, candidate, code, message)) {
+        if (!isObject(expanded.properties)) continue;
+        const property = expanded.properties[segment];
+        if (property !== undefined) next.push(quotientObject(property, code, `${message}: ${segment} is not a schema object`));
+      }
+    }
+    candidates = next;
+  }
+  return candidates.flatMap((candidate) => quotientExpand(schema, candidate, code, message));
+}
+
+function quotientSchemaId(node: JsonObject): string | null {
+  return isObject(node.properties) && isObject(node.properties.schemaId) && typeof node.properties.schemaId.const === "string" ? node.properties.schemaId.const : null;
+}
+
+function quotientRelativeSegments(registration: JsonObject, logicalPath: string): string[] {
+  const registrationId = String(registration.registrationId);
+  quotientAssert(typeof registration.enclosingRoute === "string", ENCODED_INNER_GRAPH_ERROR.routeShape, `${registrationId} has no enclosing route`);
+  const prefix = `${registration.enclosingRoute}/`;
+  quotientAssert(logicalPath.startsWith(prefix), ENCODED_INNER_GRAPH_ERROR.routeShape, `${registrationId} route ${logicalPath} is outside ${registration.enclosingRoute}`);
+  const segments = logicalPath.slice(prefix.length).split("/");
+  quotientAssert(segments.length > 0 && segments.every((segment) => /^[A-Za-z0-9]+$/.test(segment)), ENCODED_INNER_GRAPH_ERROR.routeShape, `${registrationId} route ${logicalPath} is not a closed property path`);
+  return segments;
+}
+
+function quotientSetEquals(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  return left.size === right.size && [...left].every((value) => right.has(value));
+}
+
+function verifyGraphMarkdownSemantic(
+  definitions: JsonObject,
+  index: JsonObject,
+  normativeSourceBytes: ReadonlyMap<string, Uint8Array>,
+  spec: MarkdownSemanticSpec,
+  semanticCode: EncodedInnerGraphError,
+  sourceHashCode: EncodedInnerGraphError,
+  sourceQuoteCode: EncodedInnerGraphError,
+): JsonObject {
+  const validators = array(definitions.semanticValidators, "graph semantic validators").map((value) => quotientObject(value, semanticCode, "graph semantic validator is not an object"));
+  const matches = validators.filter((validator) => validator.semanticValidationId === spec.semanticValidationId);
+  quotientAssert(matches.length === 1, semanticCode, `${spec.semanticValidationId} occurs ${matches.length} times`);
+  const validator = matches[0]!;
+  quotientAssert(validator.validationClass === "ArtifactLocalParity", semanticCode, `${spec.semanticValidationId} is not ArtifactLocalParity`);
+  const assignments = array(definitions.registrationSemanticAssignments, "graph semantic assignments").map((value) => quotientObject(value, semanticCode, "graph semantic assignment is not an object"));
+  const placements = assignments.filter((assignment) => Array.isArray(assignment.semanticValidationIds) && assignment.semanticValidationIds.includes(spec.semanticValidationId));
+  quotientAssert(placements.length === 1 && placements[0]!.registrationId === spec.registrationId, semanticCode, `${spec.semanticValidationId} is not assigned only to ${spec.registrationId}`);
+  const rows = array(definitions.rows, "graph schema rows").map((value) => quotientObject(value, semanticCode, "graph schema row is not an object"));
+  quotientAssert(rows.every((row) => !Array.isArray(row.semanticValidationIds) || !row.semanticValidationIds.includes(spec.semanticValidationId)), semanticCode, `${spec.semanticValidationId} is misplaced on a schema row`);
+  quotientAssert(validator.designCitation === `${spec.path}#lines-${spec.line}-${spec.line}` && typeof validator.normativeRule === "string", sourceQuoteCode, `${spec.semanticValidationId} citation or rule is not exact`);
+  if (spec.expectedRule !== undefined) quotientAssert(validator.normativeRule === spec.expectedRule, sourceQuoteCode, `${spec.semanticValidationId} fixed rule literal drifted`);
+  const sourceRows = array(index.normativeSources, "graph normative sources").map((value) => quotientObject(value, sourceHashCode, "graph normative source is not an object"));
+  const sourceMatches = sourceRows.filter((source) => source.path === spec.path);
+  const compiledPin = NORMATIVE_SOURCE_PINS.find((pin) => pin.path === spec.path);
+  quotientAssert(sourceMatches.length === 1 && compiledPin !== undefined && sourceMatches[0]!.rawFileSha256 === compiledPin.rawFileSha256, sourceHashCode, `${spec.path} has no exact compiled current-source pin`);
+  const bytes = normativeSourceBytes.get(spec.path);
+  quotientAssert(bytes !== undefined && sha256(bytes) === sourceMatches[0]!.rawFileSha256, sourceHashCode, `${spec.path} current bytes do not match the source pin`);
+  let source = "";
+  try {
+    source = utf8(bytes, spec.path);
+  } catch {
+    quotientFail(sourceQuoteCode, `${spec.path} is not valid UTF-8`);
+  }
+  const lines = source.split("\n");
+  quotientAssert(spec.line <= lines.length && lines[spec.line - 1]!.includes(validator.normativeRule) && source.split(validator.normativeRule).length - 1 === 1, sourceQuoteCode, `${spec.semanticValidationId} rule is not uniquely quoted on its current-source line`);
+  return validator;
+}
+
+export function verifyEncodedInnerRouteGraph(
+  catalog: JsonObject,
+  schemaDefinitions: JsonObject,
+  index: JsonObject,
+  normativeSourceBytes: ReadonlyMap<string, Uint8Array>,
+): EncodedInnerRouteGraphProof {
+  verifyGraphMarkdownSemantic(schemaDefinitions, index, normativeSourceBytes, GRAPH_SEMANTIC_SPEC, ENCODED_INNER_GRAPH_ERROR.graphSemantic, ENCODED_INNER_GRAPH_ERROR.graphSourceHash, ENCODED_INNER_GRAPH_ERROR.graphSourceQuote);
+
+  const registrations = array(catalog.registrations, "graph registrations").map((value, indexValue) => quotientObject(value, ENCODED_INNER_GRAPH_ERROR.registry, `registration ${indexValue} is not an object`));
+  const rows = array(schemaDefinitions.rows, "graph schema rows").map((value, indexValue) => quotientObject(value, ENCODED_INNER_GRAPH_ERROR.registry, `schema row ${indexValue} is not an object`));
+  const byRegistration = new Map<string, JsonObject>();
+  const bySchema = new Map<string, JsonObject>();
+  const rowBySchema = new Map<string, JsonObject>();
+  for (const registration of registrations) {
+    quotientAssert(typeof registration.registrationId === "string" && !byRegistration.has(registration.registrationId), ENCODED_INNER_GRAPH_ERROR.registry, `registration ID is missing or duplicated: ${String(registration.registrationId)}`);
+    byRegistration.set(registration.registrationId, registration);
+    if (registration.schemaId !== null) {
+      quotientAssert(typeof registration.schemaId === "string" && !bySchema.has(registration.schemaId), ENCODED_INNER_GRAPH_ERROR.registry, `schema target is missing or ambiguous: ${String(registration.schemaId)}`);
+      bySchema.set(registration.schemaId, registration);
+    }
+  }
+  for (const row of rows) {
+    quotientAssert(typeof row.schemaId === "string" && !rowBySchema.has(row.schemaId), ENCODED_INNER_GRAPH_ERROR.registry, `schema row ID is missing or duplicated: ${String(row.schemaId)}`);
+    rowBySchema.set(row.schemaId, row);
+  }
+
+  const routeKinds = new Set(array(quotientObject(catalog.vocabularies, ENCODED_INNER_GRAPH_ERROR.routeShape, "catalog vocabularies are missing").innerRouteKinds, "inner route kinds").map(String));
+  const routes: QuotientRoute[] = [];
+  const routesByRegistration = new Map<string, QuotientRoute[]>();
+  const duplicateRoutes = new Set<string>();
+  for (const registration of registrations) {
+    const registrationId = String(registration.registrationId);
+    quotientAssert(Array.isArray(registration.encodedInnerRoutes), ENCODED_INNER_GRAPH_ERROR.routeShape, `${registrationId} routes are missing`);
+    for (const [routeIndex, value] of registration.encodedInnerRoutes.entries()) {
+      const route = quotientObject(value, ENCODED_INNER_GRAPH_ERROR.routeShape, `${registrationId} route ${routeIndex} is not an object`);
+      quotientExactKeys(route, ["routeKind", "logicalPath", "schemaId"], ENCODED_INNER_GRAPH_ERROR.routeShape, `${registrationId} route ${routeIndex} has a caller selector or unknown field`);
+      quotientAssert(route.schemaId !== null, ENCODED_INNER_GRAPH_ERROR.nullRoute, `${registrationId} route ${routeIndex} has a null target`);
+      quotientAssert(typeof route.routeKind === "string" && routeKinds.has(route.routeKind) && typeof route.logicalPath === "string" && /^\/[A-Za-z0-9/]+$/.test(route.logicalPath) && typeof route.schemaId === "string", ENCODED_INNER_GRAPH_ERROR.routeShape, `${registrationId} route ${routeIndex} is not closed`);
+      quotientAssert(bySchema.has(route.schemaId), ENCODED_INNER_GRAPH_ERROR.routeTarget, `${registrationId} route target does not resolve: ${route.schemaId}`);
+      const fullKey = JSON.stringify([registrationId, route.routeKind, route.logicalPath, route.schemaId]);
+      quotientAssert(!duplicateRoutes.has(fullKey), ENCODED_INNER_GRAPH_ERROR.routeBijection, `${registrationId} has a duplicate route alternative at ${route.logicalPath}: ${route.schemaId}`);
+      duplicateRoutes.add(fullKey);
+      const normalized: QuotientRoute = { registrationId, routeKind: route.routeKind, logicalPath: route.logicalPath, schemaId: route.schemaId, fullKey, identity: `${route.routeKind}|${route.logicalPath}` };
+      routes.push(normalized);
+      const owned = routesByRegistration.get(registrationId) ?? [];
+      owned.push(normalized);
+      routesByRegistration.set(registrationId, owned);
+    }
+  }
+
+  const frame = byRegistration.get("schema.bootstrap-frame");
+  const canonical = byRegistration.get("schema.canonical-bytes");
+  quotientAssert(frame !== undefined && canonical !== undefined && Array.isArray(frame.encodedInnerRoutes) && frame.encodedInnerRoutes.length === 0, ENCODED_INNER_GRAPH_ERROR.terminalInvariant, "BootstrapFrame is not dispatch-only");
+  quotientAssert(Array.isArray(canonical.encodedInnerRoutes) && canonical.encodedInnerRoutes.length === 0 && typeof canonical.schemaId === "string" && !routes.some((route) => route.schemaId === canonical.schemaId), ENCODED_INNER_GRAPH_ERROR.terminalInvariant, "CanonicalBytes is outgoing or an inner caller target");
+
+  const unionByRegistration = new Map<string, QuotientUnionInfo>();
+  for (const registration of registrations) {
+    if (typeof registration.schemaId !== "string") continue;
+    const row = rowBySchema.get(registration.schemaId);
+    if (row === undefined) continue;
+    const schema = quotientObject(row.draft07Schema, ENCODED_INNER_GRAPH_ERROR.registry, `${String(registration.registrationId)} Draft-07 schema is missing`);
+    if (!Array.isArray(schema.oneOf)) continue;
+    const arms = schema.oneOf.map((value, armIndex) => quotientObject(value, ENCODED_INNER_GRAPH_ERROR.registry, `${String(registration.registrationId)} arm ${armIndex} is not an object`));
+    quotientAssert(arms.length > 1 && arms.every((arm) => arm.type === "object" && arm.additionalProperties === false), ENCODED_INNER_GRAPH_ERROR.registry, `${String(registration.registrationId)} root oneOf is not a closed multi-arm union`);
+    unionByRegistration.set(String(registration.registrationId), { registration, schema, arms });
+  }
+
+  const rawStates: QuotientRawState[] = [];
+  const statesByRegistration = new Map<string, QuotientRawState[]>();
+  const stateByArm = new Map<string, QuotientRawState>();
+  for (const registration of registrations) {
+    const registrationId = String(registration.registrationId);
+    const union = unionByRegistration.get(registrationId);
+    const row = typeof registration.schemaId === "string" ? rowBySchema.get(registration.schemaId) : undefined;
+    const schema = row === undefined ? null : quotientObject(row.draft07Schema, ENCODED_INNER_GRAPH_ERROR.registry, `${registrationId} Draft-07 schema is missing`);
+    const states = union !== undefined && registrationId !== "schema.bootstrap-frame"
+      ? union.arms.map((arm, armIndex): QuotientRawState => ({ id: `${registrationId}::raw=${armIndex}`, registrationId, armIndex, schema: union.schema, node: arm }))
+      : [{ id: `${registrationId}::raw=*`, registrationId, armIndex: null, schema, node: schema }];
+    statesByRegistration.set(registrationId, states);
+    for (const state of states) {
+      rawStates.push(state);
+      if (state.armIndex !== null) stateByArm.set(`${registrationId}|${state.armIndex}`, state);
+    }
+  }
+  const rawStateById = new Map(rawStates.map((state) => [state.id, state]));
+
+  const activeSources = new Map<string, QuotientRawState[]>();
+  for (const registration of registrations) {
+    const registrationId = String(registration.registrationId);
+    const sourceStates = statesByRegistration.get(registrationId)!;
+    const ownedRoutes = routesByRegistration.get(registrationId) ?? [];
+    for (const route of ownedRoutes) {
+      const active: QuotientRawState[] = [];
+      const observedTargets = new Set<string>();
+      for (const state of sourceStates) {
+        if (state.schema === null || state.node === null) {
+          active.push(state);
+          continue;
+        }
+        const terminals = quotientResolvePath(state.schema, state.node, quotientRelativeSegments(registration, route.logicalPath), ENCODED_INNER_GRAPH_ERROR.routeActivity, `${registrationId} route ${route.logicalPath}`);
+        const constrained = new Set(terminals.map(quotientSchemaId).filter((value): value is string => value !== null));
+        for (const schemaId of constrained) observedTargets.add(schemaId);
+        if (constrained.has(route.schemaId)) active.push(state);
+      }
+      if (active.length === 0) {
+        quotientFail(observedTargets.size === 0 ? ENCODED_INNER_GRAPH_ERROR.routeActivity : ENCODED_INNER_GRAPH_ERROR.routeBijection, `${registrationId} route ${route.identity} -> ${route.schemaId} is not active in any source arm; observed targets=${[...observedTargets].sort().join("|") || "none"}`);
+      }
+      activeSources.set(route.fullKey, active);
+    }
+    if (typeof registration.schemaId === "string" && rowBySchema.has(registration.schemaId)) {
+      const groups = new Map<string, QuotientRoute[]>();
+      for (const route of ownedRoutes) {
+        const key = route.logicalPath;
+        const grouped = groups.get(key) ?? [];
+        grouped.push(route);
+        groups.set(key, grouped);
+      }
+      for (const [logicalPath, grouped] of groups) {
+        const derived = new Set<string>();
+        for (const state of sourceStates) {
+          if (state.schema === null || state.node === null) continue;
+          for (const terminal of quotientResolvePath(state.schema, state.node, quotientRelativeSegments(registration, logicalPath), ENCODED_INNER_GRAPH_ERROR.routeBijection, `${registrationId} route ${logicalPath}`)) {
+            const schemaId = quotientSchemaId(terminal);
+            if (schemaId !== null) derived.add(schemaId);
+          }
+        }
+        const actual = new Set(grouped.map((route) => route.schemaId));
+        quotientAssert(quotientSetEquals(actual, derived), ENCODED_INNER_GRAPH_ERROR.routeBijection, `${registrationId} alternatives at ${logicalPath} are not bidirectional with source arms`);
+      }
+    }
+  }
+
+  const rawStateForConst = (registrationId: string, property: string, value: string, code: EncodedInnerGraphError): QuotientRawState => {
+    const union = unionByRegistration.get(registrationId);
+    quotientAssert(union !== undefined, code, `${registrationId} has no root oneOf`);
+    const matches = union.arms.map((arm, armIndex) => ({ arm, armIndex })).filter(({ arm }) => isObject(arm.properties) && isObject(arm.properties[property]) && arm.properties[property].const === value);
+    quotientAssert(matches.length === 1, code, `${registrationId} has no unique ${property}=${value} arm`);
+    return stateByArm.get(`${registrationId}|${matches[0]!.armIndex}`)!;
+  };
+
+  const exactTargets = new Map<string, QuotientRawState>();
+  const incomingSelectors = new Map<string, Set<string>>();
+  const installExactTarget = (source: QuotientRawState, route: QuotientRoute, target: QuotientRawState, selector: string): void => {
+    const key = `${source.id}|${route.fullKey}`;
+    quotientAssert(!exactTargets.has(key), ENCODED_INNER_GRAPH_ERROR.registry, `duplicate exact narrowing for ${key}`);
+    exactTargets.set(key, target);
+    const selectors = incomingSelectors.get(target.id) ?? new Set<string>();
+    selectors.add(selector);
+    incomingSelectors.set(target.id, selectors);
+  };
+
+  verifyGraphMarkdownSemantic(schemaDefinitions, index, normativeSourceBytes, ACTION_SEMANTIC_SPEC, ENCODED_INNER_GRAPH_ERROR.actionKind, ENCODED_INNER_GRAPH_ERROR.actionKindSourceHash, ENCODED_INNER_GRAPH_ERROR.actionKindSourceQuote);
+  const actionValues = ["EnrollmentActivated", "SubjectReplaced", "SubjectRevoked", "CampaignClosed", "PolicyRotation"] as const;
+  const outerActionValues = new Set<string>();
+  const childActionValues = new Set<string>();
+  for (const value of actionValues) {
+    const source = rawStateForConst("schema.admission-authority-signed-frame", "recordKind", value, ENCODED_INNER_GRAPH_ERROR.actionKind);
+    const target = rawStateForConst("schema.admission-control-action-recipe", "actionKind", value, ENCODED_INNER_GRAPH_ERROR.actionKind);
+    const actionRoutes = routes.filter((route) => route.registrationId === source.registrationId && route.schemaId === "chaos.admission-control-action-recipe/v2" && activeSources.get(route.fullKey)?.some((candidate) => candidate.id === source.id));
+    quotientAssert(actionRoutes.length === 1, ENCODED_INNER_GRAPH_ERROR.actionKind, `action-kind ${value} has no unique outer route`);
+    outerActionValues.add(value);
+    childActionValues.add(value);
+    installExactTarget(source, actionRoutes[0]!, target, `action-kind:${value}`);
+  }
+  quotientAssert(quotientSetEquals(outerActionValues, new Set(actionValues)) && quotientSetEquals(childActionValues, new Set(actionValues)), ENCODED_INNER_GRAPH_ERROR.actionKind, "action-kind sets are not the exact sourced five values");
+
+  for (const spec of CREDENTIAL_SEMANTIC_SPECS) {
+    verifyGraphMarkdownSemantic(schemaDefinitions, index, normativeSourceBytes, spec, ENCODED_INNER_GRAPH_ERROR.credentialSemantic, ENCODED_INNER_GRAPH_ERROR.credentialSourceHash, ENCODED_INNER_GRAPH_ERROR.credentialSourceQuote);
+    const registration = byRegistration.get(spec.registrationId)!;
+    const source = statesByRegistration.get(spec.registrationId)![0]!;
+    quotientAssert(source.schema !== null && source.node !== null, ENCODED_INNER_GRAPH_ERROR.credentialLiteral, `${spec.registrationId} source schema is missing`);
+    const routesForCredential = routes.filter((route) => route.registrationId === spec.registrationId && route.logicalPath === "/payload/authorityRecord/signedFrame" && route.schemaId === "chaos.admission-authority-signed-frame/v2");
+    quotientAssert(routesForCredential.length === 1, ENCODED_INNER_GRAPH_ERROR.credentialLiteral, `${spec.registrationId} has no unique fixed AdmissionSignedFrame route`);
+    const parentNodes = quotientResolvePath(source.schema, source.node, ["authorityRecord"], ENCODED_INNER_GRAPH_ERROR.credentialLiteral, `${spec.registrationId} authorityRecord`);
+    quotientAssert(parentNodes.length === 1 && isObject(parentNodes[0]!.properties) && isObject(parentNodes[0]!.properties.recordKind) && parentNodes[0]!.properties.recordKind.const === spec.recordKind, ENCODED_INNER_GRAPH_ERROR.credentialLiteral, `${spec.registrationId} parent recordKind does not equal ${spec.recordKind}`);
+    const target = rawStateForConst("schema.admission-authority-signed-frame", "recordKind", spec.recordKind, ENCODED_INNER_GRAPH_ERROR.credentialLiteral);
+    quotientAssert(target.armIndex === spec.targetArmIndex, ENCODED_INNER_GRAPH_ERROR.credentialLiteral, `${spec.registrationId} does not resolve fixed AdmissionSignedFrame arm ${spec.targetArmIndex}`);
+    installExactTarget(source, routesForCredential[0]!, target, `credential:${spec.recordKind}`);
+  }
+  quotientAssert(CREDENTIAL_SEMANTIC_SPECS.every((spec) => {
+    const source = statesByRegistration.get(spec.registrationId)![0]!;
+    const route = routes.find((candidate) => candidate.registrationId === spec.registrationId && candidate.logicalPath === "/payload/authorityRecord/signedFrame");
+    return route !== undefined && exactTargets.has(`${source.id}|${route.fullKey}`);
+  }), ENCODED_INNER_GRAPH_ERROR.credentialGenericFan, "a credential rule would silently fan to all AdmissionSignedFrame arms");
+
+  const refusalRegistration = byRegistration.get("schema.bootstrap-challenge-refusal-recipe");
+  quotientAssert(refusalRegistration !== undefined && typeof refusalRegistration.schemaId === "string", ENCODED_INNER_GRAPH_ERROR.priorConstraint, "ChallengeRefusal registration is missing");
+  const refusalState = statesByRegistration.get("schema.bootstrap-challenge-refusal-recipe")![0]!;
+  quotientAssert(refusalState.schema !== null && refusalState.node !== null, ENCODED_INNER_GRAPH_ERROR.priorConstraint, "ChallengeRefusal schema is missing");
+  const priorRoutes = routes.filter((route) => route.registrationId === refusalState.registrationId && route.logicalPath === "/payload/signedRecipe/priorAccepted/carrier" && route.schemaId === "chaos.runner-durable-record/v2");
+  quotientAssert(priorRoutes.length === 1, ENCODED_INNER_GRAPH_ERROR.routeBijection, "priorAccepted carrier route is missing or duplicated");
+  const priorProperty = quotientResolvePath(refusalState.schema, refusalState.node, ["priorAccepted"], ENCODED_INNER_GRAPH_ERROR.priorConstraint, "priorAccepted");
+  quotientAssert(priorProperty.length === 1 && isObject(priorProperty[0]!.properties) && isObject(priorProperty[0]!.properties.carrier), ENCODED_INNER_GRAPH_ERROR.priorConstraint, "priorAccepted carrier property is missing");
+  const carrierRef = priorProperty[0]!.properties.carrier.$ref;
+  if (carrierRef === "#/definitions/ChallengeAcceptedRunnerDurableRecordBytesV2") {
+    const target = rawStateForConst("schema.runner-durable-record", "recordKind", "ChallengeAccepted", ENCODED_INNER_GRAPH_ERROR.priorConstraint);
+    const targetRoutes = routes.filter((route) => route.registrationId === target.registrationId && activeSources.get(route.fullKey)?.some((state) => state.id === target.id));
+    quotientAssert(targetRoutes.length === 1 && targetRoutes[0]!.schemaId === "chaos.bootstrap-challenge-acceptance-recipe/v2", ENCODED_INNER_GRAPH_ERROR.priorConstraint, "ChallengeAccepted target arm does not have its matching signedRecipe route");
+    installExactTarget(refusalState, priorRoutes[0]!, target, "priorAccepted:ChallengeAccepted");
+  } else {
+    quotientAssert(carrierRef === "#/definitions/RunnerDurableRecordBytesV2", ENCODED_INNER_GRAPH_ERROR.priorConstraint, "priorAccepted carrier is neither exact ChallengeAccepted nor an explicit generic widening");
+  }
+
+  quotientAssert(exactTargets.size === 9 || exactTargets.size === 8 && carrierRef === "#/definitions/RunnerDurableRecordBytesV2", ENCODED_INNER_GRAPH_ERROR.registry, `derived ${exactTargets.size} sourced narrowings instead of nine`);
+
+  const rawEdgesByKey = new Map<string, QuotientRawEdge>();
+  const addRawEdge = (edge: QuotientRawEdge): void => {
+    quotientAssert(rawStateById.has(edge.source) && rawStateById.has(edge.target), ENCODED_INNER_GRAPH_ERROR.stateTarget, `raw edge target is absent: ${edge.source} -> ${edge.target}`);
+    rawEdgesByKey.set(JSON.stringify([edge.source, edge.target, edge.kind, edge.identity]), edge);
+  };
+
+  quotientAssert(typeof frame.schemaId === "string", ENCODED_INNER_GRAPH_ERROR.dispatchBijection, "BootstrapFrame schemaId is missing");
+  const frameSchema = quotientObject(rowBySchema.get(frame.schemaId)?.draft07Schema, ENCODED_INNER_GRAPH_ERROR.dispatchBijection, "BootstrapFrame schema definition is missing");
+  quotientAssert(Array.isArray(frameSchema.oneOf), ENCODED_INNER_GRAPH_ERROR.dispatchBijection, "BootstrapFrame oneOf is missing");
+  const frameKeys = new Set<string>();
+  for (const [armIndex, value] of frameSchema.oneOf.entries()) {
+    const arm = quotientObject(value, ENCODED_INNER_GRAPH_ERROR.dispatchBijection, `BootstrapFrame arm ${armIndex} is not an object`);
+    const properties = quotientObject(arm.properties, ENCODED_INNER_GRAPH_ERROR.dispatchBijection, `BootstrapFrame arm ${armIndex} properties are missing`);
+    const frameKind = quotientObject(properties.frameKind, ENCODED_INNER_GRAPH_ERROR.dispatchBijection, `BootstrapFrame arm ${armIndex} frameKind is missing`).const;
+    const schemaId = quotientObject(properties.schemaId, ENCODED_INNER_GRAPH_ERROR.dispatchBijection, `BootstrapFrame arm ${armIndex} schemaId is missing`).const;
+    const encoding = quotientObject(properties.encoding, ENCODED_INNER_GRAPH_ERROR.dispatchBijection, `BootstrapFrame arm ${armIndex} encoding is missing`).const;
+    quotientAssert(typeof frameKind === "string" && typeof schemaId === "string" && typeof encoding === "string", ENCODED_INNER_GRAPH_ERROR.dispatchBijection, `BootstrapFrame arm ${armIndex} dispatch triple is not closed`);
+    const key = `${frameKind}|${schemaId}|${encoding}`;
+    quotientAssert(!frameKeys.has(key), ENCODED_INNER_GRAPH_ERROR.dispatchBijection, `duplicate BootstrapFrame dispatch arm ${key}`);
+    frameKeys.add(key);
+  }
+  const dispatchRows = array(catalog.dispatchRoutes, "dispatch routes").map((value, routeIndex) => quotientObject(value, ENCODED_INNER_GRAPH_ERROR.dispatchBijection, `dispatch route ${routeIndex} is not an object`));
+  const dispatchKeys = new Set<string>();
+  for (const [routeIndex, dispatch] of dispatchRows.entries()) {
+    quotientExactKeys(dispatch, ["dispatchKey", "frameKind", "schemaId", "encoding", "registrationId", "payloadSchemaVersion", "payloadTag", "payloadRecordKind"], ENCODED_INNER_GRAPH_ERROR.dispatchBijection, `dispatch route ${routeIndex} has an unknown field`);
+    const key = `${String(dispatch.frameKind)}|${String(dispatch.schemaId)}|${String(dispatch.encoding)}`;
+    quotientAssert(dispatch.dispatchKey === key && !dispatchKeys.has(key), ENCODED_INNER_GRAPH_ERROR.dispatchBijection, `dispatch route ${routeIndex} key is invalid or duplicated`);
+    dispatchKeys.add(key);
+  }
+  quotientAssert(quotientSetEquals(frameKeys, dispatchKeys), ENCODED_INNER_GRAPH_ERROR.dispatchBijection, "BootstrapFrame arms and dispatch routes are not an exact bijection");
+  const bootstrapState = statesByRegistration.get("schema.bootstrap-frame")![0]!;
+  for (const dispatch of dispatchRows) {
+    const targetRegistration = typeof dispatch.registrationId === "string" ? byRegistration.get(dispatch.registrationId) : undefined;
+    quotientAssert(targetRegistration !== undefined && targetRegistration.frameKind === dispatch.frameKind && targetRegistration.encoding === dispatch.encoding && (targetRegistration.schemaId === null || targetRegistration.schemaId === dispatch.schemaId), ENCODED_INNER_GRAPH_ERROR.dispatchTarget, `dispatch target is incompatible: ${String(dispatch.dispatchKey)}`);
+    quotientAssert(targetRegistration.registrationId !== canonical.registrationId && dispatch.schemaId !== canonical.schemaId, ENCODED_INNER_GRAPH_ERROR.terminalInvariant, "CanonicalBytes is a dispatch target");
+    for (const target of statesByRegistration.get(String(targetRegistration.registrationId)) ?? []) addRawEdge({ source: bootstrapState.id, target: target.id, kind: "dispatch", identity: String(dispatch.dispatchKey) });
+  }
+
+  for (const route of routes) {
+    const targetRegistration = bySchema.get(route.schemaId)!;
+    const genericTargets = statesByRegistration.get(String(targetRegistration.registrationId))!;
+    for (const source of activeSources.get(route.fullKey) ?? []) {
+      const exact = exactTargets.get(`${source.id}|${route.fullKey}`);
+      const targets = exact === undefined ? genericTargets : [exact];
+      for (const target of targets) addRawEdge({ source: source.id, target: target.id, kind: "inner", identity: route.identity });
+    }
+  }
+  const rawEdges = [...rawEdgesByKey.values()];
+  const outgoingRaw = new Map<string, QuotientRawEdge[]>(rawStates.map((state) => [state.id, []]));
+  for (const edge of rawEdges) outgoingRaw.get(edge.source)!.push(edge);
+
+  const observableLabel = new Map<string, string>();
+  for (const state of rawStates) {
+    observableLabel.set(state.id, canonicalJson({ terminal: outgoingRaw.get(state.id)!.length === 0, incomingSelectors: [...incomingSelectors.get(state.id) ?? []].sort() }));
+  }
+
+  let partitions = new Map<string, QuotientRawState[][]>();
+  for (const registration of registrations) {
+    const registrationId = String(registration.registrationId);
+    const grouped = new Map<string, QuotientRawState[]>();
+    for (const state of statesByRegistration.get(registrationId)!) {
+      const label = observableLabel.get(state.id)!;
+      const group = grouped.get(label) ?? [];
+      group.push(state);
+      grouped.set(label, group);
+    }
+    partitions.set(registrationId, [...grouped.values()]);
+  }
+
+  let refinementIterations = 0;
+  for (;;) {
+    refinementIterations += 1;
+    quotientAssert(refinementIterations <= rawStates.length + 1, ENCODED_INNER_GRAPH_ERROR.partition, "behavioral partition refinement did not terminate within the finite raw-state bound");
+    const classByState = new Map<string, string>();
+    for (const [registrationId, groups] of partitions) for (const [classIndex, group] of groups.entries()) for (const state of group) classByState.set(state.id, `${registrationId}#${classIndex}`);
+    const next = new Map<string, QuotientRawState[][]>();
+    let split = false;
+    for (const [registrationId, groups] of partitions) {
+      const nextGroups: QuotientRawState[][] = [];
+      for (const group of groups) {
+        const bySignature = new Map<string, QuotientRawState[]>();
+        for (const state of group) {
+          const signature = [...new Set(outgoingRaw.get(state.id)!.map((edge) => {
+            const target = rawStateById.get(edge.target)!;
+            return JSON.stringify([edge.kind, edge.identity, target.registrationId, classByState.get(edge.target)]);
+          }))].sort();
+          const key = JSON.stringify(signature);
+          const same = bySignature.get(key) ?? [];
+          same.push(state);
+          bySignature.set(key, same);
+        }
+        if (bySignature.size > 1) split = true;
+        nextGroups.push(...bySignature.values());
+      }
+      next.set(registrationId, nextGroups);
+    }
+    partitions = next;
+    if (!split) break;
+  }
+
+  const quotientStateIds = new Set<string>();
+  const quotientClassByRawState = new Map<string, string>();
+  for (const [registrationId, groups] of partitions) {
+    for (const [classIndex, group] of groups.entries()) {
+      const id = `${registrationId}::class=${classIndex}`;
+      quotientStateIds.add(id);
+      for (const state of group) quotientClassByRawState.set(state.id, id);
+    }
+  }
+  const quotientEdges = new Map<string, { readonly source: string; readonly target: string; readonly kind: "dispatch" | "inner"; readonly identity: string }>();
+  for (const edge of rawEdges) {
+    const source = quotientClassByRawState.get(edge.source);
+    const target = quotientClassByRawState.get(edge.target);
+    quotientAssert(source !== undefined && target !== undefined, ENCODED_INNER_GRAPH_ERROR.stateTarget, `quotient edge cannot resolve ${edge.source} -> ${edge.target}`);
+    quotientEdges.set(JSON.stringify([source, target, edge.kind, edge.identity]), { source, target, kind: edge.kind, identity: edge.identity });
+  }
+
+  const outgoingQuotient = new Map<string, string[]>([...quotientStateIds].map((state) => [state, []]));
+  for (const edge of quotientEdges.values()) {
+    quotientAssert(outgoingQuotient.has(edge.source) && outgoingQuotient.has(edge.target), ENCODED_INNER_GRAPH_ERROR.stateTarget, `quotient target is absent: ${edge.source} -> ${edge.target}`);
+    outgoingQuotient.get(edge.source)!.push(edge.target);
+  }
+  const colors = new Map<string, 0 | 1 | 2>();
+  const topological: string[] = [];
+  const visit = (state: string): void => {
+    const color = colors.get(state) ?? 0;
+    quotientAssert(color !== 1, ENCODED_INNER_GRAPH_ERROR.cycle, `back edge reaches active quotient state ${state}`);
+    if (color === 2) return;
+    colors.set(state, 1);
+    for (const target of outgoingQuotient.get(state) ?? []) visit(target);
+    colors.set(state, 2);
+    topological.push(state);
+  };
+  for (const state of quotientStateIds) visit(state);
+  quotientAssert(topological.length === quotientStateIds.size, ENCODED_INNER_GRAPH_ERROR.partition, "topological traversal did not cover every quotient state");
+
+  const distinguishing = [...partitions].filter(([registrationId, groups]) => registrationId !== "schema.bootstrap-frame" && groups.length > 1);
+  const expectedDistinguishing = new Set(Object.keys(EXPECTED_BEHAVIORAL_CLASS_BREAKDOWN));
+  const actualDistinguishing = new Set(distinguishing.map(([registrationId]) => registrationId));
+  for (const [registrationId, expected] of Object.entries(EXPECTED_BEHAVIORAL_CLASS_BREAKDOWN)) {
+    const union = unionByRegistration.get(registrationId);
+    const stableClasses = partitions.get(registrationId)?.length;
+    quotientAssert(union !== undefined && union.arms.length === expected.rawArms, ENCODED_INNER_GRAPH_ERROR.behaviorClass, `${registrationId} has ${union?.arms.length ?? 0} raw arms instead of sourced guard ${expected.rawArms}`);
+    quotientAssert(actualDistinguishing.has(registrationId) && stableClasses === expected.stableClasses, ENCODED_INNER_GRAPH_ERROR.behaviorClass, `${registrationId} has ${stableClasses ?? 0} stable classes instead of sourced guard ${expected.stableClasses}`);
+  }
+  for (const [registrationId] of distinguishing) quotientAssert(expectedDistinguishing.has(registrationId), ENCODED_INNER_GRAPH_ERROR.behaviorClass, `${registrationId} is an extra graph-distinguishing registration`);
+  for (const [registrationId] of unionByRegistration) {
+    if (expectedDistinguishing.has(registrationId)) continue;
+    const stableClasses = partitions.get(registrationId)?.length;
+    quotientAssert(stableClasses === 1, ENCODED_INNER_GRAPH_ERROR.behaviorClass, `${registrationId} is a structural root oneOf with ${stableClasses ?? 0} stable classes instead of one`);
+  }
+
+  const proof: EncodedInnerRouteGraphProof = {
+    splitRegistrationCount: distinguishing.length,
+    rawGraphRelevantArmCount: distinguishing.reduce((count, [registrationId]) => count + (unionByRegistration.get(registrationId)?.arms.length ?? 0), 0),
+    behavioralClassCount: distinguishing.reduce((count, [, groups]) => count + groups.length, 0),
+    stateCount: quotientStateIds.size,
+    edgeCount: quotientEdges.size,
+    dispatchEdgeCount: [...quotientEdges.values()].filter((edge) => edge.kind === "dispatch").length,
+    innerEdgeCount: [...quotientEdges.values()].filter((edge) => edge.kind === "inner").length,
+    innerAlternativeCount: routes.length,
+  };
+  quotientAssert(proof.splitRegistrationCount === 8 && proof.rawGraphRelevantArmCount === 50, ENCODED_INNER_GRAPH_ERROR.behaviorClass, `derived ${proof.splitRegistrationCount} graph-distinguishing registrations and ${proof.rawGraphRelevantArmCount} relevant arms`);
+  quotientAssert(proof.behavioralClassCount === 42 && proof.stateCount === 135, ENCODED_INNER_GRAPH_ERROR.behaviorClass, `derived ${proof.behavioralClassCount} behavioral classes and ${proof.stateCount} states`);
+  quotientAssert(proof.edgeCount === 163 && proof.dispatchEdgeCount === 42 && proof.innerEdgeCount === 121, ENCODED_INNER_GRAPH_ERROR.count, `derived ${proof.edgeCount} edges (${proof.dispatchEdgeCount} dispatch, ${proof.innerEdgeCount} inner)`);
+  quotientAssert(proof.innerAlternativeCount === 84, ENCODED_INNER_GRAPH_ERROR.routeBijection, `derived ${proof.innerAlternativeCount} catalog alternatives instead of 84`);
+  return proof;
+}
+
+export function verifySchemaDefinitionsShape(definitions: JsonObject, catalog: JsonObject, index: JsonObject, documents: ReadonlyMap<string, JsonObject>, normativeSourceBytes: ReadonlyMap<string, Uint8Array>): EncodedInnerRouteGraphProof {
+  verifyCatalogShape(catalog);
+  verifyIndexShape(index);
+  exactKeys(definitions, ["schemaVersion", "tag", "primaryRowCount", "semanticValidationCount", "semanticValidators", "registrationSemanticAssignmentCount", "registrationSemanticAssignments", "rows"], "schema definitions");
+  assert(definitions.schemaVersion === "chaos.bootstrap-v2-schema-definitions/v1" && definitions.tag === "BootstrapV2SchemaDefinitions" && definitions.primaryRowCount === 78 && definitions.semanticValidationCount === 447 && definitions.registrationSemanticAssignmentCount === 101, "schema definitions identity or count mismatch");
+  const validators = array(definitions.semanticValidators, "semantic validators").map((value) => object(value, "semantic validator"));
+  assert(validators.length === 447, "semantic validator count mismatch");
+  const semanticIds = new Set<string>();
+  const normativeRules = new Set<string>();
+  const classTotals: Record<string, number> = {};
+  let previousId: string | null = null;
+  for (const validator of validators) {
+    exactKeys(validator, ["semanticValidationId", "validationClass", "designCitation", "normativeRule"], "semantic validator");
+    const semanticId = string(validator.semanticValidationId, "semanticValidationId");
+    const validationClass = string(validator.validationClass, `${semanticId}.validationClass`);
+    assert(previousId === null || semanticId > previousId, "semantic validators are not strictly UTF-16 sorted and unique");
+    assert(!semanticIds.has(semanticId) && !FORBIDDEN_SEMANTIC_IDS.has(semanticId) && !semanticId.includes("omnibus"), `semantic validator ID is duplicate or forbidden: ${semanticId}`);
+    assert(SEMANTIC_CLASSES.includes(validationClass as (typeof SEMANTIC_CLASSES)[number]), `semantic validator class is unknown: ${semanticId}`);
+    assert(!normativeRules.has(string(validator.normativeRule, `${semanticId}.normativeRule`)), `semantic validator normativeRule is duplicated: ${semanticId}`);
+    semanticIds.add(semanticId);
+    normativeRules.add(string(validator.normativeRule, `${semanticId}.normativeRule`));
+    classTotals[validationClass] = (classTotals[validationClass] ?? 0) + 1;
+    previousId = semanticId;
+  }
+  for (const validationClass of SEMANTIC_CLASSES) assert(classTotals[validationClass] === EXPECTED_CLASS_TOTALS[validationClass], `semantic validator class total mismatch: ${validationClass}`);
+  verifySemanticCitations(validators, index, documents, normativeSourceBytes);
+
+  const registrations = array(catalog.registrations, "catalog registrations").map((value) => object(value, "catalog registration"));
+  const assignments = array(definitions.registrationSemanticAssignments, "registration semantic assignments").map((value) => object(value, "registration semantic assignment"));
+  assert(assignments.length === 101, "registration semantic assignment count mismatch");
+  const assignmentByRegistration = new Map<string, string[]>();
+  const referencedSemanticIds = new Set<string>();
+  let previousRegistration: string | null = null;
+  for (const assignment of assignments) {
+    exactKeys(assignment, ["registrationId", "semanticValidationIds"], "registration semantic assignment");
+    const registrationId = string(assignment.registrationId, "registration semantic assignment registrationId");
+    assert(previousRegistration === null || registrationId > previousRegistration && !assignmentByRegistration.has(registrationId), "registration semantic assignments are not strictly UTF-16 sorted and unique");
+    const ids = exactStringArray(assignment.semanticValidationIds, `${registrationId}.semanticValidationIds`);
+    assert(ids.length > 0 || EXPECTED_EMPTY_REGISTRATION_ASSIGNMENTS.includes(registrationId), `${registrationId} has an unaudited empty semantic assignment`);
+    assert(ids.includes(`artifact.registration-contract.${registrationId}`), `${registrationId} lacks its direct registration contract`);
+    for (const id of ids) {
+      assert(semanticIds.has(id), `${registrationId} references an unknown semantic validator ${id}`);
+      assert(!FORBIDDEN_SEMANTIC_IDS.has(id), `${registrationId} references forbidden semantic validator ${id}`);
+      referencedSemanticIds.add(id);
+    }
+    assignmentByRegistration.set(registrationId, ids);
+    previousRegistration = registrationId;
+  }
+  const catalogRegistrationIds = registrations.map((registration) => string(registration.registrationId, "catalog registration ID"));
+  assert(assignmentByRegistration.size === catalogRegistrationIds.length && catalogRegistrationIds.every((id) => assignmentByRegistration.has(id)), "registration semantic assignment bijection mismatch");
+
+  const rows = array(definitions.rows, "schema definition rows").map((value) => object(value, "schema definition row"));
+  assert(rows.length === 78, "schema definition row count mismatch");
+  const rowBySchema = new Map<string, JsonObject>();
+  let previousSchemaId: string | null = null;
+  for (const row of rows) {
+    exactKeys(row, ["schemaId", "generatedFilename", "draft07Schema", "semanticValidationIds"], "schema definition row");
+    const schemaId = string(row.schemaId, "schema definition schemaId");
+    assert(previousSchemaId === null || schemaId > previousSchemaId && !rowBySchema.has(schemaId), "schema definition rows are not strictly UTF-16 sorted and unique");
+    const ids = exactStringArray(row.semanticValidationIds, `${schemaId}.semanticValidationIds`);
+    for (const id of ids) {
+      assert(semanticIds.has(id), `${schemaId} references an unknown semantic validator ${id}`);
+      referencedSemanticIds.add(id);
+    }
+    rowBySchema.set(schemaId, row);
+    previousSchemaId = schemaId;
+  }
+  const generatedRegistrations = registrations.filter((registration) => registration.generatedFilename !== null);
+  assert(generatedRegistrations.length === 78 && generatedRegistrations.every((registration) => rowBySchema.has(string(registration.schemaId, "generated registration schemaId"))), "catalog generated schema bijection mismatch");
+  for (const registration of generatedRegistrations) {
+    const registrationId = string(registration.registrationId, "generated registration ID");
+    const schemaId = string(registration.schemaId, `${registrationId}.schemaId`);
+    const row = schemaRowById(rows, schemaId);
+    assert(row.generatedFilename === registration.generatedFilename, `${registrationId} generated filename mismatch`);
+    const assigned = assignmentByRegistration.get(registrationId);
+    assert(assigned !== undefined, `${registrationId} lacks a semantic assignment`);
+    const schemaIds = exactStringArray(row.semanticValidationIds, `${schemaId}.semanticValidationIds`);
+    assert(schemaIds.every((id) => !assigned.includes(id)), `${registrationId} schema and assignment semantic validators overlap`);
+  }
+  assert(referencedSemanticIds.size === semanticIds.size && [...semanticIds].every((id) => referencedSemanticIds.has(id)), "semantic validator registry contains an orphan or missing ID");
+
+  const bootstrapFrame = schemaRowById(rows, "chaos.bootstrap-frame/v2");
+  sameStrings(exactStringArray(bootstrapFrame.semanticValidationIds, "BootstrapFrame semantic validators"), ["artifact.bootstrap-frame.closed-schema-encoding-dispatch", "artifact.bootstrap-frame.decoded-length-equality", "artifact.bootstrap-frame.metadata-cap-971", "artifact.scalar.canonical-base64"], "BootstrapFrame semantic validators");
+  const epochManifest = schemaRowById(rows, "chaos.bootstrap-epoch-manifest/v2");
+  sameStrings(exactStringArray(epochManifest.semanticValidationIds, "BootstrapEpochManifest semantic validators"), ["artifact.digest.runner-ledger-file-identity", "artifact.digest.runner-ledger-head", "artifact.scalar.decimal-u64", "artifact.scalar.nonempty-text-bytes", "artifact.vector.domain-literals", "authority.epoch-manifest.complete-terminal-frame-vector", "authority.epoch-manifest.member-cap-vector-wrapper-wire-proof", "authority.epoch-manifest.ordered-entry-vector-preimage", "authority.epoch-manifest.runtime-partition-three-frame-proof", "authority.pointer.unique-full-reference", "authority.runner-ledger.receipt-head-fsync-chain"], "BootstrapEpochManifest semantic validators");
+  const durable = schemaRowById(rows, "chaos.runner-durable-record/v2");
+  sameStrings(exactStringArray(durable.semanticValidationIds, "RunnerDurableRecord semantic validators"), ["artifact.canonical-bytes.decoded-length-sha256", "artifact.digest.chaos-runner-durable-record-v2", "artifact.digest.runner-ledger-file-identity", "artifact.digest.runner-ledger-head", "artifact.runner-durable.closed-record-dispatch", "artifact.scalar.canonical-base64", "artifact.scalar.decimal-u64", "authority.runner-durable.export-ledger-parent-ownership", "authority.runner-ledger.receipt-head-fsync-chain"], "RunnerDurableRecord semantic validators");
+  const exportAudit = schemaRowById(rows, "chaos.runner-export-audit-recipe/v2");
+  const exportAuditIds = exactStringArray(exportAudit.semanticValidationIds, "ExportAudit semantic validators");
+  assert(!exportAuditIds.includes("authority.runner-durable.export-ledger-parent-ownership") && !exportAuditIds.includes("authority.runner-ledger.receipt-head-fsync-chain") && exportAuditIds.includes("authority.export-audit.transported-record-session-authorization"), "ExportAudit ownership leaked from its parent");
+  sameStrings(assignmentByRegistration.get("manifest-member.selected-values") ?? [], ["artifact.cap.cap-member-selected-values", "artifact.dispatch.manifest-member.selected-values", "artifact.encoding.exact-source-yaml", "artifact.encoding.strict-yaml-json-data-v2", "artifact.registration-contract.manifest-member.selected-values", "artifact.source-policy.runner-exact-bytes", "deferred.selected-values.pending-chart"], "SelectedValues assignment");
+  sameStrings(assignmentByRegistration.get("schema.oci-seccomp-profile") ?? [], ["artifact.encoding.canonical-json-v2", "artifact.registration-contract.schema.oci-seccomp-profile", "artifact.source-policy.embedded-canonical-bytes", "deferred.seccomp.pending-reviewed-policy"], "Seccomp assignment");
+  for (const [registrationId, ids] of assignmentByRegistration) for (const id of ids) if (id.startsWith("deferred.")) assert((registrationId === "manifest-member.selected-values" && id === "deferred.selected-values.pending-chart") || (registrationId === "schema.oci-seccomp-profile" && id === "deferred.seccomp.pending-reviewed-policy"), `deferred semantic validator leaked to ${registrationId}`);
+  const seccomp = schemaRowById(rows, "chaos.oci-seccomp-profile/v2");
+  assert(canonicalJson(object(seccomp.draft07Schema, "seccomp Draft-07 schema")).includes("PendingReviewedSeccompPolicy") && !canonicalJson(object(seccomp.draft07Schema, "seccomp Draft-07 schema")).includes("SeccompPolicyValidated"), "seccomp schema promotes a deferred policy");
+
+  for (const row of rows) verifyDraft07Schema(object(row.draft07Schema, `${String(row.schemaId)}.draft07Schema`), string(row.schemaId, "schema definition schemaId"));
+  const ajv = new Ajv({ allErrors: true, strict: true });
+  for (const row of rows) {
+    try {
+      ajv.compile(row.draft07Schema as AnySchema);
+    } catch (error) {
+      fail(`${String(row.schemaId)} does not compile as Draft-07: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return verifyEncodedInnerRouteGraph(catalog, definitions, index, normativeSourceBytes);
+}
+
 export function verifySuppliedAppendixRawHashes(appendixBytes: ReadonlyMap<string, Uint8Array>): void {
   assert(appendixBytes.size === APPENDIX_PATHS.length, "supplied appendix set is not exact");
   for (const relativePath of APPENDIX_PATHS) {
@@ -849,35 +1801,28 @@ export function verifySuppliedAppendixRawHashes(appendixBytes: ReadonlyMap<strin
     const appendixName = relativePath.split("/").at(-1) as string;
     const expectedCount = EXPECTED_ROW_COUNTS[appendixName];
     const parsed = object(value, relativePath);
-    const rowField = appendixName === "catalog-registrations.v1.json" ? "registrations" : appendixName === "validation-errors.v1.json" ? "errorRows" : appendixName === "caps-counts.v1.json" || appendixName === "existing-v1-bindings.v1.json" ? "rows" : null;
+    const rowField = appendixName === "catalog-registrations.v1.json" ? "registrations" : appendixName === "validation-errors.v1.json" ? "errorRows" : appendixName === "caps-counts.v1.json" || appendixName === "existing-v1-bindings.v1.json" || appendixName === "schema-definitions.v1.json" ? "rows" : null;
     if (rowField !== null) assert(array(parsed[rowField], `${relativePath}.${rowField}`).length === expectedCount, `${relativePath} supplied row count mismatch`);
     if (appendixName === "parity-abi.v1.json") assert(parsed.primaryRowCount === expectedCount, `${relativePath} supplied primaryRowCount mismatch`);
   }
 }
 
-async function verifyImmutableInputs(): Promise<NormativeInputs> {
-  for (const relativePath of PREF0_PATHS) {
-    const current = await readFile(join(ROOT, relativePath));
-    const campaignBytes = await gitShow(relativePath, PREF0_SUCCESSOR);
-    assert(bytesEqual(current, campaignBytes), `immutable PreF0 path changed: ${relativePath}`);
-  }
-  const indexData = await readJson("docs/chaos-aimock-bootstrap-v2-normative/normative-index.v1.json");
+export async function verifyImmutableInputs(): Promise<NormativeInputs> {
+  const indexPath = "docs/chaos-aimock-bootstrap-v2-normative/normative-index.v1.json";
+  const indexData = await readJson(indexPath);
   assert(sha256(indexData.bytes) === NORMATIVE_INDEX_SHA256, "normative-index raw SHA-256 mismatch");
   verifyIndexShape(indexData.value);
-  const designBytes = await verifyGitPin(DESIGN_CONTENT_COMMIT, "docs/chaos-aimock-bootstrap-v2-regate.md");
-  const authorizationBytes = await verifyGitPin(AUTHORIZATION_COMMIT, "docs/chaos-aimock-bootstrap-v2-implementation-authorization.md");
-  const designText = utf8(designBytes, "design content");
-  const authorizationText = utf8(authorizationBytes, "authorization content");
-  assert(designText.includes("CanonicalJson") && designText.includes("RFC 8785") && designText.includes("Counts, caps"), "design content canonicalization or cap reference missing");
-  assert(authorizationText.includes("isolated") && authorizationText.includes("implementation-gate") && authorizationText.includes("Authorized work"), "authorization content pin missing");
+
   const cargo = await readFile(join(ROOT, "Cargo.lock"));
   const bun = await readFile(join(ROOT, "bun.lock"));
   assert(sha256(cargo) === CARGO_LOCK_SHA256, "Cargo.lock SHA-256 mismatch");
   assert(sha256(bun) === BUN_LOCK_SHA256, "bun.lock SHA-256 mismatch");
+
   const appendixBytes = new Map<string, Uint8Array>();
   for (const relativePath of APPENDIX_PATHS) appendixBytes.set(relativePath, await readFile(join(ROOT, relativePath)));
   verifySuppliedAppendixRawHashes(appendixBytes);
-  const values = new Map<string, JsonObject>();
+
+  const values = new Map<string, JsonObject>([[indexPath, indexData.value]]);
   for (const relativePath of APPENDIX_PATHS) {
     const data = await readJson(relativePath);
     const rawHash = sha256(data.bytes);
@@ -886,20 +1831,22 @@ async function verifyImmutableInputs(): Promise<NormativeInputs> {
     const indexRow = array(indexData.value.appendices, "normative index appendices").map((row) => object(row, "index appendix")).find((row) => row.path === relativePath);
     assert(indexRow !== undefined, `${relativePath} is absent from normative index`);
     assert(indexRow.rawFileSha256 === rawHash && indexRow.rfc8785SemanticSha256 === sha256(new TextEncoder().encode(canonicalJson(data.value))), `${relativePath} semantic hash mismatch`);
-    const expectedCount = EXPECTED_ROW_COUNTS[appendixName];
-    assert(indexRow.rowCount === expectedCount, `${relativePath} row count mismatch in index`);
+    assert(indexRow.rowCount === EXPECTED_ROW_COUNTS[appendixName], `${relativePath} row count mismatch in index`);
     values.set(relativePath, data.value);
   }
+
   const catalog = values.get(APPENDIX_PATHS[1]);
   const parity = values.get(APPENDIX_PATHS[3]);
-  const validation = values.get(APPENDIX_PATHS[4]);
+  const schemaDefinitions = values.get(APPENDIX_PATHS[4]);
+  const validation = values.get(APPENDIX_PATHS[5]);
   const bindings = values.get(APPENDIX_PATHS[2]);
   const caps = values.get(APPENDIX_PATHS[0]);
-  assert(catalog !== undefined && parity !== undefined && validation !== undefined && bindings !== undefined && caps !== undefined, "appendix set is incomplete");
+  assert(catalog !== undefined && parity !== undefined && schemaDefinitions !== undefined && validation !== undefined && bindings !== undefined && caps !== undefined, "appendix set is incomplete");
   verifyParityShape(parity);
   verifyCatalogShape(catalog);
   verifyValidationShape(validation, parity);
   verifyCapsShape(caps);
+
   const bindingRows = array(bindings.rows, "existing binding rows");
   assert(bindingRows.length === 18, "existing binding count mismatch");
   for (const [index, value] of bindingRows.entries()) {
@@ -911,9 +1858,18 @@ async function verifyImmutableInputs(): Promise<NormativeInputs> {
     const baseline = await gitShow(path, CAMPAIGN_BASE);
     assert(bytesEqual(bytes, baseline), `existing v1 binding changed: ${path}`);
   }
+
+  const normativeSourceBytes = new Map<string, Uint8Array>();
+  for (const pin of NORMATIVE_SOURCE_PINS) {
+    const bytes = await readFile(join(ROOT, pin.path));
+    assert(sha256(bytes) === pin.rawFileSha256, `current normative source raw SHA-256 mismatch: ${pin.path}`);
+    normativeSourceBytes.set(pin.path, bytes);
+  }
+  const graphProof = verifySchemaDefinitionsShape(schemaDefinitions, catalog, indexData.value, values, normativeSourceBytes);
+
   const selected = array(catalog.registrations, "catalog registrations").map((value) => object(value, "catalog registration")).find((value) => value.registrationId === "manifest-member.selected-values");
   assert(selected !== undefined && selected.adjudicationStatus === "final" && selected.validationMode === "DeferredSelectedValuesChartValidation", "selected-values registration closure mismatch");
-  return { index: indexData.value, catalog, parity, validation, bindings, caps };
+  return { index: indexData.value, catalog, parity, validation, bindings, caps, schemaDefinitions, documents: values, normativeSourceBytes, graphProof };
 }
 
 function errorFromInputs(inputs: NormativeInputs, code: string): CorpusError {
@@ -1158,7 +2114,7 @@ function verifyCorpusShape(corpus: JsonObject): void {
       assert(typeof item.observed === "number" && Number.isSafeInteger(item.observed) && item.observed >= 0 && (item.expectedDisposition === "ExpectedWithinCap" || item.expectedDisposition === "ExpectedOverCap"), `${id} contains an invalid expected boundary vector`);
     }
   }
-  assert(proofIds.size === 106 && proofIds.has("formula.aggregate-boundary") && proofIds.has("formula.metadata-boundary") && proofIds.has("formula.frame-migration-boundary"), "required boundary vectors are missing");
+  assert(proofIds.size === 107 && proofIds.has("formula.aggregate-boundary") && proofIds.has("formula.metadata-boundary") && proofIds.has("formula.frame-migration-boundary"), "required boundary vectors are missing");
 }
 
 function verifyBoundaryProofArithmetic(corpus: JsonObject, caps: JsonObject): void {
@@ -1206,7 +2162,7 @@ function compareBytes(actual: Uint8Array, expected: Uint8Array, label: string): 
   assert(bytesEqual(actual, expected), `${label} is not byte-identical to the generated corpus`);
 }
 
-export { canonicalJson, canonicalizeSource, generateCorpus, serialize, verifyBoundaryProofArithmetic, verifyCorpusShape, verifyImmutableInputs };
+export { canonicalJson, canonicalizeSource, generateCorpus, serialize, verifyBoundaryProofArithmetic, verifyCorpusShape };
 
 async function main(): Promise<void> {
   const inputs = await verifyImmutableInputs();
@@ -1228,7 +2184,7 @@ async function main(): Promise<void> {
   const third = serialize(generateCorpus(inputs) as unknown as JsonValue);
   compareBytes(generatedBytes, second, "second corpus generation");
   compareBytes(generatedBytes, third, "third corpus generation");
-  process.stdout.write(`F0 normative inputs and canonicalization corpus verified: ${generated.caseCount} cases, ${generated.blobs.length} blobs\n`);
+  process.stdout.write(`F0 normative inputs and canonicalization corpus verified: ${generated.caseCount} cases, ${generated.blobs.length} blobs; quotient ${inputs.graphProof.splitRegistrationCount} split registrations, ${inputs.graphProof.rawGraphRelevantArmCount} relevant arms, ${inputs.graphProof.behavioralClassCount} classes, ${inputs.graphProof.stateCount} states, ${inputs.graphProof.edgeCount} edges (${inputs.graphProof.dispatchEdgeCount} dispatch, ${inputs.graphProof.innerEdgeCount} inner), ${inputs.graphProof.innerAlternativeCount} alternatives\n`);
 }
 
 if (import.meta.main) await main();

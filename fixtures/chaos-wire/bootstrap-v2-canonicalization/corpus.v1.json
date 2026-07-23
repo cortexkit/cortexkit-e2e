@@ -2270,6 +2270,28 @@
       ]
     },
     {
+      "proofId": "cap.inner.runner-export-audit-recipe.boundary",
+      "boundaryKind": "bytes",
+      "capId": "cap.inner.runner-export-audit-recipe",
+      "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
+      "observations": [
+        {
+          "observed": 32767,
+          "expectedDisposition": "ExpectedWithinCap"
+        },
+        {
+          "observed": 32768,
+          "expectedDisposition": "ExpectedWithinCap"
+        },
+        {
+          "observed": 32769,
+          "expectedDisposition": "ExpectedOverCap"
+        }
+      ]
+    },
+    {
       "proofId": "cap.inner.sidecar-local-observation.boundary",
       "boundaryKind": "bytes",
       "capId": "cap.inner.sidecar-local-observation",
