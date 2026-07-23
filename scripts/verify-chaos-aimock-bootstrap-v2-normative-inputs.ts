@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import Ajv, { type AnySchema } from "ajv";
@@ -210,7 +210,7 @@ const DESIGN_CONTENT_COMMIT = "a00428d697c093e5c8deb61fb4aa2d1dec5e4f74";
 const AUTHORIZATION_COMMIT = "3cd333305918da3cffb5def7e10ea9756b589f72";
 const CARGO_LOCK_SHA256 = "fde5e1c25d09ce5bb4333db16aeaff4f2047972c8806473464246726d9306069";
 const BUN_LOCK_SHA256 = "32d1de799d3b385c19ecd9fabd389912c200d27b1f2656495951ded20b375523";
-const NORMATIVE_INDEX_SHA256 = "0981454671fcc4b0bc5695c95c3143837627dead2b161b4b1de7c59d82936df3";
+const NORMATIVE_INDEX_SHA256 = "8605a7bc96cc10bf681d63099eacd0892642a7044dd12f5016adc4a3d8794bbb";
 const SELECTED_VALUES_RULING = "pm_01825a7a";
 const SELECTED_VALUES_OBLIGATION_RULING = "pm_01825a7a";
 const SECCOMP_RULING = "pm_739fb07c";
@@ -227,7 +227,7 @@ const EXPECTED_APPENDIX_RAW_HASHES: Record<string, string> = {
   "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json": "d7ab65436d596068d62d8b14220c467675de5d292e1a242fbad44ea21be5aa88",
   "docs/chaos-aimock-bootstrap-v2-normative/existing-v1-bindings.v1.json": "aa9ac9c4446b7f7131709175844c85e6361119117dbf5ee1efebcfac6810815b",
   "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json": "64b134fa5e32bc07493981b3c7f748d41166031708adae2324bfb182f754f986",
-  "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json": "3f0ac8f48f8c17be840588bfb40a614658ce1a030c42d8c3744bd2b0b35ec0dd",
+  "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json": "0f11d39befea12494864df8b13d42bb58b251eb99b6c34b26c9b48f9d6e8635c",
   "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json": "ab33c2adc753849011b82f3732372b2d3b46cbe5adbb6c9a5b9eceaddef2a2c0",
 };
 const EXPECTED_ROW_COUNTS: Record<string, number> = {
@@ -240,6 +240,7 @@ const EXPECTED_ROW_COUNTS: Record<string, number> = {
 };
 const NORMATIVE_SOURCE_PINS = [
   { path: "docs/chaos-aimock-bootstrap-v2-action-kind-amendment.md", rawFileSha256: "9ca1ac5c277fde83a59ddfb66bbe55f522f7fad81ab76b59efa520f3b8a2856a" },
+  { path: "docs/chaos-aimock-bootstrap-v2-dispatch-amendment.md", rawFileSha256: "80ecfbdaf377a484c2fdb2e44503ae24ced5c7a3eebbd88d1ff51223c038bc89" },
   { path: "docs/chaos-aimock-bootstrap-v2-graph-quotient-amendment.md", rawFileSha256: "f29e677627a76b433e5225bb46cf16871825dad6c6c3b0dbbe8cd2165ec9ad5c" },
   { path: "docs/chaos-aimock-bootstrap-v2-regate.md", rawFileSha256: "4bfd555d2dce6b809ef35fa311b54aac31b0b55a8977fb231c368b8d329d9de2" },
   { path: "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md", rawFileSha256: "651374461e4763c45f6d74d93b58d01824726997d9496a50be5fcbcc26b7ef47" },
@@ -869,7 +870,7 @@ const EXPECTED_CLASS_TOTALS: Record<(typeof SEMANTIC_CLASSES)[number], number> =
   SeccompDeferredPolicy: 1,
 };
 const DRAFT7_KEYS = new Set([
-  "$schema", "$id", "$ref", "title", "description", "default", "multipleOf", "maximum", "exclusiveMaximum", "minimum", "exclusiveMinimum", "maxLength", "minLength", "pattern", "additionalItems", "items", "maxItems", "minItems", "uniqueItems", "contains", "maxProperties", "minProperties", "required", "additionalProperties", "definitions", "properties", "patternProperties", "dependencies", "propertyNames", "const", "enum", "type", "format", "contentMediaType", "contentEncoding", "if", "then", "else", "allOf", "anyOf", "oneOf", "not",
+  "$schema", "$id", "$ref", "title", "description", "default", "multipleOf", "maximum", "exclusiveMaximum", "minimum", "exclusiveMinimum", "maxLength", "minLength", "pattern", "additionalItems", "items", "maxItems", "minItems", "uniqueItems", "contains", "maxProperties", "minProperties", "required", "additionalProperties", "definitions", "properties", "dependencies", "propertyNames", "const", "enum", "type", "format", "contentMediaType", "contentEncoding", "if", "then", "else", "allOf", "anyOf", "oneOf", "not",
 ]);
 
 function exactStringArray(value: JsonValue | unknown, path: string): string[] {
@@ -991,6 +992,7 @@ function verifyDraft07Schema(schema: JsonObject, schemaId: string): void {
     const node = object(nodeValue, path);
     const keys = Object.keys(node);
     assert(keys.length > 0, `${path} is an AnyValue schema`);
+    if (node.patternProperties !== undefined) fail(`DRAFT07_PATTERN_PROPERTIES_FORBIDDEN: ${path} uses patternProperties, which can admit undeclared matching properties`);
     for (const key of keys) assert(DRAFT7_KEYS.has(key), `${path} uses unsupported, post-Draft-07, or custom keyword ${key}`);
     assert(node.$comment === undefined, `${path} uses $comment as authority`);
     assert(node.format === undefined && node.contentEncoding === undefined && node.contentMediaType === undefined, `${path} uses format or content authority`);
@@ -1009,6 +1011,7 @@ function verifyDraft07Schema(schema: JsonObject, schemaId: string): void {
     }
     assert(node.type !== undefined || node.const !== undefined || node.enum !== undefined || node.oneOf !== undefined || node.anyOf !== undefined || node.allOf !== undefined || node.not !== undefined, `${path} is an AnyValue schema`);
     if (node.type !== undefined) assert(typeof node.type === "string" && ["object", "array", "string", "integer", "null", "number", "boolean"].includes(node.type), `${path} type is not a closed Draft-07 scalar`);
+    if (node.additionalProperties !== undefined) assert(node.additionalProperties === false, `${path}.additionalProperties must be false rather than a subschema`);
     if (node.type === "object" || node.properties !== undefined) {
       assert(node.additionalProperties === false, `${path} object is open`);
       const properties = object(node.properties, `${path}.properties`);
@@ -1027,6 +1030,7 @@ function verifyDraft07Schema(schema: JsonObject, schemaId: string): void {
         currentDefinition = priorDefinition;
       }
     }
+    if (node.additionalItems !== undefined) assert(node.additionalItems === false, `${path}.additionalItems must be false rather than a subschema`);
     if (node.items !== undefined) {
       if (Array.isArray(node.items)) {
         assert(node.items.length > 0 && node.additionalItems === false, `${path} tuple is not closed`);
@@ -1042,7 +1046,13 @@ function verifyDraft07Schema(schema: JsonObject, schemaId: string): void {
     }
     for (const keyword of ["not", "if", "then", "else", "contains", "propertyNames"] as const) if (node[keyword] !== undefined) validate(node[keyword] as JsonValue, `${path}.${keyword}`);
     if (node.dependencies !== undefined) {
-      for (const [name, dependency] of Object.entries(object(node.dependencies, `${path}.dependencies`))) if (isObject(dependency)) validate(dependency, `${path}.dependencies.${name}`);
+      for (const [name, dependency] of Object.entries(object(node.dependencies, `${path}.dependencies`))) {
+        if (isObject(dependency)) validate(dependency, `${path}.dependencies.${name}`);
+        else {
+          const propertyDependencies = array(dependency, `${path}.dependencies.${name}`).map((value, index) => string(value, `${path}.dependencies.${name}[${index}]`));
+          assert(propertyDependencies.length > 0 && new Set(propertyDependencies).size === propertyDependencies.length, `${path}.dependencies.${name} is not a non-empty unique property dependency`);
+        }
+      }
     }
   };
   validate(schema, schemaId);
@@ -1068,6 +1078,9 @@ export const ENCODED_INNER_GRAPH_ERROR = {
   routeBijection: "GRAPH_ROUTE_BIJECTION",
   dispatchBijection: "GRAPH_DISPATCH_BIJECTION",
   dispatchTarget: "GRAPH_DISPATCH_TARGET",
+  dispatchSemantic: "GRAPH_DISPATCH_SEMANTIC",
+  dispatchSourceHash: "GRAPH_DISPATCH_SOURCE_HASH",
+  dispatchSourceQuote: "GRAPH_DISPATCH_SOURCE_QUOTE",
   graphSemantic: "GRAPH_QUOTIENT_SEMANTIC",
   graphSourceHash: "GRAPH_QUOTIENT_SOURCE_HASH",
   graphSourceQuote: "GRAPH_QUOTIENT_SOURCE_QUOTE",
@@ -1145,6 +1158,10 @@ const GRAPH_SEMANTIC_SPEC: MarkdownSemanticSpec = {
   path: "docs/chaos-aimock-bootstrap-v2-graph-quotient-amendment.md",
   line: 9,
 };
+
+const DISPATCH_SEMANTIC_ID = "artifact.bootstrap-frame.closed-schema-encoding-dispatch";
+const DISPATCH_SOURCE_PATH = "docs/chaos-aimock-bootstrap-v2-dispatch-amendment.md";
+const DISPATCH_NORMATIVE_RULE = "`BootstrapFrame` dispatch MUST derive exclusively from the exact ordered triple `(frameKind, schemaId, encoding)`. There MUST be exactly one dispatch row for each permitted triple: zero matching rows MUST reject, and more than one matching row MUST reject. `frameKind` alone MUST NEVER select or disambiguate a payload schema or encoding. One `frameKind` may admit multiple `schemaId`/`encoding` combinations, so frameKind-only selection is ambiguous and could widen dispatch. This amendment supersedes the applicability of the conflicting frameKind-only clause in a004 line 567; this rule is self-contained and does not require reading that line.";
 
 const ACTION_SEMANTIC_SPEC: MarkdownSemanticSpec = {
   semanticValidationId: "artifact.admission-signed-frame.action-kind-equality",
@@ -1309,6 +1326,37 @@ function verifyGraphMarkdownSemantic(
   return validator;
 }
 
+function verifyDispatchSemantic(
+  definitions: JsonObject,
+  index: JsonObject,
+  normativeSourceBytes: ReadonlyMap<string, Uint8Array>,
+): void {
+  const validators = array(definitions.semanticValidators, "dispatch semantic validators").map((value) => quotientObject(value, ENCODED_INNER_GRAPH_ERROR.dispatchSemantic, "dispatch semantic validator is not an object"));
+  const matches = validators.filter((validator) => validator.semanticValidationId === DISPATCH_SEMANTIC_ID);
+  quotientAssert(matches.length === 1 && matches[0]!.validationClass === "ArtifactLocalParity", ENCODED_INNER_GRAPH_ERROR.dispatchSemantic, `${DISPATCH_SEMANTIC_ID} is missing, duplicated, or misclassified`);
+  const validator = matches[0]!;
+  quotientAssert(validator.designCitation === `${DISPATCH_SOURCE_PATH}#lines-9-9` && validator.normativeRule === DISPATCH_NORMATIVE_RULE, ENCODED_INNER_GRAPH_ERROR.dispatchSourceQuote, "exact-triple dispatch citation or rule drifted");
+  const assignments = array(definitions.registrationSemanticAssignments, "dispatch semantic assignments").map((value) => quotientObject(value, ENCODED_INNER_GRAPH_ERROR.dispatchSemantic, "dispatch semantic assignment is not an object"));
+  quotientAssert(assignments.every((assignment) => !Array.isArray(assignment.semanticValidationIds) || !assignment.semanticValidationIds.includes(DISPATCH_SEMANTIC_ID)), ENCODED_INNER_GRAPH_ERROR.dispatchSemantic, "exact-triple dispatch semantic ID is misplaced on a registration assignment");
+  const rows = array(definitions.rows, "dispatch schema rows").map((value) => quotientObject(value, ENCODED_INNER_GRAPH_ERROR.dispatchSemantic, "dispatch schema row is not an object"));
+  const placements = rows.filter((row) => Array.isArray(row.semanticValidationIds) && row.semanticValidationIds.includes(DISPATCH_SEMANTIC_ID));
+  quotientAssert(placements.length === 1 && placements[0]!.schemaId === "chaos.bootstrap-frame/v2", ENCODED_INNER_GRAPH_ERROR.dispatchSemantic, "exact-triple dispatch semantic ID is not placed only on BootstrapFrame");
+  const sourceRows = array(index.normativeSources, "dispatch normative sources").map((value) => quotientObject(value, ENCODED_INNER_GRAPH_ERROR.dispatchSourceHash, "dispatch normative source is not an object"));
+  const sourceMatches = sourceRows.filter((source) => source.path === DISPATCH_SOURCE_PATH);
+  const compiledPin = NORMATIVE_SOURCE_PINS.find((pin) => pin.path === DISPATCH_SOURCE_PATH);
+  quotientAssert(sourceMatches.length === 1 && compiledPin !== undefined && sourceMatches[0]!.rawFileSha256 === compiledPin.rawFileSha256, ENCODED_INNER_GRAPH_ERROR.dispatchSourceHash, "dispatch amendment has no exact compiled current-source pin");
+  const bytes = normativeSourceBytes.get(DISPATCH_SOURCE_PATH);
+  quotientAssert(bytes !== undefined && sha256(bytes) === sourceMatches[0]!.rawFileSha256, ENCODED_INNER_GRAPH_ERROR.dispatchSourceHash, "dispatch amendment current bytes do not match the source pin");
+  let source = "";
+  try {
+    source = utf8(bytes, DISPATCH_SOURCE_PATH);
+  } catch {
+    quotientFail(ENCODED_INNER_GRAPH_ERROR.dispatchSourceQuote, "dispatch amendment is not valid UTF-8");
+  }
+  const lines = source.split("\n");
+  quotientAssert(lines.length >= 9 && lines[8]!.includes(DISPATCH_NORMATIVE_RULE) && source.split(DISPATCH_NORMATIVE_RULE).length - 1 === 1, ENCODED_INNER_GRAPH_ERROR.dispatchSourceQuote, "exact-triple dispatch rule is not uniquely quoted on current line 9");
+}
+
 export function verifyEncodedInnerRouteGraph(
   catalog: JsonObject,
   schemaDefinitions: JsonObject,
@@ -1316,6 +1364,7 @@ export function verifyEncodedInnerRouteGraph(
   normativeSourceBytes: ReadonlyMap<string, Uint8Array>,
 ): EncodedInnerRouteGraphProof {
   verifyGraphMarkdownSemantic(schemaDefinitions, index, normativeSourceBytes, GRAPH_SEMANTIC_SPEC, ENCODED_INNER_GRAPH_ERROR.graphSemantic, ENCODED_INNER_GRAPH_ERROR.graphSourceHash, ENCODED_INNER_GRAPH_ERROR.graphSourceQuote);
+  verifyDispatchSemantic(schemaDefinitions, index, normativeSourceBytes);
 
   const registrations = array(catalog.registrations, "graph registrations").map((value, indexValue) => quotientObject(value, ENCODED_INNER_GRAPH_ERROR.registry, `registration ${indexValue} is not an object`));
   const rows = array(schemaDefinitions.rows, "graph schema rows").map((value, indexValue) => quotientObject(value, ENCODED_INNER_GRAPH_ERROR.registry, `schema row ${indexValue} is not an object`));
@@ -1503,16 +1552,13 @@ export function verifyEncodedInnerRouteGraph(
   const priorProperty = quotientResolvePath(refusalState.schema, refusalState.node, ["priorAccepted"], ENCODED_INNER_GRAPH_ERROR.priorConstraint, "priorAccepted");
   quotientAssert(priorProperty.length === 1 && isObject(priorProperty[0]!.properties) && isObject(priorProperty[0]!.properties.carrier), ENCODED_INNER_GRAPH_ERROR.priorConstraint, "priorAccepted carrier property is missing");
   const carrierRef = priorProperty[0]!.properties.carrier.$ref;
-  if (carrierRef === "#/definitions/ChallengeAcceptedRunnerDurableRecordBytesV2") {
-    const target = rawStateForConst("schema.runner-durable-record", "recordKind", "ChallengeAccepted", ENCODED_INNER_GRAPH_ERROR.priorConstraint);
-    const targetRoutes = routes.filter((route) => route.registrationId === target.registrationId && activeSources.get(route.fullKey)?.some((state) => state.id === target.id));
-    quotientAssert(targetRoutes.length === 1 && targetRoutes[0]!.schemaId === "chaos.bootstrap-challenge-acceptance-recipe/v2", ENCODED_INNER_GRAPH_ERROR.priorConstraint, "ChallengeAccepted target arm does not have its matching signedRecipe route");
-    installExactTarget(refusalState, priorRoutes[0]!, target, "priorAccepted:ChallengeAccepted");
-  } else {
-    quotientAssert(carrierRef === "#/definitions/RunnerDurableRecordBytesV2", ENCODED_INNER_GRAPH_ERROR.priorConstraint, "priorAccepted carrier is neither exact ChallengeAccepted nor an explicit generic widening");
-  }
+  quotientAssert(carrierRef === "#/definitions/ChallengeAcceptedRunnerDurableRecordBytesV2", ENCODED_INNER_GRAPH_ERROR.priorConstraint, `priorAccepted carrier reference is not the exact ChallengeAccepted wrapper: ${String(carrierRef)}`);
+  const priorTarget = rawStateForConst("schema.runner-durable-record", "recordKind", "ChallengeAccepted", ENCODED_INNER_GRAPH_ERROR.priorConstraint);
+  const priorTargetRoutes = routes.filter((route) => route.registrationId === priorTarget.registrationId && activeSources.get(route.fullKey)?.some((state) => state.id === priorTarget.id));
+  quotientAssert(priorTargetRoutes.length === 1 && priorTargetRoutes[0]!.schemaId === "chaos.bootstrap-challenge-acceptance-recipe/v2", ENCODED_INNER_GRAPH_ERROR.priorConstraint, "ChallengeAccepted target arm does not have its matching signedRecipe route");
+  installExactTarget(refusalState, priorRoutes[0]!, priorTarget, "priorAccepted:ChallengeAccepted");
 
-  quotientAssert(exactTargets.size === 9 || exactTargets.size === 8 && carrierRef === "#/definitions/RunnerDurableRecordBytesV2", ENCODED_INNER_GRAPH_ERROR.registry, `derived ${exactTargets.size} sourced narrowings instead of nine`);
+  quotientAssert(exactTargets.size === 9, ENCODED_INNER_GRAPH_ERROR.registry, `derived ${exactTargets.size} sourced narrowings instead of exactly nine`);
 
   const rawEdgesByKey = new Map<string, QuotientRawEdge>();
   const addRawEdge = (edge: QuotientRawEdge): void => {
@@ -1537,15 +1583,27 @@ export function verifyEncodedInnerRouteGraph(
   }
   const dispatchRows = array(catalog.dispatchRoutes, "dispatch routes").map((value, routeIndex) => quotientObject(value, ENCODED_INNER_GRAPH_ERROR.dispatchBijection, `dispatch route ${routeIndex} is not an object`));
   const dispatchKeys = new Set<string>();
+  const dispatchByExactTriple = new Map<string, JsonObject>();
   for (const [routeIndex, dispatch] of dispatchRows.entries()) {
     quotientExactKeys(dispatch, ["dispatchKey", "frameKind", "schemaId", "encoding", "registrationId", "payloadSchemaVersion", "payloadTag", "payloadRecordKind"], ENCODED_INNER_GRAPH_ERROR.dispatchBijection, `dispatch route ${routeIndex} has an unknown field`);
     const key = `${String(dispatch.frameKind)}|${String(dispatch.schemaId)}|${String(dispatch.encoding)}`;
     quotientAssert(dispatch.dispatchKey === key && !dispatchKeys.has(key), ENCODED_INNER_GRAPH_ERROR.dispatchBijection, `dispatch route ${routeIndex} key is invalid or duplicated`);
     dispatchKeys.add(key);
+    dispatchByExactTriple.set(key, dispatch);
   }
-  quotientAssert(quotientSetEquals(frameKeys, dispatchKeys), ENCODED_INNER_GRAPH_ERROR.dispatchBijection, "BootstrapFrame arms and dispatch routes are not an exact bijection");
-  const bootstrapState = statesByRegistration.get("schema.bootstrap-frame")![0]!;
+  quotientAssert(dispatchByExactTriple.size === 41 && quotientSetEquals(frameKeys, dispatchKeys), ENCODED_INNER_GRAPH_ERROR.dispatchBijection, "BootstrapFrame arms and dispatch routes are not an exact 41-triple bijection");
+  const dispatchByFrameKind = new Map<string, JsonObject[]>();
   for (const dispatch of dispatchRows) {
+    const grouped = dispatchByFrameKind.get(String(dispatch.frameKind)) ?? [];
+    grouped.push(dispatch);
+    dispatchByFrameKind.set(String(dispatch.frameKind), grouped);
+  }
+  const contrastiveGroups = [...dispatchByFrameKind.values()].filter((group) => group.length > 1);
+  quotientAssert(contrastiveGroups.length > 0 && contrastiveGroups.every((group) => group.every((dispatch) => dispatchByExactTriple.get(String(dispatch.dispatchKey)) === dispatch)), ENCODED_INNER_GRAPH_ERROR.dispatchBijection, "same-frameKind contrastive rows do not resolve independently by exact triple");
+  const bootstrapState = statesByRegistration.get("schema.bootstrap-frame")![0]!;
+  for (const frameKey of frameKeys) {
+    const dispatch = dispatchByExactTriple.get(frameKey);
+    quotientAssert(dispatch !== undefined, ENCODED_INNER_GRAPH_ERROR.dispatchBijection, `no exact dispatch row resolves ${frameKey}`);
     const targetRegistration = typeof dispatch.registrationId === "string" ? byRegistration.get(dispatch.registrationId) : undefined;
     quotientAssert(targetRegistration !== undefined && targetRegistration.frameKind === dispatch.frameKind && targetRegistration.encoding === dispatch.encoding && (targetRegistration.schemaId === null || targetRegistration.schemaId === dispatch.schemaId), ENCODED_INNER_GRAPH_ERROR.dispatchTarget, `dispatch target is incompatible: ${String(dispatch.dispatchKey)}`);
     quotientAssert(targetRegistration.registrationId !== canonical.registrationId && dispatch.schemaId !== canonical.schemaId, ENCODED_INNER_GRAPH_ERROR.terminalInvariant, "CanonicalBytes is a dispatch target");
@@ -2165,21 +2223,18 @@ function compareBytes(actual: Uint8Array, expected: Uint8Array, label: string): 
 export { canonicalJson, canonicalizeSource, generateCorpus, serialize, verifyBoundaryProofArithmetic, verifyCorpusShape };
 
 async function main(): Promise<void> {
+  if (process.argv.length !== 2) fail(`CLI_ARGUMENT_FORBIDDEN: verifier accepts no arguments; received ${process.argv.slice(2).join(" ")}`);
   const inputs = await verifyImmutableInputs();
   const generated = generateCorpus(inputs);
   verifyCorpusShape(generated as unknown as JsonObject);
   verifyBoundaryProofArithmetic(generated as unknown as JsonObject, inputs.caps);
   const generatedBytes = serialize(generated as unknown as JsonValue);
-  assert(process.argv.every((argument) => argument === process.argv[0] || argument === process.argv[1] || argument === "--write"), "unsupported CLI argument; output paths are not configurable");
-  if (process.argv.includes("--write")) await writeFile(CORPUS_PATH, generatedBytes);
-  if (!process.argv.includes("--write")) {
-    const storedBytes = await readFile(CORPUS_PATH);
-    compareBytes(storedBytes, generatedBytes, "stored corpus");
-    const stored = strictJson(storedBytes);
-    const storedCorpus = object(stored, "stored corpus");
-    verifyCorpusShape(storedCorpus);
-    verifyBoundaryProofArithmetic(storedCorpus, inputs.caps);
-  }
+  const storedBytes = await readFile(CORPUS_PATH);
+  compareBytes(storedBytes, generatedBytes, "stored corpus");
+  const stored = strictJson(storedBytes);
+  const storedCorpus = object(stored, "stored corpus");
+  verifyCorpusShape(storedCorpus);
+  verifyBoundaryProofArithmetic(storedCorpus, inputs.caps);
   const second = serialize(generateCorpus(inputs) as unknown as JsonValue);
   const third = serialize(generateCorpus(inputs) as unknown as JsonValue);
   compareBytes(generatedBytes, second, "second corpus generation");

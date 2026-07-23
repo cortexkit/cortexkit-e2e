@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { describe, expect, test } from "bun:test";
+import Ajv from "ajv";
 
 import {
   canonicalJson,
@@ -43,10 +44,12 @@ const CORPUS = resolve(ROOT, "fixtures/chaos-wire/bootstrap-v2-canonicalization/
 const INDEX_PATH = "docs/chaos-aimock-bootstrap-v2-normative/normative-index.v1.json";
 const CATALOG_PATH = "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json";
 const DEFINITIONS_PATH = "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json";
+const DISPATCH_SOURCE_PATH = "docs/chaos-aimock-bootstrap-v2-dispatch-amendment.md";
 const GRAPH_SOURCE_PATH = "docs/chaos-aimock-bootstrap-v2-graph-quotient-amendment.md";
 const ACTION_SOURCE_PATH = "docs/chaos-aimock-bootstrap-v2-action-kind-amendment.md";
 const REGATE_SOURCE_PATH = "docs/chaos-aimock-bootstrap-v2-regate.md";
 const GRAPH_SEMANTIC_ID = "artifact.resolution-graph.behavioral-arm-quotient";
+const DISPATCH_SEMANTIC_ID = "artifact.bootstrap-frame.closed-schema-encoding-dispatch";
 const TRACKED_INPUTS = [
   INDEX_PATH,
   "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json",
@@ -162,6 +165,19 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
     for (const [path, bytes] of before) expect(await readFile(resolve(ROOT, path))).toEqual(Buffer.from(bytes));
     const index = JSON.parse(await readFile(resolve(ROOT, INDEX_PATH), "utf8")) as JsonObject;
     for (const source of rows(index, "normativeSources")) expect(hash(await readFile(resolve(ROOT, String(source.path))))).toBe(String(source.rawFileSha256));
+  });
+
+  test("rejects every CLI argument without mutating the corpus", async () => {
+    const before = await readFile(CORPUS);
+    const beforeDigest = hash(before);
+    for (const argument of ["--write", "/tmp/bootstrap-v2-output.json"]) {
+      const result = await runVerifier([argument]);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("CLI_ARGUMENT_FORBIDDEN");
+      const after = await readFile(CORPUS);
+      expect(after).toEqual(before);
+      expect(hash(after)).toBe(beforeDigest);
+    }
   });
 
   test("recomputes current rows, blobs, and all 104 cap boundary vectors", async () => {
@@ -458,6 +474,46 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
     });
   });
 
+  test("binds dispatch to exact triples and rejects dispatch semantic drift", async () => {
+    const inputs = await verifyImmutableInputs();
+    const current = graphProof(cloneInputs(inputs));
+    const dispatch = rows(inputs.catalog as unknown as JsonObject, "dispatchRoutes");
+    expect(dispatch).toHaveLength(41);
+    expect(current.dispatchEdgeCount).toBe(42);
+    const sameKind = dispatch.filter((row) => row.frameKind === "CampaignManifestMember");
+    expect(sameKind.length).toBeGreaterThan(1);
+    expect(new Set(sameKind.map((row) => row.dispatchKey)).size).toBe(sameKind.length);
+    expect(new Set(sameKind.map((row) => `${String(row.schemaId)}|${String(row.encoding)}`)).size).toBe(sameKind.length);
+    expect(dispatch.filter((row) => row.registrationId === "schema.bootstrap-trust-status-recipe")).toHaveLength(1);
+
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.dispatchSemantic, (candidate) => {
+      candidate.definitions.semanticValidators = rows(candidate.definitions, "semanticValidators").filter((validator) => validator.semanticValidationId !== DISPATCH_SEMANTIC_ID);
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.dispatchSemantic, (candidate) => {
+      semanticValidator(candidate, DISPATCH_SEMANTIC_ID).validationClass = "AuthorityJoinBeforePromotion";
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.dispatchSemantic, (candidate) => {
+      const bootstrap = schemaRow(candidate, "chaos.bootstrap-frame/v2");
+      bootstrap.semanticValidationIds = (bootstrap.semanticValidationIds as string[]).filter((id) => id !== DISPATCH_SEMANTIC_ID);
+      const wrong = schemaRow(candidate, "chaos.admission-authority-receipt/v2");
+      wrong.semanticValidationIds = sorted([...(wrong.semanticValidationIds as string[]), DISPATCH_SEMANTIC_ID]);
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.dispatchSourceQuote, (candidate) => {
+      semanticValidator(candidate, DISPATCH_SEMANTIC_ID).normativeRule = "frameKind-only fallback";
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.dispatchSourceQuote, (candidate) => {
+      semanticValidator(candidate, DISPATCH_SEMANTIC_ID).designCitation = `${DISPATCH_SOURCE_PATH}#lines-8-8`;
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.dispatchSourceHash, (candidate) => {
+      flipSourceByte(candidate, DISPATCH_SOURCE_PATH);
+    });
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.dispatchBijection, (candidate) => {
+      const rowsForKind = rows(candidate.catalog, "dispatchRoutes").filter((row) => row.frameKind === "CampaignManifestMember");
+      expect(rowsForKind.length).toBeGreaterThan(1);
+      rowsForKind[0]!.dispatchKey = rowsForKind[1]!.dispatchKey;
+    });
+  });
+
   test("rejects every credential narrowing precondition and fixed relation mutation", async () => {
     const inputs = await verifyImmutableInputs();
     const specs = [
@@ -525,7 +581,7 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
       semanticValidator(candidate, actionId).normativeRule = "action-kind drift";
     });
 
-    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.cycle, (candidate) => {
+    expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.priorConstraint, (candidate) => {
       const refusalSchema = draft07(candidate, "chaos.bootstrap-challenge-refusal-recipe/v2");
       const definitions = object(refusalSchema.definitions);
       definitions.RunnerDurableRecordBytesV2 = structuredClone(object(definitions.ChallengeAcceptedRunnerDurableRecordBytesV2));
@@ -642,6 +698,15 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
       const schema = object(schemaRow(candidate, "chaos.runner-export-audit-recipe/v2").draft07Schema);
       object(schema.properties).unexpected = { type: "string" };
     });
+
+    const patternCandidate = cloneInputs(inputs);
+    const patternSchema = draft07(patternCandidate, "chaos.admission-authority-receipt/v2");
+    const nested = object(object(patternSchema.definitions).FileObservationV2);
+    nested.patternProperties = { "^x-": { type: "string" } };
+    const ajv = new Ajv({ strict: true, allErrors: true });
+    expect(() => ajv.compile(patternSchema)).not.toThrow();
+    expect(ajv.validate({ type: "object", additionalProperties: false, properties: { known: { type: "string" } }, required: ["known"], patternProperties: { "^x-": { type: "string" } } }, { known: "value", "x-extra": "accepted by pattern" })).toBe(true);
+    expect(() => verifyDefinitions(patternCandidate)).toThrow(/DRAFT07_PATTERN_PROPERTIES_FORBIDDEN/);
   });
 
   test("rejects a prior-five index, deferred-row, and normative-source mutation", async () => {
