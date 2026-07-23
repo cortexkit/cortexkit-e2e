@@ -7,7 +7,7 @@ These files are static normative inputs for bootstrap-v2 contract-foundation Cam
 The authority chain is:
 
 1. design content commit `a00428d697c093e5c8deb61fb4aa2d1dec5e4f74` in `docs/chaos-aimock-bootstrap-v2-regate.md`;
-2. schema-definition amendment `docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md`, authorized by rulings `pm_e654ee3a` and `pm_739fb07c`;
+2. schema-definition amendment `docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md`, authorized by rulings `pm_e654ee3a`, `pm_739fb07c`, `pm_ba804918`, and `pm_dbf3fed6`;
 3. implementation authorization commit `3cd333305918da3cffb5def7e10ea9756b589f72` in `docs/chaos-aimock-bootstrap-v2-implementation-authorization.md`;
 4. campaign base commit `3cd333305918da3cffb5def7e10ea9756b589f72` and the existing schema files named by `existing-v1-bindings.v1.json`;
 5. the five appendix documents inventoried by `normative-index.v1.json`;
@@ -102,7 +102,7 @@ The exact top-level members are `schemaVersion`, `tag`, `primaryRowCount`, `byte
 
 Each formula row has exactly `formulaId`, `expression`, `result`, and `designCitation`. A `null` result denotes a parameterized formula rather than a missing value.
 
-Each cap/count row has exactly `capId`, `boundaryKind`, `accountingDomain`, `inclusiveLimitBytes`, `inclusiveCountRange`, `proofMode`, `prerequisiteStages`, and `designCitation`. A byte row has an integer `inclusiveLimitBytes` and a `null` count range. A count row has a `null` byte limit and an `inclusiveCountRange` containing exactly `minimum` and `maximum`. Rows sort strictly by `capId`; `primaryRowCount` is exactly 104. The sole successor cap row is `cap.inner.runner-export-audit-recipe`, an inclusive 32,768-byte validated-direct cap after canonical-byte decoding and closed-schema validation. It widens no frame or aggregate cap.
+Each cap/count row has exactly `capId`, `boundaryKind`, `accountingDomain`, `inclusiveLimitBytes`, `inclusiveCountRange`, `proofMode`, `prerequisiteStages`, and `designCitation`. A byte row has an integer `inclusiveLimitBytes` and a `null` count range. A count row has a `null` byte limit and an `inclusiveCountRange` containing exactly `minimum` and `maximum`. Rows sort strictly by `capId`; `primaryRowCount` is exactly 104. The sole successor cap row is `cap.inner.runner-export-audit-recipe`, an inclusive 32,768-byte validated-direct cap after canonical-byte decoding and closed-schema validation. It widens no frame or aggregate cap. Before activation, schema/F2 work must prove the exact worst case and 32,768/32,769 boundary behavior; the amendment does not claim that proof.
 
 `representativeMeasurements` has exactly `normativeMaximumProof`, `prototypeScriptSha256`, `concatenatedRawCorpusSha256`, `rule`, and `designCitation`. Its `normativeMaximumProof` is `false`: representative measurements justify selected caps but are not maximum proof. `requiredBoundaryProofs` has exactly `byteRule`, `countRule`, `aggregateRule`, `metadataRule`, `frameMigrationRule`, and `designCitation`.
 

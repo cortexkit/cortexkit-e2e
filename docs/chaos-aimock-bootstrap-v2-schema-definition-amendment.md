@@ -2,7 +2,7 @@
 
 Status: **normative docs-only successor to design content `a00428d697c093e5c8deb61fb4aa2d1dec5e4f74`; no production integration or schema generation is authorized**
 
-Rulings `pm_e654ee3a` and `pm_739fb07c` authorize this amendment. This document closes eight payload surfaces that the approved design named without a complete schema-definition source. Where this document conflicts with those eight incomplete surfaces, this document controls. Every other rule in `docs/chaos-aimock-bootstrap-v2-regate.md` remains unchanged.
+Rulings `pm_e654ee3a`, `pm_739fb07c`, `pm_ba804918`, and `pm_dbf3fed6` authorize this amendment. This document closes eight payload surfaces that the approved design named without a complete schema-definition source. Where this document conflicts with those eight incomplete surfaces, this document controls. Every other rule in `docs/chaos-aimock-bootstrap-v2-regate.md` remains unchanged.
 
 Every object below is closed. Every listed field is required and non-null unless an arm explicitly requires `null`. Field order is the listed digest/preimage order. Every string contains only well-formed Unicode scalar values and no NUL unless a reused exact type is stricter. Arrays have the stated order and limits. No table permits an unrestricted object, unnamed map, unresolved type, raw credential, or caller-selected schema.
 
@@ -16,7 +16,7 @@ These aliases name existing exact scalar contracts so later schema synthesis doe
 | `NodeUidV1` | lowercase UUID string matching `^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | `charts/chaos-aimock/values.schema.json` placement `nodeUid` |
 | `HostIncarnationV1` | string with minimum length 1 | `active-campaign-marker.v1.schema.json` `hostLease.hostIncarnation` |
 | `CgroupPathV2` | exact `AbsolutePath` kernel-byte grammar from a004 §2.1 | a004 lines 40 and 60 |
-| `CgroupIdV1` | string of 1..253 characters | `network-compiler-input.v1.schema.json` `definitions.name`, reused by every `cgroupId` field |
+| `CgroupIdV2` | exact `NonEmptyText`: UTF-8 string of 1..4096 bytes with no NUL | a004 lines 38 and 60 |
 | `ObservedByteLength128` | JSON integer in `0..128` | this amendment's bounded `cgroup.events` read |
 
 The aliases preserve their cited contracts exactly. They are not permission to search for a nearest schema or to substitute a broader text type.
@@ -66,7 +66,7 @@ The decoded `longLivedEnrollment` is the HostWitness `LongLivedEnrollmentRecordV
 
 The manifest is not an independent digest-only trust root. The unique earlier `PreMarkerAuthorityBundleV2.hostPromotionAuthority` decodes the one full `HostPromotionAuthorityV2`; that authority contains the full provisioning anchor and the HostWitness witness/enrollment chain. Field 17 equals that full anchor's domain digest. The enrollment recipe's `provisionerKeyDigest`, provisioner signature role/key/SPKI/algorithm, anchor ID, and anchor generation resolve to the full anchor's one `HostPromotionProvisioner` Ed25519 key and generation. A missing bundle, digest-only anchor, alternate anchor, alternate provisioner key, or second authority rejects.
 
-Campaign, marker, intent, release, and host fields equal the active marker, `CampaignPromotionIntentV2`, and manifest projections. `validity` is the exact intersection of the decoded HostPromotionAuthority validity, exclusive lease validity, HostWitness witness validity, and HostWitness enrollment validity: its lower bound is the greatest lower bound and its expiry is the least expiry. That non-empty interval must contain verification time while the same active marker remains current. The manifest carries no credential bytes, private key, caller keyring, or duplicate HostPromotionAuthority.
+Campaign, marker, intent, release, and host fields equal the active marker, `CampaignPromotionIntentV2`, and manifest projections. `validity` is the exact intersection of the decoded HostPromotionAuthority validity, exclusive lease validity, HostWitness witness validity, and HostWitness enrollment validity: `notBeforeBoottime = max(all lower endpoints)` and `expiresAtBoottime = min(all expiries)`, with `notBeforeBoottime < expiresAtBoottime`. That non-empty interval must contain verification time while the same active marker remains current. The manifest carries no credential bytes, private key, caller keyring, or duplicate HostPromotionAuthority.
 
 ## 3. `CgroupEventsV2`
 
@@ -85,7 +85,7 @@ Applicable cap: no direct cap; enclosing `cap.inner.process-death-proof` is incl
 | 3 | `hierarchy` | const `"cgroup-v2"` |
 | 4 | `cgroupMountRoot` | const `"/sys/fs/cgroup"` |
 | 5 | `subjectCgroupPath` | `CgroupPathV2` |
-| 6 | `subjectCgroupId` | `CgroupIdV1` |
+| 6 | `subjectCgroupId` | `CgroupIdV2` |
 | 7 | `eventsPath` | `CgroupPathV2` |
 | 8 | `fileIdentity` | `StableFileIdentityV2`, restricted to `nodeType:"Regular"` |
 | 9 | `fileObservationBefore` | `FileObservationV2` |
@@ -257,26 +257,48 @@ Applicable cap: no direct cap; enclosing credentialless-attestation cap is inclu
 | Name | Required classification |
 | --- | --- |
 | `HOME` | `HomeDirectory` |
-| `HOSTNAME` | `PodHostname` |
 | `PATH` | `ExecutableSearchPath` |
 | `TERM` | `TerminalType` |
+| `HOSTNAME` | `PodHostname` |
 | `KUBERNETES_SERVICE_HOST` | `KubernetesServiceHost` |
 | `KUBERNETES_SERVICE_PORT` | `KubernetesServicePort` |
 | `KUBERNETES_SERVICE_PORT_HTTPS` | `KubernetesServicePortHttps` |
 
 No other name or classification exists. The classification enum is exactly the seven values in the right column.
 
-### 7.2 `RuntimeEnvironmentPairV2`
+### 7.2 Exact transient-value predicates
+
+Transient raw values are compared as bytes before hashing, overwrite, and `clearenv`. They are never fields in `RuntimeEnvironmentPairV2` or its wrapper. Every expected source below is already authenticated by T0 or T1; this section adds no root and permits no caller default.
+
+| Live name | Exact expected-value source and predicate |
+| --- | --- |
+| `HOME` | Select the unique public `HOME` Env entry from the exact admitted/reviewed OCI config bytes whose raw SHA-256 is T1 `ociConfigSha256`; when selected, the live value is byte-equal to that entry's value. |
+| `PATH` | Select the unique public `PATH` Env entry from the same T1-bound OCI config; when selected, the live value is byte-equal to that entry's value. |
+| `TERM` | Select the unique public `TERM` Env entry from the same T1-bound OCI config; when selected, the live value is byte-equal to that entry's value. |
+| `HOSTNAME` | The live value is byte-equal to the effective hostname in the exact admitted T1 Pod bytes/digest: `spec.hostname` when present, otherwise `metadata.name`. |
+| `KUBERNETES_SERVICE_HOST` | The live value is byte-equal to T0's signed, secret-free `KubernetesApiServerV2.endpointHost`. |
+| `KUBERNETES_SERVICE_PORT` | The live value is byte-equal to the canonical unsigned-decimal representation of T0 `KubernetesApiServerV2.endpointPort`, with no leading zero. |
+| `KUBERNETES_SERVICE_PORT_HTTPS` | The live value is byte-equal to the same canonical unsigned-decimal T0 endpoint port; the two stored port rows therefore have equal `valueSha256` when both are present. |
+
+An OCI Env entry is parsed at the first `=` into an exact name and remaining value bytes. For each of `HOME`, `PATH`, and `TERM`, exactly zero or one matching public entry is permitted. A duplicate name, malformed entry, alternate OCI config, or ambiguous projection rejects. If the admitted OCI config has no matching entry, the corresponding live name must be absent.
+
+The T1 Pod projection must contain one unambiguous effective-hostname source. Duplicate JSON members, simultaneous interpretations, a malformed `spec.hostname`, or a missing/malformed fallback `metadata.name` reject. No source other than the exact T1 Pod bytes may establish `HOSTNAME`.
+
+The Kubernetes host and port derive only from the exact signed T0 observation. The port representation is base-10 ASCII for the nonnegative `endpointPort` integer, with no sign or whitespace; zero is exactly `0`, and every positive value has no leading zero. No Service environment, DNS lookup, process default, chart value, or caller input may substitute for the T0 host or port.
+
+The seven live names are individually optional. If an expected source is absent, the live name must be absent. Any other live environment name or stored row rejects. Live OCI and bounded `/proc/self/environ` pairs must be byte-identical before the exact value bytes are hashed.
+
+### 7.3 `RuntimeEnvironmentPairV2`
 
 | Order | Field | Exact type |
 | ---: | --- | --- |
 | 1 | `name` | one closed name from §7.1 |
-| 2 | `valueSha256` | `Sha256`, lower-case SHA-256 of the exact transient raw value bytes |
+| 2 | `valueSha256` | `Sha256`, lower-case SHA-256 of the exact transient raw value bytes after §7.2 succeeds |
 | 3 | `classification` | the one name-selected enum from §7.1 |
 
 Every field is required and non-null. No raw value, encoded value, length-prefixed value, value preview, allowlisted value, or value-derived equality field exists.
 
-### 7.3 Root fields
+### 7.4 Root fields
 
 | Order | Field | Exact type or value |
 | ---: | --- | --- |
@@ -290,7 +312,7 @@ Every field is required and non-null. No raw value, encoded value, length-prefix
 
 Rows are strictly increasing by UTF-8 bytes of `name`; duplicate names reject. `pairsSha256 = D("cortexkit-chaos-aimock-runtime-environment-pair-vector/v2", {pairCount,pairs})`. `runtimeEnvironmentPairsSha256 = D("cortexkit-chaos-aimock-runtime-environment-pairs-digest/v2", fields 1..6)`.
 
-`RuntimeEnvironmentWitnessV2.preClearSha256` equals `runtimeEnvironmentPairsSha256`. The CanonicalBytes raw SHA-256 independently commits the complete wrapper bytes. There is no inner signature; T1 binds the wrapper. Live OCI and `/proc/self/environ` values are byte-compared and checked against a004's fixed public constraints before each value is hashed, overwritten, and cleared. Hashes are evidence commitments, not credential comparisons. The expected raw-value allowlist is empty by construction.
+`RuntimeEnvironmentWitnessV2.preClearSha256` equals `runtimeEnvironmentPairsSha256`. The CanonicalBytes raw SHA-256 independently commits the complete wrapper bytes. There is no inner signature; T1 binds the wrapper. Hashes are evidence commitments, not credential comparisons. The expected raw-value allowlist is empty by construction.
 
 ## 8. `HostBootstrapBranchWitnessV2`
 
@@ -339,7 +361,7 @@ Classification: **design-amendment**.
 
 A004 citation: §2.4 line 136 permits an optional non-authoritative Runner export audit containing only transported-record SHA-256 plus a runner session receipt; §2.5 lines 157..161 includes `ExportAudit` and the dedicated export-audit ledger but defines no signed recipe. The following content supplies the missing local recipe and discriminator target.
 
-Applicable cap: new `cap.inner.runner-export-audit-recipe`, inclusive 32,768 decoded bytes. The object is compact, carries no transported record bytes, and has no BootstrapFrame route. The 32 KiB structural floor bounds exact identities, receipts, head, and one signature without widening any frame or aggregate cap.
+Applicable cap: new `cap.inner.runner-export-audit-recipe`, inclusive 32,768 decoded bytes. The object is compact, carries no transported record bytes, and has no BootstrapFrame route. The cap widens no frame or aggregate cap. Before activation, schema/F2 work must prove the exact worst case plus 32,768/32,769 boundary behavior; this amendment does not claim that proof.
 
 ### 9.1 Exact fields
 
@@ -347,21 +369,18 @@ Applicable cap: new `cap.inner.runner-export-audit-recipe`, inclusive 32,768 dec
 | ---: | --- | --- |
 | 1 | `schemaVersion` | const `"chaos.runner-export-audit-recipe/v2"` |
 | 2 | `tag` | const `"RunnerExportAuditRecipe"` |
-| 3 | `campaign` | `CampaignScopeV2` |
-| 4 | `transportedRecordSha256` | `Sha256` of the exact transported admission-authority record bytes |
-| 5 | `runnerSessionReceipt` | `RunnerLedgerReceiptV2`, restricted to `ledgerId:"bootstrap-session.v2.jsonl"` |
-| 6 | `runnerSessionHead` | `RunnerLedgerHeadV2`, restricted to the same session ledger |
-| 7 | `observedPriorExportReceipt` | `RunnerLedgerReceiptV2|null`, non-null arm restricted to `ledgerId:"bootstrap-export-audit.v2.jsonl"` |
-| 8 | `observedPriorExportHead` | `RunnerLedgerHeadV2`, restricted to the export-audit ledger |
-| 9 | `exportedAtBoottime` | `BoottimeNs` |
-| 10 | `exportAuditRecipeSha256` | `Sha256` |
-| 11 | `runnerSignature` | `SignatureV2`, restricted to the current Active Runner key |
+| 3 | `transportedRecordSha256` | `Sha256` of the exact transported `AdmissionAuthorityRecordV2` bytes |
+| 4 | `runnerSessionReceipt` | `RunnerLedgerReceiptV2`, restricted to `ledgerId:"bootstrap-session.v2.jsonl"` |
+| 5 | `exportAuditRecipeSha256` | `Sha256` |
+| 6 | `runnerSignature` | `SignatureV2`, restricted to the Runner key established by the session authority |
 
-Only `observedPriorExportReceipt` is nullable; no field is optional.
+Every field is required and non-null. No other field exists.
 
-`exportAuditRecipeSha256 = D("cortexkit-chaos-runner-export-audit-recipe-digest/v2", fields 1..9)`. `runnerSignature` signs `P("cortexkit-chaos-runner-export-audit/v2", fields 1..10)`.
+`exportAuditRecipeSha256 = D("cortexkit-chaos-runner-export-audit-recipe-digest/v2", fields 1..4)`. `runnerSignature` signs `P("cortexkit-chaos-runner-export-audit/v2", fields 1..5)` under the existing export-audit domain.
 
-`runnerSessionReceipt` is the exact fsynced session receipt that authorized transport, and `runnerSessionHead` reproduces its ledger ID, file-identity digest, sequence, end offset, and head digest. The prior export receipt is null exactly for canonical export-ledger genesis; otherwise it is the immediately preceding receipt and reproduces `observedPriorExportHead`. The outer `RunnerDurableRecordV2.recordKind` is `ExportAudit`; its `signedRecipe.schemaId` is `chaos.runner-export-audit-recipe/v2`; receipt/resulting head use only `bootstrap-export-audit.v2.jsonl`; payload and frame hashes cover the exact signed recipe bytes; and record digest/head joins follow the existing runner-ledger rules.
+`runnerSessionReceipt` is the exact fsynced session receipt that authorized transport. The transported record's campaign scope remains bound only through the exact `AdmissionAuthorityRecordV2` and the session authority selected by that receipt; the recipe adds no campaign field or alternate scope.
+
+The outer `RunnerDurableRecordV2` exclusively owns export-ledger genesis/predecessor validation, its `bootstrap-export-audit.v2.jsonl` receipt and resulting head, payload/frame hashes, record digest, and head transition. Its `recordKind` is `ExportAudit`, and its `signedRecipe.schemaId` is `chaos.runner-export-audit-recipe/v2`.
 
 The registration is runner-ledger-local: `frameKind:null`, no allowed frame kind, no dispatch route, and no future transport surface. The recipe stores neither transported bytes nor an admission receipt/head alias. It is non-authoritative and is excluded from EAD verifier, private-view, lifecycle, and admission signature preimages.
 
