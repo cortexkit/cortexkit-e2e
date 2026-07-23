@@ -2,24 +2,24 @@
 
 ## Authority and status
 
-These files are static normative inputs for bootstrap-v2 contract-foundation Campaign F0. They are not generator output. The index governs the five-appendix inventory, hashes, counts, and statuses. `docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md` is the normative docs-only successor that closes eight previously underdefined schema surfaces; it is not a generated-schema appendix and is excluded from the hash inventory. A future generator, TypeScript catalog, and native Rust catalog must reproduce every normative row and value exactly; generated language artifacts cannot redefine or repair the JSON inputs.
+These files are static normative inputs for bootstrap-v2 contract-foundation Campaign F0. They are not generator output. The index governs the six-appendix inventory, hashes, counts, and statuses. `docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md` is the normative docs-only successor that closes eight previously underdefined schema surfaces; it is not a generated-schema appendix and is excluded from the hash inventory. A future generator, TypeScript catalog, and native Rust catalog must reproduce every normative row and value exactly; generated language artifacts cannot redefine or repair the JSON inputs.
 
 The authority chain is:
 
 1. design content commit `a00428d697c093e5c8deb61fb4aa2d1dec5e4f74` in `docs/chaos-aimock-bootstrap-v2-regate.md`;
-2. schema-definition amendment `docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md`, authorized by rulings `pm_e654ee3a`, `pm_739fb07c`, `pm_ba804918`, and `pm_dbf3fed6`;
+2. schema-definition amendment `docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md`, authorized by rulings `pm_e654ee3a`, `pm_739fb07c`, `pm_ba804918`, `pm_dbf3fed6`, and `pm_21b8198c`; the closed schema/semantic-registry successor shape is authorized by `pm_f339ad02`;
 3. implementation authorization commit `3cd333305918da3cffb5def7e10ea9756b589f72` in `docs/chaos-aimock-bootstrap-v2-implementation-authorization.md`;
 4. campaign base commit `3cd333305918da3cffb5def7e10ea9756b589f72` and the existing schema files named by `existing-v1-bindings.v1.json`;
-5. the five appendix documents inventoried by `normative-index.v1.json`;
+5. the six appendix documents inventoried by `normative-index.v1.json`;
 6. immutable SelectedValues ruling `pm_01825a7a` and immutable seccomp-deferment ruling `pm_739fb07c`.
 
-All five machine-readable appendix documents and all 101 catalog registrations carry their final row status in this docs-only successor candidate. The index status remains `ready_for_f0_final_adjudication` with `adjudicationStatus:"final"` and `pendingRegistrationId:null`; this document does not claim that a later implementation gate has passed. SelectedValues chart semantics and reviewed seccomp-policy semantics remain independently deferred; neither deferred obligation makes the closed docs contract pending or grants runtime semantic authority.
+All six machine-readable appendix documents and all 101 catalog registrations carry their final row status in this docs-only successor candidate. The index status remains `ready_for_f0_final_adjudication` with `adjudicationStatus:"final"` and `pendingRegistrationId:null`; this document does not claim that a later implementation gate has passed. SelectedValues chart semantics and reviewed seccomp-policy semantics remain independently deferred; neither deferred obligation makes the closed docs contract pending or grants runtime semantic authority.
 
 ## JSON rules
 
 Every JSON document is a closed logical shape. Member names not listed below are forbidden. Every integer must be a safe JSON integer. Strings must contain well-formed Unicode scalar values and no lone surrogate. Base64 represented by a JSON value must be canonical padded RFC 4648 base64. Review serialization uses two-space indentation and one trailing newline.
 
-Array order is semantic unless a shape states a stable sort key. Closed vocabulary arrays preserve their explicit design order and are not assumed lexicographically sorted unless a field-specific sort key says so. Registration, dispatch, error, cap/count, existing-binding, formula, and index row arrays remain strictly sorted by their declared keys and cannot contain a conceptual duplicate. JSON object member order in the review file is not semantic.
+Array order is semantic unless a shape states a stable sort key. Closed vocabulary arrays preserve their explicit design order and are not assumed lexicographically sorted unless a field-specific sort key says so. Registration, dispatch, error, cap/count, existing-binding, formula, semantic-validator, schema-definition, and index row arrays remain strictly sorted by their declared keys and cannot contain a conceptual duplicate. JSON object member order in the review file is not semantic.
 
 Normative semantic hashes use RFC 8785 JSON Canonicalization Scheme bytes, not the two-space review serialization. A raw hash uses SHA-256 over every exact repository byte, including review whitespace and the final newline. Changing only review whitespace therefore changes the raw hash but not the SHA-256 over RFC 8785 bytes. An appendix `rawFileSha256` hashes an appendix file; an existing-v1 binding `rawFileSha256` hashes the exact schema file named by that binding.
 
@@ -106,6 +106,30 @@ Each cap/count row has exactly `capId`, `boundaryKind`, `accountingDomain`, `inc
 
 `representativeMeasurements` has exactly `normativeMaximumProof`, `prototypeScriptSha256`, `concatenatedRawCorpusSha256`, `rule`, and `designCitation`. Its `normativeMaximumProof` is `false`: representative measurements justify selected caps but are not maximum proof. `requiredBoundaryProofs` has exactly `byteRule`, `countRule`, `aggregateRule`, `metadataRule`, `frameMigrationRule`, and `designCitation`.
 
+### `schema-definitions.v1.json`
+
+The exact top-level members are `schemaVersion`, `tag`, `primaryRowCount`, `semanticValidationCount`, `semanticValidators`, and `rows`. `schemaVersion` is `chaos.bootstrap-v2-schema-definitions/v1`, `tag` is `BootstrapV2SchemaDefinitions`, and `primaryRowCount` is exactly 78.
+
+Each semantic-validator row has exactly `semanticValidationId`, `validationClass`, and `designCitation`. Rows sort strictly by UTF-16 `semanticValidationId`; IDs are unique. `semanticValidationCount` is exactly 276: 174 ArtifactLocalParity, 71 AuthorityJoinBeforePromotion, 29 RuntimeObservationBeforeSigning, one SelectedValuesDeferredPolicy, and one SeccompDeferredPolicy. The validation class vocabulary contains only those five values.
+
+A design citation is exactly `<authority-basename>#<stable-fragment>` or, for an immutable deferred ruling, `ruling:<pmid>|<authority-basename>#<stable-fragment>`. The SelectedValues citation carries `pm_01825a7a`; the seccomp citation carries `pm_739fb07c`. A citation is a stable authority locator, not free-form validator prose.
+
+Each definition row has exactly `schemaId`, `generatedFilename`, `draft07Schema`, and `semanticValidationIds`. Rows sort strictly by UTF-16 `schemaId` and are exactly bijective with the catalog's 78 GeneratedClosedSchema registrations; filenames equal the catalog. ExistingV1Binding, schema-less policy, external-profile, and deferred SelectedValues rows are excluded.
+
+Every `draft07Schema` is a complete Draft-07 schema with `$schema:"http://json-schema.org/draft-07/schema#"` and `$id` equal to the row's schema ID. Every object schema is recursively closed with `additionalProperties:false`; required fields, nullable arms, constants, enums, bounds, arrays, tuples, and discriminated unions are exact. References are local `#/definitions/...` references and all resolve. Empty schemas, AnyValue, open maps, remote references, post-Draft-07 keywords, custom keywords, `$comment` authority, field-name inference, caller schema selectors, and placeholder definitions are forbidden.
+
+Each row's `semanticValidationIds` is unique, UTF-16 sorted, fully resolved, and transitively complete for every nested decoded type selected by that row. One non-Draft-07 rule has one semantic ID and one exact source citation. IDs cannot be caller supplied, synthesized from implementation code, used as parameter maps, or copied to an artifact whose class it cannot exercise. No required rule may exist only in README prose, `$comment`, a custom keyword, generated output, parser code, or runtime code.
+
+The five validation classes have these exact owners and meanings:
+
+- ArtifactLocalParity: Campaign F2 TypeScript and Rust complete deterministic local-byte, canonicalization, digest, size, tuple, receipt/head, and cap checks before parity parse success; failures use `validation-errors.v1.json` precedence.
+- AuthorityJoinBeforePromotion: the native authority validator completes record, pointer, signature-role, ledger, marker, roster, enrollment, and lifecycle joins before creating any Verified value or authority promotion. Parity output remains `semanticAuthority:false`.
+- RuntimeObservationBeforeSigning: the native runtime observer completes descriptor, process, cgroup, environment, API, scan, delivery, or other live-source checks before signing the evidence.
+- SelectedValuesDeferredPolicy: only a separately authorized future Helm/chart gate may convert the current pending/false SelectedValues state.
+- SeccompDeferredPolicy: only a separately authorized future Helm/seccomp gate may convert `PendingReviewedSeccompPolicy` with `semanticAuthority:false` to `SeccompPolicyValidated`.
+
+Campaign F1 may later materialize each stored `draft07Schema` AST exactly as the catalog-named file and registry entry; it must not infer fields, required sets, types, semantics, or filenames. Campaign F2 may later implement the closed semantic-ID registry and parity/native ownership above. This appendix is source only: it neither implements F1/F2 nor claims their readiness, activation, policy approval, EAD/bootstrap validity, or Athena/SUBCONSCIOUS implementation approval.
+
 ### `normative-index.v1.json`
 
 The exact top-level members are `schemaVersion`, `tag`, `campaignBaseCommit`, `designContentCommit`, `authorizationCommit`, `cargoLockSha256`, `bunLockSha256`, `rawHashAlgorithm`, `semanticHashAlgorithm`, `selfExclusionRule`, `appendixSortKey`, `status`, `adjudicationStatus`, `pendingRegistrationId`, `deferredObligations`, and `appendices`.
@@ -116,19 +140,19 @@ The seccomp row has exactly `obligationId`, `registrationId`, `schemaId`, `curre
 
 Each appendix row has exactly `path`, `rawFileSha256`, `rfc8785SemanticSha256`, `rowCount`, `rowCountBasis`, and `status`. Rows sort strictly by `path`; every appendix row has status `final`. `rowCount` equals the referenced appendix's `primaryRowCount` and uses the stated `rowCountBasis`.
 
-The index deliberately excludes itself, because including its own raw or semantic digest would create a fixed-point requirement. It also excludes this README and the schema-definition amendment because the hash inventory covers the five machine-readable normative appendices only.
+The index deliberately excludes itself, because including its own raw or semantic digest would create a fixed-point requirement. It also excludes this README and the schema-definition amendment because the hash inventory covers the six machine-readable normative appendices only.
 
 ### `chaos-aimock-bootstrap-v2-schema-definition-amendment.md`
 
 The amendment has exactly eight surface sections after its reused-scalar registry: HostWitnessManifestV2, CgroupEventsV2, ExecutorAdmittedDeclarationV2, NetworkCompiledOutputV2, OciSeccompProfileV2, RuntimeEnvironmentPairsV2, HostBootstrapBranchWitnessV2, and RunnerExportAuditRecipeV2. Each section states one classification, exact a004 citations, applicable cap, complete ordered fields and nested types, optionality/nullability, enum and array limits, digest/signature treatment, and cross-join rules. Seven surfaces are labeled `design-amendment`; HostBootstrapBranchWitnessV2 alone is labeled `design-clarification` because a004 already enumerates both branch arms and their domains.
 
-The amendment is an independent normative source for later schema synthesis, not schema output. It does not authorize `schema-definitions.v1.json`, generated `.schema.json` files, runtime integration, policy approval, or EAD/bootstrap validity. Any later schema-definition appendix must transcribe these exact closed tables and remain bijective with the then-current GeneratedClosedSchema catalog rows.
+The amendment is an independent normative source for schema synthesis, not schema output. By itself it authorizes no generated `.schema.json` files, runtime integration, policy approval, or EAD/bootstrap validity. Rulings `pm_21b8198c` and `pm_f339ad02` authorize only the sixth source appendix and its closed semantic registry; they do not authorize F1 splitting, F2 implementation, or authority promotion.
 
 ## Campaign use
 
-Campaign F0 first validates `normative-index.v1.json`, including its pins, inventory, row counts, and raw and semantic hashes, and then consumes the five indexed appendices as read-only expected design data. It must reject unknown members, reproduce every vocabulary and row, verify every existing-v1 raw schema hash, and generate TypeScript and Rust artifacts from the catalog rather than feeding generated output back into it. F1 and F2 may later consume their `owningSlice` allocations; F0 does not implement those rows as authority, and no campaign may silently move a registration between slices.
+Campaign F0 first validates `normative-index.v1.json`, including its pins, inventory, row counts, and raw and semantic hashes, and then consumes the six indexed appendices as read-only expected design data. It must reject unknown members, reproduce every vocabulary and row, verify every existing-v1 raw schema hash, and generate TypeScript and Rust artifacts from the catalog rather than feeding generated output back into it. F1 and F2 may later consume their `owningSlice` allocations; F0 does not implement those rows as authority, and no campaign may silently move a registration between slices.
 
-The index raw hashes pin review serialization. The semantic hashes permit an independent RFC 8785 comparison. Any intentional change to one of the five appendices requires recomputing both hashes and its row count before review.
+The index raw hashes pin review serialization. The semantic hashes permit an independent RFC 8785 comparison. Any intentional change to one of the six appendices requires recomputing both hashes and its row count before review.
 
 ## Final docs contract and deferred semantic authority
 
