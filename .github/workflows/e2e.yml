@@ -39,6 +39,17 @@ jobs:
         with:
           path: cortexkit-e2e
           persist-credentials: false
+          fetch-depth: 0
+
+      # Full history is required so git show can read reviewed schema bytes at pinned historical
+      # commits. Fail before sibling builds when the checkout is shallow or missing that history.
+      - name: Verify full history for F0 source pins
+        working-directory: cortexkit-e2e
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --is-shallow-repository)" = "false"
+          git show 3cd333305918da3cffb5def7e10ea9756b589f72:src/chaos/schema/active-campaign-marker.v1.schema.json >/dev/null
+          git merge-base --is-ancestor 3cd333305918da3cffb5def7e10ea9756b589f72 "$GITHUB_SHA"
 
       # Exists before dependency/build steps so an early gate failure still uploads a concrete
       # campaign record instead of silently producing no chaos artifact.

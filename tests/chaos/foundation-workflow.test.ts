@@ -85,7 +85,34 @@ test("pins every E2E sibling checkout to the reviewed source authority", () => {
   const byRepository = new Map(pins.repositories.map((pin) => [pin.repository, pin.headSha]));
   const e2e = workflow(".github/workflows/e2e.yml");
   const shipGate = record(record(e2e.jobs, "E2E jobs")["ship-gate"], "ship gate");
-  const checkouts = (shipGate.steps as Array<Record<string, unknown>>).filter((step) => typeof step.name === "string" && step.name.startsWith("Checkout "));
+  const steps = shipGate.steps as Array<Record<string, unknown>>;
+  // Full history is required so git show can read reviewed schema bytes at pinned historical commits.
+  const e2eCheckoutIndex = steps.findIndex((step) => step.name === "Checkout cortexkit-e2e");
+  expect(e2eCheckoutIndex).toBeGreaterThanOrEqual(0);
+  expect(record(steps[e2eCheckoutIndex]!.with, "ship-gate Checkout cortexkit-e2e inputs")["fetch-depth"]).toBe(0);
+  const historyStepIndex = steps.findIndex((step) => step.name === "Verify full history for F0 source pins");
+  expect(historyStepIndex).toBe(e2eCheckoutIndex + 1);
+  const historyStep = steps[historyStepIndex]!;
+  expect(historyStep["working-directory"]).toBe("cortexkit-e2e");
+  const historyRun = String(historyStep.run);
+  expect(historyRun).toContain("set -euo pipefail");
+  expect(historyRun).toContain('test "$(git rev-parse --is-shallow-repository)" = "false"');
+  expect(historyRun).toContain(
+    "git show 3cd333305918da3cffb5def7e10ea9756b589f72:src/chaos/schema/active-campaign-marker.v1.schema.json >/dev/null",
+  );
+  expect(historyRun).toContain('git merge-base --is-ancestor 3cd333305918da3cffb5def7e10ea9756b589f72 "$GITHUB_SHA"');
+  const prepareIndex = steps.findIndex((step) => step.name === "Prepare chaos specimen");
+  expect(historyStepIndex).toBeLessThan(prepareIndex);
+  for (const [jobId, jobVal] of Object.entries(record(e2e.jobs, "E2E jobs"))) {
+    if (jobId === "ship-gate") continue;
+    const otherJob = record(jobVal, `E2E job ${jobId}`);
+    if (!Array.isArray(otherJob.steps)) continue;
+    expect(
+      (otherJob.steps as Array<Record<string, unknown>>).some((step) => step.name === "Verify full history for F0 source pins"),
+      `history step must not live on ${jobId}`,
+    ).toBe(false);
+  }
+  const checkouts = steps.filter((step) => typeof step.name === "string" && step.name.startsWith("Checkout "));
   const siblingCheckouts = checkouts.filter((step) => record(step.with, `${String(step.name)} inputs`).repository !== undefined);
   expect(siblingCheckouts).toHaveLength(5);
   for (const checkout of siblingCheckouts) {
@@ -94,7 +121,7 @@ test("pins every E2E sibling checkout to the reviewed source authority", () => {
     expect(inputs.ref, repository).toBe(byRepository.get(repository));
   }
 
-  const magicContextBuild = (shipGate.steps as Array<Record<string, unknown>>).find((step) => step.name === "Build Magic Context module");
+  const magicContextBuild = steps.find((step) => step.name === "Build Magic Context module");
   expect(magicContextBuild).toMatchObject({
     "working-directory": "magic-context",
     run: "cargo build --locked --release -p mc-module --bin ck-mc\nmc_version=\"$(target/release/ck-mc --version)\"\ntest \"$mc_version\" = \"ck-mc 0.1.0\"\n",
