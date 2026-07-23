@@ -4,35 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 
+import { foundationTestInventory } from '../../scripts/chaos-foundation-test-inventory.js';
+
 const roots: string[] = [];
-const foundationTestInventory = [
-  "tests/chaos/schema.test.ts",
-  "tests/chaos/schema-authority-chain.test.ts",
-  "tests/chaos/schema-authority-parity.test.ts",
-  "tests/chaos/aimock-authority-v2.test.ts",
-  "tests/chaos/aimock-authority-v3.test.ts",
-  "tests/chaos/aimock-reducer.test.ts",
-  "tests/chaos/aimock-production-store.test.ts",
-  "tests/chaos/aimock-legacy.test.ts",
-  "tests/chaos/aft-release-acquisition.test.ts",
-  "tests/chaos/provenance.test.ts",
-  "tests/chaos/github-release-provenance.test.ts",
-  "tests/chaos/reviewed-source-pins.test.ts",
-  "tests/chaos/reviewed-toolchain-pins.test.ts",
-  "tests/chaos/checkout-provenance.test.ts",
-  "tests/chaos/foundation-workflow.test.ts",
-  "tests/chaos/k3s-acquisition.test.ts",
-  "tests/chaos/network-compiler.test.ts",
-  "tests/chaos/durable.test.ts",
-  "tests/chaos/evidence.test.ts",
-  "tests/chaos/aimock.test.ts",
-  "tests/chaos/preflight.test.ts",
-  "tests/chaos/runner-wire.test.ts",
-  "tests/chaos/runner-wal.test.ts",
-  "tests/chaos/local-c03-template.test.ts",
-  "tests/chaos/linux-process.test.ts",
-  "tests/chaos/injection-guard.linux.test.ts",
-] as const;
 const rustFoundationCommands =
   "cargo metadata --locked --format-version 1 > /dev/null && cargo fmt --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace && cargo test --locked -p chaos-wire --features aimock-v3-corpus --test aimock_authority_v3 --bin generate_aimock_v3_fixture -- --test-threads=1";
 
@@ -149,25 +123,54 @@ test("canonical foundation gate has the exact secret-free inventory and required
   const packageJson = JSON.parse(readFileSync("package.json", "utf8")) as {
     scripts: Record<string, string>;
   };
-  const expectedCommand =
-    `bun test --max-concurrency 1 ${foundationTestInventory.join(" ")} && ${rustFoundationCommands}`;
-  expect(packageJson.scripts["test:chaos:foundation"]).toBe(expectedCommand);
+  const expectedCommand = `bun scripts/run-chaos-foundation-bun-tests.ts && ${rustFoundationCommands}`;
+  const foundationCommand = packageJson.scripts["test:chaos:foundation"] ?? "";
+  expect(foundationCommand).toBe(expectedCommand);
   expect(packageJson.scripts["chaos:generate-aimock-v3-schemas"]).toBe("bun scripts/generate-chaos-aimock-v3-schemas.ts");
   expect(packageJson.scripts["chaos:generate-aimock-v3-corpus"]).toBe("cargo run --quiet --locked -p chaos-wire --features aimock-v3-corpus --bin generate_aimock_v3_fixture");
   for (const source of ["native/chaos-wire/src/aimock_v3.rs", "native/chaos-wire/src/bin/generate_aimock_v3_fixture.rs", "native/chaos-wire/aimock-v3-schema-catalog.json", "src/chaos/aimock-authority-v3.ts", "src/chaos/aimock-v3-schema-registry.generated.ts"]) expect(existsSync(source), source).toBeTrue();
-  expect(new Set(foundationTestInventory).size).toBe(foundationTestInventory.length);
-  expect(foundationTestInventory).toHaveLength(26);
-  expect(foundationTestInventory).toContain("tests/chaos/aft-release-acquisition.test.ts");
-  expect(foundationTestInventory).toContain("tests/chaos/aimock-authority-v2.test.ts");
-  expect(foundationTestInventory).toContain("tests/chaos/aimock-authority-v3.test.ts");
-  expect(foundationTestInventory).toContain("tests/chaos/aimock-reducer.test.ts");
-  expect(foundationTestInventory).toContain("tests/chaos/aimock-production-store.test.ts");
-  expect(foundationTestInventory).toContain("tests/chaos/aimock-legacy.test.ts");
-  expect(foundationTestInventory).toContain("tests/chaos/durable.test.ts");
-  expect(foundationTestInventory).toContain("tests/chaos/schema-authority-parity.test.ts");
+  expect(foundationTestInventory).toHaveLength(27);
+  expect(new Set(foundationTestInventory).size).toBe(27);
+  const f0NormativeTest = "tests/chaos/aimock-bootstrap-v2-normative.test.ts";
+  expect(foundationTestInventory[1]).toBe(f0NormativeTest);
+  const priorFoundationInventory = foundationTestInventory.filter((file) => file !== f0NormativeTest);
+  expect(priorFoundationInventory).toHaveLength(26);
+  const priorFoundationSet = new Set<string>(priorFoundationInventory);
+  expect([...new Set(foundationTestInventory)].filter((file) => !priorFoundationSet.has(file))).toEqual([f0NormativeTest]);
+  for (const file of foundationTestInventory) {
+    expect(file).toMatch(/^tests\/chaos\/[^/]+\.test\.ts$/);
+    expect(existsSync(file), file).toBeTrue();
+  }
+  for (const requiredFile of [
+    "tests/chaos/aimock-bootstrap-v2-normative.test.ts",
+    "tests/chaos/aft-release-acquisition.test.ts",
+    "tests/chaos/checkout-provenance.test.ts",
+    "tests/chaos/foundation-workflow.test.ts",
+    "tests/chaos/aimock-authority-v2.test.ts",
+    "tests/chaos/aimock-authority-v3.test.ts",
+    "tests/chaos/aimock-reducer.test.ts",
+    "tests/chaos/aimock-production-store.test.ts",
+    "tests/chaos/aimock-legacy.test.ts",
+    "tests/chaos/durable.test.ts",
+    "tests/chaos/schema-authority-parity.test.ts",
+  ] as const) expect(foundationTestInventory).toContain(requiredFile);
   expect(expectedCommand).not.toContain("tests/chaos/local-c03.linux.test.ts");
   expect(expectedCommand).not.toContain("chaos:verify-manifest");
   expect(expectedCommand).not.toMatch(/(?:^|\s)aft(?:\s|$)|\.\.\/subconscious/);
+
+  const runnerSource = readFileSync("scripts/run-chaos-foundation-bun-tests.ts", "utf8");
+  expect(runnerSource).toContain('import { foundationTestInventory } from "./chaos-foundation-test-inventory.js"');
+  expect(runnerSource).toContain('[process.execPath, "test", "--max-concurrency", "1", file]');
+  expect(runnerSource).toContain('stdin: "inherit"');
+  expect(runnerSource).toContain('stdout: "inherit"');
+  expect(runnerSource).toContain('stderr: "inherit"');
+  expect(runnerSource).toContain("env: process.env");
+  expect(runnerSource).toContain("await runFoundationTest(file)");
+  expect(runnerSource).toContain("Foundation Bun tests completed exactly ${FOUNDATION_TEST_COUNT} files.");
+  expect(runnerSource).toContain("process.argv.slice(2).length !== 0");
+  for (const forbiddenSurface of ["Promise.all", "setTimeout", "clearTimeout", "--timeout", "--retry", ".filter(", "retry", "timeout", "skip", "fallback", "sh -c"]) {
+    expect(runnerSource.toLowerCase()).not.toContain(forbiddenSurface.toLowerCase());
+  }
 
   const foundation = workflow(".github/workflows/chaos-foundation.yml");
   const validation = record(record(foundation.jobs, "foundation jobs").validation, "validation job");
