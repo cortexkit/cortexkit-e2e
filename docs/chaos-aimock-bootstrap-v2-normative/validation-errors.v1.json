@@ -355,7 +355,6 @@
       "encodedInnerOrdinal": 0,
       "path": "",
       "applicableOperations": [
-        "canonicalize",
         "parse"
       ],
       "allowsObserved": false,
@@ -371,7 +370,6 @@
       "encodedInnerOrdinal": 0,
       "path": "",
       "applicableOperations": [
-        "canonicalize",
         "parse"
       ],
       "allowsObserved": false,
