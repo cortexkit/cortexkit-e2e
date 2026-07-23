@@ -1,0 +1,1066 @@
+{
+  "schemaVersion": "chaos.bootstrap-v2-validation-errors/v1",
+  "tag": "BootstrapV2ValidationErrors",
+  "primaryRowCount": 56,
+  "rowSortKey": [
+    "stageOrdinal",
+    "propertyOrdinal",
+    "logicalPathOrdinal",
+    "validationOrdinal",
+    "encodedInnerOrdinal",
+    "errorCode"
+  ],
+  "operationVocabulary": [
+    "canonicalize",
+    "parse",
+    "cap",
+    "future-private-transport"
+  ],
+  "errorOutputContract": {
+    "requiredFields": [
+      "code",
+      "path"
+    ],
+    "optionalFields": [
+      "observed",
+      "limit"
+    ],
+    "optionalIntegerDomain": "nonnegative safe integer in TypeScript and u64 in Rust",
+    "presenceRule": "observed and limit are present only when the selected error row allows the field; digest, type, member, format, and value mismatches return code and path only",
+    "diagnosticText": "free-form parser and validator diagnostics are discarded and are not parity output"
+  },
+  "precedence": {
+    "stageOrder": [
+      "ArtifactRawFrameSafety",
+      "TransportPrefix",
+      "TransportAggregate",
+      "EnvelopeLexical",
+      "FrameMetadata",
+      "FrameDispatch",
+      "PayloadBase64",
+      "PayloadLength",
+      "PayloadCap",
+      "PayloadDigest",
+      "SourceLexical",
+      "SchemaValidation",
+      "SourceEquality",
+      "RecursiveEncodedInner",
+      "VectorAndTerminal"
+    ],
+    "selectionRule": "For the selected operation, filter to rows whose applicableOperations contains that operation, collect normalized candidates without validator text, sort by rowSortKey ascending, and return only the first candidate.",
+    "propertyOrdinalRule": "Generated schemas assign propertyOrdinal from the schema's required array followed by not-yet-seen properties in generator declaration order; root-only checks use 0.",
+    "logicalPathOrdinalRule": "Within one property, concrete RFC 6901 paths are ordered by unsigned UTF-8 bytes after ~0 and ~1 escaping; the first path is ordinal 0.",
+    "validationOrdinalRule": "For one concrete path, checks execute in the validationOrdinal order fixed by this table rather than validator-library diagnostic order.",
+    "encodedInnerOrdinalRule": "The enclosing catalog row's encodedInnerRoutes array supplies encodedInnerOrdinal starting at 1; outer checks use 0, and recursive descendants are depth-first in route order before moving to the next route.",
+    "arrayRule": "Concrete array elements are visited by increasing index; the concrete decimal index is part of the RFC 6901 path and no wildcard path is admitted.",
+    "tieRule": "If every numeric ordinal is equal, the lexicographically smaller errorCode wins; conceptual duplicate candidates collapse to one before sorting.",
+    "generatedOrderRule": "TypeScript and Rust consume the same generated property, logical-path, validation, and encoded-inner ordinal tables; neither runtime may use hash-map iteration or third-party diagnostic emission order."
+  },
+  "publicCanonicalizationOrder": [
+    "select the closed BootstrapV2SourceFormatForParity arm supplied to canonicalize",
+    "fatal-decode the source when the selected format is textual",
+    "apply duplicate-key, lone-surrogate, strict JSON-data, and YAML forbidden-construct checks for that source format",
+    "emit RFC 8785 JSON bytes for JSON-data formats or retain exact bytes for OpaqueBinary"
+  ],
+  "publicParserValidationOrder": [
+    "enforce the artifact raw-frame safety limit before text allocation",
+    "fatal-decode frameBytes as UTF-8",
+    "strict-parse exactly one outer BootstrapFrameV2 JSON object and reject duplicate keys, lone surrogates, missing members, and extra members",
+    "enforce the outer frame metadata limit excluding payloadBase64",
+    "resolve exactly one catalog dispatch route from the outer (frameKind, schemaId, encoding) triple; reject unknown, duplicate, or ambiguous triples",
+    "validate canonical payloadBase64 and decode payload bytes",
+    "require decodedLength to equal decoded payload byte length",
+    "require payloadSha256 to equal SHA-256 of decoded payload bytes",
+    "apply the resolved source policy and validation mode",
+    "cross-join decoded payload tag, schemaVersion, and recordKind to the dispatch route",
+    "walk encoded-inner routes in catalog order"
+  ],
+  "publicCapValidationOrder": [
+    "accept only a private or branded parser-created ParsedBootstrapV2ArtifactForParity",
+    "resolve direct and nested cap IDs from the artifact private registration metadata",
+    "compare parser-measured byte counts with inclusive limits without caller-supplied counts or caps"
+  ],
+  "futurePrivateTransportValidationOrder": {
+    "visibility": "private-future",
+    "owningCampaign": "later transport campaign; not F2",
+    "steps": [
+      "read and validate the 8-byte unsigned big-endian prefix",
+      "charge prefixed bytes to the connection aggregate before allocation",
+      "pass exactly the unprefixed frame bytes to the public parser",
+      "enforce future connection frame-count and aggregate boundaries",
+      "reject a successor after BootstrapEpochManifest"
+    ]
+  },
+  "strictJsonContract": {
+    "utf8": "fatal UTF-8 decoding only",
+    "duplicates": "reject every duplicate object key before materializing a map",
+    "surrogates": "reject every unpaired UTF-16 surrogate escape and every decoded lone surrogate",
+    "numbers": "finite RFC 8259 numbers only; every integer-valued number must be a safe integer; CanonicalJson also requires the RFC 8785 number serialization",
+    "topLevel": "the catalog registration fixes the allowed top-level JSON type",
+    "diagnostics": "validator text is discarded and replaced by the normalized error row"
+  },
+  "strictYamlJsonDataV2Contract": {
+    "utf8": "fatal UTF-8 decoding only",
+    "forbiddenConstructs": [
+      "aliases",
+      "anchors",
+      "custom tags",
+      "duplicate mapping keys",
+      "merge keys",
+      "non-JSON scalar types"
+    ],
+    "scalarDomain": "null, boolean, safe finite JSON number, and well-formed Unicode string only",
+    "mappingKeys": "well-formed Unicode strings only",
+    "differentialRule": "the pinned TypeScript and Rust parsers must produce the same JSON-data tree and normalized rejection code",
+    "diagnostics": "parser and validator text is not parity data"
+  },
+  "sourceEqualityRules": [
+    {
+      "sourceFormat": "CanonicalJson",
+      "rule": "exact source bytes must equal RFC 8785 bytes of the validated JSON-data value"
+    },
+    {
+      "sourceFormat": "CanonicalYaml",
+      "rule": "exact source bytes must equal the pinned yaml.stringify bytes of the validated JSON-data value"
+    },
+    {
+      "sourceFormat": "ExactSourceJson",
+      "rule": "retain exact source bytes after StrictExactJsonV2; do not require serializer equality"
+    },
+    {
+      "sourceFormat": "ExactSourceYaml",
+      "rule": "retain exact source bytes after StrictYamlJsonDataV2; do not require serializer equality"
+    },
+    {
+      "sourceFormat": "OpaqueBinary",
+      "rule": "retain exact bytes and digest; do not decode text or claim a JSON-data value"
+    }
+  ],
+  "deferredSelectedValuesChartValidation": {
+    "registrationId": "manifest-member.selected-values",
+    "validationMode": "DeferredSelectedValuesChartValidation",
+    "adjudicationStatus": "final",
+    "rulingRef": "pm_01825a7a",
+    "campaignOneOperations": [
+      "StrictYamlJsonDataV2",
+      "exact-source retention",
+      "exact-source SHA-256 verification"
+    ],
+    "campaignOneResultTag": "SyntaxValidatedPendingChart",
+    "campaignOneSemanticAuthority": false,
+    "chartValidationStatus": "pending",
+    "deferredOwner": "SelectedValuesChartV2",
+    "currentRuntimeEnforcement": {
+      "parser": "returns SyntaxValidatedPendingChart with chartValidationStatus pending and semanticAuthority false; it cannot self-promote",
+      "cap": "may assert size only and always returns semanticAuthority false",
+      "futureProducer": "rejects pending chart state before authority construction",
+      "duration": "all three rules remain active until every futureChartConversionGate condition is satisfied and the complete successor is active"
+    },
+    "futureChartConversionGate": {
+      "mode": "all",
+      "activationState": "blocked",
+      "campaignOneRulingRef": "pm_01825a7a",
+      "futureHelmChartGoRef": null,
+      "allSatisfied": false,
+      "conditions": [
+        {
+          "conditionId": "separate-helm-chart-go-named",
+          "requiredEvidence": "a separate immutable Helm/chart design and implementation GO reference distinct from pm_01825a7a",
+          "satisfied": false
+        },
+        {
+          "conditionId": "appendix-contract-successor-reviewed",
+          "requiredEvidence": "a reviewed successor updates catalog, parity ABI, validation/error contract, and index to the exact future chart-validated contract",
+          "satisfied": false
+        },
+        {
+          "conditionId": "index-hashes-and-statuses-recomputed",
+          "requiredEvidence": "that successor recomputes normative-index raw hashes, RFC 8785 semantic hashes, and statuses",
+          "satisfied": false
+        },
+        {
+          "conditionId": "independent-successor-review-passed",
+          "requiredEvidence": "the complete future chart-conversion successor passes independent review",
+          "satisfied": false
+        },
+        {
+          "conditionId": "whole-successor-active",
+          "requiredEvidence": "the complete reviewed successor is activated as one unit",
+          "satisfied": false
+        },
+        {
+          "conditionId": "pending-runtime-rejection-retained-until-activation",
+          "requiredEvidence": "parser and cap remain non-authoritative and every authority producer rejects pending chart state until the complete future successor is active",
+          "satisfied": true
+        }
+      ],
+      "activationRule": "SelectedValuesChartValidated requires every condition satisfied by one complete active successor; pm_01825a7a is not the future chart-promotion ruling."
+    },
+    "forbiddenClaims": [
+      "a third SelectedValues runtime state",
+      "fabricated JSON Schema validation",
+      "Helm subprocess execution in Campaign F0",
+      "parser self-promotion",
+      "runtime chart lookup in Campaign F0",
+      "semantic-valid success from syntax-only validation"
+    ]
+  },
+  "errorRows": [
+    {
+      "errorCode": "ArtifactRawFrameLimitExceeded",
+      "stage": "ArtifactRawFrameSafety",
+      "stageOrdinal": 0,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 1,
+      "encodedInnerOrdinal": 0,
+      "path": "/frameBytes",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": true,
+      "allowsLimit": true
+    },
+    {
+      "errorCode": "FramePrefixLengthInvalid",
+      "stage": "TransportPrefix",
+      "stageOrdinal": 1,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 1,
+      "encodedInnerOrdinal": 0,
+      "path": "/transportPrefix",
+      "applicableOperations": [
+        "future-private-transport"
+      ],
+      "allowsObserved": true,
+      "allowsLimit": true
+    },
+    {
+      "errorCode": "FramePrefixPayloadMismatch",
+      "stage": "TransportPrefix",
+      "stageOrdinal": 1,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 2,
+      "encodedInnerOrdinal": 0,
+      "path": "/transportPrefix",
+      "applicableOperations": [
+        "future-private-transport"
+      ],
+      "allowsObserved": true,
+      "allowsLimit": true
+    },
+    {
+      "errorCode": "AggregateLimitExceeded",
+      "stage": "TransportAggregate",
+      "stageOrdinal": 2,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 1,
+      "encodedInnerOrdinal": 0,
+      "path": "/connection",
+      "applicableOperations": [
+        "future-private-transport"
+      ],
+      "allowsObserved": true,
+      "allowsLimit": true
+    },
+    {
+      "errorCode": "TransportAggregateLimitExceeded",
+      "stage": "TransportAggregate",
+      "stageOrdinal": 2,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 2,
+      "encodedInnerOrdinal": 0,
+      "path": "/connection/inbound",
+      "applicableOperations": [
+        "future-private-transport"
+      ],
+      "allowsObserved": true,
+      "allowsLimit": true
+    },
+    {
+      "errorCode": "JsonInvalidUtf8",
+      "stage": "EnvelopeLexical",
+      "stageOrdinal": 3,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 1,
+      "encodedInnerOrdinal": 0,
+      "path": "",
+      "applicableOperations": [
+        "canonicalize",
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "JsonSyntaxInvalid",
+      "stage": "EnvelopeLexical",
+      "stageOrdinal": 3,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 2,
+      "encodedInnerOrdinal": 0,
+      "path": "",
+      "applicableOperations": [
+        "canonicalize",
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "DuplicateJsonKey",
+      "stage": "EnvelopeLexical",
+      "stageOrdinal": 3,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 3,
+      "encodedInnerOrdinal": 0,
+      "path": "",
+      "applicableOperations": [
+        "canonicalize",
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "JsonForbiddenLoneSurrogate",
+      "stage": "EnvelopeLexical",
+      "stageOrdinal": 3,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 4,
+      "encodedInnerOrdinal": 0,
+      "path": "",
+      "applicableOperations": [
+        "canonicalize",
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "JsonTopLevelKindInvalid",
+      "stage": "EnvelopeLexical",
+      "stageOrdinal": 3,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 5,
+      "encodedInnerOrdinal": 0,
+      "path": "",
+      "applicableOperations": [
+        "canonicalize",
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "NonCanonicalNumber",
+      "stage": "EnvelopeLexical",
+      "stageOrdinal": 3,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 6,
+      "encodedInnerOrdinal": 0,
+      "path": "",
+      "applicableOperations": [
+        "canonicalize",
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "IntegerNotSafe",
+      "stage": "EnvelopeLexical",
+      "stageOrdinal": 3,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 7,
+      "encodedInnerOrdinal": 0,
+      "path": "",
+      "applicableOperations": [
+        "canonicalize",
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "FrameMetadataLimitExceeded",
+      "stage": "FrameMetadata",
+      "stageOrdinal": 4,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 1,
+      "encodedInnerOrdinal": 0,
+      "path": "/metadata",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": true,
+      "allowsLimit": true
+    },
+    {
+      "errorCode": "MissingRequiredProperty",
+      "stage": "FrameMetadata",
+      "stageOrdinal": 4,
+      "propertyOrdinal": 1,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 2,
+      "encodedInnerOrdinal": 0,
+      "path": "",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "UnexpectedProperty",
+      "stage": "FrameMetadata",
+      "stageOrdinal": 4,
+      "propertyOrdinal": 2,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 3,
+      "encodedInnerOrdinal": 0,
+      "path": "",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "stage": "FrameDispatch",
+      "stageOrdinal": 5,
+      "propertyOrdinal": 1,
+      "logicalPathOrdinal": 0,
+      "encodedInnerOrdinal": 0,
+      "path": "/frameKind",
+      "errorCode": "UnknownDispatchTriple",
+      "validationOrdinal": 1,
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "stage": "FrameDispatch",
+      "stageOrdinal": 5,
+      "propertyOrdinal": 1,
+      "logicalPathOrdinal": 0,
+      "encodedInnerOrdinal": 0,
+      "path": "/frameKind",
+      "errorCode": "DuplicateDispatchTriple",
+      "validationOrdinal": 2,
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "stage": "FrameDispatch",
+      "stageOrdinal": 5,
+      "propertyOrdinal": 1,
+      "logicalPathOrdinal": 0,
+      "encodedInnerOrdinal": 0,
+      "path": "/frameKind",
+      "errorCode": "AmbiguousDispatchTriple",
+      "validationOrdinal": 3,
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "FrameDispatchMismatch",
+      "stage": "FrameDispatch",
+      "stageOrdinal": 5,
+      "propertyOrdinal": 1,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 4,
+      "encodedInnerOrdinal": 0,
+      "path": "/frameKind",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "SourceFormatMismatch",
+      "stage": "FrameDispatch",
+      "stageOrdinal": 5,
+      "propertyOrdinal": 2,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 5,
+      "encodedInnerOrdinal": 0,
+      "path": "/encoding",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "V1BootstrapWrapperRejected",
+      "stage": "FrameDispatch",
+      "stageOrdinal": 5,
+      "propertyOrdinal": 3,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 6,
+      "encodedInnerOrdinal": 0,
+      "path": "/schemaVersion",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "UnexpectedFrame",
+      "stage": "FrameDispatch",
+      "stageOrdinal": 5,
+      "propertyOrdinal": 4,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 7,
+      "encodedInnerOrdinal": 0,
+      "path": "/frameKind",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "Base64SyntaxInvalid",
+      "stage": "PayloadBase64",
+      "stageOrdinal": 6,
+      "propertyOrdinal": 1,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 1,
+      "encodedInnerOrdinal": 0,
+      "path": "/payloadBase64",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "Base64NonCanonical",
+      "stage": "PayloadBase64",
+      "stageOrdinal": 6,
+      "propertyOrdinal": 1,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 2,
+      "encodedInnerOrdinal": 0,
+      "path": "/payloadBase64",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "DecodedLengthMismatch",
+      "stage": "PayloadLength",
+      "stageOrdinal": 7,
+      "propertyOrdinal": 1,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 1,
+      "encodedInnerOrdinal": 0,
+      "path": "/decodedLength",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": true,
+      "allowsLimit": true
+    },
+    {
+      "errorCode": "CapObservedInvalid",
+      "stage": "PayloadCap",
+      "stageOrdinal": 8,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 1,
+      "encodedInnerOrdinal": 0,
+      "path": "/decodedLength",
+      "applicableOperations": [
+        "cap"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "FramePayloadLimitExceeded",
+      "stage": "PayloadCap",
+      "stageOrdinal": 8,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 2,
+      "encodedInnerOrdinal": 0,
+      "path": "/payload",
+      "applicableOperations": [
+        "cap"
+      ],
+      "allowsObserved": true,
+      "allowsLimit": true
+    },
+    {
+      "errorCode": "DigestMismatch",
+      "stage": "PayloadDigest",
+      "stageOrdinal": 9,
+      "propertyOrdinal": 1,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 1,
+      "encodedInnerOrdinal": 0,
+      "path": "/payloadSha256",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "YamlInvalidUtf8",
+      "stage": "SourceLexical",
+      "stageOrdinal": 10,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 1,
+      "encodedInnerOrdinal": 0,
+      "path": "/payload",
+      "applicableOperations": [
+        "canonicalize",
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "YamlSyntaxInvalid",
+      "stage": "SourceLexical",
+      "stageOrdinal": 10,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 2,
+      "encodedInnerOrdinal": 0,
+      "path": "/payload",
+      "applicableOperations": [
+        "canonicalize",
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "DuplicateYamlKey",
+      "stage": "SourceLexical",
+      "stageOrdinal": 10,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 3,
+      "encodedInnerOrdinal": 0,
+      "path": "/payload",
+      "applicableOperations": [
+        "canonicalize",
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "YamlAnchorForbidden",
+      "stage": "SourceLexical",
+      "stageOrdinal": 10,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 4,
+      "encodedInnerOrdinal": 0,
+      "path": "/payload",
+      "applicableOperations": [
+        "canonicalize",
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "YamlAliasForbidden",
+      "stage": "SourceLexical",
+      "stageOrdinal": 10,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 5,
+      "encodedInnerOrdinal": 0,
+      "path": "/payload",
+      "applicableOperations": [
+        "canonicalize",
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "YamlMergeKeyForbidden",
+      "stage": "SourceLexical",
+      "stageOrdinal": 10,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 6,
+      "encodedInnerOrdinal": 0,
+      "path": "/payload",
+      "applicableOperations": [
+        "canonicalize",
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "YamlCustomTagForbidden",
+      "stage": "SourceLexical",
+      "stageOrdinal": 10,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 7,
+      "encodedInnerOrdinal": 0,
+      "path": "/payload",
+      "applicableOperations": [
+        "canonicalize",
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "YamlNonJsonScalarForbidden",
+      "stage": "SourceLexical",
+      "stageOrdinal": 10,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 8,
+      "encodedInnerOrdinal": 0,
+      "path": "/payload",
+      "applicableOperations": [
+        "canonicalize",
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "YamlParserDifferential",
+      "stage": "SourceLexical",
+      "stageOrdinal": 10,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 9,
+      "encodedInnerOrdinal": 0,
+      "path": "/payload",
+      "applicableOperations": [
+        "canonicalize",
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "SchemaTypeMismatch",
+      "stage": "SchemaValidation",
+      "stageOrdinal": 11,
+      "propertyOrdinal": 1,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 1,
+      "encodedInnerOrdinal": 0,
+      "path": "/payload",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "SchemaConstMismatch",
+      "stage": "SchemaValidation",
+      "stageOrdinal": 11,
+      "propertyOrdinal": 1,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 2,
+      "encodedInnerOrdinal": 0,
+      "path": "/payload",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "SchemaEnumMismatch",
+      "stage": "SchemaValidation",
+      "stageOrdinal": 11,
+      "propertyOrdinal": 1,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 3,
+      "encodedInnerOrdinal": 0,
+      "path": "/payload",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "SchemaPatternMismatch",
+      "stage": "SchemaValidation",
+      "stageOrdinal": 11,
+      "propertyOrdinal": 1,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 4,
+      "encodedInnerOrdinal": 0,
+      "path": "/payload",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "SchemaRangeMismatch",
+      "stage": "SchemaValidation",
+      "stageOrdinal": 11,
+      "propertyOrdinal": 1,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 5,
+      "encodedInnerOrdinal": 0,
+      "path": "/payload",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "SchemaArrayCountMismatch",
+      "stage": "SchemaValidation",
+      "stageOrdinal": 11,
+      "propertyOrdinal": 1,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 6,
+      "encodedInnerOrdinal": 0,
+      "path": "/payload",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": true,
+      "allowsLimit": true
+    },
+    {
+      "errorCode": "SchemaArrayOrderMismatch",
+      "stage": "SchemaValidation",
+      "stageOrdinal": 11,
+      "propertyOrdinal": 1,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 7,
+      "encodedInnerOrdinal": 0,
+      "path": "/payload",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "SchemaClosedShapeViolation",
+      "stage": "SchemaValidation",
+      "stageOrdinal": 11,
+      "propertyOrdinal": 1,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 8,
+      "encodedInnerOrdinal": 0,
+      "path": "/payload",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "SchemaDigestAliasMismatch",
+      "stage": "SchemaValidation",
+      "stageOrdinal": 11,
+      "propertyOrdinal": 1,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 9,
+      "encodedInnerOrdinal": 0,
+      "path": "/payload",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "DuplicateConceptualRegistration",
+      "stage": "SchemaValidation",
+      "stageOrdinal": 11,
+      "propertyOrdinal": 2,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 10,
+      "encodedInnerOrdinal": 0,
+      "path": "/registrationId",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "CanonicalJsonMismatch",
+      "stage": "SourceEquality",
+      "stageOrdinal": 12,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 1,
+      "encodedInnerOrdinal": 0,
+      "path": "/payload",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "CanonicalYamlMismatch",
+      "stage": "SourceEquality",
+      "stageOrdinal": 12,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 2,
+      "encodedInnerOrdinal": 0,
+      "path": "/payload",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "SourceBytesMismatch",
+      "stage": "SourceEquality",
+      "stageOrdinal": 12,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 3,
+      "encodedInnerOrdinal": 0,
+      "path": "/payload",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "EncodedInnerCapExceeded",
+      "stage": "RecursiveEncodedInner",
+      "stageOrdinal": 13,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 1,
+      "encodedInnerOrdinal": 1,
+      "path": "/payload",
+      "applicableOperations": [
+        "cap"
+      ],
+      "allowsObserved": true,
+      "allowsLimit": true
+    },
+    {
+      "errorCode": "EncodedInnerDigestMismatch",
+      "stage": "RecursiveEncodedInner",
+      "stageOrdinal": 13,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 2,
+      "encodedInnerOrdinal": 1,
+      "path": "/payload",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "EncodedInnerParseRejected",
+      "stage": "RecursiveEncodedInner",
+      "stageOrdinal": 13,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 3,
+      "encodedInnerOrdinal": 1,
+      "path": "/payload",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "RecursiveInnerOrderMismatch",
+      "stage": "RecursiveEncodedInner",
+      "stageOrdinal": 13,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 4,
+      "encodedInnerOrdinal": 1,
+      "path": "/payload",
+      "applicableOperations": [
+        "parse"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
+    },
+    {
+      "errorCode": "FrameCountOutOfRange",
+      "stage": "VectorAndTerminal",
+      "stageOrdinal": 14,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 1,
+      "encodedInnerOrdinal": 0,
+      "path": "/frames",
+      "applicableOperations": [
+        "future-private-transport"
+      ],
+      "allowsObserved": true,
+      "allowsLimit": true
+    },
+    {
+      "errorCode": "TrailingFrameForbidden",
+      "stage": "VectorAndTerminal",
+      "stageOrdinal": 14,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 2,
+      "encodedInnerOrdinal": 0,
+      "path": "/frames/afterBootstrapEpochManifest",
+      "applicableOperations": [
+        "future-private-transport"
+      ],
+      "allowsObserved": true,
+      "allowsLimit": true
+    }
+  ]
+}

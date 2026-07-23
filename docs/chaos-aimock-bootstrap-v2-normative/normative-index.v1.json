@@ -1,0 +1,73 @@
+{
+  "schemaVersion": "chaos.bootstrap-v2-normative-index/v1",
+  "tag": "BootstrapV2NormativeIndex",
+  "campaignBaseCommit": "3cd333305918da3cffb5def7e10ea9756b589f72",
+  "designContentCommit": "a00428d697c093e5c8deb61fb4aa2d1dec5e4f74",
+  "authorizationCommit": "3cd333305918da3cffb5def7e10ea9756b589f72",
+  "cargoLockSha256": "fde5e1c25d09ce5bb4333db16aeaff4f2047972c8806473464246726d9306069",
+  "bunLockSha256": "32d1de799d3b385c19ecd9fabd389912c200d27b1f2656495951ded20b375523",
+  "rawHashAlgorithm": "SHA-256 over exact repository file bytes",
+  "semanticHashAlgorithm": "SHA-256 over RFC 8785 JSON Canonicalization Scheme bytes of the parsed JSON value",
+  "selfExclusionRule": "normative-index.v1.json and README.md are not members of appendices and are not included in this hash inventory",
+  "appendixSortKey": "path",
+  "status": "ready_for_f0_final_adjudication",
+  "adjudicationStatus": "final",
+  "pendingRegistrationId": null,
+  "deferredObligations": [
+    {
+      "obligationId": "selected-values-chart-validation",
+      "registrationId": "manifest-member.selected-values",
+      "campaignOneRulingRef": "pm_01825a7a",
+      "campaignOneContractStatus": "final",
+      "runtimeResultTag": "SyntaxValidatedPendingChart",
+      "chartValidationStatus": "pending",
+      "semanticAuthority": false,
+      "deferredOwner": "SelectedValuesChartV2",
+      "futureConversionTarget": "SelectedValuesChartValidated",
+      "futureHelmChartGoRef": null,
+      "activationRule": "A separate immutable Helm/chart design and implementation GO plus a reviewed, rehashed, independently approved successor active as a unit is required; pm_01825a7a does not authorize conversion."
+    }
+  ],
+  "appendices": [
+    {
+      "path": "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json",
+      "rawFileSha256": "fa7c84b21f0ba6f91d6f7c896ed558be4b076853cb528a54639cd6cf93470826",
+      "rfc8785SemanticSha256": "dd219e2f2c5d644385e2e22f39c73f869264830ff988f60eccd95f4e0fbce9c7",
+      "rowCount": 103,
+      "rowCountBasis": "cap and count rows",
+      "status": "final"
+    },
+    {
+      "path": "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json",
+      "rawFileSha256": "f802683b71045679ccfdcb312fdc61eb30bc538b0dcd0cf2bac8613da8a8e343",
+      "rfc8785SemanticSha256": "fb1acf8bf357e6e3876a49081ef88ee7a2f82353478dab0b98cd18d2a57bcb3b",
+      "rowCount": 100,
+      "rowCountBasis": "catalog registration rows",
+      "status": "final"
+    },
+    {
+      "path": "docs/chaos-aimock-bootstrap-v2-normative/existing-v1-bindings.v1.json",
+      "rawFileSha256": "aa9ac9c4446b7f7131709175844c85e6361119117dbf5ee1efebcfac6810815b",
+      "rfc8785SemanticSha256": "4888164dbd836f84c2ffd407f557cf58f78842894f7d9f2bcdbe5d73db01e639",
+      "rowCount": 18,
+      "rowCountBasis": "existing v1 schema binding rows",
+      "status": "final"
+    },
+    {
+      "path": "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json",
+      "rawFileSha256": "a7f8f3be3897986d2edd8638fea68d8aaba7adf23530f2b0de008e17ffbf2b6c",
+      "rfc8785SemanticSha256": "a9fdbc02683513d45ef354aa9b35b8e777bb7fbd2a7188c6cb3cb78e92d2b682",
+      "rowCount": 3,
+      "rowCountBasis": "language-paired runtime operation rows",
+      "status": "final"
+    },
+    {
+      "path": "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json",
+      "rawFileSha256": "e4f7f480f8f4ef352f0b1f784b83ffbdc3cb87e1c8cea3cb6586aa950828a471",
+      "rfc8785SemanticSha256": "2a48edd2d3971fd4e14ffb187733b96123aa746933f108fa68541c2799a30027",
+      "rowCount": 56,
+      "rowCountBasis": "normalized error-code precedence rows",
+      "status": "final"
+    }
+  ]
+}

@@ -1,0 +1,345 @@
+{
+  "schemaVersion": "chaos.bootstrap-v2-parity-abi/v1",
+  "tag": "BootstrapV2ParityAbi",
+  "primaryRowCount": 3,
+  "byteContainerRepresentation": {
+    "typescript": "Uint8Array containing an owned copy with byteOffset 0, byteLength equal to buffer.byteLength, and a non-SharedArrayBuffer backing store",
+    "rust": "Vec<u8> containing an owned byte-for-byte copy",
+    "jsonTransport": "canonical padded RFC 4648 base64 only when a byte container is represented inside a JSON corpus row"
+  },
+  "sourceFormatType": {
+    "name": "BootstrapV2SourceFormatForParity",
+    "members": [
+      "CanonicalJson",
+      "CanonicalYaml",
+      "ExactSourceJson",
+      "ExactSourceYaml",
+      "OpaqueBinary"
+    ],
+    "typescript": "export type BootstrapV2SourceFormatForParity = \"CanonicalJson\" | \"CanonicalYaml\" | \"ExactSourceJson\" | \"ExactSourceYaml\" | \"OpaqueBinary\";",
+    "rust": "pub enum BootstrapV2SourceFormatForParity { CanonicalJson, CanonicalYaml, ExactSourceJson, ExactSourceYaml, OpaqueBinary }"
+  },
+  "typescriptRuntimeFunctions": [
+    "export function canonicalizeBootstrapV2ForParity(sourceBytes: Uint8Array, sourceFormat: BootstrapV2SourceFormatForParity): BootstrapV2CanonicalizationResultForParity;",
+    "export function enforceBootstrapV2CapForParity(parsed: ParsedBootstrapV2ArtifactForParity): BootstrapV2CapResultForParity;",
+    "export function parseBootstrapV2ArtifactForParity(frameBytes: Uint8Array): BootstrapV2ArtifactResultForParity;"
+  ],
+  "rustRuntimeFunctions": [
+    "pub fn canonicalize_bootstrap_v2_for_parity(source_bytes: &[u8], source_format: BootstrapV2SourceFormatForParity) -> BootstrapV2CanonicalizationResultForParity;",
+    "pub fn enforce_bootstrap_v2_cap_for_parity(parsed: &ParsedBootstrapV2ArtifactForParity) -> BootstrapV2CapResultForParity;",
+    "pub fn parse_bootstrap_v2_artifact_for_parity(frame_bytes: &[u8]) -> BootstrapV2ArtifactResultForParity;"
+  ],
+  "publicInputContract": {
+    "canonicalize": [
+      "sourceBytes",
+      "sourceFormat"
+    ],
+    "parse": [
+      "frameBytes"
+    ],
+    "cap": [
+      "parsed"
+    ],
+    "forbiddenCallerSelectors": [
+      "cap",
+      "encoding",
+      "frameKind",
+      "observedBytes",
+      "outcome",
+      "path",
+      "registrationId",
+      "schemaId"
+    ]
+  },
+  "parserInputContract": {
+    "container": "exactly one unprefixed BootstrapFrameV2 JSON object",
+    "prefixBytesAccepted": 0,
+    "connectionAggregateAccounting": false,
+    "connectionFrameCountAccounting": false,
+    "dispatchKey": [
+      "frameKind",
+      "schemaId",
+      "encoding"
+    ],
+    "dispatchRule": "Strictly parse and close the outer frame, read the exact dispatch triple from those outer bytes, resolve exactly one catalog dispatch route and registrationId, then cross-join the decoded payload tag, schemaVersion, and recordKind required by that route.",
+    "registrationIdExposure": "resolvedRegistrationId is read-only parsed metadata and is never a public input selector"
+  },
+  "capInputContract": {
+    "construction": "Only a private or branded ParsedBootstrapV2ArtifactForParity produced by parseBootstrapV2ArtifactForParity is accepted.",
+    "resolution": "The cap operation uses the artifact's private resolved registration and measured byte containers; the caller supplies no registration, cap, observed byte count, or outcome."
+  },
+  "supportTypeConcepts": [
+    {
+      "concept": "SourceFormat",
+      "typescriptName": "BootstrapV2SourceFormatForParity",
+      "rustName": "BootstrapV2SourceFormatForParity"
+    },
+    {
+      "concept": "ParityErrorCode",
+      "typescriptName": "BootstrapV2ParityErrorCode",
+      "rustName": "BootstrapV2ParityErrorCode"
+    },
+    {
+      "concept": "ParityError",
+      "typescriptName": "BootstrapV2ParityError",
+      "rustName": "BootstrapV2ParityError"
+    },
+    {
+      "concept": "CanonicalizationResult",
+      "typescriptName": "BootstrapV2CanonicalizationResultForParity",
+      "rustName": "BootstrapV2CanonicalizationResultForParity"
+    },
+    {
+      "concept": "ParsedArtifact",
+      "typescriptName": "ParsedBootstrapV2ArtifactForParity",
+      "rustName": "ParsedBootstrapV2ArtifactForParity"
+    },
+    {
+      "concept": "ArtifactResult",
+      "typescriptName": "BootstrapV2ArtifactResultForParity",
+      "rustName": "BootstrapV2ArtifactResultForParity"
+    },
+    {
+      "concept": "CapResult",
+      "typescriptName": "BootstrapV2CapResultForParity",
+      "rustName": "BootstrapV2CapResultForParity"
+    }
+  ],
+  "parityErrorType": {
+    "requiredFields": [
+      "code",
+      "path"
+    ],
+    "optionalFields": [
+      "observed",
+      "limit"
+    ],
+    "optionalFieldRule": "observed and limit are nonnegative safe integers in TypeScript and u64 values in Rust, and each is present only when the selected validation-errors row explicitly allows it",
+    "typescript": "export interface BootstrapV2ParityError { readonly code: BootstrapV2ParityErrorCode; readonly path: string; readonly observed?: number; readonly limit?: number; }",
+    "rust": "pub struct BootstrapV2ParityError { pub code: BootstrapV2ParityErrorCode, pub path: String, pub observed: Option<u64>, pub limit: Option<u64> }"
+  },
+  "resultAuthorityContract": {
+    "markerField": "semanticAuthority",
+    "literal": false,
+    "scope": "every canonicalization, artifact, and cap result arm",
+    "withinCapMeaning": "WithinCap asserts only that parser-measured bytes satisfy resolved inclusive size limits; it grants no semantic validity, promotion, or authority",
+    "rejectionMeaning": "Rejected grants no authority and carries only its parity error contract"
+  },
+  "resultTypes": {
+    "BootstrapV2CanonicalizationResultForParity": {
+      "discriminant": "tag",
+      "arms": [
+        {
+          "tag": "Canonicalized",
+          "fields": [
+            "tag",
+            "canonicalBytes",
+            "canonicalSha256",
+            "semanticAuthority"
+          ]
+        },
+        {
+          "tag": "Rejected",
+          "fields": [
+            "tag",
+            "error",
+            "semanticAuthority"
+          ]
+        }
+      ]
+    },
+    "BootstrapV2ArtifactResultForParity": {
+      "discriminant": "tag",
+      "arms": [
+        {
+          "tag": "Parsed",
+          "fields": [
+            "tag",
+            "artifact",
+            "semanticAuthority"
+          ]
+        },
+        {
+          "tag": "Rejected",
+          "fields": [
+            "tag",
+            "error",
+            "semanticAuthority"
+          ]
+        }
+      ]
+    },
+    "BootstrapV2CapResultForParity": {
+      "discriminant": "tag",
+      "arms": [
+        {
+          "tag": "WithinCap",
+          "fields": [
+            "tag",
+            "resolvedRegistrationId",
+            "observed",
+            "limit",
+            "semanticAuthority"
+          ]
+        },
+        {
+          "tag": "Rejected",
+          "fields": [
+            "tag",
+            "error",
+            "semanticAuthority"
+          ]
+        }
+      ]
+    }
+  },
+  "parsedArtifactType": {
+    "name": "ParsedBootstrapV2ArtifactForParity",
+    "discriminant": "tag",
+    "typescriptConstruction": "export class ParsedBootstrapV2ArtifactForParity has a private constructor and a private readonly __bootstrapV2ParserBrand field; only parseBootstrapV2ArtifactForParity may instantiate it",
+    "rustConstruction": "ParsedBootstrapV2ArtifactForParity has private fields, no public constructor, and is constructed only inside parse_bootstrap_v2_artifact_for_parity",
+    "commonReadOnlyMetadata": [
+      "resolvedRegistrationId",
+      "sourceFormat",
+      "frameBytes",
+      "exactPayloadBytes",
+      "exactPayloadSha256",
+      "semanticAuthority"
+    ],
+    "arms": [
+      {
+        "tag": "JsonData",
+        "availableFields": [
+          "tag",
+          "resolvedRegistrationId",
+          "sourceFormat",
+          "frameBytes",
+          "exactPayloadBytes",
+          "exactPayloadSha256",
+          "jsonValue",
+          "canonicalJsonBytes",
+          "canonicalJsonSha256",
+          "semanticAuthority"
+        ],
+        "fieldRules": {
+          "sourceFormat": [
+            "CanonicalJson",
+            "CanonicalYaml",
+            "ExactSourceJson",
+            "ExactSourceYaml"
+          ],
+          "jsonValue": "closed validated JSON-data value with no undefined, bigint, non-finite number, or lone surrogate",
+          "canonicalJsonBytes": "RFC 8785 bytes of the parsed JSON-data value for parity comparison only; they grant no semantic validity or authority",
+          "semanticAuthority": false
+        }
+      },
+      {
+        "tag": "OpaqueBinary",
+        "availableFields": [
+          "tag",
+          "resolvedRegistrationId",
+          "sourceFormat",
+          "frameBytes",
+          "exactPayloadBytes",
+          "exactPayloadSha256",
+          "semanticAuthority"
+        ],
+        "fieldRules": {
+          "sourceFormat": [
+            "OpaqueBinary"
+          ],
+          "jsonValue": "unavailable",
+          "canonicalJsonBytes": "unavailable",
+          "semanticAuthority": false
+        }
+      },
+      {
+        "tag": "SyntaxValidatedPendingChart",
+        "availableFields": [
+          "tag",
+          "resolvedRegistrationId",
+          "sourceFormat",
+          "frameBytes",
+          "exactPayloadBytes",
+          "exactPayloadSha256",
+          "jsonValue",
+          "chartValidationStatus",
+          "semanticAuthority",
+          "campaignOneContractStatus",
+          "rulingRef"
+        ],
+        "fieldRules": {
+          "resolvedRegistrationId": "manifest-member.selected-values",
+          "sourceFormat": [
+            "ExactSourceYaml"
+          ],
+          "semanticAuthority": false,
+          "jsonValue": "StrictYamlJsonDataV2 syntax-validated JSON-data only",
+          "canonicalJsonBytes": "unavailable because exact source retention, not serializer authority, controls this arm",
+          "campaignOneContractStatus": "final",
+          "rulingRef": "pm_01825a7a",
+          "chartValidationStatus": "pending",
+          "runtimeStateClosure": "SyntaxValidatedPendingChart is the sole deferred runtime arm; no third state and no parser self-promotion are permitted"
+        }
+      }
+    ]
+  },
+  "errorCodeVocabulary": [
+    "AggregateLimitExceeded",
+    "AmbiguousDispatchTriple",
+    "ArtifactRawFrameLimitExceeded",
+    "Base64NonCanonical",
+    "Base64SyntaxInvalid",
+    "CanonicalJsonMismatch",
+    "CanonicalYamlMismatch",
+    "CapObservedInvalid",
+    "DecodedLengthMismatch",
+    "DigestMismatch",
+    "DuplicateConceptualRegistration",
+    "DuplicateDispatchTriple",
+    "DuplicateJsonKey",
+    "DuplicateYamlKey",
+    "EncodedInnerCapExceeded",
+    "EncodedInnerDigestMismatch",
+    "EncodedInnerParseRejected",
+    "FrameCountOutOfRange",
+    "FrameDispatchMismatch",
+    "FrameMetadataLimitExceeded",
+    "FramePayloadLimitExceeded",
+    "FramePrefixLengthInvalid",
+    "FramePrefixPayloadMismatch",
+    "IntegerNotSafe",
+    "JsonForbiddenLoneSurrogate",
+    "JsonInvalidUtf8",
+    "JsonSyntaxInvalid",
+    "JsonTopLevelKindInvalid",
+    "MissingRequiredProperty",
+    "NonCanonicalNumber",
+    "RecursiveInnerOrderMismatch",
+    "SchemaArrayCountMismatch",
+    "SchemaArrayOrderMismatch",
+    "SchemaClosedShapeViolation",
+    "SchemaConstMismatch",
+    "SchemaDigestAliasMismatch",
+    "SchemaEnumMismatch",
+    "SchemaPatternMismatch",
+    "SchemaRangeMismatch",
+    "SchemaTypeMismatch",
+    "SourceBytesMismatch",
+    "SourceFormatMismatch",
+    "TrailingFrameForbidden",
+    "TransportAggregateLimitExceeded",
+    "UnexpectedFrame",
+    "UnexpectedProperty",
+    "UnknownDispatchTriple",
+    "V1BootstrapWrapperRejected",
+    "YamlAliasForbidden",
+    "YamlAnchorForbidden",
+    "YamlCustomTagForbidden",
+    "YamlInvalidUtf8",
+    "YamlMergeKeyForbidden",
+    "YamlNonJsonScalarForbidden",
+    "YamlParserDifferential",
+    "YamlSyntaxInvalid"
+  ]
+}

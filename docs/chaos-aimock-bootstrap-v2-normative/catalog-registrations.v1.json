@@ -1,0 +1,2919 @@
+{
+  "schemaVersion": "chaos.bootstrap-v2-catalog-registrations/v1",
+  "tag": "BootstrapV2CatalogRegistrations",
+  "primaryRowCount": 100,
+  "campaignBaseCommit": "3cd333305918da3cffb5def7e10ea9756b589f72",
+  "rowSortKey": "registrationId",
+  "dispatchRouteSortKey": "dispatchKey",
+  "dispatchRouteCount": 41,
+  "sliceDefinitions": {
+    "F0": "closed contract foundation, shared wrappers, manifest inputs, catalog data, and parser-visible nested schemas",
+    "F1": "challenge, host-promotion, pre-marker authority, roster, enrollment, status, and revocation authority",
+    "F2": "TokenRequest, EAD, credential transition, runtime, hello, branch, final manifest, and private-root inputs"
+  },
+  "vocabularies": {
+    "frameKinds": [
+      "BootstrapEpochManifest",
+      "CampaignAdmitted",
+      "CampaignManifestMember",
+      "ChallengeAccepted",
+      "ChallengeRefused",
+      "CredentialLeaseConsumed",
+      "CredentialLeaseIssued",
+      "CredentialReceiveReleased",
+      "CredentiallessAttestation",
+      "EadDurableDecision",
+      "EnrollmentStatusRecord",
+      "ExecutorAdmissionProof",
+      "ExecutorEpochAdmission",
+      "HostBootstrapBranchWitness",
+      "PostReleaseEvidence",
+      "PreLeaseEvidence",
+      "PreLockSessionHello",
+      "PreMarkerAuthorityBundle",
+      "RosterRecord",
+      "RuntimeObservation",
+      "SecretFreeDeliveryReceipt",
+      "TokenRequestObservation",
+      "VolumeEnrollmentHead"
+    ],
+    "encodings": [
+      "CanonicalJson",
+      "CanonicalYaml",
+      "ExactSourceJson",
+      "ExactSourceYaml"
+    ],
+    "sourcePolicies": [
+      "AdmissionAuthorityCanonicalBytes",
+      "CanonicalSerializerBytes",
+      "EmbeddedCanonicalBytes",
+      "ExternalCanonicalBytes",
+      "LocalFixedMarkerBytes",
+      "LocalProvisioningAnchorBytes",
+      "OutboundCanonicalBytes",
+      "RunnerExactBytes",
+      "RunnerLedgerCanonicalBytes"
+    ],
+    "validationModes": [
+      "DeferredSelectedValuesChartValidation",
+      "ExistingV1Binding",
+      "ExternalCanonicalProfile",
+      "GeneratedClosedSchema",
+      "PureNonSchemaValidator"
+    ],
+    "classifications": [
+      "existing",
+      "existing-schema-proposed-artifact",
+      "external-standard",
+      "proposed",
+      "schema-less-policy"
+    ],
+    "adjudicationStatuses": [
+      "final"
+    ],
+    "roles": [
+      "AcceptedSocket",
+      "AdmissionAuthority",
+      "AdmissionSigner",
+      "AdmittedReadOnly",
+      "AdmittedWritable",
+      "CampaignCa",
+      "ExecutorAdmissionVerifier",
+      "ExecutorGenerationKey",
+      "Executable",
+      "HostPromotionProvisioner",
+      "HostWitness",
+      "Marker",
+      "OverlayLower",
+      "OverlayUpper",
+      "OverlayWork",
+      "ProcCmdline",
+      "ProcEnviron",
+      "ProcFd",
+      "ProcMountinfo",
+      "ProvisioningAnchor",
+      "Runner",
+      "ScanChild",
+      "Sidecar",
+      "SocketNode",
+      "SocketParent",
+      "WritableRoot"
+    ],
+    "domains": [
+      "digest",
+      "raw-byte-hash",
+      "signature",
+      "vector"
+    ],
+    "admissionRecordKinds": [
+      "AdmissionSignerCreated",
+      "CampaignAdmitted",
+      "CampaignCaCreated",
+      "CampaignClosed",
+      "CampaignDeclared",
+      "CapabilityEvaluated",
+      "CredentialReceiveReleased",
+      "CredentialUnsealLeaseConsumed",
+      "CredentialUnsealLeaseIssued",
+      "EadDurableDecision",
+      "EnrollmentActivated",
+      "ExecutorEpochAdmission",
+      "FenceAcquisition",
+      "HostLeaseAcquired",
+      "NetworkCompiled",
+      "PolicyRotation",
+      "SubjectReplaced",
+      "SubjectRevoked"
+    ],
+    "runnerRecordKinds": [
+      "ChallengeAccepted",
+      "ChallengeRefused",
+      "ExportAudit",
+      "HostWitnessEnrollment",
+      "RosterGenesis",
+      "RosterRotation",
+      "RunnerEnrollment",
+      "TrustStatus",
+      "VerifierEnrollment"
+    ],
+    "signerTiers": [
+      "AdmissionAuthority",
+      "AdmissionSigner",
+      "CampaignCa",
+      "ExecutorAdmissionVerifier",
+      "ExecutorGenerationKey",
+      "HostPromotionProvisioner",
+      "HostWitness",
+      "Runner"
+    ],
+    "innerRouteKinds": [
+      "AdmissionSignedFrameRecipe",
+      "Base64DecodedJson",
+      "CanonicalBytes",
+      "DirectPayload",
+      "ExternalStandard",
+      "LocalFile",
+      "RunnerDurableRecipe"
+    ],
+    "capIds": [
+      "cap.aggregate.bootstrap-v2",
+      "cap.aggregate.ead-payload-maximum",
+      "cap.aggregate.ead-wire-maximum",
+      "cap.aggregate.inbound-payload-maximum",
+      "cap.aggregate.inbound-wire-maximum",
+      "cap.aggregate.member-payload-maximum",
+      "cap.aggregate.member-raw-maximum",
+      "cap.aggregate.member-wire-maximum",
+      "cap.aggregate.nonmember-payload-maximum",
+      "cap.aggregate.nonmember-raw-maximum",
+      "cap.aggregate.nonmember-wire-maximum",
+      "cap.aggregate.refusal-wire",
+      "cap.aggregate.runtime-payload-maximum",
+      "cap.aggregate.runtime-raw-maximum",
+      "cap.aggregate.runtime-wire-maximum",
+      "cap.aggregate.success-payload-maximum",
+      "cap.aggregate.success-wire-maximum",
+      "cap.count.connection-inbound-frames",
+      "cap.count.ead-frame-digests-in-proof",
+      "cap.count.ead-frames",
+      "cap.count.epoch-frames",
+      "cap.count.manifest-projections",
+      "cap.count.nonmember-frames-maximum",
+      "cap.count.pre-marker-position-vector",
+      "cap.count.roster-records",
+      "cap.count.runtime-observations",
+      "cap.count.status-records",
+      "cap.count.transmitted-manifest-members",
+      "cap.count.volume-heads",
+      "cap.ead.t0-token-request-observation",
+      "cap.ead.t1-credentialless-attestation",
+      "cap.ead.t11-executor-admission-proof",
+      "cap.ead.t12-campaign-admitted",
+      "cap.ead.t2-executor-epoch-admission",
+      "cap.ead.t3-pre-lease-evidence",
+      "cap.ead.t4-credential-lease-issued",
+      "cap.ead.t5-credential-lease-consumed",
+      "cap.ead.t6-credential-receive-released",
+      "cap.ead.t7-secret-free-delivery-receipt",
+      "cap.ead.t8-post-release-evidence",
+      "cap.ead.t9-durable-decision",
+      "cap.frame.accepted-carrier",
+      "cap.frame.bootstrap-epoch-manifest",
+      "cap.frame.bootstrap-v1-payload",
+      "cap.frame.bootstrap-v2-payload",
+      "cap.frame.branch-witness",
+      "cap.frame.enrollment-status-record",
+      "cap.frame.pre-lock-session-hello",
+      "cap.frame.pre-marker-authority-bundle",
+      "cap.frame.refused-carrier",
+      "cap.frame.roster-record",
+      "cap.frame.runtime-observation",
+      "cap.frame.volume-enrollment-head",
+      "cap.inner.campaign-lifecycle",
+      "cap.inner.campaign-promotion-intent",
+      "cap.inner.campaign-provenance-payload",
+      "cap.inner.fence-record-ref",
+      "cap.inner.host-promotion-authority",
+      "cap.inner.host-promotion-ledger-head",
+      "cap.inner.host-promotion-ledger-receipt",
+      "cap.inner.host-promotion-provisioning-anchor",
+      "cap.inner.long-lived-enrollment-recipe",
+      "cap.inner.long-lived-enrollment-record",
+      "cap.inner.long-lived-enrollment-root",
+      "cap.inner.process-death-proof",
+      "cap.inner.revocation-source-report",
+      "cap.inner.runner-connection-observation",
+      "cap.inner.sidecar-local-observation",
+      "cap.inner.subject-replacement-request",
+      "cap.local.active-campaign-marker",
+      "cap.member.artifact-manifest",
+      "cap.member.campaign-provenance-admission",
+      "cap.member.capability-manifest",
+      "cap.member.checkout-record-set",
+      "cap.member.host-witness-manifest",
+      "cap.member.network-allowlist",
+      "cap.member.network-compiler-input",
+      "cap.member.network-forbidden",
+      "cap.member.release-manifest",
+      "cap.member.reviewed-broca-provenance",
+      "cap.member.runtime-image-policy",
+      "cap.member.scenario-catalog",
+      "cap.member.selected-values",
+      "cap.member.source-lock",
+      "cap.member.workload-catalog",
+      "cap.metadata.bootstrap-frame",
+      "cap.outbound.sidecar-challenge-generated-maximum",
+      "cap.outbound.sidecar-challenge-payload",
+      "cap.outbound.sidecar-challenge-v1",
+      "cap.pre-marker.admission-signer-created-record",
+      "cap.pre-marker.campaign-ca-created-record",
+      "cap.pre-marker.campaign-declared-record",
+      "cap.pre-marker.capability-evaluated-record",
+      "cap.pre-marker.fence-acquisition-record",
+      "cap.pre-marker.host-lease-acquired-record",
+      "cap.pre-marker.network-compiled-record",
+      "cap.raw-parser.existing-v1-default",
+      "cap.scan.aggregate-content",
+      "cap.scan.per-proc-source",
+      "cap.scan.per-writable-root-content",
+      "cap.scan.per-writable-root-entries",
+      "cap.scan.root-count",
+      "cap.transport-prefix"
+    ]
+  },
+  "signerTierRules": [
+    {
+      "recordKind": "AdmissionSignerCreated",
+      "orderedSigners": [
+        "CampaignCa",
+        "AdmissionSigner"
+      ]
+    },
+    {
+      "recordKind": "CampaignAdmitted",
+      "orderedSigners": [
+        "AdmissionSigner"
+      ]
+    },
+    {
+      "recordKind": "CampaignCaCreated",
+      "orderedSigners": [
+        "Runner",
+        "HostWitness",
+        "CampaignCa"
+      ]
+    },
+    {
+      "recordKind": "CampaignClosed",
+      "orderedSigners": [
+        "AdmissionSigner"
+      ]
+    },
+    {
+      "recordKind": "CampaignDeclared",
+      "orderedSigners": [
+        "AdmissionSigner"
+      ]
+    },
+    {
+      "recordKind": "CapabilityEvaluated",
+      "orderedSigners": [
+        "AdmissionSigner"
+      ]
+    },
+    {
+      "recordKind": "CredentialReceiveReleased",
+      "orderedSigners": [
+        "ExecutorAdmissionVerifier"
+      ]
+    },
+    {
+      "recordKind": "CredentialUnsealLeaseConsumed",
+      "orderedSigners": [
+        "ExecutorAdmissionVerifier"
+      ]
+    },
+    {
+      "recordKind": "CredentialUnsealLeaseIssued",
+      "orderedSigners": [
+        "ExecutorAdmissionVerifier"
+      ]
+    },
+    {
+      "recordKind": "EadDurableDecision",
+      "orderedSigners": [
+        "ExecutorAdmissionVerifier"
+      ]
+    },
+    {
+      "recordKind": "EnrollmentActivated",
+      "orderedSigners": [
+        "AdmissionSigner"
+      ]
+    },
+    {
+      "recordKind": "ExecutorEpochAdmission",
+      "orderedSigners": [
+        "AdmissionSigner"
+      ]
+    },
+    {
+      "recordKind": "FenceAcquisition",
+      "orderedSigners": [
+        "Runner",
+        "HostWitness"
+      ]
+    },
+    {
+      "recordKind": "HostLeaseAcquired",
+      "orderedSigners": [
+        "Runner",
+        "HostWitness"
+      ]
+    },
+    {
+      "recordKind": "NetworkCompiled",
+      "orderedSigners": [
+        "AdmissionSigner"
+      ]
+    },
+    {
+      "recordKind": "PolicyRotation",
+      "orderedSigners": [
+        "AdmissionSigner"
+      ]
+    },
+    {
+      "recordKind": "SubjectReplaced",
+      "orderedSigners": [
+        "AdmissionSigner"
+      ]
+    },
+    {
+      "recordKind": "SubjectRevoked",
+      "orderedSigners": [
+        "AdmissionSigner"
+      ]
+    }
+  ],
+  "domainVocabularies": {
+    "signature": [
+      "cortexkit-chaos-bootstrap-challenge-acceptance-runner/v2",
+      "cortexkit-chaos-bootstrap-challenge-acceptance-host-witness/v2",
+      "cortexkit-chaos-bootstrap-challenge-refusal-runner/v2",
+      "cortexkit-chaos-bootstrap-challenge-refusal-host-witness/v2",
+      "cortexkit-chaos-bootstrap-roster-genesis-campaign-ca/v2",
+      "cortexkit-chaos-bootstrap-roster-genesis-admission-signer/v2",
+      "cortexkit-chaos-bootstrap-roster-rotation-old-campaign-ca/v2",
+      "cortexkit-chaos-bootstrap-roster-rotation-old-admission-signer/v2",
+      "cortexkit-chaos-bootstrap-roster-rotation-new-marker-ceremony/v2",
+      "cortexkit-chaos-bootstrap-runner-enrollment-pop/v2",
+      "cortexkit-chaos-bootstrap-host-witness-enrollment-pop/v2",
+      "cortexkit-chaos-bootstrap-executor-admission-verifier-enrollment-pop/v2",
+      "cortexkit-chaos-bootstrap-runner-enrollment/v2",
+      "cortexkit-chaos-bootstrap-host-witness-enrollment/v2",
+      "cortexkit-chaos-bootstrap-executor-admission-verifier-enrollment/v2",
+      "cortexkit-chaos-bootstrap-trust-status/v2",
+      "cortexkit-chaos-admission-control-action-recipe/v2",
+      "cortexkit-chaos-bootstrap-process-death-proof/v2",
+      "cortexkit-chaos-bootstrap-subject-replacement-request/v2",
+      "cortexkit-chaos-bootstrap-revocation-source-report/v2",
+      "cortexkit-chaos-bootstrap-revocation-evidence/v2",
+      "cortexkit-chaos-aimock-tokenrequest-observation/v2",
+      "cortexkit-chaos-aimock-credentialless-executor-attestation/v2",
+      "cortexkit-chaos-host-promotion-long-lived-machine-enrollment-provisioner/v2",
+      "cortexkit-chaos-host-promotion-long-lived-runner-enrollment-subject-pop/v2",
+      "cortexkit-chaos-host-promotion-long-lived-runner-enrollment-provisioner/v2",
+      "cortexkit-chaos-host-promotion-long-lived-host-witness-enrollment-subject-pop/v2",
+      "cortexkit-chaos-host-promotion-long-lived-host-witness-enrollment-provisioner/v2",
+      "cortexkit-chaos-host-promotion-admission-authority-key-pop/v2",
+      "cortexkit-chaos-host-promotion-runner-witness/v2",
+      "cortexkit-chaos-host-promotion-host-witness/v2",
+      "cortexkit-chaos-host-promotion-authority-runner/v2",
+      "cortexkit-chaos-host-promotion-authority-host-witness/v2",
+      "cortexkit-chaos-admission-fence-supersession-runner/v2",
+      "cortexkit-chaos-admission-fence-supersession-host-witness/v2",
+      "cortexkit-chaos-admission-fence-acquisition-runner/v2",
+      "cortexkit-chaos-admission-fence-acquisition-host-witness/v2",
+      "cortexkit-chaos-admission-host-lease-acquired-runner/v2",
+      "cortexkit-chaos-admission-host-lease-acquired-host-witness/v2",
+      "cortexkit-chaos-admission-campaign-ca-created-runner/v2",
+      "cortexkit-chaos-admission-campaign-ca-created-host-witness/v2",
+      "cortexkit-chaos-admission-campaign-ca-created-pop/v2",
+      "cortexkit-chaos-admission-admission-signer-created-campaign-ca/v2",
+      "cortexkit-chaos-admission-admission-signer-created-pop/v2",
+      "cortexkit-chaos-admission-capability-evaluated/v2",
+      "cortexkit-chaos-admission-network-compiled/v2",
+      "cortexkit-chaos-admission-campaign-declared/v2",
+      "cortexkit-chaos-admission-executor-epoch-admission/v2",
+      "cortexkit-chaos-aimock-executor-pre-lease-admission-evidence/v2",
+      "cortexkit-chaos-admission-credential-unseal-lease-issued/v2",
+      "cortexkit-chaos-admission-credential-unseal-lease-consumed/v2",
+      "cortexkit-chaos-admission-credential-receive-released/v2",
+      "cortexkit-chaos-aimock-generation-key-possession-pre-lease/v2",
+      "cortexkit-chaos-aimock-generation-key-possession-post-release/v2",
+      "cortexkit-chaos-aimock-secret-free-delivery-receipt/v2",
+      "cortexkit-chaos-aimock-final-readiness-acknowledgement/v2",
+      "cortexkit-chaos-aimock-executor-post-release-evidence/v2",
+      "cortexkit-chaos-admission-ead-durable-decision/v2",
+      "cortexkit-chaos-aimock-executor-admission-proof/v2",
+      "cortexkit-chaos-runner-runtime-observation/v2",
+      "cortexkit-chaos-authority-sidecar-runtime-observation/v2",
+      "cortexkit-chaos-aimock-pre-lock-runner-hello/v2",
+      "cortexkit-chaos-aimock-pre-lock-host-witness-hello/v2",
+      "cortexkit-chaos-bootstrap-branch-witness-runner/v2",
+      "cortexkit-chaos-bootstrap-branch-witness-host-witness/v2",
+      "cortexkit-chaos-admission-campaign-admitted/v2"
+    ],
+    "digest": [
+      "cortexkit-chaos-aimock-sidecar-local-observation-digest/v2",
+      "cortexkit-chaos-bootstrap-runner-connection-observation-digest/v2",
+      "cortexkit-chaos-bootstrap-runner-stable-subject-key-binding-digest/v2",
+      "cortexkit-chaos-bootstrap-challenge-uniqueness-key/v2",
+      "cortexkit-chaos-bootstrap-epoch-id/v2",
+      "cortexkit-chaos-bootstrap-challenge-acceptance-recipe-digest/v2",
+      "cortexkit-chaos-bootstrap-challenge-refusal-recipe-digest/v2",
+      "cortexkit-chaos-aimock-campaign-manifest-set-digest/v2",
+      "cortexkit-chaos-bootstrap-roster-digest/v2",
+      "cortexkit-chaos-bootstrap-roster-genesis-recipe-digest/v2",
+      "cortexkit-chaos-bootstrap-roster-rotation-recipe-digest/v2",
+      "cortexkit-chaos-bootstrap-enrollment-role-pop-digest/v2",
+      "cortexkit-chaos-bootstrap-runner-enrollment-recipe-digest/v2",
+      "cortexkit-chaos-bootstrap-host-witness-enrollment-recipe-digest/v2",
+      "cortexkit-chaos-bootstrap-executor-admission-verifier-enrollment-recipe-digest/v2",
+      "cortexkit-chaos-admission-control-action-recipe-digest/v2",
+      "cortexkit-chaos-bootstrap-trust-status-recipe-digest/v2",
+      "cortexkit-chaos-bootstrap-process-death-proof-digest/v2",
+      "cortexkit-chaos-bootstrap-subject-replacement-request-digest/v2",
+      "cortexkit-chaos-bootstrap-revocation-source-report-digest/v2",
+      "cortexkit-chaos-bootstrap-revocation-evidence-digest/v2",
+      "cortexkit-chaos-aimock-tokenrequest-observation-digest/v2",
+      "cortexkit-chaos-aimock-credential-absence-scan-universe-digest/v2",
+      "cortexkit-chaos-aimock-credentialless-executor-attestation-digest/v2",
+      "cortexkit-chaos-host-promotion-provisioner-key-digest/v2",
+      "cortexkit-chaos-host-promotion-provisioning-anchor-digest/v2",
+      "cortexkit-chaos-host-promotion-long-lived-runner-enrollment-subject-pop-digest/v2",
+      "cortexkit-chaos-host-promotion-long-lived-host-witness-enrollment-subject-pop-digest/v2",
+      "cortexkit-chaos-host-promotion-long-lived-machine-enrollment-recipe-digest/v2",
+      "cortexkit-chaos-host-promotion-long-lived-runner-enrollment-recipe-digest/v2",
+      "cortexkit-chaos-host-promotion-long-lived-host-witness-enrollment-recipe-digest/v2",
+      "cortexkit-chaos-host-promotion-ledger-file-identity-digest/v2",
+      "cortexkit-chaos-host-promotion-ledger-head-digest/v2",
+      "cortexkit-chaos-host-promotion-enrollment-record-digest/v2",
+      "cortexkit-chaos-campaign-promotion-intent-digest/v2",
+      "cortexkit-chaos-host-promotion-exclusive-lease-digest/v2",
+      "cortexkit-chaos-host-promotion-witness-digest/v2",
+      "cortexkit-chaos-host-promotion-authority-digest/v2",
+      "cortexkit-chaos-admission-fence-supersession-authorization-digest/v2",
+      "cortexkit-chaos-admission-fence-acquisition-recipe-digest/v2",
+      "cortexkit-chaos-admission-host-lease-acquired-recipe-digest/v2",
+      "cortexkit-chaos-admission-campaign-ca-created-recipe-digest/v2",
+      "cortexkit-chaos-admission-admission-signer-created-recipe-digest/v2",
+      "cortexkit-chaos-admission-capability-evaluated-recipe-digest/v2",
+      "cortexkit-chaos-admission-network-compiled-recipe-digest/v2",
+      "cortexkit-chaos-admission-campaign-declared-recipe-digest/v2",
+      "cortexkit-chaos-bootstrap-pre-marker-authority-bundle-digest/v2",
+      "cortexkit-chaos-admission-executor-epoch-id/v2",
+      "cortexkit-chaos-admission-executor-epoch-admission-digest/v2",
+      "cortexkit-chaos-aimock-generation-key-possession-proof-digest/v2",
+      "cortexkit-chaos-aimock-executor-pre-lease-admission-evidence-digest/v2",
+      "cortexkit-chaos-admission-credential-unseal-lease-issued-recipe-digest/v2",
+      "cortexkit-chaos-admission-credential-unseal-lease-issued-record-digest/v2",
+      "cortexkit-chaos-admission-credential-unseal-lease-consumed-recipe-digest/v2",
+      "cortexkit-chaos-admission-credential-unseal-lease-consumed-record-digest/v2",
+      "cortexkit-chaos-admission-credential-receive-released-recipe-digest/v2",
+      "cortexkit-chaos-admission-credential-receive-released-record-digest/v2",
+      "cortexkit-chaos-aimock-secret-free-delivery-receipt-digest/v2",
+      "cortexkit-chaos-aimock-credential-scan-results-digest/v2",
+      "cortexkit-chaos-aimock-credential-scan-evidence-digest/v2",
+      "cortexkit-chaos-aimock-final-readiness-acknowledgement-digest/v2",
+      "cortexkit-chaos-aimock-executor-post-release-evidence-digest/v2",
+      "cortexkit-chaos-admission-ead-durable-decision-recipe-digest/v2",
+      "cortexkit-chaos-aimock-executor-admission-proof-digest/v2",
+      "cortexkit-chaos-admission-campaign-admitted-recipe-digest/v2",
+      "cortexkit-chaos-runtime-process-observation-digest/v2",
+      "cortexkit-chaos-bootstrap-branch-witness-digest/v2",
+      "cortexkit-chaos-aimock-pre-lock-session-hello-digest/v2",
+      "cortexkit-chaos-runner-durable-record-digest/v2",
+      "cortexkit-chaos-runner-ledger-file-identity-digest/v2",
+      "cortexkit-chaos-runner-ledger-head-digest/v2",
+      "cortexkit-chaos-admission-authority-file-identity-digest/v2",
+      "cortexkit-chaos-admission-authority-head-digest/v2",
+      "cortexkit-chaos-admission-authority-record-digest/v2",
+      "cortexkit-chaos-admission-credential-lease-id/v2",
+      "cortexkit-chaos-admission-credential-lease-row-key/v2",
+      "cortexkit-chaos-aimock-api-server-endpoint-identity-digest/v2",
+      "cortexkit-chaos-aimock-mount-options-digest/v2",
+      "cortexkit-chaos-aimock-command-vector-digest/v2",
+      "cortexkit-chaos-aimock-security-context-digest/v2",
+      "cortexkit-chaos-aimock-runtime-environment-digest/v2",
+      "cortexkit-chaos-aimock-entry-metadata-vector/v2"
+    ],
+    "vector": [
+      "cortexkit-chaos-aimock-manifest-member-vector/v2",
+      "cortexkit-chaos-bootstrap-roster-vector/v2",
+      "cortexkit-chaos-bootstrap-status-vector/v2",
+      "cortexkit-chaos-aimock-ead-vector/v2",
+      "cortexkit-chaos-aimock-volume-head-vector/v2",
+      "cortexkit-chaos-aimock-bootstrap-frame-vector/v2"
+    ]
+  },
+  "dispatchRoutes": [
+    {
+      "dispatchKey": "BootstrapEpochManifest|chaos.bootstrap-epoch-manifest/v2|CanonicalJson",
+      "frameKind": "BootstrapEpochManifest",
+      "schemaId": "chaos.bootstrap-epoch-manifest/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.bootstrap-epoch-manifest",
+      "payloadSchemaVersion": "chaos.bootstrap-epoch-manifest/v2",
+      "payloadTag": "BootstrapEpochManifest",
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "CampaignAdmitted|chaos.campaign-admitted-recipe/v2|CanonicalJson",
+      "frameKind": "CampaignAdmitted",
+      "schemaId": "chaos.campaign-admitted-recipe/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.campaign-admitted-recipe",
+      "payloadSchemaVersion": "chaos.admission-authority-record/v2",
+      "payloadTag": null,
+      "payloadRecordKind": "CampaignAdmitted"
+    },
+    {
+      "dispatchKey": "CampaignManifestMember|SelectedValuesExactYaml/v2|ExactSourceYaml",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "SelectedValuesExactYaml/v2",
+      "encoding": "ExactSourceYaml",
+      "registrationId": "manifest-member.selected-values",
+      "payloadSchemaVersion": null,
+      "payloadTag": null,
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "CampaignManifestMember|chaos.artifact-manifest/v1|ExactSourceJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.artifact-manifest/v1",
+      "encoding": "ExactSourceJson",
+      "registrationId": "manifest-member.artifact-manifest",
+      "payloadSchemaVersion": "chaos.artifact-manifest/v1",
+      "payloadTag": null,
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "CampaignManifestMember|chaos.campaign-provenance-admission/v1|ExactSourceJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.campaign-provenance-admission/v1",
+      "encoding": "ExactSourceJson",
+      "registrationId": "manifest-member.campaign-provenance-admission",
+      "payloadSchemaVersion": "chaos.campaign-provenance-admission/v1",
+      "payloadTag": null,
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "CampaignManifestMember|chaos.capability-manifest/v1|ExactSourceYaml",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.capability-manifest/v1",
+      "encoding": "ExactSourceYaml",
+      "registrationId": "manifest-member.capability-manifest",
+      "payloadSchemaVersion": "chaos.capability-manifest/v1",
+      "payloadTag": null,
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "CampaignManifestMember|chaos.checkout-record/v1|ExactSourceJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.checkout-record/v1",
+      "encoding": "ExactSourceJson",
+      "registrationId": "manifest-member.checkout-record-set",
+      "payloadSchemaVersion": "chaos.checkout-record/v1",
+      "payloadTag": null,
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "CampaignManifestMember|chaos.host-witness-manifest/v2|CanonicalJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.host-witness-manifest/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "manifest-member.host-witness-manifest",
+      "payloadSchemaVersion": "chaos.host-witness-manifest/v2",
+      "payloadTag": null,
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "CampaignManifestMember|chaos.network-allowlist/v1|ExactSourceJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.network-allowlist/v1",
+      "encoding": "ExactSourceJson",
+      "registrationId": "manifest-member.network-allowlist",
+      "payloadSchemaVersion": "chaos.network-allowlist/v1",
+      "payloadTag": null,
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "CampaignManifestMember|chaos.network-compiler-input/v1|ExactSourceJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.network-compiler-input/v1",
+      "encoding": "ExactSourceJson",
+      "registrationId": "manifest-member.network-compiler-input",
+      "payloadSchemaVersion": "chaos.network-compiler-input/v1",
+      "payloadTag": null,
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "CampaignManifestMember|chaos.network-forbidden/v1|ExactSourceJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.network-forbidden/v1",
+      "encoding": "ExactSourceJson",
+      "registrationId": "manifest-member.network-forbidden",
+      "payloadSchemaVersion": "chaos.network-forbidden/v1",
+      "payloadTag": null,
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "CampaignManifestMember|chaos.release-manifest/v1|ExactSourceJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.release-manifest/v1",
+      "encoding": "ExactSourceJson",
+      "registrationId": "manifest-member.release-manifest",
+      "payloadSchemaVersion": "chaos.release-manifest/v1",
+      "payloadTag": null,
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "CampaignManifestMember|chaos.reviewed-dependency-provenance/v1|CanonicalYaml",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.reviewed-dependency-provenance/v1",
+      "encoding": "CanonicalYaml",
+      "registrationId": "manifest-member.reviewed-broca-provenance",
+      "payloadSchemaVersion": "chaos.reviewed-dependency-provenance/v1",
+      "payloadTag": null,
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "CampaignManifestMember|chaos.runtime-image-policy/v1|ExactSourceJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.runtime-image-policy/v1",
+      "encoding": "ExactSourceJson",
+      "registrationId": "manifest-member.runtime-image-policy",
+      "payloadSchemaVersion": "chaos.runtime-image-policy/v1",
+      "payloadTag": null,
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "CampaignManifestMember|chaos.scenario-catalog/v1|ExactSourceJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.scenario-catalog/v1",
+      "encoding": "ExactSourceJson",
+      "registrationId": "manifest-member.scenario-catalog",
+      "payloadSchemaVersion": "chaos.scenario-catalog/v1",
+      "payloadTag": null,
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "CampaignManifestMember|chaos.source-lock/v1|ExactSourceJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.source-lock/v1",
+      "encoding": "ExactSourceJson",
+      "registrationId": "manifest-member.source-lock",
+      "payloadSchemaVersion": "chaos.source-lock/v1",
+      "payloadTag": null,
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "CampaignManifestMember|chaos.workload-catalog/v1|ExactSourceJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.workload-catalog/v1",
+      "encoding": "ExactSourceJson",
+      "registrationId": "manifest-member.workload-catalog",
+      "payloadSchemaVersion": "chaos.workload-catalog/v1",
+      "payloadTag": null,
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "ChallengeAccepted|chaos.bootstrap-challenge-acceptance-recipe/v2|CanonicalJson",
+      "frameKind": "ChallengeAccepted",
+      "schemaId": "chaos.bootstrap-challenge-acceptance-recipe/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.bootstrap-challenge-acceptance-recipe",
+      "payloadSchemaVersion": "chaos.runner-durable-record/v2",
+      "payloadTag": null,
+      "payloadRecordKind": "ChallengeAccepted"
+    },
+    {
+      "dispatchKey": "ChallengeRefused|chaos.bootstrap-challenge-refusal-recipe/v2|CanonicalJson",
+      "frameKind": "ChallengeRefused",
+      "schemaId": "chaos.bootstrap-challenge-refusal-recipe/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.bootstrap-challenge-refusal-recipe",
+      "payloadSchemaVersion": "chaos.runner-durable-record/v2",
+      "payloadTag": null,
+      "payloadRecordKind": "ChallengeRefused"
+    },
+    {
+      "dispatchKey": "CredentialLeaseConsumed|chaos.credential-unseal-lease-consumed/v2|CanonicalJson",
+      "frameKind": "CredentialLeaseConsumed",
+      "schemaId": "chaos.credential-unseal-lease-consumed/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.credential-unseal-lease-consumed",
+      "payloadSchemaVersion": "chaos.credential-unseal-lease-consumed/v2",
+      "payloadTag": "CredentialUnsealLeaseConsumed",
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "CredentialLeaseIssued|chaos.credential-unseal-lease-issued/v2|CanonicalJson",
+      "frameKind": "CredentialLeaseIssued",
+      "schemaId": "chaos.credential-unseal-lease-issued/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.credential-unseal-lease-issued",
+      "payloadSchemaVersion": "chaos.credential-unseal-lease-issued/v2",
+      "payloadTag": "CredentialUnsealLeaseIssued",
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "CredentialReceiveReleased|chaos.credential-receive-released/v2|CanonicalJson",
+      "frameKind": "CredentialReceiveReleased",
+      "schemaId": "chaos.credential-receive-released/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.credential-receive-released",
+      "payloadSchemaVersion": "chaos.credential-receive-released/v2",
+      "payloadTag": "CredentialReceiveReleased",
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "CredentiallessAttestation|chaos.credentialless-executor-attestation/v2|CanonicalJson",
+      "frameKind": "CredentiallessAttestation",
+      "schemaId": "chaos.credentialless-executor-attestation/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.credentialless-executor-attestation",
+      "payloadSchemaVersion": "chaos.credentialless-executor-attestation/v2",
+      "payloadTag": "CredentiallessExecutorAttestation",
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "EadDurableDecision|chaos.ead-durable-decision-recipe/v2|CanonicalJson",
+      "frameKind": "EadDurableDecision",
+      "schemaId": "chaos.ead-durable-decision-recipe/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.ead-durable-decision-recipe",
+      "payloadSchemaVersion": "chaos.admission-authority-record/v2",
+      "payloadTag": null,
+      "payloadRecordKind": "EadDurableDecision"
+    },
+    {
+      "dispatchKey": "EnrollmentStatusRecord|chaos.bootstrap-executor-admission-verifier-enrollment-recipe/v2|CanonicalJson",
+      "frameKind": "EnrollmentStatusRecord",
+      "schemaId": "chaos.bootstrap-executor-admission-verifier-enrollment-recipe/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.bootstrap-executor-admission-verifier-enrollment-recipe",
+      "payloadSchemaVersion": "chaos.runner-durable-record/v2",
+      "payloadTag": null,
+      "payloadRecordKind": "VerifierEnrollment"
+    },
+    {
+      "dispatchKey": "EnrollmentStatusRecord|chaos.bootstrap-host-witness-enrollment-recipe/v2|CanonicalJson",
+      "frameKind": "EnrollmentStatusRecord",
+      "schemaId": "chaos.bootstrap-host-witness-enrollment-recipe/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.bootstrap-host-witness-enrollment-recipe",
+      "payloadSchemaVersion": "chaos.runner-durable-record/v2",
+      "payloadTag": null,
+      "payloadRecordKind": "HostWitnessEnrollment"
+    },
+    {
+      "dispatchKey": "EnrollmentStatusRecord|chaos.bootstrap-runner-enrollment-recipe/v2|CanonicalJson",
+      "frameKind": "EnrollmentStatusRecord",
+      "schemaId": "chaos.bootstrap-runner-enrollment-recipe/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.bootstrap-runner-enrollment-recipe",
+      "payloadSchemaVersion": "chaos.runner-durable-record/v2",
+      "payloadTag": null,
+      "payloadRecordKind": "RunnerEnrollment"
+    },
+    {
+      "dispatchKey": "EnrollmentStatusRecord|chaos.bootstrap-trust-status-recipe/v2|CanonicalJson",
+      "frameKind": "EnrollmentStatusRecord",
+      "schemaId": "chaos.bootstrap-trust-status-recipe/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.bootstrap-trust-status-recipe",
+      "payloadSchemaVersion": "chaos.runner-durable-record/v2",
+      "payloadTag": null,
+      "payloadRecordKind": "TrustStatus"
+    },
+    {
+      "dispatchKey": "ExecutorAdmissionProof|chaos.executor-admission-proof/v2|CanonicalJson",
+      "frameKind": "ExecutorAdmissionProof",
+      "schemaId": "chaos.executor-admission-proof/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.executor-admission-proof",
+      "payloadSchemaVersion": "chaos.executor-admission-proof/v2",
+      "payloadTag": "ExecutorAdmissionProof",
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "ExecutorEpochAdmission|chaos.executor-epoch-admission-recipe/v2|CanonicalJson",
+      "frameKind": "ExecutorEpochAdmission",
+      "schemaId": "chaos.executor-epoch-admission-recipe/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.executor-epoch-admission-recipe",
+      "payloadSchemaVersion": "chaos.admission-authority-record/v2",
+      "payloadTag": null,
+      "payloadRecordKind": "ExecutorEpochAdmission"
+    },
+    {
+      "dispatchKey": "HostBootstrapBranchWitness|chaos.host-bootstrap-branch-witness/v2|CanonicalJson",
+      "frameKind": "HostBootstrapBranchWitness",
+      "schemaId": "chaos.host-bootstrap-branch-witness/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.host-bootstrap-branch-witness",
+      "payloadSchemaVersion": "chaos.host-bootstrap-branch-witness/v2",
+      "payloadTag": "HostBootstrapBranchWitness",
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "PostReleaseEvidence|chaos.executor-post-release-evidence/v2|CanonicalJson",
+      "frameKind": "PostReleaseEvidence",
+      "schemaId": "chaos.executor-post-release-evidence/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.executor-post-release-evidence",
+      "payloadSchemaVersion": "chaos.executor-post-release-evidence/v2",
+      "payloadTag": "ExecutorPostReleaseEvidence",
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "PreLeaseEvidence|chaos.executor-pre-lease-admission-evidence/v2|CanonicalJson",
+      "frameKind": "PreLeaseEvidence",
+      "schemaId": "chaos.executor-pre-lease-admission-evidence/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.executor-pre-lease-admission-evidence",
+      "payloadSchemaVersion": "chaos.executor-pre-lease-admission-evidence/v2",
+      "payloadTag": "ExecutorPreLeaseAdmissionEvidence",
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "PreLockSessionHello|chaos.pre-lock-session-hello/v2|CanonicalJson",
+      "frameKind": "PreLockSessionHello",
+      "schemaId": "chaos.pre-lock-session-hello/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.pre-lock-session-hello",
+      "payloadSchemaVersion": "chaos.pre-lock-session-hello/v2",
+      "payloadTag": "PreLockSessionHello",
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "PreMarkerAuthorityBundle|chaos.pre-marker-authority-bundle/v2|CanonicalJson",
+      "frameKind": "PreMarkerAuthorityBundle",
+      "schemaId": "chaos.pre-marker-authority-bundle/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.pre-marker-authority-bundle",
+      "payloadSchemaVersion": "chaos.pre-marker-authority-bundle/v2",
+      "payloadTag": "PreMarkerAuthorityBundle",
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "RosterRecord|chaos.bootstrap-trust-roster-genesis-recipe/v2|CanonicalJson",
+      "frameKind": "RosterRecord",
+      "schemaId": "chaos.bootstrap-trust-roster-genesis-recipe/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.bootstrap-trust-roster-genesis-recipe",
+      "payloadSchemaVersion": "chaos.runner-durable-record/v2",
+      "payloadTag": null,
+      "payloadRecordKind": "RosterGenesis"
+    },
+    {
+      "dispatchKey": "RosterRecord|chaos.bootstrap-trust-roster-rotation-recipe/v2|CanonicalJson",
+      "frameKind": "RosterRecord",
+      "schemaId": "chaos.bootstrap-trust-roster-rotation-recipe/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.bootstrap-trust-roster-rotation-recipe",
+      "payloadSchemaVersion": "chaos.runner-durable-record/v2",
+      "payloadTag": null,
+      "payloadRecordKind": "RosterRotation"
+    },
+    {
+      "dispatchKey": "RuntimeObservation|chaos.runtime-process-observation/v2|CanonicalJson",
+      "frameKind": "RuntimeObservation",
+      "schemaId": "chaos.runtime-process-observation/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.runtime-process-observation",
+      "payloadSchemaVersion": "chaos.runtime-process-observation/v2",
+      "payloadTag": "RuntimeProcessObservation",
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "SecretFreeDeliveryReceipt|chaos.secret-free-delivery-receipt/v2|CanonicalJson",
+      "frameKind": "SecretFreeDeliveryReceipt",
+      "schemaId": "chaos.secret-free-delivery-receipt/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.secret-free-delivery-receipt",
+      "payloadSchemaVersion": "chaos.secret-free-delivery-receipt/v2",
+      "payloadTag": "SecretFreeDeliveryReceipt",
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "TokenRequestObservation|chaos.tokenrequest-response-observation/v2|CanonicalJson",
+      "frameKind": "TokenRequestObservation",
+      "schemaId": "chaos.tokenrequest-response-observation/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.tokenrequest-response-observation",
+      "payloadSchemaVersion": "chaos.tokenrequest-response-observation/v2",
+      "payloadTag": "TokenRequestResponseObservation",
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "VolumeEnrollmentHead|chaos.aimock-volume-enrollment-head/v1|CanonicalJson",
+      "frameKind": "VolumeEnrollmentHead",
+      "schemaId": "chaos.aimock-volume-enrollment-head/v1",
+      "encoding": "CanonicalJson",
+      "registrationId": "schema.volume-enrollment-head-v1",
+      "payloadSchemaVersion": "chaos.aimock-volume-enrollment-head/v1",
+      "payloadTag": "VolumeEnrollmentHead",
+      "payloadRecordKind": null
+    }
+  ],
+  "selectedValuesDecision": {
+    "registrationId": "manifest-member.selected-values",
+    "rulingRef": "pm_01825a7a",
+    "campaignOneContractStatus": "final",
+    "validationMode": "DeferredSelectedValuesChartValidation",
+    "schemaId": null,
+    "generatedFilename": null,
+    "runtimeResultTag": "SyntaxValidatedPendingChart",
+    "chartValidationStatus": "pending",
+    "semanticAuthority": false,
+    "deferredOwner": "SelectedValuesChartV2",
+    "futureConversionTarget": "SelectedValuesChartValidated",
+    "futureChartGoRef": null,
+    "futureConversionRule": "pm_01825a7a authorizes only the fail-closed Campaign 1 runtime state; conversion requires a separate immutable Helm/chart design and implementation GO plus one reviewed, rehashed, independently approved successor active as a unit."
+  },
+  "registrations": [
+    {
+      "registrationId": "external-standard.oci-image-config",
+      "schemaId": "application/vnd.oci.image.config.v1+json",
+      "generatedFilename": null,
+      "classification": "external-standard",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "ExternalCanonicalBytes",
+      "validationMode": "ExternalCanonicalProfile",
+      "directCapId": null,
+      "enclosingRoute": "/payload/runtimeImage/ociConfig",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-2.6-runtime-image-identity-v2",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "external-standard.oci-image-manifest",
+      "schemaId": "application/vnd.oci.image.manifest.v1+json",
+      "generatedFilename": null,
+      "classification": "external-standard",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "ExternalCanonicalBytes",
+      "validationMode": "ExternalCanonicalProfile",
+      "directCapId": null,
+      "enclosingRoute": "/payload/runtimeImage/imageManifest",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-2.6-runtime-image-identity-v2",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "external-standard.pod",
+      "schemaId": "kubernetes.core.v1.Pod",
+      "generatedFilename": null,
+      "classification": "external-standard",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "ExternalCanonicalBytes",
+      "validationMode": "ExternalCanonicalProfile",
+      "directCapId": null,
+      "enclosingRoute": "/payload/podSpec",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-7.2-credentialless-executor-attestation",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "frame-specialization.campaign-manifest-member",
+      "schemaId": null,
+      "generatedFilename": null,
+      "classification": "schema-less-policy",
+      "frameKind": "CampaignManifestMember",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "RunnerExactBytes",
+      "validationMode": "PureNonSchemaValidator",
+      "directCapId": null,
+      "enclosingRoute": "/frameSpecialization/CampaignManifestMember",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-4-campaign-manifest-member-v2-specialization",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "manifest-member.active-campaign-marker",
+      "schemaId": "chaos.active-campaign-marker/v1",
+      "generatedFilename": null,
+      "classification": "existing",
+      "frameKind": null,
+      "encoding": "ExactSourceJson",
+      "sourcePolicy": "LocalFixedMarkerBytes",
+      "validationMode": "ExistingV1Binding",
+      "directCapId": "cap.local.active-campaign-marker",
+      "enclosingRoute": "/local/activeCampaignMarker",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-1",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "manifest-member.artifact-manifest",
+      "schemaId": "chaos.artifact-manifest/v1",
+      "generatedFilename": null,
+      "classification": "existing",
+      "frameKind": "CampaignManifestMember",
+      "encoding": "ExactSourceJson",
+      "sourcePolicy": "RunnerExactBytes",
+      "validationMode": "ExistingV1Binding",
+      "directCapId": "cap.member.artifact-manifest",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-8",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "manifest-member.campaign-provenance-admission",
+      "schemaId": "chaos.campaign-provenance-admission/v1",
+      "generatedFilename": null,
+      "classification": "existing",
+      "frameKind": "CampaignManifestMember",
+      "encoding": "ExactSourceJson",
+      "sourcePolicy": "RunnerExactBytes",
+      "validationMode": "ExistingV1Binding",
+      "directCapId": "cap.member.campaign-provenance-admission",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "Base64DecodedJson",
+          "logicalPath": "/payload/payloadBase64",
+          "schemaId": "chaos.campaign-provenance-payload/v1"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-2",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "manifest-member.capability-manifest",
+      "schemaId": "chaos.capability-manifest/v1",
+      "generatedFilename": null,
+      "classification": "existing",
+      "frameKind": "CampaignManifestMember",
+      "encoding": "ExactSourceYaml",
+      "sourcePolicy": "RunnerExactBytes",
+      "validationMode": "ExistingV1Binding",
+      "directCapId": "cap.member.capability-manifest",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-9",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "manifest-member.checkout-record-set",
+      "schemaId": "chaos.checkout-record/v1",
+      "generatedFilename": null,
+      "classification": "existing",
+      "frameKind": "CampaignManifestMember",
+      "encoding": "ExactSourceJson",
+      "sourcePolicy": "RunnerExactBytes",
+      "validationMode": "ExistingV1Binding",
+      "directCapId": "cap.member.checkout-record-set",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-6",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "manifest-member.host-witness-manifest",
+      "schemaId": "chaos.host-witness-manifest/v2",
+      "generatedFilename": "host-witness-manifest.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "CampaignManifestMember",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "CanonicalSerializerBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.member.host-witness-manifest",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-12",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "manifest-member.network-allowlist",
+      "schemaId": "chaos.network-allowlist/v1",
+      "generatedFilename": null,
+      "classification": "existing",
+      "frameKind": "CampaignManifestMember",
+      "encoding": "ExactSourceJson",
+      "sourcePolicy": "RunnerExactBytes",
+      "validationMode": "ExistingV1Binding",
+      "directCapId": "cap.member.network-allowlist",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-15",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "manifest-member.network-compiler-input",
+      "schemaId": "chaos.network-compiler-input/v1",
+      "generatedFilename": null,
+      "classification": "existing",
+      "frameKind": "CampaignManifestMember",
+      "encoding": "ExactSourceJson",
+      "sourcePolicy": "RunnerExactBytes",
+      "validationMode": "ExistingV1Binding",
+      "directCapId": "cap.member.network-compiler-input",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-14",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "manifest-member.network-forbidden",
+      "schemaId": "chaos.network-forbidden/v1",
+      "generatedFilename": null,
+      "classification": "existing",
+      "frameKind": "CampaignManifestMember",
+      "encoding": "ExactSourceJson",
+      "sourcePolicy": "RunnerExactBytes",
+      "validationMode": "ExistingV1Binding",
+      "directCapId": "cap.member.network-forbidden",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-16",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "manifest-member.release-manifest",
+      "schemaId": "chaos.release-manifest/v1",
+      "generatedFilename": null,
+      "classification": "existing",
+      "frameKind": "CampaignManifestMember",
+      "encoding": "ExactSourceJson",
+      "sourcePolicy": "RunnerExactBytes",
+      "validationMode": "ExistingV1Binding",
+      "directCapId": "cap.member.release-manifest",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-3",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "manifest-member.reviewed-broca-provenance",
+      "schemaId": "chaos.reviewed-dependency-provenance/v1",
+      "generatedFilename": null,
+      "classification": "existing",
+      "frameKind": "CampaignManifestMember",
+      "encoding": "CanonicalYaml",
+      "sourcePolicy": "CanonicalSerializerBytes",
+      "validationMode": "ExistingV1Binding",
+      "directCapId": "cap.member.reviewed-broca-provenance",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-7",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "manifest-member.runtime-image-policy",
+      "schemaId": "chaos.runtime-image-policy/v1",
+      "generatedFilename": null,
+      "classification": "existing",
+      "frameKind": "CampaignManifestMember",
+      "encoding": "ExactSourceJson",
+      "sourcePolicy": "RunnerExactBytes",
+      "validationMode": "ExistingV1Binding",
+      "directCapId": "cap.member.runtime-image-policy",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-4",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "manifest-member.scenario-catalog",
+      "schemaId": "chaos.scenario-catalog/v1",
+      "generatedFilename": null,
+      "classification": "existing-schema-proposed-artifact",
+      "frameKind": "CampaignManifestMember",
+      "encoding": "ExactSourceJson",
+      "sourcePolicy": "RunnerExactBytes",
+      "validationMode": "ExistingV1Binding",
+      "directCapId": "cap.member.scenario-catalog",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-10",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "manifest-member.selected-values",
+      "schemaId": null,
+      "generatedFilename": null,
+      "classification": "schema-less-policy",
+      "frameKind": "CampaignManifestMember",
+      "encoding": "ExactSourceYaml",
+      "sourcePolicy": "RunnerExactBytes",
+      "validationMode": "DeferredSelectedValuesChartValidation",
+      "directCapId": "cap.member.selected-values",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-13",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "manifest-member.source-lock",
+      "schemaId": "chaos.source-lock/v1",
+      "generatedFilename": null,
+      "classification": "existing",
+      "frameKind": "CampaignManifestMember",
+      "encoding": "ExactSourceJson",
+      "sourcePolicy": "RunnerExactBytes",
+      "validationMode": "ExistingV1Binding",
+      "directCapId": "cap.member.source-lock",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-5",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "manifest-member.workload-catalog",
+      "schemaId": "chaos.workload-catalog/v1",
+      "generatedFilename": null,
+      "classification": "existing-schema-proposed-artifact",
+      "frameKind": "CampaignManifestMember",
+      "encoding": "ExactSourceJson",
+      "sourcePolicy": "RunnerExactBytes",
+      "validationMode": "ExistingV1Binding",
+      "directCapId": "cap.member.workload-catalog",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-11",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.admission-authority-receipt",
+      "schemaId": "chaos.admission-authority-receipt/v2",
+      "generatedFilename": "admission-authority-receipt.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "AdmissionAuthorityCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/payload/authorityRecord/receipt",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-2.4-admission-authority-receipt-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.admission-authority-record",
+      "schemaId": "chaos.admission-authority-record/v2",
+      "generatedFilename": "admission-authority-record.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "AdmissionAuthorityCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/payload/authorityRecord",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/authorityRecord/signedFrame",
+          "schemaId": "chaos.admission-authority-signed-frame/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.4-admission-authority-record-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.admission-authority-signed-frame",
+      "schemaId": "chaos.admission-authority-signed-frame/v2",
+      "generatedFilename": "admission-authority-signed-frame.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "AdmissionAuthorityCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/payload/authorityRecord/signedFrame",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "AdmissionSignedFrameRecipe",
+          "logicalPath": "/payload/authorityRecord/signedFrame/signedRecipe",
+          "schemaId": null
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.4-admission-authority-signed-frame-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.admission-control-action-recipe",
+      "schemaId": "chaos.admission-control-action-recipe/v2",
+      "generatedFilename": "admission-control-action-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "AdmissionAuthorityCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/payload/authorityRecord/signedFrame/signedRecipe",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/authorityRecord/signedFrame/signedRecipe/evidence",
+          "schemaId": null
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.4-admission-control-action-recipe-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.admission-signer-created-recipe",
+      "schemaId": "chaos.admission-signer-created-recipe/v2",
+      "generatedFilename": "admission-signer-created-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "PreMarkerAuthorityBundle",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "AdmissionAuthorityCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.pre-marker.admission-signer-created-record",
+      "enclosingRoute": "/payload/admissionSignerCreated/record/signedFrame/signedRecipe",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-2.4-admission-signer-created-recipe-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.bootstrap-challenge-acceptance-recipe",
+      "schemaId": "chaos.bootstrap-challenge-acceptance-recipe/v2",
+      "generatedFilename": "bootstrap-challenge-acceptance-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "ChallengeAccepted",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "RunnerLedgerCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.frame.accepted-carrier",
+      "enclosingRoute": "/payload/signedRecipe",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/signedRecipe/runnerConnectionObservation",
+          "schemaId": "chaos.runner-connection-observation/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/signedRecipe/sidecarLocalObservation",
+          "schemaId": "chaos.sidecar-local-observation/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-3-bootstrap-challenge-acceptance-recipe-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.bootstrap-challenge-refusal-recipe",
+      "schemaId": "chaos.bootstrap-challenge-refusal-recipe/v2",
+      "generatedFilename": "bootstrap-challenge-refusal-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "ChallengeRefused",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "RunnerLedgerCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.frame.refused-carrier",
+      "enclosingRoute": "/payload/signedRecipe",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/signedRecipe/runnerConnectionObservation",
+          "schemaId": "chaos.runner-connection-observation/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/signedRecipe/sidecarLocalObservation",
+          "schemaId": "chaos.sidecar-local-observation/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/signedRecipe/priorAccepted/carrier",
+          "schemaId": "chaos.runner-durable-record/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-3-bootstrap-challenge-refusal-recipe-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.bootstrap-epoch-manifest",
+      "schemaId": "chaos.bootstrap-epoch-manifest/v2",
+      "generatedFilename": "bootstrap-epoch-manifest.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "BootstrapEpochManifest",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "CanonicalSerializerBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.frame.bootstrap-epoch-manifest",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-8-bootstrap-epoch-manifest-v2",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.bootstrap-executor-admission-verifier-enrollment-recipe",
+      "schemaId": "chaos.bootstrap-executor-admission-verifier-enrollment-recipe/v2",
+      "generatedFilename": "bootstrap-executor-admission-verifier-enrollment-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "EnrollmentStatusRecord",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "RunnerLedgerCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.frame.enrollment-status-record",
+      "enclosingRoute": "/payload/signedRecipe",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-5-enrollment-recipes",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.bootstrap-frame",
+      "schemaId": "chaos.bootstrap-frame/v2",
+      "generatedFilename": "bootstrap-frame.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "CanonicalSerializerBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/connection/inboundFrame",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "DirectPayload",
+          "logicalPath": "/payloadBase64",
+          "schemaId": null
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.2-bootstrap-frame-v2",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.bootstrap-host-witness-enrollment-recipe",
+      "schemaId": "chaos.bootstrap-host-witness-enrollment-recipe/v2",
+      "generatedFilename": "bootstrap-host-witness-enrollment-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "EnrollmentStatusRecord",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "RunnerLedgerCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.frame.enrollment-status-record",
+      "enclosingRoute": "/payload/signedRecipe",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-5-enrollment-recipes",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.bootstrap-revocation-evidence",
+      "schemaId": "chaos.bootstrap-revocation-evidence/v2",
+      "generatedFilename": "bootstrap-revocation-evidence.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "EnrollmentStatusRecord",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/payload/signedRecipe/revocationEvidence",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-5-bootstrap-revocation-evidence-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.bootstrap-runner-enrollment-recipe",
+      "schemaId": "chaos.bootstrap-runner-enrollment-recipe/v2",
+      "generatedFilename": "bootstrap-runner-enrollment-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "EnrollmentStatusRecord",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "RunnerLedgerCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.frame.enrollment-status-record",
+      "enclosingRoute": "/payload/signedRecipe",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-5-enrollment-recipes",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.bootstrap-trust-roster-genesis-recipe",
+      "schemaId": "chaos.bootstrap-trust-roster-genesis-recipe/v2",
+      "generatedFilename": "bootstrap-trust-roster-genesis-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "RosterRecord",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "RunnerLedgerCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.frame.roster-record",
+      "enclosingRoute": "/payload/signedRecipe",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-5-roster-genesis",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.bootstrap-trust-roster-rotation-recipe",
+      "schemaId": "chaos.bootstrap-trust-roster-rotation-recipe/v2",
+      "generatedFilename": "bootstrap-trust-roster-rotation-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "RosterRecord",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "RunnerLedgerCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.frame.roster-record",
+      "enclosingRoute": "/payload/signedRecipe",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-5-roster-rotation",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.bootstrap-trust-status-recipe",
+      "schemaId": "chaos.bootstrap-trust-status-recipe/v2",
+      "generatedFilename": "bootstrap-trust-status-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "EnrollmentStatusRecord",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "RunnerLedgerCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.frame.enrollment-status-record",
+      "enclosingRoute": "/payload/signedRecipe",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/signedRecipe/revocationEvidence",
+          "schemaId": "chaos.bootstrap-revocation-evidence/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-5-bootstrap-trust-status-recipe-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.campaign-admitted-recipe",
+      "schemaId": "chaos.campaign-admitted-recipe/v2",
+      "generatedFilename": "campaign-admitted-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "CampaignAdmitted",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "AdmissionAuthorityCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.ead.t12-campaign-admitted",
+      "enclosingRoute": "/payload/record/signedFrame/signedRecipe",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/record/signedFrame/signedRecipe/declaredLifecycle",
+          "schemaId": "chaos.campaign-lifecycle/v1"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-7.5-campaign-admitted-recipe-v2",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.campaign-ca-created-recipe",
+      "schemaId": "chaos.campaign-ca-created-recipe/v2",
+      "generatedFilename": "campaign-ca-created-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "PreMarkerAuthorityBundle",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "AdmissionAuthorityCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.pre-marker.campaign-ca-created-record",
+      "enclosingRoute": "/payload/campaignCaCreated/record/signedFrame/signedRecipe",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-2.4-campaign-ca-created-recipe-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.campaign-declared-recipe",
+      "schemaId": "chaos.campaign-declared-recipe/v2",
+      "generatedFilename": "campaign-declared-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "PreMarkerAuthorityBundle",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "AdmissionAuthorityCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.pre-marker.campaign-declared-record",
+      "enclosingRoute": "/payload/campaignDeclared/record/signedFrame/signedRecipe",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-2.4-campaign-declared-recipe-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.campaign-lifecycle-v1",
+      "schemaId": "chaos.campaign-lifecycle/v1",
+      "generatedFilename": null,
+      "classification": "existing",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "ExistingV1Binding",
+      "directCapId": "cap.inner.campaign-lifecycle",
+      "enclosingRoute": "/payload/campaignLifecycle",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#sections-7.5-and-8-campaign-lifecycle",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.campaign-manifest-set",
+      "schemaId": "chaos.campaign-manifest-set/v2",
+      "generatedFilename": "campaign-manifest-set.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "CanonicalSerializerBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/private/campaignManifestSet",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-4-campaign-manifest-set-v2",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.campaign-promotion-intent",
+      "schemaId": "chaos.campaign-promotion-intent/v2",
+      "generatedFilename": "campaign-promotion-intent.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "PreMarkerAuthorityBundle",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.inner.campaign-promotion-intent",
+      "enclosingRoute": "/payload/hostPromotionAuthority/campaignPromotionIntent",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-2.2-campaign-promotion-intent-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.campaign-provenance-payload-v1",
+      "schemaId": "chaos.campaign-provenance-payload/v1",
+      "generatedFilename": null,
+      "classification": "existing",
+      "frameKind": "CampaignManifestMember",
+      "encoding": "ExactSourceJson",
+      "sourcePolicy": "RunnerExactBytes",
+      "validationMode": "ExistingV1Binding",
+      "directCapId": "cap.inner.campaign-provenance-payload",
+      "enclosingRoute": "/payload/payloadBase64",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-4-campaign-provenance-decoded-payload",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.canonical-bytes",
+      "schemaId": "chaos.canonical-bytes/v2",
+      "generatedFilename": "canonical-bytes.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/encodedInner",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/bytesBase64",
+          "schemaId": null
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.2-canonical-bytes-v2",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.capability-evaluated-recipe",
+      "schemaId": "chaos.capability-evaluated-recipe/v2",
+      "generatedFilename": "capability-evaluated-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "PreMarkerAuthorityBundle",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "AdmissionAuthorityCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.pre-marker.capability-evaluated-record",
+      "enclosingRoute": "/payload/capabilityEvaluated/record/signedFrame/signedRecipe",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/capabilityEvaluated/record/signedFrame/signedRecipe/capabilityManifest",
+          "schemaId": "chaos.capability-manifest/v1"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.4-capability-evaluated-recipe-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.cgroup-events",
+      "schemaId": "chaos.cgroup-events/v2",
+      "generatedFilename": "cgroup-events.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/payload/processDeathProof/cgroupEvents",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-2.2-process-death-proof-v2",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.credential-absence-scan-universe",
+      "schemaId": "chaos.credential-absence-scan-universe/v2",
+      "generatedFilename": "credential-absence-scan-universe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/payload/scanEvidence/universe",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-2.3-credential-absence-scan-universe-v2",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.credential-receive-released",
+      "schemaId": "chaos.credential-receive-released/v2",
+      "generatedFilename": "credential-receive-released.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "CredentialReceiveReleased",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "CanonicalSerializerBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.ead.t6-credential-receive-released",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/authorityRecord/signedFrame",
+          "schemaId": "chaos.admission-authority-signed-frame/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-7.4-credential-receive-released-v2",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.credential-receive-released-recipe",
+      "schemaId": "chaos.credential-receive-released-recipe/v2",
+      "generatedFilename": "credential-receive-released-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "CredentialReceiveReleased",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "AdmissionAuthorityCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.ead.t6-credential-receive-released",
+      "enclosingRoute": "/payload/authorityRecord/signedFrame/signedRecipe",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-7.4-credential-receive-released-recipe-v2",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.credential-unseal-lease-consumed",
+      "schemaId": "chaos.credential-unseal-lease-consumed/v2",
+      "generatedFilename": "credential-unseal-lease-consumed.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "CredentialLeaseConsumed",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "CanonicalSerializerBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.ead.t5-credential-lease-consumed",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/authorityRecord/signedFrame",
+          "schemaId": "chaos.admission-authority-signed-frame/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-7.4-credential-unseal-lease-consumed-v2",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.credential-unseal-lease-consumed-recipe",
+      "schemaId": "chaos.credential-unseal-lease-consumed-recipe/v2",
+      "generatedFilename": "credential-unseal-lease-consumed-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "CredentialLeaseConsumed",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "AdmissionAuthorityCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.ead.t5-credential-lease-consumed",
+      "enclosingRoute": "/payload/authorityRecord/signedFrame/signedRecipe",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-7.4-credential-unseal-lease-consumed-recipe-v2",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.credential-unseal-lease-issued",
+      "schemaId": "chaos.credential-unseal-lease-issued/v2",
+      "generatedFilename": "credential-unseal-lease-issued.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "CredentialLeaseIssued",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "CanonicalSerializerBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.ead.t4-credential-lease-issued",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/authorityRecord/signedFrame",
+          "schemaId": "chaos.admission-authority-signed-frame/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-7.4-credential-unseal-lease-issued-v2",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.credential-unseal-lease-issued-recipe",
+      "schemaId": "chaos.credential-unseal-lease-issued-recipe/v2",
+      "generatedFilename": "credential-unseal-lease-issued-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "CredentialLeaseIssued",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "AdmissionAuthorityCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.ead.t4-credential-lease-issued",
+      "enclosingRoute": "/payload/authorityRecord/signedFrame/signedRecipe",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-7.4-credential-unseal-lease-issued-recipe-v2",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.credentialless-executor-attestation",
+      "schemaId": "chaos.credentialless-executor-attestation/v2",
+      "generatedFilename": "credentialless-executor-attestation.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "CredentiallessAttestation",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "CanonicalSerializerBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.ead.t1-credentialless-attestation",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "ExternalStandard",
+          "logicalPath": "/payload/podSpec",
+          "schemaId": "kubernetes.core.v1.Pod"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/runtimeImage/imageManifest",
+          "schemaId": "application/vnd.oci.image.manifest.v1+json"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/runtimeImage/ociConfig",
+          "schemaId": "application/vnd.oci.image.config.v1+json"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/securityContext/seccompProfile",
+          "schemaId": "chaos.oci-seccomp-profile/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/runtimeEnvironment/preClearPairs",
+          "schemaId": "chaos.runtime-environment-pairs/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/preCredentialScanEvidence/universe",
+          "schemaId": "chaos.credential-absence-scan-universe/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-7.2-credentialless-executor-attestation-v2",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.ead-durable-decision-recipe",
+      "schemaId": "chaos.ead-durable-decision-recipe/v2",
+      "generatedFilename": "ead-durable-decision-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "EadDurableDecision",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "AdmissionAuthorityCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.ead.t9-durable-decision",
+      "enclosingRoute": "/payload/record/signedFrame/signedRecipe",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-7.5-ead-durable-decision-recipe-v2",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.enrollment-role-proof-of-possession",
+      "schemaId": "chaos.enrollment-role-proof-of-possession/v2",
+      "generatedFilename": "enrollment-role-proof-of-possession.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "EnrollmentStatusRecord",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/payload/signedRecipe/activationAuthority/record/signedFrame/signedRecipe/evidence",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-5-enrollment-role-proof-of-possession-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.exclusive-host-promotion-lease",
+      "schemaId": "chaos.exclusive-host-promotion-lease/v2",
+      "generatedFilename": "exclusive-host-promotion-lease.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "PreMarkerAuthorityBundle",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/payload/hostPromotionAuthority/exclusiveHostLease",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-2.2-exclusive-host-promotion-lease-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.executor-admission-proof",
+      "schemaId": "chaos.executor-admission-proof/v2",
+      "generatedFilename": "executor-admission-proof.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "ExecutorAdmissionProof",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "CanonicalSerializerBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.ead.t11-executor-admission-proof",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-7.5-executor-admission-proof-v2",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.executor-admitted-declaration",
+      "schemaId": "chaos.executor-admitted-declaration/v2",
+      "generatedFilename": "executor-admitted-declaration.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "PreLeaseEvidence",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/payload/admittedDeclaration",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-7.3-executor-pre-lease-admission-evidence",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.executor-epoch-admission-recipe",
+      "schemaId": "chaos.executor-epoch-admission-recipe/v2",
+      "generatedFilename": "executor-epoch-admission-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "ExecutorEpochAdmission",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "AdmissionAuthorityCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.ead.t2-executor-epoch-admission",
+      "enclosingRoute": "/payload/record/signedFrame/signedRecipe",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/record/signedFrame/signedRecipe/freshness/lease",
+          "schemaId": "chaos.aimock-freshness-lease/v1"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-7.3-executor-epoch-admission-recipe-v2",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.executor-post-release-evidence",
+      "schemaId": "chaos.executor-post-release-evidence/v2",
+      "generatedFilename": "executor-post-release-evidence.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "PostReleaseEvidence",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "CanonicalSerializerBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.ead.t8-post-release-evidence",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/deliveryReceipt",
+          "schemaId": "chaos.secret-free-delivery-receipt/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/generationKey/proof",
+          "schemaId": "chaos.generation-key-possession-proof/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/readiness",
+          "schemaId": "chaos.final-readiness-acknowledgement/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-7.5-executor-post-release-evidence-v2",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.executor-pre-lease-admission-evidence",
+      "schemaId": "chaos.executor-pre-lease-admission-evidence/v2",
+      "generatedFilename": "executor-pre-lease-admission-evidence.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "PreLeaseEvidence",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "CanonicalSerializerBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.ead.t3-pre-lease-evidence",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/freshness/lease",
+          "schemaId": "chaos.aimock-freshness-lease/v1"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/generationKey/proof",
+          "schemaId": "chaos.generation-key-possession-proof/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/admittedDeclaration",
+          "schemaId": "chaos.executor-admitted-declaration/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-7.3-executor-pre-lease-admission-evidence-v2",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.fence-acquisition-recipe",
+      "schemaId": "chaos.fence-acquisition-recipe/v2",
+      "generatedFilename": "fence-acquisition-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "PreMarkerAuthorityBundle",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "AdmissionAuthorityCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.pre-marker.fence-acquisition-record",
+      "enclosingRoute": "/payload/fence/record/signedFrame/signedRecipe",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/fence/record/signedFrame/signedRecipe/priorHolderDeathProof",
+          "schemaId": "chaos.process-death-proof/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/fence/record/signedFrame/signedRecipe/supersessionAuthorization",
+          "schemaId": "chaos.fence-supersession-authorization/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.4-fence-acquisition-recipe-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.fence-supersession-authorization",
+      "schemaId": "chaos.fence-supersession-authorization/v2",
+      "generatedFilename": "fence-supersession-authorization.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "PreMarkerAuthorityBundle",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/payload/fence/record/signedFrame/signedRecipe/supersessionAuthorization",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/fence/record/signedFrame/signedRecipe/supersessionAuthorization/priorHolderDeathProof",
+          "schemaId": "chaos.process-death-proof/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.4-fence-supersession-authorization-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.final-readiness-acknowledgement",
+      "schemaId": "chaos.final-readiness-acknowledgement/v2",
+      "generatedFilename": "final-readiness-acknowledgement.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "PostReleaseEvidence",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/payload/readiness",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-7.5-final-readiness-acknowledgement",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.freshness-lease-v1",
+      "schemaId": "chaos.aimock-freshness-lease/v1",
+      "generatedFilename": null,
+      "classification": "existing",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "ExistingV1Binding",
+      "directCapId": "cap.raw-parser.existing-v1-default",
+      "enclosingRoute": "/payload/freshness/lease",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-2.6-freshness-lease-witness-v2",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.generation-key-possession-proof",
+      "schemaId": "chaos.generation-key-possession-proof/v2",
+      "generatedFilename": "generation-key-possession-proof.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/payload/generationKey/proof",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-7.3-generation-key-possession-proof-v2",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.host-bootstrap-branch-witness",
+      "schemaId": "chaos.host-bootstrap-branch-witness/v2",
+      "generatedFilename": "host-bootstrap-branch-witness.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "HostBootstrapBranchWitness",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "CanonicalSerializerBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.frame.branch-witness",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-8-host-bootstrap-branch-witness-v2",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.host-lease-acquired-recipe",
+      "schemaId": "chaos.host-lease-acquired-recipe/v2",
+      "generatedFilename": "host-lease-acquired-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "PreMarkerAuthorityBundle",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "AdmissionAuthorityCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.pre-marker.host-lease-acquired-record",
+      "enclosingRoute": "/payload/hostLeaseAcquired/record/signedFrame/signedRecipe",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/hostLeaseAcquired/record/signedFrame/signedRecipe/hostLease",
+          "schemaId": "chaos.exclusive-host-promotion-lease/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.4-host-lease-acquired-recipe-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.host-promotion-authority",
+      "schemaId": "chaos.host-promotion-authority/v2",
+      "generatedFilename": "host-promotion-authority.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "PreMarkerAuthorityBundle",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.inner.host-promotion-authority",
+      "enclosingRoute": "/payload/hostPromotionAuthority",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/hostPromotionAuthority/campaignPromotionIntent",
+          "schemaId": "chaos.campaign-promotion-intent/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/hostPromotionAuthority/provisioningAnchor",
+          "schemaId": "chaos.host-promotion-provisioning-anchor/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/hostPromotionAuthority/exclusiveHostLease",
+          "schemaId": "chaos.exclusive-host-promotion-lease/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/hostPromotionAuthority/machineEnrollment",
+          "schemaId": "chaos.long-lived-machine-enrollment/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/hostPromotionAuthority/runnerWitness",
+          "schemaId": "chaos.host-promotion-witness/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/hostPromotionAuthority/hostWitness",
+          "schemaId": "chaos.host-promotion-witness/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.2-host-promotion-authority-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.host-promotion-ledger-receipt",
+      "schemaId": "chaos.host-promotion-ledger-receipt/v2",
+      "generatedFilename": "host-promotion-ledger-receipt.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.inner.host-promotion-ledger-receipt",
+      "enclosingRoute": "/payload/hostPromotionAuthority/machineEnrollment/receipt",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-2.2-host-promotion-ledger-receipt-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.host-promotion-provisioning-anchor",
+      "schemaId": "chaos.host-promotion-provisioning-anchor/v2",
+      "generatedFilename": "host-promotion-provisioning-anchor.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "LocalProvisioningAnchorBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.inner.host-promotion-provisioning-anchor",
+      "enclosingRoute": "/local/hostPromotionProvisioningAnchor",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-2.2-host-promotion-provisioning-anchor-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.host-promotion-witness",
+      "schemaId": "chaos.host-promotion-witness/v2",
+      "generatedFilename": "host-promotion-witness.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "PreMarkerAuthorityBundle",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/payload/hostPromotionAuthority/runnerWitness",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/hostPromotionAuthority/runnerWitness/longLivedEnrollment",
+          "schemaId": null
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/hostPromotionAuthority/runnerWitness/machineEnrollment",
+          "schemaId": "chaos.long-lived-machine-enrollment/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.2-host-promotion-witness-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.kubernetes-tokenrequest-request-projection",
+      "schemaId": "chaos.kubernetes-tokenrequest-request-projection/v2",
+      "generatedFilename": "kubernetes-tokenrequest-request-projection.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "TokenRequestObservation",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/payload/requestProjection",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-6-tokenrequest-request-projection",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.kubernetes-tokenrequest-status-projection",
+      "schemaId": "chaos.kubernetes-tokenrequest-status-projection/v2",
+      "generatedFilename": "kubernetes-tokenrequest-status-projection.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "TokenRequestObservation",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/payload/responseStatusProjection",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-6-tokenrequest-status-projection",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.long-lived-host-witness-enrollment",
+      "schemaId": "chaos.long-lived-host-witness-enrollment/v2",
+      "generatedFilename": "long-lived-host-witness-enrollment.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.inner.long-lived-enrollment-record",
+      "enclosingRoute": "/payload/hostPromotionAuthority/hostWitness/longLivedEnrollment",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/hostPromotionAuthority/hostWitness/longLivedEnrollment/recipe",
+          "schemaId": "chaos.long-lived-host-witness-enrollment-recipe/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.2-long-lived-enrollment-record-v2-host-witness-arm",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.long-lived-host-witness-enrollment-recipe",
+      "schemaId": "chaos.long-lived-host-witness-enrollment-recipe/v2",
+      "generatedFilename": "long-lived-host-witness-enrollment-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.inner.long-lived-enrollment-recipe",
+      "enclosingRoute": "/payload/hostPromotionAuthority/hostWitness/longLivedEnrollment/recipe",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-2.2-long-lived-host-witness-enrollment-recipe-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.long-lived-machine-enrollment",
+      "schemaId": "chaos.long-lived-machine-enrollment/v2",
+      "generatedFilename": "long-lived-machine-enrollment.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.inner.long-lived-enrollment-record",
+      "enclosingRoute": "/payload/hostPromotionAuthority/machineEnrollment",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/hostPromotionAuthority/machineEnrollment/recipe",
+          "schemaId": "chaos.long-lived-machine-enrollment-recipe/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.2-long-lived-enrollment-record-v2-machine-arm",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.long-lived-machine-enrollment-recipe",
+      "schemaId": "chaos.long-lived-machine-enrollment-recipe/v2",
+      "generatedFilename": "long-lived-machine-enrollment-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.inner.long-lived-enrollment-recipe",
+      "enclosingRoute": "/payload/hostPromotionAuthority/machineEnrollment/recipe",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-2.2-long-lived-machine-enrollment-recipe-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.long-lived-runner-enrollment",
+      "schemaId": "chaos.long-lived-runner-enrollment/v2",
+      "generatedFilename": "long-lived-runner-enrollment.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.inner.long-lived-enrollment-record",
+      "enclosingRoute": "/payload/hostPromotionAuthority/runnerWitness/longLivedEnrollment",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/hostPromotionAuthority/runnerWitness/longLivedEnrollment/recipe",
+          "schemaId": "chaos.long-lived-runner-enrollment-recipe/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.2-long-lived-enrollment-record-v2-runner-arm",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.long-lived-runner-enrollment-recipe",
+      "schemaId": "chaos.long-lived-runner-enrollment-recipe/v2",
+      "generatedFilename": "long-lived-runner-enrollment-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.inner.long-lived-enrollment-recipe",
+      "enclosingRoute": "/payload/hostPromotionAuthority/runnerWitness/longLivedEnrollment/recipe",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-2.2-long-lived-runner-enrollment-recipe-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.network-compiled-output",
+      "schemaId": "chaos.network-compiled-output/v2",
+      "generatedFilename": "network-compiled-output.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "PreMarkerAuthorityBundle",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/payload/networkCompiled/record/signedFrame/signedRecipe/networkOutput",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-2.4-network-compiled-recipe-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.network-compiled-recipe",
+      "schemaId": "chaos.network-compiled-recipe/v2",
+      "generatedFilename": "network-compiled-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "PreMarkerAuthorityBundle",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "AdmissionAuthorityCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.pre-marker.network-compiled-record",
+      "enclosingRoute": "/payload/networkCompiled/record/signedFrame/signedRecipe",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/networkCompiled/record/signedFrame/signedRecipe/networkOutput",
+          "schemaId": "chaos.network-compiled-output/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.4-network-compiled-recipe-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.oci-seccomp-profile",
+      "schemaId": "chaos.oci-seccomp-profile/v2",
+      "generatedFilename": "oci-seccomp-profile.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "CredentiallessAttestation",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/payload/securityContext/seccompProfile",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-2.6-security-context-v2",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.pre-lock-session-hello",
+      "schemaId": "chaos.pre-lock-session-hello/v2",
+      "generatedFilename": "pre-lock-session-hello.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "PreLockSessionHello",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "CanonicalSerializerBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.frame.pre-lock-session-hello",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/campaignLifecycle",
+          "schemaId": "chaos.campaign-lifecycle/v1"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-8-pre-lock-session-hello-v2",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.pre-marker-authority-bundle",
+      "schemaId": "chaos.pre-marker-authority-bundle/v2",
+      "generatedFilename": "pre-marker-authority-bundle.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "PreMarkerAuthorityBundle",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "CanonicalSerializerBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.frame.pre-marker-authority-bundle",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/hostPromotionAuthority",
+          "schemaId": "chaos.host-promotion-authority/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/fence/record",
+          "schemaId": "chaos.admission-authority-record/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/hostLeaseAcquired/record",
+          "schemaId": "chaos.admission-authority-record/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/campaignCaCreated/record",
+          "schemaId": "chaos.admission-authority-record/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/admissionSignerCreated/record",
+          "schemaId": "chaos.admission-authority-record/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/capabilityEvaluated/record",
+          "schemaId": "chaos.admission-authority-record/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/networkCompiled/record",
+          "schemaId": "chaos.admission-authority-record/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/campaignDeclared/record",
+          "schemaId": "chaos.admission-authority-record/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/declaredLifecycle",
+          "schemaId": "chaos.campaign-lifecycle/v1"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.6-pre-marker-authority-bundle-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.pre-marker-authority-pointer",
+      "schemaId": "chaos.pre-marker-authority-pointer/v2",
+      "generatedFilename": "pre-marker-authority-pointer.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/payload/admission/preMarker",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-2.6-pre-marker-authority-pointer-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.process-death-proof",
+      "schemaId": "chaos.process-death-proof/v2",
+      "generatedFilename": "process-death-proof.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.inner.process-death-proof",
+      "enclosingRoute": "/payload/processDeathProof",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/processDeathProof/cgroupEvents",
+          "schemaId": "chaos.cgroup-events/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.2-process-death-proof-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.revocation-source-report",
+      "schemaId": "chaos.revocation-source-report/v2",
+      "generatedFilename": "revocation-source-report.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.inner.revocation-source-report",
+      "enclosingRoute": "/payload/signedRecipe/evidence",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/signedRecipe/evidence/deathProof",
+          "schemaId": "chaos.process-death-proof/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/signedRecipe/evidence/replacementRequest",
+          "schemaId": "chaos.subject-replacement-request/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-5-revocation-source-report-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.runner-connection-observation",
+      "schemaId": "chaos.runner-connection-observation/v2",
+      "generatedFilename": "runner-connection-observation.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.inner.runner-connection-observation",
+      "enclosingRoute": "/payload/signedRecipe/runnerConnectionObservation",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-3-runner-connection-observation-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.runner-durable-record",
+      "schemaId": "chaos.runner-durable-record/v2",
+      "generatedFilename": "runner-durable-record.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "RunnerLedgerCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "RunnerDurableRecipe",
+          "logicalPath": "/payload/signedRecipe",
+          "schemaId": null
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.5-runner-durable-record-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.runner-ledger-receipt",
+      "schemaId": "chaos.runner-ledger-receipt/v2",
+      "generatedFilename": "runner-ledger-receipt.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "RunnerLedgerCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/payload/receipt",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-2.5-runner-ledger-receipt-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.runtime-environment-pairs",
+      "schemaId": "chaos.runtime-environment-pairs/v2",
+      "generatedFilename": "runtime-environment-pairs.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "CredentiallessAttestation",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": null,
+      "enclosingRoute": "/payload/runtimeEnvironment/preClearPairs",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-2.6-runtime-environment-witness-v2",
+      "owningSlice": "F0",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.runtime-process-observation",
+      "schemaId": "chaos.runtime-process-observation/v2",
+      "generatedFilename": "runtime-process-observation.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "RuntimeObservation",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "CanonicalSerializerBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.frame.runtime-observation",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-8-runtime-process-observation-v2",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.secret-free-delivery-receipt",
+      "schemaId": "chaos.secret-free-delivery-receipt/v2",
+      "generatedFilename": "secret-free-delivery-receipt.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "SecretFreeDeliveryReceipt",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "CanonicalSerializerBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.ead.t7-secret-free-delivery-receipt",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-7.5-secret-free-delivery-receipt",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.sidecar-bootstrap-challenge",
+      "schemaId": "chaos.aimock-sidecar-bootstrap-challenge/v2",
+      "generatedFilename": "aimock-sidecar-bootstrap-challenge.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "OutboundCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.outbound.sidecar-challenge-payload",
+      "enclosingRoute": "/connection/outboundChallenge",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-3-sidecar-bootstrap-challenge-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.sidecar-local-observation",
+      "schemaId": "chaos.sidecar-local-observation/v2",
+      "generatedFilename": "sidecar-local-observation.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.inner.sidecar-local-observation",
+      "enclosingRoute": "/connection/outboundChallenge/sidecarLocalObservation",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-3-sidecar-local-observation-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.subject-replacement-request",
+      "schemaId": "chaos.subject-replacement-request/v2",
+      "generatedFilename": "subject-replacement-request.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "EmbeddedCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.inner.subject-replacement-request",
+      "enclosingRoute": "/payload/signedRecipe/evidence/replacementRequest",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/signedRecipe/evidence/replacementRequest/deathProof",
+          "schemaId": "chaos.process-death-proof/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.6-subject-replacement-request-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.tokenrequest-response-observation",
+      "schemaId": "chaos.tokenrequest-response-observation/v2",
+      "generatedFilename": "tokenrequest-response-observation.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": "TokenRequestObservation",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "CanonicalSerializerBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.ead.t0-token-request-observation",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/requestProjection",
+          "schemaId": "chaos.kubernetes-tokenrequest-request-projection/v2"
+        },
+        {
+          "routeKind": "CanonicalBytes",
+          "logicalPath": "/payload/responseStatusProjection",
+          "schemaId": "chaos.kubernetes-tokenrequest-status-projection/v2"
+        }
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-6-tokenrequest-response-observation-v2",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.volume-enrollment-head-v1",
+      "schemaId": "chaos.aimock-volume-enrollment-head/v1",
+      "generatedFilename": null,
+      "classification": "existing",
+      "frameKind": "VolumeEnrollmentHead",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "RunnerExactBytes",
+      "validationMode": "ExistingV1Binding",
+      "directCapId": "cap.frame.volume-enrollment-head",
+      "enclosingRoute": "/payload",
+      "encodedInnerRoutes": [],
+      "designCitation": "bootstrap-v2-regate.md#section-8-volume-enrollment-head",
+      "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    }
+  ]
+}

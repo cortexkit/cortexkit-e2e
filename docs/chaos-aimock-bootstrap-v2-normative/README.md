@@ -1,0 +1,128 @@
+# Bootstrap v2 static normative inputs
+
+## Authority and status
+
+These files are static normative inputs for bootstrap-v2 contract-foundation Campaign F0. They are not generator output. The index governs the five-appendix inventory, hashes, counts, and statuses. A future generator, TypeScript catalog, and native Rust catalog must reproduce every normative row and value exactly; generated language artifacts cannot redefine or repair the JSON inputs.
+
+The authority chain is:
+
+1. design content commit `a00428d697c093e5c8deb61fb4aa2d1dec5e4f74` in `docs/chaos-aimock-bootstrap-v2-regate.md`;
+2. implementation authorization commit `3cd333305918da3cffb5def7e10ea9756b589f72` in `docs/chaos-aimock-bootstrap-v2-implementation-authorization.md`;
+3. campaign base commit `3cd333305918da3cffb5def7e10ea9756b589f72` and the existing schema files named by `existing-v1-bindings.v1.json`;
+4. the five appendix documents inventoried by `normative-index.v1.json`;
+5. immutable SelectedValues Campaign 1 ruling `pm_01825a7a` (response to `pm_4b48ef3c`).
+
+All five machine-readable appendix documents and every catalog registration are final for Campaign 1. The index status is `ready_for_f0_final_adjudication` with `adjudicationStatus:"final"` and `pendingRegistrationId:null`. SelectedValues chart semantics remain deferred at runtime; this deferred obligation does not make the Campaign 1 contract pending.
+
+## JSON rules
+
+Every JSON document is a closed logical shape. Member names not listed below are forbidden. Every integer must be a safe JSON integer. Strings must contain well-formed Unicode scalar values and no lone surrogate. Base64 represented by a JSON value must be canonical padded RFC 4648 base64. Review serialization uses two-space indentation and one trailing newline.
+
+Array order is semantic unless a shape states a stable sort key. Closed vocabulary arrays preserve their explicit design order and are not assumed lexicographically sorted unless a field-specific sort key says so. Registration, dispatch, error, cap/count, existing-binding, formula, and index row arrays remain strictly sorted by their declared keys and cannot contain a conceptual duplicate. JSON object member order in the review file is not semantic.
+
+Normative semantic hashes use RFC 8785 JSON Canonicalization Scheme bytes, not the two-space review serialization. A raw hash uses SHA-256 over every exact repository byte, including review whitespace and the final newline. Changing only review whitespace therefore changes the raw hash but not the SHA-256 over RFC 8785 bytes. An appendix `rawFileSha256` hashes an appendix file; an existing-v1 binding `rawFileSha256` hashes the exact schema file named by that binding.
+
+## Exact document shapes
+
+### `catalog-registrations.v1.json`
+
+The exact top-level members are `schemaVersion`, `tag`, `primaryRowCount`, `campaignBaseCommit`, `rowSortKey`, `dispatchRouteSortKey`, `dispatchRouteCount`, `sliceDefinitions`, `vocabularies`, `signerTierRules`, `domainVocabularies`, `dispatchRoutes`, `selectedValuesDecision`, and `registrations`.
+
+`sliceDefinitions` has exactly `F0`, `F1`, and `F2`. `vocabularies` has exactly `frameKinds`, `encodings`, `sourcePolicies`, `validationModes`, `classifications`, `adjudicationStatuses`, `roles`, `domains`, `admissionRecordKinds`, `runnerRecordKinds`, `signerTiers`, `innerRouteKinds`, and `capIds`. `domainVocabularies` has exactly `signature`, `digest`, and `vector`.
+
+Each signer-tier rule has exactly `recordKind` and `orderedSigners`. Signer-tier rules sort by `recordKind`.
+
+Each dispatch route has exactly `dispatchKey`, `frameKind`, `schemaId`, `encoding`, `registrationId`, `payloadSchemaVersion`, `payloadTag`, and `payloadRecordKind`. Routes sort strictly by `dispatchKey`, which serializes the exact outer `(frameKind, schemaId, encoding)` triple. The triple, never `frameKind` alone, resolves one registration. The decoded payload then cross-joins the route's schemaVersion, tag, and recordKind constraints. For SelectedValues, outer `schemaId:"SelectedValuesExactYaml/v2"` is a closed dispatch label while the registration's `schemaId:null` continues to make no generated-schema claim. `CampaignManifestMember`, `RosterRecord`, and `EnrollmentStatusRecord` each have multiple routes, proving that frame kind alone is not a dispatch key. Unknown, duplicate, and ambiguous triples reject deterministically.
+
+Each registration has exactly:
+
+- `registrationId`;
+- `schemaId`, which is a string or the explicit value `null` for a schema-less policy or frame specialization;
+- `generatedFilename`, which is the exact future filename for a proposed generated schema and is `null` for existing bindings, external profiles, and schema-less policies;
+- `classification`;
+- `frameKind`, which is a closed frame kind or `null` for a local, nested, outbound, aggregate, or shared registration;
+- `encoding`;
+- `sourcePolicy`;
+- `validationMode`;
+- `directCapId`, which is a closed cap ID or `null` when only an enclosing route controls size;
+- `enclosingRoute`;
+- ordered `encodedInnerRoutes`;
+- `designCitation`;
+- `owningSlice`;
+- `adjudicationStatus`.
+
+Each encoded-inner route has exactly `routeKind`, `logicalPath`, and `schemaId`. A `null` inner `schemaId` means the closed outer discriminator selects the inner recipe; it does not authorize a caller-provided schema selector. Registration rows sort strictly by `registrationId`. A conceptual registration key is the pair of `schemaId` or schema-less identity and `enclosingRoute`; the catalog admits no duplicate key.
+
+`selectedValuesDecision` has exactly `registrationId`, `rulingRef`, `campaignOneContractStatus`, `validationMode`, `schemaId`, `generatedFilename`, `runtimeResultTag`, `chartValidationStatus`, `semanticAuthority`, `deferredOwner`, `futureConversionTarget`, `futureChartGoRef`, and `futureConversionRule`. Ruling `pm_01825a7a` makes the DeferredSelectedValuesChartValidation Campaign 1 contract final while preserving runtime `chartValidationStatus:"pending"` and `semanticAuthority:false`. Its `futureChartGoRef:null` proves that the ruling is not a future chart-promotion GO.
+
+The vocabularies are exhaustive. In particular, callers cannot add a frame kind, encoding, source policy, validation mode, cap ID, role, `domains` value, record kind, signer tier, or inner-route kind. Source policy controls byte provenance and retention independently from validation mode. The validation modes are exactly `GeneratedClosedSchema`, `ExistingV1Binding`, `PureNonSchemaValidator`, `ExternalCanonicalProfile`, and `DeferredSelectedValuesChartValidation`. Every `existing` or `existing-schema-proposed-artifact` row uses `ExistingV1Binding` with `generatedFilename:null`; its repository path and raw hash exist only in `existing-v1-bindings.v1.json`. Proposed schemas use `GeneratedClosedSchema`, schema-less final policies use `PureNonSchemaValidator`, external OCI and Pod profiles use `ExternalCanonicalProfile`, and SelectedValues alone uses the deferred mode.
+
+### `parity-abi.v1.json`
+
+The exact top-level members are `schemaVersion`, `tag`, `primaryRowCount`, `byteContainerRepresentation`, `sourceFormatType`, `typescriptRuntimeFunctions`, `rustRuntimeFunctions`, `publicInputContract`, `parserInputContract`, `capInputContract`, `supportTypeConcepts`, `parityErrorType`, `resultAuthorityContract`, `resultTypes`, `parsedArtifactType`, and `errorCodeVocabulary`.
+
+`byteContainerRepresentation` has exactly `typescript`, `rust`, and `jsonTransport`. `sourceFormatType` has exactly `name`, `members`, `typescript`, and `rust`. `publicInputContract` has exactly `canonicalize`, `parse`, `cap`, and `forbiddenCallerSelectors`. `parserInputContract` has exactly `container`, `prefixBytesAccepted`, `connectionAggregateAccounting`, `connectionFrameCountAccounting`, `dispatchKey`, `dispatchRule`, and `registrationIdExposure`. `capInputContract` has exactly `construction` and `resolution`.
+
+Each of the seven `supportTypeConcepts` rows has exactly `concept`, `typescriptName`, and `rustName`. The concepts are SourceFormat, ParityErrorCode, ParityError, CanonicalizationResult, ParsedArtifact, ArtifactResult, and CapResult. `BootstrapV2RegistrationIdForParity` is not a public support type.
+
+`parityErrorType` has exactly `requiredFields`, `optionalFields`, `optionalFieldRule`, `typescript`, and `rust`. Rejected results contain an `error` with required `code` and `path`; `observed` and `limit` are optional nonnegative safe integer/u64 values only when the selected validation row allows them.
+
+`resultAuthorityContract` has exactly `markerField`, `literal`, `scope`, `withinCapMeaning`, and `rejectionMeaning`. Its literal `semanticAuthority:false` applies to every result arm. `WithinCap` asserts size only and cannot assert semantic validity, promotion, or authority.
+
+`resultTypes` has exactly `BootstrapV2CanonicalizationResultForParity`, `BootstrapV2ArtifactResultForParity`, and `BootstrapV2CapResultForParity`. Each result type has exactly `discriminant` and `arms`; each arm has exactly `tag` and `fields`, including `semanticAuthority`.
+
+`parsedArtifactType` has exactly `name`, `discriminant`, `typescriptConstruction`, `rustConstruction`, `commonReadOnlyMetadata`, and `arms`. Common read-only metadata includes literal `semanticAuthority:false`. Each JsonData, OpaqueBinary, and SyntaxValidatedPendingChart arm has exactly `tag`, `availableFields`, and `fieldRules`, exposes that same false marker, and is a shape/parity artifact only. The deferred arm records `campaignOneContractStatus:"final"`, `rulingRef:"pm_01825a7a"`, and runtime `chartValidationStatus:"pending"`; no contract-adjudication field is pending. The `fieldRules` member names are arm-specific and closed by the arm in the file.
+
+The three TypeScript signatures and three matching Rust signatures are the complete runtime ABI. Canonicalization accepts only source bytes plus source format. Parsing accepts exactly one unprefixed BootstrapFrameV2 and resolves registration from its strictly parsed outer dispatch triple. Cap enforcement accepts only a private/branded parser-created artifact. No public call accepts registrationId, schemaId, frameKind, encoding, cap, observed byte count, path, or outcome. A parsed artifact may expose `resolvedRegistrationId` as read-only output metadata.
+
+### `validation-errors.v1.json`
+
+The exact top-level members are `schemaVersion`, `tag`, `primaryRowCount`, `rowSortKey`, `operationVocabulary`, `errorOutputContract`, `precedence`, `publicCanonicalizationOrder`, `publicParserValidationOrder`, `publicCapValidationOrder`, `futurePrivateTransportValidationOrder`, `strictJsonContract`, `strictYamlJsonDataV2Contract`, `sourceEqualityRules`, `deferredSelectedValuesChartValidation`, and `errorRows`.
+
+`operationVocabulary` is exactly `canonicalize`, `parse`, `cap`, and `future-private-transport`. `errorOutputContract` has exactly `requiredFields`, `optionalFields`, `optionalIntegerDomain`, `presenceRule`, and `diagnosticText`. `precedence` has exactly `stageOrder`, `selectionRule`, `propertyOrdinalRule`, `logicalPathOrdinalRule`, `validationOrdinalRule`, `encodedInnerOrdinalRule`, `arrayRule`, `tieRule`, and `generatedOrderRule`. `futurePrivateTransportValidationOrder` has exactly `visibility`, `owningCampaign`, and `steps`; it preserves prefix, aggregate, count, and terminal proof vocabulary for a later private transport campaign and does not claim F2 implementation. The public parser order contains no transport prefix, connection aggregate, or frame-count stage.
+
+`strictJsonContract` has exactly `utf8`, `duplicates`, `surrogates`, `numbers`, `topLevel`, and `diagnostics`. `strictYamlJsonDataV2Contract` has exactly `utf8`, `forbiddenConstructs`, `scalarDomain`, `mappingKeys`, `differentialRule`, and `diagnostics`. Each source-equality rule has exactly `sourceFormat` and `rule`.
+
+`deferredSelectedValuesChartValidation` has exactly `registrationId`, `validationMode`, `adjudicationStatus`, `rulingRef`, `campaignOneOperations`, `campaignOneResultTag`, `campaignOneSemanticAuthority`, `chartValidationStatus`, `deferredOwner`, `currentRuntimeEnforcement`, `futureChartConversionGate`, and `forbiddenClaims`. `adjudicationStatus` is `final` under `rulingRef:"pm_01825a7a"`; `chartValidationStatus` alone is `pending`. `currentRuntimeEnforcement` has exactly `parser`, `cap`, `futureProducer`, and `duration`. `futureChartConversionGate` has exactly `mode`, `activationState`, `campaignOneRulingRef`, `futureHelmChartGoRef`, `allSatisfied`, `conditions`, and `activationRule`. Each condition has exactly `conditionId`, `requiredEvidence`, and `satisfied`. The null `futureHelmChartGoRef` and false `allSatisfied` mechanically prohibit conversion.
+
+Each error row has exactly `errorCode`, `applicableOperations`, `stage`, `stageOrdinal`, `propertyOrdinal`, `logicalPathOrdinal`, `validationOrdinal`, `encodedInnerOrdinal`, `path`, `allowsObserved`, and `allowsLimit`. Paths are concrete RFC 6901 paths; wildcard or glob paths are forbidden. Error rows sort by the complete `rowSortKey` tuple after filtering to the selected operation. Prefix, connection aggregate, frame-count, and trailing-frame errors apply only to `future-private-transport`. Digest, type, member, format, and value mismatches return code/path only. Validator-library text is discarded and is never parity data.
+
+### `existing-v1-bindings.v1.json`
+
+The exact top-level members are `schemaVersion`, `tag`, `primaryRowCount`, `campaignBaseCommit`, `rowSortKey`, and `rows`.
+
+Each row has exactly `bindingId`, `schemaId`, `repositoryPath`, `rawFileSha256`, `classification`, `allowedV2FrameKinds`, `encoding`, `capId`, `encodedInnerRoutes`, and `designCitation`. Rows sort strictly by `bindingId`; `bindingId` and `repositoryPath` are each unique. Every `repositoryPath` is repository-relative and exact. Search-nearest behavior, caller paths, globs, and wildcard paths are forbidden.
+
+These existing v1 objects are embedded content routes or a fixed local marker. They do not authorize a top-level v1 bootstrap wrapper. Bootstrap v2 still rejects every v1 bootstrap wrapper and v1 credential lease.
+
+### `caps-counts.v1.json`
+
+The exact top-level members are `schemaVersion`, `tag`, `primaryRowCount`, `byteUnit`, `prefixBytes`, `rowSortKey`, `proofModeVocabulary`, `accountingDomainVocabulary`, `formulaRows`, `rows`, `representativeMeasurements`, and `requiredBoundaryProofs`.
+
+Each formula row has exactly `formulaId`, `expression`, `result`, and `designCitation`. A `null` result denotes a parameterized formula rather than a missing value.
+
+Each cap/count row has exactly `capId`, `boundaryKind`, `accountingDomain`, `inclusiveLimitBytes`, `inclusiveCountRange`, `proofMode`, `prerequisiteStages`, and `designCitation`. A byte row has an integer `inclusiveLimitBytes` and a `null` count range. A count row has a `null` byte limit and an `inclusiveCountRange` containing exactly `minimum` and `maximum`. Rows sort strictly by `capId`.
+
+`representativeMeasurements` has exactly `normativeMaximumProof`, `prototypeScriptSha256`, `concatenatedRawCorpusSha256`, `rule`, and `designCitation`. Its `normativeMaximumProof` is `false`: representative measurements justify selected caps but are not maximum proof. `requiredBoundaryProofs` has exactly `byteRule`, `countRule`, `aggregateRule`, `metadataRule`, `frameMigrationRule`, and `designCitation`.
+
+### `normative-index.v1.json`
+
+The exact top-level members are `schemaVersion`, `tag`, `campaignBaseCommit`, `designContentCommit`, `authorizationCommit`, `cargoLockSha256`, `bunLockSha256`, `rawHashAlgorithm`, `semanticHashAlgorithm`, `selfExclusionRule`, `appendixSortKey`, `status`, `adjudicationStatus`, `pendingRegistrationId`, `deferredObligations`, and `appendices`.
+
+Each `deferredObligations` row has exactly `obligationId`, `registrationId`, `campaignOneRulingRef`, `campaignOneContractStatus`, `runtimeResultTag`, `chartValidationStatus`, `semanticAuthority`, `deferredOwner`, `futureConversionTarget`, `futureHelmChartGoRef`, and `activationRule`. It visibly binds `manifest-member.selected-values`, `SelectedValuesChartV2`, and `pm_01825a7a` while keeping future chart GO null. Each appendix row has exactly `path`, `rawFileSha256`, `rfc8785SemanticSha256`, `rowCount`, `rowCountBasis`, and `status`. Rows sort strictly by `path`; every appendix row has status `final`. `rowCount` equals the referenced appendix's `primaryRowCount` and uses the stated `rowCountBasis`.
+
+The index deliberately excludes itself, because including its own raw or semantic digest would create a fixed-point requirement. It also excludes this README because the hash inventory covers the five machine-readable normative appendices only.
+
+## Campaign use
+
+Campaign F0 first validates `normative-index.v1.json`, including its pins, inventory, row counts, and raw and semantic hashes, and then consumes the five indexed appendices as read-only expected design data. It must reject unknown members, reproduce every vocabulary and row, verify every existing-v1 raw schema hash, and generate TypeScript and Rust artifacts from the catalog rather than feeding generated output back into it. F1 and F2 may later consume their `owningSlice` allocations; F0 does not implement those rows as authority, and no campaign may silently move a registration between slices.
+
+The index raw hashes pin review serialization. The semantic hashes permit an independent RFC 8785 comparison. Any intentional change to one of the five appendices requires recomputing both hashes and its row count before review.
+
+## Final Campaign 1 contract and deferred chart authority
+
+Ruling `pm_01825a7a` makes the catalog contract for `manifest-member.selected-values` final with `validationMode:"DeferredSelectedValuesChartValidation"`, `adjudicationStatus:"final"`, and no schema or generated filename. Campaign F0 applies `StrictYamlJsonDataV2`, retains exact source bytes, verifies the exact-source SHA-256, and returns `SyntaxValidatedPendingChart` with runtime `chartValidationStatus:"pending"` and `semanticAuthority:false`. The final contract deliberately does not assert chart validity or semantic authority.
+
+Ruling `pm_01825a7a` authorizes only this fail-closed runtime state. It is not a future chart-promotion ruling and specifies no promotion outcome. Conversion to `SelectedValuesChartValidated` requires a separate immutable Helm/chart design and implementation GO, a reviewed successor updating the appendices and index, recomputed raw/RFC 8785 hashes and statuses, independent approval, and activation of that whole successor. Campaign F0 must not invoke Helm, look up a runtime chart, fabricate a JSON Schema, create a third runtime state, self-promote in the parser, or treat syntax-only acceptance as semantic success.
+
+Until that future successor is active, every parity artifact and result remains `semanticAuthority:false`, `WithinCap` asserts size only, and every future `VerifiedHostBootstrapRoots` producer rejects `SyntaxValidatedPendingChart`. The appendix documents and Campaign 1 contract are final and ready for F0 final adjudication; only chart authority remains deferred to `SelectedValuesChartV2`.

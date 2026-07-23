@@ -1,0 +1,1498 @@
+{
+  "schemaVersion": "chaos.bootstrap-v2-caps-counts/v1",
+  "tag": "BootstrapV2CapsCounts",
+  "primaryRowCount": 103,
+  "byteUnit": "octet",
+  "prefixBytes": 8,
+  "rowSortKey": "capId",
+  "proofModeVocabulary": [
+    "aggregate-or-count",
+    "decoded-direct",
+    "enclosing-reconstructed",
+    "preparse-boundary",
+    "validated-direct"
+  ],
+  "accountingDomainVocabulary": [
+    "canonical-frame-payload-bytes",
+    "content-scan-bytes",
+    "decoded-payload-bytes",
+    "metadata-bytes",
+    "prototype-measurement-bytes",
+    "raw-parser-bytes",
+    "record-count",
+    "transport-wire-bytes"
+  ],
+  "formulaRows": [
+    {
+      "formulaId": "formula.aggregate-success-headroom",
+      "expression": "25165824-17346218=7819606",
+      "result": 7819606,
+      "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate"
+    },
+    {
+      "formulaId": "formula.base64-length",
+      "expression": "B(n)=4*ceil(n/3)",
+      "result": null,
+      "designCitation": "bootstrap-v2-regate.md#section-10-v2-frame-cap"
+    },
+    {
+      "formulaId": "formula.connection-count-maximum",
+      "expression": "1+15+1+4+12+12+16+2+1+1+1=66",
+      "result": 66,
+      "designCitation": "bootstrap-v2-regate.md#section-10-success-counts"
+    },
+    {
+      "formulaId": "formula.connection-count-minimum",
+      "expression": "1+15+1+1+6+12+1+2+1+1+1=42",
+      "result": 42,
+      "designCitation": "bootstrap-v2-regate.md#section-10-success-counts"
+    },
+    {
+      "formulaId": "formula.full-bundle-frame-payload",
+      "expression": "B(1048576)+971=1399075",
+      "result": 1399075,
+      "designCitation": "bootstrap-v2-regate.md#section-10-bundle-cap-proof"
+    },
+    {
+      "formulaId": "formula.inbound-maximum-payload",
+      "expression": "7913509+9399405=17312914",
+      "result": 17312914,
+      "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate"
+    },
+    {
+      "formulaId": "formula.inbound-maximum-wire",
+      "expression": "7913629+9399813=17313442",
+      "result": 17313442,
+      "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate"
+    },
+    {
+      "formulaId": "formula.member-wrapper-payload",
+      "expression": "7898944+15*971=7913509",
+      "result": 7913509,
+      "designCitation": "bootstrap-v2-regate.md#section-10-member-arithmetic"
+    },
+    {
+      "formulaId": "formula.refusal-wire-total",
+      "expression": "524288+8+32768+8=557072",
+      "result": 557072,
+      "designCitation": "bootstrap-v2-regate.md#section-10-refusal-aggregate"
+    },
+    {
+      "formulaId": "formula.success-maximum-payload",
+      "expression": "17312914+32768=17345682",
+      "result": 17345682,
+      "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate"
+    },
+    {
+      "formulaId": "formula.success-maximum-wire",
+      "expression": "17313442+32776=17346218",
+      "result": 17346218,
+      "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate"
+    },
+    {
+      "formulaId": "formula.transport-prefix",
+      "expression": "wireBytes=framePayloadBytes+8",
+      "result": 8,
+      "designCitation": "bootstrap-v2-regate.md#sections-3-and-10"
+    }
+  ],
+  "rows": [
+    {
+      "capId": "cap.aggregate.bootstrap-v2",
+      "boundaryKind": "bytes",
+      "accountingDomain": "transport-wire-bytes",
+      "inclusiveLimitBytes": 25165824,
+      "inclusiveCountRange": null,
+      "proofMode": "aggregate-or-count",
+      "prerequisiteStages": [
+        "transport-prefix",
+        "per-frame-cap",
+        "connection-accounting"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-24-mib-aggregate"
+    },
+    {
+      "capId": "cap.aggregate.ead-payload-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "canonical-frame-payload-bytes",
+      "inclusiveLimitBytes": 1759292,
+      "inclusiveCountRange": null,
+      "proofMode": "enclosing-reconstructed",
+      "prerequisiteStages": [
+        "t0-through-t12-cap-selection",
+        "base64-length-formula",
+        "metadata-cap"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-arithmetic"
+    },
+    {
+      "capId": "cap.aggregate.ead-wire-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "transport-wire-bytes",
+      "inclusiveLimitBytes": 1759388,
+      "inclusiveCountRange": null,
+      "proofMode": "enclosing-reconstructed",
+      "prerequisiteStages": [
+        "ead-payload-maximum",
+        "transport-prefix"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-arithmetic"
+    },
+    {
+      "capId": "cap.aggregate.inbound-payload-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "canonical-frame-payload-bytes",
+      "inclusiveLimitBytes": 17312914,
+      "inclusiveCountRange": null,
+      "proofMode": "enclosing-reconstructed",
+      "prerequisiteStages": [
+        "member-partition",
+        "nonmember-partition"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate"
+    },
+    {
+      "capId": "cap.aggregate.inbound-wire-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "transport-wire-bytes",
+      "inclusiveLimitBytes": 17313442,
+      "inclusiveCountRange": null,
+      "proofMode": "enclosing-reconstructed",
+      "prerequisiteStages": [
+        "member-partition",
+        "nonmember-partition",
+        "transport-prefix"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate"
+    },
+    {
+      "capId": "cap.aggregate.member-payload-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "canonical-frame-payload-bytes",
+      "inclusiveLimitBytes": 7913509,
+      "inclusiveCountRange": null,
+      "proofMode": "enclosing-reconstructed",
+      "prerequisiteStages": [
+        "fifteen-member-direct-caps",
+        "base64-length-formula",
+        "metadata-cap"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-member-arithmetic"
+    },
+    {
+      "capId": "cap.aggregate.member-raw-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 5924184,
+      "inclusiveCountRange": null,
+      "proofMode": "enclosing-reconstructed",
+      "prerequisiteStages": [
+        "fifteen-member-direct-caps"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-member-arithmetic"
+    },
+    {
+      "capId": "cap.aggregate.member-wire-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "transport-wire-bytes",
+      "inclusiveLimitBytes": 7913629,
+      "inclusiveCountRange": null,
+      "proofMode": "enclosing-reconstructed",
+      "prerequisiteStages": [
+        "member-payload-maximum",
+        "transport-prefix"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-member-arithmetic"
+    },
+    {
+      "capId": "cap.aggregate.nonmember-payload-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "canonical-frame-payload-bytes",
+      "inclusiveLimitBytes": 9399405,
+      "inclusiveCountRange": null,
+      "proofMode": "enclosing-reconstructed",
+      "prerequisiteStages": [
+        "fifty-one-nonmember-frame-caps",
+        "base64-length-formula",
+        "metadata-cap"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-nonmember-arithmetic"
+    },
+    {
+      "capId": "cap.aggregate.nonmember-raw-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 7012352,
+      "inclusiveCountRange": null,
+      "proofMode": "enclosing-reconstructed",
+      "prerequisiteStages": [
+        "fifty-one-nonmember-frame-caps"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-nonmember-arithmetic"
+    },
+    {
+      "capId": "cap.aggregate.nonmember-wire-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "transport-wire-bytes",
+      "inclusiveLimitBytes": 9399813,
+      "inclusiveCountRange": null,
+      "proofMode": "enclosing-reconstructed",
+      "prerequisiteStages": [
+        "nonmember-payload-maximum",
+        "transport-prefix"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-nonmember-arithmetic"
+    },
+    {
+      "capId": "cap.aggregate.refusal-wire",
+      "boundaryKind": "bytes",
+      "accountingDomain": "transport-wire-bytes",
+      "inclusiveLimitBytes": 557072,
+      "inclusiveCountRange": null,
+      "proofMode": "enclosing-reconstructed",
+      "prerequisiteStages": [
+        "outbound-challenge-cap",
+        "refused-carrier-cap",
+        "transport-prefix"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-refusal-aggregate"
+    },
+    {
+      "capId": "cap.aggregate.runtime-payload-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "canonical-frame-payload-bytes",
+      "inclusiveLimitBytes": 265065,
+      "inclusiveCountRange": null,
+      "proofMode": "enclosing-reconstructed",
+      "prerequisiteStages": [
+        "two-runtime-observations",
+        "one-hello",
+        "base64-length-formula",
+        "metadata-cap"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-runtime-partition"
+    },
+    {
+      "capId": "cap.aggregate.runtime-raw-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 196608,
+      "inclusiveCountRange": null,
+      "proofMode": "enclosing-reconstructed",
+      "prerequisiteStages": [
+        "two-runtime-observations",
+        "one-hello"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-runtime-partition"
+    },
+    {
+      "capId": "cap.aggregate.runtime-wire-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "transport-wire-bytes",
+      "inclusiveLimitBytes": 265089,
+      "inclusiveCountRange": null,
+      "proofMode": "enclosing-reconstructed",
+      "prerequisiteStages": [
+        "runtime-payload-maximum",
+        "transport-prefix"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-runtime-partition"
+    },
+    {
+      "capId": "cap.aggregate.success-payload-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "canonical-frame-payload-bytes",
+      "inclusiveLimitBytes": 17345682,
+      "inclusiveCountRange": null,
+      "proofMode": "enclosing-reconstructed",
+      "prerequisiteStages": [
+        "inbound-payload-maximum",
+        "outbound-challenge-cap"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate"
+    },
+    {
+      "capId": "cap.aggregate.success-wire-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "transport-wire-bytes",
+      "inclusiveLimitBytes": 17346218,
+      "inclusiveCountRange": null,
+      "proofMode": "enclosing-reconstructed",
+      "prerequisiteStages": [
+        "inbound-wire-maximum",
+        "outbound-challenge-wire"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate"
+    },
+    {
+      "capId": "cap.count.connection-inbound-frames",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "inclusiveLimitBytes": null,
+      "inclusiveCountRange": {
+        "minimum": 42,
+        "maximum": 66
+      },
+      "proofMode": "aggregate-or-count",
+      "prerequisiteStages": [
+        "accepted-handshake",
+        "epoch-frame-count"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-success-counts"
+    },
+    {
+      "capId": "cap.count.ead-frame-digests-in-proof",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "inclusiveLimitBytes": null,
+      "inclusiveCountRange": {
+        "minimum": 10,
+        "maximum": 10
+      },
+      "proofMode": "aggregate-or-count",
+      "prerequisiteStages": [
+        "t0-through-t9"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-7.5-executor-admission-proof"
+    },
+    {
+      "capId": "cap.count.ead-frames",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "inclusiveLimitBytes": null,
+      "inclusiveCountRange": {
+        "minimum": 12,
+        "maximum": 12
+      },
+      "proofMode": "aggregate-or-count",
+      "prerequisiteStages": [
+        "t0-t1-t2-t3-t4-t5-t6-t7-t8-t9-t11-t12"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-7.1-and-8"
+    },
+    {
+      "capId": "cap.count.epoch-frames",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "inclusiveLimitBytes": null,
+      "inclusiveCountRange": {
+        "minimum": 41,
+        "maximum": 65
+      },
+      "proofMode": "aggregate-or-count",
+      "prerequisiteStages": [
+        "manifest-members",
+        "bundle",
+        "roster",
+        "status",
+        "ead",
+        "volume",
+        "runtime",
+        "hello",
+        "branch",
+        "manifest"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-success-counts"
+    },
+    {
+      "capId": "cap.count.manifest-projections",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "inclusiveLimitBytes": null,
+      "inclusiveCountRange": {
+        "minimum": 16,
+        "maximum": 16
+      },
+      "proofMode": "aggregate-or-count",
+      "prerequisiteStages": [
+        "local-marker-projection",
+        "transmitted-members"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-4-and-8"
+    },
+    {
+      "capId": "cap.count.nonmember-frames-maximum",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "inclusiveLimitBytes": null,
+      "inclusiveCountRange": {
+        "minimum": 51,
+        "maximum": 51
+      },
+      "proofMode": "aggregate-or-count",
+      "prerequisiteStages": [
+        "maximum-roster",
+        "maximum-status",
+        "maximum-volume",
+        "fixed-ead-runtime-final"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-nonmember-maximum"
+    },
+    {
+      "capId": "cap.count.pre-marker-position-vector",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "inclusiveLimitBytes": null,
+      "inclusiveCountRange": {
+        "minimum": 7,
+        "maximum": 7
+      },
+      "proofMode": "aggregate-or-count",
+      "prerequisiteStages": [
+        "fence-through-campaign-declared"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-2.6-and-4"
+    },
+    {
+      "capId": "cap.count.roster-records",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "inclusiveLimitBytes": null,
+      "inclusiveCountRange": {
+        "minimum": 1,
+        "maximum": 4
+      },
+      "proofMode": "aggregate-or-count",
+      "prerequisiteStages": [
+        "complete-genesis-to-current-roster"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-5-and-8"
+    },
+    {
+      "capId": "cap.count.runtime-observations",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "inclusiveLimitBytes": null,
+      "inclusiveCountRange": {
+        "minimum": 2,
+        "maximum": 2
+      },
+      "proofMode": "aggregate-or-count",
+      "prerequisiteStages": [
+        "runner-observation",
+        "sidecar-observation"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-8"
+    },
+    {
+      "capId": "cap.count.status-records",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "inclusiveLimitBytes": null,
+      "inclusiveCountRange": {
+        "minimum": 6,
+        "maximum": 12
+      },
+      "proofMode": "aggregate-or-count",
+      "prerequisiteStages": [
+        "complete-enrollment-status-history"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-5-and-8"
+    },
+    {
+      "capId": "cap.count.transmitted-manifest-members",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "inclusiveLimitBytes": null,
+      "inclusiveCountRange": {
+        "minimum": 15,
+        "maximum": 15
+      },
+      "proofMode": "aggregate-or-count",
+      "prerequisiteStages": [
+        "manifest-table-rows-2-through-16"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-4-and-8"
+    },
+    {
+      "capId": "cap.count.volume-heads",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "inclusiveLimitBytes": null,
+      "inclusiveCountRange": {
+        "minimum": 1,
+        "maximum": 16
+      },
+      "proofMode": "aggregate-or-count",
+      "prerequisiteStages": [
+        "retained-proof-start-through-current"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-8"
+    },
+    {
+      "capId": "cap.ead.t0-token-request-observation",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 65536,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t0"
+    },
+    {
+      "capId": "cap.ead.t1-credentialless-attestation",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 131072,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t1"
+    },
+    {
+      "capId": "cap.ead.t11-executor-admission-proof",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 196608,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t11"
+    },
+    {
+      "capId": "cap.ead.t12-campaign-admitted",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 131072,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t12"
+    },
+    {
+      "capId": "cap.ead.t2-executor-epoch-admission",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 65536,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode",
+        "pointer-only-shape"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t2"
+    },
+    {
+      "capId": "cap.ead.t3-pre-lease-evidence",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 131072,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t3"
+    },
+    {
+      "capId": "cap.ead.t4-credential-lease-issued",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 98304,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t4"
+    },
+    {
+      "capId": "cap.ead.t5-credential-lease-consumed",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 98304,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t5"
+    },
+    {
+      "capId": "cap.ead.t6-credential-receive-released",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 98304,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t6"
+    },
+    {
+      "capId": "cap.ead.t7-secret-free-delivery-receipt",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 65536,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t7"
+    },
+    {
+      "capId": "cap.ead.t8-post-release-evidence",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 131072,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t8"
+    },
+    {
+      "capId": "cap.ead.t9-durable-decision",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 98304,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t9"
+    },
+    {
+      "capId": "cap.frame.accepted-carrier",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 131072,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "response-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-3-accepted-response"
+    },
+    {
+      "capId": "cap.frame.bootstrap-epoch-manifest",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 65536,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-8-and-10"
+    },
+    {
+      "capId": "cap.frame.bootstrap-v1-payload",
+      "boundaryKind": "bytes",
+      "accountingDomain": "canonical-frame-payload-bytes",
+      "inclusiveLimitBytes": 1048576,
+      "inclusiveCountRange": null,
+      "proofMode": "preparse-boundary",
+      "prerequisiteStages": [
+        "transport-prefix"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-v1-migration"
+    },
+    {
+      "capId": "cap.frame.bootstrap-v2-payload",
+      "boundaryKind": "bytes",
+      "accountingDomain": "canonical-frame-payload-bytes",
+      "inclusiveLimitBytes": 2097152,
+      "inclusiveCountRange": null,
+      "proofMode": "preparse-boundary",
+      "prerequisiteStages": [
+        "transport-prefix"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-v2-frame-cap"
+    },
+    {
+      "capId": "cap.frame.branch-witness",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 196608,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-8-and-10"
+    },
+    {
+      "capId": "cap.frame.enrollment-status-record",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 262144,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-8-and-10"
+    },
+    {
+      "capId": "cap.frame.pre-lock-session-hello",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 65536,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-8-and-10"
+    },
+    {
+      "capId": "cap.frame.pre-marker-authority-bundle",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 1048576,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-2.6-and-10"
+    },
+    {
+      "capId": "cap.frame.refused-carrier",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 524288,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "response-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-3-refused-response"
+    },
+    {
+      "capId": "cap.frame.roster-record",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 98304,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-8-and-10"
+    },
+    {
+      "capId": "cap.frame.runtime-observation",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 65536,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-8-and-10"
+    },
+    {
+      "capId": "cap.frame.volume-enrollment-head",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 32768,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-8-and-10"
+    },
+    {
+      "capId": "cap.inner.campaign-lifecycle",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 32768,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "canonical-bytes-decode",
+        "existing-v1-schema-validation"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-8-pre-lock-session-hello"
+    },
+    {
+      "capId": "cap.inner.campaign-promotion-intent",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 16384,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "canonical-bytes-decode",
+        "closed-schema-validation"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-2.2-and-10"
+    },
+    {
+      "capId": "cap.inner.campaign-provenance-payload",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 1048576,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "admission-base64-decode",
+        "existing-v1-schema-validation"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-campaign-provenance-decoded-payload"
+    },
+    {
+      "capId": "cap.inner.fence-record-ref",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 262144,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "canonical-bytes-decode",
+        "closed-schema-validation"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-2.4-and-10"
+    },
+    {
+      "capId": "cap.inner.host-promotion-authority",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 262144,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "canonical-bytes-decode",
+        "closed-schema-validation"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-2.2-and-10"
+    },
+    {
+      "capId": "cap.inner.host-promotion-ledger-head",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 1024,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "closed-schema-validation"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-2.2-and-10"
+    },
+    {
+      "capId": "cap.inner.host-promotion-ledger-receipt",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 4096,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "closed-schema-validation"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-2.2-and-10"
+    },
+    {
+      "capId": "cap.inner.host-promotion-provisioning-anchor",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 8192,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "descriptor-bounded-read",
+        "canonical-json-validation"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-2.2-and-10"
+    },
+    {
+      "capId": "cap.inner.long-lived-enrollment-recipe",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 65536,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "canonical-bytes-decode",
+        "closed-schema-validation"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-2.2-and-10"
+    },
+    {
+      "capId": "cap.inner.long-lived-enrollment-record",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 65536,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "canonical-bytes-decode",
+        "closed-schema-validation",
+        "recipe-cap"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-2.2-and-10"
+    },
+    {
+      "capId": "cap.inner.long-lived-enrollment-root",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 4096,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "closed-schema-validation"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-2.2-and-10"
+    },
+    {
+      "capId": "cap.inner.process-death-proof",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 65536,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "canonical-bytes-decode",
+        "closed-schema-validation"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.2-process-death-proof"
+    },
+    {
+      "capId": "cap.inner.revocation-source-report",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 65536,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "canonical-bytes-decode",
+        "closed-schema-validation"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-5-revocation-source-report"
+    },
+    {
+      "capId": "cap.inner.runner-connection-observation",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 16384,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "canonical-bytes-decode",
+        "closed-schema-validation"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-3-runner-connection-observation-v2"
+    },
+    {
+      "capId": "cap.inner.sidecar-local-observation",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 16384,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "closed-schema-validation",
+        "outbound-challenge-construction"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-3-sidecar-local-observation-v2"
+    },
+    {
+      "capId": "cap.inner.subject-replacement-request",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 32768,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "canonical-bytes-decode",
+        "closed-schema-validation"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.6-subject-replacement-request"
+    },
+    {
+      "capId": "cap.local.active-campaign-marker",
+      "boundaryKind": "bytes",
+      "accountingDomain": "raw-parser-bytes",
+      "inclusiveLimitBytes": 1048576,
+      "inclusiveCountRange": null,
+      "proofMode": "preparse-boundary",
+      "prerequisiteStages": [
+        "descriptor-bounded-read"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-1-and-4-table-row-1"
+    },
+    {
+      "capId": "cap.member.artifact-manifest",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 524288,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-8"
+    },
+    {
+      "capId": "cap.member.campaign-provenance-admission",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 1402200,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-2"
+    },
+    {
+      "capId": "cap.member.capability-manifest",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 262144,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-9"
+    },
+    {
+      "capId": "cap.member.checkout-record-set",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 262144,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-6"
+    },
+    {
+      "capId": "cap.member.host-witness-manifest",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 262144,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-12"
+    },
+    {
+      "capId": "cap.member.network-allowlist",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 524288,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-15"
+    },
+    {
+      "capId": "cap.member.network-compiler-input",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 524288,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-14"
+    },
+    {
+      "capId": "cap.member.network-forbidden",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 524288,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-16"
+    },
+    {
+      "capId": "cap.member.release-manifest",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 262144,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-3"
+    },
+    {
+      "capId": "cap.member.reviewed-broca-provenance",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 65536,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-7"
+    },
+    {
+      "capId": "cap.member.runtime-image-policy",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 262144,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-4"
+    },
+    {
+      "capId": "cap.member.scenario-catalog",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 262144,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-10"
+    },
+    {
+      "capId": "cap.member.selected-values",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 262144,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-13"
+    },
+    {
+      "capId": "cap.member.source-lock",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 262144,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-5"
+    },
+    {
+      "capId": "cap.member.workload-catalog",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 262144,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-11"
+    },
+    {
+      "capId": "cap.metadata.bootstrap-frame",
+      "boundaryKind": "bytes",
+      "accountingDomain": "metadata-bytes",
+      "inclusiveLimitBytes": 971,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "strict-frame-json",
+        "exclude-payload-base64"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-frame-metadata"
+    },
+    {
+      "capId": "cap.outbound.sidecar-challenge-generated-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "canonical-frame-payload-bytes",
+      "inclusiveLimitBytes": 24576,
+      "inclusiveCountRange": null,
+      "proofMode": "enclosing-reconstructed",
+      "prerequisiteStages": [
+        "nested-observation-cap",
+        "outer-structure-allowance"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-3-sidecar-challenge"
+    },
+    {
+      "capId": "cap.outbound.sidecar-challenge-payload",
+      "boundaryKind": "bytes",
+      "accountingDomain": "canonical-frame-payload-bytes",
+      "inclusiveLimitBytes": 32768,
+      "inclusiveCountRange": null,
+      "proofMode": "preparse-boundary",
+      "prerequisiteStages": [
+        "transport-prefix"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-3-sidecar-challenge"
+    },
+    {
+      "capId": "cap.outbound.sidecar-challenge-v1",
+      "boundaryKind": "bytes",
+      "accountingDomain": "canonical-frame-payload-bytes",
+      "inclusiveLimitBytes": 4096,
+      "inclusiveCountRange": null,
+      "proofMode": "preparse-boundary",
+      "prerequisiteStages": [
+        "transport-prefix"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-3-sidecar-challenge"
+    },
+    {
+      "capId": "cap.pre-marker.admission-signer-created-record",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 32768,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "canonical-bytes-decode",
+        "closed-schema-validation"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-prototype-table-admission-signer-created"
+    },
+    {
+      "capId": "cap.pre-marker.campaign-ca-created-record",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 32768,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "canonical-bytes-decode",
+        "closed-schema-validation"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-prototype-table-campaign-ca-created"
+    },
+    {
+      "capId": "cap.pre-marker.campaign-declared-record",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 32768,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "canonical-bytes-decode",
+        "closed-schema-validation"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-prototype-table-campaign-declared"
+    },
+    {
+      "capId": "cap.pre-marker.capability-evaluated-record",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 131072,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "canonical-bytes-decode",
+        "closed-schema-validation"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-prototype-table-capability-evaluated"
+    },
+    {
+      "capId": "cap.pre-marker.fence-acquisition-record",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 32768,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "canonical-bytes-decode",
+        "closed-schema-validation"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-prototype-table-fence-acquisition"
+    },
+    {
+      "capId": "cap.pre-marker.host-lease-acquired-record",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 32768,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "canonical-bytes-decode",
+        "closed-schema-validation"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-prototype-table-host-lease-acquired"
+    },
+    {
+      "capId": "cap.pre-marker.network-compiled-record",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 131072,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "canonical-bytes-decode",
+        "closed-schema-validation"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-prototype-table-network-compiled"
+    },
+    {
+      "capId": "cap.raw-parser.existing-v1-default",
+      "boundaryKind": "bytes",
+      "accountingDomain": "raw-parser-bytes",
+      "inclusiveLimitBytes": 1048576,
+      "inclusiveCountRange": null,
+      "proofMode": "preparse-boundary",
+      "prerequisiteStages": [
+        "enclosing-route-cap"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-10-v1-cap-retention"
+    },
+    {
+      "capId": "cap.scan.aggregate-content",
+      "boundaryKind": "bytes",
+      "accountingDomain": "content-scan-bytes",
+      "inclusiveLimitBytes": 33554432,
+      "inclusiveCountRange": null,
+      "proofMode": "aggregate-or-count",
+      "prerequisiteStages": [
+        "bounded-root-enumeration",
+        "per-root-accounting"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.3-credential-absence-scan-universe"
+    },
+    {
+      "capId": "cap.scan.per-proc-source",
+      "boundaryKind": "bytes",
+      "accountingDomain": "content-scan-bytes",
+      "inclusiveLimitBytes": 65536,
+      "inclusiveCountRange": null,
+      "proofMode": "preparse-boundary",
+      "prerequisiteStages": [
+        "descriptor-bounded-read"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.3-credential-absence-scan-universe"
+    },
+    {
+      "capId": "cap.scan.per-writable-root-content",
+      "boundaryKind": "bytes",
+      "accountingDomain": "content-scan-bytes",
+      "inclusiveLimitBytes": 8388608,
+      "inclusiveCountRange": null,
+      "proofMode": "aggregate-or-count",
+      "prerequisiteStages": [
+        "descriptor-root",
+        "beneath-no-symlink-scan"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.3-credential-absence-scan-universe"
+    },
+    {
+      "capId": "cap.scan.per-writable-root-entries",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "inclusiveLimitBytes": null,
+      "inclusiveCountRange": {
+        "minimum": 0,
+        "maximum": 65536
+      },
+      "proofMode": "aggregate-or-count",
+      "prerequisiteStages": [
+        "descriptor-root",
+        "beneath-no-symlink-scan"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.3-credential-absence-scan-universe"
+    },
+    {
+      "capId": "cap.scan.root-count",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "inclusiveLimitBytes": null,
+      "inclusiveCountRange": {
+        "minimum": 6,
+        "maximum": 64
+      },
+      "proofMode": "aggregate-or-count",
+      "prerequisiteStages": [
+        "fixed-proc-roots",
+        "writable-root-inventory",
+        "overlay-root-inventory"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.3-credential-absence-scan-universe"
+    },
+    {
+      "capId": "cap.transport-prefix",
+      "boundaryKind": "bytes",
+      "accountingDomain": "transport-wire-bytes",
+      "inclusiveLimitBytes": 8,
+      "inclusiveCountRange": null,
+      "proofMode": "preparse-boundary",
+      "prerequisiteStages": [
+        "socket-read"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#sections-3-and-10"
+    }
+  ],
+  "representativeMeasurements": {
+    "normativeMaximumProof": false,
+    "prototypeScriptSha256": "cb86b5c84cfd3101cd8e5b69820fa1eed080eb7db7d6140165c7d15a9ffd70a6",
+    "concatenatedRawCorpusSha256": "25cd2ef27b470a0db3d71583f34e56744d1a495ed6a83d834e27a6dab6b044c8",
+    "rule": "Measurements justify selected boundaries but never replace cap, cap-plus-one, enclosing-cap, count, or aggregate proof.",
+    "designCitation": "bootstrap-v2-regate.md#section-10-prototype-measurements"
+  },
+  "requiredBoundaryProofs": {
+    "byteRule": "Every inclusive byte cap requires success at cap and refusal at cap plus one.",
+    "countRule": "Every count range requires success at both endpoints and refusal at minimum minus one and maximum plus one when the arithmetic value exists.",
+    "aggregateRule": "The 24 MiB aggregate requires success at 25165824 and refusal at 25165825.",
+    "metadataRule": "Metadata requires success at 971 and refusal at 972.",
+    "frameMigrationRule": "V1 remains capped at 1048576 and rejects v2 wrappers; v2 succeeds at 2097152 and refuses at 2097153.",
+    "designCitation": "bootstrap-v2-regate.md#sections-10-and-11"
+  }
+}

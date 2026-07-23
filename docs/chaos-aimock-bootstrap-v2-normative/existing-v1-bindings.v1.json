@@ -1,0 +1,301 @@
+{
+  "schemaVersion": "chaos.bootstrap-v2-existing-v1-bindings/v1",
+  "tag": "BootstrapV2ExistingV1Bindings",
+  "primaryRowCount": 18,
+  "campaignBaseCommit": "3cd333305918da3cffb5def7e10ea9756b589f72",
+  "rowSortKey": "bindingId",
+  "rows": [
+    {
+      "bindingId": "existing-v1.active-campaign-marker",
+      "schemaId": "chaos.active-campaign-marker/v1",
+      "repositoryPath": "src/chaos/schema/active-campaign-marker.v1.schema.json",
+      "rawFileSha256": "db9a81a228fc264f06aa7bde330becbd1b45796dbe2ac6f5ccfd3306de858921",
+      "classification": "existing",
+      "allowedV2FrameKinds": [],
+      "encoding": "ExactSourceJson",
+      "capId": "cap.local.active-campaign-marker",
+      "encodedInnerRoutes": [
+        "/local/activeCampaignMarker"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-1"
+    },
+    {
+      "bindingId": "existing-v1.aimock-freshness-lease",
+      "schemaId": "chaos.aimock-freshness-lease/v1",
+      "repositoryPath": "src/chaos/schema/aimock-freshness-lease.v1.schema.json",
+      "rawFileSha256": "20dc48e71849fbc99f3cd48f1075e169c87dcf3a4946248eb26321eea46e49d9",
+      "classification": "existing",
+      "allowedV2FrameKinds": [
+        "ExecutorEpochAdmission",
+        "PreLeaseEvidence"
+      ],
+      "encoding": "CanonicalJson",
+      "capId": "cap.raw-parser.existing-v1-default",
+      "encodedInnerRoutes": [
+        "/payload/signedFrame/signedRecipe/freshness/lease",
+        "/payload/freshness/lease"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-2.6-freshness-lease-witness-v2"
+    },
+    {
+      "bindingId": "existing-v1.aimock-volume-enrollment-head",
+      "schemaId": "chaos.aimock-volume-enrollment-head/v1",
+      "repositoryPath": "src/chaos/schema/aimock-volume-enrollment-head.v1.schema.json",
+      "rawFileSha256": "8af4076797a4a6196d5942f19e2aa4632959878e070c48c3186797c80d4c651c",
+      "classification": "existing",
+      "allowedV2FrameKinds": [
+        "VolumeEnrollmentHead"
+      ],
+      "encoding": "CanonicalJson",
+      "capId": "cap.frame.volume-enrollment-head",
+      "encodedInnerRoutes": [
+        "/payload"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-8-volume-enrollment-head"
+    },
+    {
+      "bindingId": "existing-v1.artifact-manifest",
+      "schemaId": "chaos.artifact-manifest/v1",
+      "repositoryPath": "src/chaos/schema/artifact-manifest.v1.schema.json",
+      "rawFileSha256": "da595a9771683f5bdb6aff90eb995b763af4968c35952e8d908fce433402e44c",
+      "classification": "existing",
+      "allowedV2FrameKinds": [
+        "CampaignManifestMember"
+      ],
+      "encoding": "ExactSourceJson",
+      "capId": "cap.member.artifact-manifest",
+      "encodedInnerRoutes": [
+        "/payload"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-8"
+    },
+    {
+      "bindingId": "existing-v1.campaign-lifecycle",
+      "schemaId": "chaos.campaign-lifecycle/v1",
+      "repositoryPath": "src/chaos/schema/campaign-lifecycle.v1.schema.json",
+      "rawFileSha256": "4e074abcd6df94cb65783064ab632a757bd03349f9a16ed99c222f6fb2729f46",
+      "classification": "existing",
+      "allowedV2FrameKinds": [
+        "CampaignAdmitted",
+        "PreLockSessionHello",
+        "PreMarkerAuthorityBundle"
+      ],
+      "encoding": "CanonicalJson",
+      "capId": "cap.inner.campaign-lifecycle",
+      "encodedInnerRoutes": [
+        "/payload/campaignLifecycle",
+        "/payload/declaredLifecycle",
+        "/payload/signedFrame/signedRecipe/declaredLifecycle"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-7.5-campaign-lifecycle-and-section-8-pre-lock-session-hello"
+    },
+    {
+      "bindingId": "existing-v1.campaign-provenance-admission",
+      "schemaId": "chaos.campaign-provenance-admission/v1",
+      "repositoryPath": "src/chaos/schema/campaign-provenance-admission.v1.schema.json",
+      "rawFileSha256": "9b8782a96f1fcdbc5b245f9733da5361dff82eed45ef6bc1175b6e500c1e966d",
+      "classification": "existing",
+      "allowedV2FrameKinds": [
+        "CampaignManifestMember"
+      ],
+      "encoding": "ExactSourceJson",
+      "capId": "cap.member.campaign-provenance-admission",
+      "encodedInnerRoutes": [
+        "/payload"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-2"
+    },
+    {
+      "bindingId": "existing-v1.campaign-provenance-payload",
+      "schemaId": "chaos.campaign-provenance-payload/v1",
+      "repositoryPath": "src/chaos/schema/campaign-provenance-payload.v1.schema.json",
+      "rawFileSha256": "ede9b08809d245882aaaa7ee06ca7ce6d11670ad0a8964cda39c3a88e36d650f",
+      "classification": "existing",
+      "allowedV2FrameKinds": [
+        "CampaignManifestMember"
+      ],
+      "encoding": "ExactSourceJson",
+      "capId": "cap.inner.campaign-provenance-payload",
+      "encodedInnerRoutes": [
+        "/payload/payloadBase64"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-campaign-provenance-decoded-payload"
+    },
+    {
+      "bindingId": "existing-v1.capability-manifest",
+      "schemaId": "chaos.capability-manifest/v1",
+      "repositoryPath": "src/chaos/schema/capability-manifest.v1.schema.json",
+      "rawFileSha256": "a8bc731ad00d88fa93f69b040af455ff36c51ff82ddbe57d3d3017d8f1307783",
+      "classification": "existing",
+      "allowedV2FrameKinds": [
+        "CampaignManifestMember"
+      ],
+      "encoding": "ExactSourceYaml",
+      "capId": "cap.member.capability-manifest",
+      "encodedInnerRoutes": [
+        "/payload"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-9"
+    },
+    {
+      "bindingId": "existing-v1.checkout-record",
+      "schemaId": "chaos.checkout-record/v1",
+      "repositoryPath": "src/chaos/schema/checkout-record.v1.schema.json",
+      "rawFileSha256": "032df0630a85be31fb45be2f5357d6333b0c071084d47295d5fdf6a6c6d781a4",
+      "classification": "existing",
+      "allowedV2FrameKinds": [
+        "CampaignManifestMember"
+      ],
+      "encoding": "ExactSourceJson",
+      "capId": "cap.member.checkout-record-set",
+      "encodedInnerRoutes": [
+        "/payload"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-6"
+    },
+    {
+      "bindingId": "existing-v1.network-allowlist",
+      "schemaId": "chaos.network-allowlist/v1",
+      "repositoryPath": "src/chaos/schema/network-allowlist.v1.schema.json",
+      "rawFileSha256": "c213e1603263d52318f9b37f0aa1d7074658015c7d38e63f45e5b8af766883b5",
+      "classification": "existing",
+      "allowedV2FrameKinds": [
+        "CampaignManifestMember"
+      ],
+      "encoding": "ExactSourceJson",
+      "capId": "cap.member.network-allowlist",
+      "encodedInnerRoutes": [
+        "/payload"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-15"
+    },
+    {
+      "bindingId": "existing-v1.network-compiler-input",
+      "schemaId": "chaos.network-compiler-input/v1",
+      "repositoryPath": "src/chaos/schema/network-compiler-input.v1.schema.json",
+      "rawFileSha256": "0777faf50cc3186e57b4ce1dc9539a9692ea22b16314e0743a69a19fd696368a",
+      "classification": "existing",
+      "allowedV2FrameKinds": [
+        "CampaignManifestMember"
+      ],
+      "encoding": "ExactSourceJson",
+      "capId": "cap.member.network-compiler-input",
+      "encodedInnerRoutes": [
+        "/payload"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-14"
+    },
+    {
+      "bindingId": "existing-v1.network-forbidden",
+      "schemaId": "chaos.network-forbidden/v1",
+      "repositoryPath": "src/chaos/schema/network-forbidden.v1.schema.json",
+      "rawFileSha256": "427bfc4024de70f863cf79c7941c4bf01b7c0ee5bf8c557f54e7ab73b31ff78b",
+      "classification": "existing",
+      "allowedV2FrameKinds": [
+        "CampaignManifestMember"
+      ],
+      "encoding": "ExactSourceJson",
+      "capId": "cap.member.network-forbidden",
+      "encodedInnerRoutes": [
+        "/payload"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-16"
+    },
+    {
+      "bindingId": "existing-v1.release-manifest",
+      "schemaId": "chaos.release-manifest/v1",
+      "repositoryPath": "src/chaos/schema/release-manifest.v1.schema.json",
+      "rawFileSha256": "15c924550a80bf48dbf9a380b90f544e28df09baf895c0cb774e45acbfb77d75",
+      "classification": "existing",
+      "allowedV2FrameKinds": [
+        "CampaignManifestMember"
+      ],
+      "encoding": "ExactSourceJson",
+      "capId": "cap.member.release-manifest",
+      "encodedInnerRoutes": [
+        "/payload"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-3"
+    },
+    {
+      "bindingId": "existing-v1.reviewed-dependency-provenance",
+      "schemaId": "chaos.reviewed-dependency-provenance/v1",
+      "repositoryPath": "src/chaos/schema/reviewed-dependency-provenance.v1.schema.json",
+      "rawFileSha256": "4a582c76856c07da2fcc593fc340c3e5f391a0edc238f141add345c4ad38e897",
+      "classification": "existing",
+      "allowedV2FrameKinds": [
+        "CampaignManifestMember"
+      ],
+      "encoding": "CanonicalYaml",
+      "capId": "cap.member.reviewed-broca-provenance",
+      "encodedInnerRoutes": [
+        "/payload"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-7"
+    },
+    {
+      "bindingId": "existing-v1.runtime-image-policy",
+      "schemaId": "chaos.runtime-image-policy/v1",
+      "repositoryPath": "src/chaos/schema/runtime-image-policy.v1.schema.json",
+      "rawFileSha256": "f1495b55715f54aad4878ab8e32606994ebf1324a5a73a67bbf0119320b59468",
+      "classification": "existing",
+      "allowedV2FrameKinds": [
+        "CampaignManifestMember"
+      ],
+      "encoding": "ExactSourceJson",
+      "capId": "cap.member.runtime-image-policy",
+      "encodedInnerRoutes": [
+        "/payload"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-4"
+    },
+    {
+      "bindingId": "existing-v1.scenario-catalog",
+      "schemaId": "chaos.scenario-catalog/v1",
+      "repositoryPath": "src/chaos/schema/scenario-catalog.v1.schema.json",
+      "rawFileSha256": "c1f06c13694b1505ff45c7682e704652838044efee87e37cc603a31460117a6f",
+      "classification": "existing",
+      "allowedV2FrameKinds": [
+        "CampaignManifestMember"
+      ],
+      "encoding": "ExactSourceJson",
+      "capId": "cap.member.scenario-catalog",
+      "encodedInnerRoutes": [
+        "/payload"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-10"
+    },
+    {
+      "bindingId": "existing-v1.source-lock",
+      "schemaId": "chaos.source-lock/v1",
+      "repositoryPath": "src/chaos/schema/source-lock.v1.schema.json",
+      "rawFileSha256": "aa87542b3522bbeda217089deabd655b25ee5504f6afe7473ad58814c9baa817",
+      "classification": "existing",
+      "allowedV2FrameKinds": [
+        "CampaignManifestMember"
+      ],
+      "encoding": "ExactSourceJson",
+      "capId": "cap.member.source-lock",
+      "encodedInnerRoutes": [
+        "/payload"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-5"
+    },
+    {
+      "bindingId": "existing-v1.workload-catalog",
+      "schemaId": "chaos.workload-catalog/v1",
+      "repositoryPath": "src/chaos/schema/workload-catalog.v1.schema.json",
+      "rawFileSha256": "add6f4e5bfec6c48edb15be76c15a0b71fc80c06fe2a3cdac735fb5064afc42f",
+      "classification": "existing",
+      "allowedV2FrameKinds": [
+        "CampaignManifestMember"
+      ],
+      "encoding": "ExactSourceJson",
+      "capId": "cap.member.workload-catalog",
+      "encodedInnerRoutes": [
+        "/payload"
+      ],
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-11"
+    }
+  ]
+}
