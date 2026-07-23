@@ -2,13 +2,31 @@
   "schemaVersion": "chaos.bootstrap-v2-schema-definitions/v1",
   "tag": "BootstrapV2SchemaDefinitions",
   "primaryRowCount": 78,
-  "semanticValidationCount": 422,
+  "semanticValidationCount": 442,
   "semanticValidators": [
     {
-      "semanticValidationId": "artifact.bootstrap-frame.outer-dispatch-length-metadata",
+      "semanticValidationId": "artifact.argv-entry.decoded-length-no-nul",
+      "validationClass": "ArtifactLocalParity",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-179-179",
+      "normativeRule": "`byteLength:U53`; byteLength equals decoded length; decoded bytes may be empty or non-UTF8 but contain no NUL"
+    },
+    {
+      "semanticValidationId": "artifact.bootstrap-frame.closed-schema-encoding-dispatch",
       "validationClass": "ArtifactLocalParity",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-567-567",
-      "normativeRule": "Every inbound object uses `BootstrapFrameV2`; its closed schema/encoding selection comes from `frameKind`, decoded length must equal payload bytes, and metadata excluding `payloadBase64` is capped at exactly 971 bytes. The 15 transmitted member caps remain `[1,402,200; 4×262,144; 65,536; 524,288; 5×262,144; 3×524,288]`: raw 5,924,184; wrapper payload 7,913,509; wire with 15 prefixes 7,913,629. Independent discrepancy reproduction gives base64 sum 7,898,944 plus `15×971=14,565` metadata, exactly 7,913,509; the claimed 7,913,469 is 40 low because it implicitly uses only 14,525 metadata bytes and has no source/formula basis. Runtime partition reproduction counts two 64 KiB observations plus one 64 KiB hello: raw 196,608, wrapper 265,065, wire 265,089. Counting only two frames undercounts by raw/wrapper/wire 65,536/88,355/88,363; source-correct arithmetic retains all three."
+      "normativeRule": "Every inbound object uses `BootstrapFrameV2`; its closed schema/encoding selection comes from `frameKind`"
+    },
+    {
+      "semanticValidationId": "artifact.bootstrap-frame.decoded-length-equality",
+      "validationClass": "ArtifactLocalParity",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-567-567",
+      "normativeRule": "decoded length must equal payload bytes"
+    },
+    {
+      "semanticValidationId": "artifact.bootstrap-frame.metadata-cap-971",
+      "validationClass": "ArtifactLocalParity",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-567-567",
+      "normativeRule": "metadata excluding `payloadBase64` is capped at exactly 971 bytes"
     },
     {
       "semanticValidationId": "artifact.canonical-bytes.decoded-length-sha256",
@@ -383,10 +401,10 @@
       "normativeRule": "{\"accountingDomain\":\"raw-parser-bytes\",\"boundaryKind\":\"bytes\",\"capId\":\"cap.raw-parser.existing-v1-default\",\"designCitation\":\"bootstrap-v2-regate.md#section-10-v1-cap-retention\",\"inclusiveCountRange\":null,\"inclusiveLimitBytes\":1048576,\"prerequisiteStages\":[\"enclosing-route-cap\"],\"proofMode\":\"preparse-boundary\"}"
     },
     {
-      "semanticValidationId": "artifact.command-vector.decoded-length-index-order",
+      "semanticValidationId": "artifact.command-vector.count-index-order",
       "validationClass": "ArtifactLocalParity",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-180-180",
-      "normativeRule": "| `CommandVectorV2` | `argc:U53`; ordered `argv:ArgvEntryV2[]`; indices exactly `0..argc-1`; `sha256:Sha256` |"
+      "normativeRule": "`argc:U53`; ordered `argv:ArgvEntryV2[]`; indices exactly `0..argc-1`"
     },
     {
       "semanticValidationId": "artifact.descriptor.stable-identity-size-policy",
@@ -860,13 +878,19 @@
       "semanticValidationId": "artifact.digest.network-compiled-output",
       "validationClass": "ArtifactLocalParity",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md#lines-199-199",
-      "normativeRule": "`networkCompiledOutputSha256 = D(\"cortexkit-chaos-network-compiled-output-digest/v2\", fields 1..8)`. There is no inner signature; the AdmissionSigner-signed NetworkCompiled recipe binds the complete output bytes."
+      "normativeRule": "`networkCompiledOutputSha256 = D(\"cortexkit-chaos-network-compiled-output-digest/v2\", fields 1..8)`."
     },
     {
       "semanticValidationId": "artifact.digest.oci-seccomp-profile",
       "validationClass": "ArtifactLocalParity",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md#lines-241-241",
       "normativeRule": "`ociSeccompProfileSha256 = D(\"cortexkit-chaos-oci-seccomp-profile-digest/v2\", fields 1..11)`."
+    },
+    {
+      "semanticValidationId": "artifact.digest.runner-export-audit-recipe",
+      "validationClass": "ArtifactLocalParity",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md#lines-379-379",
+      "normativeRule": "`exportAuditRecipeSha256 = D(\"cortexkit-chaos-runner-export-audit-recipe-digest/v2\", fields 1..4)`."
     },
     {
       "semanticValidationId": "artifact.digest.runner-ledger-file-identity",
@@ -881,10 +905,16 @@
       "normativeRule": "| `RunnerLedgerReceiptV2.headSha256` | `cortexkit-chaos-runner-ledger-head-digest/v2` | runner receipt fields through frame digest |"
     },
     {
+      "semanticValidationId": "artifact.digest.runtime-environment-pair-vector",
+      "validationClass": "ArtifactLocalParity",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md#lines-313-313",
+      "normativeRule": "`pairsSha256 = D(\"cortexkit-chaos-aimock-runtime-environment-pair-vector/v2\", {pairCount,pairs})`."
+    },
+    {
       "semanticValidationId": "artifact.digest.runtime-environment-pairs",
       "validationClass": "ArtifactLocalParity",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md#lines-313-313",
-      "normativeRule": "Rows are strictly increasing by UTF-8 bytes of `name`; duplicate names reject. `pairsSha256 = D(\"cortexkit-chaos-aimock-runtime-environment-pair-vector/v2\", {pairCount,pairs})`. `runtimeEnvironmentPairsSha256 = D(\"cortexkit-chaos-aimock-runtime-environment-pairs-digest/v2\", fields 1..6)`."
+      "normativeRule": "`runtimeEnvironmentPairsSha256 = D(\"cortexkit-chaos-aimock-runtime-environment-pairs-digest/v2\", fields 1..6)`."
     },
     {
       "semanticValidationId": "artifact.digest.security-context",
@@ -1275,12 +1305,6 @@
       "validationClass": "ArtifactLocalParity",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-normative/existing-v1-bindings.v1.json#/rows/bindingId=existing-v1.workload-catalog",
       "normativeRule": "{\"allowedV2FrameKinds\":[\"CampaignManifestMember\"],\"bindingId\":\"existing-v1.workload-catalog\",\"capId\":\"cap.member.workload-catalog\",\"classification\":\"existing\",\"designCitation\":\"bootstrap-v2-regate.md#section-4-table-row-11\",\"encodedInnerRoutes\":[\"/payload\"],\"encoding\":\"ExactSourceJson\",\"rawFileSha256\":\"add6f4e5bfec6c48edb15be76c15a0b71fc80c06fe2a3cdac735fb5064afc42f\",\"repositoryPath\":\"src/chaos/schema/workload-catalog.v1.schema.json\",\"schemaId\":\"chaos.workload-catalog/v1\"}"
-    },
-    {
-      "semanticValidationId": "artifact.export-audit.digest-and-signature-preimage",
-      "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md#lines-379-379",
-      "normativeRule": "`exportAuditRecipeSha256 = D(\"cortexkit-chaos-runner-export-audit-recipe-digest/v2\", fields 1..4)`. `runnerSignature` signs `P(\"cortexkit-chaos-runner-export-audit/v2\", fields 1..5)` under the existing export-audit domain."
     },
     {
       "semanticValidationId": "artifact.raw-hash.canonical-bytes-alias",
@@ -1904,7 +1928,13 @@
       "semanticValidationId": "artifact.runner-durable.closed-record-dispatch",
       "validationClass": "ArtifactLocalParity",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-157-157",
-      "normativeRule": "| `RunnerDurableRecordV2` | `schemaVersion:\"chaos.runner-durable-record/v2\"`; `recordKind:\"ChallengeAccepted\"|\"ChallengeRefused\"|\"RosterGenesis\"|\"RosterRotation\"|\"RunnerEnrollment\"|\"HostWitnessEnrollment\"|\"VerifierEnrollment\"|\"TrustStatus\"|\"ExportAudit\"`; `signedRecipe:CanonicalBytesV2`; `receipt:RunnerLedgerReceiptV2`; `resultingHead:RunnerLedgerHeadV2`; `recordSha256:Sha256` |"
+      "normativeRule": "`RunnerDurableRecordV2` | `schemaVersion:\"chaos.runner-durable-record/v2\"`; `recordKind:\"ChallengeAccepted\"|\"ChallengeRefused\"|\"RosterGenesis\"|\"RosterRotation\"|\"RunnerEnrollment\"|\"HostWitnessEnrollment\"|\"VerifierEnrollment\"|\"TrustStatus\"|\"ExportAudit\"`; `signedRecipe:CanonicalBytesV2`"
+    },
+    {
+      "semanticValidationId": "artifact.runtime-environment.pair-order-uniqueness",
+      "validationClass": "ArtifactLocalParity",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md#lines-313-313",
+      "normativeRule": "Rows are strictly increasing by UTF-8 bytes of `name`; duplicate names reject."
     },
     {
       "semanticValidationId": "artifact.runtime-environment.wrapper-digest-alias",
@@ -1943,10 +1973,28 @@
       "normativeRule": "| `Rfc3339Utc` | canonical UTC `YYYY-MM-DDTHH:MM:SS[.1..9 digits]Z` |"
     },
     {
-      "semanticValidationId": "artifact.seccomp.group-order-global-uniqueness",
+      "semanticValidationId": "artifact.seccomp.group-id-subsequence",
       "validationClass": "ArtifactLocalParity",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md#lines-239-239",
-      "normativeRule": "No root field is optional or nullable. Groups have unique IDs and appear in the subsequence order `kill-process`, `errno`, `allow`. A syscall occurs in exactly one group. Unknown architectures/actions/groups, duplicates, wrong order, empty groups, argument predicates, flags, listeners, include/exclude selectors, annotations, and OCI extension fields reject."
+      "normativeRule": "Groups have unique IDs and appear in the subsequence order `kill-process`, `errno`, `allow`."
+    },
+    {
+      "semanticValidationId": "artifact.seccomp.syscall-global-uniqueness",
+      "validationClass": "ArtifactLocalParity",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md#lines-239-239",
+      "normativeRule": "A syscall occurs in exactly one group."
+    },
+    {
+      "semanticValidationId": "artifact.sidecar-challenge.nested-observation-digest-alias",
+      "validationClass": "ArtifactLocalParity",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-202-202",
+      "normativeRule": "The nested object is not digest-only; its trailing digest must equal the outer digest."
+    },
+    {
+      "semanticValidationId": "artifact.signature.runner-export-audit-preimage",
+      "validationClass": "ArtifactLocalParity",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md#lines-379-379",
+      "normativeRule": "`runnerSignature` signs `P(\"cortexkit-chaos-runner-export-audit/v2\", fields 1..5)` under the existing export-audit domain."
     },
     {
       "semanticValidationId": "artifact.signature.spki-digest-profile",
@@ -1991,10 +2039,16 @@
       "normativeRule": "`ValidityWindowV2` | `notBeforeBoottime:BoottimeNs`; `expiresAtBoottime:BoottimeNs`; numeric `notBeforeBoottime < expiresAtBoottime`"
     },
     {
-      "semanticValidationId": "artifact.vector.count-entry-domain-preimage",
+      "semanticValidationId": "artifact.vector.domain-literals",
       "validationClass": "ArtifactLocalParity",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-531-531",
-      "normativeRule": "Vector domains are individually `cortexkit-chaos-aimock-manifest-member-vector/v2`, `cortexkit-chaos-bootstrap-roster-vector/v2`, `cortexkit-chaos-bootstrap-status-vector/v2`, `cortexkit-chaos-aimock-ead-vector/v2`, `cortexkit-chaos-aimock-volume-head-vector/v2`, and `cortexkit-chaos-aimock-bootstrap-frame-vector/v2`. Manifest-member-vector preimage is projection count followed by ordered `ManifestProjectionV2` records. Every other vector preimage is count followed by ordered `VectorEntryV2` records."
+      "normativeRule": "Vector domains are individually `cortexkit-chaos-aimock-manifest-member-vector/v2`, `cortexkit-chaos-bootstrap-roster-vector/v2`, `cortexkit-chaos-bootstrap-status-vector/v2`, `cortexkit-chaos-aimock-ead-vector/v2`, `cortexkit-chaos-aimock-volume-head-vector/v2`, and `cortexkit-chaos-aimock-bootstrap-frame-vector/v2`."
+    },
+    {
+      "semanticValidationId": "artifact.vector.manifest-projection-preimage",
+      "validationClass": "ArtifactLocalParity",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-531-531",
+      "normativeRule": "Manifest-member-vector preimage is projection count followed by ordered `ManifestProjectionV2` records."
     },
     {
       "semanticValidationId": "authority.admission-action.closed-discriminator-evidence",
@@ -2021,7 +2075,7 @@
       "normativeRule": "Record-kind signature-set mapping is exact and ordered: FenceAcquisition and HostLeaseAcquired require `[Runner,HostWitness]` from the full HostPromotionAuthority; CampaignCaCreated requires `[Runner,HostWitness,CampaignCa]`, where the first two authorize promotion and the new CA signature is proof of possession; AdmissionSignerCreated requires `[CampaignCa,AdmissionSigner]`, where the new AdmissionSigner signature is proof of possession; CapabilityEvaluated, NetworkCompiled, and CampaignDeclared require `[AdmissionSigner]` from the key created at position 3. After marker promotion, structural `{ExecutorEpochAdmission,CampaignAdmitted,EnrollmentActivated,SubjectReplaced,SubjectRevoked,CampaignClosed,PolicyRotation}` require `[AdmissionSigner]`; operational `{CredentialUnsealLeaseIssued,CredentialUnsealLeaseConsumed,CredentialReceiveReleased,EadDurableDecision}` require `[ExecutorAdmissionVerifier]` with latest Active status. No key signs before its creation record. The AdmissionAuthority holding the kernel lock validates exact count, order, role, key, SPKI, algorithm, creation-position dependency, marker/roster binding, and operational signer status before append. A runner may transport an `AdmissionAuthorityRecordV2` byte-for-byte. Optional `RunnerExportAudit/v2` contains only transported-record SHA-256 plus a runner session receipt and is non-authoritative: no EAD verifier, private view, lifecycle, or signature preimage references it."
     },
     {
-      "semanticValidationId": "authority.branch-witness.status-replacement-crossjoin",
+      "semanticValidationId": "authority.branch-witness.closed-arm-authority-crossjoin",
       "validationClass": "AuthorityJoinBeforePromotion",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md#lines-356-356",
       "normativeRule": "Genesis subject status is the first Active status established by its activation record. Supersession predecessor and replacement have the same subject role and campaign; the predecessor is the exact replaced subject, the replacement is the exact new Active subject, and the signed `SubjectReplaced` action reproduces both identities/keys/enrollment IDs and current admission stream."
@@ -2036,7 +2090,7 @@
       "semanticValidationId": "authority.campaign-manifest.projection-member-intent-crossjoin",
       "validationClass": "AuthorityJoinBeforePromotion",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-239-239",
-      "normativeRule": "For each transmitted arm, `ManifestProjectionV2.sha256=BootstrapFrameV2.payloadSha256=H(exact member bytes)` and every other projection field equals the selected frame arm; the local marker projection uses the fixed local bytes and has no frame. The parsed local marker's campaignId, hostLease leaseId/hostIncarnation/rootGeneration/exclusive, releaseManifestSha256, runtimeImagePolicySha256, and exact `ActiveMarkerReleaseIdentityV1` equal CampaignPromotionIntent. The ReleaseManifest and RuntimeImagePolicy projection digests equal the intent digests, and the CampaignProvenanceAdmission decoded release identity and campaign equal the same intent. Marker-created CA/signer fields and all six exact position fields are deliberately absent from the pre-creation intent and instead cross-join the retained authority records. `CampaignManifestSet/v2` fields are `schemaVersion:\"chaos.campaign-manifest-set/v2\"`, `tag:\"CampaignManifestSet\"`, `activeMarkerDigest:Sha256`, `campaignPromotionIntentSha256:Sha256`, `campaignProvenancePayloadSha256:Sha256`, ordered `projections:ManifestProjectionV2[]`, `projectionCount:16`, `transmittedMemberCount:15`, `manifestMemberVectorSha256:Sha256`, and `campaignManifestSetSha256:Sha256`."
+      "normativeRule": "For each transmitted arm, `ManifestProjectionV2.sha256=BootstrapFrameV2.payloadSha256=H(exact member bytes)` and every other projection field equals the selected frame arm; the local marker projection uses the fixed local bytes and has no frame. The parsed local marker's campaignId, hostLease leaseId/hostIncarnation/rootGeneration/exclusive, releaseManifestSha256, runtimeImagePolicySha256, and exact `ActiveMarkerReleaseIdentityV1` equal CampaignPromotionIntent. The ReleaseManifest and RuntimeImagePolicy projection digests equal the intent digests, and the CampaignProvenanceAdmission decoded release identity and campaign equal the same intent. Marker-created CA/signer fields and all six exact position fields are deliberately absent from the pre-creation intent and instead cross-join the retained authority records."
     },
     {
       "semanticValidationId": "authority.challenge-acceptance.session-ledger-first-accept",
@@ -2121,6 +2175,24 @@
       "validationClass": "AuthorityJoinBeforePromotion",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-363-363",
       "normativeRule": "After acceptance the epoch stream sends: 15 manifest members; exactly one full PreMarkerAuthorityBundle frame; 1..4 roster records; 6..12 enrollment/status records; 12 EAD frames; 1..16 volume heads; two runtime observations; hello; one branch witness; and final `BootstrapEpochManifest/v2`. Final `BootstrapEpochManifest/v2` fields are `schemaVersion:\"chaos.bootstrap-epoch-manifest/v2\"`, `tag:\"BootstrapEpochManifest\"`, `protocolVersion:2`, `campaign:CampaignScopeV2`, `connectionAttemptId:Hex32`, `bootstrapEpochId:Hex32`, `accepted:RunnerCarrierPointerV2`, `localMarkerProjection:ManifestProjectionV2` whose source is LocalFixedMarker, `transmittedMemberCount:15`, `projectionCount:16`, `manifestMemberVectorSha256:Sha256`, `campaignManifestSetSha256:Sha256`, `preMarkerBundleFrameSha256:Sha256`, `preMarkerBundleSha256:Sha256`, `rosterRecordCount:U53`, `rosterVectorSha256:Sha256`, `currentRosterSha256:Sha256`, `statusRecordCount:U53`, `statusVectorSha256:Sha256`, `currentStatusVectorSha256:Sha256`, `eadFrameCount:12`, `eadVectorSha256:Sha256`, `executorAdmissionProofSha256:Sha256`, `campaignAdmittedRecordSha256:Sha256`, `volumeHeadCount:U53`, `volumeHeadVectorSha256:Sha256`, `currentVolumeHeadSha256:Sha256`, `runnerRuntimeObservationSha256:Sha256`, `sidecarRuntimeObservationSha256:Sha256`, `campaignLifecycleSha256:Sha256`, `preLockSessionHelloSha256:Sha256`, `branchSha256:Sha256`, `epochFrameCount:U53`, `connectionInboundFrameCount:U53` equal epoch count plus one, and `bootstrapFrameVectorSha256:Sha256` over all prior epoch frames. It contains no own digest and no future digest. Any successor frame rejects."
+    },
+    {
+      "semanticValidationId": "authority.epoch-manifest.member-cap-vector-wrapper-wire-proof",
+      "validationClass": "AuthorityJoinBeforePromotion",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-567-567",
+      "normativeRule": "The 15 transmitted member caps remain `[1,402,200; 4×262,144; 65,536; 524,288; 5×262,144; 3×524,288]`: raw 5,924,184; wrapper payload 7,913,509; wire with 15 prefixes 7,913,629. Independent discrepancy reproduction gives base64 sum 7,898,944 plus `15×971=14,565` metadata, exactly 7,913,509; the claimed 7,913,469 is 40 low because it implicitly uses only 14,525 metadata bytes and has no source/formula basis."
+    },
+    {
+      "semanticValidationId": "authority.epoch-manifest.ordered-entry-vector-preimage",
+      "validationClass": "AuthorityJoinBeforePromotion",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-531-531",
+      "normativeRule": "Every other vector preimage is count followed by ordered `VectorEntryV2` records."
+    },
+    {
+      "semanticValidationId": "authority.epoch-manifest.runtime-partition-three-frame-proof",
+      "validationClass": "AuthorityJoinBeforePromotion",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-567-567",
+      "normativeRule": "Runtime partition reproduction counts two 64 KiB observations plus one 64 KiB hello: raw 196,608, wrapper 265,065, wire 265,089. Counting only two frames undercounts by raw/wrapper/wire 65,536/88,355/88,363; source-correct arithmetic retains all three."
     },
     {
       "semanticValidationId": "authority.exclusive-host-lease.intent-subject-validity",
@@ -2249,10 +2321,34 @@
       "normativeRule": "The selected recipe object itself contains its trailing recipe digest and all mandatory signatures. Machine ordering ends `observedPriorLedgerHead,longLivedMachineEnrollmentRecipeSha256,provisionerSignature`; Runner and HostWitness ordering ends `observedPriorLedgerHead,subjectPopSha256,subjectPopSignature,longLived{Role}EnrollmentRecipeSha256,provisionerSignature`. `LongLivedEnrollmentRecordV2.recipe` carries those exact complete canonical bytes; the outer record carries no signature alias. After final recipe serialization and append/fsync, receipt `payloadSha256` and `frameSha256` hash the full final recipe bytes including both subject and provisioner signatures for subject-bearing arms, record receipt/head equal the newly assigned sequence, and `currentRecordSha256` in the root equals the complete outer record's domain digest. A root is compact—it carries only kind, current record digest, receipt, head, and anchor digest—but must cross-join the unique complete current record in HostPromotionAuthority. Before authority acceptance, all recipe roles, SPKIs, key IDs, algorithms, anchor generation/digest, ledger IDs/file identities, prior and resulting sequences/heads, and current-record pointers are checked without role substitution."
     },
     {
-      "semanticValidationId": "authority.network-output.input-artifact-native-reproduction",
+      "semanticValidationId": "authority.network-output.input-generation-member-match",
       "validationClass": "AuthorityJoinBeforePromotion",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md#lines-201-201",
-      "normativeRule": "Input digest and generation equal the exact parsed NetworkCompilerInput member. Artifact byte lengths and raw digests equal the separately transmitted exact-source NetworkAllowlist and NetworkForbidden members and their frame metadata. Native compilation from the exact input byte-reproduces both members. Parsed scenario, security profile, network class, wrong-identity probes, candidate universe, cardinalities, and generation agree across all three existing-v1 objects. No policy blob, rule map, artifact bytes, caller-selected compiler, or alternate encoding is embedded."
+      "normativeRule": "Input digest and generation equal the exact parsed NetworkCompilerInput member."
+    },
+    {
+      "semanticValidationId": "authority.network-output.native-byte-reproduction",
+      "validationClass": "AuthorityJoinBeforePromotion",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md#lines-201-201",
+      "normativeRule": "Native compilation from the exact input byte-reproduces both members."
+    },
+    {
+      "semanticValidationId": "authority.network-output.three-object-parsed-consistency",
+      "validationClass": "AuthorityJoinBeforePromotion",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md#lines-201-201",
+      "normativeRule": "Parsed scenario, security profile, network class, wrong-identity probes, candidate universe, cardinalities, and generation agree across all three existing-v1 objects."
+    },
+    {
+      "semanticValidationId": "authority.network-output.transmitted-artifact-metadata-match",
+      "validationClass": "AuthorityJoinBeforePromotion",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md#lines-201-201",
+      "normativeRule": "Artifact byte lengths and raw digests equal the separately transmitted exact-source NetworkAllowlist and NetworkForbidden members and their frame metadata."
+    },
+    {
+      "semanticValidationId": "authority.network-recipe.binds-complete-output-bytes",
+      "validationClass": "AuthorityJoinBeforePromotion",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md#lines-199-199",
+      "normativeRule": "There is no inner signature; the AdmissionSigner-signed NetworkCompiled recipe binds the complete output bytes."
     },
     {
       "semanticValidationId": "authority.pointer.unique-full-reference",
@@ -2330,7 +2426,7 @@
       "semanticValidationId": "authority.runner-durable.export-ledger-parent-ownership",
       "validationClass": "AuthorityJoinBeforePromotion",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md#lines-383-383",
-      "normativeRule": "The outer `RunnerDurableRecordV2` exclusively owns export-ledger genesis/predecessor validation, its `bootstrap-export-audit.v2.jsonl` receipt and resulting head, payload/frame hashes, record digest, and head transition. Its `recordKind` is `ExportAudit`, and its `signedRecipe.schemaId` is `chaos.runner-export-audit-recipe/v2`."
+      "normativeRule": "The outer `RunnerDurableRecordV2` exclusively owns export-ledger genesis/predecessor validation, its `bootstrap-export-audit.v2.jsonl` receipt and resulting head, payload/frame hashes, record digest, and head transition."
     },
     {
       "semanticValidationId": "authority.runner-ledger.receipt-head-fsync-chain",
@@ -2399,22 +2495,46 @@
       "normativeRule": "`subjectCgroupPath` is the normalized cgroup namespace path already carried by `ProcessIdentityV2`; it is not a filesystem path under `/sys/fs/cgroup`. `eventsPath` is formed by joining the fixed mount root, every normalized component of `subjectCgroupPath`, and one final `cgroup.events` component. The root path joins as `/sys/fs/cgroup/cgroup.events`; every non-root path joins with exactly one slash between components. Dot components, dot-dot components, empty components, alternate mount roots, and direct appending to the namespace path reject."
     },
     {
+      "semanticValidationId": "runtime.credential-scan.closed-root-scope",
+      "validationClass": "RuntimeObservationBeforeSigning",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-313-313",
+      "normativeRule": "Claims cover only closed writable roots, overlay upper/work roots, proc cmdline/environ/fd/mountinfo, argv, live environment, and recorded descriptors—never whole host, disk, or root filesystem."
+    },
+    {
+      "semanticValidationId": "runtime.credential-scan.descriptor-open-close-sequence",
+      "validationClass": "RuntimeObservationBeforeSigning",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-313-313",
+      "normativeRule": "Every scan root opens by descriptor with beneath/no-symlink resolution. Child descriptors are recorded and closed before the post-scan FD snapshot."
+    },
+    {
       "semanticValidationId": "runtime.credential-scan.public-rule-no-content-derivative",
       "validationClass": "RuntimeObservationBeforeSigning",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-103-103",
       "normativeRule": "`sortedEntryMetadataSha256` covers ordered path, file type, descriptor identity, and byte count only. Raw scanned content and every digest derived from content are forbidden in evidence. Successful findings arrays are empty because matching uses only public path/name/type/handle/syntax rules; it never compares bytes with a token, key, token digest, HMAC, or other credential derivative."
     },
     {
-      "semanticValidationId": "runtime.credentialless-attestation.environment-clear-before-scan",
-      "validationClass": "RuntimeObservationBeforeSigning",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-309-309",
-      "normativeRule": "Admitted image/Pod declarations forbid unapproved image `Env`, Pod `env`, `envFrom`, Secret volume, projected service-account-token volume, credential argv/path, and effective ServiceAccount token automount. Before T0, native code snapshots exact live OCI `environ`, byte-compares the bounded `/proc/self/environ` read, permits only `HOME`, `HOSTNAME`, `PATH`, `TERM`, `KUBERNETES_SERVICE_HOST`, `KUBERNETES_SERVICE_PORT`, and `KUBERNETES_SERVICE_PORT_HTTPS` under fixed public-value constraints, overwrites the strings, calls `clearenv`, and proves live pointer count zero. Later proc scans accept only zeroed bytes or the same public pairs; they never claim proc-file length zero."
-    },
-    {
-      "semanticValidationId": "runtime.credentialless-attestation.successful-empty-findings",
+      "semanticValidationId": "runtime.credentialless-attestation.empty-scan-findings",
       "validationClass": "RuntimeObservationBeforeSigning",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-313-313",
-      "normativeRule": "Successful T1 requires `preCredentialScanEvidence.findings:[]` and every nested result `findings:[]`. Every scan root opens by descriptor with beneath/no-symlink resolution. Child descriptors are recorded and closed before the post-scan FD snapshot. Scan results use `CredentialScanResultV2`. Claims cover only closed writable roots, overlay upper/work roots, proc cmdline/environ/fd/mountinfo, argv, live environment, and recorded descriptors—never whole host, disk, or root filesystem."
+      "normativeRule": "Successful T1 requires `preCredentialScanEvidence.findings:[]` and every nested result `findings:[]`."
+    },
+    {
+      "semanticValidationId": "runtime.credentialless-attestation.forbidden-credential-sources",
+      "validationClass": "RuntimeObservationBeforeSigning",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-309-309",
+      "normativeRule": "Admitted image/Pod declarations forbid unapproved image `Env`, Pod `env`, `envFrom`, Secret volume, projected service-account-token volume, credential argv/path, and effective ServiceAccount token automount."
+    },
+    {
+      "semanticValidationId": "runtime.credentialless-attestation.later-proc-public-pair-proof",
+      "validationClass": "RuntimeObservationBeforeSigning",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-309-309",
+      "normativeRule": "Later proc scans accept only zeroed bytes or the same public pairs; they never claim proc-file length zero."
+    },
+    {
+      "semanticValidationId": "runtime.credentialless-attestation.live-environment-clear-proof",
+      "validationClass": "RuntimeObservationBeforeSigning",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-309-309",
+      "normativeRule": "Before T0, native code snapshots exact live OCI `environ`, byte-compares the bounded `/proc/self/environ` read, permits only `HOME`, `HOSTNAME`, `PATH`, `TERM`, `KUBERNETES_SERVICE_HOST`, `KUBERNETES_SERVICE_PORT`, and `KUBERNETES_SERVICE_PORT_HTTPS` under fixed public-value constraints, overwrites the strings, calls `clearenv`, and proves live pointer count zero."
     },
     {
       "semanticValidationId": "runtime.delivery.single-post-release-secret-free",
@@ -2504,13 +2624,13 @@
       "semanticValidationId": "runtime.seccomp.observed-descriptor-source",
       "validationClass": "RuntimeObservationBeforeSigning",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md#lines-243-243",
-      "normativeRule": "`sourceProfileSha256` is only an observation of exact descriptor-read bytes. It is not a reviewed or approved policy digest. The T1 HostWitness signature binds this normalized observation only. Neither the raw digest, normalized digest, signature, `WithinCap`, nor successful schema validation is an EAD/bootstrap validity signal or policy approval."
+      "normativeRule": "`sourceProfileSha256` is only an observation of exact descriptor-read bytes."
     },
     {
-      "semanticValidationId": "runtime.sidecar-challenge.randomness-lifetime-observation",
+      "semanticValidationId": "runtime.sidecar-challenge.five-second-lifetime",
       "validationClass": "RuntimeObservationBeforeSigning",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-202-202",
-      "normativeRule": "The sole outbound application frame is 8-byte big-endian length plus canonical `chaos.aimock-sidecar-bootstrap-challenge/v2` with fields `schemaVersion:\"chaos.aimock-sidecar-bootstrap-challenge/v2\"`, `tag:\"SidecarBootstrapChallenge\"`, `protocolVersion:2`, `connectionAttemptId:Hex32`, `activeMarkerDigest:Sha256`, `sidecarLocalObservation:SidecarLocalObservationV2`, `sidecarLocalObservationSha256:Sha256`, `challengeBase64:CanonicalBase64` decoding to 32 bytes, `challengeSha256:Sha256`, `issuedAtBoottime:BoottimeNs`, and `expiresAtBoottime:BoottimeNs`. The nested object is not digest-only; its trailing digest must equal the outer digest. Lifetime is exactly five seconds. Exact generated maximum is 24,576 bytes: 16,384 nested-observation bytes plus 8,192 bytes for every outer field, escaping, and structure. Full observation carriage therefore forces a proposed v2 outbound cap of 32 KiB, leaving 8,192 bytes headroom; v1 remains 4 KiB and rejects v2."
+      "normativeRule": "Lifetime is exactly five seconds."
     },
     {
       "semanticValidationId": "runtime.sidecar-local.descriptor-peer-process-observation",
@@ -3401,7 +3521,6 @@
         "artifact.cap.cap-inner-runner-export-audit-recipe",
         "artifact.encoding.canonical-json-v2",
         "artifact.registration-contract.schema.runner-export-audit-recipe",
-        "authority.runner-durable.export-ledger-parent-ownership",
         "authority.source-policy.runner-ledger-canonical-bytes"
       ]
     },
@@ -6993,7 +7112,8 @@
         "artifact.scalar.canonical-base64",
         "artifact.scalar.decimal-u64",
         "artifact.scalar.nonempty-text-bytes",
-        "runtime.sidecar-challenge.randomness-lifetime-observation",
+        "artifact.sidecar-challenge.nested-observation-digest-alias",
+        "runtime.sidecar-challenge.five-second-lifetime",
         "runtime.sidecar-local.descriptor-peer-process-observation"
       ]
     },
@@ -9352,8 +9472,11 @@
         "artifact.digest.runner-ledger-head",
         "artifact.scalar.decimal-u64",
         "artifact.scalar.nonempty-text-bytes",
-        "artifact.vector.count-entry-domain-preimage",
+        "artifact.vector.domain-literals",
         "authority.epoch-manifest.complete-terminal-frame-vector",
+        "authority.epoch-manifest.member-cap-vector-wrapper-wire-proof",
+        "authority.epoch-manifest.ordered-entry-vector-preimage",
+        "authority.epoch-manifest.runtime-partition-three-frame-proof",
         "authority.pointer.unique-full-reference",
         "authority.runner-ledger.receipt-head-fsync-chain"
       ]
@@ -11813,7 +11936,9 @@
         }
       },
       "semanticValidationIds": [
-        "artifact.bootstrap-frame.outer-dispatch-length-metadata",
+        "artifact.bootstrap-frame.closed-schema-encoding-dispatch",
+        "artifact.bootstrap-frame.decoded-length-equality",
+        "artifact.bootstrap-frame.metadata-cap-971",
         "artifact.scalar.canonical-base64"
       ]
     },
@@ -17477,7 +17602,8 @@
       },
       "semanticValidationIds": [
         "artifact.digest.chaos-campaign-manifest-set-v2",
-        "artifact.vector.count-entry-domain-preimage",
+        "artifact.vector.domain-literals",
+        "artifact.vector.manifest-projection-preimage",
         "authority.campaign-manifest.projection-member-intent-crossjoin"
       ]
     },
@@ -23739,8 +23865,9 @@
         }
       },
       "semanticValidationIds": [
+        "artifact.argv-entry.decoded-length-no-nul",
         "artifact.canonical-bytes.decoded-length-sha256",
-        "artifact.command-vector.decoded-length-index-order",
+        "artifact.command-vector.count-index-order",
         "artifact.descriptor.stable-identity-size-policy",
         "artifact.digest.bootstrap-epoch-id",
         "artifact.digest.challenge-uniqueness-key",
@@ -23763,8 +23890,12 @@
         "artifact.signature.spki-digest-profile",
         "authority.pointer.unique-full-reference",
         "authority.runner-ledger.receipt-head-fsync-chain",
-        "runtime.credentialless-attestation.environment-clear-before-scan",
-        "runtime.credentialless-attestation.successful-empty-findings"
+        "runtime.credential-scan.closed-root-scope",
+        "runtime.credential-scan.descriptor-open-close-sequence",
+        "runtime.credentialless-attestation.empty-scan-findings",
+        "runtime.credentialless-attestation.forbidden-credential-sources",
+        "runtime.credentialless-attestation.later-proc-public-pair-proof",
+        "runtime.credentialless-attestation.live-environment-clear-proof"
       ]
     },
     {
@@ -26774,7 +26905,6 @@
         "artifact.scalar.rfc3339-utc",
         "artifact.signature.spki-digest-profile",
         "artifact.validity.nonempty-window",
-        "artifact.vector.count-entry-domain-preimage",
         "authority.admission-ledger.receipt-position-head",
         "authority.executor-proof.closed-ten-frame-vector",
         "authority.pointer.unique-full-reference",
@@ -34617,7 +34747,7 @@
         "artifact.scalar.nonempty-text-bytes",
         "artifact.signature.spki-digest-profile",
         "authority.admission-ledger.receipt-position-head",
-        "authority.branch-witness.status-replacement-crossjoin",
+        "authority.branch-witness.closed-arm-authority-crossjoin",
         "authority.pointer.unique-full-reference",
         "authority.reference.embedded-byte-digest-receipt-head-position",
         "authority.runner-ledger.receipt-head-fsync-chain"
@@ -40842,7 +40972,10 @@
       },
       "semanticValidationIds": [
         "artifact.digest.network-compiled-output",
-        "authority.network-output.input-artifact-native-reproduction"
+        "authority.network-output.input-generation-member-match",
+        "authority.network-output.native-byte-reproduction",
+        "authority.network-output.three-object-parsed-consistency",
+        "authority.network-output.transmitted-artifact-metadata-match"
       ]
     },
     {
@@ -41028,7 +41161,8 @@
         "artifact.scalar.canonical-base64",
         "artifact.scalar.decimal-u64",
         "artifact.validity.nonempty-window",
-        "authority.admission-ledger.receipt-position-head"
+        "authority.admission-ledger.receipt-position-head",
+        "authority.network-recipe.binds-complete-output-bytes"
       ]
     },
     {
@@ -41869,8 +42003,8 @@
       },
       "semanticValidationIds": [
         "artifact.digest.oci-seccomp-profile",
-        "artifact.seccomp.group-order-global-uniqueness",
-        "deferred.seccomp.pending-reviewed-policy",
+        "artifact.seccomp.group-id-subsequence",
+        "artifact.seccomp.syscall-global-uniqueness",
         "runtime.seccomp.observed-descriptor-source"
       ]
     },
@@ -42655,7 +42789,6 @@
         "artifact.scalar.nonempty-text-bytes",
         "artifact.signature.spki-digest-profile",
         "artifact.validity.nonempty-window",
-        "artifact.vector.count-entry-domain-preimage",
         "authority.admission-ledger.receipt-position-head",
         "authority.pointer.unique-full-reference",
         "authority.pre-lock-hello.complete-vector-lifecycle",
@@ -48083,6 +48216,7 @@
         "artifact.runner-durable.closed-record-dispatch",
         "artifact.scalar.canonical-base64",
         "artifact.scalar.decimal-u64",
+        "authority.runner-durable.export-ledger-parent-ownership",
         "authority.runner-ledger.receipt-head-fsync-chain"
       ]
     },
@@ -48315,15 +48449,15 @@
         }
       },
       "semanticValidationIds": [
+        "artifact.digest.runner-export-audit-recipe",
         "artifact.digest.runner-ledger-file-identity",
         "artifact.digest.runner-ledger-head",
-        "artifact.export-audit.digest-and-signature-preimage",
         "artifact.scalar.canonical-base64",
         "artifact.scalar.decimal-u64",
         "artifact.scalar.nonempty-text-bytes",
+        "artifact.signature.runner-export-audit-preimage",
         "artifact.signature.spki-digest-profile",
-        "authority.export-audit.transported-record-session-authorization",
-        "authority.runner-ledger.receipt-head-fsync-chain"
+        "authority.export-audit.transported-record-session-authorization"
       ]
     },
     {
@@ -62712,7 +62846,9 @@
         }
       },
       "semanticValidationIds": [
+        "artifact.digest.runtime-environment-pair-vector",
         "artifact.digest.runtime-environment-pairs",
+        "artifact.runtime-environment.pair-order-uniqueness",
         "runtime.environment.absence-and-live-proc-equality",
         "runtime.environment.oci-public-entry-predicate",
         "runtime.environment.pod-hostname-predicate",
