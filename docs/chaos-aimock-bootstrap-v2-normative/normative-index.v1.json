@@ -8,7 +8,7 @@
   "bunLockSha256": "32d1de799d3b385c19ecd9fabd389912c200d27b1f2656495951ded20b375523",
   "rawHashAlgorithm": "SHA-256 over exact repository file bytes",
   "semanticHashAlgorithm": "SHA-256 over RFC 8785 JSON Canonicalization Scheme bytes of the parsed JSON value",
-  "selfExclusionRule": "normative-index.v1.json, README.md, and the schema-definition and action-kind amendments are not members of appendices and are not included in this hash inventory",
+  "selfExclusionRule": "normative-index.v1.json, README.md, and the schema-definition, action-kind, and graph-quotient amendments are not members of appendices and are not included in this hash inventory",
   "appendixSortKey": "path",
   "status": "ready_for_f0_final_adjudication",
   "adjudicationStatus": "final",
@@ -18,6 +18,11 @@
       "path": "docs/chaos-aimock-bootstrap-v2-action-kind-amendment.md",
       "sourceCommit": "0016c6507bffa5df998191e9cc8b1bdf1a18f395",
       "rawFileSha256": "9ca1ac5c277fde83a59ddfb66bbe55f522f7fad81ab76b59efa520f3b8a2856a"
+    },
+    {
+      "path": "docs/chaos-aimock-bootstrap-v2-graph-quotient-amendment.md",
+      "sourceCommit": "1544eee3fed1dd88914e62a2cf03bdc3c381e85e",
+      "rawFileSha256": "f29e677627a76b433e5225bb46cf16871825dad6c6c3b0dbbe8cd2165ec9ad5c"
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-regate.md",
@@ -92,8 +97,8 @@
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json",
-      "rawFileSha256": "65d7fae313822210df2a5637f987396e2ed20ef46e7f881a78ea447c12f53f05",
-      "rfc8785SemanticSha256": "cb93578bb68fdf80ecd3a5e986631eafd861625fba444194ae44fd45f7650b64",
+      "rawFileSha256": "3f0ac8f48f8c17be840588bfb40a614658ce1a030c42d8c3744bd2b0b35ec0dd",
+      "rfc8785SemanticSha256": "4fb2059828ce50c8a8d4f4ff6aab6c7f3dded7fec34753eab068cb221e68ecef",
       "rowCount": 78,
       "rowCountBasis": "generated closed schema definition rows",
       "status": "final"

@@ -2,7 +2,7 @@
   "schemaVersion": "chaos.bootstrap-v2-schema-definitions/v1",
   "tag": "BootstrapV2SchemaDefinitions",
   "primaryRowCount": 78,
-  "semanticValidationCount": 443,
+  "semanticValidationCount": 447,
   "semanticValidators": [
     {
       "semanticValidationId": "artifact.admission-signed-frame.action-kind-equality",
@@ -411,6 +411,24 @@
       "validationClass": "ArtifactLocalParity",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-180-180",
       "normativeRule": "`argc:U53`; ordered `argv:ArgvEntryV2[]`; indices exactly `0..argc-1`"
+    },
+    {
+      "semanticValidationId": "artifact.credential-receive-released.authority-record-kind-equality",
+      "validationClass": "ArtifactLocalParity",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-333-333",
+      "normativeRule": "`authorityRecord:AdmissionAuthorityRecordV2` restricted to kind CredentialReceiveReleased"
+    },
+    {
+      "semanticValidationId": "artifact.credential-unseal-lease-consumed.authority-record-kind-equality",
+      "validationClass": "ArtifactLocalParity",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-331-331",
+      "normativeRule": "`authorityRecord:AdmissionAuthorityRecordV2` restricted to kind CredentialUnsealLeaseConsumed"
+    },
+    {
+      "semanticValidationId": "artifact.credential-unseal-lease-issued.authority-record-kind-equality",
+      "validationClass": "ArtifactLocalParity",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-329-329",
+      "normativeRule": "`authorityRecord:AdmissionAuthorityRecordV2` restricted to kind CredentialUnsealLeaseIssued"
     },
     {
       "semanticValidationId": "artifact.descriptor.stable-identity-size-policy",
@@ -1931,6 +1949,12 @@
       "normativeRule": "{\"adjudicationStatus\":\"final\",\"classification\":\"existing\",\"designCitation\":\"bootstrap-v2-regate.md#section-8-volume-enrollment-head\",\"directCapId\":\"cap.frame.volume-enrollment-head\",\"enclosingRoute\":\"/payload\",\"encodedInnerRoutes\":[],\"encoding\":\"CanonicalJson\",\"frameKind\":\"VolumeEnrollmentHead\",\"generatedFilename\":null,\"owningSlice\":\"F2\",\"registrationId\":\"schema.volume-enrollment-head-v1\",\"schemaId\":\"chaos.aimock-volume-enrollment-head/v1\",\"sourcePolicy\":\"RunnerExactBytes\",\"validationMode\":\"ExistingV1Binding\"}"
     },
     {
+      "semanticValidationId": "artifact.resolution-graph.behavioral-arm-quotient",
+      "validationClass": "ArtifactLocalParity",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-graph-quotient-amendment.md#lines-9-9",
+      "normativeRule": "`artifact.resolution-graph.behavioral-arm-quotient` SHALL construct the bootstrap-v2 source graph exclusively from the current catalog registrations, current Draft-07 schema rows, current semantic assignments, and the pinned current Markdown sources as follows: create one raw state for each non-union, schema-less, existing-v1, external, or deferred registration and one raw state for every closed arm of every generated Draft-07 root `oneOf`, except that `schema.bootstrap-frame` is the parser root and dispatch envelope whose 41 closed arms prove the dispatch mapping and are never separate source states; create the raw edge set from every exact `dispatchRoutes` row and every non-null `encodedInnerRoutes` row only in each source arm whose exact logical path and schema ID permit that row, resolve each target schema ID to its unique catalog registration, and reject an absent, duplicate, ambiguous, or null target; use generic fan-out for every permitted source arm except exactly these nine sourced incoming narrowings and no other: the five byte-for-byte `EnrollmentActivated`, `SubjectReplaced`, `SubjectRevoked`, `CampaignClosed`, and `PolicyRotation` action-kind equalities under the one parent ID `artifact.admission-signed-frame.action-kind-equality`, the Draft-07 `schema.bootstrap-challenge-refusal-recipe` `/payload/signedRecipe/priorAccepted/carrier` target restricted to the `ChallengeAccepted` `schema.runner-durable-record` arm, and the three fixed external-record mappings `schema.credential-unseal-lease-issued` to `CredentialUnsealLeaseIssued`, `schema.credential-unseal-lease-consumed` to `CredentialUnsealLeaseConsumed`, and `schema.credential-receive-released` to `CredentialReceiveReleased` `schema.admission-authority-signed-frame` arms; initialize each arm label within its own registration with terminal versus target observability and every exact incoming-narrowing selector that distinguishes that arm, never merge arms from different registrations, and never infer a selector, target, or narrowing from a name; then perform the `pm_471` behavioral partition refinement separately within each registration, initially grouping only byte-identical labels and repeatedly splitting a group until stable whenever two candidate arms have different sorted, deduplicated outgoing-edge signatures, where each signature contains the edge kind, the catalog route identity (`routeKind`, `logicalPath`, and dispatch identity), the target registration, and the target's current partition class, so two arms merge if and only if their initial labels are byte-identical and their fixed-point signature sets are byte-identical; structural no-route unions consequently collapse to one class only when both their labels and empty behavior are identical, while any label or edge difference prevents a merge; emit the quotient as the stable classes and a deduplicated edge set, prove before accepting it that every target exists, no null target exists, catalog dispatch and route resolution are bijective, the finite partition refinement reaches a fixed point, and DFS or a topological traversal finds the quotient acyclic and terminating; treat all resulting cardinalities only as post-construction guards, never as construction input: the current graph has eight graph-distinguishing registrations and 50 raw graph-relevant arms—`schema.admission-authority-signed-frame` 18 raw/18 stable classes, `schema.admission-control-action-recipe` 5/5, `schema.bootstrap-trust-status-recipe` 3/2, `schema.fence-acquisition-recipe` 2/2, `schema.host-promotion-witness` 2/2, `schema.process-death-proof` 6/2, `schema.revocation-source-report` 5/2, and `schema.runner-durable-record` 9/9—while the 41 BootstrapFrame dispatch arms and every structural root-union arm that collapses back to its registration state are excluded from the `raw graph-relevant arms` guard; the current stable quotient has 42 classes, 135 total states, 163 deduplicated edges comprising 42 dispatch and 121 inner edges, 84 catalog alternatives, and no cycle; any mutation to route activity or target, an incoming rule, or a terminal label SHALL recompute behavior and these guards rather than force a count, and no caller selector, silent no-op arm, hidden table, runtime authority, or semantic authority may alter the result; a future F2 loader SHALL independently recompute this same quotient from shipped current sources only after verifying the source pins and exact semantic quotes, without claiming authority or becoming an authority producer."
+    },
+    {
       "semanticValidationId": "artifact.runner-durable.closed-record-dispatch",
       "validationClass": "ArtifactLocalParity",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-157-157",
@@ -2966,6 +2990,7 @@
       "semanticValidationIds": [
         "artifact.encoding.canonical-json-v2",
         "artifact.registration-contract.schema.bootstrap-frame",
+        "artifact.resolution-graph.behavioral-arm-quotient",
         "artifact.source-policy.canonical-serializer-bytes"
       ]
     },
@@ -3129,6 +3154,7 @@
       "registrationId": "schema.credential-receive-released",
       "semanticValidationIds": [
         "artifact.cap.cap-ead-t6-credential-receive-released",
+        "artifact.credential-receive-released.authority-record-kind-equality",
         "artifact.dispatch.schema.credential-receive-released",
         "artifact.encoding.canonical-json-v2",
         "artifact.registration-contract.schema.credential-receive-released",
@@ -3148,6 +3174,7 @@
       "registrationId": "schema.credential-unseal-lease-consumed",
       "semanticValidationIds": [
         "artifact.cap.cap-ead-t5-credential-lease-consumed",
+        "artifact.credential-unseal-lease-consumed.authority-record-kind-equality",
         "artifact.dispatch.schema.credential-unseal-lease-consumed",
         "artifact.encoding.canonical-json-v2",
         "artifact.registration-contract.schema.credential-unseal-lease-consumed",
@@ -3167,6 +3194,7 @@
       "registrationId": "schema.credential-unseal-lease-issued",
       "semanticValidationIds": [
         "artifact.cap.cap-ead-t4-credential-lease-issued",
+        "artifact.credential-unseal-lease-issued.authority-record-kind-equality",
         "artifact.dispatch.schema.credential-unseal-lease-issued",
         "artifact.encoding.canonical-json-v2",
         "artifact.registration-contract.schema.credential-unseal-lease-issued",
