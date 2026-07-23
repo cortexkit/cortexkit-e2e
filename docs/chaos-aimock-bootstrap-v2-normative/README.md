@@ -2,17 +2,18 @@
 
 ## Authority and status
 
-These files are static normative inputs for bootstrap-v2 contract-foundation Campaign F0. They are not generator output. The index governs the five-appendix inventory, hashes, counts, and statuses. A future generator, TypeScript catalog, and native Rust catalog must reproduce every normative row and value exactly; generated language artifacts cannot redefine or repair the JSON inputs.
+These files are static normative inputs for bootstrap-v2 contract-foundation Campaign F0. They are not generator output. The index governs the five-appendix inventory, hashes, counts, and statuses. `docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md` is the normative docs-only successor that closes eight previously underdefined schema surfaces; it is not a generated-schema appendix and is excluded from the hash inventory. A future generator, TypeScript catalog, and native Rust catalog must reproduce every normative row and value exactly; generated language artifacts cannot redefine or repair the JSON inputs.
 
 The authority chain is:
 
 1. design content commit `a00428d697c093e5c8deb61fb4aa2d1dec5e4f74` in `docs/chaos-aimock-bootstrap-v2-regate.md`;
-2. implementation authorization commit `3cd333305918da3cffb5def7e10ea9756b589f72` in `docs/chaos-aimock-bootstrap-v2-implementation-authorization.md`;
-3. campaign base commit `3cd333305918da3cffb5def7e10ea9756b589f72` and the existing schema files named by `existing-v1-bindings.v1.json`;
-4. the five appendix documents inventoried by `normative-index.v1.json`;
-5. immutable SelectedValues Campaign 1 ruling `pm_01825a7a` (response to `pm_4b48ef3c`).
+2. schema-definition amendment `docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md`, authorized by rulings `pm_e654ee3a` and `pm_739fb07c`;
+3. implementation authorization commit `3cd333305918da3cffb5def7e10ea9756b589f72` in `docs/chaos-aimock-bootstrap-v2-implementation-authorization.md`;
+4. campaign base commit `3cd333305918da3cffb5def7e10ea9756b589f72` and the existing schema files named by `existing-v1-bindings.v1.json`;
+5. the five appendix documents inventoried by `normative-index.v1.json`;
+6. immutable SelectedValues ruling `pm_01825a7a` and immutable seccomp-deferment ruling `pm_739fb07c`.
 
-All five machine-readable appendix documents and every catalog registration are final for Campaign 1. The index status is `ready_for_f0_final_adjudication` with `adjudicationStatus:"final"` and `pendingRegistrationId:null`. SelectedValues chart semantics remain deferred at runtime; this deferred obligation does not make the Campaign 1 contract pending.
+All five machine-readable appendix documents and all 101 catalog registrations carry their final row status in this docs-only successor candidate. The index status remains `ready_for_f0_final_adjudication` with `adjudicationStatus:"final"` and `pendingRegistrationId:null`; this document does not claim that a later implementation gate has passed. SelectedValues chart semantics and reviewed seccomp-policy semantics remain independently deferred; neither deferred obligation makes the closed docs contract pending or grants runtime semantic authority.
 
 ## JSON rules
 
@@ -51,11 +52,11 @@ Each registration has exactly:
 - `owningSlice`;
 - `adjudicationStatus`.
 
-Each encoded-inner route has exactly `routeKind`, `logicalPath`, and `schemaId`. A `null` inner `schemaId` means the closed outer discriminator selects the inner recipe; it does not authorize a caller-provided schema selector. Registration rows sort strictly by `registrationId`. A conceptual registration key is the pair of `schemaId` or schema-less identity and `enclosingRoute`; the catalog admits no duplicate key.
+Each encoded-inner route has exactly `routeKind`, `logicalPath`, and `schemaId`. A `null` inner `schemaId` means the closed outer discriminator selects the inner recipe; it does not authorize a caller-provided schema selector. Registration rows sort strictly by `registrationId`; `primaryRowCount` is exactly 101. A conceptual registration key is the pair of `schemaId` or schema-less identity and `enclosingRoute`; the catalog admits no duplicate key. The sole successor row is `schema.runner-export-audit-recipe`: it fixes `schemaId:"chaos.runner-export-audit-recipe/v2"`, `generatedFilename:"runner-export-audit-recipe.v2.schema.json"`, `frameKind:null`, `sourcePolicy:"RunnerLedgerCanonicalBytes"`, direct cap `cap.inner.runner-export-audit-recipe`, and no encoded inner route. It is runner-ledger-local, has no allowed BootstrapFrame kind, and adds no dispatch route.
 
 `selectedValuesDecision` has exactly `registrationId`, `rulingRef`, `campaignOneContractStatus`, `validationMode`, `schemaId`, `generatedFilename`, `runtimeResultTag`, `chartValidationStatus`, `semanticAuthority`, `deferredOwner`, `futureConversionTarget`, `futureChartGoRef`, and `futureConversionRule`. Ruling `pm_01825a7a` makes the DeferredSelectedValuesChartValidation Campaign 1 contract final while preserving runtime `chartValidationStatus:"pending"` and `semanticAuthority:false`. Its `futureChartGoRef:null` proves that the ruling is not a future chart-promotion GO.
 
-The vocabularies are exhaustive. In particular, callers cannot add a frame kind, encoding, source policy, validation mode, cap ID, role, `domains` value, record kind, signer tier, or inner-route kind. Source policy controls byte provenance and retention independently from validation mode. The validation modes are exactly `GeneratedClosedSchema`, `ExistingV1Binding`, `PureNonSchemaValidator`, `ExternalCanonicalProfile`, and `DeferredSelectedValuesChartValidation`. Every `existing` or `existing-schema-proposed-artifact` row uses `ExistingV1Binding` with `generatedFilename:null`; its repository path and raw hash exist only in `existing-v1-bindings.v1.json`. Proposed schemas use `GeneratedClosedSchema`, schema-less final policies use `PureNonSchemaValidator`, external OCI and Pod profiles use `ExternalCanonicalProfile`, and SelectedValues alone uses the deferred mode.
+The vocabularies are exhaustive. In particular, callers cannot add a frame kind, encoding, source policy, validation mode, cap ID, role, `domains` value, record kind, signer tier, or inner-route kind. The successor cap vocabulary adds only `cap.inner.runner-export-audit-recipe`; dispatch routes remain exactly 41 and byte-for-byte unchanged. Source policy controls byte provenance and retention independently from validation mode. The validation modes are exactly `GeneratedClosedSchema`, `ExistingV1Binding`, `PureNonSchemaValidator`, `ExternalCanonicalProfile`, and `DeferredSelectedValuesChartValidation`. Every `existing` or `existing-schema-proposed-artifact` row uses `ExistingV1Binding` with `generatedFilename:null`; its repository path and raw hash exist only in `existing-v1-bindings.v1.json`. Proposed schemas use `GeneratedClosedSchema`, schema-less final policies use `PureNonSchemaValidator`, external OCI and Pod profiles use `ExternalCanonicalProfile`, and SelectedValues alone uses the deferred mode.
 
 ### `parity-abi.v1.json`
 
@@ -101,7 +102,7 @@ The exact top-level members are `schemaVersion`, `tag`, `primaryRowCount`, `byte
 
 Each formula row has exactly `formulaId`, `expression`, `result`, and `designCitation`. A `null` result denotes a parameterized formula rather than a missing value.
 
-Each cap/count row has exactly `capId`, `boundaryKind`, `accountingDomain`, `inclusiveLimitBytes`, `inclusiveCountRange`, `proofMode`, `prerequisiteStages`, and `designCitation`. A byte row has an integer `inclusiveLimitBytes` and a `null` count range. A count row has a `null` byte limit and an `inclusiveCountRange` containing exactly `minimum` and `maximum`. Rows sort strictly by `capId`.
+Each cap/count row has exactly `capId`, `boundaryKind`, `accountingDomain`, `inclusiveLimitBytes`, `inclusiveCountRange`, `proofMode`, `prerequisiteStages`, and `designCitation`. A byte row has an integer `inclusiveLimitBytes` and a `null` count range. A count row has a `null` byte limit and an `inclusiveCountRange` containing exactly `minimum` and `maximum`. Rows sort strictly by `capId`; `primaryRowCount` is exactly 104. The sole successor cap row is `cap.inner.runner-export-audit-recipe`, an inclusive 32,768-byte validated-direct cap after canonical-byte decoding and closed-schema validation. It widens no frame or aggregate cap.
 
 `representativeMeasurements` has exactly `normativeMaximumProof`, `prototypeScriptSha256`, `concatenatedRawCorpusSha256`, `rule`, and `designCitation`. Its `normativeMaximumProof` is `false`: representative measurements justify selected caps but are not maximum proof. `requiredBoundaryProofs` has exactly `byteRule`, `countRule`, `aggregateRule`, `metadataRule`, `frameMigrationRule`, and `designCitation`.
 
@@ -109,9 +110,19 @@ Each cap/count row has exactly `capId`, `boundaryKind`, `accountingDomain`, `inc
 
 The exact top-level members are `schemaVersion`, `tag`, `campaignBaseCommit`, `designContentCommit`, `authorizationCommit`, `cargoLockSha256`, `bunLockSha256`, `rawHashAlgorithm`, `semanticHashAlgorithm`, `selfExclusionRule`, `appendixSortKey`, `status`, `adjudicationStatus`, `pendingRegistrationId`, `deferredObligations`, and `appendices`.
 
-Each `deferredObligations` row has exactly `obligationId`, `registrationId`, `campaignOneRulingRef`, `campaignOneContractStatus`, `runtimeResultTag`, `chartValidationStatus`, `semanticAuthority`, `deferredOwner`, `futureConversionTarget`, `futureHelmChartGoRef`, and `activationRule`. It visibly binds `manifest-member.selected-values`, `SelectedValuesChartV2`, and `pm_01825a7a` while keeping future chart GO null. Each appendix row has exactly `path`, `rawFileSha256`, `rfc8785SemanticSha256`, `rowCount`, `rowCountBasis`, and `status`. Rows sort strictly by `path`; every appendix row has status `final`. `rowCount` equals the referenced appendix's `primaryRowCount` and uses the stated `rowCountBasis`.
+`deferredObligations` is a closed two-row collection sorted strictly by `(registrationId,obligationId)` with no duplicate registration or obligation ID. The SelectedValues row remains field-for-field unchanged and has exactly `obligationId`, `registrationId`, `campaignOneRulingRef`, `campaignOneContractStatus`, `runtimeResultTag`, `chartValidationStatus`, `semanticAuthority`, `deferredOwner`, `futureConversionTarget`, `futureHelmChartGoRef`, and `activationRule`. It binds `manifest-member.selected-values`, `SelectedValuesChartV2`, and `pm_01825a7a` while keeping future chart GO null.
 
-The index deliberately excludes itself, because including its own raw or semantic digest would create a fixed-point requirement. It also excludes this README because the hash inventory covers the five machine-readable normative appendices only.
+The seccomp row has exactly `obligationId`, `registrationId`, `schemaId`, `currentState`, `semanticAuthority`, `rulingRef`, `futureGoRef`, `deferredOwner`, `futureConversionTarget`, and `activationRule`. It fixes `registrationId:"schema.oci-seccomp-profile"`, `schemaId:"chaos.oci-seccomp-profile/v2"`, `currentState:"PendingReviewedSeccompPolicy"`, `semanticAuthority:false`, `rulingRef:"pm_739fb07c"`, `futureGoRef:null`, `deferredOwner:"HelmSeccompPolicyGate"`, and `futureConversionTarget:"SeccompPolicyValidated"`. Its activation rule states that `pm_739fb07c` authorizes only the deferred contract and that only the future Helm/seccomp gate may write `SeccompPolicyValidated`.
+
+Each appendix row has exactly `path`, `rawFileSha256`, `rfc8785SemanticSha256`, `rowCount`, `rowCountBasis`, and `status`. Rows sort strictly by `path`; every appendix row has status `final`. `rowCount` equals the referenced appendix's `primaryRowCount` and uses the stated `rowCountBasis`.
+
+The index deliberately excludes itself, because including its own raw or semantic digest would create a fixed-point requirement. It also excludes this README and the schema-definition amendment because the hash inventory covers the five machine-readable normative appendices only.
+
+### `chaos-aimock-bootstrap-v2-schema-definition-amendment.md`
+
+The amendment has exactly eight surface sections after its reused-scalar registry: HostWitnessManifestV2, CgroupEventsV2, ExecutorAdmittedDeclarationV2, NetworkCompiledOutputV2, OciSeccompProfileV2, RuntimeEnvironmentPairsV2, HostBootstrapBranchWitnessV2, and RunnerExportAuditRecipeV2. Each section states one classification, exact a004 citations, applicable cap, complete ordered fields and nested types, optionality/nullability, enum and array limits, digest/signature treatment, and cross-join rules. Seven surfaces are labeled `design-amendment`; HostBootstrapBranchWitnessV2 alone is labeled `design-clarification` because a004 already enumerates both branch arms and their domains.
+
+The amendment is an independent normative source for later schema synthesis, not schema output. It does not authorize `schema-definitions.v1.json`, generated `.schema.json` files, runtime integration, policy approval, or EAD/bootstrap validity. Any later schema-definition appendix must transcribe these exact closed tables and remain bijective with the then-current GeneratedClosedSchema catalog rows.
 
 ## Campaign use
 
@@ -119,10 +130,12 @@ Campaign F0 first validates `normative-index.v1.json`, including its pins, inven
 
 The index raw hashes pin review serialization. The semantic hashes permit an independent RFC 8785 comparison. Any intentional change to one of the five appendices requires recomputing both hashes and its row count before review.
 
-## Final Campaign 1 contract and deferred chart authority
+## Final docs contract and deferred semantic authority
 
 Ruling `pm_01825a7a` makes the catalog contract for `manifest-member.selected-values` final with `validationMode:"DeferredSelectedValuesChartValidation"`, `adjudicationStatus:"final"`, and no schema or generated filename. Campaign F0 applies `StrictYamlJsonDataV2`, retains exact source bytes, verifies the exact-source SHA-256, and returns `SyntaxValidatedPendingChart` with runtime `chartValidationStatus:"pending"` and `semanticAuthority:false`. The final contract deliberately does not assert chart validity or semantic authority.
 
 Ruling `pm_01825a7a` authorizes only this fail-closed runtime state. It is not a future chart-promotion ruling and specifies no promotion outcome. Conversion to `SelectedValuesChartValidated` requires a separate immutable Helm/chart design and implementation GO, a reviewed successor updating the appendices and index, recomputed raw/RFC 8785 hashes and statuses, independent approval, and activation of that whole successor. Campaign F0 must not invoke Helm, look up a runtime chart, fabricate a JSON Schema, create a third runtime state, self-promote in the parser, or treat syntax-only acceptance as semantic success.
 
-Until that future successor is active, every parity artifact and result remains `semanticAuthority:false`, `WithinCap` asserts size only, and every future `VerifiedHostBootstrapRoots` producer rejects `SyntaxValidatedPendingChart`. The appendix documents and Campaign 1 contract are final and ready for F0 final adjudication; only chart authority remains deferred to `SelectedValuesChartV2`.
+Ruling `pm_739fb07c` separately fixes `OciSeccompProfileV2.policyValidationStatus:"PendingReviewedSeccompPolicy"` and `semanticAuthority:false`. `sourceProfileSha256` is only the digest of observed descriptor-read bytes, and the T1 HostWitness signature binds only that observation. No parser, schema result, T1 signature, bootstrap result, or EAD result can claim reviewed seccomp-policy validity. There is no third current state. Conversion to `SeccompPolicyValidated` requires a separate Helm/seccomp design and implementation GO; only that future gate may write the validated state.
+
+Until the respective future successors are active, every parity artifact and result remains `semanticAuthority:false`, and `WithinCap` asserts size only. Every future `VerifiedHostBootstrapRoots` producer rejects `SyntaxValidatedPendingChart` and treats `PendingReviewedSeccompPolicy` as non-authoritative. The appendix documents and docs-only successor are final candidates; chart authority remains deferred to `SelectedValuesChartV2`, and seccomp-policy authority remains deferred to `HelmSeccompPolicyGate`.

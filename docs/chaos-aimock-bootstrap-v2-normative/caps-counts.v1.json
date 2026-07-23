@@ -1,7 +1,7 @@
 {
   "schemaVersion": "chaos.bootstrap-v2-caps-counts/v1",
   "tag": "BootstrapV2CapsCounts",
-  "primaryRowCount": 103,
+  "primaryRowCount": 104,
   "byteUnit": "octet",
   "prefixBytes": 8,
   "rowSortKey": "capId",
@@ -1009,6 +1009,19 @@
         "closed-schema-validation"
       ],
       "designCitation": "bootstrap-v2-regate.md#section-3-runner-connection-observation-v2"
+    },
+    {
+      "capId": "cap.inner.runner-export-audit-recipe",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 32768,
+      "inclusiveCountRange": null,
+      "proofMode": "validated-direct",
+      "prerequisiteStages": [
+        "canonical-bytes-decode",
+        "closed-schema-validation"
+      ],
+      "designCitation": "chaos-aimock-bootstrap-v2-schema-definition-amendment.md#section-9-runner-export-audit-recipe-v2"
     },
     {
       "capId": "cap.inner.sidecar-local-observation",

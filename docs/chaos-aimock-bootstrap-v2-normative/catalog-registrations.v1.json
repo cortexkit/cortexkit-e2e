@@ -1,7 +1,7 @@
 {
   "schemaVersion": "chaos.bootstrap-v2-catalog-registrations/v1",
   "tag": "BootstrapV2CatalogRegistrations",
-  "primaryRowCount": 100,
+  "primaryRowCount": 101,
   "campaignBaseCommit": "3cd333305918da3cffb5def7e10ea9756b589f72",
   "rowSortKey": "registrationId",
   "dispatchRouteSortKey": "dispatchKey",
@@ -223,6 +223,7 @@
       "cap.inner.process-death-proof",
       "cap.inner.revocation-source-report",
       "cap.inner.runner-connection-observation",
+      "cap.inner.runner-export-audit-recipe",
       "cap.inner.sidecar-local-observation",
       "cap.inner.subject-replacement-request",
       "cap.local.active-campaign-marker",
@@ -2751,6 +2752,22 @@
         }
       ],
       "designCitation": "bootstrap-v2-regate.md#section-2.5-runner-durable-record-v2",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "schema.runner-export-audit-recipe",
+      "schemaId": "chaos.runner-export-audit-recipe/v2",
+      "generatedFilename": "runner-export-audit-recipe.v2.schema.json",
+      "classification": "proposed",
+      "frameKind": null,
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "RunnerLedgerCanonicalBytes",
+      "validationMode": "GeneratedClosedSchema",
+      "directCapId": "cap.inner.runner-export-audit-recipe",
+      "enclosingRoute": "/payload/signedRecipe",
+      "encodedInnerRoutes": [],
+      "designCitation": "chaos-aimock-bootstrap-v2-schema-definition-amendment.md#section-9-runner-export-audit-recipe-v2",
       "owningSlice": "F1",
       "adjudicationStatus": "final"
     },

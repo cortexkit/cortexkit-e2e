@@ -8,7 +8,7 @@
   "bunLockSha256": "32d1de799d3b385c19ecd9fabd389912c200d27b1f2656495951ded20b375523",
   "rawHashAlgorithm": "SHA-256 over exact repository file bytes",
   "semanticHashAlgorithm": "SHA-256 over RFC 8785 JSON Canonicalization Scheme bytes of the parsed JSON value",
-  "selfExclusionRule": "normative-index.v1.json and README.md are not members of appendices and are not included in this hash inventory",
+  "selfExclusionRule": "normative-index.v1.json, README.md, and the schema-definition amendment are not members of appendices and are not included in this hash inventory",
   "appendixSortKey": "path",
   "status": "ready_for_f0_final_adjudication",
   "adjudicationStatus": "final",
@@ -26,22 +26,34 @@
       "futureConversionTarget": "SelectedValuesChartValidated",
       "futureHelmChartGoRef": null,
       "activationRule": "A separate immutable Helm/chart design and implementation GO plus a reviewed, rehashed, independently approved successor active as a unit is required; pm_01825a7a does not authorize conversion."
+    },
+    {
+      "obligationId": "seccomp-policy-validation",
+      "registrationId": "schema.oci-seccomp-profile",
+      "schemaId": "chaos.oci-seccomp-profile/v2",
+      "currentState": "PendingReviewedSeccompPolicy",
+      "semanticAuthority": false,
+      "rulingRef": "pm_739fb07c",
+      "futureGoRef": null,
+      "deferredOwner": "HelmSeccompPolicyGate",
+      "futureConversionTarget": "SeccompPolicyValidated",
+      "activationRule": "Ruling pm_739fb07c authorizes only the deferred PendingReviewedSeccompPolicy contract and does not authorize conversion; only the future Helm/seccomp gate may write SeccompPolicyValidated."
     }
   ],
   "appendices": [
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json",
-      "rawFileSha256": "fa7c84b21f0ba6f91d6f7c896ed558be4b076853cb528a54639cd6cf93470826",
-      "rfc8785SemanticSha256": "dd219e2f2c5d644385e2e22f39c73f869264830ff988f60eccd95f4e0fbce9c7",
-      "rowCount": 103,
+      "rawFileSha256": "e44d1deaf5e30cfd1a52e1f44d20a9d3216228b16d5a811100c78f9bee2027eb",
+      "rfc8785SemanticSha256": "33d60959d3a4571cb4c43dcb95a286413d28adbab655c38905f2ccdbab010c65",
+      "rowCount": 104,
       "rowCountBasis": "cap and count rows",
       "status": "final"
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json",
-      "rawFileSha256": "f802683b71045679ccfdcb312fdc61eb30bc538b0dcd0cf2bac8613da8a8e343",
-      "rfc8785SemanticSha256": "fb1acf8bf357e6e3876a49081ef88ee7a2f82353478dab0b98cd18d2a57bcb3b",
-      "rowCount": 100,
+      "rawFileSha256": "c2b1cfe53c4924e55e4538d3bfb301025882ed726e6d1d59ae02c3de0bc80ef9",
+      "rfc8785SemanticSha256": "e2baf3bd7e37a9a8c9de6fccf29c45dbe599c956fc83536074cb314d5cd1d3e4",
+      "rowCount": 101,
       "rowCountBasis": "catalog registration rows",
       "status": "final"
     },
