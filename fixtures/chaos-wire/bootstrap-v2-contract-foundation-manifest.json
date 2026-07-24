@@ -877,7 +877,7 @@
     },
     {
       "path": "scripts/generate-chaos-aimock-bootstrap-v2-schemas.ts",
-      "sha256": "4b5a509cc00aa4b48f2d4bf447155947f91a4c36bd420e77211a5e0161c8aee3"
+      "sha256": "00df306559f236a403045733d62a2b62e532a7668109bfddc0827233698daa51"
     },
     {
       "path": "scripts/verify-chaos-aimock-bootstrap-v2-normative-inputs.ts",
@@ -956,5 +956,5 @@
       "sha256": "add6f4e5bfec6c48edb15be76c15a0b71fc80c06fe2a3cdac735fb5064afc42f"
     }
   ],
-  "generatorInputSetSha256": "dfefe34c8f649fad23e02c923fd8c49e13dd68c9e0fcf140e2917eaf1029df2b"
+  "generatorInputSetSha256": "4962e9ab5f311bc37da49204fecaa691032c6f42cdb8b8c19ae9a41a53b6c367"
 }

@@ -1,6 +1,7 @@
+import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, readdir, realpath, rename, unlink } from "node:fs/promises";
-import { basename, dirname, isAbsolute, normalize, relative, resolve } from "node:path";
+import { type FileHandle, lstat, mkdir, open, readdir, realpath, rename, unlink } from "node:fs/promises";
+import { dirname, isAbsolute, normalize, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -65,6 +66,14 @@ const REQUIRED_STATIC_INPUT_PATHS = [
   "scripts/generate-chaos-aimock-bootstrap-v2-schemas.ts",
 ] as const;
 
+/**
+ * Recognized temporary file name shape: .<pid>-<32 lowercase hex>.tmp
+ * Matches the durable publisher form in src/chaos/durable.ts (publishDurableBytesNoReplace).
+ * The pid is a positive integer without leading zeros; the suffix is 32 hex characters
+ * from randomBytes(16). This shape is matchable by TEMPORARY_NAME_PATTERN below.
+ */
+const TEMPORARY_NAME_PATTERN = /^\.[1-9][0-9]*-[a-f0-9]{32}\.tmp$/;
+
 interface GeneratorInputRow {
   readonly path: string;
   readonly sha256: string;
@@ -125,29 +134,42 @@ function canonicalRepositoryPath(path: string): string {
   return absolute;
 }
 
-async function assertNoSymlinkComponents(path: string, allowMissing: boolean): Promise<void> {
+async function assertNoSymlinkComponents(path: string, allowMissing: boolean): Promise<{ readonly dev: bigint; readonly ino: bigint } | null> {
   canonicalRepositoryPath(path);
   const segments = path.split("/");
   let current = ROOT;
+  let finalIdentity: { readonly dev: bigint; readonly ino: bigint } | null = null;
   for (const [index, segment] of segments.entries()) {
     current = resolve(current, segment);
     let status;
     try {
-      status = await lstat(current);
+      status = await lstat(current, { bigint: true });
     } catch (error) {
-      if (allowMissing && (error as NodeJS.ErrnoException).code === "ENOENT") return;
+      if (allowMissing && (error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;
     }
     assert(!status.isSymbolicLink(), `repository path contains a symbolic-link component: ${path}`);
     if (index < segments.length - 1) assert(status.isDirectory(), `repository path parent is not a directory: ${path}`);
+    if (index === segments.length - 1) finalIdentity = { dev: status.dev, ino: status.ino };
   }
+  return finalIdentity;
 }
 
 async function readRelative(path: string): Promise<Uint8Array> {
   const absolute = canonicalRepositoryPath(path);
-  await assertNoSymlinkComponents(path, false);
+  const walkIdentity = await assertNoSymlinkComponents(path, false);
   const handle = await open(absolute, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
+    const stats = await handle.stat({ bigint: true });
+    if (stats.isFIFO()) fail(`generator input is a FIFO, not a regular file: ${path}`);
+    if (stats.isSocket()) fail(`generator input is a socket, not a regular file: ${path}`);
+    if (stats.isCharacterDevice() || stats.isBlockDevice()) fail(`generator input is a device, not a regular file: ${path}`);
+    if (stats.isDirectory()) fail(`generator input is a directory, not a regular file: ${path}`);
+    assert(stats.isFile(), `generator input is not a regular file: ${path}`);
+    assert(
+      walkIdentity !== null && stats.dev === walkIdentity.dev && stats.ino === walkIdentity.ino,
+      `generator input identity changed between component walk and open: ${path}`,
+    );
     return new Uint8Array(await handle.readFile());
   } finally {
     await handle.close();
@@ -372,6 +394,32 @@ async function expectedOutputs(documents: BootstrapV2ApprovedDocuments, inputByt
   return outputs;
 }
 
+// Filesystem trust boundary for generated outputs.
+//
+// Enforced:
+// - Every input and output path is checked for symbolic-link components before access.
+// - Every opened descriptor is fstat-verified to be a regular file; FIFOs, sockets,
+//   devices, and directories are each rejected with a specific message.
+// - The opened descriptor's dev/ino must match the pre-open lstat component walk,
+//   binding the walk to the actual opened object.
+// - Temporary files use unique unpredictable names in the .<pid>-<32-hex>.tmp shape
+//   and are published via atomic rename.
+// - The published path's dev/ino/size is verified against the temporary descriptor's
+//   fstat after rename; a redirected rename fails closed with a specific message.
+// - Parent directory containment is verified via realpath against ROOT.
+// - Recognized temporary orphans (matching the .<pid>-<32-hex>.tmp pattern) are
+//   reported as a distinct failure in --check mode and reconciled (unlinked with a
+//   directory fsync) in write mode; unrecognized unexpected entries fail closed in
+//   both modes.
+//
+// Detected but not prevented: an active same-UID process that races parent directory
+// components between the lstat component walk and the open or rename syscalls can
+// substitute a symlinked parent directory, redirecting reads or writes outside ROOT.
+// The post-open fstat identity check detects this (the substituted path yields a
+// different dev/ino) and fails closed, but the time-of-check-to-time-of-use window
+// between the walk and the syscall is not eliminated. Descriptor-relative openat and
+// renameat would fully close this window; that construction is deliberately out of
+// scope for a build-time generator.
 async function ensureSafeOutputParent(path: string): Promise<void> {
   canonicalRepositoryPath(path);
   const parentPath = dirname(path);
@@ -411,27 +459,37 @@ async function assertSafeOutputTarget(path: string): Promise<void> {
 async function atomicWriteRelative(path: string, bytes: Uint8Array): Promise<void> {
   await ensureSafeOutputParent(path);
   await assertSafeOutputTarget(path);
-  const temporaryPath = `${dirname(path)}/.${basename(path)}.bootstrap-v2.tmp`;
-  const temporaryAbsolute = canonicalRepositoryPath(temporaryPath);
+  const temporaryName = `.${process.pid}-${randomBytes(16).toString("hex")}.tmp`;
+  const temporaryRelative = `${dirname(path)}/${temporaryName}`;
+  const temporaryAbsolute = canonicalRepositoryPath(temporaryRelative);
+  const targetAbsolute = canonicalRepositoryPath(path);
+  let handle: FileHandle | undefined;
   let temporaryCreated = false;
   try {
-    const handle = await open(
+    handle = await open(
       temporaryAbsolute,
       constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
       0o600,
     );
     temporaryCreated = true;
-    try {
-      await handle.writeFile(bytes);
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
+    await handle.writeFile(bytes);
+    await handle.sync();
+    const temporaryStats = await handle.stat({ bigint: true });
+    assert(temporaryStats.isFile(), `temporary output is not a regular file: ${path}`);
+    assert(temporaryStats.size === BigInt(bytes.byteLength), `temporary output size changed before publication: ${path}`);
     await ensureSafeOutputParent(path);
     await assertSafeOutputTarget(path);
-    await rename(temporaryAbsolute, canonicalRepositoryPath(path));
+    await rename(temporaryAbsolute, targetAbsolute);
     temporaryCreated = false;
+    const publishedStats = await lstat(targetAbsolute, { bigint: true });
+    assert(
+      publishedStats.dev === temporaryStats.dev &&
+        publishedStats.ino === temporaryStats.ino &&
+        publishedStats.size === temporaryStats.size,
+      `published output identity does not match its temporary descriptor: ${path}`,
+    );
   } finally {
+    if (handle !== undefined) await handle.close();
     if (temporaryCreated) {
       try {
         await unlink(temporaryAbsolute);
@@ -484,7 +542,64 @@ async function verifyNoExtraOutputs(outputs: ReadonlyMap<string, Uint8Array>): P
   for (const path of observed) assert(expected.has(path), `unexpected generated output exists: ${path}`);
 }
 
+/**
+ * The set of directories that can hold a generator temporary file, derived from the
+ * output paths themselves. atomicWriteRelative creates its temporary in dirname(path)
+ * for each output it publishes, so the dirname of every output key is exactly the set
+ * of temporary-bearing directories. Deriving the scan set from the same output map that
+ * drives the writes keeps the two structurally bound together: a future output added to
+ * a new directory is scanned there automatically, with no hand-maintained list that can
+ * drift out of sync and leave crash-residue temporaries unscanned.
+ */
+function temporaryBearingDirectories(outputs: ReadonlyMap<string, Uint8Array>): Set<string> {
+  const directories = new Set<string>();
+  for (const path of outputs.keys()) directories.add(dirname(path));
+  return directories;
+}
+
+async function scanTemporaryOrphans(directories: Iterable<string>): Promise<string[]> {
+  const orphans: string[] = [];
+  for (const relativeDirectory of directories) {
+    const absoluteDirectory = canonicalRepositoryPath(relativeDirectory);
+    let entries: string[];
+    try {
+      entries = await readdir(absoluteDirectory);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    for (const name of entries) {
+      if (TEMPORARY_NAME_PATTERN.test(name)) orphans.push(`${relativeDirectory}/${name}`);
+    }
+  }
+  return orphans.sort();
+}
+
+async function assertNoTemporaryOrphans(outputs: ReadonlyMap<string, Uint8Array>): Promise<void> {
+  const orphans = await scanTemporaryOrphans(temporaryBearingDirectories(outputs));
+  assert(orphans.length === 0, `recognized temporary orphan present: ${orphans.join(", ")}`);
+}
+
+async function reconcileTemporaryOrphans(outputs: ReadonlyMap<string, Uint8Array>): Promise<void> {
+  const orphans = await scanTemporaryOrphans(temporaryBearingDirectories(outputs));
+  const directoriesToSync = new Set<string>();
+  for (const orphanRelative of orphans) {
+    const orphanAbsolute = canonicalRepositoryPath(orphanRelative);
+    await unlink(orphanAbsolute);
+    directoriesToSync.add(dirname(orphanAbsolute));
+  }
+  for (const directory of directoriesToSync) {
+    const dirHandle = await open(directory, constants.O_RDONLY);
+    try {
+      await dirHandle.sync();
+    } finally {
+      await dirHandle.close();
+    }
+  }
+}
+
 async function checkOutputs(outputs: ReadonlyMap<string, Uint8Array>): Promise<void> {
+  await assertNoTemporaryOrphans(outputs);
   await verifyNoExtraOutputs(outputs);
   for (const [path, expected] of outputs) {
     let actual: Uint8Array;
@@ -499,6 +614,7 @@ async function checkOutputs(outputs: ReadonlyMap<string, Uint8Array>): Promise<v
 }
 
 async function writeOutputs(outputs: ReadonlyMap<string, Uint8Array>): Promise<void> {
+  await reconcileTemporaryOrphans(outputs);
   await verifyNoExtraOutputs(outputs);
   for (const [path, bytes] of outputs) await atomicWriteRelative(path, bytes);
 }

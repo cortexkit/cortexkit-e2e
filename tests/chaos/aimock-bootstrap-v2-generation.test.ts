@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { copyFile, link, mkdir, mkdtemp, open, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -123,6 +124,10 @@ async function readBytes(path: string): Promise<Uint8Array> {
   return new Uint8Array(await Bun.file(resolve(ROOT, path)).arrayBuffer());
 }
 
+async function readBytesFrom(root: string, path: string): Promise<Uint8Array> {
+  return new Uint8Array(await Bun.file(resolve(root, path)).arrayBuffer());
+}
+
 async function readJson(path: string): Promise<JsonObject> {
   return asJsonObject(await Bun.file(resolve(ROOT, path)).json(), path);
 }
@@ -156,8 +161,8 @@ async function copyRelativeFiles(paths: readonly string[], destinationRoot: stri
   }
 }
 
-async function runCopiedGenerator(destinationRoot: string): Promise<{ readonly status: number; readonly stderr: string }> {
-  const child = Bun.spawn([process.execPath, resolve(destinationRoot, "scripts/generate-chaos-aimock-bootstrap-v2-schemas.ts")], {
+async function runCopiedGenerator(destinationRoot: string, ...args: string[]): Promise<{ readonly status: number; readonly stderr: string }> {
+  const child = Bun.spawn([process.execPath, resolve(destinationRoot, "scripts/generate-chaos-aimock-bootstrap-v2-schemas.ts"), ...args], {
     cwd: destinationRoot,
     stdout: "pipe",
     stderr: "pipe",
@@ -168,6 +173,27 @@ async function runCopiedGenerator(destinationRoot: string): Promise<{ readonly s
 
 function schemaRows(documents: BootstrapV2ApprovedDocuments): JsonObject[] {
   return array(documents.schemaDefinitions.rows, "schemaDefinitions.rows").map((row, index) => asJsonObject(row, `schema row ${index}`));
+}
+
+/**
+ * The set of directories that can hold a generator temporary file, derived independently
+ * from the committed manifest rather than from the generator's internal output map.
+ * atomicWriteRelative creates its temporary in dirname(path) for every output it
+ * publishes, so the dirname of each manifest generatedFiles row is a temporary-bearing
+ * directory. The manifest lists every generated output except itself (it cannot record
+ * its own hash before it exists), so the manifest's own directory is added explicitly.
+ * Tests seed orphans from this set and assert the generator scans precisely these
+ * directories, so a generator that scans fewer directories than it writes into fails the
+ * set-equality assertion instead of leaving crash-residue temporaries unscanned.
+ */
+async function expectedTemporaryBearingDirectories(): Promise<Set<string>> {
+  const manifest = await readJson(BOOTSTRAP_V2_MANIFEST_PATH);
+  const directories = new Set<string>();
+  for (const row of array(manifest.generatedFiles, "manifest.generatedFiles")) {
+    directories.add(dirname(string(asJsonObject(row, "generatedFiles row").path, "generatedFiles row path")));
+  }
+  directories.add(dirname(BOOTSTRAP_V2_MANIFEST_PATH));
+  return directories;
 }
 
 async function actualSchemaBytes(documents: BootstrapV2ApprovedDocuments): Promise<Map<string, Uint8Array>> {
@@ -973,5 +999,135 @@ describe("Bootstrap-v2 generator closure", () => {
     const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
     expect(status).not.toBe(0);
     expect(stderr).toContain("usage: bun scripts/generate-chaos-aimock-bootstrap-v2-schemas.ts [--check]");
+  });
+
+  test("--check reports recognized temporary orphans without mutating them", async () => {
+    const documents = await loadDocuments();
+    const temporaryRoot = await mkdtemp(join(tmpdir(), "bootstrap-v2-orphan-check-"));
+    try {
+      await copyRelativeFiles(expectedGeneratorInputPaths(documents), temporaryRoot);
+      const writeResult = await runCopiedGenerator(temporaryRoot);
+      expect(writeResult.status).toBe(0);
+
+      const orphanName = `.99999-${"a".repeat(32)}.tmp`;
+      const temporaryBearingDirectories = await expectedTemporaryBearingDirectories();
+      for (const dir of temporaryBearingDirectories) {
+        const dirPath = resolve(temporaryRoot, dir);
+        await mkdir(dirPath, { recursive: true });
+        await writeFile(resolve(dirPath, orphanName), new TextEncoder().encode("orphan"));
+      }
+
+      const checkResult = await runCopiedGenerator(temporaryRoot, "--check");
+      expect(checkResult.status).not.toBe(0);
+      expect(checkResult.stderr).toContain("recognized temporary orphan present");
+
+      // Set-equality guard: the directories the generator reported orphans in must be
+      // exactly the directories it writes into (derived independently from the manifest).
+      // Every seeded directory holds one orphan, so a generator that scanned fewer
+      // directories would report a strict subset and fail this equality.
+      const reportedLine = checkResult.stderr.match(/recognized temporary orphan present: (.*)/);
+      expect(reportedLine).not.toBeNull();
+      const reportedDirectories = new Set(reportedLine![1]!.split(", ").map((path) => dirname(path)));
+      expect([...reportedDirectories].sort()).toEqual([...temporaryBearingDirectories].sort());
+
+      for (const dir of temporaryBearingDirectories) {
+        expect(await Bun.file(resolve(temporaryRoot, dir, orphanName)).exists(), `orphan must remain in ${dir}`).toBe(true);
+      }
+    } finally {
+      await rm(temporaryRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("write mode reconciles recognized temporary orphans and regenerates byte-identical outputs", async () => {
+    const documents = await loadDocuments();
+    const temporaryRoot = await mkdtemp(join(tmpdir(), "bootstrap-v2-orphan-write-"));
+    try {
+      await copyRelativeFiles(expectedGeneratorInputPaths(documents), temporaryRoot);
+      const firstResult = await runCopiedGenerator(temporaryRoot);
+      expect(firstResult.status).toBe(0);
+
+      const outputHashesBefore = new Map<string, string>();
+      const manifestBefore = await Bun.file(resolve(temporaryRoot, BOOTSTRAP_V2_MANIFEST_PATH)).json();
+      for (const row of manifestBefore.generatedFiles) {
+        outputHashesBefore.set(row.path, sha256Hex(await readBytesFrom(temporaryRoot, row.path)));
+      }
+
+      const orphanName = `.99999-${"b".repeat(32)}.tmp`;
+      const temporaryBearingDirectories = await expectedTemporaryBearingDirectories();
+      for (const dir of temporaryBearingDirectories) {
+        await writeFile(resolve(temporaryRoot, dir, orphanName), new TextEncoder().encode("orphan"));
+      }
+
+      const secondResult = await runCopiedGenerator(temporaryRoot);
+      expect(secondResult.status).toBe(0);
+
+      // Reconciliation must reach every temporary-bearing directory: if the generator
+      // scanned fewer directories than it writes into, the orphan seeded in the skipped
+      // directory would survive and fail this per-directory check.
+      for (const dir of temporaryBearingDirectories) {
+        expect(await Bun.file(resolve(temporaryRoot, dir, orphanName)).exists(), `orphan must be reconciled in ${dir}`).toBe(false);
+      }
+
+      for (const [path, hashBefore] of outputHashesBefore) {
+        expect(sha256Hex(await readBytesFrom(temporaryRoot, path)), `output must be byte-identical: ${path}`).toBe(hashBefore);
+      }
+
+      const checkResult = await runCopiedGenerator(temporaryRoot, "--check");
+      expect(checkResult.status).toBe(0);
+    } finally {
+      await rm(temporaryRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("generator rejects a FIFO input with a regular-file reason", async () => {
+    const documents = await loadDocuments();
+    const temporaryRoot = await mkdtemp(join(tmpdir(), "bootstrap-v2-fifo-"));
+    try {
+      await copyRelativeFiles(expectedGeneratorInputPaths(documents), temporaryRoot);
+      const fifoRelative = "fixtures/chaos-wire/bootstrap-v2-canonicalization/corpus.v1.json";
+      const fifoPath = resolve(temporaryRoot, fifoRelative);
+      await rm(fifoPath);
+      const mkfifo = Bun.spawn(["mkfifo", fifoPath]);
+      expect(await mkfifo.exited).toBe(0);
+
+      // Hold the FIFO open for writing so the generator's O_RDONLY open does not block.
+      const fifoHandle = await open(fifoPath, constants.O_RDWR);
+      try {
+        const result = await runCopiedGenerator(temporaryRoot);
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain("generator input is a FIFO, not a regular file");
+      } finally {
+        await fifoHandle.close();
+      }
+    } finally {
+      await rm(temporaryRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("post-rename identity verification passes for normal writes and rename replaces the target inode", async () => {
+    const documents = await loadDocuments();
+    const temporaryRoot = await mkdtemp(join(tmpdir(), "bootstrap-v2-rename-identity-"));
+    try {
+      await copyRelativeFiles(expectedGeneratorInputPaths(documents), temporaryRoot);
+      const firstSchema = schemaRows(documents)[0]!;
+      const outputRelative = `${BOOTSTRAP_V2_SCHEMA_ROOT}/${string(firstSchema.generatedFilename, "generated filename")}`;
+      const outputPath = resolve(temporaryRoot, outputRelative);
+      await mkdir(dirname(outputPath), { recursive: true });
+      await writeFile(outputPath, new TextEncoder().encode("stale-content"));
+      const witnessPath = resolve(temporaryRoot, "witness-hard-link");
+      await link(outputPath, witnessPath);
+
+      const result = await runCopiedGenerator(temporaryRoot);
+      expect(result.status).toBe(0);
+
+      // The rename must have replaced the target inode; the hard-link witness retains the old bytes.
+      expect(new TextDecoder().decode(await readBytesFrom(temporaryRoot, outputRelative))).not.toBe("stale-content");
+      expect(new TextDecoder().decode(new Uint8Array(await Bun.file(witnessPath).arrayBuffer()))).toBe("stale-content");
+
+      const checkResult = await runCopiedGenerator(temporaryRoot, "--check");
+      expect(checkResult.status).toBe(0);
+    } finally {
+      await rm(temporaryRoot, { recursive: true, force: true });
+    }
   });
 });
