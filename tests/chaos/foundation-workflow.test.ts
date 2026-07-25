@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -191,17 +191,41 @@ test("canonical foundation gate has the exact secret-free inventory and required
   const runnerSource = readFileSync("scripts/run-chaos-foundation-bun-tests.ts", "utf8");
   expect(runnerSource).toContain('import { foundationTestInventory } from "./chaos-foundation-test-inventory.js"');
   expect(runnerSource).toContain("const FOUNDATION_TEST_COUNT = 28;");
-  expect(runnerSource).toContain('[process.execPath, "test", "--max-concurrency", "1", file]');
-  expect(runnerSource).toContain('stdin: "inherit"');
-  expect(runnerSource).toContain('stdout: "inherit"');
-  expect(runnerSource).toContain('stderr: "inherit"');
-  expect(runnerSource).toContain("env: process.env");
-  expect(runnerSource).toContain("await runFoundationTest(file)");
-  expect(runnerSource).toContain("Foundation Bun tests completed exactly ${FOUNDATION_TEST_COUNT} files.");
-  expect(runnerSource).toContain("process.argv.slice(2).length !== 0");
-  for (const forbiddenSurface of ["Promise.all", "setTimeout", "clearTimeout", "--timeout", "--retry", ".filter(", "retry", "timeout", "skip", "fallback", "sh -c"]) {
-    expect(runnerSource.toLowerCase()).not.toContain(forbiddenSurface.toLowerCase());
+  expect(runnerSource).toContain('import { runBunTestFilesInSeparateProcesses } from "./run-bun-test-files.js"');
+  expect(runnerSource).toContain('runBunTestFilesInSeparateProcesses(foundationTestInventory, "Foundation Bun test")');
+
+  // Both gates spawn one process per file through the same shared runner, so neither can
+  // regress to a single process that runs many files.
+  const sharedRunnerSource = readFileSync("scripts/run-bun-test-files.ts", "utf8");
+  expect(sharedRunnerSource).toContain('[process.execPath, "test", "--max-concurrency", "1", file]');
+  expect(sharedRunnerSource).toContain('stdin: "inherit"');
+  expect(sharedRunnerSource).toContain('stdout: "inherit"');
+  expect(sharedRunnerSource).toContain('stderr: "inherit"');
+  expect(sharedRunnerSource).toContain("env: process.env");
+  expect(sharedRunnerSource).toContain("await runOneFile(file)");
+  expect(sharedRunnerSource).not.toContain("--timeout");
+
+  // The cross-module gate discovers files rather than reading a list, so a new test cannot
+  // be omitted from it, and it must run them through the same per-file isolation.
+  expect(packageJson.scripts["test"]).toBe("bun scripts/run-cross-module-bun-tests.ts");
+  const crossModuleSource = readFileSync("scripts/run-cross-module-bun-tests.ts", "utf8");
+  expect(crossModuleSource).toContain('import { runBunTestFilesInSeparateProcesses } from "./run-bun-test-files.js"');
+  expect(crossModuleSource).toContain('runBunTestFilesInSeparateProcesses(files, "Cross-module Bun test")');
+  expect(crossModuleSource).toContain("discoverTestFiles(TEST_ROOT).sort()");
+  const discoveredCrossModuleFiles = readdirSync("tests", { recursive: true, encoding: "utf8" }).filter((entry) => entry.endsWith(".test.ts"));
+  for (const foundationFile of foundationTestInventory) {
+    expect(discoveredCrossModuleFiles).toContain(foundationFile.slice("tests/".length));
   }
+  expect(sharedRunnerSource).toContain("completed exactly ${expectedCount} files.");
+  expect(runnerSource).toContain("process.argv.slice(2).length !== 0");
+  expect(crossModuleSource).toContain("process.argv.slice(2).length !== 0");
+  // No runner may soften a failure: no retries, no timeout knobs, no skipping, no fallback.
+  for (const forbiddenSurface of ["Promise.all", "setTimeout", "clearTimeout", "--timeout", "--retry", "retry", "timeout", "skip", "fallback", "sh -c"]) {
+    for (const source of [runnerSource, sharedRunnerSource, crossModuleSource]) {
+      expect(source.toLowerCase()).not.toContain(forbiddenSurface.toLowerCase());
+    }
+  }
+  for (const source of [runnerSource, sharedRunnerSource]) expect(source).not.toContain(".filter(");
 
   const foundation = workflow(".github/workflows/chaos-foundation.yml");
   const validation = record(record(foundation.jobs, "foundation jobs").validation, "validation job");

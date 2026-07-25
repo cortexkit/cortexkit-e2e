@@ -5,3 +5,6 @@ artifacts/
 .cortexkit/
 ARCHITECTURE.md
 STRUCTURE.md
+
+# Reviewed AFT release binary acquired for local gate runs.
+aft-bin
