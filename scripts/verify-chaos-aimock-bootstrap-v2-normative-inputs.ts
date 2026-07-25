@@ -637,6 +637,21 @@ async function readJson(relativePath: string): Promise<{ readonly bytes: Uint8Ar
   return { bytes, value: object(value, relativePath) };
 }
 
+/**
+ * Reads one blob out of a commit's tree.
+ *
+ * `git show <rev>:<path>` addresses a path inside a tree, so it returns the file
+ * or fails. It never produces a changed-file list, which is what makes it safe
+ * here: the list forms of git (`git log --name-only`, `git show <sha>`) print
+ * nothing at all for a merge commit unless given `-m --first-parent`, so any
+ * enumeration built on them silently omits every merge it walks past. Reading
+ * the tree has no such blind spot. Prefer this form over a history walk
+ * whenever the question is "what are the bytes at this revision".
+ *
+ * The status check below is load-bearing rather than defensive tidiness: it is
+ * what makes a missing path fail loudly instead of returning empty output that
+ * a caller would hash as if it were content.
+ */
 async function gitShow(relativePath: string, revision: string): Promise<Uint8Array> {
   const process = Bun.spawn(["git", "show", `${revision}:${relativePath}`], { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
   const [status, stdout, stderr] = await Promise.all([process.exited, new Response(process.stdout).arrayBuffer(), new Response(process.stderr).text()]);
