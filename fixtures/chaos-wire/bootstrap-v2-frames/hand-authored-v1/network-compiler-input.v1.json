@@ -1,0 +1,167 @@
+{
+  "schemaVersion": "chaos.network-compiler-input/v1",
+  "scenarioId": "C01",
+  "securityProfile": "process-deterministic",
+  "networkClass": "aimock-only",
+  "namespace": {
+    "name": "x",
+    "uid": "x",
+    "defaultDenyIngressPolicyUid": "x",
+    "defaultDenyEgressPolicyUid": "x"
+  },
+  "installation": {
+    "denyOnlyPreflightProven": true,
+    "order": [
+      "namespace",
+      "default-denies",
+      "services",
+      "role-policies",
+      "clusterips-bound",
+      "host-firewall",
+      "harness-pods"
+    ],
+    "controllerFirewallGeneration": 1
+  },
+  "roles": {
+    "controller": {
+      "podUid": "x",
+      "podIp": "0",
+      "cgroupId": "x",
+      "selectorSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "effectExecutor": {
+      "podUid": "x",
+      "podIp": "0",
+      "cgroupId": "x",
+      "selectorSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "chaosAimock": {
+      "podUid": "x",
+      "podIp": "0",
+      "cgroupId": "x",
+      "selectorSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "stackA": {
+      "podUid": "x",
+      "podIp": "0",
+      "cgroupId": "x",
+      "selectorSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "stackB": {
+      "podUid": "x",
+      "podIp": "0",
+      "cgroupId": "x",
+      "selectorSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "denyOnlyPreflight": {
+      "podUid": "x",
+      "podIp": "0",
+      "cgroupId": "x",
+      "selectorSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "runner": {
+    "hostPrefix": "192.0.2.1/32",
+    "cgroupId": "x",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "hostWitness": {
+    "hostPrefix": "192.0.2.1/32",
+    "cgroupId": "x",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "apiServer": {
+    "hostPrefix": "192.0.2.1/32",
+    "port": 1
+  },
+  "dns": {
+    "namespaceUid": "x",
+    "serviceUid": "x",
+    "clusterIp": "0",
+    "endpointSliceUid": "x",
+    "endpointIps": [
+      "0"
+    ],
+    "selectorSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "services": {
+    "controller": {
+      "name": "x",
+      "uid": "x",
+      "clusterIp": "0",
+      "headless": false,
+      "selectorSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "endpointSliceUid": "x",
+      "endpointIps": [
+        "0"
+      ],
+      "targetPodUids": [
+        "x"
+      ],
+      "port": 1
+    },
+    "effectExecutor": {
+      "name": "x",
+      "uid": "x",
+      "clusterIp": "0",
+      "headless": false,
+      "selectorSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "endpointSliceUid": "x",
+      "endpointIps": [
+        "0"
+      ],
+      "targetPodUids": [
+        "x"
+      ],
+      "port": 1
+    },
+    "aimockControl": {
+      "name": "x",
+      "uid": "x",
+      "clusterIp": "0",
+      "headless": false,
+      "selectorSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "endpointSliceUid": "x",
+      "endpointIps": [
+        "0"
+      ],
+      "targetPodUids": [
+        "x"
+      ],
+      "port": 1
+    }
+  },
+  "providerEndpoints": [],
+  "firewall": {
+    "nodeOriginBaselineRuleId": "x",
+    "runnerExceptionsRuleId": "x",
+    "hostWitnessIngressRuleId": "x",
+    "identityMatch": "cgroup-v2"
+  },
+  "wrongCandidates": {
+    "pod": {
+      "podUid": "x",
+      "podIp": "0",
+      "cgroupId": "x",
+      "selectorSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "host": {
+      "hostPrefix": "192.0.2.1/32",
+      "cgroupId": "x",
+      "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "service": {
+      "uid": "x",
+      "clusterIp": "0"
+    },
+    "endpointSlice": {
+      "uid": "x",
+      "endpointIps": [
+        "0"
+      ]
+    },
+    "selectorSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "cgroupId": "x",
+    "staleFirewallGeneration": 0
+  }
+}

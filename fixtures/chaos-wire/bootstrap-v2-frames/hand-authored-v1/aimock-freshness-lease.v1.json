@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "chaos.aimock-freshness-lease/v1",
+  "campaignId": "campaign",
+  "headId": "head",
+  "headSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "admissionHeadSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "rootGeneration": 1,
+  "revocationEpoch": 1,
+  "witnessValidityEpoch": 1,
+  "receiver": {
+    "role": "chaos-aimock",
+    "id": "receiver",
+    "incarnation": "incarnation",
+    "keyId": "key",
+    "spkiSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "receiverBootId": "boot",
+  "leaseId": "lease",
+  "monotonicClockId": "clock",
+  "issuedAtMonotonicNs": "0",
+  "deadlineMonotonicNs": "1",
+  "maxAgeNs": "1",
+  "persistedHeadPosition": {
+    "journalId": "journal",
+    "fileIdentity": {
+      "device": "0",
+      "inode": "0"
+    },
+    "sequence": 0,
+    "startOffset": "0",
+    "endOffset": "0",
+    "framedLength": 0,
+    "frameDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "headDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}

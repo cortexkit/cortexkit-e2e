@@ -232,7 +232,8 @@
       "encodedInnerOrdinal": 0,
       "path": "/sourceFormat",
       "applicableOperations": [
-        "canonicalize"
+        "canonicalize",
+        "parse"
       ],
       "allowsObserved": false,
       "allowsLimit": false

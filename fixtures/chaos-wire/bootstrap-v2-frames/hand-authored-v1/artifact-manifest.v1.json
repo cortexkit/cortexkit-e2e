@@ -1,0 +1,56 @@
+{
+  "schemaVersion": "chaos.artifact-manifest/v1",
+  "runtimeImagePolicySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "sourceLockSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "recipeSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "platform": "linux/amd64",
+  "releaseBuildInputs": {
+    "ck-broca.sha256": {
+      "artifactId": "ck-broca",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "broca-run.sha256": {
+      "artifactId": "broca-run",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "broca-session.sha256": {
+      "artifactId": "broca-session",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  "artifacts": [
+    {
+      "id": "ck-broca",
+      "kind": "model",
+      "runtimeRelativePath": "bin/ck-broca",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size": 1,
+      "mode": 0,
+      "originUrl": "https://example.invalid/model",
+      "originSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "format": "onnx"
+    },
+    {
+      "id": "broca-run",
+      "kind": "model",
+      "runtimeRelativePath": "bin/broca-run",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size": 1,
+      "mode": 0,
+      "originUrl": "https://example.invalid/model",
+      "originSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "format": "onnx"
+    },
+    {
+      "id": "broca-session",
+      "kind": "model",
+      "runtimeRelativePath": "bin/broca-session",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size": 1,
+      "mode": 0,
+      "originUrl": "https://example.invalid/model",
+      "originSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "format": "onnx"
+    }
+  ]
+}

@@ -10,10 +10,12 @@ use std::fs;
 
 use base64::Engine;
 use chaos_wire::aimock_bootstrap_v2::{
-    BootstrapV2CanonicalizationResultForParity, BootstrapV2ParityErrorCode,
-    BootstrapV2SourceFormatForParity, canonicalize_bootstrap_v2_for_parity,
+    BootstrapV2ArtifactResultForParity, BootstrapV2CanonicalizationResultForParity,
+    BootstrapV2ParityErrorCode, BootstrapV2SourceFormatForParity,
+    canonicalize_bootstrap_v2_for_parity, parse_bootstrap_v2_artifact_for_parity,
 };
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 fn corpus_value() -> Value {
     let path = format!(
@@ -501,5 +503,262 @@ fn syntax_plus_duplicate_selects_syntax() {
         rejected_code("{\"a\":1,\"a\":}"),
         BootstrapV2ParityErrorCode::JsonSyntaxInvalid,
         "JsonSyntaxInvalid (2) must beat DuplicateJsonKey (3)"
+    );
+}
+
+#[test]
+fn deferred_yaml_dispatch_routes_resolve_then_reject_as_unavailable() {
+    let routes = [
+        ("SelectedValuesExactYaml/v2", "ExactSourceYaml"),
+        ("chaos.capability-manifest/v1", "ExactSourceYaml"),
+        ("chaos.reviewed-dependency-provenance/v1", "CanonicalYaml"),
+    ];
+    for (schema_id, encoding) in routes {
+        let frame = format!(
+            r#"{{"schemaVersion":"chaos.bootstrap-frame/v2","tag":"BootstrapFrame","frameKind":"CampaignManifestMember","schemaId":"{schema_id}","encoding":"{encoding}","payloadBase64":"e30=","decodedLength":2,"payloadSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"}}"#
+        );
+        match parse_bootstrap_v2_artifact_for_parity(frame.as_bytes()) {
+            BootstrapV2ArtifactResultForParity::Rejected {
+                error,
+                semantic_authority,
+            } => {
+                assert!(!semantic_authority, "{schema_id}: authority marker");
+                assert_eq!(
+                    error.code,
+                    BootstrapV2ParityErrorCode::SourceFormatNotImplemented,
+                    "{schema_id}: code"
+                );
+                assert_eq!(error.path, "/sourceFormat", "{schema_id}: path");
+                assert_eq!(error.observed, None, "{schema_id}: observed");
+                assert_eq!(error.limit, None, "{schema_id}: limit");
+            }
+            BootstrapV2ArtifactResultForParity::Parsed { .. } => {
+                panic!("{schema_id}: deferred route must not parse")
+            }
+        }
+    }
+}
+
+fn parser_catalog_routes() -> Vec<(String, String, String)> {
+    let path = format!(
+        "{}/aimock-bootstrap-v2-schema-catalog.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let catalog: Value = serde_json::from_str(&fs::read_to_string(path).expect("catalog readable"))
+        .expect("catalog parses");
+    catalog
+        .pointer("/catalogRegistrations/dispatchRoutes")
+        .and_then(Value::as_array)
+        .expect("dispatch routes")
+        .iter()
+        .filter_map(|route| {
+            let encoding = route.get("encoding").and_then(Value::as_str)?;
+            if encoding != "CanonicalJson" && encoding != "ExactSourceJson" {
+                return None;
+            }
+            Some((
+                route.get("frameKind").and_then(Value::as_str)?.to_string(),
+                route.get("schemaId").and_then(Value::as_str)?.to_string(),
+                encoding.to_string(),
+            ))
+        })
+        .collect()
+}
+
+fn assert_artifact_error(frame: &[u8], code: BootstrapV2ParityErrorCode, path: &str) {
+    match parse_bootstrap_v2_artifact_for_parity(frame) {
+        BootstrapV2ArtifactResultForParity::Rejected {
+            error,
+            semantic_authority,
+        } => {
+            assert!(!semantic_authority, "rejected artifact authority marker");
+            assert_eq!(error.code, code, "rejection code");
+            assert_eq!(error.path, path, "rejection path");
+        }
+        BootstrapV2ArtifactResultForParity::Parsed { .. } => panic!("expected parser rejection"),
+    }
+}
+
+#[test]
+fn every_reachable_json_route_reaches_its_resolved_schema() {
+    let routes = parser_catalog_routes();
+    assert_eq!(routes.len(), 38, "reachable JSON route count");
+    let digest = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+    for (frame_kind, schema_id, encoding) in routes {
+        // `{}` has a valid base64 envelope and digest. The selected schema, rather
+        // than a prior frame or source guard, must produce this rejection.
+        let frame = format!(
+            r#"{{"schemaVersion":"chaos.bootstrap-frame/v2","tag":"BootstrapFrame","frameKind":"{frame_kind}","schemaId":"{schema_id}","encoding":"{encoding}","payloadBase64":"e30=","decodedLength":2,"payloadSha256":"{digest}"}}"#
+        );
+        assert_artifact_error(
+            frame.as_bytes(),
+            BootstrapV2ParityErrorCode::SchemaClosedShapeViolation,
+            "/payload",
+        );
+    }
+}
+
+#[test]
+fn base64_and_digest_fail_before_the_resolved_schema() {
+    let route = parser_catalog_routes()
+        .into_iter()
+        .find(|(_, _, encoding)| encoding == "ExactSourceJson")
+        .expect("exact-source route");
+    let invalid_base64 = format!(
+        r#"{{"schemaVersion":"chaos.bootstrap-frame/v2","tag":"BootstrapFrame","frameKind":"{}","schemaId":"{}","encoding":"{}","payloadBase64":"e30","decodedLength":2,"payloadSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"}}"#,
+        route.0, route.1, route.2
+    );
+    assert_artifact_error(
+        invalid_base64.as_bytes(),
+        BootstrapV2ParityErrorCode::Base64SyntaxInvalid,
+        "/payloadBase64",
+    );
+
+    let digest_before_source = format!(
+        r#"{{"schemaVersion":"chaos.bootstrap-frame/v2","tag":"BootstrapFrame","frameKind":"{}","schemaId":"{}","encoding":"{}","payloadBase64":"ew==","decodedLength":1,"payloadSha256":"0000000000000000000000000000000000000000000000000000000000000000"}}"#,
+        route.0, route.1, route.2
+    );
+    assert_artifact_error(
+        digest_before_source.as_bytes(),
+        BootstrapV2ParityErrorCode::DigestMismatch,
+        "/payloadSha256",
+    );
+}
+
+fn test_sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+fn campaign_provenance_payload_json() -> String {
+    let hash = "0".repeat(64);
+    let mut value = serde_json::Map::new();
+    value.insert(
+        "schemaVersion".to_string(),
+        Value::String("chaos.campaign-provenance-payload/v1".to_string()),
+    );
+    value.insert(
+        "campaignId".to_string(),
+        Value::String("campaign".to_string()),
+    );
+    for name in [
+        "githubReleaseEvidenceSha256",
+        "archiveSha256",
+        "extractionIndexSha256",
+        "releaseManifestSha256",
+        "runtimeImagePolicySha256",
+        "sourceLockSha256",
+        "checkoutRecordSha256",
+        "brocaProvenanceSha256",
+        "artifactManifestSha256",
+        "chartSha256",
+        "valuesSha256",
+        "capabilitySha256",
+        "scenarioSha256",
+        "workloadSha256",
+        "hostWitnessBundleSha256",
+        "networkCompilerInputSha256",
+        "networkAllowlistSha256",
+        "networkForbiddenSha256",
+        "campaignCaSpkiSha256",
+        "admissionSignerSpkiSha256",
+    ] {
+        value.insert(name.to_string(), Value::String(hash.clone()));
+    }
+    value.insert(
+        "runtimeImageManifestDigest".to_string(),
+        Value::String(format!("sha256:{hash}")),
+    );
+    value.insert(
+        "pauseImageManifestDigest".to_string(),
+        Value::String(format!("sha256:{hash}")),
+    );
+    serde_json::to_string(&Value::Object(value)).expect("payload serializes")
+}
+
+fn campaign_provenance_frame(inner_source: &str) -> Vec<u8> {
+    let hash = "0".repeat(64);
+    let mut parent = serde_json::Map::new();
+    parent.insert(
+        "schemaVersion".to_string(),
+        Value::String("chaos.campaign-provenance-admission/v1".to_string()),
+    );
+    parent.insert(
+        "payloadBase64".to_string(),
+        Value::String(base64::engine::general_purpose::STANDARD.encode(inner_source)),
+    );
+    parent.insert("payloadSha256".to_string(), Value::String(hash.clone()));
+    parent.insert(
+        "admissionSignerKeyId".to_string(),
+        Value::String("admission-key".to_string()),
+    );
+    parent.insert("admissionSignerSpkiSha256".to_string(), Value::String(hash));
+    parent.insert(
+        "signatureBase64".to_string(),
+        Value::String(base64::engine::general_purpose::STANDARD.encode([0u8; 64])),
+    );
+    let payload = serde_json::to_string(&Value::Object(parent)).expect("parent serializes");
+    let mut frame = serde_json::Map::new();
+    frame.insert(
+        "schemaVersion".to_string(),
+        Value::String("chaos.bootstrap-frame/v2".to_string()),
+    );
+    frame.insert(
+        "tag".to_string(),
+        Value::String("BootstrapFrame".to_string()),
+    );
+    frame.insert(
+        "frameKind".to_string(),
+        Value::String("CampaignManifestMember".to_string()),
+    );
+    frame.insert(
+        "schemaId".to_string(),
+        Value::String("chaos.campaign-provenance-admission/v1".to_string()),
+    );
+    frame.insert(
+        "encoding".to_string(),
+        Value::String("ExactSourceJson".to_string()),
+    );
+    frame.insert(
+        "payloadBase64".to_string(),
+        Value::String(base64::engine::general_purpose::STANDARD.encode(payload.as_bytes())),
+    );
+    frame.insert(
+        "decodedLength".to_string(),
+        Value::Number((payload.len() as u64).into()),
+    );
+    frame.insert(
+        "payloadSha256".to_string(),
+        Value::String(test_sha256_hex(payload.as_bytes())),
+    );
+    serde_json::to_vec(&Value::Object(frame)).expect("frame serializes")
+}
+
+#[test]
+fn encoded_inner_base64_decoded_json_reaches_the_existing_v1_child() {
+    let frame = campaign_provenance_frame(&campaign_provenance_payload_json());
+    match parse_bootstrap_v2_artifact_for_parity(&frame) {
+        BootstrapV2ArtifactResultForParity::Parsed {
+            artifact,
+            semantic_authority,
+        } => {
+            assert!(!semantic_authority);
+            assert_eq!(
+                artifact.resolved_registration_id(),
+                "manifest-member.campaign-provenance-admission"
+            );
+        }
+        BootstrapV2ArtifactResultForParity::Rejected { error, .. } => {
+            panic!("expected parsed artifact, got {:?}", error.code)
+        }
+    }
+}
+
+#[test]
+fn encoded_inner_base64_decoded_json_returns_its_closed_rejection_arm() {
+    let frame = campaign_provenance_frame("{");
+    assert_artifact_error(
+        &frame,
+        BootstrapV2ParityErrorCode::EncodedInnerParseRejected,
+        "/payload",
     );
 }

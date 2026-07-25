@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "chaos.bootstrap-frame/v2",
+  "tag": "BootstrapFrame",
+  "frameKind": "CampaignManifestMember",
+  "schemaId": "chaos.checkout-record/v1",
+  "encoding": "ExactSourceJson",
+  "payloadBase64": "eyJjaGVja291dHMiOlt7ImNoZWNrb3V0UGF0aCI6IngiLCJjbGVhblRyYWNrZWRBbmRVbnRyYWNrZWQiOnRydWUsImRldGFjaGVkSGVhZCI6dHJ1ZSwiZXhwZWN0ZWRHaXRTaGEiOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiaGVhZFRyZWVTaGEiOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwib2JzZXJ2ZWRHaXRTaGEiOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwib3JpZ2luVXJsIjoiaHR0cHM6Ly9leGFtcGxlLmludmFsaWQiLCJyZWN1cnNpdmVTdWJtb2R1bGVzQ2xlYW4iOnRydWUsInNvdXJjZVJlcG9zaXRvcnkiOiJodHRwczovL2V4YW1wbGUuaW52YWxpZCJ9XSwic2NoZW1hVmVyc2lvbiI6ImNoYW9zLmNoZWNrb3V0LXJlY29yZC92MSJ9",
+  "decodedLength": 423,
+  "payloadSha256": "b8b2942468f831eaac7daf071462eb9236fefcc4a1d3b78841f1f5c1586c2478"
+}

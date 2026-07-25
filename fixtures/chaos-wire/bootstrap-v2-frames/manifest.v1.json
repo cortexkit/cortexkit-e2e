@@ -1,0 +1,689 @@
+{
+  "schemaVersion": "chaos.bootstrap-v2-frame-materialization/v1",
+  "frameSchemaId": "chaos.bootstrap-frame/v2",
+  "frameSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.bootstrap-frame/v2",
+  "reachableJsonRouteCount": 38,
+  "deferredYamlRoutes": [
+    {
+      "dispatchKey": "CampaignManifestMember|SelectedValuesExactYaml/v2|ExactSourceYaml",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "SelectedValuesExactYaml/v2",
+      "encoding": "ExactSourceYaml",
+      "registrationId": "manifest-member.selected-values"
+    },
+    {
+      "dispatchKey": "CampaignManifestMember|chaos.capability-manifest/v1|ExactSourceYaml",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.capability-manifest/v1",
+      "encoding": "ExactSourceYaml",
+      "registrationId": "manifest-member.capability-manifest"
+    },
+    {
+      "dispatchKey": "CampaignManifestMember|chaos.reviewed-dependency-provenance/v1|CanonicalYaml",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.reviewed-dependency-provenance/v1",
+      "encoding": "CanonicalYaml",
+      "registrationId": "manifest-member.reviewed-broca-provenance"
+    }
+  ],
+  "handAuthoredPayloads": [
+    {
+      "schemaId": "chaos.artifact-manifest/v1",
+      "path": "fixtures/chaos-wire/bootstrap-v2-frames/hand-authored-v1/artifact-manifest.v1.json",
+      "rawFileSha256": "0ea8a24fb90e66c341e81b7ead6938e2975b1655d5a0354337da1305e76f7bf7",
+      "pinnedSchemaPath": "src/chaos/schema/artifact-manifest.v1.schema.json",
+      "pinnedSchemaRawFileSha256": "da595a9771683f5bdb6aff90eb995b763af4968c35952e8d908fce433402e44c",
+      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+    },
+    {
+      "schemaId": "chaos.campaign-provenance-admission/v1",
+      "path": "fixtures/chaos-wire/bootstrap-v2-frames/hand-authored-v1/campaign-provenance-admission.v1.json",
+      "rawFileSha256": "43dd792652f0f07265a9681ff776052484d7604b6ce9253cdeb9d41d27580f5b",
+      "pinnedSchemaPath": "src/chaos/schema/campaign-provenance-admission.v1.schema.json",
+      "pinnedSchemaRawFileSha256": "9b8782a96f1fcdbc5b245f9733da5361dff82eed45ef6bc1175b6e500c1e966d",
+      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+    },
+    {
+      "schemaId": "chaos.campaign-lifecycle/v1",
+      "path": "fixtures/chaos-wire/bootstrap-v2-frames/hand-authored-v1/campaign-lifecycle.v1.json",
+      "rawFileSha256": "b813faedbcdc1795116ef2dc81276a16f563eb74b57bb57610565fde249b28ca",
+      "pinnedSchemaPath": "src/chaos/schema/campaign-lifecycle.v1.schema.json",
+      "pinnedSchemaRawFileSha256": "4e074abcd6df94cb65783064ab632a757bd03349f9a16ed99c222f6fb2729f46",
+      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+    },
+    {
+      "schemaId": "chaos.campaign-provenance-payload/v1",
+      "path": "fixtures/chaos-wire/bootstrap-v2-frames/hand-authored-v1/campaign-provenance-payload.v1.json",
+      "rawFileSha256": "7bbf3a67dc0bff8bc711e6de03fc7e574974d34d3e54de0c6013ae107fdd7226",
+      "pinnedSchemaPath": "src/chaos/schema/campaign-provenance-payload.v1.schema.json",
+      "pinnedSchemaRawFileSha256": "ede9b08809d245882aaaa7ee06ca7ce6d11670ad0a8964cda39c3a88e36d650f",
+      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+    },
+    {
+      "schemaId": "chaos.checkout-record/v1",
+      "path": "fixtures/chaos-wire/bootstrap-v2-frames/hand-authored-v1/checkout-record.v1.json",
+      "rawFileSha256": "9e38859e7f37a66415ca973ef179729a65de0e5a8fb2c4689881f0b6518c97fb",
+      "pinnedSchemaPath": "src/chaos/schema/checkout-record.v1.schema.json",
+      "pinnedSchemaRawFileSha256": "032df0630a85be31fb45be2f5357d6333b0c071084d47295d5fdf6a6c6d781a4",
+      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+    },
+    {
+      "schemaId": "chaos.network-allowlist/v1",
+      "path": "fixtures/chaos-wire/bootstrap-v2-frames/hand-authored-v1/network-allowlist.v1.json",
+      "rawFileSha256": "0b4aab4529af561a9493b4d2b579ab492da233dfab2798e7b5ad76201c9abb76",
+      "pinnedSchemaPath": "src/chaos/schema/network-allowlist.v1.schema.json",
+      "pinnedSchemaRawFileSha256": "c213e1603263d52318f9b37f0aa1d7074658015c7d38e63f45e5b8af766883b5",
+      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+    },
+    {
+      "schemaId": "chaos.network-compiler-input/v1",
+      "path": "fixtures/chaos-wire/bootstrap-v2-frames/hand-authored-v1/network-compiler-input.v1.json",
+      "rawFileSha256": "de9eaafe2117d20ffe382c8afdad88310de0ad2d485cc161485285fe2a0438eb",
+      "pinnedSchemaPath": "src/chaos/schema/network-compiler-input.v1.schema.json",
+      "pinnedSchemaRawFileSha256": "0777faf50cc3186e57b4ce1dc9539a9692ea22b16314e0743a69a19fd696368a",
+      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+    },
+    {
+      "schemaId": "chaos.network-forbidden/v1",
+      "path": "fixtures/chaos-wire/bootstrap-v2-frames/hand-authored-v1/network-forbidden.v1.json",
+      "rawFileSha256": "ee7f6069a61b664a1e0ef588b1620920f9a1588001e5efcc5a29011f3bb90850",
+      "pinnedSchemaPath": "src/chaos/schema/network-forbidden.v1.schema.json",
+      "pinnedSchemaRawFileSha256": "427bfc4024de70f863cf79c7941c4bf01b7c0ee5bf8c557f54e7ab73b31ff78b",
+      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+    },
+    {
+      "schemaId": "chaos.release-manifest/v1",
+      "path": "fixtures/chaos-wire/bootstrap-v2-frames/hand-authored-v1/release-manifest.v1.json",
+      "rawFileSha256": "0a1e47a640856e25d8da25c8f1cd0b395c24e6880190e82cf3abcc9a2da7180d",
+      "pinnedSchemaPath": "src/chaos/schema/release-manifest.v1.schema.json",
+      "pinnedSchemaRawFileSha256": "15c924550a80bf48dbf9a380b90f544e28df09baf895c0cb774e45acbfb77d75",
+      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+    },
+    {
+      "schemaId": "chaos.runtime-image-policy/v1",
+      "path": "fixtures/chaos-wire/bootstrap-v2-frames/hand-authored-v1/runtime-image-policy.v1.json",
+      "rawFileSha256": "ac20ec1dc11a3b8953dde6db9a5e0a66f74f65abbe4e011989e146634f5e83f6",
+      "pinnedSchemaPath": "src/chaos/schema/runtime-image-policy.v1.schema.json",
+      "pinnedSchemaRawFileSha256": "f1495b55715f54aad4878ab8e32606994ebf1324a5a73a67bbf0119320b59468",
+      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+    },
+    {
+      "schemaId": "chaos.scenario-catalog/v1",
+      "path": "fixtures/chaos-wire/bootstrap-v2-frames/hand-authored-v1/scenario-catalog.v1.json",
+      "rawFileSha256": "66f208935dfac1add2644b6ef8b7987c51c61d815b594dba1da965ac66789d49",
+      "pinnedSchemaPath": "src/chaos/schema/scenario-catalog.v1.schema.json",
+      "pinnedSchemaRawFileSha256": "c1f06c13694b1505ff45c7682e704652838044efee87e37cc603a31460117a6f",
+      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+    },
+    {
+      "schemaId": "chaos.source-lock/v1",
+      "path": "fixtures/chaos-wire/bootstrap-v2-frames/hand-authored-v1/source-lock.v1.json",
+      "rawFileSha256": "32f69bf35148e5e282ef6f6a2f3d22a22c17c4d2a75a8604f58886789851b2a3",
+      "pinnedSchemaPath": "src/chaos/schema/source-lock.v1.schema.json",
+      "pinnedSchemaRawFileSha256": "aa87542b3522bbeda217089deabd655b25ee5504f6afe7473ad58814c9baa817",
+      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+    },
+    {
+      "schemaId": "chaos.workload-catalog/v1",
+      "path": "fixtures/chaos-wire/bootstrap-v2-frames/hand-authored-v1/workload-catalog.v1.json",
+      "rawFileSha256": "9b3f876ac9a78faf44fbaedda41e5edbd917e66a5650a0b9f684d02323b0ab58",
+      "pinnedSchemaPath": "src/chaos/schema/workload-catalog.v1.schema.json",
+      "pinnedSchemaRawFileSha256": "add6f4e5bfec6c48edb15be76c15a0b71fc80c06fe2a3cdac735fb5064afc42f",
+      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+    },
+    {
+      "schemaId": "chaos.aimock-freshness-lease/v1",
+      "path": "fixtures/chaos-wire/bootstrap-v2-frames/hand-authored-v1/aimock-freshness-lease.v1.json",
+      "rawFileSha256": "cb4c8d08326797d3b086aaf25aee95b9bd17027b966b4a96a43fd2a070deb629",
+      "pinnedSchemaPath": "src/chaos/schema/aimock-freshness-lease.v1.schema.json",
+      "pinnedSchemaRawFileSha256": "20dc48e71849fbc99f3cd48f1075e169c87dcf3a4946248eb26321eea46e49d9",
+      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+    },
+    {
+      "schemaId": "chaos.aimock-volume-enrollment-head/v1",
+      "path": "fixtures/chaos-wire/bootstrap-v2-frames/hand-authored-v1/aimock-volume-enrollment-head.v1.json",
+      "rawFileSha256": "a2da5a79b600a966b90f27408ade07e6b9b9e04e9f0aede9ae9d60d0d690a788",
+      "pinnedSchemaPath": "src/chaos/schema/aimock-volume-enrollment-head.v1.schema.json",
+      "pinnedSchemaRawFileSha256": "8af4076797a4a6196d5942f19e2aa4632959878e070c48c3186797c80d4c651c",
+      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+    }
+  ],
+  "frames": [
+    {
+      "registrationId": "schema.bootstrap-epoch-manifest",
+      "dispatchKey": "BootstrapEpochManifest|chaos.bootstrap-epoch-manifest/v2|CanonicalJson",
+      "frameKind": "BootstrapEpochManifest",
+      "schemaId": "chaos.bootstrap-epoch-manifest/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.bootstrap-epoch-manifest.frame.json",
+      "frameSha256": "c0ad3eb06cb9b3d65f549bbf4e95512eae37f97dae0dd8575bfe02a0bd830e47",
+      "payloadSha256": "5a12612e539d4b7465d7d85c9071e292f2150dc0af4a32ea9d4df06abf1b877a",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.bootstrap-epoch-manifest/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.campaign-admitted-recipe",
+      "dispatchKey": "CampaignAdmitted|chaos.campaign-admitted-recipe/v2|CanonicalJson",
+      "frameKind": "CampaignAdmitted",
+      "schemaId": "chaos.campaign-admitted-recipe/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.campaign-admitted-recipe.frame.json",
+      "frameSha256": "97478980bc8ea7a3cd312476f68e196e1e231ecee4c455a027339d7b3804dd46",
+      "payloadSha256": "68d829c98e0943064ade6ec334c4893d1cf4ed64b500e4e92262e6948d391221",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.campaign-admitted-recipe/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "manifest-member.artifact-manifest",
+      "dispatchKey": "CampaignManifestMember|chaos.artifact-manifest/v1|ExactSourceJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.artifact-manifest/v1",
+      "encoding": "ExactSourceJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.artifact-manifest.frame.json",
+      "frameSha256": "e357dc8325cb6a17ebba48e7ae516b2bbf43e305275e202d0bc5e3664061406a",
+      "payloadSha256": "39c70557f6adfc0d2b900f56df64815e5c6571c7cc11dbcbaf04a673e304bdc6",
+      "payloadSchemaSource": "src/chaos/schema/artifact-manifest.v1.schema.json",
+      "payloadSchemaRawFileSha256": "da595a9771683f5bdb6aff90eb995b763af4968c35952e8d908fce433402e44c",
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "manifest-member.campaign-provenance-admission",
+      "dispatchKey": "CampaignManifestMember|chaos.campaign-provenance-admission/v1|ExactSourceJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.campaign-provenance-admission/v1",
+      "encoding": "ExactSourceJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.campaign-provenance-admission.frame.json",
+      "frameSha256": "408a8403f59ed5f954f804cc365b41aa9f08a4f35964db9600ac2da97e25f09c",
+      "payloadSha256": "4ae852c712dfd21e89e46451abd6640e4603472387d0099ec2c6cbd7f2604692",
+      "payloadSchemaSource": "src/chaos/schema/campaign-provenance-admission.v1.schema.json",
+      "payloadSchemaRawFileSha256": "9b8782a96f1fcdbc5b245f9733da5361dff82eed45ef6bc1175b6e500c1e966d",
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "manifest-member.checkout-record-set",
+      "dispatchKey": "CampaignManifestMember|chaos.checkout-record/v1|ExactSourceJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.checkout-record/v1",
+      "encoding": "ExactSourceJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.checkout-record-set.frame.json",
+      "frameSha256": "ee8de62d653e40f42bfbbf067e87754410772dee567f2da30ad7de03f02ffba1",
+      "payloadSha256": "b8b2942468f831eaac7daf071462eb9236fefcc4a1d3b78841f1f5c1586c2478",
+      "payloadSchemaSource": "src/chaos/schema/checkout-record.v1.schema.json",
+      "payloadSchemaRawFileSha256": "032df0630a85be31fb45be2f5357d6333b0c071084d47295d5fdf6a6c6d781a4",
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "manifest-member.host-witness-manifest",
+      "dispatchKey": "CampaignManifestMember|chaos.host-witness-manifest/v2|CanonicalJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.host-witness-manifest/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.host-witness-manifest.frame.json",
+      "frameSha256": "f774c7ed3b6e0784b8240f86288e9d5cf48f19f3632e4666a40c792087268ae0",
+      "payloadSha256": "65ae6ca87b9d997eaea955b31932f5e201a0a04d8ec74207ce2fc22b8cc1dcfd",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.host-witness-manifest/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "manifest-member.network-allowlist",
+      "dispatchKey": "CampaignManifestMember|chaos.network-allowlist/v1|ExactSourceJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.network-allowlist/v1",
+      "encoding": "ExactSourceJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.network-allowlist.frame.json",
+      "frameSha256": "498320955efbe19316f8675381e8b08253edc6c478af230cc2076114a83c5781",
+      "payloadSha256": "5c736cdd63da0c8c2153afd8392eaaa672b1d0d2f53eea00c6889bd5233261b3",
+      "payloadSchemaSource": "src/chaos/schema/network-allowlist.v1.schema.json",
+      "payloadSchemaRawFileSha256": "c213e1603263d52318f9b37f0aa1d7074658015c7d38e63f45e5b8af766883b5",
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "manifest-member.network-compiler-input",
+      "dispatchKey": "CampaignManifestMember|chaos.network-compiler-input/v1|ExactSourceJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.network-compiler-input/v1",
+      "encoding": "ExactSourceJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.network-compiler-input.frame.json",
+      "frameSha256": "650b25ab185a8694a7df39785d0834fa0c96148cbfb775e52d99e20386d52eaa",
+      "payloadSha256": "b2cdc03130b7891132f5028312d71318870c882ad1fff3f51dc2833d3b46c4b1",
+      "payloadSchemaSource": "src/chaos/schema/network-compiler-input.v1.schema.json",
+      "payloadSchemaRawFileSha256": "0777faf50cc3186e57b4ce1dc9539a9692ea22b16314e0743a69a19fd696368a",
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "manifest-member.network-forbidden",
+      "dispatchKey": "CampaignManifestMember|chaos.network-forbidden/v1|ExactSourceJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.network-forbidden/v1",
+      "encoding": "ExactSourceJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.network-forbidden.frame.json",
+      "frameSha256": "16e6eb0a2f98fbf9e02826dae5b3170dac227bd4856d7c2aea63f8a65e599168",
+      "payloadSha256": "a62ef3d34fdad0755b9f306d1a597f84e4044bf18ae5a3181c41ff0435134b0a",
+      "payloadSchemaSource": "src/chaos/schema/network-forbidden.v1.schema.json",
+      "payloadSchemaRawFileSha256": "427bfc4024de70f863cf79c7941c4bf01b7c0ee5bf8c557f54e7ab73b31ff78b",
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "manifest-member.release-manifest",
+      "dispatchKey": "CampaignManifestMember|chaos.release-manifest/v1|ExactSourceJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.release-manifest/v1",
+      "encoding": "ExactSourceJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.release-manifest.frame.json",
+      "frameSha256": "aa7acadca73389f28dc4b00cf14e868b96317e2fe8b081c6bedb566d077d945b",
+      "payloadSha256": "6df9479166199da8e3184485ad260032d3443414446599dbd5701e22eb092c23",
+      "payloadSchemaSource": "src/chaos/schema/release-manifest.v1.schema.json",
+      "payloadSchemaRawFileSha256": "15c924550a80bf48dbf9a380b90f544e28df09baf895c0cb774e45acbfb77d75",
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "manifest-member.runtime-image-policy",
+      "dispatchKey": "CampaignManifestMember|chaos.runtime-image-policy/v1|ExactSourceJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.runtime-image-policy/v1",
+      "encoding": "ExactSourceJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.runtime-image-policy.frame.json",
+      "frameSha256": "0d588691c5629d0f1d179514633d424858cdc5664071b977fb4639e32343d887",
+      "payloadSha256": "886b4821b716c3df8a4ff1e608f0dc93568fb2eddab2321277dfdb5c93c3ff46",
+      "payloadSchemaSource": "src/chaos/schema/runtime-image-policy.v1.schema.json",
+      "payloadSchemaRawFileSha256": "f1495b55715f54aad4878ab8e32606994ebf1324a5a73a67bbf0119320b59468",
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "manifest-member.scenario-catalog",
+      "dispatchKey": "CampaignManifestMember|chaos.scenario-catalog/v1|ExactSourceJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.scenario-catalog/v1",
+      "encoding": "ExactSourceJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.scenario-catalog.frame.json",
+      "frameSha256": "1133198ba34d66b21a18878020ef147eeb062afb580dc281a455512806472c66",
+      "payloadSha256": "fbf6e0c0f5a5f3434afea7ee4d4514ac753312f6eea16fce64e04f5a9aa70304",
+      "payloadSchemaSource": "src/chaos/schema/scenario-catalog.v1.schema.json",
+      "payloadSchemaRawFileSha256": "c1f06c13694b1505ff45c7682e704652838044efee87e37cc603a31460117a6f",
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "manifest-member.source-lock",
+      "dispatchKey": "CampaignManifestMember|chaos.source-lock/v1|ExactSourceJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.source-lock/v1",
+      "encoding": "ExactSourceJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.source-lock.frame.json",
+      "frameSha256": "3c751d7481318a7e7db01e2b6d7d0703ed91611dce65b20cd6b1ca8e0bc1a095",
+      "payloadSha256": "cd282e15f3013ff6cf1528340aa9bbe59eefda2b67332a29d6d30d531d8b60f4",
+      "payloadSchemaSource": "src/chaos/schema/source-lock.v1.schema.json",
+      "payloadSchemaRawFileSha256": "aa87542b3522bbeda217089deabd655b25ee5504f6afe7473ad58814c9baa817",
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "manifest-member.workload-catalog",
+      "dispatchKey": "CampaignManifestMember|chaos.workload-catalog/v1|ExactSourceJson",
+      "frameKind": "CampaignManifestMember",
+      "schemaId": "chaos.workload-catalog/v1",
+      "encoding": "ExactSourceJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.workload-catalog.frame.json",
+      "frameSha256": "0a1330e4a468c89f03be22c695fd356337a0c72fba431ed30bb9dc22dbdf9326",
+      "payloadSha256": "5165f6ca3f5c941a2b540219659b31c7ebb31b7c4501633ada95d6cc2b7d0929",
+      "payloadSchemaSource": "src/chaos/schema/workload-catalog.v1.schema.json",
+      "payloadSchemaRawFileSha256": "add6f4e5bfec6c48edb15be76c15a0b71fc80c06fe2a3cdac735fb5064afc42f",
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.bootstrap-challenge-acceptance-recipe",
+      "dispatchKey": "ChallengeAccepted|chaos.bootstrap-challenge-acceptance-recipe/v2|CanonicalJson",
+      "frameKind": "ChallengeAccepted",
+      "schemaId": "chaos.bootstrap-challenge-acceptance-recipe/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.bootstrap-challenge-acceptance-recipe.frame.json",
+      "frameSha256": "888c4df08460d570d1d18f0dcee74e2af344be4603a79e8e74f741db8ffa9ad1",
+      "payloadSha256": "9cb930aa7d26a8a35ede4db5f74e6a512554b67f417e76922426516d084b2d32",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.bootstrap-challenge-acceptance-recipe/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.bootstrap-challenge-refusal-recipe",
+      "dispatchKey": "ChallengeRefused|chaos.bootstrap-challenge-refusal-recipe/v2|CanonicalJson",
+      "frameKind": "ChallengeRefused",
+      "schemaId": "chaos.bootstrap-challenge-refusal-recipe/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.bootstrap-challenge-refusal-recipe.frame.json",
+      "frameSha256": "9c069036265c0777be2f961574d43e8b8066a4e33849b9077aebff584f254c5b",
+      "payloadSha256": "cea16ce7c60df85960560bb63c7307e12feaefbf6c5f12d53a06e49410eede82",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.bootstrap-challenge-refusal-recipe/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.credential-unseal-lease-consumed",
+      "dispatchKey": "CredentialLeaseConsumed|chaos.credential-unseal-lease-consumed/v2|CanonicalJson",
+      "frameKind": "CredentialLeaseConsumed",
+      "schemaId": "chaos.credential-unseal-lease-consumed/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.credential-unseal-lease-consumed.frame.json",
+      "frameSha256": "1a1154238488961c1cb4d573a5be73f387003e3a03f5e709a0a4f4aeafcdb7b4",
+      "payloadSha256": "29ec1bc0c575d25e1cca52d4ecdc91135336e5f983cd00f30951aeaf7c1d0850",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.credential-unseal-lease-consumed/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.credential-unseal-lease-issued",
+      "dispatchKey": "CredentialLeaseIssued|chaos.credential-unseal-lease-issued/v2|CanonicalJson",
+      "frameKind": "CredentialLeaseIssued",
+      "schemaId": "chaos.credential-unseal-lease-issued/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.credential-unseal-lease-issued.frame.json",
+      "frameSha256": "452408868f1d487813cc890a93054a82d8674d98e6503bf85d800a22df0c0f97",
+      "payloadSha256": "493597c1809b940f8e751c2eaf94c04ac7e85d8fb23afcc0f0e479f8976e8654",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.credential-unseal-lease-issued/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.credential-receive-released",
+      "dispatchKey": "CredentialReceiveReleased|chaos.credential-receive-released/v2|CanonicalJson",
+      "frameKind": "CredentialReceiveReleased",
+      "schemaId": "chaos.credential-receive-released/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.credential-receive-released.frame.json",
+      "frameSha256": "79b89f2cfaadaa97d134b3b8f34651bc5ff719cb0677335cd7dcb5c57db306a1",
+      "payloadSha256": "69a16a89ef6349b33da32830e2472491c50e463451888ccee9729878cc199186",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.credential-receive-released/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.credentialless-executor-attestation",
+      "dispatchKey": "CredentiallessAttestation|chaos.credentialless-executor-attestation/v2|CanonicalJson",
+      "frameKind": "CredentiallessAttestation",
+      "schemaId": "chaos.credentialless-executor-attestation/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.credentialless-executor-attestation.frame.json",
+      "frameSha256": "b45cefd189603f8b5067ab1a6cdcbc79bbb0c7dc4db99477fb4e0a0acdd6d495",
+      "payloadSha256": "1260277904e18742cc92b19922f9c405cecf2d6cbd27c3830e27b8489b68e0d7",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.credentialless-executor-attestation/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.ead-durable-decision-recipe",
+      "dispatchKey": "EadDurableDecision|chaos.ead-durable-decision-recipe/v2|CanonicalJson",
+      "frameKind": "EadDurableDecision",
+      "schemaId": "chaos.ead-durable-decision-recipe/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.ead-durable-decision-recipe.frame.json",
+      "frameSha256": "5d76667a98b52f11da1d7ef7a23d2d662b422cfe50f62a2e7624920a9d9bec0c",
+      "payloadSha256": "becc1c625c28bc367c78f39b608e3b47a333a2dd6521ed81a843a05fda4d9d2f",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.ead-durable-decision-recipe/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.bootstrap-executor-admission-verifier-enrollment-recipe",
+      "dispatchKey": "EnrollmentStatusRecord|chaos.bootstrap-executor-admission-verifier-enrollment-recipe/v2|CanonicalJson",
+      "frameKind": "EnrollmentStatusRecord",
+      "schemaId": "chaos.bootstrap-executor-admission-verifier-enrollment-recipe/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.bootstrap-executor-admission-verifier-enrollment-recipe.frame.json",
+      "frameSha256": "d3c9eb531e172d8d4b5205b95ca1b9b4c232c63306b3dc5b4f0b7677a2fec9e1",
+      "payloadSha256": "38ed8939658cd082ac3cff7fb65957ff5771c7881f4ff1b4916d424b8b9738b1",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.bootstrap-executor-admission-verifier-enrollment-recipe/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.bootstrap-host-witness-enrollment-recipe",
+      "dispatchKey": "EnrollmentStatusRecord|chaos.bootstrap-host-witness-enrollment-recipe/v2|CanonicalJson",
+      "frameKind": "EnrollmentStatusRecord",
+      "schemaId": "chaos.bootstrap-host-witness-enrollment-recipe/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.bootstrap-host-witness-enrollment-recipe.frame.json",
+      "frameSha256": "b8eae3b770a41ab14591b88ebc9ea9c09cb6c34f18a87a589375ea128b6e81b6",
+      "payloadSha256": "a679639adff2c0154069a8ff6b4bb329cb6a90e133045c2cd2e722ce1c1f55d7",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.bootstrap-host-witness-enrollment-recipe/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.bootstrap-runner-enrollment-recipe",
+      "dispatchKey": "EnrollmentStatusRecord|chaos.bootstrap-runner-enrollment-recipe/v2|CanonicalJson",
+      "frameKind": "EnrollmentStatusRecord",
+      "schemaId": "chaos.bootstrap-runner-enrollment-recipe/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.bootstrap-runner-enrollment-recipe.frame.json",
+      "frameSha256": "a041121ae8dcb279a2c796ac4c02974057b09b556448e1df6b369481cc9ac078",
+      "payloadSha256": "7360f823d526b887071437e7b298fdb7c46e1214f60cf5a98c35b3226de8bbf6",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.bootstrap-runner-enrollment-recipe/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.bootstrap-trust-status-recipe",
+      "dispatchKey": "EnrollmentStatusRecord|chaos.bootstrap-trust-status-recipe/v2|CanonicalJson",
+      "frameKind": "EnrollmentStatusRecord",
+      "schemaId": "chaos.bootstrap-trust-status-recipe/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.bootstrap-trust-status-recipe.frame.json",
+      "frameSha256": "6487f84f9cafe21833d71dcf3abdb825e2e7c49f752593a1701acf4acc4bf9ce",
+      "payloadSha256": "b34211eda9c05aa668bd14d2077740ce3b26f30beb1d5f53545d42a58eaf0146",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.bootstrap-trust-status-recipe/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.executor-admission-proof",
+      "dispatchKey": "ExecutorAdmissionProof|chaos.executor-admission-proof/v2|CanonicalJson",
+      "frameKind": "ExecutorAdmissionProof",
+      "schemaId": "chaos.executor-admission-proof/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.executor-admission-proof.frame.json",
+      "frameSha256": "51c1db8e041ee5351152d7a2980126263657e50d566e22cdb1415e0d6cd34c1d",
+      "payloadSha256": "730eb8cd13f3933cc50b78489969b161996158da0964e5076fdbf78edd4e28cb",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.executor-admission-proof/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.executor-epoch-admission-recipe",
+      "dispatchKey": "ExecutorEpochAdmission|chaos.executor-epoch-admission-recipe/v2|CanonicalJson",
+      "frameKind": "ExecutorEpochAdmission",
+      "schemaId": "chaos.executor-epoch-admission-recipe/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.executor-epoch-admission-recipe.frame.json",
+      "frameSha256": "83c26476c6bc7e768ba12cc13e44b8f109079b3f30bd2f4fbf3566709f5b28cd",
+      "payloadSha256": "c8403987a4d18fe9a6cdff6d288ec861c566db3143273ac70cd6dc585f18300e",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.executor-epoch-admission-recipe/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.host-bootstrap-branch-witness",
+      "dispatchKey": "HostBootstrapBranchWitness|chaos.host-bootstrap-branch-witness/v2|CanonicalJson",
+      "frameKind": "HostBootstrapBranchWitness",
+      "schemaId": "chaos.host-bootstrap-branch-witness/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.host-bootstrap-branch-witness.frame.json",
+      "frameSha256": "37745c93655699face4df55b7d7b49d9efeec1e9829ae302f715e459081b413d",
+      "payloadSha256": "ee0e1892296af8ab894577536a956e9b73f380a84ee73eef99afc7a36bea7dd2",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.host-bootstrap-branch-witness/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.executor-post-release-evidence",
+      "dispatchKey": "PostReleaseEvidence|chaos.executor-post-release-evidence/v2|CanonicalJson",
+      "frameKind": "PostReleaseEvidence",
+      "schemaId": "chaos.executor-post-release-evidence/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.executor-post-release-evidence.frame.json",
+      "frameSha256": "fd913fb5482bb9d30ce9f630f706f541f4504b35f003f4ad64042bb5cff9ad50",
+      "payloadSha256": "e258ce2f96660e142b4c22370ead1d1d01ca6cfb80bea3a7f4f8bc707204fcc8",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.executor-post-release-evidence/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.executor-pre-lease-admission-evidence",
+      "dispatchKey": "PreLeaseEvidence|chaos.executor-pre-lease-admission-evidence/v2|CanonicalJson",
+      "frameKind": "PreLeaseEvidence",
+      "schemaId": "chaos.executor-pre-lease-admission-evidence/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.executor-pre-lease-admission-evidence.frame.json",
+      "frameSha256": "5ef30d33a2075dd15dc6b8a4f5b628975b71eacacff1975e32ced19ed4a386a8",
+      "payloadSha256": "0d6ddc3f21c7753ad521fee4e7db913e41d3d19e188a78bbd7b295a402f9087a",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.executor-pre-lease-admission-evidence/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.pre-lock-session-hello",
+      "dispatchKey": "PreLockSessionHello|chaos.pre-lock-session-hello/v2|CanonicalJson",
+      "frameKind": "PreLockSessionHello",
+      "schemaId": "chaos.pre-lock-session-hello/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.pre-lock-session-hello.frame.json",
+      "frameSha256": "18c16def9f96af9f818ec2dd9d1f9255c3f882f52440af1a61158e10dc7c0f91",
+      "payloadSha256": "3325a19f040eb2b7a112abe97e615840c1e2a9a12bc38e8bd9b1697542ef4249",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.pre-lock-session-hello/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.pre-marker-authority-bundle",
+      "dispatchKey": "PreMarkerAuthorityBundle|chaos.pre-marker-authority-bundle/v2|CanonicalJson",
+      "frameKind": "PreMarkerAuthorityBundle",
+      "schemaId": "chaos.pre-marker-authority-bundle/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.pre-marker-authority-bundle.frame.json",
+      "frameSha256": "1ef683444f64937f58f7d6ea1d8c9fec21930c602bb95a53b4de9c2689df3765",
+      "payloadSha256": "b9996bbc4c3b048bc78ed64038f898014227f9659333635faf50b180f4aad34d",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.pre-marker-authority-bundle/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.bootstrap-trust-roster-genesis-recipe",
+      "dispatchKey": "RosterRecord|chaos.bootstrap-trust-roster-genesis-recipe/v2|CanonicalJson",
+      "frameKind": "RosterRecord",
+      "schemaId": "chaos.bootstrap-trust-roster-genesis-recipe/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.bootstrap-trust-roster-genesis-recipe.frame.json",
+      "frameSha256": "d4b5da77f8c81b3e964c55ee12f41d0df1504f2fc452f4ef229d1cad882c6c4f",
+      "payloadSha256": "912a0383c2523a26dcea0aa51e0b5f56d675cd11a6df0ebfef6eae33cb1a967b",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.bootstrap-trust-roster-genesis-recipe/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.bootstrap-trust-roster-rotation-recipe",
+      "dispatchKey": "RosterRecord|chaos.bootstrap-trust-roster-rotation-recipe/v2|CanonicalJson",
+      "frameKind": "RosterRecord",
+      "schemaId": "chaos.bootstrap-trust-roster-rotation-recipe/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.bootstrap-trust-roster-rotation-recipe.frame.json",
+      "frameSha256": "99ca734cd86332a8cafe0cda4b8c1195b52c4e1d88696b7408f06ff93b4ee527",
+      "payloadSha256": "80fd51db5feceb46f546def86fa0a5e72e5a0277db34b8e2fc7794199cec796f",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.bootstrap-trust-roster-rotation-recipe/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.runtime-process-observation",
+      "dispatchKey": "RuntimeObservation|chaos.runtime-process-observation/v2|CanonicalJson",
+      "frameKind": "RuntimeObservation",
+      "schemaId": "chaos.runtime-process-observation/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.runtime-process-observation.frame.json",
+      "frameSha256": "d9511a7d954e0dda7ccd60e2c85f8eddcdda0795b85a4f1e987c15fa942fd224",
+      "payloadSha256": "73d727f3809ca7fccd28fb65ac82852b1ff4029e3d5916c5a000e36bfef45eb9",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.runtime-process-observation/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.secret-free-delivery-receipt",
+      "dispatchKey": "SecretFreeDeliveryReceipt|chaos.secret-free-delivery-receipt/v2|CanonicalJson",
+      "frameKind": "SecretFreeDeliveryReceipt",
+      "schemaId": "chaos.secret-free-delivery-receipt/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.secret-free-delivery-receipt.frame.json",
+      "frameSha256": "4bda34cdfedc6647375154597862a48628f25915a4e79ec4fb64eb4a4f1c5fa1",
+      "payloadSha256": "9308c4675e3ee6b9914a9717897ce95bfd3accd1a60b2d67284cee9ff7228337",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.secret-free-delivery-receipt/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.tokenrequest-response-observation",
+      "dispatchKey": "TokenRequestObservation|chaos.tokenrequest-response-observation/v2|CanonicalJson",
+      "frameKind": "TokenRequestObservation",
+      "schemaId": "chaos.tokenrequest-response-observation/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.tokenrequest-response-observation.frame.json",
+      "frameSha256": "09a42cfd423fc6ee3a35f270c3d5a4fc3705c88baf0b8d90468c9fbdb6b94f5b",
+      "payloadSha256": "0ed0b71bf39878e65278e253d295ea4a9619aa4c6e4c811ecdae97469c0671db",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.tokenrequest-response-observation/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "schema.volume-enrollment-head-v1",
+      "dispatchKey": "VolumeEnrollmentHead|chaos.aimock-volume-enrollment-head/v1|CanonicalJson",
+      "frameKind": "VolumeEnrollmentHead",
+      "schemaId": "chaos.aimock-volume-enrollment-head/v1",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.volume-enrollment-head-v1.frame.json",
+      "frameSha256": "5280c2cd55a4c7f01f36a4680bca5c72b9597ddba8f0764bdf8676cbed0092aa",
+      "payloadSha256": "8e7c513563a95da70b59da2288b9a6d5cb6b9d758eed4a6b82bd6d7df6fe6798",
+      "payloadSchemaSource": "src/chaos/schema/aimock-volume-enrollment-head.v1.schema.json",
+      "payloadSchemaRawFileSha256": "8af4076797a4a6196d5942f19e2aa4632959878e070c48c3186797c80d4c651c",
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    }
+  ],
+  "adverseFrames": [
+    {
+      "id": "missing-required-property",
+      "mutation": "omit payloadSha256 from the BootstrapFrame wrapper",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/adverse/missing-required-property.frame.json",
+      "frameSha256": "cc8847c5f1152f181a957bc77c54dc158aa8b31cf1dca84aa5364557cf85e14b",
+      "expectedRejection": {
+        "code": "MissingRequiredProperty",
+        "path": ""
+      }
+    },
+    {
+      "id": "wrong-payload-const",
+      "mutation": "replace one frozen payload const",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/adverse/wrong-payload-const.frame.json",
+      "frameSha256": "d4306f060c0aecd2e1ca82cf20f19f220659ac4e01cbf23671332a712525e42b",
+      "expectedRejection": {
+        "code": "SchemaConstMismatch",
+        "path": "/payload"
+      }
+    },
+    {
+      "id": "payload-range-overflow",
+      "mutation": "increase one frozen bounded payload integer past its maximum",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/adverse/payload-range-overflow.frame.json",
+      "frameSha256": "5142406f7d3449b106a5919d9b07a6c3aaff5745a857e58686a690bca0378a03",
+      "expectedRejection": {
+        "code": "SchemaRangeMismatch",
+        "path": "/payload"
+      }
+    },
+    {
+      "id": "broken-payload-digest",
+      "mutation": "replace the true payload digest with zeros",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/adverse/broken-payload-digest.frame.json",
+      "frameSha256": "981028e9fa6015e6746846067497025db27c464791deca417bccf08775930971",
+      "expectedRejection": {
+        "code": "DigestMismatch",
+        "path": "/payloadSha256"
+      }
+    }
+  ]
+}

@@ -1,13 +1,10 @@
 //! Bootstrap-v2 contract foundation — canonicalization parity surface (Rust).
 //!
-//! This module is the Rust mirror of the TypeScript parity surface in
-//! src/chaos/aimock-bootstrap-v2-schema.ts. It
-//! provides the format-independent deterministic error framework and the standalone
-//! canonicalization operation for the JSON and opaque-binary source formats. It is
-//! intentionally NOT the complete parity ABI: the artifact parser, the cap
-//! enforcer, and the recursive encoded-inner routes are delivered by later stages,
-//! while the YAML source formats are deferred as unreachable-by-catalog (see the
-//! YAML note below) and are not implemented by any later stage of this campaign.
+//! This module mirrors src/chaos/aimock-bootstrap-v2-schema.ts. It provides the
+//! format-independent deterministic error framework, standalone canonicalization,
+//! and catalog-selected artifact parsing for JSON payloads. The cap enforcer remains
+//! a separate operation, while YAML routes return their closed unavailable-format arm
+//! rather than attempting an unpinned YAML implementation.
 //!
 //! Every result arm carries the literal `semantic_authority: false`. Nothing this
 //! module produces grants semantic validity, promotion, or authority.
@@ -19,8 +16,10 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::fs;
 use std::sync::OnceLock;
 
+use base64::Engine;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -1104,4 +1103,963 @@ pub fn canonicalize_bootstrap_v2_for_parity(
 
     let canonical_text = canonical_json(&parsed);
     canonicalized(canonical_text.into_bytes())
+}
+
+/// These fields retain the parser-produced frame, payload, and resolved route metadata
+/// so later validation can enforce configured size caps. They remain private so callers
+/// cannot replace those values with forged ones.
+pub struct ParsedBootstrapV2ArtifactForParity {
+    tag: &'static str,
+    resolved_registration_id: String,
+    source_format: BootstrapV2SourceFormatForParity,
+    frame_bytes: Vec<u8>,
+    exact_payload_bytes: Vec<u8>,
+    exact_payload_sha256: String,
+    json_value: Value,
+    canonical_json_bytes: Vec<u8>,
+    canonical_json_sha256: String,
+    #[allow(dead_code)]
+    measurements: Vec<ParserMeasurement>,
+    semantic_authority: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ParserMeasurement {
+    cap_id: String,
+    observed: u64,
+}
+
+impl ParsedBootstrapV2ArtifactForParity {
+    pub fn tag(&self) -> &str {
+        self.tag
+    }
+    pub fn resolved_registration_id(&self) -> &str {
+        &self.resolved_registration_id
+    }
+    pub fn source_format(&self) -> BootstrapV2SourceFormatForParity {
+        self.source_format
+    }
+    pub fn frame_bytes(&self) -> &[u8] {
+        &self.frame_bytes
+    }
+    pub fn exact_payload_bytes(&self) -> &[u8] {
+        &self.exact_payload_bytes
+    }
+    pub fn exact_payload_sha256(&self) -> &str {
+        &self.exact_payload_sha256
+    }
+    pub fn json_value(&self) -> &Value {
+        &self.json_value
+    }
+    pub fn canonical_json_bytes(&self) -> &[u8] {
+        &self.canonical_json_bytes
+    }
+    pub fn canonical_json_sha256(&self) -> &str {
+        &self.canonical_json_sha256
+    }
+    pub fn semantic_authority(&self) -> bool {
+        self.semantic_authority
+    }
+}
+
+pub enum BootstrapV2ArtifactResultForParity {
+    Parsed {
+        artifact: ParsedBootstrapV2ArtifactForParity,
+        semantic_authority: bool,
+    },
+    Rejected {
+        error: BootstrapV2ParityError,
+        semantic_authority: bool,
+    },
+}
+
+fn artifact_rejected(error: BootstrapV2ParityError) -> BootstrapV2ArtifactResultForParity {
+    BootstrapV2ArtifactResultForParity::Rejected {
+        error,
+        semantic_authority: false,
+    }
+}
+
+fn parser_error(
+    code: BootstrapV2ParityErrorCode,
+    observed: Option<u64>,
+    limit: Option<u64>,
+) -> BootstrapV2ArtifactResultForParity {
+    let fallback_path = if code == BootstrapV2ParityErrorCode::SourceFormatNotImplemented {
+        "/sourceFormat"
+    } else {
+        ""
+    };
+    artifact_rejected(
+        select_parity_error(
+            "parse",
+            &[ErrorCandidate {
+                code,
+                observed,
+                limit,
+            }],
+        )
+        .unwrap_or(BootstrapV2ParityError {
+            code,
+            path: fallback_path.to_string(),
+            observed: None,
+            limit: None,
+        }),
+    )
+}
+
+/// Parse one unprefixed BootstrapFrameV2 using the catalog-selected route and schema.
+pub fn parse_bootstrap_v2_artifact_for_parity(
+    frame_bytes: &[u8],
+) -> BootstrapV2ArtifactResultForParity {
+    let catalog: Value = match serde_json::from_str(CATALOG_JSON) {
+        Ok(value) => value,
+        Err(_) => {
+            return parser_error(
+                BootstrapV2ParityErrorCode::UnknownDispatchTriple,
+                None,
+                None,
+            );
+        }
+    };
+    let raw_limit = match cap_limit(&catalog, "cap.frame.bootstrap-v2-payload") {
+        Some(limit) => limit,
+        None => {
+            return parser_error(
+                BootstrapV2ParityErrorCode::UnknownDispatchTriple,
+                None,
+                None,
+            );
+        }
+    };
+    if frame_bytes.len() as u64 > raw_limit {
+        return parser_error(
+            BootstrapV2ParityErrorCode::ArtifactRawFrameLimitExceeded,
+            Some(frame_bytes.len() as u64),
+            Some(raw_limit),
+        );
+    }
+    let source = match std::str::from_utf8(frame_bytes) {
+        Ok(source) => source,
+        Err(_) => return parser_error(BootstrapV2ParityErrorCode::JsonInvalidUtf8, None, None),
+    };
+    let issues = scan_json_collecting(source);
+    if !issues.is_empty() {
+        let mut codes = Vec::new();
+        if issues.contains(&JsonIssue::Syntax) {
+            codes.push(BootstrapV2ParityErrorCode::JsonSyntaxInvalid);
+        }
+        if issues.contains(&JsonIssue::Duplicate) {
+            codes.push(BootstrapV2ParityErrorCode::DuplicateJsonKey);
+        }
+        if issues.contains(&JsonIssue::LoneSurrogate) {
+            codes.push(BootstrapV2ParityErrorCode::JsonForbiddenLoneSurrogate);
+        }
+        if issues.contains(&JsonIssue::UnsafeInteger) {
+            codes.push(BootstrapV2ParityErrorCode::IntegerNotSafe);
+        }
+        return parser_candidates(&codes).unwrap_or_else(|| {
+            parser_error(BootstrapV2ParityErrorCode::JsonSyntaxInvalid, None, None)
+        });
+    }
+    let frame: Value = match serde_json::from_str::<Value>(source) {
+        Ok(value) if value.is_object() => value,
+        Ok(_) => {
+            return parser_error(
+                BootstrapV2ParityErrorCode::JsonTopLevelKindInvalid,
+                None,
+                None,
+            );
+        }
+        Err(_) => return parser_error(BootstrapV2ParityErrorCode::JsonSyntaxInvalid, None, None),
+    };
+    let object = match frame.as_object() {
+        Some(object) => object,
+        None => {
+            return parser_error(
+                BootstrapV2ParityErrorCode::JsonTopLevelKindInvalid,
+                None,
+                None,
+            );
+        }
+    };
+    let required = [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256",
+    ];
+    if required.iter().any(|name| !object.contains_key(*name)) {
+        return parser_error(
+            BootstrapV2ParityErrorCode::MissingRequiredProperty,
+            None,
+            None,
+        );
+    }
+    if object.keys().any(|name| !required.contains(&name.as_str())) {
+        return parser_error(BootstrapV2ParityErrorCode::UnexpectedProperty, None, None);
+    }
+    if object.get("schemaVersion").and_then(Value::as_str) != Some("chaos.bootstrap-frame/v2")
+        || object.get("tag").and_then(Value::as_str) != Some("BootstrapFrame")
+    {
+        return parser_error(
+            BootstrapV2ParityErrorCode::FrameDispatchMismatch,
+            None,
+            None,
+        );
+    }
+    let frame_kind = match object.get("frameKind").and_then(Value::as_str) {
+        Some(value) => value,
+        None => return parser_error(BootstrapV2ParityErrorCode::SchemaTypeMismatch, None, None),
+    };
+    let schema_id = match object.get("schemaId").and_then(Value::as_str) {
+        Some(value) => value,
+        None => return parser_error(BootstrapV2ParityErrorCode::SchemaTypeMismatch, None, None),
+    };
+    let encoding = match object.get("encoding").and_then(Value::as_str) {
+        Some(value) => value,
+        None => return parser_error(BootstrapV2ParityErrorCode::SchemaTypeMismatch, None, None),
+    };
+    let metadata_limit = match cap_limit(&catalog, "cap.metadata.bootstrap-frame") {
+        Some(limit) => limit,
+        None => {
+            return parser_error(
+                BootstrapV2ParityErrorCode::UnknownDispatchTriple,
+                None,
+                None,
+            );
+        }
+    };
+    let mut metadata = object.clone();
+    metadata.remove("payloadBase64");
+    let metadata_bytes = canonical_json(&Value::Object(metadata)).into_bytes();
+    if metadata_bytes.len() as u64 > metadata_limit {
+        return parser_error(
+            BootstrapV2ParityErrorCode::FrameMetadataLimitExceeded,
+            Some(metadata_bytes.len() as u64),
+            Some(metadata_limit),
+        );
+    }
+    let matches: Vec<&Value> = match catalog_routes(&catalog) {
+        Some(routes) => routes
+            .iter()
+            .filter(|route| {
+                route.get("frameKind").and_then(Value::as_str) == Some(frame_kind)
+                    && route.get("schemaId").and_then(Value::as_str) == Some(schema_id)
+                    && route.get("encoding").and_then(Value::as_str) == Some(encoding)
+            })
+            .collect(),
+        None => {
+            return parser_error(
+                BootstrapV2ParityErrorCode::UnknownDispatchTriple,
+                None,
+                None,
+            );
+        }
+    };
+    if matches.is_empty() {
+        return parser_error(
+            BootstrapV2ParityErrorCode::UnknownDispatchTriple,
+            None,
+            None,
+        );
+    }
+    if matches.len() > 1 {
+        return parser_error(
+            BootstrapV2ParityErrorCode::AmbiguousDispatchTriple,
+            None,
+            None,
+        );
+    }
+    let route = matches[0];
+    let registration_id = match route.get("registrationId").and_then(Value::as_str) {
+        Some(value) => value,
+        None => {
+            return parser_error(
+                BootstrapV2ParityErrorCode::DuplicateConceptualRegistration,
+                None,
+                None,
+            );
+        }
+    };
+    let registration = match find_registration_by_id(&catalog, registration_id) {
+        Some(value) => value,
+        None => {
+            return parser_error(
+                BootstrapV2ParityErrorCode::DuplicateConceptualRegistration,
+                None,
+                None,
+            );
+        }
+    };
+    if matches!(encoding, "CanonicalYaml" | "ExactSourceYaml") {
+        return parser_error(
+            BootstrapV2ParityErrorCode::SourceFormatNotImplemented,
+            None,
+            None,
+        );
+    }
+    let payload_base64 = match object.get("payloadBase64").and_then(Value::as_str) {
+        Some(value) => value,
+        None => return parser_error(BootstrapV2ParityErrorCode::Base64SyntaxInvalid, None, None),
+    };
+    let payload = match canonical_base64(payload_base64) {
+        Some(value) => value,
+        None => return parser_error(BootstrapV2ParityErrorCode::Base64SyntaxInvalid, None, None),
+    };
+    let decoded_length = object.get("decodedLength").and_then(Value::as_u64);
+    if decoded_length != Some(payload.len() as u64) {
+        return parser_error(
+            BootstrapV2ParityErrorCode::DecodedLengthMismatch,
+            Some(payload.len() as u64),
+            decoded_length,
+        );
+    }
+    if object.get("payloadSha256").and_then(Value::as_str) != Some(sha256_hex(&payload).as_str()) {
+        return parser_error(BootstrapV2ParityErrorCode::DigestMismatch, None, None);
+    }
+    let value = match strict_json(&payload) {
+        Some(value) => value,
+        None => return parser_error(BootstrapV2ParityErrorCode::JsonSyntaxInvalid, None, None),
+    };
+    if encoding == "CanonicalJson"
+        && std::str::from_utf8(&payload).ok() != Some(canonical_json(&value).as_str())
+    {
+        return parser_error(
+            BootstrapV2ParityErrorCode::CanonicalJsonMismatch,
+            None,
+            None,
+        );
+    }
+    let schema = match schema_for_registration(&catalog, registration) {
+        Some(schema) => schema,
+        None => {
+            return parser_error(
+                BootstrapV2ParityErrorCode::SchemaClosedShapeViolation,
+                None,
+                None,
+            );
+        }
+    };
+    let schema_errors = schema_errors(&value, &schema);
+    if !schema_errors.is_empty() {
+        return parser_candidates(&schema_errors).unwrap_or_else(|| {
+            parser_error(
+                BootstrapV2ParityErrorCode::SchemaClosedShapeViolation,
+                None,
+                None,
+            )
+        });
+    }
+    if route
+        .get("payloadSchemaVersion")
+        .and_then(Value::as_str)
+        .is_some_and(|expected| {
+            value.get("schemaVersion").and_then(Value::as_str) != Some(expected)
+        })
+        || route
+            .get("payloadTag")
+            .and_then(Value::as_str)
+            .is_some_and(|expected| value.get("tag").and_then(Value::as_str) != Some(expected))
+        || route
+            .get("payloadRecordKind")
+            .and_then(Value::as_str)
+            .is_some_and(|expected| {
+                value.get("recordKind").and_then(Value::as_str) != Some(expected)
+            })
+    {
+        return parser_error(BootstrapV2ParityErrorCode::SchemaConstMismatch, None, None);
+    }
+    let mut measurements = Vec::new();
+    if let Some(cap_id) = registration.get("directCapId").and_then(Value::as_str) {
+        measurements.push(ParserMeasurement {
+            cap_id: cap_id.to_string(),
+            observed: payload.len() as u64,
+        });
+    }
+    if let Some(rejected) = parse_encoded_inner(&catalog, registration, &value, &mut measurements) {
+        return rejected;
+    }
+    let source_format = match source_format_from_str(encoding) {
+        Some(value) => value,
+        None => return parser_error(BootstrapV2ParityErrorCode::SourceFormatMismatch, None, None),
+    };
+    let canonical_json_bytes = canonical_json(&value).into_bytes();
+    BootstrapV2ArtifactResultForParity::Parsed {
+        artifact: ParsedBootstrapV2ArtifactForParity {
+            tag: "JsonData",
+            resolved_registration_id: registration_id.to_string(),
+            source_format,
+            frame_bytes: frame_bytes.to_vec(),
+            exact_payload_sha256: sha256_hex(&payload),
+            exact_payload_bytes: payload,
+            json_value: value,
+            canonical_json_sha256: sha256_hex(&canonical_json_bytes),
+            canonical_json_bytes,
+            measurements,
+            semantic_authority: false,
+        },
+        semantic_authority: false,
+    }
+}
+
+fn parser_candidates(
+    codes: &[BootstrapV2ParityErrorCode],
+) -> Option<BootstrapV2ArtifactResultForParity> {
+    let candidates: Vec<ErrorCandidate> = codes
+        .iter()
+        .map(|code| ErrorCandidate {
+            code: *code,
+            observed: None,
+            limit: None,
+        })
+        .collect();
+    select_parity_error("parse", &candidates).map(artifact_rejected)
+}
+
+fn catalog_routes(catalog: &Value) -> Option<&Vec<Value>> {
+    catalog
+        .pointer("/catalogRegistrations/dispatchRoutes")?
+        .as_array()
+}
+
+fn catalog_registrations(catalog: &Value) -> Option<&Vec<Value>> {
+    catalog
+        .pointer("/catalogRegistrations/registrations")?
+        .as_array()
+}
+
+fn find_registration_by_id<'a>(catalog: &'a Value, registration_id: &str) -> Option<&'a Value> {
+    catalog_registrations(catalog)?.iter().find(|registration| {
+        registration.get("registrationId").and_then(Value::as_str) == Some(registration_id)
+    })
+}
+
+fn find_registration_by_schema<'a>(catalog: &'a Value, schema_id: &str) -> Option<&'a Value> {
+    let mut matches = catalog_registrations(catalog)?
+        .iter()
+        .filter(|registration| {
+            registration.get("schemaId").and_then(Value::as_str) == Some(schema_id)
+        });
+    let first = matches.next()?;
+    if matches.next().is_some() {
+        None
+    } else {
+        Some(first)
+    }
+}
+
+fn cap_limit(catalog: &Value, cap_id: &str) -> Option<u64> {
+    catalog
+        .pointer("/capsCounts/rows")?
+        .as_array()?
+        .iter()
+        .find(|row| row.get("capId").and_then(Value::as_str) == Some(cap_id))?
+        .get("inclusiveLimitBytes")?
+        .as_u64()
+}
+
+fn canonical_base64(value: &str) -> Option<Vec<u8>> {
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(value)
+        .ok()?;
+    if base64::engine::general_purpose::STANDARD.encode(&decoded) == value {
+        Some(decoded)
+    } else {
+        None
+    }
+}
+
+fn strict_json(bytes: &[u8]) -> Option<Value> {
+    let source = std::str::from_utf8(bytes).ok()?;
+    if !scan_json_collecting(source).is_empty() {
+        return None;
+    }
+    serde_json::from_str(source).ok()
+}
+
+fn json_type_matches(value: &Value, expected: &str) -> bool {
+    match expected {
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" => value.is_string(),
+        "boolean" => value.is_boolean(),
+        "null" => value.is_null(),
+        "number" => value.is_number(),
+        "integer" => value.as_f64().is_some_and(|number| {
+            number.is_finite() && number.fract() == 0.0 && number.abs() <= MAX_SAFE_INTEGER
+        }),
+        _ => false,
+    }
+}
+
+fn referenced_schema<'a>(schema: &'a Value, root: &'a Value) -> Option<&'a Value> {
+    let reference = schema.get("$ref")?.as_str()?;
+    let name = reference.strip_prefix("#/definitions/")?;
+    root.pointer(&format!("/definitions/{name}"))
+}
+
+fn collect_schema_candidates(
+    value: &Value,
+    schema: &Value,
+    root: &Value,
+    candidates: &mut Vec<BootstrapV2ParityErrorCode>,
+) {
+    if let Some(reference) = referenced_schema(schema, root) {
+        collect_schema_candidates(value, reference, root, candidates);
+        return;
+    }
+    if let Some(expected) = schema.get("type").and_then(Value::as_str) {
+        if !json_type_matches(value, expected) {
+            candidates.push(BootstrapV2ParityErrorCode::SchemaTypeMismatch);
+        }
+    } else if let Some(types) = schema.get("type").and_then(Value::as_array)
+        && !types
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|expected| json_type_matches(value, expected))
+    {
+        candidates.push(BootstrapV2ParityErrorCode::SchemaTypeMismatch);
+    }
+    if let Some(expected) = schema.get("const")
+        && canonical_json(value) != canonical_json(expected)
+    {
+        candidates.push(BootstrapV2ParityErrorCode::SchemaConstMismatch);
+    }
+    if let Some(values) = schema.get("enum").and_then(Value::as_array)
+        && !values
+            .iter()
+            .any(|expected| canonical_json(value) == canonical_json(expected))
+    {
+        candidates.push(BootstrapV2ParityErrorCode::SchemaEnumMismatch);
+    }
+    if let Some(text) = value.as_str() {
+        let length = text.chars().count() as u64;
+        if schema
+            .get("minLength")
+            .and_then(Value::as_u64)
+            .is_some_and(|minimum| length < minimum)
+            || schema
+                .get("maxLength")
+                .and_then(Value::as_u64)
+                .is_some_and(|maximum| length > maximum)
+        {
+            candidates.push(BootstrapV2ParityErrorCode::SchemaRangeMismatch);
+        }
+    }
+    if let Some(number) = value.as_f64()
+        && (schema
+            .get("minimum")
+            .and_then(Value::as_f64)
+            .is_some_and(|minimum| number < minimum)
+            || schema
+                .get("maximum")
+                .and_then(Value::as_f64)
+                .is_some_and(|maximum| number > maximum))
+    {
+        candidates.push(BootstrapV2ParityErrorCode::SchemaRangeMismatch);
+    }
+    if let Some(array) = value.as_array() {
+        let length = array.len() as u64;
+        if schema
+            .get("minItems")
+            .and_then(Value::as_u64)
+            .is_some_and(|minimum| length < minimum)
+            || schema
+                .get("maxItems")
+                .and_then(Value::as_u64)
+                .is_some_and(|maximum| length > maximum)
+        {
+            candidates.push(BootstrapV2ParityErrorCode::SchemaArrayCountMismatch);
+        }
+        if schema.get("uniqueItems").and_then(Value::as_bool) == Some(true) {
+            let mut seen = HashSet::new();
+            for item in array {
+                if !seen.insert(canonical_json(item)) {
+                    candidates.push(BootstrapV2ParityErrorCode::SchemaArrayOrderMismatch);
+                    break;
+                }
+            }
+        }
+        match schema.get("items") {
+            Some(Value::Array(items)) => {
+                for (index, item) in array.iter().enumerate().take(items.len()) {
+                    collect_schema_candidates(item, &items[index], root, candidates);
+                }
+                if schema.get("additionalItems").and_then(Value::as_bool) == Some(false)
+                    && array.len() > items.len()
+                {
+                    candidates.push(BootstrapV2ParityErrorCode::SchemaArrayCountMismatch);
+                }
+                if let Some(additional) = schema
+                    .get("additionalItems")
+                    .filter(|additional| additional.is_object())
+                {
+                    for item in array.iter().skip(items.len()) {
+                        collect_schema_candidates(item, additional, root, candidates);
+                    }
+                }
+            }
+            Some(items) if items.is_object() => {
+                for item in array {
+                    collect_schema_candidates(item, items, root, candidates);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(object) = value.as_object() {
+        let properties = schema.get("properties").and_then(Value::as_object);
+        if let Some(required) = schema.get("required").and_then(Value::as_array) {
+            for name in required.iter().filter_map(Value::as_str) {
+                if !object.contains_key(name) {
+                    candidates.push(BootstrapV2ParityErrorCode::SchemaClosedShapeViolation);
+                }
+            }
+        }
+        if schema.get("additionalProperties").and_then(Value::as_bool) == Some(false) {
+            for name in object.keys() {
+                if !properties.is_some_and(|properties| properties.contains_key(name)) {
+                    candidates.push(BootstrapV2ParityErrorCode::SchemaClosedShapeViolation);
+                }
+            }
+        }
+        if let Some(properties) = properties {
+            for (name, property_schema) in properties {
+                if let Some(property) = object.get(name) {
+                    collect_schema_candidates(property, property_schema, root, candidates);
+                }
+            }
+        }
+    }
+    if let Some(branches) = schema.get("oneOf").and_then(Value::as_array) {
+        let mut branch_errors = Vec::new();
+        let mut valid_count = 0usize;
+        for branch in branches {
+            let mut errors = Vec::new();
+            collect_schema_candidates(value, branch, root, &mut errors);
+            if errors.is_empty() {
+                valid_count += 1;
+            }
+            branch_errors.extend(errors);
+        }
+        if valid_count == 0 {
+            candidates.extend(branch_errors);
+        }
+        if valid_count > 1 {
+            candidates.push(BootstrapV2ParityErrorCode::SchemaEnumMismatch);
+        }
+    }
+}
+
+fn schema_errors(value: &Value, schema: &Value) -> Vec<BootstrapV2ParityErrorCode> {
+    let mut candidates = Vec::new();
+    collect_schema_candidates(value, schema, schema, &mut candidates);
+    if jsonschema::validator_for(schema)
+        .map(|validator| validator.is_valid(value))
+        .unwrap_or(false)
+    {
+        candidates.clear();
+    } else if candidates.is_empty() {
+        candidates.push(BootstrapV2ParityErrorCode::SchemaPatternMismatch);
+    }
+    candidates
+}
+
+fn existing_v1_schema(catalog: &Value, schema_id: &str) -> Option<Value> {
+    let binding = catalog
+        .pointer("/existingV1Bindings/rows")?
+        .as_array()?
+        .iter()
+        .find(|binding| binding.get("schemaId").and_then(Value::as_str) == Some(schema_id))?;
+    let path = binding.get("repositoryPath")?.as_str()?;
+    let file = fs::read_to_string(format!("{}/../../{path}", env!("CARGO_MANIFEST_DIR"))).ok()?;
+    serde_json::from_str(&file).ok()
+}
+
+fn schema_for_registration(catalog: &Value, registration: &Value) -> Option<Value> {
+    let schema_id = registration.get("schemaId")?.as_str()?;
+    match registration.get("validationMode")?.as_str()? {
+        "GeneratedClosedSchema" => catalog
+            .pointer("/schemaDefinitions/rows")?
+            .as_array()?
+            .iter()
+            .find(|row| row.get("schemaId").and_then(Value::as_str) == Some(schema_id))?
+            .get("draft07Schema")
+            .cloned(),
+        "ExistingV1Binding" => existing_v1_schema(catalog, schema_id),
+        _ => None,
+    }
+}
+
+fn pointer_value<'a>(
+    value: &'a Value,
+    absolute_path: &str,
+    enclosing_route: &str,
+) -> Option<&'a Value> {
+    let suffix = absolute_path.strip_prefix(enclosing_route)?;
+    if suffix.is_empty() {
+        Some(value)
+    } else if suffix.starts_with('/') {
+        value.pointer(suffix)
+    } else {
+        None
+    }
+}
+
+fn source_format_from_str(value: &str) -> Option<BootstrapV2SourceFormatForParity> {
+    match value {
+        "CanonicalJson" => Some(BootstrapV2SourceFormatForParity::CanonicalJson),
+        "CanonicalYaml" => Some(BootstrapV2SourceFormatForParity::CanonicalYaml),
+        "ExactSourceJson" => Some(BootstrapV2SourceFormatForParity::ExactSourceJson),
+        "ExactSourceYaml" => Some(BootstrapV2SourceFormatForParity::ExactSourceYaml),
+        "OpaqueBinary" => Some(BootstrapV2SourceFormatForParity::OpaqueBinary),
+        _ => None,
+    }
+}
+
+fn parse_encoded_inner(
+    catalog: &Value,
+    parent: &Value,
+    parent_value: &Value,
+    measurements: &mut Vec<ParserMeasurement>,
+) -> Option<BootstrapV2ArtifactResultForParity> {
+    let enclosing_route = parent.get("enclosingRoute")?.as_str()?;
+    let routes = parent.get("encodedInnerRoutes")?.as_array()?;
+    let mut index = 0usize;
+    while index < routes.len() {
+        let first = &routes[index];
+        let logical_path = first.get("logicalPath")?.as_str()?;
+        let route_kind = first.get("routeKind")?.as_str()?;
+        let mut group = vec![first];
+        index += 1;
+        while index < routes.len()
+            && routes[index].get("logicalPath").and_then(Value::as_str) == Some(logical_path)
+            && routes[index].get("routeKind").and_then(Value::as_str) == Some(route_kind)
+        {
+            group.push(&routes[index]);
+            index += 1;
+        }
+        let encoded = match pointer_value(parent_value, logical_path, enclosing_route) {
+            Some(value) => value,
+            None => {
+                return Some(parser_error(
+                    BootstrapV2ParityErrorCode::EncodedInnerParseRejected,
+                    None,
+                    None,
+                ));
+            }
+        };
+        if route_kind == "ExternalStandard" {
+            continue;
+        }
+        let (bytes, child_schema_id, child_encoding) = if route_kind == "Base64DecodedJson" {
+            let text = match encoded.as_str() {
+                Some(text) => text,
+                None => {
+                    return Some(parser_error(
+                        BootstrapV2ParityErrorCode::EncodedInnerParseRejected,
+                        None,
+                        None,
+                    ));
+                }
+            };
+            let bytes = match canonical_base64(text) {
+                Some(bytes) => bytes,
+                None => {
+                    return Some(parser_error(
+                        BootstrapV2ParityErrorCode::EncodedInnerParseRejected,
+                        None,
+                        None,
+                    ));
+                }
+            };
+            let schema_id = match first.get("schemaId").and_then(Value::as_str) {
+                Some(schema_id) => schema_id,
+                None => {
+                    return Some(parser_error(
+                        BootstrapV2ParityErrorCode::EncodedInnerParseRejected,
+                        None,
+                        None,
+                    ));
+                }
+            };
+            (
+                bytes,
+                schema_id,
+                BootstrapV2SourceFormatForParity::ExactSourceJson,
+            )
+        } else {
+            let object = match encoded.as_object() {
+                Some(object) => object,
+                None => {
+                    return Some(parser_error(
+                        BootstrapV2ParityErrorCode::EncodedInnerParseRejected,
+                        None,
+                        None,
+                    ));
+                }
+            };
+            let bytes = match object
+                .get("bytesBase64")
+                .and_then(Value::as_str)
+                .and_then(canonical_base64)
+            {
+                Some(bytes) => bytes,
+                None => {
+                    return Some(parser_error(
+                        BootstrapV2ParityErrorCode::EncodedInnerParseRejected,
+                        None,
+                        None,
+                    ));
+                }
+            };
+            if object.get("byteLength").and_then(Value::as_u64) != Some(bytes.len() as u64) {
+                return Some(parser_error(
+                    BootstrapV2ParityErrorCode::EncodedInnerParseRejected,
+                    None,
+                    None,
+                ));
+            }
+            if object.get("sha256").and_then(Value::as_str) != Some(sha256_hex(&bytes).as_str()) {
+                return Some(parser_error(
+                    BootstrapV2ParityErrorCode::EncodedInnerDigestMismatch,
+                    None,
+                    None,
+                ));
+            }
+            let schema_id = match object.get("schemaId").and_then(Value::as_str) {
+                Some(schema_id) => schema_id,
+                None => {
+                    return Some(parser_error(
+                        BootstrapV2ParityErrorCode::EncodedInnerParseRejected,
+                        None,
+                        None,
+                    ));
+                }
+            };
+            let encoding = match object
+                .get("encoding")
+                .and_then(Value::as_str)
+                .and_then(source_format_from_str)
+            {
+                Some(encoding) => encoding,
+                None => {
+                    return Some(parser_error(
+                        BootstrapV2ParityErrorCode::EncodedInnerParseRejected,
+                        None,
+                        None,
+                    ));
+                }
+            };
+            (bytes, schema_id, encoding)
+        };
+        let matching_routes = group
+            .iter()
+            .filter(|route| route.get("schemaId").and_then(Value::as_str) == Some(child_schema_id))
+            .count();
+        if matching_routes != 1 {
+            return Some(parser_error(
+                BootstrapV2ParityErrorCode::RecursiveInnerOrderMismatch,
+                None,
+                None,
+            ));
+        }
+        let child = match find_registration_by_schema(catalog, child_schema_id) {
+            Some(child) => child,
+            None => {
+                return Some(parser_error(
+                    BootstrapV2ParityErrorCode::EncodedInnerParseRejected,
+                    None,
+                    None,
+                ));
+            }
+        };
+        let expected_encoding = match child
+            .get("encoding")
+            .and_then(Value::as_str)
+            .and_then(source_format_from_str)
+        {
+            Some(encoding) => encoding,
+            None => {
+                return Some(parser_error(
+                    BootstrapV2ParityErrorCode::EncodedInnerParseRejected,
+                    None,
+                    None,
+                ));
+            }
+        };
+        if expected_encoding != child_encoding
+            || !matches!(
+                expected_encoding,
+                BootstrapV2SourceFormatForParity::CanonicalJson
+                    | BootstrapV2SourceFormatForParity::ExactSourceJson
+            )
+        {
+            return Some(parser_error(
+                BootstrapV2ParityErrorCode::EncodedInnerParseRejected,
+                None,
+                None,
+            ));
+        }
+        let child_value = match strict_json(&bytes) {
+            Some(value) => value,
+            None => {
+                return Some(parser_error(
+                    BootstrapV2ParityErrorCode::EncodedInnerParseRejected,
+                    None,
+                    None,
+                ));
+            }
+        };
+        if expected_encoding == BootstrapV2SourceFormatForParity::CanonicalJson
+            && std::str::from_utf8(&bytes).ok() != Some(canonical_json(&child_value).as_str())
+        {
+            return Some(parser_error(
+                BootstrapV2ParityErrorCode::EncodedInnerParseRejected,
+                None,
+                None,
+            ));
+        }
+        if route_kind == "AdmissionSignedFrameRecipe"
+            && parent_value.get("recordKind") != child_value.get("actionKind")
+        {
+            return Some(parser_error(
+                BootstrapV2ParityErrorCode::EncodedInnerDiscriminatorMismatch,
+                None,
+                None,
+            ));
+        }
+        let schema = match schema_for_registration(catalog, child) {
+            Some(schema) => schema,
+            None => {
+                return Some(parser_error(
+                    BootstrapV2ParityErrorCode::EncodedInnerParseRejected,
+                    None,
+                    None,
+                ));
+            }
+        };
+        if !schema_errors(&child_value, &schema).is_empty() {
+            return Some(parser_error(
+                BootstrapV2ParityErrorCode::EncodedInnerParseRejected,
+                None,
+                None,
+            ));
+        }
+        if let Some(cap_id) = child.get("directCapId").and_then(Value::as_str) {
+            measurements.push(ParserMeasurement {
+                cap_id: cap_id.to_string(),
+                observed: bytes.len() as u64,
+            });
+        }
+        if let Some(rejected) = parse_encoded_inner(catalog, child, &child_value, measurements) {
+            return Some(rejected);
+        }
+    }
+    None
 }

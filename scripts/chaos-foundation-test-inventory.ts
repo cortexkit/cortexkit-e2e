@@ -3,6 +3,7 @@ export const foundationTestInventory = [
   "tests/chaos/aimock-bootstrap-v2-normative.test.ts",
   "tests/chaos/aimock-bootstrap-v2-generation.test.ts",
   "tests/chaos/aimock-bootstrap-v2-schema.test.ts",
+  "tests/chaos/aimock-bootstrap-v2-frame-materializer.test.ts",
   "tests/chaos/schema-authority-chain.test.ts",
   "tests/chaos/schema-authority-parity.test.ts",
   "tests/chaos/aimock-authority-v2.test.ts",

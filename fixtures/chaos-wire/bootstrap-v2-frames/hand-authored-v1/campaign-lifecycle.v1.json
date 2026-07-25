@@ -1,0 +1,19 @@
+{
+  "schemaVersion": "chaos.campaign-lifecycle/v1",
+  "campaignId": "campaign",
+  "admissionHeadSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "entries": [
+    {
+      "state": "Declared",
+      "position": {
+        "sourceId": "authority",
+        "fileId": "journal",
+        "executorTerm": 0,
+        "sequence": 0,
+        "offset": 0,
+        "recordSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "eadEvidenceSha256": null
+    }
+  ]
+}

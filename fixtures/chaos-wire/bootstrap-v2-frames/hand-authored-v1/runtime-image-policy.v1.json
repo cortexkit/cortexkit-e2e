@@ -1,0 +1,108 @@
+{
+  "schemaVersion": "chaos.runtime-image-policy/v1",
+  "release": {
+    "repository": "cortexkit/cortexkit-e2e",
+    "workflowPath": ".github/workflows/chaos-image-release.yml",
+    "workflowBlobSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "environment": "chaos-release",
+    "artifactName": "fixture",
+    "allowedHeadRefs": [
+      "refs/heads/main"
+    ]
+  },
+  "platform": "linux/amd64",
+  "recipeSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "sourceRepositories": [
+    {
+      "kind": "harness-self",
+      "repository": "https://github.com/cortexkit/cortexkit-e2e"
+    }
+  ],
+  "toolchains": {
+    "bun": "1"
+  },
+  "runtimeArtifacts": [
+    {
+      "id": "fixture-model",
+      "kind": "model",
+      "runtimeRelativePath": "models/fixture.onnx",
+      "maxBytes": 1,
+      "probe": null,
+      "join": {
+        "originUrl": "https://example.invalid/fixture.onnx",
+        "originSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "format": "onnx"
+      }
+    }
+  ],
+  "archiveMembers": {
+    "runtimePolicy": "chaos/runtime.json",
+    "releaseManifest": "release-manifest.json",
+    "sourceLock": "source-lock.json",
+    "checkoutProvenance": "checkout.json",
+    "brocaProvenance": "broca.yaml",
+    "artifacts": "artifacts.json",
+    "chart": "chart.tgz",
+    "valuesVariants": {
+      "default": "values.yaml"
+    },
+    "valuesDescriptors": {
+      "default": "values.json"
+    },
+    "capability": "capabilities.yaml",
+    "scenario": "scenarios.json",
+    "scenarioTemplates": {
+      "C01": "scenarios/C01.json",
+      "C02I": "scenarios/C02I.json",
+      "C02T": "scenarios/C02T.json",
+      "C03": "scenarios/C03.json",
+      "C04": "scenarios/C04.json",
+      "C05": "scenarios/C05.json",
+      "C06": "scenarios/C06.json",
+      "C07": "scenarios/C07.json",
+      "C08D": "scenarios/C08D.json",
+      "C08C": "scenarios/C08C.json",
+      "C09": "scenarios/C09.json",
+      "C10": "scenarios/C10.json",
+      "C11": "scenarios/C11.json",
+      "C12": "scenarios/C12.json",
+      "C12F": "scenarios/C12F.json",
+      "C13": "scenarios/C13.json",
+      "C14": "scenarios/C14.json",
+      "C15N": "scenarios/C15N.json",
+      "C15R": "scenarios/C15R.json",
+      "C15O": "scenarios/C15O.json",
+      "C16": "scenarios/C16.json",
+      "C17": "scenarios/C17.json",
+      "C18": "scenarios/C18.json"
+    },
+    "workload": "workload.json",
+    "workloadCommands": {
+      "fixture": "command"
+    },
+    "hostWitnessBundle": "host-witness.tar"
+  },
+  "archiveMediaTypes": [
+    "application/zip"
+  ],
+  "archiveLimits": {
+    "maxArchiveBytes": 1,
+    "maxEntries": 1,
+    "maxExpandedBytes": 1,
+    "maxCompressionRatio": 1
+  },
+  "contentDigests": {
+    "chartSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "brocaProvenanceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "valuesVariants": {
+      "default": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "valuesDescriptors": {
+      "default": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "capabilitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "scenarioSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "workloadSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "hostWitnessBundleSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}

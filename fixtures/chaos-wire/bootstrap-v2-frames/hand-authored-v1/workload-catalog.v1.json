@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "chaos.workload-catalog/v1",
+  "workloads": [
+    {
+      "id": "x",
+      "artifactId": "x",
+      "commandSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "schemaVersion": "chaos.source-lock/v1",
+  "runtimeImagePolicySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "recipeSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "checkoutRecordSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "sourceProvenance": {
+    "schemaVersion": "chaos.reviewed-source-pins/v1",
+    "repositories": [
+      {
+        "repository": "https://github.com/cortexkit/subconscious",
+        "headSha": "bc84e46661622fd2cbca35678567bc6620097e94"
+      },
+      {
+        "repository": "https://github.com/cortexkit/broca",
+        "headSha": "5595cb4916838f60d6d5aabf1320f71097c0e801",
+        "tag": "v0.3.0"
+      },
+      {
+        "repository": "https://github.com/cortexkit/synapse",
+        "headSha": "5f58df48cdd7ccfecde3d0bb7a6288231dcf220e"
+      },
+      {
+        "repository": "https://github.com/cortexkit/subc-federation",
+        "headSha": "9a3bff87c015ff08f09d090d759e0fe84a78a330"
+      },
+      {
+        "repository": "https://github.com/cortexkit/commons",
+        "headSha": "16aed47fde0f12deac3340bd140fbbbe6fd3bd0d"
+      },
+      {
+        "repository": "https://github.com/cortexkit/magic-context",
+        "headSha": "a0da9ada094c360f9ab42a8afa320a1388b80566"
+      }
+    ]
+  },
+  "repositories": [
+    {
+      "repository": "https://github.com/cortexkit/cortexkit-e2e",
+      "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "treeSha": "cccccccccccccccccccccccccccccccccccccccc",
+      "clean": true
+    }
+  ],
+  "toolchains": {
+    "bun": "1"
+  }
+}

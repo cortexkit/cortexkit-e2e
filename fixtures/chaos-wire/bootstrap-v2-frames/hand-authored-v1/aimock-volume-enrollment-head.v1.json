@@ -1,0 +1,128 @@
+{
+  "schemaVersion": "chaos.aimock-volume-enrollment-head/v1",
+  "tag": "VolumeEnrollmentHead",
+  "campaignId": "x",
+  "scenarioId": "x",
+  "universe": 0,
+  "pvcUid": "x",
+  "volumeHandle": "x",
+  "volumeGeneration": "1",
+  "everEnrolled": false,
+  "authorityReceipt": {
+    "journalId": "aimock-authority.v1.jsonl",
+    "fileIdentity": {
+      "device": "0",
+      "inode": "0"
+    },
+    "sequence": "1",
+    "startOffset": "0",
+    "endOffset": "0",
+    "framedLength": "0",
+    "previousHeadDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+    "payloadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "frameDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+    "headDigest": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "authorityHead": {
+    "schemaVersion": "chaos.aimock-journal-head-binding/v1",
+    "tag": "JournalHeadBinding",
+    "journalId": "aimock-authority.v1.jsonl",
+    "fileIdentity": {
+      "device": "0",
+      "inode": "0"
+    },
+    "sequence": "0",
+    "endOffset": "0",
+    "headDigest": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "episodesReceipt": {
+    "journalId": "aimock-authority.v1.jsonl",
+    "fileIdentity": {
+      "device": "0",
+      "inode": "0"
+    },
+    "sequence": "1",
+    "startOffset": "0",
+    "endOffset": "0",
+    "framedLength": "0",
+    "previousHeadDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+    "payloadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "frameDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+    "headDigest": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "episodesHead": {
+    "schemaVersion": "chaos.aimock-journal-head-binding/v1",
+    "tag": "JournalHeadBinding",
+    "journalId": "aimock-authority.v1.jsonl",
+    "fileIdentity": {
+      "device": "0",
+      "inode": "0"
+    },
+    "sequence": "0",
+    "endOffset": "0",
+    "headDigest": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "commandsReceipt": {
+    "journalId": "aimock-authority.v1.jsonl",
+    "fileIdentity": {
+      "device": "0",
+      "inode": "0"
+    },
+    "sequence": "1",
+    "startOffset": "0",
+    "endOffset": "0",
+    "framedLength": "0",
+    "previousHeadDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+    "payloadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "frameDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+    "headDigest": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "commandsHead": {
+    "schemaVersion": "chaos.aimock-journal-head-binding/v1",
+    "tag": "JournalHeadBinding",
+    "journalId": "aimock-authority.v1.jsonl",
+    "fileIdentity": {
+      "device": "0",
+      "inode": "0"
+    },
+    "sequence": "0",
+    "endOffset": "0",
+    "headDigest": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "auditReceipt": {
+    "journalId": "aimock-authority.v1.jsonl",
+    "fileIdentity": {
+      "device": "0",
+      "inode": "0"
+    },
+    "sequence": "1",
+    "startOffset": "0",
+    "endOffset": "0",
+    "framedLength": "0",
+    "previousHeadDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+    "payloadSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "frameDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+    "headDigest": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "auditHead": {
+    "schemaVersion": "chaos.aimock-journal-head-binding/v1",
+    "tag": "JournalHeadBinding",
+    "journalId": "aimock-authority.v1.jsonl",
+    "fileIdentity": {
+      "device": "0",
+      "inode": "0"
+    },
+    "sequence": "0",
+    "endOffset": "0",
+    "headDigest": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "immutableBundleRoot": "0000000000000000000000000000000000000000000000000000000000000000",
+  "ingressBodyRoot": "0000000000000000000000000000000000000000000000000000000000000000",
+  "handlerClosureRoot": "0000000000000000000000000000000000000000000000000000000000000000",
+  "episodeBoundaryRoot": "0000000000000000000000000000000000000000000000000000000000000000",
+  "provisioningRecordDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+  "activeMarkerDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+  "admissionHeadDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+  "sequence": "1",
+  "priorDigest": "0000000000000000000000000000000000000000000000000000000000000000"
+}

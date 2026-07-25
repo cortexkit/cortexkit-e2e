@@ -3,7 +3,7 @@ import { statSync } from "node:fs";
 import { foundationTestInventory } from "./chaos-foundation-test-inventory.js";
 import { runBunTestFilesInSeparateProcesses } from "./run-bun-test-files.js";
 
-const FOUNDATION_TEST_COUNT = 29;
+const FOUNDATION_TEST_COUNT = 30;
 const foundationTestPathPattern = /^tests\/chaos\/[^/]+\.test\.ts$/;
 
 // Each foundation file receives a fresh Bun process so test-owned child lifecycles cannot cross file boundaries.

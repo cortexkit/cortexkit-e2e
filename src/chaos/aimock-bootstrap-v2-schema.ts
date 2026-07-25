@@ -1,11 +1,9 @@
 /**
  * Bootstrap-v2 contract foundation — canonicalization parity surface (TypeScript).
- *
- * Provides the format-independent deterministic error framework and the standalone
- * canonicalization operation for the JSON and opaque-binary source formats. This is
- * intentionally NOT the complete parity ABI: the artifact parser, the cap enforcer,
- * and the recursive encoded-inner routes are not implemented here, and the YAML
- * source formats are deferred as unreachable-by-catalog (see the YAML note below).
+ * Provides the format-independent deterministic error framework, standalone
+ * canonicalization, and catalog-selected artifact parsing for JSON payloads. The
+ * cap enforcer remains a separate operation, while YAML routes return their closed
+ * unavailable-format arm rather than attempting an unpinned YAML implementation.
  * The Rust module native/chaos-wire/src/aimock_bootstrap_v2.rs mirrors this surface
  * and must agree with it byte-for-byte and error-for-error.
  *
@@ -21,6 +19,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { CHAOS_AIMOCK_BOOTSTRAP_V2_CATALOG_JSON } from "./aimock-bootstrap-v2-schema-registry.generated";
 
 // ---------------------------------------------------------------------------
@@ -686,4 +685,437 @@ export function canonicalizeBootstrapV2ForParity(
 
   const canonicalText = canonicalJson(parsed);
   return canonicalized(textEncoder.encode(canonicalText));
+}
+
+
+interface ParserMeasurement {
+  readonly capId: string;
+  readonly observed: number;
+}
+
+const PARSED_ARTIFACT_TOKEN = Symbol("BootstrapV2ArtifactParser");
+
+/**
+ * A parser-created artifact retains copied byte containers and parser measurements.
+ * The construction token is module-private so callers cannot substitute a route or
+ * measured byte count before the cap operation consumes the artifact.
+ */
+export class ParsedBootstrapV2ArtifactForParity {
+  readonly #brand = PARSED_ARTIFACT_TOKEN;
+  readonly #tag: "JsonData";
+  readonly #resolvedRegistrationId: string;
+  readonly #sourceFormat: BootstrapV2SourceFormatForParity;
+  readonly #frameBytes: Uint8Array;
+  readonly #exactPayloadBytes: Uint8Array;
+  readonly #exactPayloadSha256: string;
+  readonly #jsonValue: JsonValue;
+  readonly #canonicalJsonBytes: Uint8Array;
+  readonly #canonicalJsonSha256: string;
+  readonly #measurements: readonly ParserMeasurement[];
+
+  private constructor(
+    registrationId: string,
+    sourceFormat: BootstrapV2SourceFormatForParity,
+    frameBytes: Uint8Array,
+    payload: Uint8Array,
+    value: JsonValue,
+    measurements: readonly ParserMeasurement[],
+  ) {
+    this.#tag = "JsonData";
+    this.#resolvedRegistrationId = registrationId;
+    this.#sourceFormat = sourceFormat;
+    this.#frameBytes = frameBytes.slice();
+    this.#exactPayloadBytes = payload.slice();
+    this.#exactPayloadSha256 = sha256Hex(payload);
+    this.#jsonValue = JSON.parse(canonicalJson(value)) as JsonValue;
+    this.#canonicalJsonBytes = textEncoder.encode(canonicalJson(value));
+    this.#canonicalJsonSha256 = sha256Hex(this.#canonicalJsonBytes);
+    this.#measurements = measurements.map((measurement) => ({ ...measurement }));
+  }
+
+  get tag(): "JsonData" { return this.#tag; }
+  get resolvedRegistrationId(): string { return this.#resolvedRegistrationId; }
+  get sourceFormat(): BootstrapV2SourceFormatForParity { return this.#sourceFormat; }
+  get frameBytes(): Uint8Array { return this.#frameBytes.slice(); }
+  get exactPayloadBytes(): Uint8Array { return this.#exactPayloadBytes.slice(); }
+  get exactPayloadSha256(): string { return this.#exactPayloadSha256; }
+  get jsonValue(): JsonValue { return JSON.parse(canonicalJson(this.#jsonValue)) as JsonValue; }
+  get canonicalJsonBytes(): Uint8Array { return this.#canonicalJsonBytes.slice(); }
+  get canonicalJsonSha256(): string { return this.#canonicalJsonSha256; }
+  get semanticAuthority(): false { return false; }
+
+  static fromParser(
+    token: symbol,
+    registrationId: string,
+    sourceFormat: BootstrapV2SourceFormatForParity,
+    frameBytes: Uint8Array,
+    payload: Uint8Array,
+    value: JsonValue,
+    measurements: readonly ParserMeasurement[],
+  ): ParsedBootstrapV2ArtifactForParity {
+    if (token !== PARSED_ARTIFACT_TOKEN) throw new TypeError("parser construction token required");
+    return new ParsedBootstrapV2ArtifactForParity(registrationId, sourceFormat, frameBytes, payload, value, measurements);
+  }
+
+  /** The private token proves parser origin before a later size-cap check reads parser measurements. */
+  static measurementsFromParser(token: symbol, artifact: ParsedBootstrapV2ArtifactForParity): readonly ParserMeasurement[] {
+    if (token !== PARSED_ARTIFACT_TOKEN || artifact.#brand !== PARSED_ARTIFACT_TOKEN) {
+      throw new TypeError("parser-created artifact required");
+    }
+    return artifact.#measurements.map((measurement) => ({ ...measurement }));
+  }
+}
+
+export type BootstrapV2ArtifactResultForParity =
+  | { readonly tag: "Parsed"; readonly artifact: ParsedBootstrapV2ArtifactForParity; readonly semanticAuthority: false }
+  | { readonly tag: "Rejected"; readonly error: BootstrapV2ParityError; readonly semanticAuthority: false };
+
+interface CatalogRoute {
+  readonly frameKind: string;
+  readonly schemaId: string;
+  readonly encoding: string;
+  readonly registrationId: string;
+  readonly payloadSchemaVersion: string | null;
+  readonly payloadTag: string | null;
+  readonly payloadRecordKind: string | null;
+}
+
+interface CatalogInnerRoute {
+  readonly logicalPath: string;
+  readonly routeKind: "AdmissionSignedFrameRecipe" | "Base64DecodedJson" | "CanonicalBytes" | "ExternalStandard" | "RunnerDurableRecipe";
+  readonly schemaId: string;
+}
+
+interface CatalogRegistration {
+  readonly registrationId: string;
+  readonly schemaId: string | null;
+  readonly encoding: BootstrapV2SourceFormatForParity;
+  readonly validationMode: "DeferredSelectedValuesChartValidation" | "ExistingV1Binding" | "ExternalCanonicalProfile" | "GeneratedClosedSchema" | "PureNonSchemaValidator";
+  readonly directCapId: string | null;
+  readonly enclosingRoute: string;
+  readonly encodedInnerRoutes: readonly CatalogInnerRoute[];
+}
+
+interface CatalogSchemaRow {
+  readonly schemaId: string;
+  readonly draft07Schema: JsonSchema;
+}
+
+type JsonSchema = Record<string, unknown>;
+
+interface ParserCatalog {
+  readonly routes: readonly CatalogRoute[];
+  readonly registrations: readonly CatalogRegistration[];
+  readonly schemas: readonly CatalogSchemaRow[];
+  readonly existingV1Bindings: readonly { readonly schemaId: string; readonly repositoryPath: string }[];
+  readonly caps: ReadonlyMap<string, number>;
+  readonly rawLimit: number;
+  readonly metadataLimit: number;
+}
+
+let cachedParserCatalog: ParserCatalog | null = null;
+
+function artifactRejected(error: BootstrapV2ParityError): BootstrapV2ArtifactResultForParity {
+  return { tag: "Rejected", error, semanticAuthority: false };
+}
+
+function parserCatalog(): ParserCatalog {
+  if (cachedParserCatalog !== null) return cachedParserCatalog;
+  const catalog = JSON.parse(CHAOS_AIMOCK_BOOTSTRAP_V2_CATALOG_JSON) as {
+    catalogRegistrations?: { dispatchRoutes?: CatalogRoute[]; registrations?: CatalogRegistration[] };
+    schemaDefinitions?: { rows?: CatalogSchemaRow[] };
+    existingV1Bindings?: { rows?: Array<{ schemaId?: string; repositoryPath?: string }> };
+    capsCounts?: { rows?: Array<{ capId?: string; inclusiveLimitBytes?: number | null }> };
+  };
+  const routes = catalog.catalogRegistrations?.dispatchRoutes;
+  const registrations = catalog.catalogRegistrations?.registrations;
+  const schemas = catalog.schemaDefinitions?.rows;
+  const caps = new Map<string, number>();
+  for (const row of catalog.capsCounts?.rows ?? []) {
+    if (typeof row.capId === "string" && typeof row.inclusiveLimitBytes === "number") caps.set(row.capId, row.inclusiveLimitBytes);
+  }
+  const rawLimit = caps.get("cap.frame.bootstrap-v2-payload");
+  const metadataLimit = caps.get("cap.metadata.bootstrap-frame");
+  const existingV1Bindings = (catalog.existingV1Bindings?.rows ?? []).flatMap((row) =>
+    typeof row.schemaId === "string" && typeof row.repositoryPath === "string" ? [{ schemaId: row.schemaId, repositoryPath: row.repositoryPath }] : [],
+  );
+  if (!Array.isArray(routes) || !Array.isArray(registrations) || !Array.isArray(schemas) || rawLimit === undefined || metadataLimit === undefined) {
+    throw new Error("bootstrap-v2 catalog lacks parser data");
+  }
+  cachedParserCatalog = { routes, registrations, schemas, existingV1Bindings, caps, rawLimit, metadataLimit };
+  return cachedParserCatalog;
+}
+
+function parserError(code: BootstrapV2ParityErrorCode, observed?: number, limit?: number): BootstrapV2ArtifactResultForParity {
+  const selected = selectParityError("parse", [{ code, observed, limit }]);
+  return artifactRejected(selected ?? { code, path: code === "SourceFormatNotImplemented" ? "/sourceFormat" : "" });
+}
+
+function parsedErrorFromCandidates(candidates: readonly ErrorCandidate[]): BootstrapV2ArtifactResultForParity | null {
+  const error = selectParityError("parse", candidates);
+  return error === null ? null : artifactRejected(error);
+}
+
+function isRecord(value: unknown): value is Record<string, JsonValue> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function sameJson(left: JsonValue, right: JsonValue): boolean {
+  return canonicalJson(left) === canonicalJson(right);
+}
+
+function resolvedRef(schema: JsonSchema, root: JsonSchema): JsonSchema | null {
+  const ref = schema.$ref;
+  if (typeof ref !== "string" || !ref.startsWith("#/definitions/")) return null;
+  const name = ref.slice("#/definitions/".length);
+  const definitions = root.definitions;
+  if (!isRecord(definitions)) return null;
+  const value = definitions[name];
+  return isRecord(value) ? value : null;
+}
+
+function schemaCandidates(value: JsonValue, schema: JsonSchema, root: JsonSchema): ErrorCandidate[] {
+  const ref = resolvedRef(schema, root);
+  if (ref !== null) return schemaCandidates(value, ref, root);
+  const candidates: ErrorCandidate[] = [];
+  const type = schema.type;
+  const typeMatches = (expected: string): boolean => {
+    if (expected === "object") return isRecord(value);
+    if (expected === "array") return Array.isArray(value);
+    if (expected === "string") return typeof value === "string";
+    if (expected === "boolean") return typeof value === "boolean";
+    if (expected === "null") return value === null;
+    if (expected === "number") return typeof value === "number" && Number.isFinite(value);
+    if (expected === "integer") return typeof value === "number" && Number.isSafeInteger(value);
+    return false;
+  };
+  if (typeof type === "string" && !typeMatches(type)) candidates.push({ code: "SchemaTypeMismatch" });
+  if (Array.isArray(type) && !type.some((entry) => typeof entry === "string" && typeMatches(entry))) candidates.push({ code: "SchemaTypeMismatch" });
+  if (Object.prototype.hasOwnProperty.call(schema, "const") && !sameJson(value, schema.const as JsonValue)) candidates.push({ code: "SchemaConstMismatch" });
+  if (Array.isArray(schema.enum) && !schema.enum.some((entry) => sameJson(value, entry as JsonValue))) candidates.push({ code: "SchemaEnumMismatch" });
+  if (typeof value === "string") {
+    if (typeof schema.pattern === "string" && !new RegExp(schema.pattern).test(value)) candidates.push({ code: "SchemaPatternMismatch" });
+    if ((typeof schema.minLength === "number" && value.length < schema.minLength) || (typeof schema.maxLength === "number" && value.length > schema.maxLength)) candidates.push({ code: "SchemaRangeMismatch" });
+  }
+  if (typeof value === "number" && Number.isFinite(value)) {
+    if ((typeof schema.minimum === "number" && value < schema.minimum) || (typeof schema.maximum === "number" && value > schema.maximum)) candidates.push({ code: "SchemaRangeMismatch" });
+  }
+  if (Array.isArray(value)) {
+    if ((typeof schema.minItems === "number" && value.length < schema.minItems) || (typeof schema.maxItems === "number" && value.length > schema.maxItems)) candidates.push({ code: "SchemaArrayCountMismatch", observed: value.length, limit: typeof schema.maxItems === "number" ? schema.maxItems : schema.minItems as number });
+    if (schema.uniqueItems === true) {
+      const seen = new Set<string>();
+      for (const entry of value) {
+        const key = canonicalJson(entry);
+        if (seen.has(key)) { candidates.push({ code: "SchemaArrayOrderMismatch" }); break; }
+        seen.add(key);
+      }
+    }
+    if (Array.isArray(schema.items)) {
+      for (let index = 0; index < Math.min(value.length, schema.items.length); index++) {
+        const itemSchema = schema.items[index];
+        if (isRecord(itemSchema)) candidates.push(...schemaCandidates(value[index]!, itemSchema, root));
+      }
+      if (schema.additionalItems === false && value.length > schema.items.length) candidates.push({ code: "SchemaArrayCountMismatch", observed: value.length, limit: schema.items.length });
+      else if (isRecord(schema.additionalItems)) for (let index = schema.items.length; index < value.length; index++) candidates.push(...schemaCandidates(value[index]!, schema.additionalItems, root));
+    } else if (isRecord(schema.items)) {
+      for (const entry of value) candidates.push(...schemaCandidates(entry, schema.items, root));
+    }
+  }
+  if (isRecord(value)) {
+    const properties = isRecord(schema.properties) ? schema.properties : {};
+    if (Array.isArray(schema.required)) for (const name of schema.required) if (typeof name === "string" && !Object.prototype.hasOwnProperty.call(value, name)) candidates.push({ code: "SchemaClosedShapeViolation" });
+    if (schema.additionalProperties === false) for (const name of Object.keys(value)) if (!Object.prototype.hasOwnProperty.call(properties, name)) candidates.push({ code: "SchemaClosedShapeViolation" });
+    for (const [name, propertySchema] of Object.entries(properties)) if (Object.prototype.hasOwnProperty.call(value, name) && isRecord(propertySchema)) candidates.push(...schemaCandidates(value[name]!, propertySchema, root));
+  }
+  if (Array.isArray(schema.oneOf)) {
+    const branches = schema.oneOf.filter(isRecord).map((branch) => schemaCandidates(value, branch, root));
+    const valid = branches.filter((branch) => branch.length === 0);
+    if (valid.length === 1) return candidates;
+    if (valid.length > 1) candidates.push({ code: "SchemaEnumMismatch" });
+    else candidates.push(...branches.flat());
+  }
+  return candidates;
+}
+
+function existingV1Schema(catalog: ParserCatalog, schemaId: string): JsonSchema | null {
+  const binding = catalog.existingV1Bindings.find((entry) => entry.schemaId === schemaId);
+  if (binding === undefined || !binding.repositoryPath.startsWith("src/chaos/")) return null;
+  try {
+    const relative = binding.repositoryPath.slice("src/chaos/".length);
+    const value = JSON.parse(readFileSync(new URL(`./${relative}`, import.meta.url), "utf8")) as unknown;
+    return isRecord(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function schemaForRegistration(catalog: ParserCatalog, registration: CatalogRegistration): JsonSchema | null {
+  if (registration.schemaId === null) return null;
+  if (registration.validationMode === "GeneratedClosedSchema") return catalog.schemas.find((row) => row.schemaId === registration.schemaId)?.draft07Schema ?? null;
+  if (registration.validationMode === "ExistingV1Binding") return existingV1Schema(catalog, registration.schemaId);
+  return null;
+}
+
+function registrationForSchema(catalog: ParserCatalog, schemaId: string): CatalogRegistration | null {
+  const matches = catalog.registrations.filter((registration) => registration.schemaId === schemaId);
+  return matches.length === 1 ? matches[0]! : null;
+}
+
+function decodeCanonicalBase64(value: string): Uint8Array | null {
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) return null;
+  try {
+    const decoded = new Uint8Array(Buffer.from(value, "base64"));
+    return Buffer.from(decoded).toString("base64") === value ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseStrictJson(bytes: Uint8Array): JsonValue | null {
+  let source: string;
+  try { source = textDecoder.decode(bytes); } catch { return null; }
+  if (scanJsonCollecting(source).size > 0) return null;
+  try {
+    const value = JSON.parse(source) as JsonValue;
+    assertJsonData(value);
+    return value;
+  } catch { return null; }
+}
+
+function pointerValue(value: JsonValue, absolutePath: string, enclosingRoute: string): JsonValue | null {
+  if (!absolutePath.startsWith(enclosingRoute)) return null;
+  const suffix = absolutePath.slice(enclosingRoute.length);
+  if (suffix === "") return value;
+  if (!suffix.startsWith("/")) return null;
+  let current: JsonValue = value;
+  for (const raw of suffix.slice(1).split("/")) {
+    const segment = raw.replaceAll("~1", "/").replaceAll("~0", "~");
+    if (Array.isArray(current)) {
+      if (!/^(?:0|[1-9][0-9]*)$/.test(segment)) return null;
+      const index = Number(segment);
+      if (index >= current.length) return null;
+      current = current[index]!;
+    } else if (isRecord(current) && Object.prototype.hasOwnProperty.call(current, segment)) current = current[segment]!;
+    else return null;
+  }
+  return current;
+}
+
+function innerRegistrationCandidates(catalog: ParserCatalog, routes: readonly CatalogInnerRoute[], schemaId: string): CatalogInnerRoute[] {
+  return routes.filter((route) => route.schemaId === schemaId && registrationForSchema(catalog, route.schemaId) !== null);
+}
+
+function parseEncodedInner(
+  catalog: ParserCatalog,
+  parent: CatalogRegistration,
+  parentValue: JsonValue,
+  measurements: ParserMeasurement[],
+): BootstrapV2ArtifactResultForParity | null {
+  const routes = parent.encodedInnerRoutes;
+  for (let index = 0; index < routes.length;) {
+    const first = routes[index]!;
+    const group: CatalogInnerRoute[] = [first];
+    index += 1;
+    while (index < routes.length && routes[index]!.logicalPath === first.logicalPath && routes[index]!.routeKind === first.routeKind) group.push(routes[index++]!);
+    const encoded = pointerValue(parentValue, first.logicalPath, parent.enclosingRoute);
+    if (encoded === null) return parserError("EncodedInnerParseRejected");
+    if (first.routeKind === "ExternalStandard") continue;
+    let bytes: Uint8Array | null = null;
+    let childSchemaId: string | null = null;
+    let childEncoding: BootstrapV2SourceFormatForParity | null = null;
+    if (first.routeKind === "Base64DecodedJson") {
+      if (typeof encoded !== "string") return parserError("EncodedInnerParseRejected");
+      bytes = decodeCanonicalBase64(encoded);
+      childSchemaId = first.schemaId;
+      childEncoding = "ExactSourceJson";
+    } else {
+      if (!isRecord(encoded) || typeof encoded.bytesBase64 !== "string" || typeof encoded.byteLength !== "number" || typeof encoded.sha256 !== "string" || typeof encoded.schemaId !== "string" || typeof encoded.encoding !== "string") return parserError("EncodedInnerParseRejected");
+      bytes = decodeCanonicalBase64(encoded.bytesBase64);
+      if (bytes === null || !Number.isSafeInteger(encoded.byteLength) || encoded.byteLength < 0 || encoded.byteLength !== bytes.length) return parserError("EncodedInnerParseRejected");
+      if (encoded.sha256 !== sha256Hex(bytes)) return parserError("EncodedInnerDigestMismatch");
+      childSchemaId = encoded.schemaId;
+      childEncoding = encoded.encoding as BootstrapV2SourceFormatForParity;
+    }
+    if (bytes === null || childSchemaId === null || childEncoding === null || innerRegistrationCandidates(catalog, group, childSchemaId).length !== 1) return parserError("RecursiveInnerOrderMismatch");
+    const child = registrationForSchema(catalog, childSchemaId);
+    if (child === null || child.encoding !== childEncoding || (child.encoding !== "CanonicalJson" && child.encoding !== "ExactSourceJson")) return parserError("EncodedInnerParseRejected");
+    const childValue = parseStrictJson(bytes);
+    if (childValue === null) return parserError("EncodedInnerParseRejected");
+    if (child.encoding === "CanonicalJson" && textDecoder.decode(bytes) !== canonicalJson(childValue)) return parserError("EncodedInnerParseRejected");
+    if (first.routeKind === "AdmissionSignedFrameRecipe") {
+      const outerKind = isRecord(parentValue) ? parentValue.recordKind : null;
+      const innerKind = isRecord(childValue) ? childValue.actionKind : null;
+      if (outerKind !== innerKind) return parserError("EncodedInnerDiscriminatorMismatch");
+    }
+    const childSchema = schemaForRegistration(catalog, child);
+    if (childSchema === null || schemaCandidates(childValue, childSchema, childSchema).length > 0) return parserError("EncodedInnerParseRejected");
+    if (child.directCapId !== null) measurements.push({ capId: child.directCapId, observed: bytes.length });
+    const nested = parseEncodedInner(catalog, child, childValue, measurements);
+    if (nested !== null) return nested;
+  }
+  return null;
+}
+
+/**
+ * Parse one unprefixed BootstrapFrameV2. Dispatch, schema selection, and every
+ * byte measurement are derived from catalog metadata rather than caller input.
+ */
+export function parseBootstrapV2ArtifactForParity(frameBytes: Uint8Array): BootstrapV2ArtifactResultForParity {
+  let catalog: ParserCatalog;
+  try { catalog = parserCatalog(); } catch { return parserError("UnknownDispatchTriple"); }
+  if (frameBytes.length > catalog.rawLimit) return parserError("ArtifactRawFrameLimitExceeded", frameBytes.length, catalog.rawLimit);
+  let source: string;
+  try { source = textDecoder.decode(frameBytes); } catch { return parserError("JsonInvalidUtf8"); }
+  const issues = scanJsonCollecting(source);
+  if (issues.size > 0) {
+    const candidates: ErrorCandidate[] = [];
+    if (issues.has("syntax")) candidates.push({ code: "JsonSyntaxInvalid" });
+    if (issues.has("duplicate")) candidates.push({ code: "DuplicateJsonKey" });
+    if (issues.has("lone-surrogate")) candidates.push({ code: "JsonForbiddenLoneSurrogate" });
+    if (issues.has("unsafe-integer")) candidates.push({ code: "IntegerNotSafe" });
+    return parsedErrorFromCandidates(candidates) ?? parserError("JsonSyntaxInvalid");
+  }
+  let frame: Record<string, JsonValue>;
+  try {
+    const parsed = JSON.parse(source) as JsonValue;
+    if (!isRecord(parsed)) return parserError("JsonTopLevelKindInvalid");
+    frame = parsed;
+  } catch { return parserError("JsonSyntaxInvalid"); }
+  const required = ["schemaVersion", "tag", "frameKind", "schemaId", "encoding", "payloadBase64", "decodedLength", "payloadSha256"];
+  if (required.some((name) => !Object.prototype.hasOwnProperty.call(frame, name))) return parserError("MissingRequiredProperty");
+  if (Object.keys(frame).some((name) => !required.includes(name))) return parserError("UnexpectedProperty");
+  if (frame.schemaVersion !== "chaos.bootstrap-frame/v2" || frame.tag !== "BootstrapFrame") return parserError("FrameDispatchMismatch");
+  if (typeof frame.frameKind !== "string" || typeof frame.schemaId !== "string" || typeof frame.encoding !== "string") return parserError("SchemaTypeMismatch");
+  const metadata = { ...frame } as Record<string, JsonValue>;
+  delete metadata.payloadBase64;
+  const metadataBytes = textEncoder.encode(canonicalJson(metadata));
+  if (metadataBytes.length > catalog.metadataLimit) return parserError("FrameMetadataLimitExceeded", metadataBytes.length, catalog.metadataLimit);
+  const matches = catalog.routes.filter((route) => route.frameKind === frame.frameKind && route.schemaId === frame.schemaId && route.encoding === frame.encoding);
+  if (matches.length === 0) return parserError("UnknownDispatchTriple");
+  if (matches.length > 1) return parserError("AmbiguousDispatchTriple");
+  const route = matches[0]!;
+  const registration = catalog.registrations.find((entry) => entry.registrationId === route.registrationId);
+  if (registration === undefined) return parserError("DuplicateConceptualRegistration");
+  if (route.encoding === "CanonicalYaml" || route.encoding === "ExactSourceYaml") return parserError("SourceFormatNotImplemented");
+  if (typeof frame.payloadBase64 !== "string") return parserError("Base64SyntaxInvalid");
+  const payload = decodeCanonicalBase64(frame.payloadBase64);
+  if (payload === null) return parserError("Base64SyntaxInvalid");
+  if (typeof frame.decodedLength !== "number" || !Number.isSafeInteger(frame.decodedLength) || frame.decodedLength < 0 || frame.decodedLength !== payload.length) return parserError("DecodedLengthMismatch", payload.length, typeof frame.decodedLength === "number" ? frame.decodedLength : 0);
+  if (typeof frame.payloadSha256 !== "string" || frame.payloadSha256 !== sha256Hex(payload)) return parserError("DigestMismatch");
+  const value = parseStrictJson(payload);
+  if (value === null) return parserError("JsonSyntaxInvalid");
+  if (route.encoding === "CanonicalJson" && textDecoder.decode(payload) !== canonicalJson(value)) return parserError("CanonicalJsonMismatch");
+  const schema = schemaForRegistration(catalog, registration);
+  if (schema === null || schemaCandidates(value, schema, schema).length > 0) {
+    const candidates = schema === null ? [{ code: "SchemaClosedShapeViolation" as const }] : schemaCandidates(value, schema, schema);
+    return parsedErrorFromCandidates(candidates) ?? parserError("SchemaClosedShapeViolation");
+  }
+  if ((route.payloadSchemaVersion !== null && (!isRecord(value) || value.schemaVersion !== route.payloadSchemaVersion))
+    || (route.payloadTag !== null && (!isRecord(value) || value.tag !== route.payloadTag))
+    || (route.payloadRecordKind !== null && (!isRecord(value) || value.recordKind !== route.payloadRecordKind))) return parserError("SchemaConstMismatch");
+  const measurements: ParserMeasurement[] = [];
+  if (registration.directCapId !== null) measurements.push({ capId: registration.directCapId, observed: payload.length });
+  const nested = parseEncodedInner(catalog, registration, value, measurements);
+  if (nested !== null) return nested;
+  return { tag: "Parsed", artifact: ParsedBootstrapV2ArtifactForParity.fromParser(PARSED_ARTIFACT_TOKEN, route.registrationId, route.encoding as BootstrapV2SourceFormatForParity, frameBytes, payload, value, measurements), semanticAuthority: false };
 }

@@ -110,8 +110,8 @@
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json",
-      "rawFileSha256": "37f54fcf91279e311b3b9ebcf6a45993800574031db3a620b910bfc093dae88a",
-      "rfc8785SemanticSha256": "2e5be27e06d7ed18140f3556373a0e5f6d0279bd01ceeaacbd953c2ea9d7f1a2",
+      "rawFileSha256": "08c194612dde0bf0a014ec1f93681c9ef4b9610a39c5ff3c6712f84093f9bc89",
+      "rfc8785SemanticSha256": "cecf8c69e4a7dbae3e569172da5d991abe1ae34b3b18fe9080b193863d63be61",
       "rowCount": 58,
       "rowCountBasis": "normalized error-code precedence rows",
       "status": "final"

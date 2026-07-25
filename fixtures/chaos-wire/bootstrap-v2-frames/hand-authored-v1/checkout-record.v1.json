@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "chaos.checkout-record/v1",
+  "checkouts": [
+    {
+      "sourceRepository": "https://example.invalid",
+      "expectedGitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "observedGitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "originUrl": "https://example.invalid",
+      "headTreeSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "detachedHead": true,
+      "cleanTrackedAndUntracked": true,
+      "recursiveSubmodulesClean": true,
+      "checkoutPath": "x"
+    }
+  ]
+}

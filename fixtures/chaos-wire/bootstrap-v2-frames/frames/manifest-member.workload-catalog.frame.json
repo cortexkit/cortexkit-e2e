@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "chaos.bootstrap-frame/v2",
+  "tag": "BootstrapFrame",
+  "frameKind": "CampaignManifestMember",
+  "schemaId": "chaos.workload-catalog/v1",
+  "encoding": "ExactSourceJson",
+  "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoiY2hhb3Mud29ya2xvYWQtY2F0YWxvZy92MSIsIndvcmtsb2FkcyI6W3siYXJ0aWZhY3RJZCI6IngiLCJjb21tYW5kU2hhMjU2IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsImlkIjoieCJ9XX0=",
+  "decodedLength": 170,
+  "payloadSha256": "5165f6ca3f5c941a2b540219659b31c7ebb31b7c4501633ada95d6cc2b7d0929"
+}

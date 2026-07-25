@@ -12,8 +12,10 @@ import { resolve } from "node:path";
 import { describe, expect, test } from "bun:test";
 import {
   canonicalizeBootstrapV2ForParity,
+  parseBootstrapV2ArtifactForParity,
   type BootstrapV2CanonicalizationResultForParity,
   type BootstrapV2ParityError,
+  type BootstrapV2ParityErrorCode,
   type BootstrapV2SourceFormatForParity,
 } from "../../src/chaos/aimock-bootstrap-v2-schema";
 
@@ -278,5 +280,184 @@ describe("deterministic minimum-selection (appendix-derived expectations)", () =
     expect(result.tag).toBe("Rejected");
     if (result.tag !== "Rejected") return;
     expect(result.error.code).toBe("JsonSyntaxInvalid");
+  });
+});
+
+
+describe("deferred YAML dispatch routes", () => {
+  const deferredRoutes = [
+    ["SelectedValuesExactYaml/v2", "ExactSourceYaml"],
+    ["chaos.capability-manifest/v1", "ExactSourceYaml"],
+    ["chaos.reviewed-dependency-provenance/v1", "CanonicalYaml"],
+  ] as const;
+
+  test.each(deferredRoutes)("%s / %s resolves then rejects as unavailable", (schemaId, encoding) => {
+    const payload = new TextEncoder().encode("{}");
+    const frame = new TextEncoder().encode(JSON.stringify({
+      schemaVersion: "chaos.bootstrap-frame/v2",
+      tag: "BootstrapFrame",
+      frameKind: "CampaignManifestMember",
+      schemaId,
+      encoding,
+      payloadBase64: Buffer.from(payload).toString("base64"),
+      decodedLength: payload.length,
+      payloadSha256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    }));
+    const result = parseBootstrapV2ArtifactForParity(frame);
+    expect(result.tag).toBe("Rejected");
+    if (result.tag !== "Rejected") return;
+    expect(result.error).toEqual({ code: "SourceFormatNotImplemented", path: "/sourceFormat" });
+    expect(result.semanticAuthority).toBe(false);
+  });
+});
+
+
+interface ParserCatalogRoute {
+  readonly frameKind: string;
+  readonly schemaId: string;
+  readonly encoding: string;
+}
+
+interface ParserCatalog {
+  readonly catalogRegistrations: { readonly dispatchRoutes: readonly ParserCatalogRoute[] };
+}
+
+const parserCatalogPath = resolve(import.meta.dir, "../../native/chaos-wire/aimock-bootstrap-v2-schema-catalog.json");
+const parserCatalog = JSON.parse(readFileSync(parserCatalogPath, "utf8")) as ParserCatalog;
+const jsonDispatchRoutes = parserCatalog.catalogRegistrations.dispatchRoutes.filter(
+  (route) => route.encoding === "CanonicalJson" || route.encoding === "ExactSourceJson",
+);
+
+function frameForRoute(route: ParserCatalogRoute, payload: Uint8Array): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify({
+    schemaVersion: "chaos.bootstrap-frame/v2",
+    tag: "BootstrapFrame",
+    frameKind: route.frameKind,
+    schemaId: route.schemaId,
+    encoding: route.encoding,
+    payloadBase64: Buffer.from(payload).toString("base64"),
+    decodedLength: payload.length,
+    payloadSha256: Bun.CryptoHasher.hash("sha256", payload, "hex"),
+  }));
+}
+
+function expectArtifactError(frame: Uint8Array, code: BootstrapV2ParityErrorCode, path: string): void {
+  const result = parseBootstrapV2ArtifactForParity(frame);
+  expect(result.tag).toBe("Rejected");
+  if (result.tag !== "Rejected") return;
+  expect(result.semanticAuthority).toBe(false);
+  expect(result.error.code).toBe(code);
+  expect(result.error.path).toBe(path);
+}
+
+describe("resolved JSON routes reject structurally invalid payloads", () => {
+  test("the catalog exposes every reachable JSON dispatch route", () => {
+    expect(jsonDispatchRoutes).toHaveLength(38);
+  });
+
+  for (const route of jsonDispatchRoutes) {
+    test(`${route.frameKind} / ${route.schemaId} reaches its resolved schema`, () => {
+      // `{}` is valid JSON and has a valid digest/base64 envelope. Rejection must
+      // therefore come from the selected route schema rather than an earlier frame
+      // or source-grammar guard.
+      expectArtifactError(
+        frameForRoute(route, new TextEncoder().encode("{}")),
+        "SchemaClosedShapeViolation",
+        "/payload",
+      );
+    });
+  }
+
+  test("a valid envelope with invalid base64 wins over the route schema failure", () => {
+    const route = jsonDispatchRoutes.find((candidate) => candidate.encoding === "ExactSourceJson");
+    expect(route).toBeDefined();
+    const frame = new TextEncoder().encode(JSON.stringify({
+      schemaVersion: "chaos.bootstrap-frame/v2",
+      tag: "BootstrapFrame",
+      frameKind: route!.frameKind,
+      schemaId: route!.schemaId,
+      encoding: route!.encoding,
+      payloadBase64: "e30",
+      decodedLength: 2,
+      payloadSha256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    }));
+    expectArtifactError(frame, "Base64SyntaxInvalid", "/payloadBase64");
+  });
+
+  test("a valid envelope with a bad digest wins over malformed payload syntax", () => {
+    const route = jsonDispatchRoutes[0]!;
+    const payload = new TextEncoder().encode("{");
+    const frame = new TextEncoder().encode(JSON.stringify({
+      schemaVersion: "chaos.bootstrap-frame/v2",
+      tag: "BootstrapFrame",
+      frameKind: route.frameKind,
+      schemaId: route.schemaId,
+      encoding: route.encoding,
+      payloadBase64: Buffer.from(payload).toString("base64"),
+      decodedLength: payload.length,
+      payloadSha256: "0000000000000000000000000000000000000000000000000000000000000000",
+    }));
+    expectArtifactError(frame, "DigestMismatch", "/payloadSha256");
+  });
+});
+
+
+function campaignProvenancePayload(): Record<string, string> {
+  const hash = "0".repeat(64);
+  return {
+    schemaVersion: "chaos.campaign-provenance-payload/v1",
+    campaignId: "campaign",
+    githubReleaseEvidenceSha256: hash,
+    archiveSha256: hash,
+    extractionIndexSha256: hash,
+    releaseManifestSha256: hash,
+    runtimeImagePolicySha256: hash,
+    sourceLockSha256: hash,
+    checkoutRecordSha256: hash,
+    brocaProvenanceSha256: hash,
+    artifactManifestSha256: hash,
+    runtimeImageManifestDigest: `sha256:${hash}`,
+    pauseImageManifestDigest: `sha256:${hash}`,
+    chartSha256: hash,
+    valuesSha256: hash,
+    capabilitySha256: hash,
+    scenarioSha256: hash,
+    workloadSha256: hash,
+    hostWitnessBundleSha256: hash,
+    networkCompilerInputSha256: hash,
+    networkAllowlistSha256: hash,
+    networkForbiddenSha256: hash,
+    campaignCaSpkiSha256: hash,
+    admissionSignerSpkiSha256: hash,
+  };
+}
+
+function campaignProvenanceAdmissionPayload(innerSource: string): Uint8Array {
+  const hash = "0".repeat(64);
+  return new TextEncoder().encode(JSON.stringify({
+    schemaVersion: "chaos.campaign-provenance-admission/v1",
+    payloadBase64: Buffer.from(innerSource).toString("base64"),
+    payloadSha256: hash,
+    admissionSignerKeyId: "admission-key",
+    admissionSignerSpkiSha256: hash,
+    signatureBase64: Buffer.alloc(64).toString("base64"),
+  }));
+}
+
+describe("encoded-inner Base64DecodedJson", () => {
+  const route = jsonDispatchRoutes.find((candidate) => candidate.schemaId === "chaos.campaign-provenance-admission/v1")!;
+
+  test("a valid existing-v1 payload reaches and validates its encoded child", () => {
+    const outerPayload = campaignProvenanceAdmissionPayload(JSON.stringify(campaignProvenancePayload()));
+    const result = parseBootstrapV2ArtifactForParity(frameForRoute(route, outerPayload));
+    expect(result.tag).toBe("Parsed");
+    if (result.tag !== "Parsed") return;
+    expect(result.semanticAuthority).toBe(false);
+    expect(result.artifact.resolvedRegistrationId).toBe("manifest-member.campaign-provenance-admission");
+  });
+
+  test("a schema-valid parent with malformed decoded child returns the encoded-inner arm", () => {
+    const outerPayload = campaignProvenanceAdmissionPayload("{");
+    expectArtifactError(frameForRoute(route, outerPayload), "EncodedInnerParseRejected", "/payload");
   });
 });

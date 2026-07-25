@@ -1,0 +1,146 @@
+{
+  "schemaVersion": "chaos.network-allowlist/v1",
+  "scenarioId": "x",
+  "securityProfile": "process-deterministic",
+  "networkClass": "aimock-only",
+  "namespaceDenies": {
+    "ingressPolicyUid": "x",
+    "egressPolicyUid": "x",
+    "podSelector": {},
+    "allowRules": []
+  },
+  "installation": {
+    "denyOnlyPreflightProven": true,
+    "order": [
+      "namespace",
+      "default-denies",
+      "services",
+      "role-policies",
+      "clusterips-bound",
+      "host-firewall",
+      "harness-pods"
+    ]
+  },
+  "denyOnlyPreflight": {
+    "podUid": "x",
+    "selectorSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "cgroupId": "x",
+    "listeners": [],
+    "additivePolicies": []
+  },
+  "hostFirewall": {
+    "nodeOriginBaselineRuleId": "x",
+    "runnerExceptionsRuleId": "x",
+    "hostWitnessIngressRuleId": "x",
+    "identityMatch": "cgroup-v2"
+  },
+  "controllerFirewallGeneration": 1,
+  "rows": [
+    {
+      "id": "x",
+      "subjectRole": "x",
+      "subjectType": "pod",
+      "subjectIdentity": "x",
+      "subjectPodUid": "",
+      "subjectPodIp": "",
+      "subjectSelectorSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "subjectHostSpkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "subjectHostPrefix": "",
+      "subjectCgroupId": "x",
+      "firewallGeneration": 0,
+      "securityProfile": "process-deterministic",
+      "networkClass": "aimock-only",
+      "direction": "ingress",
+      "peerRole": "x",
+      "peerType": "pod",
+      "peerIdentity": "x",
+      "peerPodUid": "",
+      "peerPodIp": "",
+      "peerSelectorSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "peerHostSpkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "peerCgroupId": "",
+      "hostPrefix": "",
+      "serviceClusterIp": "",
+      "endpointIps": [],
+      "serviceUid": "",
+      "endpointSliceUid": "",
+      "protocol": "TCP",
+      "port": 1,
+      "policyRuleId": "",
+      "firewallRuleId": "",
+      "requiredProbeIdentity": "x"
+    }
+  ],
+  "enforcement": {
+    "hook": "output",
+    "dnatOrder": "post-dnat",
+    "statefulReplies": true
+  },
+  "wrongIdentityProbes": [
+    {
+      "id": "controller-wrong-pod-uid",
+      "candidate": null,
+      "expectedResult": "FORBIDDEN"
+    },
+    {
+      "id": "controller-wrong-pod-uid",
+      "candidate": null,
+      "expectedResult": "FORBIDDEN"
+    },
+    {
+      "id": "controller-wrong-pod-uid",
+      "candidate": null,
+      "expectedResult": "FORBIDDEN"
+    },
+    {
+      "id": "controller-wrong-pod-uid",
+      "candidate": null,
+      "expectedResult": "FORBIDDEN"
+    },
+    {
+      "id": "controller-wrong-pod-uid",
+      "candidate": null,
+      "expectedResult": "FORBIDDEN"
+    },
+    {
+      "id": "controller-wrong-pod-uid",
+      "candidate": null,
+      "expectedResult": "FORBIDDEN"
+    },
+    {
+      "id": "controller-wrong-pod-uid",
+      "candidate": null,
+      "expectedResult": "FORBIDDEN"
+    },
+    {
+      "id": "controller-wrong-pod-uid",
+      "candidate": null,
+      "expectedResult": "FORBIDDEN"
+    },
+    {
+      "id": "controller-wrong-pod-uid",
+      "candidate": null,
+      "expectedResult": "FORBIDDEN"
+    },
+    {
+      "id": "controller-wrong-pod-uid",
+      "candidate": null,
+      "expectedResult": "FORBIDDEN"
+    },
+    {
+      "id": "controller-wrong-pod-uid",
+      "candidate": null,
+      "expectedResult": "FORBIDDEN"
+    },
+    {
+      "id": "controller-wrong-pod-uid",
+      "candidate": null,
+      "expectedResult": "FORBIDDEN"
+    },
+    {
+      "id": "controller-wrong-pod-uid",
+      "candidate": null,
+      "expectedResult": "FORBIDDEN"
+    }
+  ]
+}
