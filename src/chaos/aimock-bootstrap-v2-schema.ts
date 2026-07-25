@@ -866,17 +866,21 @@ function sameJson(left: JsonValue, right: JsonValue): boolean {
 
 function resolvedRef(schema: JsonSchema, root: JsonSchema): JsonSchema | null {
   const ref = schema.$ref;
-  if (typeof ref !== "string" || !ref.startsWith("#/definitions/")) return null;
-  const name = ref.slice("#/definitions/".length);
-  const definitions = root.definitions;
+  if (typeof ref !== "string") return null;
+  const prefix = ref.startsWith("#/definitions/") ? "#/definitions/" : ref.startsWith("#/$defs/") ? "#/$defs/" : null;
+  if (prefix === null) return null;
+  const definitions = root[prefix === "#/definitions/" ? "definitions" : "$defs"];
   if (!isRecord(definitions)) return null;
-  const value = definitions[name];
+  const value = definitions[ref.slice(prefix.length)];
   return isRecord(value) ? value : null;
 }
 
 function schemaCandidates(value: JsonValue, schema: JsonSchema, root: JsonSchema): ErrorCandidate[] {
   const ref = resolvedRef(schema, root);
   if (ref !== null) return schemaCandidates(value, ref, root);
+  // The schema-set integrity test proves this branch is unreachable for checked-in
+  // schemas. Keep the parser total if a future catalog loses a local reference.
+  if (typeof schema.$ref === "string") return [{ code: "SchemaClosedShapeViolation" }];
   const candidates: ErrorCandidate[] = [];
   const type = schema.type;
   const typeMatches = (expected: string): boolean => {
@@ -923,14 +927,22 @@ function schemaCandidates(value: JsonValue, schema: JsonSchema, root: JsonSchema
   }
   if (isRecord(value)) {
     const properties = isRecord(schema.properties) ? schema.properties : {};
+    const names = Object.keys(value);
+    if ((typeof schema.minProperties === "number" && names.length < schema.minProperties) || (typeof schema.maxProperties === "number" && names.length > schema.maxProperties)) candidates.push({ code: "SchemaClosedShapeViolation" });
+    if (isRecord(schema.propertyNames)) for (const name of names) candidates.push(...schemaCandidates(name, schema.propertyNames, root));
     if (Array.isArray(schema.required)) for (const name of schema.required) if (typeof name === "string" && !Object.prototype.hasOwnProperty.call(value, name)) candidates.push({ code: "SchemaClosedShapeViolation" });
-    if (schema.additionalProperties === false) for (const name of Object.keys(value)) if (!Object.prototype.hasOwnProperty.call(properties, name)) candidates.push({ code: "SchemaClosedShapeViolation" });
+    if (schema.additionalProperties === false) for (const name of names) if (!Object.prototype.hasOwnProperty.call(properties, name)) candidates.push({ code: "SchemaClosedShapeViolation" });
     for (const [name, propertySchema] of Object.entries(properties)) if (Object.prototype.hasOwnProperty.call(value, name) && isRecord(propertySchema)) candidates.push(...schemaCandidates(value[name]!, propertySchema, root));
   }
   if (Array.isArray(schema.allOf)) {
     for (const branch of schema.allOf) {
       if (isRecord(branch)) candidates.push(...schemaCandidates(value, branch, root));
     }
+  }
+  if (Array.isArray(schema.anyOf)) {
+    const branches = schema.anyOf.filter(isRecord).map((branch) => schemaCandidates(value, branch, root));
+    if (branches.some((branch) => branch.length === 0)) return candidates;
+    candidates.push(...branches.flat());
   }
   if (Array.isArray(schema.oneOf)) {
     const branches = schema.oneOf.filter(isRecord).map((branch) => schemaCandidates(value, branch, root));

@@ -1054,3 +1054,262 @@ fn mismatched_admission_action_reaches_the_signed_frame_discriminator() {
         "/payload",
     );
 }
+
+fn rewritten_materialized_frame(registration_id: &str, mutate: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let mut frame: Value = serde_json::from_slice(&materialized_frame(registration_id))
+        .expect("materialized frame parses");
+    let payload_bytes = base64::engine::general_purpose::STANDARD
+        .decode(
+            frame
+                .get("payloadBase64")
+                .and_then(Value::as_str)
+                .expect("payload base64"),
+        )
+        .expect("payload base64 decodes");
+    let mut payload: Value = serde_json::from_slice(&payload_bytes).expect("payload parses");
+    mutate(&mut payload);
+    let payload_bytes = serde_json::to_vec(&payload).expect("mutated payload serializes");
+    let frame_object = frame.as_object_mut().expect("frame object");
+    frame_object.insert(
+        "payloadBase64".to_string(),
+        Value::String(base64::engine::general_purpose::STANDARD.encode(&payload_bytes)),
+    );
+    frame_object.insert(
+        "decodedLength".to_string(),
+        Value::Number((payload_bytes.len() as u64).into()),
+    );
+    frame_object.insert(
+        "payloadSha256".to_string(),
+        Value::String(test_sha256_hex(&payload_bytes)),
+    );
+    serde_json::to_vec(&frame).expect("mutated frame serializes")
+}
+
+fn schema_keyword_vectors() -> Vec<(&'static str, Vec<u8>, BootstrapV2ParityErrorCode)> {
+    let any_of = rewritten_materialized_frame("schema.volume-enrollment-head-v1", |payload| {
+        *payload
+            .pointer_mut("/authorityReceipt")
+            .expect("authority receipt") = json!({"bogusField": "not a StoreAppendReceipt"});
+    });
+    let min_properties =
+        rewritten_materialized_frame("manifest-member.release-manifest", |payload| {
+            *payload
+                .pointer_mut("/valuesVariants")
+                .expect("values variants") = json!({});
+        });
+    let property_names =
+        rewritten_materialized_frame("manifest-member.runtime-image-policy", |payload| {
+            let templates = payload
+                .pointer_mut("/archiveMembers/scenarioTemplates")
+                .and_then(Value::as_object_mut)
+                .expect("scenario templates");
+            templates.remove("C01");
+            templates.insert(
+                "UnrecognizedScenario".to_string(),
+                Value::String("scenario-template".to_string()),
+            );
+        });
+    let max_properties =
+        rewritten_materialized_frame("manifest-member.runtime-image-policy", |payload| {
+            let templates = payload
+                .pointer_mut("/archiveMembers/scenarioTemplates")
+                .and_then(Value::as_object_mut)
+                .expect("scenario templates");
+            templates.insert(
+                "UnrecognizedScenario".to_string(),
+                Value::String("scenario-template".to_string()),
+            );
+        });
+    vec![
+        (
+            "anyOf",
+            any_of,
+            BootstrapV2ParityErrorCode::SchemaTypeMismatch,
+        ),
+        (
+            "minProperties",
+            min_properties,
+            BootstrapV2ParityErrorCode::SchemaClosedShapeViolation,
+        ),
+        (
+            "propertyNames",
+            property_names,
+            BootstrapV2ParityErrorCode::SchemaEnumMismatch,
+        ),
+        // This schema pins minProperties and maxProperties to 23 while propertyNames
+        // enumerates exactly 23 names. A 24th member must fail both checks, and the
+        // enum code wins before the closed-shape code under minimum selection.
+        (
+            "maxProperties",
+            max_properties,
+            BootstrapV2ParityErrorCode::SchemaEnumMismatch,
+        ),
+    ]
+}
+
+fn assert_schema_keyword_vector(keyword: &str) {
+    let (_, frame, code) = schema_keyword_vectors()
+        .into_iter()
+        .find(|(candidate, _, _)| *candidate == keyword)
+        .expect("schema keyword vector");
+    match parse_bootstrap_v2_artifact_for_parity(&frame) {
+        BootstrapV2ArtifactResultForParity::Rejected { error, .. } => {
+            assert_eq!(error.code, code, "{keyword}: code");
+            assert_eq!(error.path, "/payload", "{keyword}: path");
+        }
+        BootstrapV2ArtifactResultForParity::Parsed { .. } => {
+            panic!("{keyword}: expected rejection")
+        }
+    }
+}
+
+#[test]
+fn any_of_keyword_vector() {
+    assert_schema_keyword_vector("anyOf");
+}
+
+#[test]
+fn min_properties_keyword_vector() {
+    assert_schema_keyword_vector("minProperties");
+}
+
+#[test]
+fn property_names_keyword_vector() {
+    assert_schema_keyword_vector("propertyNames");
+}
+
+#[test]
+fn max_properties_keyword_vector() {
+    assert_schema_keyword_vector("maxProperties");
+}
+
+fn assert_resolvable_local_references(schema_id: &str, root: &Value, node: &Value) {
+    match node {
+        Value::Object(object) => {
+            if let Some(reference) = object.get("$ref").and_then(Value::as_str) {
+                let (container, name) = reference
+                    .strip_prefix("#/definitions/")
+                    .map(|name| ("definitions", name))
+                    .or_else(|| {
+                        reference
+                            .strip_prefix("#/$defs/")
+                            .map(|name| ("$defs", name))
+                    })
+                    .unwrap_or_else(|| panic!("{schema_id} contains unsupported $ref {reference}"));
+                if root
+                    .get(container)
+                    .and_then(Value::as_object)
+                    .is_none_or(|definitions| !definitions.contains_key(name))
+                {
+                    panic!("{schema_id} contains unresolved $ref {reference}");
+                }
+            }
+            for value in object.values() {
+                assert_resolvable_local_references(schema_id, root, value);
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                assert_resolvable_local_references(schema_id, root, value);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn every_bound_schema_reference_resolves() {
+    let catalog: Value = serde_json::from_str(
+        &fs::read_to_string(format!(
+            "{}/aimock-bootstrap-v2-schema-catalog.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("catalog readable"),
+    )
+    .expect("catalog parses");
+    let generated = catalog
+        .pointer("/schemaDefinitions/rows")
+        .and_then(Value::as_array)
+        .expect("generated schemas");
+    let bindings = catalog
+        .pointer("/existingV1Bindings/rows")
+        .and_then(Value::as_array)
+        .expect("existing bindings");
+    assert_eq!(
+        generated.len() + bindings.len(),
+        96,
+        "bound schema root count"
+    );
+    for row in generated {
+        let schema_id = row
+            .get("schemaId")
+            .and_then(Value::as_str)
+            .expect("schema id");
+        let root = row.get("draft07Schema").expect("Draft-07 schema");
+        assert_resolvable_local_references(schema_id, root, root);
+    }
+    for binding in bindings {
+        let schema_id = binding
+            .get("schemaId")
+            .and_then(Value::as_str)
+            .expect("schema id");
+        let path = binding
+            .get("repositoryPath")
+            .and_then(Value::as_str)
+            .expect("schema path");
+        let root: Value = serde_json::from_str(
+            &fs::read_to_string(format!("{}/../../{path}", env!("CARGO_MANIFEST_DIR")))
+                .expect("bound schema readable"),
+        )
+        .expect("bound schema parses");
+        assert_resolvable_local_references(schema_id, &root, &root);
+    }
+}
+
+#[test]
+fn unresolved_reference_is_named_as_a_schema_set_defect() {
+    let catalog: Value = serde_json::from_str(
+        &fs::read_to_string(format!(
+            "{}/aimock-bootstrap-v2-schema-catalog.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("catalog readable"),
+    )
+    .expect("catalog parses");
+    let binding = catalog
+        .pointer("/existingV1Bindings/rows")
+        .and_then(Value::as_array)
+        .expect("existing bindings")
+        .iter()
+        .find(|row| {
+            row.get("schemaId").and_then(Value::as_str)
+                == Some("chaos.aimock-volume-enrollment-head/v1")
+        })
+        .expect("volume enrollment binding");
+    let path = binding
+        .get("repositoryPath")
+        .and_then(Value::as_str)
+        .expect("schema path");
+    let mut root: Value = serde_json::from_str(
+        &fs::read_to_string(format!("{}/../../{path}", env!("CARGO_MANIFEST_DIR")))
+            .expect("bound schema readable"),
+    )
+    .expect("bound schema parses");
+    *root
+        .pointer_mut("/properties/authorityReceipt/anyOf/0/$ref")
+        .expect("authority receipt reference") =
+        Value::String("#/$defs/MissingStoreAppendReceipt".to_string());
+    let defect = std::panic::catch_unwind(|| {
+        assert_resolvable_local_references("chaos.aimock-volume-enrollment-head/v1", &root, &root);
+    })
+    .expect_err("broken schema must fail integrity verification");
+    let message = defect
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| defect.downcast_ref::<&str>().copied())
+        .expect("panic message");
+    assert_eq!(
+        message,
+        "chaos.aimock-volume-enrollment-head/v1 contains unresolved $ref #/$defs/MissingStoreAppendReceipt"
+    );
+}

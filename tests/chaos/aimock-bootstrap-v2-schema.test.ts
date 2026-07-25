@@ -600,3 +600,117 @@ describe("admission signed-frame discriminator", () => {
     expectArtifactError(discriminatorMismatchFrame(), "EncodedInnerDiscriminatorMismatch", "/payload");
   });
 });
+
+
+interface SchemaKeywordVector {
+  readonly keyword: "anyOf" | "minProperties" | "propertyNames" | "maxProperties";
+  readonly frame: Uint8Array;
+  readonly code: BootstrapV2ParityErrorCode;
+}
+
+function rewrittenMaterializedFrame(registrationId: string, mutate: (payload: Record<string, unknown>) => void): Uint8Array {
+  const frame = JSON.parse(new TextDecoder().decode(materializedFrame(registrationId))) as Record<string, unknown>;
+  const payload = JSON.parse(Buffer.from(frame.payloadBase64 as string, "base64").toString("utf8")) as Record<string, unknown>;
+  mutate(payload);
+  const payloadBytes = new TextEncoder().encode(canonicalJsonForTest(payload));
+  frame.payloadBase64 = Buffer.from(payloadBytes).toString("base64");
+  frame.decodedLength = payloadBytes.length;
+  frame.payloadSha256 = Bun.CryptoHasher.hash("sha256", payloadBytes, "hex");
+  return new TextEncoder().encode(JSON.stringify(frame));
+}
+
+function schemaKeywordVectors(): readonly SchemaKeywordVector[] {
+  return [
+    {
+      keyword: "anyOf",
+      frame: rewrittenMaterializedFrame("schema.volume-enrollment-head-v1", (payload) => { payload.authorityReceipt = { bogusField: "not a StoreAppendReceipt" }; }),
+      code: "SchemaTypeMismatch",
+    },
+    {
+      keyword: "minProperties",
+      frame: rewrittenMaterializedFrame("manifest-member.release-manifest", (payload) => { payload.valuesVariants = {}; }),
+      code: "SchemaClosedShapeViolation",
+    },
+    {
+      keyword: "propertyNames",
+      frame: rewrittenMaterializedFrame("manifest-member.runtime-image-policy", (payload) => {
+        const archiveMembers = payload.archiveMembers as Record<string, unknown>;
+        const templates = archiveMembers.scenarioTemplates as Record<string, string>;
+        delete templates.C01;
+        templates.UnrecognizedScenario = "scenario-template";
+      }),
+      code: "SchemaEnumMismatch",
+    },
+    {
+      keyword: "maxProperties",
+      frame: rewrittenMaterializedFrame("manifest-member.runtime-image-policy", (payload) => {
+        const archiveMembers = payload.archiveMembers as Record<string, unknown>;
+        const templates = archiveMembers.scenarioTemplates as Record<string, string>;
+        templates.UnrecognizedScenario = "scenario-template";
+      }),
+      // This schema pins minProperties and maxProperties to 23 while propertyNames
+      // enumerates exactly 23 names. A 24th member must fail both checks, and the
+      // enum code wins before the closed-shape code under minimum selection.
+      code: "SchemaEnumMismatch",
+    },
+  ];
+}
+
+describe("Draft-07 keyword parity vectors", () => {
+  for (const { keyword, frame, code } of schemaKeywordVectors()) {
+    test(`${keyword} rejects with its normalized error`, () => {
+      expectArtifactError(frame, code, "/payload");
+    });
+  }
+});
+
+interface SchemaCatalogForReferenceIntegrity {
+  readonly schemaDefinitions: { readonly rows: readonly { readonly schemaId: string; readonly draft07Schema: unknown }[] };
+  readonly existingV1Bindings: { readonly rows: readonly { readonly schemaId: string; readonly repositoryPath: string }[] };
+}
+
+function isObjectForReferenceIntegrity(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function assertResolvableLocalReferences(schemaId: string, root: unknown): void {
+  const visit = (node: unknown): void => {
+    if (!isObjectForReferenceIntegrity(node)) {
+      if (Array.isArray(node)) for (const entry of node) visit(entry);
+      return;
+    }
+    const reference = node.$ref;
+    if (typeof reference === "string") {
+      const match = /^#\/(definitions|\$defs)\/([^/]+)$/.exec(reference);
+      if (match === null) throw new Error(`${schemaId} contains unsupported $ref ${reference}`);
+      const definitions = root as Record<string, unknown>;
+      const container = definitions[match[1]!];
+      if (!isObjectForReferenceIntegrity(container) || !Object.prototype.hasOwnProperty.call(container, match[2]!)) {
+        throw new Error(`${schemaId} contains unresolved $ref ${reference}`);
+      }
+    }
+    for (const entry of Object.values(node)) visit(entry);
+  };
+  visit(root);
+}
+
+describe("bound schema reference integrity", () => {
+  const referenceCatalog = JSON.parse(readFileSync(parserCatalogPath, "utf8")) as SchemaCatalogForReferenceIntegrity;
+  const roots = [
+    ...referenceCatalog.schemaDefinitions.rows.map((row) => [row.schemaId, row.draft07Schema] as const),
+    ...referenceCatalog.existingV1Bindings.rows.map((row) => [row.schemaId, JSON.parse(readFileSync(resolve(materializedFrameRoot, row.repositoryPath), "utf8"))] as const),
+  ];
+
+  test("resolves every local reference in all 96 bound schema roots", () => {
+    expect(roots).toHaveLength(96);
+    for (const [schemaId, root] of roots) assertResolvableLocalReferences(schemaId, root);
+  });
+
+  test("names an unresolved pointer as a schema-set defect", () => {
+    const root = JSON.parse(JSON.stringify(roots.find(([schemaId]) => schemaId === "chaos.aimock-volume-enrollment-head/v1")![1])) as Record<string, unknown>;
+    const properties = root.properties as Record<string, Record<string, unknown>>;
+    const arms = properties.authorityReceipt!.anyOf as Array<Record<string, unknown>>;
+    arms[0]!.$ref = "#/$defs/MissingStoreAppendReceipt";
+    expect(() => assertResolvableLocalReferences("chaos.aimock-volume-enrollment-head/v1", root)).toThrow("chaos.aimock-volume-enrollment-head/v1 contains unresolved $ref #/$defs/MissingStoreAppendReceipt");
+  });
+});

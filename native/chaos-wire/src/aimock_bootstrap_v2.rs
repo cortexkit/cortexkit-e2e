@@ -1580,8 +1580,15 @@ fn json_type_matches(value: &Value, expected: &str) -> bool {
 
 fn referenced_schema<'a>(schema: &'a Value, root: &'a Value) -> Option<&'a Value> {
     let reference = schema.get("$ref")?.as_str()?;
-    let name = reference.strip_prefix("#/definitions/")?;
-    root.pointer(&format!("/definitions/{name}"))
+    let (definitions, name) = reference
+        .strip_prefix("#/definitions/")
+        .map(|name| ("definitions", name))
+        .or_else(|| {
+            reference
+                .strip_prefix("#/$defs/")
+                .map(|name| ("$defs", name))
+        })?;
+    root.pointer(&format!("/{definitions}/{name}"))
 }
 
 fn collect_schema_candidates(
@@ -1590,8 +1597,15 @@ fn collect_schema_candidates(
     root: &Value,
     candidates: &mut Vec<BootstrapV2ParityErrorCode>,
 ) {
-    if let Some(reference) = referenced_schema(schema, root) {
-        collect_schema_candidates(value, reference, root, candidates);
+    if schema.get("$ref").is_some() {
+        if let Some(reference) = referenced_schema(schema, root) {
+            collect_schema_candidates(value, reference, root, candidates);
+        } else {
+            // The schema-set integrity test proves this branch is unreachable for
+            // checked-in schemas. Keep the parser total if a future catalog loses
+            // a local reference.
+            candidates.push(BootstrapV2ParityErrorCode::SchemaClosedShapeViolation);
+        }
         return;
     }
     if let Some(expected) = schema.get("type").and_then(Value::as_str) {
@@ -1695,6 +1709,28 @@ fn collect_schema_candidates(
     }
     if let Some(object) = value.as_object() {
         let properties = schema.get("properties").and_then(Value::as_object);
+        let length = object.len() as u64;
+        if schema
+            .get("minProperties")
+            .and_then(Value::as_u64)
+            .is_some_and(|minimum| length < minimum)
+            || schema
+                .get("maxProperties")
+                .and_then(Value::as_u64)
+                .is_some_and(|maximum| length > maximum)
+        {
+            candidates.push(BootstrapV2ParityErrorCode::SchemaClosedShapeViolation);
+        }
+        if let Some(property_names) = schema.get("propertyNames") {
+            for name in object.keys() {
+                collect_schema_candidates(
+                    &Value::String(name.clone()),
+                    property_names,
+                    root,
+                    candidates,
+                );
+            }
+        }
         if let Some(required) = schema.get("required").and_then(Value::as_array) {
             for name in required.iter().filter_map(Value::as_str) {
                 if !object.contains_key(name) {
@@ -1720,6 +1756,19 @@ fn collect_schema_candidates(
     if let Some(branches) = schema.get("allOf").and_then(Value::as_array) {
         for branch in branches {
             collect_schema_candidates(value, branch, root, candidates);
+        }
+    }
+    if let Some(branches) = schema.get("anyOf").and_then(Value::as_array) {
+        let mut branch_errors = Vec::new();
+        let mut valid = false;
+        for branch in branches {
+            let mut errors = Vec::new();
+            collect_schema_candidates(value, branch, root, &mut errors);
+            valid |= errors.is_empty();
+            branch_errors.extend(errors);
+        }
+        if !valid {
+            candidates.extend(branch_errors);
         }
     }
     if let Some(branches) = schema.get("oneOf").and_then(Value::as_array) {
