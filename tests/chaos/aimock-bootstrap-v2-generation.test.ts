@@ -1099,6 +1099,29 @@ describe("Bootstrap-v2 generator closure", () => {
     }
   }, 30_000);
 
+  test("exclusively owned roots reject an unrecognized empty directory", async () => {
+    const documents = await loadDocuments();
+    const temporaryRoot = await mkdtemp(join(tmpdir(), "bootstrap-v2-empty-dir-"));
+    try {
+      await copyRelativeFiles(expectedGeneratorInputPaths(documents), temporaryRoot);
+      expect((await runCopiedGenerator(temporaryRoot)).status).toBe(0);
+
+      // An empty directory contributes no file, so a file-only inventory would not observe it.
+      for (const ownedRoot of [BOOTSTRAP_V2_SCHEMA_ROOT, BOOTSTRAP_V2_FIXTURE_ROOT]) {
+        const intruder = `${ownedRoot}/unexpected-empty-dir`;
+        await mkdir(resolve(temporaryRoot, intruder), { recursive: true });
+        const result = await runCopiedGenerator(temporaryRoot, "--check");
+        expect(result.status, `${ownedRoot} must fail closed`).not.toBe(0);
+        expect(result.stderr).toContain(`unexpected generated output exists: ${intruder}`);
+        await rm(resolve(temporaryRoot, intruder), { recursive: true });
+      }
+
+      expect((await runCopiedGenerator(temporaryRoot, "--check")).status).toBe(0);
+    } finally {
+      await rm(temporaryRoot, { recursive: true, force: true });
+    }
+  });
+
   test("orphan reconciliation refuses a symlinked temporary-bearing directory without mutating its target", async () => {
     const documents = await loadDocuments();
     const temporaryRoot = await mkdtemp(join(tmpdir(), "bootstrap-v2-orphan-escape-"));

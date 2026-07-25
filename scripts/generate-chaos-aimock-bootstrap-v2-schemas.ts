@@ -71,6 +71,11 @@ const REQUIRED_STATIC_INPUT_PATHS = [
  * Matches the durable publisher form in src/chaos/durable.ts (publishDurableBytesNoReplace).
  * The pid is a positive integer without leading zeros; the suffix is 32 hex characters
  * from randomBytes(16). This shape is matchable by TEMPORARY_NAME_PATTERN below.
+ *
+ * The name space is reserved for the atomic-publish temporaries below, and write mode
+ * deletes anything matching it in a temporary-bearing directory. Matching is by name, so it
+ * cannot distinguish real crash residue from an unrelated file that happens to take this
+ * shape; that is why the shape is this specific, and why --check reports rather than deletes.
  */
 const TEMPORARY_NAME_PATTERN = /^\.[1-9][0-9]*-[a-f0-9]{32}\.tmp$/;
 
@@ -422,14 +427,25 @@ async function expectedOutputs(documents: BootstrapV2ApprovedDocuments, inputByt
 // their exact declared paths and recognized temporaries are in scope there; treating
 // unrecognized siblings as errors would reject the repository's own sources.
 //
-// Detected but not prevented: an active same-UID process racing parent directory
-// components between a check and the following syscall. Two cases differ. Substituting
-// a parent with a symlink to a different directory is caught, because the published
-// path's dev/ino no longer matches the temporary descriptor. Moving the checked parent
-// and leaving a symlink to the moved directory in its place is NOT caught: the inode is
-// preserved, so the identity check passes even though publication landed outside the
-// original ROOT path. Descriptor-relative openat and renameat would close this window;
-// that construction is deliberately out of scope for a build-time generator.
+// Not prevented: a time-of-check-to-time-of-use race. Every check above resolves a
+// pathname, and the kernel resolves that pathname again when the following syscall runs,
+// so another process running as the same user can change what the path points at in
+// between — typically by swapping a directory for a symlink. The window exists wherever
+// this script acts on a path it checked earlier: when publishing an output, and equally
+// in the orphan scan, whose unlink and directory fsync run after their containment check.
+//
+// Comparing the published file's identity (device and inode) against the temporary's
+// narrows the publication case but does not close it. It catches a swap that makes the
+// output land on a different file, and misses any swap where the output still lands on
+// the same file. Two ways to achieve that: move the checked directory and leave a symlink
+// to it behind, or hard-link the temporary into an external directory before swapping the
+// parent, so the rename resolves through the symlink onto that same file. So the accurate
+// statement is that this comparison detects no substitution that preserves file identity.
+//
+// Closing this needs descriptor-relative syscalls throughout — openat, renameat,
+// unlinkat — which Node does not expose and which are out of scope for a build-time
+// generator. The residual grants no authority: it requires a same-UID process that
+// already holds write and delete authority over every path this script can touch.
 async function ensureSafeOutputParent(path: string): Promise<void> {
   canonicalRepositoryPath(path);
   const parentPath = dirname(path);
@@ -441,6 +457,10 @@ async function ensureSafeOutputParent(path: string): Promise<void> {
       assert(!status.isSymbolicLink() && status.isDirectory(), `output parent contains a symlink or non-directory component: ${path}`);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      // Prove the missing component's own parent is still contained before creating anything,
+      // so a raced ancestor cannot cause a directory to be created outside ROOT and rejected
+      // only afterwards.
+      await assertContainedDirectory(relative(ROOT, dirname(current)));
       try {
         await mkdir(current);
       } catch (mkdirError) {
@@ -526,8 +546,12 @@ async function listFiles(relativeRoot: string): Promise<string[]> {
       const absolutePath = resolve(absoluteDirectory, entry.name);
       const relativePath = `${relativeDirectory}/${entry.name}`;
       if (entry.isSymbolicLink()) fail(`generated output path contains a symbolic link: ${relativePath}`);
-      if (entry.isDirectory()) await walk(absolutePath, relativePath);
-      else if (entry.isFile()) result.push(relativePath);
+      // Directories are reported as observed paths in their own right. Recursing alone would
+      // let an empty directory contribute no entry and so escape the expected-path comparison.
+      if (entry.isDirectory()) {
+        result.push(relativePath);
+        await walk(absolutePath, relativePath);
+      } else if (entry.isFile()) result.push(relativePath);
       else fail(`generated output root contains a non-file entry: ${relativePath}`);
     }
   };
@@ -576,6 +600,7 @@ function temporaryBearingDirectories(outputs: ReadonlyMap<string, Uint8Array>): 
  * could reject it.
  */
 async function assertContainedDirectory(relativeDirectory: string): Promise<void> {
+  if (relativeDirectory === "") return;
   canonicalRepositoryPath(relativeDirectory);
   let current = ROOT;
   for (const segment of relativeDirectory.split("/")) {
