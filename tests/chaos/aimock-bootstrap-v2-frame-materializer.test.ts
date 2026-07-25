@@ -61,11 +61,31 @@ describe("Bootstrap-v2 frame materializer", () => {
     const frames = manifest.frames as Array<JsonRecord>;
     const staticWitnesses = manifest.handAuthoredPayloads as Array<JsonRecord>;
     expect(frames).toHaveLength(38);
-    expect(staticWitnesses.length).toBeGreaterThanOrEqual(12);
+    expect(staticWitnesses).toHaveLength(15);
     for (const row of [...frames, ...staticWitnesses]) {
       const path = String(row.framePath ?? row.path);
       const digest = String(row.frameSha256 ?? row.rawFileSha256);
       expect(sha256(readFileSync(path)), path).toBe(digest);
+    }
+    for (const witness of staticWitnesses) {
+      const schemaId = String(witness.schemaId);
+      const schemaPath = String(witness.pinnedSchemaPath);
+      expect(sha256(readFileSync(schemaPath)), `${schemaId} pinned schema ${schemaPath}`).toBe(String(witness.pinnedSchemaRawFileSha256));
+    }
+  });
+
+  test("every frozen static witness validates against its pinned schema", () => {
+    const manifest = json(BOOTSTRAP_V2_FRAME_MANIFEST_PATH);
+    const staticWitnesses = manifest.handAuthoredPayloads as Array<JsonRecord>;
+    for (const witness of staticWitnesses) {
+      const schemaId = String(witness.schemaId);
+      const witnessPath = String(witness.path);
+      const schemaPath = String(witness.pinnedSchemaPath);
+      const validator = new Ajv({ allErrors: true, strict: false }).compile(
+        JSON.parse(readFileSync(schemaPath, "utf8")) as AnySchema,
+      );
+      const valid = validator(JSON.parse(readFileSync(witnessPath, "utf8")));
+      expect(valid, `${schemaId} witness ${witnessPath} violates ${schemaPath}: ${JSON.stringify(validator.errors)}`).toBe(true);
     }
   });
 

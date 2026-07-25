@@ -33,7 +33,7 @@
       "rawFileSha256": "0ea8a24fb90e66c341e81b7ead6938e2975b1655d5a0354337da1305e76f7bf7",
       "pinnedSchemaPath": "src/chaos/schema/artifact-manifest.v1.schema.json",
       "pinnedSchemaRawFileSha256": "da595a9771683f5bdb6aff90eb995b763af4968c35952e8d908fce433402e44c",
-      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+      "provenance": "Positive evidence for CampaignManifestMember|chaos.artifact-manifest/v1|ExactSourceJson: #/definitions/sha256 uses the ^[a-f0-9]{64}$ pattern, for which the generic Draft-07 synthesizer has no approved witness."
     },
     {
       "schemaId": "chaos.campaign-provenance-admission/v1",
@@ -41,7 +41,7 @@
       "rawFileSha256": "43dd792652f0f07265a9681ff776052484d7604b6ce9253cdeb9d41d27580f5b",
       "pinnedSchemaPath": "src/chaos/schema/campaign-provenance-admission.v1.schema.json",
       "pinnedSchemaRawFileSha256": "9b8782a96f1fcdbc5b245f9733da5361dff82eed45ef6bc1175b6e500c1e966d",
-      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+      "provenance": "Positive evidence for CampaignManifestMember|chaos.campaign-provenance-admission/v1|ExactSourceJson: payloadSha256 uses the ^[a-f0-9]{64}$ pattern, for which the generic Draft-07 synthesizer has no approved witness."
     },
     {
       "schemaId": "chaos.campaign-lifecycle/v1",
@@ -49,7 +49,7 @@
       "rawFileSha256": "b813faedbcdc1795116ef2dc81276a16f563eb74b57bb57610565fde249b28ca",
       "pinnedSchemaPath": "src/chaos/schema/campaign-lifecycle.v1.schema.json",
       "pinnedSchemaRawFileSha256": "4e074abcd6df94cb65783064ab632a757bd03349f9a16ed99c222f6fb2729f46",
-      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+      "provenance": "Positive evidence for CampaignAdmitted|chaos.campaign-admitted-recipe/v2|CanonicalJson at /payload/record/signedFrame/signedRecipe/declaredLifecycle, PreLockSessionHello|chaos.pre-lock-session-hello/v2|CanonicalJson at /payload/campaignLifecycle, and PreMarkerAuthorityBundle|chaos.pre-marker-authority-bundle/v2|CanonicalJson at /payload/declaredLifecycle: campaignId uses the ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ pattern, for which the generic Draft-07 synthesizer has no approved witness."
     },
     {
       "schemaId": "chaos.campaign-provenance-payload/v1",
@@ -57,7 +57,7 @@
       "rawFileSha256": "7bbf3a67dc0bff8bc711e6de03fc7e574974d34d3e54de0c6013ae107fdd7226",
       "pinnedSchemaPath": "src/chaos/schema/campaign-provenance-payload.v1.schema.json",
       "pinnedSchemaRawFileSha256": "ede9b08809d245882aaaa7ee06ca7ce6d11670ad0a8964cda39c3a88e36d650f",
-      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+      "provenance": "Positive evidence for CampaignManifestMember|chaos.campaign-provenance-admission/v1|ExactSourceJson at /payload/payloadBase64: githubReleaseEvidenceSha256 references #/definitions/sha256, whose ^[a-f0-9]{64}$ pattern has no generic Draft-07 synthesizer witness."
     },
     {
       "schemaId": "chaos.checkout-record/v1",
@@ -65,7 +65,7 @@
       "rawFileSha256": "9e38859e7f37a66415ca973ef179729a65de0e5a8fb2c4689881f0b6518c97fb",
       "pinnedSchemaPath": "src/chaos/schema/checkout-record.v1.schema.json",
       "pinnedSchemaRawFileSha256": "032df0630a85be31fb45be2f5357d6333b0c071084d47295d5fdf6a6c6d781a4",
-      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+      "provenance": "Positive evidence for CampaignManifestMember|chaos.checkout-record/v1|ExactSourceJson: checkouts.items.sourceRepository uses the ^https:// pattern, for which the generic Draft-07 synthesizer has no approved witness."
     },
     {
       "schemaId": "chaos.network-allowlist/v1",
@@ -73,7 +73,7 @@
       "rawFileSha256": "0b4aab4529af561a9493b4d2b579ab492da233dfab2798e7b5ad76201c9abb76",
       "pinnedSchemaPath": "src/chaos/schema/network-allowlist.v1.schema.json",
       "pinnedSchemaRawFileSha256": "c213e1603263d52318f9b37f0aa1d7074658015c7d38e63f45e5b8af766883b5",
-      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+      "provenance": "Positive evidence for CampaignManifestMember|chaos.network-allowlist/v1|ExactSourceJson: denyOnlyPreflight.selectorSha256 references #/definitions/sha256, whose ^[a-f0-9]{64}$ pattern has no generic Draft-07 synthesizer witness."
     },
     {
       "schemaId": "chaos.network-compiler-input/v1",
@@ -81,7 +81,7 @@
       "rawFileSha256": "de9eaafe2117d20ffe382c8afdad88310de0ad2d485cc161485285fe2a0438eb",
       "pinnedSchemaPath": "src/chaos/schema/network-compiler-input.v1.schema.json",
       "pinnedSchemaRawFileSha256": "0777faf50cc3186e57b4ce1dc9539a9692ea22b16314e0743a69a19fd696368a",
-      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+      "provenance": "Positive evidence for CampaignManifestMember|chaos.network-compiler-input/v1|ExactSourceJson: roles.controller.podIp references #/definitions/ip, whose ^[0-9a-fA-F:.]+$ pattern has no generic Draft-07 synthesizer witness."
     },
     {
       "schemaId": "chaos.network-forbidden/v1",
@@ -89,7 +89,7 @@
       "rawFileSha256": "ee7f6069a61b664a1e0ef588b1620920f9a1588001e5efcc5a29011f3bb90850",
       "pinnedSchemaPath": "src/chaos/schema/network-forbidden.v1.schema.json",
       "pinnedSchemaRawFileSha256": "427bfc4024de70f863cf79c7941c4bf01b7c0ee5bf8c557f54e7ab73b31ff78b",
-      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+      "provenance": "Positive evidence for CampaignManifestMember|chaos.network-forbidden/v1|ExactSourceJson: wrongIdentityProbes.items is an unconstrained type: object schema without properties, which the generic Draft-07 synthesizer requires before it can construct an object."
     },
     {
       "schemaId": "chaos.release-manifest/v1",
@@ -97,7 +97,7 @@
       "rawFileSha256": "0a1e47a640856e25d8da25c8f1cd0b395c24e6880190e82cf3abcc9a2da7180d",
       "pinnedSchemaPath": "src/chaos/schema/release-manifest.v1.schema.json",
       "pinnedSchemaRawFileSha256": "15c924550a80bf48dbf9a380b90f544e28df09baf895c0cb774e45acbfb77d75",
-      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+      "provenance": "Positive evidence for CampaignManifestMember|chaos.release-manifest/v1|ExactSourceJson: runtimeImagePolicySha256 references #/definitions/sha256, whose ^[a-f0-9]{64}$ pattern has no generic Draft-07 synthesizer witness."
     },
     {
       "schemaId": "chaos.runtime-image-policy/v1",
@@ -105,7 +105,7 @@
       "rawFileSha256": "ac20ec1dc11a3b8953dde6db9a5e0a66f74f65abbe4e011989e146634f5e83f6",
       "pinnedSchemaPath": "src/chaos/schema/runtime-image-policy.v1.schema.json",
       "pinnedSchemaRawFileSha256": "f1495b55715f54aad4878ab8e32606994ebf1324a5a73a67bbf0119320b59468",
-      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+      "provenance": "Positive evidence for CampaignManifestMember|chaos.runtime-image-policy/v1|ExactSourceJson: release.workflowPath uses the ^\\.github/workflows/[A-Za-z0-9_.-]+\\.ya?ml$ pattern, for which the generic Draft-07 synthesizer has no approved witness."
     },
     {
       "schemaId": "chaos.scenario-catalog/v1",
@@ -113,7 +113,7 @@
       "rawFileSha256": "66f208935dfac1add2644b6ef8b7987c51c61d815b594dba1da965ac66789d49",
       "pinnedSchemaPath": "src/chaos/schema/scenario-catalog.v1.schema.json",
       "pinnedSchemaRawFileSha256": "c1f06c13694b1505ff45c7682e704652838044efee87e37cc603a31460117a6f",
-      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+      "provenance": "Positive evidence for CampaignManifestMember|chaos.scenario-catalog/v1|ExactSourceJson: scenarios.items.templateSha256 uses the ^[a-f0-9]{64}$ pattern, for which the generic Draft-07 synthesizer has no approved witness."
     },
     {
       "schemaId": "chaos.source-lock/v1",
@@ -121,7 +121,7 @@
       "rawFileSha256": "32f69bf35148e5e282ef6f6a2f3d22a22c17c4d2a75a8604f58886789851b2a3",
       "pinnedSchemaPath": "src/chaos/schema/source-lock.v1.schema.json",
       "pinnedSchemaRawFileSha256": "aa87542b3522bbeda217089deabd655b25ee5504f6afe7473ad58814c9baa817",
-      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+      "provenance": "Positive evidence for CampaignManifestMember|chaos.source-lock/v1|ExactSourceJson: runtimeImagePolicySha256 references #/definitions/sha256, whose ^[a-f0-9]{64}$ pattern has no generic Draft-07 synthesizer witness."
     },
     {
       "schemaId": "chaos.workload-catalog/v1",
@@ -129,7 +129,7 @@
       "rawFileSha256": "9b3f876ac9a78faf44fbaedda41e5edbd917e66a5650a0b9f684d02323b0ab58",
       "pinnedSchemaPath": "src/chaos/schema/workload-catalog.v1.schema.json",
       "pinnedSchemaRawFileSha256": "add6f4e5bfec6c48edb15be76c15a0b71fc80c06fe2a3cdac735fb5064afc42f",
-      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+      "provenance": "Positive evidence for CampaignManifestMember|chaos.workload-catalog/v1|ExactSourceJson: workloads.items.id uses the ^[a-z0-9][a-z0-9._-]*$ pattern, for which the generic Draft-07 synthesizer has no approved witness."
     },
     {
       "schemaId": "chaos.aimock-freshness-lease/v1",
@@ -137,7 +137,7 @@
       "rawFileSha256": "cb4c8d08326797d3b086aaf25aee95b9bd17027b966b4a96a43fd2a070deb629",
       "pinnedSchemaPath": "src/chaos/schema/aimock-freshness-lease.v1.schema.json",
       "pinnedSchemaRawFileSha256": "20dc48e71849fbc99f3cd48f1075e169c87dcf3a4946248eb26321eea46e49d9",
-      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+      "provenance": "Positive evidence for ExecutorEpochAdmission|chaos.executor-epoch-admission-recipe/v2|CanonicalJson at /payload/record/signedFrame/signedRecipe/freshness/lease and PreLeaseEvidence|chaos.executor-pre-lease-admission-evidence/v2|CanonicalJson at /payload/freshness/lease: headSha256 references #/definitions/sha256, whose ^[a-f0-9]{64}$ pattern has no generic Draft-07 synthesizer witness."
     },
     {
       "schemaId": "chaos.aimock-volume-enrollment-head/v1",
@@ -145,7 +145,7 @@
       "rawFileSha256": "a2da5a79b600a966b90f27408ade07e6b9b9e04e9f0aede9ae9d60d0d690a788",
       "pinnedSchemaPath": "src/chaos/schema/aimock-volume-enrollment-head.v1.schema.json",
       "pinnedSchemaRawFileSha256": "8af4076797a4a6196d5942f19e2aa4632959878e070c48c3186797c80d4c651c",
-      "provenance": "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover."
+      "provenance": "Positive evidence for VolumeEnrollmentHead|chaos.aimock-volume-enrollment-head/v1|CanonicalJson: volumeGeneration uses the ^[1-9][0-9]*$ pattern, for which the generic Draft-07 synthesizer has no approved witness."
     }
   ],
   "frames": [

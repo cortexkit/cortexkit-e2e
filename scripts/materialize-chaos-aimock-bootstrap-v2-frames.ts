@@ -24,30 +24,89 @@ const VALIDATION_ERRORS_PATH = "docs/chaos-aimock-bootstrap-v2-normative/validat
 const HAND_AUTHORED_ROOT = `${BOOTSTRAP_V2_FRAME_FIXTURE_ROOT}/hand-authored-v1`;
 
 /**
- * These values are stored as reviewed JSON artifacts because the generic Draft-07
- * synthesizer intentionally declines several older schemas with richer constructs.
- * The materializer validates every file against the hash-pinned source schema before
- * it can use the value in a frame.
+ * The generic Draft-07 synthesizer cannot construct instances for these existing
+ * schemas. Each fixed payload records the route and schema construct that require it.
  */
-const HAND_AUTHORED_PAYLOADS = [
-  ["chaos.artifact-manifest/v1", "artifact-manifest.v1.json"],
-  ["chaos.campaign-provenance-admission/v1", "campaign-provenance-admission.v1.json"],
-  ["chaos.campaign-lifecycle/v1", "campaign-lifecycle.v1.json"],
-  ["chaos.campaign-provenance-payload/v1", "campaign-provenance-payload.v1.json"],
-  ["chaos.checkout-record/v1", "checkout-record.v1.json"],
-  ["chaos.network-allowlist/v1", "network-allowlist.v1.json"],
-  ["chaos.network-compiler-input/v1", "network-compiler-input.v1.json"],
-  ["chaos.network-forbidden/v1", "network-forbidden.v1.json"],
-  ["chaos.release-manifest/v1", "release-manifest.v1.json"],
-  ["chaos.runtime-image-policy/v1", "runtime-image-policy.v1.json"],
-  ["chaos.scenario-catalog/v1", "scenario-catalog.v1.json"],
-  ["chaos.source-lock/v1", "source-lock.v1.json"],
-  ["chaos.workload-catalog/v1", "workload-catalog.v1.json"],
-  ["chaos.aimock-freshness-lease/v1", "aimock-freshness-lease.v1.json"],
-  ["chaos.aimock-volume-enrollment-head/v1", "aimock-volume-enrollment-head.v1.json"],
-] as const;
+const EXPECTED_HAND_AUTHORED_PAYLOAD_COUNT = 15;
 
-const HAND_AUTHORED_BY_SCHEMA = new Map(HAND_AUTHORED_PAYLOADS);
+const HAND_AUTHORED_PAYLOADS = [
+  {
+    schemaId: "chaos.artifact-manifest/v1",
+    filename: "artifact-manifest.v1.json",
+    provenance: "Positive evidence for CampaignManifestMember|chaos.artifact-manifest/v1|ExactSourceJson: #/definitions/sha256 uses the ^[a-f0-9]{64}$ pattern, for which the generic Draft-07 synthesizer has no approved witness.",
+  },
+  {
+    schemaId: "chaos.campaign-provenance-admission/v1",
+    filename: "campaign-provenance-admission.v1.json",
+    provenance: "Positive evidence for CampaignManifestMember|chaos.campaign-provenance-admission/v1|ExactSourceJson: payloadSha256 uses the ^[a-f0-9]{64}$ pattern, for which the generic Draft-07 synthesizer has no approved witness.",
+  },
+  {
+    schemaId: "chaos.campaign-lifecycle/v1",
+    filename: "campaign-lifecycle.v1.json",
+    provenance: "Positive evidence for CampaignAdmitted|chaos.campaign-admitted-recipe/v2|CanonicalJson at /payload/record/signedFrame/signedRecipe/declaredLifecycle, PreLockSessionHello|chaos.pre-lock-session-hello/v2|CanonicalJson at /payload/campaignLifecycle, and PreMarkerAuthorityBundle|chaos.pre-marker-authority-bundle/v2|CanonicalJson at /payload/declaredLifecycle: campaignId uses the ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ pattern, for which the generic Draft-07 synthesizer has no approved witness.",
+  },
+  {
+    schemaId: "chaos.campaign-provenance-payload/v1",
+    filename: "campaign-provenance-payload.v1.json",
+    provenance: "Positive evidence for CampaignManifestMember|chaos.campaign-provenance-admission/v1|ExactSourceJson at /payload/payloadBase64: githubReleaseEvidenceSha256 references #/definitions/sha256, whose ^[a-f0-9]{64}$ pattern has no generic Draft-07 synthesizer witness.",
+  },
+  {
+    schemaId: "chaos.checkout-record/v1",
+    filename: "checkout-record.v1.json",
+    provenance: "Positive evidence for CampaignManifestMember|chaos.checkout-record/v1|ExactSourceJson: checkouts.items.sourceRepository uses the ^https:// pattern, for which the generic Draft-07 synthesizer has no approved witness.",
+  },
+  {
+    schemaId: "chaos.network-allowlist/v1",
+    filename: "network-allowlist.v1.json",
+    provenance: "Positive evidence for CampaignManifestMember|chaos.network-allowlist/v1|ExactSourceJson: denyOnlyPreflight.selectorSha256 references #/definitions/sha256, whose ^[a-f0-9]{64}$ pattern has no generic Draft-07 synthesizer witness.",
+  },
+  {
+    schemaId: "chaos.network-compiler-input/v1",
+    filename: "network-compiler-input.v1.json",
+    provenance: "Positive evidence for CampaignManifestMember|chaos.network-compiler-input/v1|ExactSourceJson: roles.controller.podIp references #/definitions/ip, whose ^[0-9a-fA-F:.]+$ pattern has no generic Draft-07 synthesizer witness.",
+  },
+  {
+    schemaId: "chaos.network-forbidden/v1",
+    filename: "network-forbidden.v1.json",
+    provenance: "Positive evidence for CampaignManifestMember|chaos.network-forbidden/v1|ExactSourceJson: wrongIdentityProbes.items is an unconstrained type: object schema without properties, which the generic Draft-07 synthesizer requires before it can construct an object.",
+  },
+  {
+    schemaId: "chaos.release-manifest/v1",
+    filename: "release-manifest.v1.json",
+    provenance: "Positive evidence for CampaignManifestMember|chaos.release-manifest/v1|ExactSourceJson: runtimeImagePolicySha256 references #/definitions/sha256, whose ^[a-f0-9]{64}$ pattern has no generic Draft-07 synthesizer witness.",
+  },
+  {
+    schemaId: "chaos.runtime-image-policy/v1",
+    filename: "runtime-image-policy.v1.json",
+    provenance: "Positive evidence for CampaignManifestMember|chaos.runtime-image-policy/v1|ExactSourceJson: release.workflowPath uses the ^\\.github/workflows/[A-Za-z0-9_.-]+\\.ya?ml$ pattern, for which the generic Draft-07 synthesizer has no approved witness.",
+  },
+  {
+    schemaId: "chaos.scenario-catalog/v1",
+    filename: "scenario-catalog.v1.json",
+    provenance: "Positive evidence for CampaignManifestMember|chaos.scenario-catalog/v1|ExactSourceJson: scenarios.items.templateSha256 uses the ^[a-f0-9]{64}$ pattern, for which the generic Draft-07 synthesizer has no approved witness.",
+  },
+  {
+    schemaId: "chaos.source-lock/v1",
+    filename: "source-lock.v1.json",
+    provenance: "Positive evidence for CampaignManifestMember|chaos.source-lock/v1|ExactSourceJson: runtimeImagePolicySha256 references #/definitions/sha256, whose ^[a-f0-9]{64}$ pattern has no generic Draft-07 synthesizer witness.",
+  },
+  {
+    schemaId: "chaos.workload-catalog/v1",
+    filename: "workload-catalog.v1.json",
+    provenance: "Positive evidence for CampaignManifestMember|chaos.workload-catalog/v1|ExactSourceJson: workloads.items.id uses the ^[a-z0-9][a-z0-9._-]*$ pattern, for which the generic Draft-07 synthesizer has no approved witness.",
+  },
+  {
+    schemaId: "chaos.aimock-freshness-lease/v1",
+    filename: "aimock-freshness-lease.v1.json",
+    provenance: "Positive evidence for ExecutorEpochAdmission|chaos.executor-epoch-admission-recipe/v2|CanonicalJson at /payload/record/signedFrame/signedRecipe/freshness/lease and PreLeaseEvidence|chaos.executor-pre-lease-admission-evidence/v2|CanonicalJson at /payload/freshness/lease: headSha256 references #/definitions/sha256, whose ^[a-f0-9]{64}$ pattern has no generic Draft-07 synthesizer witness.",
+  },
+  {
+    schemaId: "chaos.aimock-volume-enrollment-head/v1",
+    filename: "aimock-volume-enrollment-head.v1.json",
+    provenance: "Positive evidence for VolumeEnrollmentHead|chaos.aimock-volume-enrollment-head/v1|CanonicalJson: volumeGeneration uses the ^[1-9][0-9]*$ pattern, for which the generic Draft-07 synthesizer has no approved witness.",
+  },
+] as const;
+const HAND_AUTHORED_BY_SCHEMA = new Map<string, string>(HAND_AUTHORED_PAYLOADS.map(({ schemaId, filename }) => [schemaId, filename]));
 
 type JsonRecord = Record<string, JsonValue>;
 
@@ -707,7 +766,7 @@ function adverseFrames(inputs: MaterializerInputs, frames: readonly Materialized
 
 async function handAuthoredManifestRows(inputs: MaterializerInputs): Promise<JsonValue[]> {
   const rows: JsonValue[] = [];
-  for (const [schemaId, filename] of HAND_AUTHORED_PAYLOADS) {
+  for (const { schemaId, filename, provenance } of HAND_AUTHORED_PAYLOADS) {
     const binding = inputs.existingBindingBySchemaId.get(schemaId);
     assert(binding !== undefined, `frozen existing-v1 binding is missing for ${schemaId}`);
     const path = `${HAND_AUTHORED_ROOT}/${filename}`;
@@ -718,7 +777,7 @@ async function handAuthoredManifestRows(inputs: MaterializerInputs): Promise<Jso
       rawFileSha256: sha256Hex(bytes),
       pinnedSchemaPath: binding.repositoryPath,
       pinnedSchemaRawFileSha256: binding.rawFileSha256,
-      provenance: "Reviewed static witness for an existing-v1 schema that the generic Draft-07 synthesizer does not cover.",
+      provenance,
     });
   }
   return rows;
@@ -731,6 +790,10 @@ function deferredYamlRoutes(inputs: MaterializerInputs): JsonValue[] {
 }
 
 export async function materializeBootstrapV2Frames(): Promise<BootstrapV2FrameMaterialization> {
+  assert(
+    HAND_AUTHORED_PAYLOADS.length === EXPECTED_HAND_AUTHORED_PAYLOAD_COUNT,
+    `expected ${EXPECTED_HAND_AUTHORED_PAYLOAD_COUNT} hand-authored payload witnesses, observed ${HAND_AUTHORED_PAYLOADS.length}`,
+  );
   const inputs = await loadInputs();
   const jsonRoutes = inputs.routes.filter((route) => route.encoding === "CanonicalJson" || route.encoding === "ExactSourceJson");
   assert(jsonRoutes.length === 38, `expected 38 reachable JSON dispatch routes, observed ${jsonRoutes.length}`);
