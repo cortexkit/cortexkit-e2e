@@ -1094,7 +1094,13 @@ fn materialized_caps_report_resolved_identity_and_measured_value() {
             .get("registrationId")
             .and_then(Value::as_str)
             .expect("registration ID");
-        match parse_bootstrap_v2_artifact_for_parity(&materialized_frame(registration_id)) {
+        let frame_bytes = materialized_frame(registration_id);
+        let frame_value: Value = serde_json::from_slice(&frame_bytes).expect("materialized frame object");
+        let expected_observed = base64::engine::general_purpose::STANDARD
+            .decode(frame_value.get("payloadBase64").and_then(Value::as_str).expect("payload base64"))
+            .expect("payload base64 decodes")
+            .len() as u64;
+        match parse_bootstrap_v2_artifact_for_parity(&frame_bytes) {
             BootstrapV2ArtifactResultForParity::Parsed { artifact, .. } => {
                 match enforce_bootstrap_v2_cap_for_parity(&artifact) {
                     BootstrapV2CapResultForParity::WithinCap {
@@ -1104,6 +1110,7 @@ fn materialized_caps_report_resolved_identity_and_measured_value() {
                         semantic_authority,
                     } => {
                         assert_eq!(resolved_registration_id, registration_id);
+                        assert_eq!(observed, expected_observed, "{registration_id}: measured value differs from serialized payload bytes");
                         assert!(
                             observed <= limit,
                             "{registration_id}: measured value exceeds limit"

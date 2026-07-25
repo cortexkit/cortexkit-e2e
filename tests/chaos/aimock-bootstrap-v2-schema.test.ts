@@ -702,7 +702,10 @@ describe("materialized Bootstrap v2 frame parser parity", () => {
     const registrationById = new Map(catalog.catalogRegistrations.registrations.map((registration) => [registration.registrationId, registration]));
     const capById = new Map(catalog.capsCounts.rows.filter((row) => row.inclusiveLimitBytes !== null).map((row) => [row.capId, row.inclusiveLimitBytes!]));
     for (const frame of materializedFrameManifest.frames) {
-      const parsed = parseBootstrapV2ArtifactForParity(materializedFrame(frame.registrationId));
+      const frameBytes = materializedFrame(frame.registrationId);
+      const envelope = JSON.parse(new TextDecoder().decode(frameBytes)) as { payloadBase64: string };
+      const expectedObserved = Buffer.from(envelope.payloadBase64, "base64").byteLength;
+      const parsed = parseBootstrapV2ArtifactForParity(frameBytes);
       expect(parsed.tag).toBe("Parsed");
       if (parsed.tag !== "Parsed") continue;
       const cap = enforceBootstrapV2CapForParity(parsed.artifact);
@@ -713,6 +716,7 @@ describe("materialized Bootstrap v2 frame parser parity", () => {
       expect(registration.directCapId).not.toBeNull();
       expect(cap.limit).toBe(capById.get(registration.directCapId!)!);
       expect(Number.isSafeInteger(cap.observed)).toBe(true);
+      expect(cap.observed).toBe(expectedObserved);
       expect(cap.observed).toBeLessThanOrEqual(cap.limit!);
       expect(cap.semanticAuthority).toBe(false);
     }
