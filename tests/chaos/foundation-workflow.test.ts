@@ -156,16 +156,18 @@ test("canonical foundation gate has the exact secret-free inventory and required
   expect(packageJson.scripts["chaos:generate-aimock-v3-schemas"]).toBe("bun scripts/generate-chaos-aimock-v3-schemas.ts");
   expect(packageJson.scripts["chaos:generate-aimock-v3-corpus"]).toBe("cargo run --quiet --locked -p chaos-wire --features aimock-v3-corpus --bin generate_aimock_v3_fixture");
   for (const source of ["native/chaos-wire/src/aimock_v3.rs", "native/chaos-wire/src/bin/generate_aimock_v3_fixture.rs", "native/chaos-wire/aimock-v3-schema-catalog.json", "src/chaos/aimock-authority-v3.ts", "src/chaos/aimock-v3-schema-registry.generated.ts"]) expect(existsSync(source), source).toBeTrue();
-  expect(foundationTestInventory).toHaveLength(28);
-  expect(new Set(foundationTestInventory).size).toBe(28);
+  expect(foundationTestInventory).toHaveLength(29);
+  expect(new Set(foundationTestInventory).size).toBe(29);
   const f0NormativeTest = "tests/chaos/aimock-bootstrap-v2-normative.test.ts";
   const f1GenerationTest = "tests/chaos/aimock-bootstrap-v2-generation.test.ts";
+  const f2SchemaTest = "tests/chaos/aimock-bootstrap-v2-schema.test.ts";
   expect(foundationTestInventory[1]).toBe(f0NormativeTest);
   expect(foundationTestInventory[2]).toBe(f1GenerationTest);
-  const priorFoundationInventory = foundationTestInventory.filter((file) => file !== f0NormativeTest && file !== f1GenerationTest);
+  expect(foundationTestInventory[3]).toBe(f2SchemaTest);
+  const priorFoundationInventory = foundationTestInventory.filter((file) => file !== f0NormativeTest && file !== f1GenerationTest && file !== f2SchemaTest);
   expect(priorFoundationInventory).toHaveLength(26);
   const priorFoundationSet = new Set<string>(priorFoundationInventory);
-  expect([...new Set(foundationTestInventory)].filter((file) => !priorFoundationSet.has(file))).toEqual([f0NormativeTest, f1GenerationTest]);
+  expect([...new Set(foundationTestInventory)].filter((file) => !priorFoundationSet.has(file))).toEqual([f0NormativeTest, f1GenerationTest, f2SchemaTest]);
   for (const file of foundationTestInventory) {
     expect(file).toMatch(/^tests\/chaos\/[^/]+\.test\.ts$/);
     expect(existsSync(file), file).toBeTrue();
@@ -190,7 +192,7 @@ test("canonical foundation gate has the exact secret-free inventory and required
 
   const runnerSource = readFileSync("scripts/run-chaos-foundation-bun-tests.ts", "utf8");
   expect(runnerSource).toContain('import { foundationTestInventory } from "./chaos-foundation-test-inventory.js"');
-  expect(runnerSource).toContain("const FOUNDATION_TEST_COUNT = 28;");
+  expect(runnerSource).toContain("const FOUNDATION_TEST_COUNT = 29;");
   expect(runnerSource).toContain('import { runBunTestFilesInSeparateProcesses } from "./run-bun-test-files.js"');
   expect(runnerSource).toContain('runBunTestFilesInSeparateProcesses(foundationTestInventory, "Foundation Bun test")');
 

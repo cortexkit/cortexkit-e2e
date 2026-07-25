@@ -734,7 +734,7 @@ describe("Bootstrap-v2 closed generated catalog and registries", () => {
     expect(array(indexes.dispatch, "indexes.dispatch")).toHaveLength(41);
     expect(array(indexes.encodedInnerAlternatives, "indexes.encodedInnerAlternatives")).toHaveLength(84);
     expect(array(indexes.capIds, "indexes.capIds")).toHaveLength(104);
-    expect(array(indexes.validationErrorCodes, "indexes.validationErrorCodes")).toHaveLength(57);
+    expect(array(indexes.validationErrorCodes, "indexes.validationErrorCodes")).toHaveLength(58);
     expect(array(indexes.semanticValidationIds, "indexes.semanticValidationIds")).toHaveLength(447);
     expect(array(indexes.existingBindingIds, "indexes.existingBindingIds")).toHaveLength(18);
 

@@ -1,7 +1,7 @@
 {
   "schemaVersion": "chaos.bootstrap-v2-validation-errors/v1",
   "tag": "BootstrapV2ValidationErrors",
-  "primaryRowCount": 57,
+  "primaryRowCount": 58,
   "rowSortKey": [
     "stageOrdinal",
     "propertyOrdinal",
@@ -216,10 +216,26 @@
       "encodedInnerOrdinal": 0,
       "path": "/frameBytes",
       "applicableOperations": [
+        "canonicalize",
         "parse"
       ],
       "allowsObserved": true,
       "allowsLimit": true
+    },
+    {
+      "errorCode": "SourceFormatNotImplemented",
+      "stage": "ArtifactRawFrameSafety",
+      "stageOrdinal": 0,
+      "propertyOrdinal": 0,
+      "logicalPathOrdinal": 0,
+      "validationOrdinal": 2,
+      "encodedInnerOrdinal": 0,
+      "path": "/sourceFormat",
+      "applicableOperations": [
+        "canonicalize"
+      ],
+      "allowsObserved": false,
+      "allowsLimit": false
     },
     {
       "errorCode": "FramePrefixLengthInvalid",

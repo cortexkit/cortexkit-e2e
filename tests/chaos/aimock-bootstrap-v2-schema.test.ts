@@ -1,0 +1,282 @@
+/**
+ * Canonicalization parity tests for `canonicalizeBootstrapV2ForParity` and the
+ * deterministic error framework. Expectations are the F0 language-neutral
+ * canonicalization corpus (an independent deliverable derived from the normative
+ * appendices), not values produced by the implementation under test. The
+ * multi-candidate selection cases state the expected winning code from the
+ * appendix ordinals directly.
+ */
+
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, test } from "bun:test";
+import {
+  canonicalizeBootstrapV2ForParity,
+  type BootstrapV2CanonicalizationResultForParity,
+  type BootstrapV2ParityError,
+  type BootstrapV2SourceFormatForParity,
+} from "../../src/chaos/aimock-bootstrap-v2-schema";
+
+interface CorpusBlob {
+  readonly blobId: string;
+  readonly bytesBase64: string;
+  readonly byteLength: number;
+  readonly sha256: string;
+}
+
+interface CorpusExpected {
+  readonly tag: "JsonData" | "OpaqueBinary" | "Rejected";
+  readonly canonicalBlobId?: string;
+  readonly canonicalSha256?: string;
+  readonly semanticAuthority?: boolean;
+  readonly error?: { readonly code: string; readonly path: string; readonly observed?: number; readonly limit?: number };
+}
+
+interface CorpusRow {
+  readonly caseId: string;
+  readonly sourceFormat: BootstrapV2SourceFormatForParity;
+  readonly sourceBlobId: string;
+  readonly expected: CorpusExpected;
+}
+
+interface Corpus {
+  readonly rows: readonly CorpusRow[];
+  readonly blobs: readonly CorpusBlob[];
+}
+
+const corpusPath = resolve(import.meta.dir, "../../fixtures/chaos-wire/bootstrap-v2-canonicalization/corpus.v1.json");
+const corpus = JSON.parse(readFileSync(corpusPath, "utf8")) as Corpus;
+const blobs = new Map(corpus.blobs.map((blob) => [blob.blobId, blob]));
+
+function blobBytes(blobId: string): Uint8Array {
+  const blob = blobs.get(blobId);
+  if (blob === undefined) throw new Error(`missing corpus blob ${blobId}`);
+  return new Uint8Array(Buffer.from(blob.bytesBase64, "base64"));
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Buffer.from(bytes).toString("hex");
+}
+
+const jsonAndOpaqueRows = corpus.rows.filter(
+  (row) => row.sourceFormat === "CanonicalJson" || row.sourceFormat === "ExactSourceJson" || row.sourceFormat === "OpaqueBinary",
+);
+const yamlRows = corpus.rows.filter((row) => row.sourceFormat === "CanonicalYaml" || row.sourceFormat === "ExactSourceYaml");
+
+describe("canonicalizeBootstrapV2ForParity — F0 corpus parity", () => {
+  test("covers every JSON and OpaqueBinary corpus row", () => {
+    expect(jsonAndOpaqueRows.length).toBeGreaterThanOrEqual(13);
+  });
+
+  for (const row of jsonAndOpaqueRows) {
+    test(`corpus row ${row.caseId} [${row.sourceFormat}]`, () => {
+      const source = blobBytes(row.sourceBlobId);
+      const result = canonicalizeBootstrapV2ForParity(source, row.sourceFormat);
+
+      if (row.expected.tag === "Rejected") {
+        expect(result.tag).toBe("Rejected");
+        if (result.tag !== "Rejected") return;
+        expect(result.semanticAuthority).toBe(false);
+        // Exact error tuple from the F0 corpus (independent of this implementation).
+        const expectedError = row.expected.error;
+        if (expectedError === undefined) throw new Error(`corpus row ${row.caseId} missing expected error`);
+        expect(result.error).toEqual(expectedError as BootstrapV2ParityError);
+        return;
+      }
+
+      // Success arm: JsonData and OpaqueBinary both map to the parity Canonicalized arm.
+      expect(result.tag).toBe("Canonicalized");
+      if (result.tag !== "Canonicalized") return;
+      expect(result.semanticAuthority).toBe(false);
+      const expectedSha = row.expected.canonicalSha256;
+      const expectedBlobId = row.expected.canonicalBlobId;
+      if (expectedSha === undefined || expectedBlobId === undefined) {
+        throw new Error(`corpus row ${row.caseId} missing canonical expectation`);
+      }
+      const expectedBytes = blobBytes(expectedBlobId);
+      expect(result.canonicalSha256).toBe(expectedSha);
+      expect(bytesToHex(result.canonicalBytes)).toBe(bytesToHex(expectedBytes));
+      // The emitted bytes must be an owned copy with byteOffset 0 (ABI byte container).
+      expect(result.canonicalBytes.byteOffset).toBe(0);
+    });
+  }
+
+  test("OpaqueBinary retains exact bytes even for invalid UTF-8", () => {
+    const row = corpus.rows.find((candidate) => candidate.caseId === "opaque-invalid-utf8");
+    expect(row).toBeDefined();
+    const source = blobBytes(row!.sourceBlobId);
+    const result = canonicalizeBootstrapV2ForParity(source, "OpaqueBinary");
+    expect(result.tag).toBe("Canonicalized");
+    if (result.tag !== "Canonicalized") return;
+    expect(bytesToHex(result.canonicalBytes)).toBe(bytesToHex(source));
+    expect(result.semanticAuthority).toBe(false);
+  });
+
+  test("canonical output is an owned copy, not a view into the input", () => {
+    const source = new TextEncoder().encode('{"b":2,"a":1}');
+    const result = canonicalizeBootstrapV2ForParity(source, "CanonicalJson");
+    expect(result.tag).toBe("Canonicalized");
+    if (result.tag !== "Canonicalized") return;
+    expect(result.canonicalBytes.buffer.byteLength).toBe(result.canonicalBytes.byteLength);
+  });
+});
+
+describe("YAML formats fail closed (unreachable-by-catalog)", () => {
+  test("every YAML corpus input is rejected with SourceFormatNotImplemented, never a success arm or throw", () => {
+    expect(yamlRows.length).toBeGreaterThanOrEqual(2);
+    for (const row of yamlRows) {
+      const source = blobBytes(row.sourceBlobId);
+      const result = canonicalizeBootstrapV2ForParity(source, row.sourceFormat);
+      expect(result.tag).toBe("Rejected");
+      if (result.tag !== "Rejected") return;
+      expect(result.semanticAuthority).toBe(false);
+      // The deferred-format rejection vector: a closed ABI arm naming an absence
+      // in the implementation, not an input-defect code, and never a throw.
+      expect(result.error.code).toBe("SourceFormatNotImplemented");
+      expect(result.error.path).toBe("/sourceFormat");
+      expect(result.error.observed).toBeUndefined();
+      expect(result.error.limit).toBeUndefined();
+    }
+  });
+
+  test("a well-formed YAML input still fails closed (no silent success, no throw)", () => {
+    const yaml = new TextEncoder().encode("a: 1\nb: 2\n");
+    for (const sourceFormat of ["CanonicalYaml", "ExactSourceYaml"] as const) {
+      const result = canonicalizeBootstrapV2ForParity(yaml, sourceFormat);
+      expect(result.tag).toBe("Rejected");
+      if (result.tag !== "Rejected") return;
+      expect(result.error.code).toBe("SourceFormatNotImplemented");
+      expect(result.error.path).toBe("/sourceFormat");
+    }
+  });
+
+  // JSON is a subset of YAML, so this input is valid under both grammars. If a YAML
+  // format ever reached the JSON path instead of the deferred-format rejection, it
+  // would canonicalize SUCCESSFULLY and return plausible bytes produced by the wrong
+  // grammar. That failure emits no error code at all, so neither a rejection-code
+  // assertion nor a does-not-throw assertion can observe it; only requiring the
+  // deferred-format rejection for an input JSON would accept catches it.
+  test("a JSON-compatible YAML input is rejected rather than canonicalized by the JSON path", () => {
+    const jsonCompatibleYaml = new TextEncoder().encode('{"a": 1}');
+    for (const sourceFormat of ["CanonicalYaml", "ExactSourceYaml"] as const) {
+      const result = canonicalizeBootstrapV2ForParity(jsonCompatibleYaml, sourceFormat);
+      expect(result.tag, `${sourceFormat} canonicalized an input through the JSON grammar`).toBe("Rejected");
+      if (result.tag !== "Rejected") return;
+      expect(result.error.code).toBe("SourceFormatNotImplemented");
+      expect(result.error.path).toBe("/sourceFormat");
+    }
+
+    // Control: the same bytes under a JSON format DO canonicalize, proving the input
+    // is genuinely acceptable to the JSON path and the rejection above comes from the
+    // format arm rather than from the bytes being malformed.
+    const control = canonicalizeBootstrapV2ForParity(jsonCompatibleYaml, "CanonicalJson");
+    expect(control.tag).toBe("Canonicalized");
+  });
+});
+
+describe("canonicalize is total over the closed source-format enum", () => {
+  const ALL_FORMATS: readonly BootstrapV2SourceFormatForParity[] = [
+    "CanonicalJson",
+    "CanonicalYaml",
+    "ExactSourceJson",
+    "ExactSourceYaml",
+    "OpaqueBinary",
+  ];
+
+  // Totality: every declared member of the closed five-member source-format enum
+  // returns a Canonicalized or Rejected arm rather than throwing. This is the test
+  // that catches a restored throwing deferred-format guard: reverting the YAML arms
+  // to a throw makes the CanonicalYaml and ExactSourceYaml iterations fail.
+  test("no declared source format causes a throw", () => {
+    const source = new TextEncoder().encode('{"a":1}');
+    for (const sourceFormat of ALL_FORMATS) {
+      let result: BootstrapV2CanonicalizationResultForParity | undefined;
+      expect(() => {
+        result = canonicalizeBootstrapV2ForParity(source, sourceFormat);
+      }).not.toThrow();
+      expect(result, `${sourceFormat} returned no result`).toBeDefined();
+      expect(result!.semanticAuthority).toBe(false);
+      expect(
+        result!.tag === "Canonicalized" || result!.tag === "Rejected",
+        `${sourceFormat} produced a non-closed arm`,
+      ).toBe(true);
+    }
+  });
+});
+
+describe("standalone raw-source bound (inclusive 2,097,152)", () => {
+  const LIMIT = 2_097_152;
+
+  test("limit-1 and limit are accepted; limit+1 is rejected", () => {
+    const within = new Uint8Array(LIMIT - 1);
+    const atLimit = new Uint8Array(LIMIT);
+    const over = new Uint8Array(LIMIT + 1);
+
+    expect(canonicalizeBootstrapV2ForParity(within, "OpaqueBinary").tag).toBe("Canonicalized");
+    expect(canonicalizeBootstrapV2ForParity(atLimit, "OpaqueBinary").tag).toBe("Canonicalized");
+
+    const rejected = canonicalizeBootstrapV2ForParity(over, "OpaqueBinary");
+    expect(rejected.tag).toBe("Rejected");
+    if (rejected.tag !== "Rejected") return;
+    // The canonicalize raw-bound vector: the standalone bound emits the raw-frame
+    // safety code (ArtifactRawFrameLimitExceeded) at the catalog path /frameBytes.
+    expect(rejected.error.code).toBe("ArtifactRawFrameLimitExceeded");
+    expect(rejected.error.path).toBe("/frameBytes");
+    expect(rejected.error.observed).toBe(LIMIT + 1);
+    expect(rejected.error.limit).toBe(LIMIT);
+    expect(rejected.semanticAuthority).toBe(false);
+  });
+
+  test("raw bound is enforced before text decoding for JSON formats too", () => {
+    const over = new Uint8Array(LIMIT + 1);
+    const rejected = canonicalizeBootstrapV2ForParity(over, "CanonicalJson");
+    expect(rejected.tag).toBe("Rejected");
+    if (rejected.tag !== "Rejected") return;
+    expect(rejected.error.code).toBe("ArtifactRawFrameLimitExceeded");
+    expect(rejected.error.path).toBe("/frameBytes");
+    expect(rejected.error.observed).toBe(LIMIT + 1);
+    expect(rejected.error.limit).toBe(LIMIT);
+  });
+});
+
+describe("deterministic minimum-selection (appendix-derived expectations)", () => {
+  // Ordinals below are read from validation-errors.v1.json, not from the
+  // implementation. All four EnvelopeLexical JSON codes share stageOrdinal 3,
+  // propertyOrdinal 0, logicalPathOrdinal 0, encodedInnerOrdinal 0 and differ only
+  // by validationOrdinal: JsonSyntaxInvalid=2, DuplicateJsonKey=3,
+  // JsonForbiddenLoneSurrogate=4, IntegerNotSafe=7. The minimum validationOrdinal
+  // must win regardless of source position.
+
+  test("duplicate key + unsafe integer -> DuplicateJsonKey (3 < 7)", () => {
+    const source = new TextEncoder().encode('{"a":1,"a":9007199254740992}');
+    const result = canonicalizeBootstrapV2ForParity(source, "CanonicalJson");
+    expect(result.tag).toBe("Rejected");
+    if (result.tag !== "Rejected") return;
+    expect(result.error.code).toBe("DuplicateJsonKey");
+    expect(result.error.path).toBe("");
+  });
+
+  test("selection is independent of source order (unsafe integer first)", () => {
+    const source = new TextEncoder().encode('{"a":9007199254740992,"a":1}');
+    const result = canonicalizeBootstrapV2ForParity(source, "CanonicalJson");
+    expect(result.tag).toBe("Rejected");
+    if (result.tag !== "Rejected") return;
+    expect(result.error.code).toBe("DuplicateJsonKey");
+  });
+
+  test("lone surrogate + unsafe integer -> JsonForbiddenLoneSurrogate (4 < 7)", () => {
+    const source = new TextEncoder().encode('{"a":"\\ud800","b":9007199254740992}');
+    const result = canonicalizeBootstrapV2ForParity(source, "CanonicalJson");
+    expect(result.tag).toBe("Rejected");
+    if (result.tag !== "Rejected") return;
+    expect(result.error.code).toBe("JsonForbiddenLoneSurrogate");
+  });
+
+  test("syntax + duplicate -> JsonSyntaxInvalid (2 < 3)", () => {
+    const source = new TextEncoder().encode('{"a":1,"a":}');
+    const result = canonicalizeBootstrapV2ForParity(source, "CanonicalJson");
+    expect(result.tag).toBe("Rejected");
+    if (result.tag !== "Rejected") return;
+    expect(result.error.code).toBe("JsonSyntaxInvalid");
+  });
+});

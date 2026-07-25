@@ -1,3 +1,4 @@
+pub mod aimock_bootstrap_v2;
 pub mod aimock_v3;
 pub mod aimock_v3_transport;
 

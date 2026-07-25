@@ -210,7 +210,7 @@ const DESIGN_CONTENT_COMMIT = "a00428d697c093e5c8deb61fb4aa2d1dec5e4f74";
 const AUTHORIZATION_COMMIT = "3cd333305918da3cffb5def7e10ea9756b589f72";
 const CARGO_LOCK_SHA256 = "fde5e1c25d09ce5bb4333db16aeaff4f2047972c8806473464246726d9306069";
 const BUN_LOCK_SHA256 = "32d1de799d3b385c19ecd9fabd389912c200d27b1f2656495951ded20b375523";
-const NORMATIVE_INDEX_SHA256 = "8605a7bc96cc10bf681d63099eacd0892642a7044dd12f5016adc4a3d8794bbb";
+const NORMATIVE_INDEX_SHA256 = "53d9248f85cfaa5ea2b25e78410f17be92dfea0019e59252b67242064915b911";
 const SELECTED_VALUES_RULING = "pm_01825a7a";
 const SELECTED_VALUES_OBLIGATION_RULING = "pm_01825a7a";
 const SECCOMP_RULING = "pm_739fb07c";
@@ -226,9 +226,9 @@ const EXPECTED_APPENDIX_RAW_HASHES: Record<string, string> = {
   "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json": "e44d1deaf5e30cfd1a52e1f44d20a9d3216228b16d5a811100c78f9bee2027eb",
   "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json": "d7ab65436d596068d62d8b14220c467675de5d292e1a242fbad44ea21be5aa88",
   "docs/chaos-aimock-bootstrap-v2-normative/existing-v1-bindings.v1.json": "aa9ac9c4446b7f7131709175844c85e6361119117dbf5ee1efebcfac6810815b",
-  "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json": "64b134fa5e32bc07493981b3c7f748d41166031708adae2324bfb182f754f986",
+  "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json": "b19fcb262181d797a5e081a96a3dd0428da0c3ffb7a2a6760234121db4776dc7",
   "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json": "0f11d39befea12494864df8b13d42bb58b251eb99b6c34b26c9b48f9d6e8635c",
-  "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json": "ab33c2adc753849011b82f3732372b2d3b46cbe5adbb6c9a5b9eceaddef2a2c0",
+  "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json": "37f54fcf91279e311b3b9ebcf6a45993800574031db3a620b910bfc093dae88a",
 };
 const EXPECTED_ROW_COUNTS: Record<string, number> = {
   "caps-counts.v1.json": 104,
@@ -236,7 +236,7 @@ const EXPECTED_ROW_COUNTS: Record<string, number> = {
   "existing-v1-bindings.v1.json": 18,
   "parity-abi.v1.json": 3,
   "schema-definitions.v1.json": 78,
-  "validation-errors.v1.json": 57,
+  "validation-errors.v1.json": 58,
 };
 const NORMATIVE_SOURCE_PINS = [
   { path: "docs/chaos-aimock-bootstrap-v2-action-kind-amendment.md", rawFileSha256: "9ca1ac5c277fde83a59ddfb66bbe55f522f7fad81ab76b59efa520f3b8a2856a" },
@@ -769,9 +769,9 @@ function verifyCatalogShape(catalog: JsonObject): void {
 
 function verifyValidationShape(validation: JsonObject, parity: JsonObject): void {
   exactKeys(validation, ["schemaVersion", "tag", "primaryRowCount", "rowSortKey", "operationVocabulary", "errorOutputContract", "precedence", "publicCanonicalizationOrder", "publicParserValidationOrder", "publicCapValidationOrder", "futurePrivateTransportValidationOrder", "strictJsonContract", "strictYamlJsonDataV2Contract", "sourceEqualityRules", "deferredSelectedValuesChartValidation", "errorRows"], "validation errors");
-  assert(validation.schemaVersion === "chaos.bootstrap-v2-validation-errors/v1" && validation.tag === "BootstrapV2ValidationErrors" && validation.primaryRowCount === 57, "validation error identity or count mismatch");
+  assert(validation.schemaVersion === "chaos.bootstrap-v2-validation-errors/v1" && validation.tag === "BootstrapV2ValidationErrors" && validation.primaryRowCount === 58, "validation error identity or count mismatch");
   const rows = array(validation.errorRows, "validation error rows");
-  assert(rows.length === 57, "validation error row count mismatch");
+  assert(rows.length === 58, "validation error row count mismatch");
   const tuple = (row: JsonObject): [number, number, number, number, number, string] => [number(row.stageOrdinal, "validation stageOrdinal"), number(row.propertyOrdinal, "validation propertyOrdinal"), number(row.logicalPathOrdinal, "validation logicalPathOrdinal"), number(row.validationOrdinal, "validation validationOrdinal"), number(row.encodedInnerOrdinal, "validation encodedInnerOrdinal"), string(row.errorCode, "validation errorCode")];
   let previous: [number, number, number, number, number, string] | null = null;
   const compareTuples = (left: [number, number, number, number, number, string], right: [number, number, number, number, number, string]): number => {

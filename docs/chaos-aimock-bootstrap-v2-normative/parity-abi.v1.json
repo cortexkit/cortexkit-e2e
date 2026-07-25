@@ -328,6 +328,7 @@
     "SchemaTypeMismatch",
     "SourceBytesMismatch",
     "SourceFormatMismatch",
+    "SourceFormatNotImplemented",
     "TrailingFrameForbidden",
     "TransportAggregateLimitExceeded",
     "UnexpectedFrame",

@@ -94,8 +94,8 @@
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json",
-      "rawFileSha256": "64b134fa5e32bc07493981b3c7f748d41166031708adae2324bfb182f754f986",
-      "rfc8785SemanticSha256": "df674aac1a82880913c274c0b9f5686f21180c83d2a4d02775a60cd597547e7b",
+      "rawFileSha256": "b19fcb262181d797a5e081a96a3dd0428da0c3ffb7a2a6760234121db4776dc7",
+      "rfc8785SemanticSha256": "78f81e6b7f0c3269b7068464e71e558b40cc016c385ddc8c72dd175de717cbe3",
       "rowCount": 3,
       "rowCountBasis": "language-paired runtime operation rows",
       "status": "final"
@@ -110,9 +110,9 @@
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json",
-      "rawFileSha256": "ab33c2adc753849011b82f3732372b2d3b46cbe5adbb6c9a5b9eceaddef2a2c0",
-      "rfc8785SemanticSha256": "8250266cfeba9e763e83d6b3cf42a97296170056aa64ea1058beb917fda325db",
-      "rowCount": 57,
+      "rawFileSha256": "37f54fcf91279e311b3b9ebcf6a45993800574031db3a620b910bfc093dae88a",
+      "rfc8785SemanticSha256": "2e5be27e06d7ed18140f3556373a0e5f6d0279bd01ceeaacbd953c2ea9d7f1a2",
+      "rowCount": 58,
       "rowCountBasis": "normalized error-code precedence rows",
       "status": "final"
     }

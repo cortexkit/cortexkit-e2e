@@ -22,8 +22,8 @@ pub struct BootstrapV2RegistrationIndexRow {
 pub const CHAOS_AIMOCK_BOOTSTRAP_V2_CATALOG_JSON: &str =
     include_str!("../aimock-bootstrap-v2-schema-catalog.json");
 pub const CHAOS_AIMOCK_BOOTSTRAP_V2_CATALOG_SHA256: &str =
-    "d6ed9694695542210a79d7f1dfe008c99b4817b1bd48ee0dd34368bddd7373f8";
-pub const CHAOS_AIMOCK_BOOTSTRAP_V2_CATALOG_BYTE_LENGTH: usize = 1685248;
+    "dd8ba68f1eaa40da2e58d651df7cc179d9e693f722cb031a042c426f03231d37";
+pub const CHAOS_AIMOCK_BOOTSTRAP_V2_CATALOG_BYTE_LENGTH: usize = 1685609;
 pub const CHAOS_AIMOCK_BOOTSTRAP_V2_GENERATED_SCHEMAS: &[BootstrapV2GeneratedSchemaIndexRow] = &[
     BootstrapV2GeneratedSchemaIndexRow { registration_id: "schema.admission-authority-receipt", schema_id: "chaos.admission-authority-receipt/v2", path: "src/chaos/schema/aimock-bootstrap-v2/admission-authority-receipt.v2.schema.json", sha256: "d9b99d117553cde347159d282398cc1b7e0b6751599be94ab51e2b5b09e816ee", direct_semantic_validator_ids: &["artifact.digest.admission-authority-file-identity", "artifact.digest.admission-authority-head", "artifact.scalar.decimal-u64", "authority.admission-ledger.receipt-position-head"] },
     BootstrapV2GeneratedSchemaIndexRow { registration_id: "schema.admission-authority-record", schema_id: "chaos.admission-authority-record/v2", path: "src/chaos/schema/aimock-bootstrap-v2/admission-authority-record.v2.schema.json", sha256: "4ba0635690494881ede45f8d72479f8a55562523e4e09729927e02c09796f325", direct_semantic_validator_ids: &["artifact.canonical-bytes.decoded-length-sha256", "artifact.digest.admission-authority-file-identity", "artifact.digest.admission-authority-head", "artifact.digest.chaos-admission-authority-record-v2", "artifact.scalar.canonical-base64", "artifact.scalar.decimal-u64", "authority.admission-ledger.receipt-position-head", "authority.admission-record.signed-frame-receipt-head"] },

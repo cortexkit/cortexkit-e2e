@@ -133,7 +133,7 @@ const EXPECTED_COUNTS = {
   registrations: 101,
   generatedSchemas: 78,
   semanticValidators: 447,
-  validationErrors: 57,
+  validationErrors: 58,
   caps: 104,
   dispatchRoutes: 41,
   encodedInnerAlternatives: 84,
