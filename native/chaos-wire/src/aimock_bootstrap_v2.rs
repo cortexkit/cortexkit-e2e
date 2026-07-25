@@ -2040,9 +2040,9 @@ fn parse_encoded_inner(
                 None,
             ));
         }
-        // External canonical profiles carry opaque bytes without a pinned Draft-07
-        // schema. The canonical wrapper, byte length, and digest are verified above.
-        if child.get("validationMode").and_then(Value::as_str) == Some("ExternalCanonicalProfile") {
+        // Opaque external bytes are carried without parsing their content. The canonical
+        // wrapper, declared byte length, and digest are verified above.
+        if child.get("validationMode").and_then(Value::as_str) == Some("OpaqueExternalBytes") {
             if let Some(cap_id) = child.get("directCapId").and_then(Value::as_str) {
                 measurements.push(ParserMeasurement {
                     cap_id: cap_id.to_string(),

@@ -210,7 +210,7 @@ const DESIGN_CONTENT_COMMIT = "a00428d697c093e5c8deb61fb4aa2d1dec5e4f74";
 const AUTHORIZATION_COMMIT = "3cd333305918da3cffb5def7e10ea9756b589f72";
 const CARGO_LOCK_SHA256 = "fde5e1c25d09ce5bb4333db16aeaff4f2047972c8806473464246726d9306069";
 const BUN_LOCK_SHA256 = "32d1de799d3b385c19ecd9fabd389912c200d27b1f2656495951ded20b375523";
-const NORMATIVE_INDEX_SHA256 = "2f57b97972c51c4213c47d4b370debcfbfd4cdb5e6e97e407b0c0eb002e04980";
+const NORMATIVE_INDEX_SHA256 = "7b3bcf898e9016a02065d8654f710eb15042de08acc9282095a3ab3aa3c555f1";
 const SELECTED_VALUES_RULING = "pm_01825a7a";
 const SELECTED_VALUES_OBLIGATION_RULING = "pm_01825a7a";
 const SECCOMP_RULING = "pm_739fb07c";
@@ -224,10 +224,10 @@ const APPENDIX_PATHS = [
 ] as const;
 const EXPECTED_APPENDIX_RAW_HASHES: Record<string, string> = {
   "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json": "e44d1deaf5e30cfd1a52e1f44d20a9d3216228b16d5a811100c78f9bee2027eb",
-  "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json": "d7ab65436d596068d62d8b14220c467675de5d292e1a242fbad44ea21be5aa88",
+  "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json": "8bd99b7d017e649b227ecae52fcd1ad099bb900b778b6716132709b590a4424f",
   "docs/chaos-aimock-bootstrap-v2-normative/existing-v1-bindings.v1.json": "aa9ac9c4446b7f7131709175844c85e6361119117dbf5ee1efebcfac6810815b",
   "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json": "b19fcb262181d797a5e081a96a3dd0428da0c3ffb7a2a6760234121db4776dc7",
-  "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json": "0f11d39befea12494864df8b13d42bb58b251eb99b6c34b26c9b48f9d6e8635c",
+  "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json": "c0ea478ee9d2edc40199edb680d3aac02ec65c518b9f113bb5d93ff0572d32b1",
   "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json": "08c194612dde0bf0a014ec1f93681c9ef4b9610a39c5ff3c6712f84093f9bc89",
 };
 const EXPECTED_ROW_COUNTS: Record<string, number> = {
@@ -754,7 +754,7 @@ function verifyCatalogShape(catalog: JsonObject): void {
     } else if (classification === "schema-less-policy") {
       assert((validationMode === "PureNonSchemaValidator" || validationMode === "DeferredSelectedValuesChartValidation") && generatedFilename === null, `schema-less registration ${registrationId} is not a pure or deferred validator`);
     } else {
-      assert(classification === "external-standard" && validationMode === "ExternalCanonicalProfile" && generatedFilename === null, `external registration ${registrationId} has an invalid validation mode`);
+      assert(classification === "external-standard" && validationMode === "OpaqueExternalBytes" && generatedFilename === null, `external registration ${registrationId} has an invalid validation mode`);
     }
     const innerRoutes = array(registration.encodedInnerRoutes, `${registrationId}.encodedInnerRoutes`);
     for (const [innerIndex, innerValue] of innerRoutes.entries()) {

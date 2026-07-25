@@ -548,7 +548,7 @@ class FrameMaterializer {
     try {
       const registration = this.#inputs.registrationBySchemaId.get(schemaId);
       assert(registration !== undefined, `catalog has no registration for encoded schema ${schemaId}`);
-      assert(registration.validationMode !== "ExternalCanonicalProfile", `${schemaId} is opaque and cannot be parsed as a payload`);
+      assert(registration.validationMode !== "OpaqueExternalBytes", `${schemaId} is opaque and cannot be parsed as a payload`);
       const { schema } = await this.#schemaForRegistration(registration);
       const handAuthored = await this.#handAuthoredPayload(schemaId);
       let candidates: JsonValue[];
@@ -581,7 +581,7 @@ class FrameMaterializer {
             const childRegistration = this.#inputs.registrationBySchemaId.get(selected.schemaId);
             assert(childRegistration !== undefined, `catalog has no child registration for ${selected.schemaId}`);
             const template = pointerValue(value, selected.logicalPath, registration.enclosingRoute);
-            if (selected.routeKind === "ExternalStandard" || childRegistration.validationMode === "ExternalCanonicalProfile") {
+            if (selected.routeKind === "ExternalStandard" || childRegistration.validationMode === "OpaqueExternalBytes") {
               assert(isObject(template), `${schemaId} ${selected.logicalPath} is not an opaque CanonicalBytes wrapper`);
               setPointerValue(
                 value,

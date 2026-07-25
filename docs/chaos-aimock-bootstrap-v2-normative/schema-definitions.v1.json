@@ -1346,19 +1346,19 @@
       "semanticValidationId": "artifact.registration-contract.external-standard.oci-image-config",
       "validationClass": "ArtifactLocalParity",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json#/registrations/registrationId=external-standard.oci-image-config",
-      "normativeRule": "{\"adjudicationStatus\":\"final\",\"classification\":\"external-standard\",\"designCitation\":\"bootstrap-v2-regate.md#section-2.6-runtime-image-identity-v2\",\"directCapId\":null,\"enclosingRoute\":\"/payload/runtimeImage/ociConfig\",\"encodedInnerRoutes\":[],\"encoding\":\"CanonicalJson\",\"frameKind\":null,\"generatedFilename\":null,\"owningSlice\":\"F0\",\"registrationId\":\"external-standard.oci-image-config\",\"schemaId\":\"application/vnd.oci.image.config.v1+json\",\"sourcePolicy\":\"ExternalCanonicalBytes\",\"validationMode\":\"ExternalCanonicalProfile\"}"
+      "normativeRule": "{\"adjudicationStatus\":\"final\",\"classification\":\"external-standard\",\"designCitation\":\"bootstrap-v2-regate.md#section-2.6-runtime-image-identity-v2\",\"directCapId\":null,\"enclosingRoute\":\"/payload/runtimeImage/ociConfig\",\"encodedInnerRoutes\":[],\"encoding\":\"CanonicalJson\",\"frameKind\":null,\"generatedFilename\":null,\"owningSlice\":\"F0\",\"registrationId\":\"external-standard.oci-image-config\",\"schemaId\":\"application/vnd.oci.image.config.v1+json\",\"sourcePolicy\":\"ExternalCanonicalBytes\",\"validationMode\":\"OpaqueExternalBytes\"}"
     },
     {
       "semanticValidationId": "artifact.registration-contract.external-standard.oci-image-manifest",
       "validationClass": "ArtifactLocalParity",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json#/registrations/registrationId=external-standard.oci-image-manifest",
-      "normativeRule": "{\"adjudicationStatus\":\"final\",\"classification\":\"external-standard\",\"designCitation\":\"bootstrap-v2-regate.md#section-2.6-runtime-image-identity-v2\",\"directCapId\":null,\"enclosingRoute\":\"/payload/runtimeImage/imageManifest\",\"encodedInnerRoutes\":[],\"encoding\":\"CanonicalJson\",\"frameKind\":null,\"generatedFilename\":null,\"owningSlice\":\"F0\",\"registrationId\":\"external-standard.oci-image-manifest\",\"schemaId\":\"application/vnd.oci.image.manifest.v1+json\",\"sourcePolicy\":\"ExternalCanonicalBytes\",\"validationMode\":\"ExternalCanonicalProfile\"}"
+      "normativeRule": "{\"adjudicationStatus\":\"final\",\"classification\":\"external-standard\",\"designCitation\":\"bootstrap-v2-regate.md#section-2.6-runtime-image-identity-v2\",\"directCapId\":null,\"enclosingRoute\":\"/payload/runtimeImage/imageManifest\",\"encodedInnerRoutes\":[],\"encoding\":\"CanonicalJson\",\"frameKind\":null,\"generatedFilename\":null,\"owningSlice\":\"F0\",\"registrationId\":\"external-standard.oci-image-manifest\",\"schemaId\":\"application/vnd.oci.image.manifest.v1+json\",\"sourcePolicy\":\"ExternalCanonicalBytes\",\"validationMode\":\"OpaqueExternalBytes\"}"
     },
     {
       "semanticValidationId": "artifact.registration-contract.external-standard.pod",
       "validationClass": "ArtifactLocalParity",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json#/registrations/registrationId=external-standard.pod",
-      "normativeRule": "{\"adjudicationStatus\":\"final\",\"classification\":\"external-standard\",\"designCitation\":\"bootstrap-v2-regate.md#section-7.2-credentialless-executor-attestation\",\"directCapId\":null,\"enclosingRoute\":\"/payload/podSpec\",\"encodedInnerRoutes\":[],\"encoding\":\"CanonicalJson\",\"frameKind\":null,\"generatedFilename\":null,\"owningSlice\":\"F2\",\"registrationId\":\"external-standard.pod\",\"schemaId\":\"kubernetes.core.v1.Pod\",\"sourcePolicy\":\"ExternalCanonicalBytes\",\"validationMode\":\"ExternalCanonicalProfile\"}"
+      "normativeRule": "{\"adjudicationStatus\":\"final\",\"classification\":\"external-standard\",\"designCitation\":\"bootstrap-v2-regate.md#section-7.2-credentialless-executor-attestation\",\"directCapId\":null,\"enclosingRoute\":\"/payload/podSpec\",\"encodedInnerRoutes\":[],\"encoding\":\"CanonicalJson\",\"frameKind\":null,\"generatedFilename\":null,\"owningSlice\":\"F2\",\"registrationId\":\"external-standard.pod\",\"schemaId\":\"kubernetes.core.v1.Pod\",\"sourcePolicy\":\"ExternalCanonicalBytes\",\"validationMode\":\"OpaqueExternalBytes\"}"
     },
     {
       "semanticValidationId": "artifact.registration-contract.frame-specialization.campaign-manifest-member",
@@ -2683,8 +2683,8 @@
     {
       "semanticValidationId": "runtime.validation-mode.external-canonical-profile",
       "validationClass": "RuntimeObservationBeforeSigning",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json#/vocabularies/validationModes/value=ExternalCanonicalProfile",
-      "normativeRule": "\"ExternalCanonicalProfile\""
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json#/vocabularies/validationModes/value=OpaqueExternalBytes",
+      "normativeRule": "\"OpaqueExternalBytes\""
     }
   ],
   "registrationSemanticAssignmentCount": 101,

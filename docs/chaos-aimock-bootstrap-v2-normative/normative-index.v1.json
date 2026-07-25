@@ -78,8 +78,8 @@
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json",
-      "rawFileSha256": "d7ab65436d596068d62d8b14220c467675de5d292e1a242fbad44ea21be5aa88",
-      "rfc8785SemanticSha256": "805db00d35849112cb6ab6cdfa11cf7695f848a67f2eafe9139963c30cb7291b",
+      "rawFileSha256": "8bd99b7d017e649b227ecae52fcd1ad099bb900b778b6716132709b590a4424f",
+      "rfc8785SemanticSha256": "8f074976380b56495ad5feb1fb7da4a6c1151bf7288da2c173d59e5d95575302",
       "rowCount": 101,
       "rowCountBasis": "catalog registration rows",
       "status": "final"
@@ -102,8 +102,8 @@
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json",
-      "rawFileSha256": "0f11d39befea12494864df8b13d42bb58b251eb99b6c34b26c9b48f9d6e8635c",
-      "rfc8785SemanticSha256": "69f07b11a6d31eb547d20d941e7ce00f77533645850b5e32401c4d6a529c957d",
+      "rawFileSha256": "c0ea478ee9d2edc40199edb680d3aac02ec65c518b9f113bb5d93ff0572d32b1",
+      "rfc8785SemanticSha256": "516da0b381c92f9b654c01a2f28857ba7deb2c4baa285a952f2453b6936b3633",
       "rowCount": 78,
       "rowCountBasis": "generated closed schema definition rows",
       "status": "final"

@@ -790,7 +790,7 @@ interface CatalogRegistration {
   readonly registrationId: string;
   readonly schemaId: string | null;
   readonly encoding: BootstrapV2SourceFormatForParity;
-  readonly validationMode: "DeferredSelectedValuesChartValidation" | "ExistingV1Binding" | "ExternalCanonicalProfile" | "GeneratedClosedSchema" | "PureNonSchemaValidator";
+  readonly validationMode: "DeferredSelectedValuesChartValidation" | "ExistingV1Binding" | "OpaqueExternalBytes" | "GeneratedClosedSchema" | "PureNonSchemaValidator";
   readonly directCapId: string | null;
   readonly enclosingRoute: string;
   readonly encodedInnerRoutes: readonly CatalogInnerRoute[];
@@ -1056,9 +1056,9 @@ function parseEncodedInner(
     if (bytes === null || childSchemaId === null || childEncoding === null || innerRegistrationCandidates(catalog, group, childSchemaId).length !== 1) return parserError("RecursiveInnerOrderMismatch");
     const child = registrationForSchema(catalog, childSchemaId);
     if (child === null || child.encoding !== childEncoding || (child.encoding !== "CanonicalJson" && child.encoding !== "ExactSourceJson")) return parserError("EncodedInnerParseRejected");
-    // External canonical profiles carry opaque bytes without a pinned Draft-07
-    // schema. The canonical wrapper, byte length, and digest are verified above.
-    if (child.validationMode === "ExternalCanonicalProfile") {
+    // Opaque external bytes are carried without parsing their content. The canonical
+    // wrapper, declared byte length, and digest are verified above.
+    if (child.validationMode === "OpaqueExternalBytes") {
       if (child.directCapId !== null) measurements.push({ capId: child.directCapId, observed: bytes.length });
       continue;
     }

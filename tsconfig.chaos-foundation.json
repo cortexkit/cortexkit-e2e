@@ -3,6 +3,7 @@
   "include": [
     "scripts/compile-chaos-manifest.ts",
     "scripts/generate-chaos-aimock-v3-schemas.ts",
+    "scripts/verify-chaos-aimock-bootstrap-v2-opaque-external-bytes-rename.ts",
     "scripts/aimock-v3-schema-core.ts",
     "scripts/aimock-v3-schema-catalog.ts",
     "scripts/aimock-v3-schema-lifecycle.ts",
