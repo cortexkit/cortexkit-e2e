@@ -1,0 +1,2873 @@
+{
+  "schemaVersion": "chaos.bootstrap-v2-cap-boundary-coverage/v1",
+  "tag": "BootstrapV2CapBoundaryCoverage",
+  "normativeSource": "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json",
+  "abiSource": "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json",
+  "rowCount": 104,
+  "provenCount": 54,
+  "deferredCount": 50,
+  "blockingSurfaceVocabulary": [
+    "connection-accounting",
+    "epoch-aggregate",
+    "filesystem-scan",
+    "frame-version-migration",
+    "non-parser-local-surface",
+    "frame-envelope-metadata",
+    "enclosing-cap-dominates"
+  ],
+  "requiredBoundaryProofs": {
+    "byteRule": "Every inclusive byte cap requires success at cap and refusal at cap plus one.",
+    "countRule": "Every count range requires success at both endpoints and refusal at minimum minus one and maximum plus one when the arithmetic value exists.",
+    "aggregateRule": "The 24 MiB aggregate requires success at 25165824 and refusal at 25165825.",
+    "metadataRule": "Metadata requires success at 971 and refusal at 972.",
+    "frameMigrationRule": "V1 remains capped at 1048576 and rejects v2 wrappers; v2 succeeds at 2097152 and refuses at 2097153.",
+    "designCitation": "bootstrap-v2-regate.md#sections-10-and-11"
+  },
+  "rows": [
+    {
+      "capId": "cap.aggregate.bootstrap-v2",
+      "boundaryKind": "bytes",
+      "accountingDomain": "transport-wire-bytes",
+      "proofMode": "aggregate-or-count",
+      "designCitation": "bootstrap-v2-regate.md#section-10-24-mib-aggregate",
+      "boundaryValues": [
+        25165824,
+        25165825
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "connection-accounting",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.aggregate.ead-payload-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "canonical-frame-payload-bytes",
+      "proofMode": "enclosing-reconstructed",
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-arithmetic",
+      "boundaryValues": [
+        1759292,
+        1759293
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "epoch-aggregate",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.aggregate.ead-wire-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "transport-wire-bytes",
+      "proofMode": "enclosing-reconstructed",
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-arithmetic",
+      "boundaryValues": [
+        1759388,
+        1759389
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "connection-accounting",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.aggregate.inbound-payload-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "canonical-frame-payload-bytes",
+      "proofMode": "enclosing-reconstructed",
+      "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate",
+      "boundaryValues": [
+        17312914,
+        17312915
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "epoch-aggregate",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.aggregate.inbound-wire-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "transport-wire-bytes",
+      "proofMode": "enclosing-reconstructed",
+      "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate",
+      "boundaryValues": [
+        17313442,
+        17313443
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "connection-accounting",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.aggregate.member-payload-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "canonical-frame-payload-bytes",
+      "proofMode": "enclosing-reconstructed",
+      "designCitation": "bootstrap-v2-regate.md#section-10-member-arithmetic",
+      "boundaryValues": [
+        7913509,
+        7913510
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "epoch-aggregate",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.aggregate.member-raw-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "enclosing-reconstructed",
+      "designCitation": "bootstrap-v2-regate.md#section-10-member-arithmetic",
+      "boundaryValues": [
+        5924184,
+        5924185
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "epoch-aggregate",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.aggregate.member-wire-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "transport-wire-bytes",
+      "proofMode": "enclosing-reconstructed",
+      "designCitation": "bootstrap-v2-regate.md#section-10-member-arithmetic",
+      "boundaryValues": [
+        7913629,
+        7913630
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "connection-accounting",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.aggregate.nonmember-payload-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "canonical-frame-payload-bytes",
+      "proofMode": "enclosing-reconstructed",
+      "designCitation": "bootstrap-v2-regate.md#section-10-nonmember-arithmetic",
+      "boundaryValues": [
+        9399405,
+        9399406
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "epoch-aggregate",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.aggregate.nonmember-raw-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "enclosing-reconstructed",
+      "designCitation": "bootstrap-v2-regate.md#section-10-nonmember-arithmetic",
+      "boundaryValues": [
+        7012352,
+        7012353
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "epoch-aggregate",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.aggregate.nonmember-wire-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "transport-wire-bytes",
+      "proofMode": "enclosing-reconstructed",
+      "designCitation": "bootstrap-v2-regate.md#section-10-nonmember-arithmetic",
+      "boundaryValues": [
+        9399813,
+        9399814
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "connection-accounting",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.aggregate.refusal-wire",
+      "boundaryKind": "bytes",
+      "accountingDomain": "transport-wire-bytes",
+      "proofMode": "enclosing-reconstructed",
+      "designCitation": "bootstrap-v2-regate.md#section-10-refusal-aggregate",
+      "boundaryValues": [
+        557072,
+        557073
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "connection-accounting",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.aggregate.runtime-payload-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "canonical-frame-payload-bytes",
+      "proofMode": "enclosing-reconstructed",
+      "designCitation": "bootstrap-v2-regate.md#section-10-runtime-partition",
+      "boundaryValues": [
+        265065,
+        265066
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "epoch-aggregate",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.aggregate.runtime-raw-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "enclosing-reconstructed",
+      "designCitation": "bootstrap-v2-regate.md#section-10-runtime-partition",
+      "boundaryValues": [
+        196608,
+        196609
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "epoch-aggregate",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.aggregate.runtime-wire-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "transport-wire-bytes",
+      "proofMode": "enclosing-reconstructed",
+      "designCitation": "bootstrap-v2-regate.md#section-10-runtime-partition",
+      "boundaryValues": [
+        265089,
+        265090
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "connection-accounting",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.aggregate.success-payload-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "canonical-frame-payload-bytes",
+      "proofMode": "enclosing-reconstructed",
+      "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate",
+      "boundaryValues": [
+        17345682,
+        17345683
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "epoch-aggregate",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.aggregate.success-wire-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "transport-wire-bytes",
+      "proofMode": "enclosing-reconstructed",
+      "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate",
+      "boundaryValues": [
+        17346218,
+        17346219
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "connection-accounting",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.count.connection-inbound-frames",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "proofMode": "aggregate-or-count",
+      "designCitation": "bootstrap-v2-regate.md#section-10-success-counts",
+      "boundaryValues": [
+        41,
+        42,
+        66,
+        67
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "connection-accounting",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.count.ead-frame-digests-in-proof",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "proofMode": "aggregate-or-count",
+      "designCitation": "bootstrap-v2-regate.md#section-7.5-executor-admission-proof",
+      "boundaryValues": [
+        9,
+        10,
+        10,
+        11
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "epoch-aggregate",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.count.ead-frames",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "proofMode": "aggregate-or-count",
+      "designCitation": "bootstrap-v2-regate.md#sections-7.1-and-8",
+      "boundaryValues": [
+        11,
+        12,
+        12,
+        13
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "epoch-aggregate",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.count.epoch-frames",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "proofMode": "aggregate-or-count",
+      "designCitation": "bootstrap-v2-regate.md#section-10-success-counts",
+      "boundaryValues": [
+        40,
+        41,
+        65,
+        66
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "epoch-aggregate",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.count.manifest-projections",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "proofMode": "aggregate-or-count",
+      "designCitation": "bootstrap-v2-regate.md#sections-4-and-8",
+      "boundaryValues": [
+        15,
+        16,
+        16,
+        17
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "epoch-aggregate",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.count.nonmember-frames-maximum",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "proofMode": "aggregate-or-count",
+      "designCitation": "bootstrap-v2-regate.md#section-10-nonmember-maximum",
+      "boundaryValues": [
+        50,
+        51,
+        51,
+        52
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "epoch-aggregate",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.count.pre-marker-position-vector",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "proofMode": "aggregate-or-count",
+      "designCitation": "bootstrap-v2-regate.md#sections-2.6-and-4",
+      "boundaryValues": [
+        6,
+        7,
+        7,
+        8
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "epoch-aggregate",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.count.roster-records",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "proofMode": "aggregate-or-count",
+      "designCitation": "bootstrap-v2-regate.md#sections-5-and-8",
+      "boundaryValues": [
+        0,
+        1,
+        4,
+        5
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "epoch-aggregate",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.count.runtime-observations",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "proofMode": "aggregate-or-count",
+      "designCitation": "bootstrap-v2-regate.md#section-8",
+      "boundaryValues": [
+        1,
+        2,
+        2,
+        3
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "epoch-aggregate",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.count.status-records",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "proofMode": "aggregate-or-count",
+      "designCitation": "bootstrap-v2-regate.md#sections-5-and-8",
+      "boundaryValues": [
+        5,
+        6,
+        12,
+        13
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "epoch-aggregate",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.count.transmitted-manifest-members",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "proofMode": "aggregate-or-count",
+      "designCitation": "bootstrap-v2-regate.md#sections-4-and-8",
+      "boundaryValues": [
+        14,
+        15,
+        15,
+        16
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "epoch-aggregate",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.count.volume-heads",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "proofMode": "aggregate-or-count",
+      "designCitation": "bootstrap-v2-regate.md#section-8",
+      "boundaryValues": [
+        0,
+        1,
+        16,
+        17
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "epoch-aggregate",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.ead.t0-token-request-observation",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t0",
+      "boundaryValues": [
+        65536,
+        65537
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 65536,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 65537,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "TokenRequestObservation|chaos.tokenrequest-response-observation/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.ead.t1-credentialless-attestation",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t1",
+      "boundaryValues": [
+        131072,
+        131073
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 131072,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 131073,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "CredentiallessAttestation|chaos.credentialless-executor-attestation/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.ead.t11-executor-admission-proof",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t11",
+      "boundaryValues": [
+        196608,
+        196609
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 196608,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 196609,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "ExecutorAdmissionProof|chaos.executor-admission-proof/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.ead.t12-campaign-admitted",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t12",
+      "boundaryValues": [
+        131072,
+        131073
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 131072,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 131073,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "CampaignAdmitted|chaos.campaign-admitted-recipe/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.admission-authority-signed-frame",
+            "logicalPath": "/payload/authorityRecord/signedFrame/signedRecipe",
+            "routeKind": "AdmissionSignedFrameRecipe",
+            "childRegistrationId": "schema.campaign-admitted-recipe"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.ead.t2-executor-epoch-admission",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t2",
+      "boundaryValues": [
+        65536,
+        65537
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 65536,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 65537,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "ExecutorEpochAdmission|chaos.executor-epoch-admission-recipe/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.admission-authority-signed-frame",
+            "logicalPath": "/payload/authorityRecord/signedFrame/signedRecipe",
+            "routeKind": "AdmissionSignedFrameRecipe",
+            "childRegistrationId": "schema.executor-epoch-admission-recipe"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.ead.t3-pre-lease-evidence",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t3",
+      "boundaryValues": [
+        131072,
+        131073
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 131072,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 131073,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "PreLeaseEvidence|chaos.executor-pre-lease-admission-evidence/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.ead.t4-credential-lease-issued",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t4",
+      "boundaryValues": [
+        98304,
+        98305
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 98304,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 98305,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "CredentialLeaseIssued|chaos.credential-unseal-lease-issued/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.admission-authority-signed-frame",
+            "logicalPath": "/payload/authorityRecord/signedFrame/signedRecipe",
+            "routeKind": "AdmissionSignedFrameRecipe",
+            "childRegistrationId": "schema.credential-unseal-lease-issued-recipe"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.ead.t5-credential-lease-consumed",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t5",
+      "boundaryValues": [
+        98304,
+        98305
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 98304,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 98305,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "CredentialLeaseConsumed|chaos.credential-unseal-lease-consumed/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.admission-authority-signed-frame",
+            "logicalPath": "/payload/authorityRecord/signedFrame/signedRecipe",
+            "routeKind": "AdmissionSignedFrameRecipe",
+            "childRegistrationId": "schema.credential-unseal-lease-consumed-recipe"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.ead.t6-credential-receive-released",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t6",
+      "boundaryValues": [
+        98304,
+        98305
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 98304,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 98305,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "CredentialReceiveReleased|chaos.credential-receive-released/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.admission-authority-signed-frame",
+            "logicalPath": "/payload/authorityRecord/signedFrame/signedRecipe",
+            "routeKind": "AdmissionSignedFrameRecipe",
+            "childRegistrationId": "schema.credential-receive-released-recipe"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.ead.t7-secret-free-delivery-receipt",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t7",
+      "boundaryValues": [
+        65536,
+        65537
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 65536,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 65537,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "SecretFreeDeliveryReceipt|chaos.secret-free-delivery-receipt/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.executor-post-release-evidence",
+            "logicalPath": "/payload/deliveryReceipt",
+            "routeKind": "CanonicalBytes",
+            "childRegistrationId": "schema.secret-free-delivery-receipt"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.ead.t8-post-release-evidence",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t8",
+      "boundaryValues": [
+        131072,
+        131073
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 131072,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 131073,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "PostReleaseEvidence|chaos.executor-post-release-evidence/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.ead.t9-durable-decision",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-10-ead-cap-vector-t9",
+      "boundaryValues": [
+        98304,
+        98305
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 98304,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 98305,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "EadDurableDecision|chaos.ead-durable-decision-recipe/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.admission-authority-signed-frame",
+            "logicalPath": "/payload/authorityRecord/signedFrame/signedRecipe",
+            "routeKind": "AdmissionSignedFrameRecipe",
+            "childRegistrationId": "schema.ead-durable-decision-recipe"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.frame.accepted-carrier",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-3-accepted-response",
+      "boundaryValues": [
+        131072,
+        131073
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 131072,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 131073,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "ChallengeAccepted|chaos.bootstrap-challenge-acceptance-recipe/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.runner-durable-record",
+            "logicalPath": "/payload/signedRecipe",
+            "routeKind": "RunnerDurableRecipe",
+            "childRegistrationId": "schema.bootstrap-challenge-acceptance-recipe"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.frame.bootstrap-epoch-manifest",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#sections-8-and-10",
+      "boundaryValues": [
+        65536,
+        65537
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 65536,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 65537,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "BootstrapEpochManifest|chaos.bootstrap-epoch-manifest/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.frame.bootstrap-v1-payload",
+      "boundaryKind": "bytes",
+      "accountingDomain": "canonical-frame-payload-bytes",
+      "proofMode": "preparse-boundary",
+      "designCitation": "bootstrap-v2-regate.md#section-10-v1-migration",
+      "boundaryValues": [
+        1048576,
+        1048577
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "frame-version-migration",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.frame.bootstrap-v2-payload",
+      "boundaryKind": "bytes",
+      "accountingDomain": "canonical-frame-payload-bytes",
+      "proofMode": "preparse-boundary",
+      "designCitation": "bootstrap-v2-regate.md#section-10-v2-frame-cap",
+      "boundaryValues": [
+        2097152,
+        2097153
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "frame-version-migration",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.frame.branch-witness",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#sections-8-and-10",
+      "boundaryValues": [
+        196608,
+        196609
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 196608,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 196609,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "HostBootstrapBranchWitness|chaos.host-bootstrap-branch-witness/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.frame.enrollment-status-record",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#sections-8-and-10",
+      "boundaryValues": [
+        262144,
+        262145
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 262144,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 262145,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "EnrollmentStatusRecord|chaos.bootstrap-executor-admission-verifier-enrollment-recipe/v2|CanonicalJson",
+          "EnrollmentStatusRecord|chaos.bootstrap-host-witness-enrollment-recipe/v2|CanonicalJson",
+          "EnrollmentStatusRecord|chaos.bootstrap-runner-enrollment-recipe/v2|CanonicalJson",
+          "EnrollmentStatusRecord|chaos.bootstrap-trust-status-recipe/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.runner-durable-record",
+            "logicalPath": "/payload/signedRecipe",
+            "routeKind": "RunnerDurableRecipe",
+            "childRegistrationId": "schema.bootstrap-executor-admission-verifier-enrollment-recipe"
+          },
+          {
+            "registrationId": "schema.runner-durable-record",
+            "logicalPath": "/payload/signedRecipe",
+            "routeKind": "RunnerDurableRecipe",
+            "childRegistrationId": "schema.bootstrap-host-witness-enrollment-recipe"
+          },
+          {
+            "registrationId": "schema.runner-durable-record",
+            "logicalPath": "/payload/signedRecipe",
+            "routeKind": "RunnerDurableRecipe",
+            "childRegistrationId": "schema.bootstrap-runner-enrollment-recipe"
+          },
+          {
+            "registrationId": "schema.runner-durable-record",
+            "logicalPath": "/payload/signedRecipe",
+            "routeKind": "RunnerDurableRecipe",
+            "childRegistrationId": "schema.bootstrap-trust-status-recipe"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.frame.pre-lock-session-hello",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#sections-8-and-10",
+      "boundaryValues": [
+        65536,
+        65537
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 65536,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 65537,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "PreLockSessionHello|chaos.pre-lock-session-hello/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.frame.pre-marker-authority-bundle",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#sections-2.6-and-10",
+      "boundaryValues": [
+        1048576,
+        1048577
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 1048576,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 1048577,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "PreMarkerAuthorityBundle|chaos.pre-marker-authority-bundle/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.frame.refused-carrier",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-3-refused-response",
+      "boundaryValues": [
+        524288,
+        524289
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 524288,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 524289,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "ChallengeRefused|chaos.bootstrap-challenge-refusal-recipe/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.runner-durable-record",
+            "logicalPath": "/payload/signedRecipe",
+            "routeKind": "RunnerDurableRecipe",
+            "childRegistrationId": "schema.bootstrap-challenge-refusal-recipe"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.frame.roster-record",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#sections-8-and-10",
+      "boundaryValues": [
+        98304,
+        98305
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 98304,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 98305,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "RosterRecord|chaos.bootstrap-trust-roster-genesis-recipe/v2|CanonicalJson",
+          "RosterRecord|chaos.bootstrap-trust-roster-rotation-recipe/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.runner-durable-record",
+            "logicalPath": "/payload/signedRecipe",
+            "routeKind": "RunnerDurableRecipe",
+            "childRegistrationId": "schema.bootstrap-trust-roster-genesis-recipe"
+          },
+          {
+            "registrationId": "schema.runner-durable-record",
+            "logicalPath": "/payload/signedRecipe",
+            "routeKind": "RunnerDurableRecipe",
+            "childRegistrationId": "schema.bootstrap-trust-roster-rotation-recipe"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.frame.runtime-observation",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#sections-8-and-10",
+      "boundaryValues": [
+        65536,
+        65537
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 65536,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 65537,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "RuntimeObservation|chaos.runtime-process-observation/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.frame.volume-enrollment-head",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#sections-8-and-10",
+      "boundaryValues": [
+        32768,
+        32769
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 32768,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 32769,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "VolumeEnrollmentHead|chaos.aimock-volume-enrollment-head/v1|CanonicalJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.inner.campaign-lifecycle",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-8-pre-lock-session-hello",
+      "boundaryValues": [
+        32768,
+        32769
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 32768,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 32769,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "EncodedInnerCapExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.campaign-admitted-recipe",
+            "logicalPath": "/payload/record/signedFrame/signedRecipe/declaredLifecycle",
+            "routeKind": "CanonicalBytes",
+            "childRegistrationId": "schema.campaign-lifecycle-v1"
+          },
+          {
+            "registrationId": "schema.pre-lock-session-hello",
+            "logicalPath": "/payload/campaignLifecycle",
+            "routeKind": "CanonicalBytes",
+            "childRegistrationId": "schema.campaign-lifecycle-v1"
+          },
+          {
+            "registrationId": "schema.pre-marker-authority-bundle",
+            "logicalPath": "/payload/declaredLifecycle",
+            "routeKind": "CanonicalBytes",
+            "childRegistrationId": "schema.campaign-lifecycle-v1"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.inner.campaign-promotion-intent",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#sections-2.2-and-10",
+      "boundaryValues": [
+        16384,
+        16385
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 16384,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 16385,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "EncodedInnerCapExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.host-promotion-authority",
+            "logicalPath": "/payload/hostPromotionAuthority/campaignPromotionIntent",
+            "routeKind": "CanonicalBytes",
+            "childRegistrationId": "schema.campaign-promotion-intent"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.inner.campaign-provenance-payload",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-4-campaign-provenance-decoded-payload",
+      "boundaryValues": [
+        1048576,
+        1048577
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 1048576,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 1048577,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "EncodedInnerCapExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "manifest-member.campaign-provenance-admission",
+            "logicalPath": "/payload/payloadBase64",
+            "routeKind": "Base64DecodedJson",
+            "childRegistrationId": "schema.campaign-provenance-payload-v1"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.inner.fence-record-ref",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#sections-2.4-and-10",
+      "boundaryValues": [
+        262144,
+        262145
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "non-parser-local-surface",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.inner.host-promotion-authority",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#sections-2.2-and-10",
+      "boundaryValues": [
+        262144,
+        262145
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 262144,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 262145,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "EncodedInnerCapExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.pre-marker-authority-bundle",
+            "logicalPath": "/payload/hostPromotionAuthority",
+            "routeKind": "CanonicalBytes",
+            "childRegistrationId": "schema.host-promotion-authority"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.inner.host-promotion-ledger-head",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#sections-2.2-and-10",
+      "boundaryValues": [
+        1024,
+        1025
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "non-parser-local-surface",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.inner.host-promotion-ledger-receipt",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#sections-2.2-and-10",
+      "boundaryValues": [
+        4096,
+        4097
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "non-parser-local-surface",
+      "enclosingRoutes": [
+        "/payload/hostPromotionAuthority/machineEnrollment/receipt"
+      ],
+      "vectors": []
+    },
+    {
+      "capId": "cap.inner.host-promotion-provisioning-anchor",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#sections-2.2-and-10",
+      "boundaryValues": [
+        8192,
+        8193
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 8192,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 8193,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "EncodedInnerCapExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.host-promotion-authority",
+            "logicalPath": "/payload/hostPromotionAuthority/provisioningAnchor",
+            "routeKind": "CanonicalBytes",
+            "childRegistrationId": "schema.host-promotion-provisioning-anchor"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.inner.long-lived-enrollment-recipe",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#sections-2.2-and-10",
+      "boundaryValues": [
+        65536,
+        65537
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "enclosing-cap-dominates",
+      "enclosingRoutes": [
+        "/payload/hostPromotionAuthority/hostWitness/longLivedEnrollment/recipe",
+        "/payload/hostPromotionAuthority/machineEnrollment/recipe",
+        "/payload/hostPromotionAuthority/runnerWitness/longLivedEnrollment/recipe"
+      ],
+      "vectors": [],
+      "dominatingRoutes": [
+        {
+          "enclosingCapId": "cap.inner.long-lived-enrollment-record",
+          "enclosingLimit": 65536,
+          "registrationId": "schema.long-lived-host-witness-enrollment",
+          "logicalPath": "/payload/hostPromotionAuthority/hostWitness/longLivedEnrollment/recipe",
+          "routeKind": "CanonicalBytes"
+        },
+        {
+          "enclosingCapId": "cap.inner.long-lived-enrollment-record",
+          "enclosingLimit": 65536,
+          "registrationId": "schema.long-lived-machine-enrollment",
+          "logicalPath": "/payload/hostPromotionAuthority/machineEnrollment/recipe",
+          "routeKind": "CanonicalBytes"
+        },
+        {
+          "enclosingCapId": "cap.inner.long-lived-enrollment-record",
+          "enclosingLimit": 65536,
+          "registrationId": "schema.long-lived-runner-enrollment",
+          "logicalPath": "/payload/hostPromotionAuthority/runnerWitness/longLivedEnrollment/recipe",
+          "routeKind": "CanonicalBytes"
+        }
+      ],
+      "dominanceEvidence": {
+        "accountingDomain": "decoded-payload-bytes",
+        "proofMode": "validated-direct"
+      }
+    },
+    {
+      "capId": "cap.inner.long-lived-enrollment-record",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#sections-2.2-and-10",
+      "boundaryValues": [
+        65536,
+        65537
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 65536,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 65537,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "EncodedInnerCapExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.host-promotion-authority",
+            "logicalPath": "/payload/hostPromotionAuthority/machineEnrollment",
+            "routeKind": "CanonicalBytes",
+            "childRegistrationId": "schema.long-lived-machine-enrollment"
+          },
+          {
+            "registrationId": "schema.host-promotion-witness",
+            "logicalPath": "/payload/hostPromotionAuthority/runnerWitness/longLivedEnrollment",
+            "routeKind": "CanonicalBytes",
+            "childRegistrationId": "schema.long-lived-host-witness-enrollment"
+          },
+          {
+            "registrationId": "schema.host-promotion-witness",
+            "logicalPath": "/payload/hostPromotionAuthority/runnerWitness/longLivedEnrollment",
+            "routeKind": "CanonicalBytes",
+            "childRegistrationId": "schema.long-lived-runner-enrollment"
+          },
+          {
+            "registrationId": "schema.host-promotion-witness",
+            "logicalPath": "/payload/hostPromotionAuthority/runnerWitness/machineEnrollment",
+            "routeKind": "CanonicalBytes",
+            "childRegistrationId": "schema.long-lived-machine-enrollment"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.inner.long-lived-enrollment-root",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#sections-2.2-and-10",
+      "boundaryValues": [
+        4096,
+        4097
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "non-parser-local-surface",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.inner.process-death-proof",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-2.2-process-death-proof",
+      "boundaryValues": [
+        65536,
+        65537
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "enclosing-cap-dominates",
+      "enclosingRoutes": [
+        "/payload/processDeathProof"
+      ],
+      "vectors": [],
+      "dominatingRoutes": [
+        {
+          "enclosingCapId": "cap.inner.revocation-source-report",
+          "enclosingLimit": 65536,
+          "registrationId": "schema.revocation-source-report",
+          "logicalPath": "/payload/signedRecipe/evidence/deathProof",
+          "routeKind": "CanonicalBytes"
+        },
+        {
+          "enclosingCapId": "cap.inner.subject-replacement-request",
+          "enclosingLimit": 32768,
+          "registrationId": "schema.subject-replacement-request",
+          "logicalPath": "/payload/signedRecipe/evidence/replacementRequest/deathProof",
+          "routeKind": "CanonicalBytes"
+        },
+        {
+          "enclosingCapId": "cap.pre-marker.fence-acquisition-record",
+          "enclosingLimit": 32768,
+          "registrationId": "schema.fence-acquisition-recipe",
+          "logicalPath": "/payload/fence/record/signedFrame/signedRecipe/priorHolderDeathProof",
+          "routeKind": "CanonicalBytes"
+        }
+      ],
+      "dominanceEvidence": {
+        "accountingDomain": "decoded-payload-bytes",
+        "proofMode": "validated-direct"
+      }
+    },
+    {
+      "capId": "cap.inner.revocation-source-report",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-5-revocation-source-report",
+      "boundaryValues": [
+        65536,
+        65537
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 65536,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 65537,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "EncodedInnerCapExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.admission-control-action-recipe",
+            "logicalPath": "/payload/authorityRecord/signedFrame/signedRecipe/evidence",
+            "routeKind": "CanonicalBytes",
+            "childRegistrationId": "schema.revocation-source-report"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.inner.runner-connection-observation",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-3-runner-connection-observation-v2",
+      "boundaryValues": [
+        16384,
+        16385
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 16384,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 16385,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "EncodedInnerCapExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.bootstrap-challenge-acceptance-recipe",
+            "logicalPath": "/payload/signedRecipe/runnerConnectionObservation",
+            "routeKind": "CanonicalBytes",
+            "childRegistrationId": "schema.runner-connection-observation"
+          },
+          {
+            "registrationId": "schema.bootstrap-challenge-refusal-recipe",
+            "logicalPath": "/payload/signedRecipe/runnerConnectionObservation",
+            "routeKind": "CanonicalBytes",
+            "childRegistrationId": "schema.runner-connection-observation"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.inner.runner-export-audit-recipe",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "chaos-aimock-bootstrap-v2-schema-definition-amendment.md#section-9-runner-export-audit-recipe-v2",
+      "boundaryValues": [
+        32768,
+        32769
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 32768,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 32769,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "EncodedInnerCapExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.runner-durable-record",
+            "logicalPath": "/payload/signedRecipe",
+            "routeKind": "RunnerDurableRecipe",
+            "childRegistrationId": "schema.runner-export-audit-recipe"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.inner.sidecar-local-observation",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-3-sidecar-local-observation-v2",
+      "boundaryValues": [
+        16384,
+        16385
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 16384,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 16385,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "EncodedInnerCapExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.bootstrap-challenge-acceptance-recipe",
+            "logicalPath": "/payload/signedRecipe/sidecarLocalObservation",
+            "routeKind": "CanonicalBytes",
+            "childRegistrationId": "schema.sidecar-local-observation"
+          },
+          {
+            "registrationId": "schema.bootstrap-challenge-refusal-recipe",
+            "logicalPath": "/payload/signedRecipe/sidecarLocalObservation",
+            "routeKind": "CanonicalBytes",
+            "childRegistrationId": "schema.sidecar-local-observation"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.inner.subject-replacement-request",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-2.6-subject-replacement-request",
+      "boundaryValues": [
+        32768,
+        32769
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 32768,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 32769,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "EncodedInnerCapExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.revocation-source-report",
+            "logicalPath": "/payload/signedRecipe/evidence/replacementRequest",
+            "routeKind": "CanonicalBytes",
+            "childRegistrationId": "schema.subject-replacement-request"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.local.active-campaign-marker",
+      "boundaryKind": "bytes",
+      "accountingDomain": "raw-parser-bytes",
+      "proofMode": "preparse-boundary",
+      "designCitation": "bootstrap-v2-regate.md#sections-1-and-4-table-row-1",
+      "boundaryValues": [
+        1048576,
+        1048577
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "non-parser-local-surface",
+      "enclosingRoutes": [
+        "/local/activeCampaignMarker"
+      ],
+      "vectors": []
+    },
+    {
+      "capId": "cap.member.artifact-manifest",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-8",
+      "boundaryValues": [
+        524288,
+        524289
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 524288,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 524289,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "CampaignManifestMember|chaos.artifact-manifest/v1|ExactSourceJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.member.campaign-provenance-admission",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-2",
+      "boundaryValues": [
+        1402200,
+        1402201
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 1402200,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 1402201,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "CampaignManifestMember|chaos.campaign-provenance-admission/v1|ExactSourceJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.member.capability-manifest",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-9",
+      "boundaryValues": [
+        262144,
+        262145
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "enclosing-cap-dominates",
+      "enclosingRoutes": [
+        "/payload"
+      ],
+      "vectors": [],
+      "dominatingRoutes": [
+        {
+          "enclosingCapId": "cap.pre-marker.capability-evaluated-record",
+          "enclosingLimit": 131072,
+          "registrationId": "schema.capability-evaluated-recipe",
+          "logicalPath": "/payload/capabilityEvaluated/record/signedFrame/signedRecipe/capabilityManifest",
+          "routeKind": "CanonicalBytes"
+        }
+      ],
+      "dominanceEvidence": {
+        "accountingDomain": "decoded-payload-bytes",
+        "proofMode": "decoded-direct"
+      }
+    },
+    {
+      "capId": "cap.member.checkout-record-set",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-6",
+      "boundaryValues": [
+        262144,
+        262145
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 262144,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 262145,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "CampaignManifestMember|chaos.checkout-record/v1|ExactSourceJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.member.host-witness-manifest",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-12",
+      "boundaryValues": [
+        262144,
+        262145
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 262144,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 262145,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "CampaignManifestMember|chaos.host-witness-manifest/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.member.network-allowlist",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-15",
+      "boundaryValues": [
+        524288,
+        524289
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 524288,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 524289,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "CampaignManifestMember|chaos.network-allowlist/v1|ExactSourceJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.member.network-compiler-input",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-14",
+      "boundaryValues": [
+        524288,
+        524289
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 524288,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 524289,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "CampaignManifestMember|chaos.network-compiler-input/v1|ExactSourceJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.member.network-forbidden",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-16",
+      "boundaryValues": [
+        524288,
+        524289
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 524288,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 524289,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "CampaignManifestMember|chaos.network-forbidden/v1|ExactSourceJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.member.release-manifest",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-3",
+      "boundaryValues": [
+        262144,
+        262145
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 262144,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 262145,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "CampaignManifestMember|chaos.release-manifest/v1|ExactSourceJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.member.reviewed-broca-provenance",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-7",
+      "boundaryValues": [
+        65536,
+        65537
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 65536,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 65537,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "CampaignManifestMember|chaos.reviewed-dependency-provenance/v1|CanonicalYaml"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.member.runtime-image-policy",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-4",
+      "boundaryValues": [
+        262144,
+        262145
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 262144,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 262145,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "CampaignManifestMember|chaos.runtime-image-policy/v1|ExactSourceJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.member.scenario-catalog",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-10",
+      "boundaryValues": [
+        262144,
+        262145
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 262144,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 262145,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "CampaignManifestMember|chaos.scenario-catalog/v1|ExactSourceJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.member.selected-values",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-13",
+      "boundaryValues": [
+        262144,
+        262145
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 262144,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 262145,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "CampaignManifestMember|SelectedValuesExactYaml/v2|ExactSourceYaml"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.member.source-lock",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-5",
+      "boundaryValues": [
+        262144,
+        262145
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 262144,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 262145,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "CampaignManifestMember|chaos.source-lock/v1|ExactSourceJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.member.workload-catalog",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-4-table-row-11",
+      "boundaryValues": [
+        262144,
+        262145
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 262144,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 262145,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "CampaignManifestMember|chaos.workload-catalog/v1|ExactSourceJson"
+        ],
+        "encodedInnerRoutes": []
+      }
+    },
+    {
+      "capId": "cap.metadata.bootstrap-frame",
+      "boundaryKind": "bytes",
+      "accountingDomain": "metadata-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-10-frame-metadata",
+      "boundaryValues": [
+        971,
+        972
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "frame-envelope-metadata",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.outbound.sidecar-challenge-generated-maximum",
+      "boundaryKind": "bytes",
+      "accountingDomain": "canonical-frame-payload-bytes",
+      "proofMode": "enclosing-reconstructed",
+      "designCitation": "bootstrap-v2-regate.md#section-3-sidecar-challenge",
+      "boundaryValues": [
+        24576,
+        24577
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "non-parser-local-surface",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.outbound.sidecar-challenge-payload",
+      "boundaryKind": "bytes",
+      "accountingDomain": "canonical-frame-payload-bytes",
+      "proofMode": "preparse-boundary",
+      "designCitation": "bootstrap-v2-regate.md#section-3-sidecar-challenge",
+      "boundaryValues": [
+        32768,
+        32769
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "non-parser-local-surface",
+      "enclosingRoutes": [
+        "/connection/outboundChallenge"
+      ],
+      "vectors": []
+    },
+    {
+      "capId": "cap.outbound.sidecar-challenge-v1",
+      "boundaryKind": "bytes",
+      "accountingDomain": "canonical-frame-payload-bytes",
+      "proofMode": "preparse-boundary",
+      "designCitation": "bootstrap-v2-regate.md#section-3-sidecar-challenge",
+      "boundaryValues": [
+        4096,
+        4097
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "non-parser-local-surface",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.pre-marker.admission-signer-created-record",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-10-prototype-table-admission-signer-created",
+      "boundaryValues": [
+        32768,
+        32769
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 32768,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 32769,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "EncodedInnerCapExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.admission-authority-signed-frame",
+            "logicalPath": "/payload/authorityRecord/signedFrame/signedRecipe",
+            "routeKind": "AdmissionSignedFrameRecipe",
+            "childRegistrationId": "schema.admission-signer-created-recipe"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.pre-marker.campaign-ca-created-record",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-10-prototype-table-campaign-ca-created",
+      "boundaryValues": [
+        32768,
+        32769
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 32768,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 32769,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "EncodedInnerCapExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.admission-authority-signed-frame",
+            "logicalPath": "/payload/authorityRecord/signedFrame/signedRecipe",
+            "routeKind": "AdmissionSignedFrameRecipe",
+            "childRegistrationId": "schema.campaign-ca-created-recipe"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.pre-marker.campaign-declared-record",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-10-prototype-table-campaign-declared",
+      "boundaryValues": [
+        32768,
+        32769
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 32768,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 32769,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "EncodedInnerCapExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.admission-authority-signed-frame",
+            "logicalPath": "/payload/authorityRecord/signedFrame/signedRecipe",
+            "routeKind": "AdmissionSignedFrameRecipe",
+            "childRegistrationId": "schema.campaign-declared-recipe"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.pre-marker.capability-evaluated-record",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-10-prototype-table-capability-evaluated",
+      "boundaryValues": [
+        131072,
+        131073
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 131072,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 131073,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "EncodedInnerCapExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.admission-authority-signed-frame",
+            "logicalPath": "/payload/authorityRecord/signedFrame/signedRecipe",
+            "routeKind": "AdmissionSignedFrameRecipe",
+            "childRegistrationId": "schema.capability-evaluated-recipe"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.pre-marker.fence-acquisition-record",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-10-prototype-table-fence-acquisition",
+      "boundaryValues": [
+        32768,
+        32769
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 32768,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 32769,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "EncodedInnerCapExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.admission-authority-signed-frame",
+            "logicalPath": "/payload/authorityRecord/signedFrame/signedRecipe",
+            "routeKind": "AdmissionSignedFrameRecipe",
+            "childRegistrationId": "schema.fence-acquisition-recipe"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.pre-marker.host-lease-acquired-record",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-10-prototype-table-host-lease-acquired",
+      "boundaryValues": [
+        32768,
+        32769
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 32768,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 32769,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "EncodedInnerCapExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.admission-authority-signed-frame",
+            "logicalPath": "/payload/authorityRecord/signedFrame/signedRecipe",
+            "routeKind": "AdmissionSignedFrameRecipe",
+            "childRegistrationId": "schema.host-lease-acquired-recipe"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.pre-marker.network-compiled-record",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "validated-direct",
+      "designCitation": "bootstrap-v2-regate.md#section-10-prototype-table-network-compiled",
+      "boundaryValues": [
+        131072,
+        131073
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 131072,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 131073,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "EncodedInnerCapExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [],
+        "encodedInnerRoutes": [
+          {
+            "registrationId": "schema.admission-authority-signed-frame",
+            "logicalPath": "/payload/authorityRecord/signedFrame/signedRecipe",
+            "routeKind": "AdmissionSignedFrameRecipe",
+            "childRegistrationId": "schema.network-compiled-recipe"
+          }
+        ]
+      }
+    },
+    {
+      "capId": "cap.raw-parser.existing-v1-default",
+      "boundaryKind": "bytes",
+      "accountingDomain": "raw-parser-bytes",
+      "proofMode": "preparse-boundary",
+      "designCitation": "bootstrap-v2-regate.md#section-10-v1-cap-retention",
+      "boundaryValues": [
+        1048576,
+        1048577
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "enclosing-cap-dominates",
+      "enclosingRoutes": [
+        "/payload/freshness/lease"
+      ],
+      "vectors": [],
+      "dominatingRoutes": [
+        {
+          "enclosingCapId": "cap.ead.t2-executor-epoch-admission",
+          "enclosingLimit": 65536,
+          "registrationId": "schema.executor-epoch-admission-recipe",
+          "logicalPath": "/payload/record/signedFrame/signedRecipe/freshness/lease",
+          "routeKind": "CanonicalBytes"
+        },
+        {
+          "enclosingCapId": "cap.ead.t3-pre-lease-evidence",
+          "enclosingLimit": 131072,
+          "registrationId": "schema.executor-pre-lease-admission-evidence",
+          "logicalPath": "/payload/freshness/lease",
+          "routeKind": "CanonicalBytes"
+        }
+      ],
+      "dominanceEvidence": {
+        "accountingDomain": "raw-parser-bytes",
+        "proofMode": "preparse-boundary"
+      }
+    },
+    {
+      "capId": "cap.scan.aggregate-content",
+      "boundaryKind": "bytes",
+      "accountingDomain": "content-scan-bytes",
+      "proofMode": "aggregate-or-count",
+      "designCitation": "bootstrap-v2-regate.md#section-2.3-credential-absence-scan-universe",
+      "boundaryValues": [
+        33554432,
+        33554433
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "filesystem-scan",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.scan.per-proc-source",
+      "boundaryKind": "bytes",
+      "accountingDomain": "content-scan-bytes",
+      "proofMode": "preparse-boundary",
+      "designCitation": "bootstrap-v2-regate.md#section-2.3-credential-absence-scan-universe",
+      "boundaryValues": [
+        65536,
+        65537
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "filesystem-scan",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.scan.per-writable-root-content",
+      "boundaryKind": "bytes",
+      "accountingDomain": "content-scan-bytes",
+      "proofMode": "aggregate-or-count",
+      "designCitation": "bootstrap-v2-regate.md#section-2.3-credential-absence-scan-universe",
+      "boundaryValues": [
+        8388608,
+        8388609
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "filesystem-scan",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.scan.per-writable-root-entries",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "proofMode": "aggregate-or-count",
+      "designCitation": "bootstrap-v2-regate.md#section-2.3-credential-absence-scan-universe",
+      "boundaryValues": [
+        0,
+        65536,
+        65537
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "filesystem-scan",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.scan.root-count",
+      "boundaryKind": "count",
+      "accountingDomain": "record-count",
+      "proofMode": "aggregate-or-count",
+      "designCitation": "bootstrap-v2-regate.md#section-2.3-credential-absence-scan-universe",
+      "boundaryValues": [
+        5,
+        6,
+        64,
+        65
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "filesystem-scan",
+      "enclosingRoutes": [],
+      "vectors": []
+    },
+    {
+      "capId": "cap.transport-prefix",
+      "boundaryKind": "bytes",
+      "accountingDomain": "transport-wire-bytes",
+      "proofMode": "preparse-boundary",
+      "designCitation": "bootstrap-v2-regate.md#sections-3-and-10",
+      "boundaryValues": [
+        8,
+        9
+      ],
+      "vectorStatus": "deferred",
+      "blockingSurface": "connection-accounting",
+      "enclosingRoutes": [],
+      "vectors": []
+    }
+  ]
+}

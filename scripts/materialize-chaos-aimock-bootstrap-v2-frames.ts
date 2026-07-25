@@ -669,6 +669,14 @@ class FrameMaterializer {
   }
 }
 
+export function serializeMaterializedBoundaryFrame(frameBytes: Uint8Array, payloadBytes: Uint8Array): Uint8Array {
+  const frame = object(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(frameBytes)), "materialized BootstrapFrame");
+  frame.payloadBase64 = Buffer.from(payloadBytes).toString("base64");
+  frame.decodedLength = payloadBytes.byteLength;
+  frame.payloadSha256 = sha256Hex(payloadBytes);
+  return prettyBytes(frame);
+}
+
 function frameWithPayload(inputs: MaterializerInputs, route: MaterializedFrame, payloadValue: JsonValue): Uint8Array {
   const payload = payloadBytes(payloadValue, route.encoding);
   const arm = matchingFrameArm(inputs.frameSchema, {

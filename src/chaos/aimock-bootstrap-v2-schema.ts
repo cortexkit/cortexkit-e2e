@@ -691,6 +691,7 @@ export function canonicalizeBootstrapV2ForParity(
 interface ParserMeasurement {
   readonly capId: string;
   readonly observed: number;
+  readonly direct: boolean;
 }
 
 const PARSED_ARTIFACT_TOKEN = Symbol("BootstrapV2ArtifactParser");
@@ -770,6 +771,16 @@ export type BootstrapV2ArtifactResultForParity =
   | { readonly tag: "Parsed"; readonly artifact: ParsedBootstrapV2ArtifactForParity; readonly semanticAuthority: false }
   | { readonly tag: "Rejected"; readonly error: BootstrapV2ParityError; readonly semanticAuthority: false };
 
+export type BootstrapV2CapResultForParity =
+  | {
+      readonly tag: "WithinCap";
+      readonly resolvedRegistrationId: string;
+      readonly observed: number;
+      readonly limit: number;
+      readonly semanticAuthority: false;
+    }
+  | { readonly tag: "Rejected"; readonly error: BootstrapV2ParityError; readonly semanticAuthority: false };
+
 interface CatalogRoute {
   readonly frameKind: string;
   readonly schemaId: string;
@@ -816,6 +827,10 @@ interface ParserCatalog {
 let cachedParserCatalog: ParserCatalog | null = null;
 
 function artifactRejected(error: BootstrapV2ParityError): BootstrapV2ArtifactResultForParity {
+  return { tag: "Rejected", error, semanticAuthority: false };
+}
+
+function capRejected(error: BootstrapV2ParityError): BootstrapV2CapResultForParity {
   return { tag: "Rejected", error, semanticAuthority: false };
 }
 
@@ -1059,7 +1074,7 @@ function parseEncodedInner(
     // Opaque external bytes are carried without parsing their content. The canonical
     // wrapper, declared byte length, and digest are verified above.
     if (child.validationMode === "OpaqueExternalBytes") {
-      if (child.directCapId !== null) measurements.push({ capId: child.directCapId, observed: bytes.length });
+      if (child.directCapId !== null) measurements.push({ capId: child.directCapId, observed: bytes.length, direct: false });
       continue;
     }
     const childValue = parseStrictJson(bytes);
@@ -1071,11 +1086,55 @@ function parseEncodedInner(
       const outerKind = isRecord(parentValue) ? parentValue.recordKind : null;
       if (outerKind !== childValue.actionKind) return parserError("EncodedInnerDiscriminatorMismatch");
     }
-    if (child.directCapId !== null) measurements.push({ capId: child.directCapId, observed: bytes.length });
+    if (child.directCapId !== null) measurements.push({ capId: child.directCapId, observed: bytes.length, direct: false });
     const nested = parseEncodedInner(catalog, child, childValue, measurements);
     if (nested !== null) return nested;
   }
   return null;
+}
+
+/**
+ * Enforce every parser measurement belonging to a resolved artifact. The parser owns
+ * the cap IDs and observations; callers cannot select a cap or substitute a byte count.
+ */
+export function enforceBootstrapV2CapForParity(parsed: ParsedBootstrapV2ArtifactForParity): BootstrapV2CapResultForParity {
+  let measurements: readonly ParserMeasurement[];
+  try {
+    measurements = ParsedBootstrapV2ArtifactForParity.measurementsFromParser(PARSED_ARTIFACT_TOKEN, parsed);
+  } catch {
+    const selected = selectParityError("cap", [{ code: "CapObservedInvalid" }]);
+    return capRejected(selected ?? { code: "CapObservedInvalid", path: "/decodedLength" });
+  }
+  const catalog = parserCatalog();
+  if (measurements.length === 0) {
+    const selected = selectParityError("cap", [{ code: "CapObservedInvalid" }]);
+    return capRejected(selected ?? { code: "CapObservedInvalid", path: "/decodedLength" });
+  }
+  const primary = measurements.find((measurement) => measurement.direct) ?? measurements[0]!;
+  for (const measurement of measurements) {
+    const limit = catalog.caps.get(measurement.capId);
+    if (limit === undefined || !Number.isSafeInteger(measurement.observed) || measurement.observed < 0) {
+      const selected = selectParityError("cap", [{ code: "CapObservedInvalid" }]);
+      return capRejected(selected ?? { code: "CapObservedInvalid", path: "/decodedLength" });
+    }
+    if (measurement.observed > limit) {
+      const code: BootstrapV2ParityErrorCode = measurement.direct ? "FramePayloadLimitExceeded" : "EncodedInnerCapExceeded";
+      const selected = selectParityError("cap", [{ code, observed: measurement.observed, limit }]);
+      return capRejected(selected ?? { code, path: "/payload", observed: measurement.observed, limit });
+    }
+  }
+  const primaryLimit = catalog.caps.get(primary.capId);
+  if (primaryLimit === undefined) {
+    const selected = selectParityError("cap", [{ code: "CapObservedInvalid" }]);
+    return capRejected(selected ?? { code: "CapObservedInvalid", path: "/decodedLength" });
+  }
+  return {
+    tag: "WithinCap",
+    resolvedRegistrationId: parsed.resolvedRegistrationId,
+    observed: primary.observed,
+    limit: primaryLimit,
+    semanticAuthority: false,
+  };
 }
 
 /**
@@ -1133,7 +1192,7 @@ export function parseBootstrapV2ArtifactForParity(frameBytes: Uint8Array): Boots
     return parsedErrorFromCandidates(candidates) ?? parserError("SchemaClosedShapeViolation");
   }
   const measurements: ParserMeasurement[] = [];
-  if (registration.directCapId !== null) measurements.push({ capId: registration.directCapId, observed: payload.length });
+  if (registration.directCapId !== null) measurements.push({ capId: registration.directCapId, observed: payload.length, direct: true });
   const nested = parseEncodedInner(catalog, registration, value, measurements);
   if (nested !== null) return nested;
   return { tag: "Parsed", artifact: ParsedBootstrapV2ArtifactForParity.fromParser(PARSED_ARTIFACT_TOKEN, route.registrationId, route.encoding as BootstrapV2SourceFormatForParity, frameBytes, payload, value, measurements), semanticAuthority: false };

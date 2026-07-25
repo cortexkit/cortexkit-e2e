@@ -10,8 +10,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, test } from "bun:test";
+import { serializeMaterializedBoundaryFrame } from "../../scripts/materialize-chaos-aimock-bootstrap-v2-frames";
 import {
   canonicalizeBootstrapV2ForParity,
+  enforceBootstrapV2CapForParity,
   parseBootstrapV2ArtifactForParity,
   type BootstrapV2CanonicalizationResultForParity,
   type BootstrapV2ParityError,
@@ -475,6 +477,46 @@ interface MaterializedFrameManifest {
 
 const materializedFrameManifestPath = resolve(import.meta.dir, "../../fixtures/chaos-wire/bootstrap-v2-frames/manifest.v1.json");
 const materializedFrameManifest = JSON.parse(readFileSync(materializedFrameManifestPath, "utf8")) as MaterializedFrameManifest;
+const capCoveragePath = resolve(import.meta.dir, "../../fixtures/chaos-wire/bootstrap-v2-cap-boundary-coverage.v1.json");
+const capCoverage = JSON.parse(readFileSync(capCoveragePath, "utf8")) as {
+  readonly rowCount: number;
+  readonly provenCount: number;
+  readonly deferredCount: number;
+    readonly blockingSurfaceVocabulary: readonly string[];
+  readonly rows: readonly {
+    readonly capId: string;
+    readonly boundaryKind: "bytes" | "count";
+    readonly accountingDomain: string;
+    readonly proofMode: string;
+    readonly vectorStatus: "proven" | "deferred";
+    readonly boundaryValues: readonly number[];
+    readonly vectors: readonly { readonly observed: number; readonly expectedDisposition: string; readonly expectedErrorCode: string | null }[];
+    readonly blockingSurface?: string;
+    readonly enclosingRoutes?: readonly string[];
+    readonly dominatingRoutes?: readonly { readonly enclosingCapId: string; readonly enclosingLimit: number }[];
+    readonly dominanceEvidence?: { readonly accountingDomain: string; readonly proofMode: string };
+  }[];
+};
+const normativeCaps = JSON.parse(readFileSync(resolve(import.meta.dir, "../../docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json"), "utf8")) as {
+  readonly rows: readonly {
+    readonly capId: string;
+    readonly boundaryKind: "bytes" | "count";
+    readonly accountingDomain: string;
+    readonly inclusiveLimitBytes: number | null;
+    readonly inclusiveCountRange: { readonly minimum: number; readonly maximum: number } | null;
+    readonly proofMode: string;
+  }[];
+};
+
+function assertCoverageManifestBlockingSurfaces(manifest: typeof capCoverage): void {
+  const vocabulary = new Set(manifest.blockingSurfaceVocabulary);
+  for (const row of manifest.rows) {
+    if (row.vectorStatus !== "deferred") continue;
+    if (row.blockingSurface === undefined) throw new Error(`${row.capId} is missing blockingSurface`);
+    if (!vocabulary.has(row.blockingSurface)) throw new Error(`${row.capId} has an unknown blockingSurface ${row.blockingSurface}`);
+  }
+}
+
 const materializedFrameRoot = resolve(import.meta.dir, "../..");
 const parserDefectRegistrations = [
   "schema.bootstrap-trust-roster-rotation-recipe",
@@ -499,6 +541,52 @@ function materializedFrame(registrationId: string): Uint8Array {
   const frame = materializedFrameManifest.frames.find((candidate) => candidate.registrationId === registrationId);
   if (frame === undefined) throw new Error(`missing materialized frame ${registrationId}`);
   return new Uint8Array(readFileSync(resolve(materializedFrameRoot, frame.framePath)));
+}
+
+function paddedMaterializedPayloadFrame(registrationId: string, limit: number): Uint8Array {
+  const base = materializedFrame(registrationId);
+  const envelope = JSON.parse(new TextDecoder().decode(base)) as { payloadBase64: string };
+  const original = new Uint8Array(Buffer.from(envelope.payloadBase64, "base64"));
+  if (original.length >= limit + 1) throw new Error(`${registrationId} baseline already exceeds requested boundary`);
+  const payload = new Uint8Array(limit + 1);
+  payload.set(original);
+  payload.fill(0x20, original.length);
+  return serializeMaterializedBoundaryFrame(base, payload);
+}
+
+function paddedNestedMaterializedFrame(registrationId: string, logicalPath: string, limit: number): Uint8Array {
+  const base = materializedFrame(registrationId);
+  const envelope = JSON.parse(new TextDecoder().decode(base)) as { payloadBase64: string };
+  const payload = JSON.parse(Buffer.from(envelope.payloadBase64, "base64").toString("utf8")) as Record<string, unknown>;
+  const segments = logicalPath.split("/").filter(Boolean);
+  let current: Record<string, unknown> = payload;
+  for (const segment of segments.slice(0, -1)) current = current[segment] as Record<string, unknown>;
+  const wrapper = current[segments.at(-1)!] as Record<string, unknown>;
+  const original = new Uint8Array(Buffer.from(wrapper.bytesBase64 as string, "base64"));
+  if (original.length >= limit + 1) throw new Error(`${registrationId} nested baseline already exceeds requested boundary`);
+  const child = new Uint8Array(limit + 1);
+  child.set(original);
+  child.fill(0x20, original.length);
+  wrapper.bytesBase64 = Buffer.from(child).toString("base64");
+  wrapper.byteLength = child.length;
+  wrapper.sha256 = Bun.CryptoHasher.hash("sha256", child, "hex");
+  return serializeMaterializedBoundaryFrame(base, new TextEncoder().encode(canonicalJsonForTest(payload)));
+}
+
+function paddedBase64NestedMaterializedFrame(registrationId: string, logicalPath: string, limit: number): Uint8Array {
+  const base = materializedFrame(registrationId);
+  const envelope = JSON.parse(new TextDecoder().decode(base)) as { payloadBase64: string };
+  const payload = JSON.parse(Buffer.from(envelope.payloadBase64, "base64").toString("utf8")) as Record<string, unknown>;
+  const segments = logicalPath.split("/").filter(Boolean);
+  let current: Record<string, unknown> = payload;
+  for (const segment of segments.slice(0, -1)) current = current[segment] as Record<string, unknown>;
+  const original = new Uint8Array(Buffer.from(current[segments.at(-1)!] as string, "base64"));
+  if (original.length >= limit + 1) throw new Error(`${registrationId} nested baseline already exceeds requested boundary`);
+  const child = new Uint8Array(limit + 1);
+  child.set(original);
+  child.fill(0x20, original.length);
+  current[segments.at(-1)!] = Buffer.from(child).toString("base64");
+  return serializeMaterializedBoundaryFrame(base, new TextEncoder().encode(JSON.stringify(payload)));
 }
 
 function expectMaterializedFrameParsed(registrationId: string): void {
@@ -526,6 +614,71 @@ function artifactManifestAllOfViolationFrame(): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(frame));
 }
 
+describe("normative cap coverage partition", () => {
+  test("is exhaustive, disjoint, and derived from normative cap arithmetic", () => {
+    assertCoverageManifestBlockingSurfaces(capCoverage);
+    expect(capCoverage.rowCount).toBe(104);
+    expect(capCoverage.provenCount + capCoverage.deferredCount).toBe(104);
+    expect(capCoverage.provenCount).toBe(54);
+    expect(capCoverage.deferredCount).toBe(50);
+    expect([...capCoverage.blockingSurfaceVocabulary].sort()).toEqual([
+      "connection-accounting",
+      "enclosing-cap-dominates",
+      "epoch-aggregate",
+      "filesystem-scan",
+      "frame-envelope-metadata",
+      "frame-version-migration",
+      "non-parser-local-surface",
+    ]);
+    const normativeIds = normativeCaps.rows.map((row) => row.capId);
+    const manifestIds = capCoverage.rows.map((row) => row.capId);
+    expect(new Set(manifestIds).size).toBe(104);
+    expect([...manifestIds].sort()).toEqual([...normativeIds].sort());
+    const proven = capCoverage.rows.filter((row) => row.vectorStatus === "proven");
+    const deferred = capCoverage.rows.filter((row) => row.vectorStatus === "deferred");
+    expect(proven).toHaveLength(54);
+    expect(deferred).toHaveLength(50);
+    const deferredIds = new Set(deferred.map((row) => row.capId));
+    expect(proven.every((row) => !deferredIds.has(row.capId))).toBe(true);
+    for (const row of normativeCaps.rows) {
+      const manifestRow = capCoverage.rows.find((candidate) => candidate.capId === row.capId)!;
+      const expected = row.boundaryKind === "bytes"
+        ? [row.inclusiveLimitBytes!, row.inclusiveLimitBytes! + 1]
+        : [...(row.inclusiveCountRange!.minimum > 0 ? [row.inclusiveCountRange!.minimum - 1] : []), row.inclusiveCountRange!.minimum, row.inclusiveCountRange!.maximum, row.inclusiveCountRange!.maximum + 1];
+      expect(manifestRow.boundaryValues).toEqual(expected);
+      expect(manifestRow.boundaryKind).toBe(row.boundaryKind);
+      expect(manifestRow.accountingDomain).toBe(row.accountingDomain);
+      expect(manifestRow.proofMode).toBe(row.proofMode);
+      if (manifestRow.vectorStatus === "proven") {
+        expect(manifestRow.vectors).toHaveLength(2);
+        expect(manifestRow.vectors[0]).toMatchObject({ observed: expected[row.boundaryKind === "bytes" ? 0 : row.inclusiveCountRange!.minimum > 0 ? 1 : 0], expectedDisposition: "WithinCap", expectedErrorCode: null });
+        expect(manifestRow.vectors[1]).toMatchObject({ observed: expected.at(-1)!, expectedDisposition: "Rejected" });
+        expect(manifestRow.blockingSurface).toBeUndefined();
+      } else {
+        expect(manifestRow.vectors).toHaveLength(0);
+        expect(capCoverage.blockingSurfaceVocabulary).toContain(manifestRow.blockingSurface!);
+        expect(manifestRow.blockingSurface).toBeDefined();
+        expect(manifestRow.enclosingRoutes).toBeDefined();
+        if (manifestRow.blockingSurface === "enclosing-cap-dominates") {
+          expect(manifestRow.dominatingRoutes!.length).toBeGreaterThan(0);
+          expect(manifestRow.dominanceEvidence).toEqual({ accountingDomain: row.accountingDomain, proofMode: row.proofMode });
+        }
+      }
+    }
+  });
+
+  test("rejects a deferred row with an unknown or missing blocking surface", () => {
+    const unknown = structuredClone(capCoverage) as typeof capCoverage;
+    const unknownRow = unknown.rows.find((row) => row.vectorStatus === "deferred")! as { blockingSurface?: string };
+    unknownRow.blockingSurface = "not-a-surface";
+    expect(() => assertCoverageManifestBlockingSurfaces(unknown)).toThrow("unknown blockingSurface");
+    const missing = structuredClone(capCoverage) as typeof capCoverage;
+    const missingRow = missing.rows.find((row) => row.vectorStatus === "deferred")! as { blockingSurface?: string };
+    delete missingRow.blockingSurface;
+    expect(() => assertCoverageManifestBlockingSurfaces(missing)).toThrow("missing blockingSurface");
+  });
+});
+
 describe("materialized Bootstrap v2 frame parser parity", () => {
   for (const registrationId of parserDefectRegistrations) {
     test(`accepts schema-valid frame ${registrationId}`, () => {
@@ -539,6 +692,77 @@ describe("materialized Bootstrap v2 frame parser parity", () => {
     for (const frame of materializedFrameManifest.frames) {
       expectMaterializedFrameParsed(frame.registrationId);
     }
+  });
+
+  test("cap enforcement reports the resolved identity and measured value", () => {
+    const catalog = JSON.parse(readFileSync(parserCatalogPath, "utf8")) as {
+      readonly catalogRegistrations: { readonly registrations: readonly { readonly registrationId: string; readonly directCapId: string | null }[] };
+      readonly capsCounts: { readonly rows: readonly { readonly capId: string; readonly inclusiveLimitBytes: number | null }[] };
+    };
+    const registrationById = new Map(catalog.catalogRegistrations.registrations.map((registration) => [registration.registrationId, registration]));
+    const capById = new Map(catalog.capsCounts.rows.filter((row) => row.inclusiveLimitBytes !== null).map((row) => [row.capId, row.inclusiveLimitBytes!]));
+    for (const frame of materializedFrameManifest.frames) {
+      const parsed = parseBootstrapV2ArtifactForParity(materializedFrame(frame.registrationId));
+      expect(parsed.tag).toBe("Parsed");
+      if (parsed.tag !== "Parsed") continue;
+      const cap = enforceBootstrapV2CapForParity(parsed.artifact);
+      expect(cap.tag).toBe("WithinCap");
+      if (cap.tag !== "WithinCap") continue;
+      const registration = registrationById.get(frame.registrationId)!;
+      expect(cap.resolvedRegistrationId).toBe(frame.registrationId);
+      expect(registration.directCapId).not.toBeNull();
+      expect(cap.limit).toBe(capById.get(registration.directCapId!)!);
+      expect(Number.isSafeInteger(cap.observed)).toBe(true);
+      expect(cap.observed).toBeLessThanOrEqual(cap.limit!);
+      expect(cap.semanticAuthority).toBe(false);
+    }
+  });
+
+  test("refuses a materializer-serialized payload at cap plus one", () => {
+    const base = materializedFrame("manifest-member.artifact-manifest");
+    const source = JSON.parse(new TextDecoder().decode(base)) as { payloadBase64: string };
+    const original = new Uint8Array(Buffer.from(source.payloadBase64, "base64"));
+    const limit = 524_288;
+    const payload = new Uint8Array(limit + 1);
+    payload.set(original);
+    payload.fill(0x20, original.length);
+    const over = serializeMaterializedBoundaryFrame(base, payload);
+    const parsed = parseBootstrapV2ArtifactForParity(over);
+    expect(parsed.tag).toBe("Parsed");
+    if (parsed.tag !== "Parsed") return;
+    const cap = enforceBootstrapV2CapForParity(parsed.artifact);
+    expect(cap.tag).toBe("Rejected");
+    if (cap.tag !== "Rejected") return;
+    expect(cap.error).toEqual({ code: "FramePayloadLimitExceeded", path: "/payload", observed: limit + 1, limit });
+  });
+
+  test("rejects eight named cap-plus-one vectors across decoded and validated proof modes", () => {
+    const directVectors = [
+      ["manifest-member.artifact-manifest", 524_288],
+      ["manifest-member.checkout-record-set", 262_144],
+      ["manifest-member.network-allowlist", 524_288],
+      ["manifest-member.network-compiler-input", 524_288],
+      ["manifest-member.network-forbidden", 524_288],
+      ["manifest-member.release-manifest", 262_144],
+      ["manifest-member.runtime-image-policy", 262_144],
+      ["manifest-member.scenario-catalog", 262_144],
+    ] as const;
+    for (const [registrationId, limit] of directVectors) {
+      const parsed = parseBootstrapV2ArtifactForParity(paddedMaterializedPayloadFrame(registrationId, limit));
+      expect(parsed.tag, `${registrationId} did not parse at cap plus one`).toBe("Parsed");
+      if (parsed.tag !== "Parsed") continue;
+      const result = enforceBootstrapV2CapForParity(parsed.artifact);
+      expect(result, `${registrationId} cap-plus-one vector survived`).toMatchObject({ tag: "Rejected", semanticAuthority: false });
+      if (result.tag !== "Rejected") continue;
+      expect(result.error).toMatchObject({ code: "FramePayloadLimitExceeded", path: "/payload", observed: limit + 1, limit });
+    }
+      const nested = parseBootstrapV2ArtifactForParity(paddedBase64NestedMaterializedFrame("manifest-member.campaign-provenance-admission", "/payloadBase64", 1_048_576));
+    expect(nested.tag, "cap.inner.campaign-provenance-payload did not parse at cap plus one").toBe("Parsed");
+    if (nested.tag !== "Parsed") return;
+    const nestedResult = enforceBootstrapV2CapForParity(nested.artifact);
+    expect(nestedResult.tag, "cap.inner.campaign-provenance-payload cap-plus-one vector survived").toBe("Rejected");
+    if (nestedResult.tag !== "Rejected") return;
+    expect(nestedResult.error).toMatchObject({ code: "EncodedInnerCapExceeded", path: "/payload", observed: 1_048_577, limit: 1_048_576 });
   });
 
   test("rejects an artifact kind constrained by allOf", () => {

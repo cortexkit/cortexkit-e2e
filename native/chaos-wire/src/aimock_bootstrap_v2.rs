@@ -284,6 +284,20 @@ pub enum BootstrapV2CanonicalizationResultForParity {
     },
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum BootstrapV2CapResultForParity {
+    WithinCap {
+        resolved_registration_id: String,
+        observed: u64,
+        limit: u64,
+        semantic_authority: bool,
+    },
+    Rejected {
+        error: BootstrapV2ParityError,
+        semantic_authority: bool,
+    },
+}
+
 // ---------------------------------------------------------------------------
 // Error framework: parsed privately from the embedded generated catalog bytes.
 // ---------------------------------------------------------------------------
@@ -1127,6 +1141,7 @@ pub struct ParsedBootstrapV2ArtifactForParity {
 struct ParserMeasurement {
     cap_id: String,
     observed: u64,
+    direct: bool,
 }
 
 impl ParsedBootstrapV2ArtifactForParity {
@@ -1180,6 +1195,30 @@ fn artifact_rejected(error: BootstrapV2ParityError) -> BootstrapV2ArtifactResult
     }
 }
 
+fn cap_rejected(
+    code: BootstrapV2ParityErrorCode,
+    observed: Option<u64>,
+    limit: Option<u64>,
+) -> BootstrapV2CapResultForParity {
+    BootstrapV2CapResultForParity::Rejected {
+        error: select_parity_error(
+            "cap",
+            &[ErrorCandidate {
+                code,
+                observed,
+                limit,
+            }],
+        )
+        .unwrap_or(BootstrapV2ParityError {
+            code,
+            path: "/decodedLength".to_string(),
+            observed: None,
+            limit: None,
+        }),
+        semantic_authority: false,
+    }
+}
+
 fn parser_error(
     code: BootstrapV2ParityErrorCode,
     observed: Option<u64>,
@@ -1206,6 +1245,51 @@ fn parser_error(
             limit: None,
         }),
     )
+}
+
+/// Enforce every parser measurement belonging to a resolved artifact. The parser owns
+/// the cap IDs and observations; callers cannot select a cap or substitute a byte count.
+pub fn enforce_bootstrap_v2_cap_for_parity(
+    parsed: &ParsedBootstrapV2ArtifactForParity,
+) -> BootstrapV2CapResultForParity {
+    let catalog: Value = match serde_json::from_str(CATALOG_JSON) {
+        Ok(value) => value,
+        Err(_) => return cap_rejected(BootstrapV2ParityErrorCode::CapObservedInvalid, None, None),
+    };
+    if parsed.measurements.is_empty() {
+        return cap_rejected(BootstrapV2ParityErrorCode::CapObservedInvalid, None, None);
+    }
+    let primary = parsed
+        .measurements
+        .iter()
+        .find(|measurement| measurement.direct)
+        .unwrap_or(&parsed.measurements[0]);
+    for measurement in &parsed.measurements {
+        let limit = match cap_limit(&catalog, &measurement.cap_id) {
+            Some(limit) => limit,
+            None => {
+                return cap_rejected(BootstrapV2ParityErrorCode::CapObservedInvalid, None, None);
+            }
+        };
+        if measurement.observed > limit {
+            let code = if measurement.direct {
+                BootstrapV2ParityErrorCode::FramePayloadLimitExceeded
+            } else {
+                BootstrapV2ParityErrorCode::EncodedInnerCapExceeded
+            };
+            return cap_rejected(code, Some(measurement.observed), Some(limit));
+        }
+    }
+    let primary_limit = match cap_limit(&catalog, &primary.cap_id) {
+        Some(limit) => limit,
+        None => return cap_rejected(BootstrapV2ParityErrorCode::CapObservedInvalid, None, None),
+    };
+    BootstrapV2CapResultForParity::WithinCap {
+        resolved_registration_id: parsed.resolved_registration_id.clone(),
+        observed: primary.observed,
+        limit: primary_limit,
+        semantic_authority: false,
+    }
 }
 
 /// Parse one unprefixed BootstrapFrameV2 using the catalog-selected route and schema.
@@ -1460,6 +1544,7 @@ pub fn parse_bootstrap_v2_artifact_for_parity(
         measurements.push(ParserMeasurement {
             cap_id: cap_id.to_string(),
             observed: payload.len() as u64,
+            direct: true,
         });
     }
     if let Some(rejected) = parse_encoded_inner(&catalog, registration, &value, &mut measurements) {
@@ -2047,6 +2132,7 @@ fn parse_encoded_inner(
                 measurements.push(ParserMeasurement {
                     cap_id: cap_id.to_string(),
                     observed: bytes.len() as u64,
+                    direct: false,
                 });
             }
             continue;
@@ -2104,6 +2190,7 @@ fn parse_encoded_inner(
             measurements.push(ParserMeasurement {
                 cap_id: cap_id.to_string(),
                 observed: bytes.len() as u64,
+                direct: false,
             });
         }
         if let Some(rejected) = parse_encoded_inner(catalog, child, &child_value, measurements) {
