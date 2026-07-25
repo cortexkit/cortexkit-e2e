@@ -158,7 +158,10 @@ async function assertNoSymlinkComponents(path: string, allowMissing: boolean): P
 async function readRelative(path: string): Promise<Uint8Array> {
   const absolute = canonicalRepositoryPath(path);
   const walkIdentity = await assertNoSymlinkComponents(path, false);
-  const handle = await open(absolute, constants.O_RDONLY | constants.O_NOFOLLOW);
+  // O_NONBLOCK keeps the open itself from blocking: opening a FIFO for reading waits for a
+  // writer indefinitely, which would hang before the type check below could reject it.
+  // On a regular file the flag has no effect on subsequent reads.
+  const handle = await open(absolute, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stats = await handle.stat({ bigint: true });
     if (stats.isFIFO()) fail(`generator input is a FIFO, not a regular file: ${path}`);
@@ -397,29 +400,36 @@ async function expectedOutputs(documents: BootstrapV2ApprovedDocuments, inputByt
 // Filesystem trust boundary for generated outputs.
 //
 // Enforced:
-// - Every input and output path is checked for symbolic-link components before access.
+// - Every path this script opens, lists, or unlinks is checked for symbolic-link
+//   components and realpath containment against ROOT before access.
 // - Every opened descriptor is fstat-verified to be a regular file; FIFOs, sockets,
-//   devices, and directories are each rejected with a specific message.
+//   devices, and directories are each rejected with a specific message. Inputs open
+//   O_NONBLOCK so a FIFO cannot stall the open before that check runs.
 // - The opened descriptor's dev/ino must match the pre-open lstat component walk,
 //   binding the walk to the actual opened object.
 // - Temporary files use unique unpredictable names in the .<pid>-<32-hex>.tmp shape
 //   and are published via atomic rename.
 // - The published path's dev/ino/size is verified against the temporary descriptor's
-//   fstat after rename; a redirected rename fails closed with a specific message.
-// - Parent directory containment is verified via realpath against ROOT.
+//   fstat after rename.
 // - Recognized temporary orphans (matching the .<pid>-<32-hex>.tmp pattern) are
 //   reported as a distinct failure in --check mode and reconciled (unlinked with a
-//   directory fsync) in write mode; unrecognized unexpected entries fail closed in
-//   both modes.
+//   directory fsync) in write mode.
 //
-// Detected but not prevented: an active same-UID process that races parent directory
-// components between the lstat component walk and the open or rename syscalls can
-// substitute a symlinked parent directory, redirecting reads or writes outside ROOT.
-// The post-open fstat identity check detects this (the substituted path yields a
-// different dev/ino) and fails closed, but the time-of-check-to-time-of-use window
-// between the walk and the syscall is not eliminated. Descriptor-relative openat and
-// renameat would fully close this window; that construction is deliberately out of
-// scope for a build-time generator.
+// Directory ownership, which is why extra-entry handling is asymmetric: the schema and
+// fixture roots are owned exclusively by this generator, so they are inventoried
+// recursively and any unrecognized entry fails closed. The catalog, registry, and
+// manifest each live in a directory shared with unrelated repository files, so only
+// their exact declared paths and recognized temporaries are in scope there; treating
+// unrecognized siblings as errors would reject the repository's own sources.
+//
+// Detected but not prevented: an active same-UID process racing parent directory
+// components between a check and the following syscall. Two cases differ. Substituting
+// a parent with a symlink to a different directory is caught, because the published
+// path's dev/ino no longer matches the temporary descriptor. Moving the checked parent
+// and leaving a symlink to the moved directory in its place is NOT caught: the inode is
+// preserved, so the identity check passes even though publication landed outside the
+// original ROOT path. Descriptor-relative openat and renameat would close this window;
+// that construction is deliberately out of scope for a build-time generator.
 async function ensureSafeOutputParent(path: string): Promise<void> {
   canonicalRepositoryPath(path);
   const parentPath = dirname(path);
@@ -557,9 +567,41 @@ function temporaryBearingDirectories(outputs: ReadonlyMap<string, Uint8Array>): 
   return directories;
 }
 
+/**
+ * Proves a temporary-bearing directory lies inside ROOT before it is read from or mutated.
+ * The orphan paths come from directory listings rather than from the declared output set, so
+ * they are resolved here under the same symlink-component and realpath containment rules the
+ * publication path applies. Without this, a substituted directory symlink would redirect the
+ * unlink and fsync below to an external target, mutating outside ROOT before any later check
+ * could reject it.
+ */
+async function assertContainedDirectory(relativeDirectory: string): Promise<void> {
+  canonicalRepositoryPath(relativeDirectory);
+  let current = ROOT;
+  for (const segment of relativeDirectory.split("/")) {
+    current = resolve(current, segment);
+    let status;
+    try {
+      status = await lstat(current);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+    assert(!status.isSymbolicLink(), `temporary-bearing directory contains a symbolic-link component: ${relativeDirectory}`);
+    assert(status.isDirectory(), `temporary-bearing directory component is not a directory: ${relativeDirectory}`);
+  }
+  const rootRealPath = await realpath(ROOT);
+  const directoryRealPath = await realpath(resolve(ROOT, relativeDirectory));
+  assert(
+    directoryRealPath === resolve(rootRealPath, relativeDirectory),
+    `temporary-bearing directory resolves outside ROOT: ${relativeDirectory}`,
+  );
+}
+
 async function scanTemporaryOrphans(directories: Iterable<string>): Promise<string[]> {
   const orphans: string[] = [];
   for (const relativeDirectory of directories) {
+    await assertContainedDirectory(relativeDirectory);
     const absoluteDirectory = canonicalRepositoryPath(relativeDirectory);
     let entries: string[];
     try {

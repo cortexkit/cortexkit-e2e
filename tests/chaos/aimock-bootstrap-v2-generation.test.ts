@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { copyFile, link, mkdir, mkdtemp, open, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, link, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -1079,7 +1078,9 @@ describe("Bootstrap-v2 generator closure", () => {
     }
   });
 
-  test("generator rejects a FIFO input with a regular-file reason", async () => {
+  // No writer holds the FIFO open. A blocking O_RDONLY open would wait for one forever, so
+  // this fails by timeout if the generator ever stops opening inputs non-blocking.
+  test("generator rejects a writer-less FIFO input without blocking", async () => {
     const documents = await loadDocuments();
     const temporaryRoot = await mkdtemp(join(tmpdir(), "bootstrap-v2-fifo-"));
     try {
@@ -1090,17 +1091,43 @@ describe("Bootstrap-v2 generator closure", () => {
       const mkfifo = Bun.spawn(["mkfifo", fifoPath]);
       expect(await mkfifo.exited).toBe(0);
 
-      // Hold the FIFO open for writing so the generator's O_RDONLY open does not block.
-      const fifoHandle = await open(fifoPath, constants.O_RDWR);
-      try {
-        const result = await runCopiedGenerator(temporaryRoot);
-        expect(result.status).not.toBe(0);
-        expect(result.stderr).toContain("generator input is a FIFO, not a regular file");
-      } finally {
-        await fifoHandle.close();
+      const result = await runCopiedGenerator(temporaryRoot);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("generator input is a FIFO, not a regular file");
+    } finally {
+      await rm(temporaryRoot, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("orphan reconciliation refuses a symlinked temporary-bearing directory without mutating its target", async () => {
+    const documents = await loadDocuments();
+    const temporaryRoot = await mkdtemp(join(tmpdir(), "bootstrap-v2-orphan-escape-"));
+    const victimRoot = await mkdtemp(join(tmpdir(), "bootstrap-v2-orphan-victim-"));
+    try {
+      await copyRelativeFiles(expectedGeneratorInputPaths(documents), temporaryRoot);
+      const writeResult = await runCopiedGenerator(temporaryRoot);
+      expect(writeResult.status).toBe(0);
+
+      // A recognized temporary name inside an external directory the generator must never reach.
+      const orphanName = `.99999-${"c".repeat(32)}.tmp`;
+      const victimOrphan = resolve(victimRoot, orphanName);
+      await writeFile(victimOrphan, new TextEncoder().encode("victim"));
+
+      // Replace a real temporary-bearing output directory with a symlink to that external directory.
+      const escapedDirectory = resolve(temporaryRoot, BOOTSTRAP_V2_SCHEMA_ROOT);
+      await rm(escapedDirectory, { recursive: true, force: true });
+      await symlink(victimRoot, escapedDirectory);
+
+      for (const mode of [[], ["--check"]] as const) {
+        const label = mode.length === 0 ? "write" : "--check";
+        const result = await runCopiedGenerator(temporaryRoot, ...mode);
+        expect(result.status, `${label} mode must fail closed`).not.toBe(0);
+        expect(result.stderr).toContain("temporary-bearing directory contains a symbolic-link component");
+        expect(await Bun.file(victimOrphan).exists(), `${label} mode must not unlink outside ROOT`).toBe(true);
       }
     } finally {
       await rm(temporaryRoot, { recursive: true, force: true });
+      await rm(victimRoot, { recursive: true, force: true });
     }
   });
 
