@@ -786,18 +786,77 @@ fn materialized_frame(registration_id: &str) -> Vec<u8> {
 }
 
 fn assert_materialized_frame_parsed(registration_id: &str) {
-    match parse_bootstrap_v2_artifact_for_parity(&materialized_frame(registration_id)) {
+    let frame = materialized_frame(registration_id);
+    let envelope: Value = serde_json::from_slice(&frame).expect("materialized frame parses");
+    let payload = base64::engine::general_purpose::STANDARD
+        .decode(
+            envelope
+                .get("payloadBase64")
+                .and_then(Value::as_str)
+                .expect("payload base64"),
+        )
+        .expect("payload base64 decodes");
+    match parse_bootstrap_v2_artifact_for_parity(&frame) {
         BootstrapV2ArtifactResultForParity::Parsed {
             artifact,
             semantic_authority,
         } => {
             assert!(!semantic_authority, "parsed artifact authority marker");
             assert_eq!(artifact.resolved_registration_id(), registration_id);
+            assert_eq!(artifact.exact_payload_bytes(), payload);
+            assert_eq!(
+                artifact.exact_payload_bytes().len() as u64,
+                envelope
+                    .get("decodedLength")
+                    .and_then(Value::as_u64)
+                    .expect("decoded length"),
+            );
+            assert_eq!(
+                artifact.exact_payload_sha256(),
+                envelope
+                    .get("payloadSha256")
+                    .and_then(Value::as_str)
+                    .expect("payload digest"),
+            );
         }
         BootstrapV2ArtifactResultForParity::Rejected { error, .. } => {
             panic!("expected parsed materialized frame, got {:?}", error.code)
         }
     }
+}
+
+fn artifact_manifest_all_of_violation_frame() -> Vec<u8> {
+    let mut frame: Value =
+        serde_json::from_slice(&materialized_frame("manifest-member.artifact-manifest"))
+            .expect("materialized artifact frame parses");
+    let payload_bytes = base64::engine::general_purpose::STANDARD
+        .decode(
+            frame
+                .get("payloadBase64")
+                .and_then(Value::as_str)
+                .expect("payload base64"),
+        )
+        .expect("payload base64 decodes");
+    let mut payload: Value =
+        serde_json::from_slice(&payload_bytes).expect("artifact payload parses");
+    *payload
+        .pointer_mut("/artifacts/0/kind")
+        .expect("first artifact kind") = Value::String("invalid-artifact-kind".to_string());
+    let payload_bytes = serde_json::to_vec(&payload).expect("artifact payload serializes");
+    let frame_object = frame.as_object_mut().expect("frame object");
+    frame_object.insert(
+        "payloadBase64".to_string(),
+        Value::String(base64::engine::general_purpose::STANDARD.encode(&payload_bytes)),
+    );
+    frame_object.insert(
+        "decodedLength".to_string(),
+        Value::Number((payload_bytes.len() as u64).into()),
+    );
+    frame_object.insert(
+        "payloadSha256".to_string(),
+        Value::String(test_sha256_hex(&payload_bytes)),
+    );
+    serde_json::to_vec(&frame).expect("frame serializes")
 }
 
 macro_rules! materialized_parser_defect {
@@ -875,7 +934,7 @@ materialized_parser_defect!(
 );
 
 #[test]
-fn materialized_json_routes_agree_except_for_the_unpinned_artifact_schema() {
+fn materialized_json_routes_agree() {
     let manifest_path = format!(
         "{}/../../fixtures/chaos-wire/bootstrap-v2-frames/manifest.v1.json",
         env!("CARGO_MANIFEST_DIR")
@@ -900,38 +959,17 @@ fn materialized_json_routes_agree_except_for_the_unpinned_artifact_schema() {
             .get("registrationId")
             .and_then(Value::as_str)
             .expect("registration id");
-        let result = parse_bootstrap_v2_artifact_for_parity(&materialized_frame(registration_id));
-        if registration_id == "manifest-member.artifact-manifest" {
-            // This frame has no pinned parser schema, so the corpus only fixes its
-            // rejection rather than prescribing a replacement acceptance behavior.
-            match result {
-                BootstrapV2ArtifactResultForParity::Rejected {
-                    error,
-                    semantic_authority,
-                } => {
-                    assert!(!semantic_authority, "rejected artifact authority marker");
-                    assert_eq!(error.code, BootstrapV2ParityErrorCode::SchemaEnumMismatch);
-                    assert_eq!(error.path, "/payload");
-                }
-                BootstrapV2ArtifactResultForParity::Parsed { .. } => {
-                    panic!("unpinned artifact schema must remain rejected")
-                }
-            }
-            continue;
-        }
-        match result {
-            BootstrapV2ArtifactResultForParity::Parsed {
-                artifact,
-                semantic_authority,
-            } => {
-                assert!(!semantic_authority, "parsed artifact authority marker");
-                assert_eq!(artifact.resolved_registration_id(), registration_id);
-            }
-            BootstrapV2ArtifactResultForParity::Rejected { error, .. } => {
-                panic!("expected parsed materialized frame, got {:?}", error.code)
-            }
-        }
+        assert_materialized_frame_parsed(registration_id);
     }
+}
+
+#[test]
+fn artifact_kind_constrained_by_all_of_is_rejected() {
+    assert_artifact_error(
+        &artifact_manifest_all_of_violation_frame(),
+        BootstrapV2ParityErrorCode::SchemaConstMismatch,
+        "/payload",
+    );
 }
 
 fn generated_fixture_value(name: &str) -> Value {

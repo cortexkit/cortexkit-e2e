@@ -927,6 +927,11 @@ function schemaCandidates(value: JsonValue, schema: JsonSchema, root: JsonSchema
     if (schema.additionalProperties === false) for (const name of Object.keys(value)) if (!Object.prototype.hasOwnProperty.call(properties, name)) candidates.push({ code: "SchemaClosedShapeViolation" });
     for (const [name, propertySchema] of Object.entries(properties)) if (Object.prototype.hasOwnProperty.call(value, name) && isRecord(propertySchema)) candidates.push(...schemaCandidates(value[name]!, propertySchema, root));
   }
+  if (Array.isArray(schema.allOf)) {
+    for (const branch of schema.allOf) {
+      if (isRecord(branch)) candidates.push(...schemaCandidates(value, branch, root));
+    }
+  }
   if (Array.isArray(schema.oneOf)) {
     const branches = schema.oneOf.filter(isRecord).map((branch) => schemaCandidates(value, branch, root));
     const valid = branches.filter((branch) => branch.length === 0);

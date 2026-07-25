@@ -502,11 +502,28 @@ function materializedFrame(registrationId: string): Uint8Array {
 }
 
 function expectMaterializedFrameParsed(registrationId: string): void {
-  const result = parseBootstrapV2ArtifactForParity(materializedFrame(registrationId));
+  const frameBytes = materializedFrame(registrationId);
+  const envelope = JSON.parse(new TextDecoder().decode(frameBytes)) as { payloadBase64: string; decodedLength: number; payloadSha256: string };
+  const payload = new Uint8Array(Buffer.from(envelope.payloadBase64, "base64"));
+  const result = parseBootstrapV2ArtifactForParity(frameBytes);
   expect(result.tag).toBe("Parsed");
   if (result.tag !== "Parsed") return;
   expect(result.semanticAuthority).toBe(false);
   expect(result.artifact.resolvedRegistrationId).toBe(registrationId);
+  expect(result.artifact.exactPayloadBytes).toEqual(payload);
+  expect(result.artifact.exactPayloadBytes).toHaveLength(envelope.decodedLength);
+  expect(result.artifact.exactPayloadSha256).toBe(envelope.payloadSha256);
+}
+
+function artifactManifestAllOfViolationFrame(): Uint8Array {
+  const frame = JSON.parse(new TextDecoder().decode(materializedFrame("manifest-member.artifact-manifest"))) as Record<string, unknown>;
+  const payload = JSON.parse(Buffer.from(frame.payloadBase64 as string, "base64").toString("utf8")) as { artifacts: Array<Record<string, unknown>> };
+  payload.artifacts[0]!.kind = "invalid-artifact-kind";
+  const payloadBytes = new TextEncoder().encode(JSON.stringify(payload));
+  frame.payloadBase64 = Buffer.from(payloadBytes).toString("base64");
+  frame.decodedLength = payloadBytes.length;
+  frame.payloadSha256 = Bun.CryptoHasher.hash("sha256", payloadBytes, "hex");
+  return new TextEncoder().encode(JSON.stringify(frame));
 }
 
 describe("materialized Bootstrap v2 frame parser parity", () => {
@@ -516,25 +533,16 @@ describe("materialized Bootstrap v2 frame parser parity", () => {
     });
   }
 
-  test("agrees with every materialized JSON route while retaining the unpinned artifact gap", () => {
+  test("agrees with every materialized JSON route", () => {
     expect(materializedFrameManifest.reachableJsonRouteCount).toBe(38);
     expect(materializedFrameManifest.frames).toHaveLength(38);
     for (const frame of materializedFrameManifest.frames) {
-      const result = parseBootstrapV2ArtifactForParity(materializedFrame(frame.registrationId));
-      if (frame.registrationId === "manifest-member.artifact-manifest") {
-        // This frame has no pinned parser schema, so the corpus only fixes its
-        // rejection rather than prescribing a replacement acceptance behavior.
-        expect(result.tag).toBe("Rejected");
-        if (result.tag !== "Rejected") continue;
-        expect(result.semanticAuthority).toBe(false);
-        expect(result.error).toEqual({ code: "SchemaEnumMismatch", path: "/payload" });
-        continue;
-      }
-      expect(result.tag).toBe("Parsed");
-      if (result.tag !== "Parsed") continue;
-      expect(result.semanticAuthority).toBe(false);
-      expect(result.artifact.resolvedRegistrationId).toBe(frame.registrationId);
+      expectMaterializedFrameParsed(frame.registrationId);
     }
+  });
+
+  test("rejects an artifact kind constrained by allOf", () => {
+    expectArtifactError(artifactManifestAllOfViolationFrame(), "SchemaConstMismatch", "/payload");
   });
 });
 

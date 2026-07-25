@@ -1717,6 +1717,11 @@ fn collect_schema_candidates(
             }
         }
     }
+    if let Some(branches) = schema.get("allOf").and_then(Value::as_array) {
+        for branch in branches {
+            collect_schema_candidates(value, branch, root, candidates);
+        }
+    }
     if let Some(branches) = schema.get("oneOf").and_then(Value::as_array) {
         let mut branch_errors = Vec::new();
         let mut valid_count = 0usize;
