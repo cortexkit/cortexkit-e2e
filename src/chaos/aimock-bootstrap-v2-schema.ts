@@ -1039,16 +1039,21 @@ function parseEncodedInner(
     if (bytes === null || childSchemaId === null || childEncoding === null || innerRegistrationCandidates(catalog, group, childSchemaId).length !== 1) return parserError("RecursiveInnerOrderMismatch");
     const child = registrationForSchema(catalog, childSchemaId);
     if (child === null || child.encoding !== childEncoding || (child.encoding !== "CanonicalJson" && child.encoding !== "ExactSourceJson")) return parserError("EncodedInnerParseRejected");
+    // External canonical profiles carry opaque bytes without a pinned Draft-07
+    // schema. The canonical wrapper, byte length, and digest are verified above.
+    if (child.validationMode === "ExternalCanonicalProfile") {
+      if (child.directCapId !== null) measurements.push({ capId: child.directCapId, observed: bytes.length });
+      continue;
+    }
     const childValue = parseStrictJson(bytes);
     if (childValue === null) return parserError("EncodedInnerParseRejected");
     if (child.encoding === "CanonicalJson" && textDecoder.decode(bytes) !== canonicalJson(childValue)) return parserError("EncodedInnerParseRejected");
-    if (first.routeKind === "AdmissionSignedFrameRecipe") {
-      const outerKind = isRecord(parentValue) ? parentValue.recordKind : null;
-      const innerKind = isRecord(childValue) ? childValue.actionKind : null;
-      if (outerKind !== innerKind) return parserError("EncodedInnerDiscriminatorMismatch");
-    }
     const childSchema = schemaForRegistration(catalog, child);
     if (childSchema === null || schemaCandidates(childValue, childSchema, childSchema).length > 0) return parserError("EncodedInnerParseRejected");
+    if (first.routeKind === "AdmissionSignedFrameRecipe" && isRecord(childValue) && typeof childValue.actionKind === "string") {
+      const outerKind = isRecord(parentValue) ? parentValue.recordKind : null;
+      if (outerKind !== childValue.actionKind) return parserError("EncodedInnerDiscriminatorMismatch");
+    }
     if (child.directCapId !== null) measurements.push({ capId: child.directCapId, observed: bytes.length });
     const nested = parseEncodedInner(catalog, child, childValue, measurements);
     if (nested !== null) return nested;
@@ -1110,9 +1115,6 @@ export function parseBootstrapV2ArtifactForParity(frameBytes: Uint8Array): Boots
     const candidates = schema === null ? [{ code: "SchemaClosedShapeViolation" as const }] : schemaCandidates(value, schema, schema);
     return parsedErrorFromCandidates(candidates) ?? parserError("SchemaClosedShapeViolation");
   }
-  if ((route.payloadSchemaVersion !== null && (!isRecord(value) || value.schemaVersion !== route.payloadSchemaVersion))
-    || (route.payloadTag !== null && (!isRecord(value) || value.tag !== route.payloadTag))
-    || (route.payloadRecordKind !== null && (!isRecord(value) || value.recordKind !== route.payloadRecordKind))) return parserError("SchemaConstMismatch");
   const measurements: ParserMeasurement[] = [];
   if (registration.directCapId !== null) measurements.push({ capId: registration.directCapId, observed: payload.length });
   const nested = parseEncodedInner(catalog, registration, value, measurements);

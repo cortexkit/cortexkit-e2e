@@ -461,3 +461,134 @@ describe("encoded-inner Base64DecodedJson", () => {
     expectArtifactError(frameForRoute(route, outerPayload), "EncodedInnerParseRejected", "/payload");
   });
 });
+
+
+interface MaterializedFrame {
+  readonly registrationId: string;
+  readonly framePath: string;
+}
+
+interface MaterializedFrameManifest {
+  readonly reachableJsonRouteCount: number;
+  readonly frames: readonly MaterializedFrame[];
+}
+
+const materializedFrameManifestPath = resolve(import.meta.dir, "../../fixtures/chaos-wire/bootstrap-v2-frames/manifest.v1.json");
+const materializedFrameManifest = JSON.parse(readFileSync(materializedFrameManifestPath, "utf8")) as MaterializedFrameManifest;
+const materializedFrameRoot = resolve(import.meta.dir, "../..");
+const parserDefectRegistrations = [
+  "schema.bootstrap-trust-roster-rotation-recipe",
+  "schema.bootstrap-host-witness-enrollment-recipe",
+  "schema.bootstrap-executor-admission-verifier-enrollment-recipe",
+  "schema.bootstrap-challenge-acceptance-recipe",
+  "schema.bootstrap-runner-enrollment-recipe",
+  "schema.ead-durable-decision-recipe",
+  "schema.bootstrap-trust-status-recipe",
+  "schema.bootstrap-trust-roster-genesis-recipe",
+  "schema.bootstrap-challenge-refusal-recipe",
+  "schema.campaign-admitted-recipe",
+  "schema.executor-epoch-admission-recipe",
+  "schema.pre-marker-authority-bundle",
+  "schema.credential-receive-released",
+  "schema.credential-unseal-lease-issued",
+  "schema.credential-unseal-lease-consumed",
+  "schema.credentialless-executor-attestation",
+] as const;
+
+function materializedFrame(registrationId: string): Uint8Array {
+  const frame = materializedFrameManifest.frames.find((candidate) => candidate.registrationId === registrationId);
+  if (frame === undefined) throw new Error(`missing materialized frame ${registrationId}`);
+  return new Uint8Array(readFileSync(resolve(materializedFrameRoot, frame.framePath)));
+}
+
+function expectMaterializedFrameParsed(registrationId: string): void {
+  const result = parseBootstrapV2ArtifactForParity(materializedFrame(registrationId));
+  expect(result.tag).toBe("Parsed");
+  if (result.tag !== "Parsed") return;
+  expect(result.semanticAuthority).toBe(false);
+  expect(result.artifact.resolvedRegistrationId).toBe(registrationId);
+}
+
+describe("materialized Bootstrap v2 frame parser parity", () => {
+  for (const registrationId of parserDefectRegistrations) {
+    test(`accepts schema-valid frame ${registrationId}`, () => {
+      expectMaterializedFrameParsed(registrationId);
+    });
+  }
+
+  test("agrees with every materialized JSON route while retaining the unpinned artifact gap", () => {
+    expect(materializedFrameManifest.reachableJsonRouteCount).toBe(38);
+    expect(materializedFrameManifest.frames).toHaveLength(38);
+    for (const frame of materializedFrameManifest.frames) {
+      const result = parseBootstrapV2ArtifactForParity(materializedFrame(frame.registrationId));
+      if (frame.registrationId === "manifest-member.artifact-manifest") {
+        // This frame has no pinned parser schema, so the corpus only fixes its
+        // rejection rather than prescribing a replacement acceptance behavior.
+        expect(result.tag).toBe("Rejected");
+        if (result.tag !== "Rejected") continue;
+        expect(result.semanticAuthority).toBe(false);
+        expect(result.error).toEqual({ code: "SchemaEnumMismatch", path: "/payload" });
+        continue;
+      }
+      expect(result.tag).toBe("Parsed");
+      if (result.tag !== "Parsed") continue;
+      expect(result.semanticAuthority).toBe(false);
+      expect(result.artifact.resolvedRegistrationId).toBe(frame.registrationId);
+    }
+  });
+});
+
+
+function canonicalJsonForTest(value: unknown): string {
+  if (value === null || typeof value === "boolean" || typeof value === "number" || typeof value === "string") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJsonForTest).join(",")}]`;
+  if (typeof value !== "object") throw new Error("test vector contains non-JSON data");
+  const object = value as Record<string, unknown>;
+  return `{${Object.keys(object).sort().map((key) => `${JSON.stringify(key)}:${canonicalJsonForTest(object[key])}`).join(",")}}`;
+}
+
+function canonicalBytesWrapperForTest(schemaId: string, value: unknown): Record<string, unknown> {
+  const bytes = new TextEncoder().encode(canonicalJsonForTest(value));
+  return {
+    schemaVersion: "chaos.canonical-bytes/v2",
+    schemaId,
+    encoding: "CanonicalJson",
+    bytesBase64: Buffer.from(bytes).toString("base64"),
+    byteLength: bytes.length,
+    sha256: Bun.CryptoHasher.hash("sha256", bytes, "hex"),
+  };
+}
+
+function discriminatorMismatchFrame(): Uint8Array {
+  const frame = JSON.parse(new TextDecoder().decode(materializedFrame("schema.credential-receive-released"))) as Record<string, unknown>;
+  const payload = JSON.parse(Buffer.from(frame.payloadBase64 as string, "base64").toString("utf8")) as Record<string, unknown>;
+  const action = JSON.parse(readFileSync(resolve(materializedFrameRoot, "fixtures/chaos-wire/bootstrap-v2-schema/admission-control-action-recipe.v2.valid.json"), "utf8")) as Record<string, unknown>;
+  const proof = JSON.parse(readFileSync(resolve(materializedFrameRoot, "fixtures/chaos-wire/bootstrap-v2-schema/enrollment-role-proof-of-possession.v2.valid.json"), "utf8")) as Record<string, unknown>;
+  action.evidence = canonicalBytesWrapperForTest("chaos.enrollment-role-proof-of-possession/v2", proof);
+  const signedFrame = {
+    schemaVersion: "chaos.admission-authority-signed-frame/v2",
+    recordKind: "SubjectRevoked",
+    signedRecipe: canonicalBytesWrapperForTest("chaos.admission-control-action-recipe/v2", action),
+    signatures: [{
+      keyId: "x",
+      role: "AdmissionSigner",
+      spkiDerBase64: "",
+      spkiSha256: "0".repeat(64),
+      algorithm: "Ed25519",
+      signatureBase64: "",
+    }],
+  };
+  const authorityRecord = payload.authorityRecord as Record<string, unknown>;
+  authorityRecord.signedFrame = canonicalBytesWrapperForTest("chaos.admission-authority-signed-frame/v2", signedFrame);
+  const payloadBytes = new TextEncoder().encode(canonicalJsonForTest(payload));
+  frame.payloadBase64 = Buffer.from(payloadBytes).toString("base64");
+  frame.decodedLength = payloadBytes.length;
+  frame.payloadSha256 = Bun.CryptoHasher.hash("sha256", payloadBytes, "hex");
+  return new TextEncoder().encode(JSON.stringify(frame));
+}
+
+describe("admission signed-frame discriminator", () => {
+  test("a valid action recipe with a conflicting signed-frame record kind reaches the discriminator", () => {
+    expectArtifactError(discriminatorMismatchFrame(), "EncodedInnerDiscriminatorMismatch", "/payload");
+  });
+});

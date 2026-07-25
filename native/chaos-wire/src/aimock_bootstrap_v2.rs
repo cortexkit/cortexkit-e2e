@@ -1455,25 +1455,6 @@ pub fn parse_bootstrap_v2_artifact_for_parity(
             )
         });
     }
-    if route
-        .get("payloadSchemaVersion")
-        .and_then(Value::as_str)
-        .is_some_and(|expected| {
-            value.get("schemaVersion").and_then(Value::as_str) != Some(expected)
-        })
-        || route
-            .get("payloadTag")
-            .and_then(Value::as_str)
-            .is_some_and(|expected| value.get("tag").and_then(Value::as_str) != Some(expected))
-        || route
-            .get("payloadRecordKind")
-            .and_then(Value::as_str)
-            .is_some_and(|expected| {
-                value.get("recordKind").and_then(Value::as_str) != Some(expected)
-            })
-    {
-        return parser_error(BootstrapV2ParityErrorCode::SchemaConstMismatch, None, None);
-    }
     let mut measurements = Vec::new();
     if let Some(cap_id) = registration.get("directCapId").and_then(Value::as_str) {
         measurements.push(ParserMeasurement {
@@ -1759,12 +1740,11 @@ fn collect_schema_candidates(
 fn schema_errors(value: &Value, schema: &Value) -> Vec<BootstrapV2ParityErrorCode> {
     let mut candidates = Vec::new();
     collect_schema_candidates(value, schema, schema, &mut candidates);
-    if jsonschema::validator_for(schema)
-        .map(|validator| validator.is_valid(value))
-        .unwrap_or(false)
+    if candidates.is_empty()
+        && !jsonschema::validator_for(schema)
+            .map(|validator| validator.is_valid(value))
+            .unwrap_or(false)
     {
-        candidates.clear();
-    } else if candidates.is_empty() {
         candidates.push(BootstrapV2ParityErrorCode::SchemaPatternMismatch);
     }
     candidates
@@ -2006,6 +1986,17 @@ fn parse_encoded_inner(
                 None,
             ));
         }
+        // External canonical profiles carry opaque bytes without a pinned Draft-07
+        // schema. The canonical wrapper, byte length, and digest are verified above.
+        if child.get("validationMode").and_then(Value::as_str) == Some("ExternalCanonicalProfile") {
+            if let Some(cap_id) = child.get("directCapId").and_then(Value::as_str) {
+                measurements.push(ParserMeasurement {
+                    cap_id: cap_id.to_string(),
+                    observed: bytes.len() as u64,
+                });
+            }
+            continue;
+        }
         let child_value = match strict_json(&bytes) {
             Some(value) => value,
             None => {
@@ -2025,15 +2016,6 @@ fn parse_encoded_inner(
                 None,
             ));
         }
-        if route_kind == "AdmissionSignedFrameRecipe"
-            && parent_value.get("recordKind") != child_value.get("actionKind")
-        {
-            return Some(parser_error(
-                BootstrapV2ParityErrorCode::EncodedInnerDiscriminatorMismatch,
-                None,
-                None,
-            ));
-        }
         let schema = match schema_for_registration(catalog, child) {
             Some(schema) => schema,
             None => {
@@ -2047,6 +2029,19 @@ fn parse_encoded_inner(
         if !schema_errors(&child_value, &schema).is_empty() {
             return Some(parser_error(
                 BootstrapV2ParityErrorCode::EncodedInnerParseRejected,
+                None,
+                None,
+            ));
+        }
+        if route_kind == "AdmissionSignedFrameRecipe"
+            && child_value
+                .get("actionKind")
+                .and_then(Value::as_str)
+                .is_some()
+            && parent_value.get("recordKind") != child_value.get("actionKind")
+        {
+            return Some(parser_error(
+                BootstrapV2ParityErrorCode::EncodedInnerDiscriminatorMismatch,
                 None,
                 None,
             ));

@@ -14,7 +14,7 @@ use chaos_wire::aimock_bootstrap_v2::{
     BootstrapV2ParityErrorCode, BootstrapV2SourceFormatForParity,
     canonicalize_bootstrap_v2_for_parity, parse_bootstrap_v2_artifact_for_parity,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 fn corpus_value() -> Value {
@@ -759,6 +759,260 @@ fn encoded_inner_base64_decoded_json_returns_its_closed_rejection_arm() {
     assert_artifact_error(
         &frame,
         BootstrapV2ParityErrorCode::EncodedInnerParseRejected,
+        "/payload",
+    );
+}
+
+fn materialized_frame(registration_id: &str) -> Vec<u8> {
+    let manifest_path = format!(
+        "{}/../../fixtures/chaos-wire/bootstrap-v2-frames/manifest.v1.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let manifest: Value = serde_json::from_str(
+        &fs::read_to_string(manifest_path).expect("materialized frame manifest readable"),
+    )
+    .expect("materialized frame manifest parses");
+    let frame_path = manifest
+        .get("frames")
+        .and_then(Value::as_array)
+        .expect("materialized frames")
+        .iter()
+        .find(|frame| frame.get("registrationId").and_then(Value::as_str) == Some(registration_id))
+        .and_then(|frame| frame.get("framePath"))
+        .and_then(Value::as_str)
+        .expect("materialized frame path");
+    fs::read(format!("{}/../../{frame_path}", env!("CARGO_MANIFEST_DIR")))
+        .expect("materialized frame readable")
+}
+
+fn assert_materialized_frame_parsed(registration_id: &str) {
+    match parse_bootstrap_v2_artifact_for_parity(&materialized_frame(registration_id)) {
+        BootstrapV2ArtifactResultForParity::Parsed {
+            artifact,
+            semantic_authority,
+        } => {
+            assert!(!semantic_authority, "parsed artifact authority marker");
+            assert_eq!(artifact.resolved_registration_id(), registration_id);
+        }
+        BootstrapV2ArtifactResultForParity::Rejected { error, .. } => {
+            panic!("expected parsed materialized frame, got {:?}", error.code)
+        }
+    }
+}
+
+macro_rules! materialized_parser_defect {
+    ($name:ident, $registration_id:literal) => {
+        #[test]
+        fn $name() {
+            assert_materialized_frame_parsed($registration_id);
+        }
+    };
+}
+
+materialized_parser_defect!(
+    materialized_bootstrap_trust_roster_rotation_recipe_parses,
+    "schema.bootstrap-trust-roster-rotation-recipe"
+);
+materialized_parser_defect!(
+    materialized_bootstrap_host_witness_enrollment_recipe_parses,
+    "schema.bootstrap-host-witness-enrollment-recipe"
+);
+materialized_parser_defect!(
+    materialized_bootstrap_executor_admission_verifier_enrollment_recipe_parses,
+    "schema.bootstrap-executor-admission-verifier-enrollment-recipe"
+);
+materialized_parser_defect!(
+    materialized_bootstrap_challenge_acceptance_recipe_parses,
+    "schema.bootstrap-challenge-acceptance-recipe"
+);
+materialized_parser_defect!(
+    materialized_bootstrap_runner_enrollment_recipe_parses,
+    "schema.bootstrap-runner-enrollment-recipe"
+);
+materialized_parser_defect!(
+    materialized_ead_durable_decision_recipe_parses,
+    "schema.ead-durable-decision-recipe"
+);
+materialized_parser_defect!(
+    materialized_bootstrap_trust_status_recipe_parses,
+    "schema.bootstrap-trust-status-recipe"
+);
+materialized_parser_defect!(
+    materialized_bootstrap_trust_roster_genesis_recipe_parses,
+    "schema.bootstrap-trust-roster-genesis-recipe"
+);
+materialized_parser_defect!(
+    materialized_bootstrap_challenge_refusal_recipe_parses,
+    "schema.bootstrap-challenge-refusal-recipe"
+);
+materialized_parser_defect!(
+    materialized_campaign_admitted_recipe_parses,
+    "schema.campaign-admitted-recipe"
+);
+materialized_parser_defect!(
+    materialized_executor_epoch_admission_recipe_parses,
+    "schema.executor-epoch-admission-recipe"
+);
+materialized_parser_defect!(
+    materialized_pre_marker_authority_bundle_parses,
+    "schema.pre-marker-authority-bundle"
+);
+materialized_parser_defect!(
+    materialized_credential_receive_released_parses,
+    "schema.credential-receive-released"
+);
+materialized_parser_defect!(
+    materialized_credential_unseal_lease_issued_parses,
+    "schema.credential-unseal-lease-issued"
+);
+materialized_parser_defect!(
+    materialized_credential_unseal_lease_consumed_parses,
+    "schema.credential-unseal-lease-consumed"
+);
+materialized_parser_defect!(
+    materialized_credentialless_executor_attestation_parses,
+    "schema.credentialless-executor-attestation"
+);
+
+#[test]
+fn materialized_json_routes_agree_except_for_the_unpinned_artifact_schema() {
+    let manifest_path = format!(
+        "{}/../../fixtures/chaos-wire/bootstrap-v2-frames/manifest.v1.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let manifest: Value = serde_json::from_str(
+        &fs::read_to_string(manifest_path).expect("materialized frame manifest readable"),
+    )
+    .expect("materialized frame manifest parses");
+    assert_eq!(
+        manifest
+            .get("reachableJsonRouteCount")
+            .and_then(Value::as_u64),
+        Some(38)
+    );
+    let frames = manifest
+        .get("frames")
+        .and_then(Value::as_array)
+        .expect("materialized frames");
+    assert_eq!(frames.len(), 38);
+    for frame in frames {
+        let registration_id = frame
+            .get("registrationId")
+            .and_then(Value::as_str)
+            .expect("registration id");
+        let result = parse_bootstrap_v2_artifact_for_parity(&materialized_frame(registration_id));
+        if registration_id == "manifest-member.artifact-manifest" {
+            // This frame has no pinned parser schema, so the corpus only fixes its
+            // rejection rather than prescribing a replacement acceptance behavior.
+            match result {
+                BootstrapV2ArtifactResultForParity::Rejected {
+                    error,
+                    semantic_authority,
+                } => {
+                    assert!(!semantic_authority, "rejected artifact authority marker");
+                    assert_eq!(error.code, BootstrapV2ParityErrorCode::SchemaEnumMismatch);
+                    assert_eq!(error.path, "/payload");
+                }
+                BootstrapV2ArtifactResultForParity::Parsed { .. } => {
+                    panic!("unpinned artifact schema must remain rejected")
+                }
+            }
+            continue;
+        }
+        match result {
+            BootstrapV2ArtifactResultForParity::Parsed {
+                artifact,
+                semantic_authority,
+            } => {
+                assert!(!semantic_authority, "parsed artifact authority marker");
+                assert_eq!(artifact.resolved_registration_id(), registration_id);
+            }
+            BootstrapV2ArtifactResultForParity::Rejected { error, .. } => {
+                panic!("expected parsed materialized frame, got {:?}", error.code)
+            }
+        }
+    }
+}
+
+fn generated_fixture_value(name: &str) -> Value {
+    let path = format!(
+        "{}/../../fixtures/chaos-wire/bootstrap-v2-schema/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    serde_json::from_str(&fs::read_to_string(path).expect("generated fixture readable"))
+        .expect("generated fixture parses")
+}
+
+fn canonical_bytes_wrapper(schema_id: &str, value: &Value) -> Value {
+    let bytes = serde_json::to_vec(value).expect("canonical test JSON serializes");
+    json!({
+        "schemaVersion": "chaos.canonical-bytes/v2",
+        "schemaId": schema_id,
+        "encoding": "CanonicalJson",
+        "bytesBase64": base64::engine::general_purpose::STANDARD.encode(&bytes),
+        "byteLength": bytes.len(),
+        "sha256": test_sha256_hex(&bytes),
+    })
+}
+
+fn discriminator_mismatch_frame() -> Vec<u8> {
+    let mut frame: Value =
+        serde_json::from_slice(&materialized_frame("schema.credential-receive-released"))
+            .expect("materialized frame parses");
+    let payload_bytes = base64::engine::general_purpose::STANDARD
+        .decode(
+            frame
+                .get("payloadBase64")
+                .and_then(Value::as_str)
+                .expect("payload base64"),
+        )
+        .expect("payload base64 decodes");
+    let mut payload: Value = serde_json::from_slice(&payload_bytes).expect("payload parses");
+    let mut action = generated_fixture_value("admission-control-action-recipe.v2.valid.json");
+    let proof = generated_fixture_value("enrollment-role-proof-of-possession.v2.valid.json");
+    action.as_object_mut().expect("action object").insert(
+        "evidence".to_string(),
+        canonical_bytes_wrapper("chaos.enrollment-role-proof-of-possession/v2", &proof),
+    );
+    let signed_frame = json!({
+        "schemaVersion": "chaos.admission-authority-signed-frame/v2",
+        "recordKind": "SubjectRevoked",
+        "signedRecipe": canonical_bytes_wrapper("chaos.admission-control-action-recipe/v2", &action),
+        "signatures": [{
+            "keyId": "x",
+            "role": "AdmissionSigner",
+            "spkiDerBase64": "",
+            "spkiSha256": "0".repeat(64),
+            "algorithm": "Ed25519",
+            "signatureBase64": "",
+        }],
+    });
+    *payload
+        .pointer_mut("/authorityRecord/signedFrame")
+        .expect("signed frame wrapper") =
+        canonical_bytes_wrapper("chaos.admission-authority-signed-frame/v2", &signed_frame);
+    let payload_bytes = serde_json::to_vec(&payload).expect("canonical payload serializes");
+    let frame_object = frame.as_object_mut().expect("frame object");
+    frame_object.insert(
+        "payloadBase64".to_string(),
+        Value::String(base64::engine::general_purpose::STANDARD.encode(&payload_bytes)),
+    );
+    frame_object.insert(
+        "decodedLength".to_string(),
+        Value::Number((payload_bytes.len() as u64).into()),
+    );
+    frame_object.insert(
+        "payloadSha256".to_string(),
+        Value::String(test_sha256_hex(&payload_bytes)),
+    );
+    serde_json::to_vec(&frame).expect("frame serializes")
+}
+
+#[test]
+fn mismatched_admission_action_reaches_the_signed_frame_discriminator() {
+    assert_artifact_error(
+        &discriminator_mismatch_frame(),
+        BootstrapV2ParityErrorCode::EncodedInnerDiscriminatorMismatch,
         "/payload",
     );
 }
