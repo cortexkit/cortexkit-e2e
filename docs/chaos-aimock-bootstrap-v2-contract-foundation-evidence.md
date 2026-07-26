@@ -1,0 +1,1 @@
+{"schemaVersion":"chaos.bootstrap-v2-contract-foundation-evidence/v1","campaignBaseCommit":"3cd333305918da3cffb5def7e10ea9756b589f72","candidateCommit":null,"candidateFiles":[],"commands":[],"lockfiles":[]}
