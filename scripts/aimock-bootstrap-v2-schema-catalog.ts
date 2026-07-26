@@ -31,6 +31,14 @@ export interface BootstrapV2RegistrationIndexRow {
   readonly directSemanticValidatorIds: readonly string[];
 }
 
+export interface BootstrapV2ExistingV1BindingIndexRow {
+  readonly bindingId: string;
+  readonly schemaId: string;
+  readonly repositoryPath: string;
+  readonly rawFileSha256: string;
+  readonly content: string;
+}
+
 export interface BootstrapV2DispatchIndexRow {
   readonly dispatchKey: string;
   readonly registrationId: string;
@@ -39,6 +47,7 @@ export interface BootstrapV2DispatchIndexRow {
 export interface BootstrapV2CatalogModel {
   readonly generatedSchemas: readonly BootstrapV2GeneratedSchemaIndexRow[];
   readonly registrations: readonly BootstrapV2RegistrationIndexRow[];
+  readonly existingV1Bindings: readonly BootstrapV2ExistingV1BindingIndexRow[];
   readonly dispatch: readonly BootstrapV2DispatchIndexRow[];
   readonly catalog: JsonObject;
 }
@@ -528,6 +537,7 @@ function validatePrimaryRows(document: JsonObject, arrayKey: string, expected: n
 export function buildBootstrapV2CatalogModel(
   documents: BootstrapV2ApprovedDocuments,
   generatedSchemaBytes: ReadonlyMap<string, Uint8Array>,
+  inputBytes: ReadonlyMap<string, Uint8Array>,
 ): BootstrapV2CatalogModel {
   const catalogDocument = documents.catalogRegistrations;
   const schemaDocument = documents.schemaDefinitions;
@@ -643,6 +653,23 @@ export function buildBootstrapV2CatalogModel(
   assertStrictSort(bindingIds, "existing binding IDs");
   const boundSchemaIds = new Set(bindingRows.map((row) => asString(row.schemaId, "binding schemaId")));
   assert(generatedSchemaIndex.every((row) => !boundSchemaIds.has(row.schemaId)), "existing-v1 schema was copied into the generated schema set");
+  const existingV1Bindings: BootstrapV2ExistingV1BindingIndexRow[] = bindingRows.map((row) => {
+    const bindingId = asString(row.bindingId, "bindingId");
+    const schemaId = asString(row.schemaId, `${bindingId}.schemaId`);
+    const repositoryPath = asString(row.repositoryPath, `${bindingId}.repositoryPath`);
+    const rawFileSha256 = asString(row.rawFileSha256, `${bindingId}.rawFileSha256`);
+    const bytes = inputBytes.get(repositoryPath);
+    assert(bytes !== undefined, `embedded existing-v1 input is missing: ${repositoryPath}`);
+    assert(sha256Hex(bytes) === rawFileSha256, `existing-v1 input hash differs from its binding: ${bindingId}`);
+    let content: string;
+    try {
+      content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      fail(`existing-v1 input is not valid UTF-8: ${bindingId}`);
+    }
+    assert(content.length > 0, `existing-v1 input is empty: ${bindingId}`);
+    return { bindingId, schemaId, repositoryPath, rawFileSha256, content };
+  });
 
   const registrationIndex: BootstrapV2RegistrationIndexRow[] = registrations.map((registration) => {
     const registrationId = asString(registration.registrationId, "registrationId");
@@ -697,6 +724,7 @@ export function buildBootstrapV2CatalogModel(
   return {
     generatedSchemas: generatedSchemaIndex,
     registrations: registrationIndex,
+    existingV1Bindings,
     dispatch: dispatchRows.map((row) => ({ dispatchKey: asString(row.dispatchKey, "dispatchKey"), registrationId: asString(row.registrationId, "registrationId") })),
     catalog,
   };

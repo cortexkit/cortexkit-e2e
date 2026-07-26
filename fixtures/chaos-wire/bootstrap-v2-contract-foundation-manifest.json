@@ -404,12 +404,12 @@
     {
       "path": "native/chaos-wire/src/aimock_bootstrap_v2_registry.generated.rs",
       "class": "registry",
-      "sha256": "20d2f3f3d56d7c287e17f2e77c2ba3f0d207cbe109aa21233d6e5f47d57a29fc"
+      "sha256": "73d4cf626ccb9e5f5a707e6f779dacce916396a8a398e4b9515d43abe534b404"
     },
     {
       "path": "src/chaos/aimock-bootstrap-v2-schema-registry.generated.ts",
       "class": "registry",
-      "sha256": "98a4fcf4608535a297ab558d3c9db2614899cb8b2ec616e0aebb2c3403136923"
+      "sha256": "aac69f430ee8b0b6341d75b0c57c4cf29774351a049b60e210600e9156c01f6f"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/admission-authority-receipt.v2.schema.json",
@@ -873,11 +873,11 @@
     },
     {
       "path": "scripts/aimock-bootstrap-v2-schema-catalog.ts",
-      "sha256": "b87f099b581fa654cf1da7ff9b324ea9ed59693a2472bf942eeed01a61216121"
+      "sha256": "00a450356380b4e59ebdd76803033cd7a0df9017d79c1eb5c2f2c13b734cc45e"
     },
     {
       "path": "scripts/generate-chaos-aimock-bootstrap-v2-schemas.ts",
-      "sha256": "51a29ad7876eaf31990da51b16e71283d3752c6bff5fb56348481bb7163a0eb3"
+      "sha256": "8fb03810f11256767326473cf320eab3285e662dd45fa3fc9707deefc45ea646"
     },
     {
       "path": "scripts/verify-chaos-aimock-bootstrap-v2-normative-inputs.ts",
@@ -956,5 +956,5 @@
       "sha256": "add6f4e5bfec6c48edb15be76c15a0b71fc80c06fe2a3cdac735fb5064afc42f"
     }
   ],
-  "generatorInputSetSha256": "fb32b60ce0e980a9b545d3e5bb1c2016f5f782a6770ff19525ee9212ab19a489"
+  "generatorInputSetSha256": "c7583721e89fe1e2bbe889a0fb35609c1bc0a9193e5a9f8ef3309619a024baa3"
 }

@@ -19,8 +19,10 @@
  */
 
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { CHAOS_AIMOCK_BOOTSTRAP_V2_CATALOG_JSON } from "./aimock-bootstrap-v2-schema-registry.generated";
+import {
+  CHAOS_AIMOCK_BOOTSTRAP_V2_CATALOG_JSON,
+  CHAOS_AIMOCK_BOOTSTRAP_V2_EXISTING_V1_BINDINGS,
+} from "./aimock-bootstrap-v2-schema-registry.generated";
 
 // ---------------------------------------------------------------------------
 // Closed ABI types (taken verbatim from parity-abi.v1.json)
@@ -818,7 +820,7 @@ interface ParserCatalog {
   readonly routes: readonly CatalogRoute[];
   readonly registrations: readonly CatalogRegistration[];
   readonly schemas: readonly CatalogSchemaRow[];
-  readonly existingV1Bindings: readonly { readonly schemaId: string; readonly repositoryPath: string }[];
+  readonly existingV1Bindings: readonly { readonly bindingId: string; readonly schemaId: string; readonly repositoryPath: string }[];
   readonly caps: ReadonlyMap<string, number>;
   readonly rawLimit: number;
   readonly metadataLimit: number;
@@ -839,7 +841,7 @@ function parserCatalog(): ParserCatalog {
   const catalog = JSON.parse(CHAOS_AIMOCK_BOOTSTRAP_V2_CATALOG_JSON) as {
     catalogRegistrations?: { dispatchRoutes?: CatalogRoute[]; registrations?: CatalogRegistration[] };
     schemaDefinitions?: { rows?: CatalogSchemaRow[] };
-    existingV1Bindings?: { rows?: Array<{ schemaId?: string; repositoryPath?: string }> };
+    existingV1Bindings?: { rows?: Array<{ bindingId?: string; schemaId?: string; repositoryPath?: string }> };
     capsCounts?: { rows?: Array<{ capId?: string; inclusiveLimitBytes?: number | null }> };
   };
   const routes = catalog.catalogRegistrations?.dispatchRoutes;
@@ -852,7 +854,9 @@ function parserCatalog(): ParserCatalog {
   const rawLimit = caps.get("cap.frame.bootstrap-v2-payload");
   const metadataLimit = caps.get("cap.metadata.bootstrap-frame");
   const existingV1Bindings = (catalog.existingV1Bindings?.rows ?? []).flatMap((row) =>
-    typeof row.schemaId === "string" && typeof row.repositoryPath === "string" ? [{ schemaId: row.schemaId, repositoryPath: row.repositoryPath }] : [],
+    typeof row.bindingId === "string" && typeof row.schemaId === "string" && typeof row.repositoryPath === "string"
+      ? [{ bindingId: row.bindingId, schemaId: row.schemaId, repositoryPath: row.repositoryPath }]
+      : [],
   );
   if (!Array.isArray(routes) || !Array.isArray(registrations) || !Array.isArray(schemas) || rawLimit === undefined || metadataLimit === undefined) {
     throw new Error("bootstrap-v2 catalog lacks parser data");
@@ -969,16 +973,27 @@ function schemaCandidates(value: JsonValue, schema: JsonSchema, root: JsonSchema
   return candidates;
 }
 
-function existingV1Schema(catalog: ParserCatalog, schemaId: string): JsonSchema | null {
+function existingV1Schema(catalog: ParserCatalog, schemaId: string): JsonSchema {
   const binding = catalog.existingV1Bindings.find((entry) => entry.schemaId === schemaId);
-  if (binding === undefined || !binding.repositoryPath.startsWith("src/chaos/")) return null;
-  try {
-    const relative = binding.repositoryPath.slice("src/chaos/".length);
-    const value = JSON.parse(readFileSync(new URL(`./${relative}`, import.meta.url), "utf8")) as unknown;
-    return isRecord(value) ? value : null;
-  } catch {
-    return null;
+  const bindingName = binding?.bindingId ?? `schema ${schemaId}`;
+  if (binding === undefined) throw new Error(`existing-v1 schema binding ${bindingName} is absent from the catalog`);
+  const embedded = CHAOS_AIMOCK_BOOTSTRAP_V2_EXISTING_V1_BINDINGS.find(
+    (entry) => entry.schemaId === schemaId && entry.repositoryPath === binding.repositoryPath,
+  );
+  if (embedded === undefined || embedded.content.length === 0) {
+    throw new Error(`existing-v1 schema binding ${bindingName} has no embedded content`);
   }
+  if (sha256Hex(textEncoder.encode(embedded.content)) !== embedded.rawFileSha256) {
+    throw new Error(`existing-v1 schema binding ${bindingName} has an embedded hash mismatch`);
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(embedded.content) as unknown;
+  } catch {
+    throw new Error(`existing-v1 schema binding ${bindingName} has invalid embedded JSON`);
+  }
+  if (!isRecord(value)) throw new Error(`existing-v1 schema binding ${bindingName} has a non-object embedded schema`);
+  return value;
 }
 
 function schemaForRegistration(catalog: ParserCatalog, registration: CatalogRegistration): JsonSchema | null {

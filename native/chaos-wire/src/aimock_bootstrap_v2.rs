@@ -16,7 +16,6 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::fs;
 use std::sync::OnceLock;
 
 use base64::Engine;
@@ -26,6 +25,10 @@ use sha2::{Digest, Sha256};
 /// The embedded generated catalog bytes (single source of truth for all
 /// registration/schema/encoding/policy/cap/error data). Parsed privately below.
 const CATALOG_JSON: &str = include_str!("../aimock-bootstrap-v2-schema-catalog.json");
+
+#[rustfmt::skip]
+#[path = "aimock_bootstrap_v2_registry.generated.rs"]
+mod aimock_bootstrap_v2_registry;
 
 /// Inclusive standalone raw-source byte bound (`cap.frame.bootstrap-v2-payload`).
 /// Standalone canonicalization accepts up to and including this length and rejects
@@ -1889,15 +1892,41 @@ fn schema_errors(value: &Value, schema: &Value) -> Vec<BootstrapV2ParityErrorCod
     candidates
 }
 
-fn existing_v1_schema(catalog: &Value, schema_id: &str) -> Option<Value> {
+fn existing_v1_schema(catalog: &Value, schema_id: &str) -> Value {
     let binding = catalog
-        .pointer("/existingV1Bindings/rows")?
-        .as_array()?
+        .pointer("/existingV1Bindings/rows")
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter()
+                .find(|binding| binding.get("schemaId").and_then(Value::as_str) == Some(schema_id))
+        });
+    let binding_id = binding
+        .and_then(|row| row.get("bindingId"))
+        .and_then(Value::as_str)
+        .unwrap_or(schema_id);
+    let repository_path = binding
+        .and_then(|row| row.get("repositoryPath"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let embedded = aimock_bootstrap_v2_registry::CHAOS_AIMOCK_BOOTSTRAP_V2_EXISTING_V1_BINDINGS
         .iter()
-        .find(|binding| binding.get("schemaId").and_then(Value::as_str) == Some(schema_id))?;
-    let path = binding.get("repositoryPath")?.as_str()?;
-    let file = fs::read_to_string(format!("{}/../../{path}", env!("CARGO_MANIFEST_DIR"))).ok()?;
-    serde_json::from_str(&file).ok()
+        .find(|row| row.schema_id == schema_id && row.repository_path == repository_path)
+        .unwrap_or_else(|| {
+            panic!("existing-v1 schema binding {binding_id} has no embedded content")
+        });
+    if embedded.content.is_empty() {
+        panic!("existing-v1 schema binding {binding_id} has no embedded content");
+    }
+    if sha256_hex(embedded.content.as_bytes()) != embedded.raw_file_sha256 {
+        panic!("existing-v1 schema binding {binding_id} has an embedded hash mismatch");
+    }
+    let schema: Value = serde_json::from_str(embedded.content).unwrap_or_else(|_| {
+        panic!("existing-v1 schema binding {binding_id} has invalid embedded JSON")
+    });
+    if !schema.is_object() {
+        panic!("existing-v1 schema binding {binding_id} has a non-object embedded schema");
+    }
+    schema
 }
 
 fn schema_for_registration(catalog: &Value, registration: &Value) -> Option<Value> {
@@ -1910,7 +1939,7 @@ fn schema_for_registration(catalog: &Value, registration: &Value) -> Option<Valu
             .find(|row| row.get("schemaId").and_then(Value::as_str) == Some(schema_id))?
             .get("draft07Schema")
             .cloned(),
-        "ExistingV1Binding" => existing_v1_schema(catalog, schema_id),
+        "ExistingV1Binding" => Some(existing_v1_schema(catalog, schema_id)),
         _ => None,
     }
 }

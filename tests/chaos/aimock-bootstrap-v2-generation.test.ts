@@ -720,7 +720,10 @@ describe("Bootstrap-v2 closed generated catalog and registries", () => {
   test("native catalog contains exact approved projections and independent closed indexes", async () => {
     const documents = await loadDocuments();
     const schemaBytes = await actualSchemaBytes(documents);
-    const expected = buildBootstrapV2CatalogModel(documents, schemaBytes);
+    const inputBytes = new Map(
+      await Promise.all(expectedGeneratorInputPaths(documents).map(async (path) => [path, await readBytes(path)] as const)),
+    );
+    const expected = buildBootstrapV2CatalogModel(documents, schemaBytes, inputBytes);
     const nativeBytes = await readBytes(BOOTSTRAP_V2_NATIVE_CATALOG_PATH);
     const native = await readJson(BOOTSTRAP_V2_NATIVE_CATALOG_PATH);
     expect(new TextDecoder().decode(nativeBytes)).toBe(canonicalJson(native));

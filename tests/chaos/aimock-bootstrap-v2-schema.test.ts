@@ -9,8 +9,9 @@
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { serializeMaterializedBoundaryFrame } from "../../scripts/materialize-chaos-aimock-bootstrap-v2-frames";
+import { CHAOS_AIMOCK_BOOTSTRAP_V2_EXISTING_V1_BINDINGS } from "../../src/chaos/aimock-bootstrap-v2-schema-registry.generated";
 import {
   canonicalizeBootstrapV2ForParity,
   enforceBootstrapV2CapForParity,
@@ -20,6 +21,17 @@ import {
   type BootstrapV2ParityErrorCode,
   type BootstrapV2SourceFormatForParity,
 } from "../../src/chaos/aimock-bootstrap-v2-schema";
+
+let registeredTestCount = 0;
+function countedTest(name: string, callback: () => void): void {
+  registeredTestCount += 1;
+  test(name, callback);
+}
+
+function countedTestEach<T extends readonly [unknown, ...unknown[]]>(rows: readonly T[]) {
+  registeredTestCount += rows.length;
+  return test.each(rows);
+}
 
 interface CorpusBlob {
   readonly blobId: string;
@@ -68,12 +80,12 @@ const jsonAndOpaqueRows = corpus.rows.filter(
 const yamlRows = corpus.rows.filter((row) => row.sourceFormat === "CanonicalYaml" || row.sourceFormat === "ExactSourceYaml");
 
 describe("canonicalizeBootstrapV2ForParity — F0 corpus parity", () => {
-  test("covers every JSON and OpaqueBinary corpus row", () => {
+  countedTest("covers every JSON and OpaqueBinary corpus row", () => {
     expect(jsonAndOpaqueRows.length).toBeGreaterThanOrEqual(13);
   });
 
   for (const row of jsonAndOpaqueRows) {
-    test(`corpus row ${row.caseId} [${row.sourceFormat}]`, () => {
+    countedTest(`corpus row ${row.caseId} [${row.sourceFormat}]`, () => {
       const source = blobBytes(row.sourceBlobId);
       const result = canonicalizeBootstrapV2ForParity(source, row.sourceFormat);
 
@@ -105,7 +117,7 @@ describe("canonicalizeBootstrapV2ForParity — F0 corpus parity", () => {
     });
   }
 
-  test("OpaqueBinary retains exact bytes even for invalid UTF-8", () => {
+  countedTest("OpaqueBinary retains exact bytes even for invalid UTF-8", () => {
     const row = corpus.rows.find((candidate) => candidate.caseId === "opaque-invalid-utf8");
     expect(row).toBeDefined();
     const source = blobBytes(row!.sourceBlobId);
@@ -116,7 +128,7 @@ describe("canonicalizeBootstrapV2ForParity — F0 corpus parity", () => {
     expect(result.semanticAuthority).toBe(false);
   });
 
-  test("canonical output is an owned copy, not a view into the input", () => {
+  countedTest("canonical output is an owned copy, not a view into the input", () => {
     const source = new TextEncoder().encode('{"b":2,"a":1}');
     const result = canonicalizeBootstrapV2ForParity(source, "CanonicalJson");
     expect(result.tag).toBe("Canonicalized");
@@ -126,7 +138,7 @@ describe("canonicalizeBootstrapV2ForParity — F0 corpus parity", () => {
 });
 
 describe("YAML formats fail closed (unreachable-by-catalog)", () => {
-  test("every YAML corpus input is rejected with SourceFormatNotImplemented, never a success arm or throw", () => {
+  countedTest("every YAML corpus input is rejected with SourceFormatNotImplemented, never a success arm or throw", () => {
     expect(yamlRows.length).toBeGreaterThanOrEqual(2);
     for (const row of yamlRows) {
       const source = blobBytes(row.sourceBlobId);
@@ -143,7 +155,7 @@ describe("YAML formats fail closed (unreachable-by-catalog)", () => {
     }
   });
 
-  test("a well-formed YAML input still fails closed (no silent success, no throw)", () => {
+  countedTest("a well-formed YAML input still fails closed (no silent success, no throw)", () => {
     const yaml = new TextEncoder().encode("a: 1\nb: 2\n");
     for (const sourceFormat of ["CanonicalYaml", "ExactSourceYaml"] as const) {
       const result = canonicalizeBootstrapV2ForParity(yaml, sourceFormat);
@@ -160,7 +172,7 @@ describe("YAML formats fail closed (unreachable-by-catalog)", () => {
   // grammar. That failure emits no error code at all, so neither a rejection-code
   // assertion nor a does-not-throw assertion can observe it; only requiring the
   // deferred-format rejection for an input JSON would accept catches it.
-  test("a JSON-compatible YAML input is rejected rather than canonicalized by the JSON path", () => {
+  countedTest("a JSON-compatible YAML input is rejected rather than canonicalized by the JSON path", () => {
     const jsonCompatibleYaml = new TextEncoder().encode('{"a": 1}');
     for (const sourceFormat of ["CanonicalYaml", "ExactSourceYaml"] as const) {
       const result = canonicalizeBootstrapV2ForParity(jsonCompatibleYaml, sourceFormat);
@@ -191,7 +203,7 @@ describe("canonicalize is total over the closed source-format enum", () => {
   // returns a Canonicalized or Rejected arm rather than throwing. This is the test
   // that catches a restored throwing deferred-format guard: reverting the YAML arms
   // to a throw makes the CanonicalYaml and ExactSourceYaml iterations fail.
-  test("no declared source format causes a throw", () => {
+  countedTest("no declared source format causes a throw", () => {
     const source = new TextEncoder().encode('{"a":1}');
     for (const sourceFormat of ALL_FORMATS) {
       let result: BootstrapV2CanonicalizationResultForParity | undefined;
@@ -211,7 +223,7 @@ describe("canonicalize is total over the closed source-format enum", () => {
 describe("standalone raw-source bound (inclusive 2,097,152)", () => {
   const LIMIT = 2_097_152;
 
-  test("limit-1 and limit are accepted; limit+1 is rejected", () => {
+  countedTest("limit-1 and limit are accepted; limit+1 is rejected", () => {
     const within = new Uint8Array(LIMIT - 1);
     const atLimit = new Uint8Array(LIMIT);
     const over = new Uint8Array(LIMIT + 1);
@@ -231,7 +243,7 @@ describe("standalone raw-source bound (inclusive 2,097,152)", () => {
     expect(rejected.semanticAuthority).toBe(false);
   });
 
-  test("raw bound is enforced before text decoding for JSON formats too", () => {
+  countedTest("raw bound is enforced before text decoding for JSON formats too", () => {
     const over = new Uint8Array(LIMIT + 1);
     const rejected = canonicalizeBootstrapV2ForParity(over, "CanonicalJson");
     expect(rejected.tag).toBe("Rejected");
@@ -251,7 +263,7 @@ describe("deterministic minimum-selection (appendix-derived expectations)", () =
   // JsonForbiddenLoneSurrogate=4, IntegerNotSafe=7. The minimum validationOrdinal
   // must win regardless of source position.
 
-  test("duplicate key + unsafe integer -> DuplicateJsonKey (3 < 7)", () => {
+  countedTest("duplicate key + unsafe integer -> DuplicateJsonKey (3 < 7)", () => {
     const source = new TextEncoder().encode('{"a":1,"a":9007199254740992}');
     const result = canonicalizeBootstrapV2ForParity(source, "CanonicalJson");
     expect(result.tag).toBe("Rejected");
@@ -260,7 +272,7 @@ describe("deterministic minimum-selection (appendix-derived expectations)", () =
     expect(result.error.path).toBe("");
   });
 
-  test("selection is independent of source order (unsafe integer first)", () => {
+  countedTest("selection is independent of source order (unsafe integer first)", () => {
     const source = new TextEncoder().encode('{"a":9007199254740992,"a":1}');
     const result = canonicalizeBootstrapV2ForParity(source, "CanonicalJson");
     expect(result.tag).toBe("Rejected");
@@ -268,7 +280,7 @@ describe("deterministic minimum-selection (appendix-derived expectations)", () =
     expect(result.error.code).toBe("DuplicateJsonKey");
   });
 
-  test("lone surrogate + unsafe integer -> JsonForbiddenLoneSurrogate (4 < 7)", () => {
+  countedTest("lone surrogate + unsafe integer -> JsonForbiddenLoneSurrogate (4 < 7)", () => {
     const source = new TextEncoder().encode('{"a":"\\ud800","b":9007199254740992}');
     const result = canonicalizeBootstrapV2ForParity(source, "CanonicalJson");
     expect(result.tag).toBe("Rejected");
@@ -276,7 +288,7 @@ describe("deterministic minimum-selection (appendix-derived expectations)", () =
     expect(result.error.code).toBe("JsonForbiddenLoneSurrogate");
   });
 
-  test("syntax + duplicate -> JsonSyntaxInvalid (2 < 3)", () => {
+  countedTest("syntax + duplicate -> JsonSyntaxInvalid (2 < 3)", () => {
     const source = new TextEncoder().encode('{"a":1,"a":}');
     const result = canonicalizeBootstrapV2ForParity(source, "CanonicalJson");
     expect(result.tag).toBe("Rejected");
@@ -293,7 +305,7 @@ describe("deferred YAML dispatch routes", () => {
     ["chaos.reviewed-dependency-provenance/v1", "CanonicalYaml"],
   ] as const;
 
-  test.each(deferredRoutes)("%s / %s resolves then rejects as unavailable", (schemaId, encoding) => {
+  countedTestEach(deferredRoutes)("%s / %s resolves then rejects as unavailable", (schemaId, encoding) => {
     const payload = new TextEncoder().encode("{}");
     const frame = new TextEncoder().encode(JSON.stringify({
       schemaVersion: "chaos.bootstrap-frame/v2",
@@ -353,12 +365,12 @@ function expectArtifactError(frame: Uint8Array, code: BootstrapV2ParityErrorCode
 }
 
 describe("resolved JSON routes reject structurally invalid payloads", () => {
-  test("the catalog exposes every reachable JSON dispatch route", () => {
+  countedTest("the catalog exposes every reachable JSON dispatch route", () => {
     expect(jsonDispatchRoutes).toHaveLength(38);
   });
 
   for (const route of jsonDispatchRoutes) {
-    test(`${route.frameKind} / ${route.schemaId} reaches its resolved schema`, () => {
+    countedTest(`${route.frameKind} / ${route.schemaId} reaches its resolved schema`, () => {
       // `{}` is valid JSON and has a valid digest/base64 envelope. Rejection must
       // therefore come from the selected route schema rather than an earlier frame
       // or source-grammar guard.
@@ -370,7 +382,7 @@ describe("resolved JSON routes reject structurally invalid payloads", () => {
     });
   }
 
-  test("a valid envelope with invalid base64 wins over the route schema failure", () => {
+  countedTest("a valid envelope with invalid base64 wins over the route schema failure", () => {
     const route = jsonDispatchRoutes.find((candidate) => candidate.encoding === "ExactSourceJson");
     expect(route).toBeDefined();
     const frame = new TextEncoder().encode(JSON.stringify({
@@ -386,7 +398,7 @@ describe("resolved JSON routes reject structurally invalid payloads", () => {
     expectArtifactError(frame, "Base64SyntaxInvalid", "/payloadBase64");
   });
 
-  test("a valid envelope with a bad digest wins over malformed payload syntax", () => {
+  countedTest("a valid envelope with a bad digest wins over malformed payload syntax", () => {
     const route = jsonDispatchRoutes[0]!;
     const payload = new TextEncoder().encode("{");
     const frame = new TextEncoder().encode(JSON.stringify({
@@ -449,7 +461,7 @@ function campaignProvenanceAdmissionPayload(innerSource: string): Uint8Array {
 describe("encoded-inner Base64DecodedJson", () => {
   const route = jsonDispatchRoutes.find((candidate) => candidate.schemaId === "chaos.campaign-provenance-admission/v1")!;
 
-  test("a valid existing-v1 payload reaches and validates its encoded child", () => {
+  countedTest("a valid existing-v1 payload reaches and validates its encoded child", () => {
     const outerPayload = campaignProvenanceAdmissionPayload(JSON.stringify(campaignProvenancePayload()));
     const result = parseBootstrapV2ArtifactForParity(frameForRoute(route, outerPayload));
     expect(result.tag).toBe("Parsed");
@@ -458,7 +470,7 @@ describe("encoded-inner Base64DecodedJson", () => {
     expect(result.artifact.resolvedRegistrationId).toBe("manifest-member.campaign-provenance-admission");
   });
 
-  test("a schema-valid parent with malformed decoded child returns the encoded-inner arm", () => {
+  countedTest("a schema-valid parent with malformed decoded child returns the encoded-inner arm", () => {
     const outerPayload = campaignProvenanceAdmissionPayload("{");
     expectArtifactError(frameForRoute(route, outerPayload), "EncodedInnerParseRejected", "/payload");
   });
@@ -615,7 +627,7 @@ function artifactManifestAllOfViolationFrame(): Uint8Array {
 }
 
 describe("normative cap coverage partition", () => {
-  test("is exhaustive, disjoint, and derived from normative cap arithmetic", () => {
+  countedTest("is exhaustive, disjoint, and derived from normative cap arithmetic", () => {
     assertCoverageManifestBlockingSurfaces(capCoverage);
     expect(capCoverage.rowCount).toBe(104);
     expect(capCoverage.provenCount + capCoverage.deferredCount).toBe(104);
@@ -667,7 +679,7 @@ describe("normative cap coverage partition", () => {
     }
   });
 
-  test("rejects a deferred row with an unknown or missing blocking surface", () => {
+  countedTest("rejects a deferred row with an unknown or missing blocking surface", () => {
     const unknown = structuredClone(capCoverage) as typeof capCoverage;
     const unknownRow = unknown.rows.find((row) => row.vectorStatus === "deferred")! as { blockingSurface?: string };
     unknownRow.blockingSurface = "not-a-surface";
@@ -681,12 +693,12 @@ describe("normative cap coverage partition", () => {
 
 describe("materialized Bootstrap v2 frame parser parity", () => {
   for (const registrationId of parserDefectRegistrations) {
-    test(`accepts schema-valid frame ${registrationId}`, () => {
+    countedTest(`accepts schema-valid frame ${registrationId}`, () => {
       expectMaterializedFrameParsed(registrationId);
     });
   }
 
-  test("agrees with every materialized JSON route", () => {
+  countedTest("agrees with every materialized JSON route", () => {
     expect(materializedFrameManifest.reachableJsonRouteCount).toBe(38);
     expect(materializedFrameManifest.frames).toHaveLength(38);
     for (const frame of materializedFrameManifest.frames) {
@@ -694,7 +706,7 @@ describe("materialized Bootstrap v2 frame parser parity", () => {
     }
   });
 
-  test("cap enforcement reports the resolved identity and measured value", () => {
+  countedTest("cap enforcement reports the resolved identity and measured value", () => {
     const catalog = JSON.parse(readFileSync(parserCatalogPath, "utf8")) as {
       readonly catalogRegistrations: { readonly registrations: readonly { readonly registrationId: string; readonly directCapId: string | null }[] };
       readonly capsCounts: { readonly rows: readonly { readonly capId: string; readonly inclusiveLimitBytes: number | null }[] };
@@ -722,7 +734,7 @@ describe("materialized Bootstrap v2 frame parser parity", () => {
     }
   });
 
-  test("refuses a materializer-serialized payload at cap plus one", () => {
+  countedTest("refuses a materializer-serialized payload at cap plus one", () => {
     const base = materializedFrame("manifest-member.artifact-manifest");
     const source = JSON.parse(new TextDecoder().decode(base)) as { payloadBase64: string };
     const original = new Uint8Array(Buffer.from(source.payloadBase64, "base64"));
@@ -740,7 +752,7 @@ describe("materialized Bootstrap v2 frame parser parity", () => {
     expect(cap.error).toEqual({ code: "FramePayloadLimitExceeded", path: "/payload", observed: limit + 1, limit });
   });
 
-  test("rejects eight named cap-plus-one vectors across decoded and validated proof modes", () => {
+  countedTest("rejects eight named cap-plus-one vectors across decoded and validated proof modes", () => {
     const directVectors = [
       ["manifest-member.artifact-manifest", 524_288],
       ["manifest-member.checkout-record-set", 262_144],
@@ -769,7 +781,7 @@ describe("materialized Bootstrap v2 frame parser parity", () => {
     expect(nestedResult.error).toMatchObject({ code: "EncodedInnerCapExceeded", path: "/payload", observed: 1_048_577, limit: 1_048_576 });
   });
 
-  test("rejects an artifact kind constrained by allOf", () => {
+  countedTest("rejects an artifact kind constrained by allOf", () => {
     expectArtifactError(artifactManifestAllOfViolationFrame(), "SchemaConstMismatch", "/payload");
   });
 });
@@ -824,7 +836,7 @@ function discriminatorMismatchFrame(): Uint8Array {
 }
 
 describe("admission signed-frame discriminator", () => {
-  test("a valid action recipe with a conflicting signed-frame record kind reaches the discriminator", () => {
+  countedTest("a valid action recipe with a conflicting signed-frame record kind reaches the discriminator", () => {
     expectArtifactError(discriminatorMismatchFrame(), "EncodedInnerDiscriminatorMismatch", "/payload");
   });
 });
@@ -886,7 +898,7 @@ function schemaKeywordVectors(): readonly SchemaKeywordVector[] {
 
 describe("Draft-07 keyword parity vectors", () => {
   for (const { keyword, frame, code } of schemaKeywordVectors()) {
-    test(`${keyword} rejects with its normalized error`, () => {
+    countedTest(`${keyword} rejects with its normalized error`, () => {
       expectArtifactError(frame, code, "/payload");
     });
   }
@@ -894,7 +906,7 @@ describe("Draft-07 keyword parity vectors", () => {
 
 interface SchemaCatalogForReferenceIntegrity {
   readonly schemaDefinitions: { readonly rows: readonly { readonly schemaId: string; readonly draft07Schema: unknown }[] };
-  readonly existingV1Bindings: { readonly rows: readonly { readonly schemaId: string; readonly repositoryPath: string }[] };
+  readonly existingV1Bindings: { readonly rows: readonly { readonly bindingId: string; readonly schemaId: string; readonly repositoryPath: string }[] };
 }
 
 function isObjectForReferenceIntegrity(value: unknown): value is Record<string, unknown> {
@@ -924,21 +936,39 @@ function assertResolvableLocalReferences(schemaId: string, root: unknown): void 
 
 describe("bound schema reference integrity", () => {
   const referenceCatalog = JSON.parse(readFileSync(parserCatalogPath, "utf8")) as SchemaCatalogForReferenceIntegrity;
+  const embeddedBySchemaId = new Map<string, (typeof CHAOS_AIMOCK_BOOTSTRAP_V2_EXISTING_V1_BINDINGS)[number]>(
+    CHAOS_AIMOCK_BOOTSTRAP_V2_EXISTING_V1_BINDINGS.map((binding) => [binding.schemaId, binding]),
+  );
   const roots = [
     ...referenceCatalog.schemaDefinitions.rows.map((row) => [row.schemaId, row.draft07Schema] as const),
-    ...referenceCatalog.existingV1Bindings.rows.map((row) => [row.schemaId, JSON.parse(readFileSync(resolve(materializedFrameRoot, row.repositoryPath), "utf8"))] as const),
+    ...referenceCatalog.existingV1Bindings.rows.map((row) => {
+      const embedded = embeddedBySchemaId.get(row.schemaId);
+      if (embedded === undefined) throw new Error(`missing embedded schema binding ${row.bindingId}`);
+      return [row.schemaId, JSON.parse(embedded.content)] as const;
+    }),
   ];
 
-  test("resolves every local reference in all 96 bound schema roots", () => {
+  countedTest("resolves every local reference in all 96 bound schema roots", () => {
     expect(roots).toHaveLength(96);
     for (const [schemaId, root] of roots) assertResolvableLocalReferences(schemaId, root);
+    expect(CHAOS_AIMOCK_BOOTSTRAP_V2_EXISTING_V1_BINDINGS).toHaveLength(18);
+    expect(new Set(CHAOS_AIMOCK_BOOTSTRAP_V2_EXISTING_V1_BINDINGS.map((binding) => binding.bindingId)).size).toBe(18);
+    for (const binding of CHAOS_AIMOCK_BOOTSTRAP_V2_EXISTING_V1_BINDINGS) {
+      expect(binding.content.length).toBeGreaterThan(0);
+      expect(Bun.CryptoHasher.hash("sha256", new TextEncoder().encode(binding.content), "hex")).toBe(binding.rawFileSha256);
+    }
   });
 
-  test("names an unresolved pointer as a schema-set defect", () => {
+  countedTest("names an unresolved pointer as a schema-set defect", () => {
     const root = JSON.parse(JSON.stringify(roots.find(([schemaId]) => schemaId === "chaos.aimock-volume-enrollment-head/v1")![1])) as Record<string, unknown>;
     const properties = root.properties as Record<string, Record<string, unknown>>;
     const arms = properties.authorityReceipt!.anyOf as Array<Record<string, unknown>>;
     arms[0]!.$ref = "#/$defs/MissingStoreAppendReceipt";
     expect(() => assertResolvableLocalReferences("chaos.aimock-volume-enrollment-head/v1", root)).toThrow("chaos.aimock-volume-enrollment-head/v1 contains unresolved $ref #/$defs/MissingStoreAppendReceipt");
   });
+});
+
+const EXPECTED_TEST_COUNT = 102;
+afterAll(() => {
+  expect(registeredTestCount).toBe(EXPECTED_TEST_COUNT);
 });
