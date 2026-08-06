@@ -10,6 +10,7 @@ import {
   type JsonObject,
   type JsonValue,
 } from "./aimock-bootstrap-v2-schema-catalog.js";
+import type { BootstrapV2ParityErrorCode } from "../src/chaos/aimock-bootstrap-v2-schema.js";
 
 const ROOT = resolve(import.meta.dir, "..");
 const TEXT_ENCODER = new TextEncoder();
@@ -162,7 +163,7 @@ export interface MaterializedFrame {
   readonly schemaId: string;
   readonly encoding: string;
   readonly framePath: string;
-  readonly frameBytes: Uint8Array;
+  readonly frameBytes: Uint8Array<ArrayBuffer>;
   readonly frameValue: JsonObject;
   readonly payloadValue: JsonValue;
   readonly payloadSchema: JsonObject;
@@ -173,10 +174,10 @@ export interface MaterializedFrame {
 export interface MaterializedAdverseFrame {
   readonly id: string;
   readonly mutation: string;
-  readonly expectedErrorCode: string;
+  readonly expectedErrorCode: BootstrapV2ParityErrorCode;
   readonly expectedErrorPath: string;
   readonly framePath: string;
-  readonly frameBytes: Uint8Array;
+  readonly frameBytes: Uint8Array<ArrayBuffer>;
 }
 
 export interface BootstrapV2FrameMaterialization {
@@ -226,7 +227,7 @@ function canonicalBytes(value: JsonValue): Uint8Array {
   return TEXT_ENCODER.encode(canonicalJson(value));
 }
 
-function prettyBytes(value: JsonValue): Uint8Array {
+function prettyBytes(value: JsonValue): Uint8Array<ArrayBuffer> {
   return TEXT_ENCODER.encode(`${JSON.stringify(value, null, 2)}\n`);
 }
 
@@ -677,7 +678,7 @@ export function serializeMaterializedBoundaryFrame(frameBytes: Uint8Array, paylo
   return prettyBytes(frame);
 }
 
-function frameWithPayload(inputs: MaterializerInputs, route: MaterializedFrame, payloadValue: JsonValue): Uint8Array {
+function frameWithPayload(inputs: MaterializerInputs, route: MaterializedFrame, payloadValue: JsonValue): Uint8Array<ArrayBuffer> {
   const payload = payloadBytes(payloadValue, route.encoding);
   const arm = matchingFrameArm(inputs.frameSchema, {
     dispatchKey: `${route.frameKind}|${route.schemaId}|${route.encoding}`,

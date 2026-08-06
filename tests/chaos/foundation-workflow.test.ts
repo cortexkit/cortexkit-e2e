@@ -121,6 +121,19 @@ test("pins every E2E sibling checkout to the reviewed source authority", () => {
     expect(inputs.ref, repository).toBe(byRepository.get(repository));
   }
 
+  // The root tsconfig spans src, tests and scripts and needs @cortexkit/subc-client,
+  // which the foundation job's isolated dependency set deliberately omits. So this is
+  // the only job that can run it, and a declared-but-unrun typecheck reads as coverage
+  // that was never established. Pinned here so removing the step fails loudly.
+  const rootTypecheck = steps.find((step) => step.name === "Typecheck the full source set");
+  expect(rootTypecheck).toMatchObject({
+    "working-directory": "cortexkit-e2e",
+    run: "bunx tsc --noEmit -p tsconfig.json",
+  });
+  expect(steps.findIndex((step) => step.name === "Typecheck the full source set")).toBeGreaterThan(
+    steps.findIndex((step) => step.name === "Install dependencies"),
+  );
+
   const magicContextBuild = steps.find((step) => step.name === "Build Magic Context module");
   expect(magicContextBuild).toMatchObject({
     "working-directory": "magic-context",

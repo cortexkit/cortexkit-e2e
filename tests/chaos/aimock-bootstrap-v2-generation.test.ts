@@ -461,13 +461,14 @@ function setRows(document: JsonObject, key: string, mode: "delete" | "insert", i
 function expectInventoryMutation(
   base: BootstrapV2ApprovedDocuments,
   schemaBytes: ReadonlyMap<string, Uint8Array>,
+  inputBytes: ReadonlyMap<string, Uint8Array>,
   mutate: (documents: BootstrapV2ApprovedDocuments, outputs: Map<string, Uint8Array>) => void,
   reason: RegExp,
 ): void {
   const documents = clone(base);
   const outputs = new Map(schemaBytes);
   mutate(documents, outputs);
-  expect(() => buildBootstrapV2CatalogModel(documents, outputs)).toThrow(reason);
+  expect(() => buildBootstrapV2CatalogModel(documents, outputs, inputBytes)).toThrow(reason);
 }
 
 interface ParsedRustSchemaTuple {
@@ -831,6 +832,9 @@ describe("Bootstrap-v2 closed generated catalog and registries", () => {
   test("independent design inventories reject every missing and extra category with a specific reason", async () => {
     const documents = await loadDocuments();
     const bytes = await actualSchemaBytes(documents);
+    const inputBytes = new Map(
+      await Promise.all(expectedGeneratorInputPaths(documents).map(async (path) => [path, await readBytes(path)] as const)),
+    );
     const cases: Array<{
       readonly label: string;
       readonly reason: RegExp;
@@ -877,7 +881,7 @@ describe("Bootstrap-v2 closed generated catalog and registries", () => {
     ];
     for (const entry of cases) {
       for (const mode of ["delete", "insert"] as const) {
-        expectInventoryMutation(documents, bytes, (candidate, outputs) => entry.mutate(candidate, outputs, mode), entry.reason);
+        expectInventoryMutation(documents, bytes, inputBytes, (candidate, outputs) => entry.mutate(candidate, outputs, mode), entry.reason);
       }
     }
   });

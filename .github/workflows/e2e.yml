@@ -184,6 +184,15 @@ jobs:
         working-directory: cortexkit-e2e
         run: bun install --frozen-lockfile
 
+      # The foundation job typechecks tsconfig.chaos-foundation.json, which covers a
+      # narrower file set against a deliberately isolated dependency list. The root
+      # config spans src, tests and scripts and needs @cortexkit/subc-client, so this
+      # job is the only one that can run it. Without it the root typecheck is declared
+      # in package.json and executed nowhere, which reads as coverage that does not exist.
+      - name: Typecheck the full source set
+        working-directory: cortexkit-e2e
+        run: bunx tsc --noEmit -p tsconfig.json
+
       # CKE2E_REQUIRE_BINS=1 turns a missing spine binary into a LOUD failure instead of a
       # clean skip — so a build-step misconfiguration can never silently green this gate
       # (mirrors the runner's require-subc gate). The *_BIN vars pin each
