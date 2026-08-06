@@ -99,7 +99,7 @@ jobs:
         with:
           repository: cortexkit/broca
           ref: 5595cb4916838f60d6d5aabf1320f71097c0e801
-          path: llm-runner
+          path: broca
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
@@ -131,7 +131,7 @@ jobs:
 
       # broca-run drives the M2 loop; broca-module-serve builds ck-broca and broca-session.
       - name: Build Broca binaries
-        working-directory: llm-runner
+        working-directory: broca
         run: cargo build --locked -p broca-run -p broca-module-serve --bins
 
       - name: Build Synapse binaries
@@ -194,9 +194,9 @@ jobs:
           CKE2E_REQUIRE_BINS: "1"
           SUBC_CORE_BIN: ${{ github.workspace }}/subconscious/target/debug/ck-subc
           CK_BIN: ${{ github.workspace }}/subconscious/target/debug/ck
-          BROCA_RUN_BIN: ${{ github.workspace }}/llm-runner/target/debug/broca-run
-          BROCA_MODULE_BIN: ${{ github.workspace }}/llm-runner/target/debug/ck-broca
-          BROCA_SESSION_BIN: ${{ github.workspace }}/llm-runner/target/debug/broca-session
+          BROCA_RUN_BIN: ${{ github.workspace }}/broca/target/debug/broca-run
+          BROCA_MODULE_BIN: ${{ github.workspace }}/broca/target/debug/ck-broca
+          BROCA_SESSION_BIN: ${{ github.workspace }}/broca/target/debug/broca-session
           MC_MODULE_BIN: ${{ github.workspace }}/magic-context/target/release/ck-mc
           SYNAPSE_BIN: ${{ github.workspace }}/synapse/target/release/ck-synapse
           SYNAPSE_LLAMA_WORKER_BIN: ${{ github.workspace }}/synapse/target/release/ck-synapse-worker-llama
@@ -214,8 +214,8 @@ jobs:
           CKE2E_CHAOS_SPECIMEN_DIR: ${{ env.CHAOS_SPECIMEN_DIR }}
           SUBC_CORE_BIN: ${{ github.workspace }}/subconscious/target/debug/ck-subc
           CK_BIN: ${{ github.workspace }}/subconscious/target/debug/ck
-          BROCA_MODULE_BIN: ${{ github.workspace }}/llm-runner/target/debug/ck-broca
-          BROCA_SESSION_BIN: ${{ github.workspace }}/llm-runner/target/debug/broca-session
+          BROCA_MODULE_BIN: ${{ github.workspace }}/broca/target/debug/ck-broca
+          BROCA_SESSION_BIN: ${{ github.workspace }}/broca/target/debug/broca-session
           AFT_BIN: ${{ github.workspace }}/cortexkit-e2e/aft-bin
         run: bun run test:chaos:ci
 

@@ -50,7 +50,7 @@ if (missing.length > 0 && requireBins) {
   throw new Error(
     `[ship-gate] REQUIRED binaries missing (CKE2E_REQUIRE_BINS/CI set, fail-loud not skip): ` +
       missing.map(([name, path]) => `${name} @ ${path}`).join(", ") +
-      `. Build the runner bins: (cd llm-runner && cargo build -p ${RUNNER.cargoPackage} --bins); ` +
+      `. Build the runner bins: (cd broca && cargo build -p ${RUNNER.cargoPackage} --bins); ` +
       `ck-subc: (cd subconscious && cargo build -p subc-core --bins).`,
   );
 }

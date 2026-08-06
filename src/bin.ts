@@ -17,7 +17,7 @@ const DEFAULT_AFT = join(homedir(), "Work/Projects/CortexKit/aft/target/debug/af
 const SUBCONSCIOUS_TARGET = join(homedir(), "Work/Projects/CortexKit/subconscious/target/debug");
 const DEFAULT_SUBC_CORE = join(SUBCONSCIOUS_TARGET, "ck-subc");
 const DEFAULT_CK = join(SUBCONSCIOUS_TARGET, "ck");
-const BROCA_TARGET = join(homedir(), "Work/Projects/CortexKit/llm-runner/target/debug");
+const BROCA_TARGET = join(homedir(), "Work/Projects/CortexKit/broca/target/debug");
 // The supervised Broca module and its management-surface clients all come from one target tree.
 const DEFAULT_BROCA_RUN = join(BROCA_TARGET, "broca-run");
 const DEFAULT_BROCA_MODULE = join(BROCA_TARGET, "ck-broca");
