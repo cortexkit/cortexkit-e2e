@@ -8,6 +8,7 @@ import { acquireReviewedAftRelease, loadReviewedAftReleasePin, type AftPlatform 
 import { validateAftReleasePin, type AftReleasePin } from "../../src/chaos/schema.js";
 
 const roots: string[] = [];
+const inFlight: Array<Promise<unknown>> = [];
 const TOKEN = "fixture-token";
 const API_BASE = "https://api.github.com/repos/cortexkit/aft";
 const originalFetch = globalThis.fetch;
@@ -134,8 +135,22 @@ function temporaryEntries(path: string): string[] {
   return readdirSync(path).filter((entry) => entry.startsWith(".aft-download-"));
 }
 
-afterEach(() => {
+/** Acquire, registered so teardown cannot delete the working tree beneath it. */
+function acquire(output: string, pin: AftReleasePin, token?: string): Promise<void> {
+  const task = acquireReviewedAftRelease(output, pin, token);
+  inFlight.push(task);
+  return task;
+}
+
+// Deleting a root while an acquisition is still in flight makes that acquisition
+// observe its own files vanishing, which it correctly reports as a file-identity
+// change. The resulting message names the identity check rather than the
+// teardown, so a test that merely ran long presents as a substitution attack.
+// Settling the in-flight operations first keeps the failure pointing at its real
+// cause. allSettled, because a rejection here belongs to the test that owns it.
+afterEach(async () => {
   globalThis.fetch = originalFetch;
+  await Promise.allSettled(inFlight.splice(0));
   for (const path of roots.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
@@ -167,7 +182,7 @@ test("authenticates exact metadata, redirects without credentials, and probes a 
   const oldEnvironment = new Map<string, string | undefined>(["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"].map((key) => [key, process.env[key]]));
   try {
     for (const key of oldEnvironment.keys()) process.env[key] = `hostile-${key}`;
-    await acquireReviewedAftRelease(output, fixtureData.pin, TOKEN);
+    await acquire(output, fixtureData.pin, TOKEN);
   } finally {
     for (const [key, value] of oldEnvironment) {
       if (value === undefined) delete process.env[key];
@@ -186,13 +201,13 @@ test("accepts an existing exact output idempotently but never replaces a wrong o
   const directory = root();
   const output = join(directory, "aft-bin");
   installFetcher(fetcherFor(fixtureData.pin, fixtureData.binary, fixtureData.checksum));
-  await acquireReviewedAftRelease(output, fixtureData.pin, TOKEN);
+  await acquire(output, fixtureData.pin, TOKEN);
   globalThis.fetch = (async () => { throw new Error("idempotent output should not fetch"); }) as unknown as typeof fetch;
-  await acquireReviewedAftRelease(output, fixtureData.pin, TOKEN);
+  await acquire(output, fixtureData.pin, TOKEN);
 
   const wrong = join(directory, "wrong");
   writeFileSync(wrong, "wrong", { mode: 0o700 });
-  await expect(acquireReviewedAftRelease(wrong, fixtureData.pin, TOKEN)).rejects.toThrow("size does not match");
+  await expect(acquire(wrong, fixtureData.pin, TOKEN)).rejects.toThrow("size does not match");
   expect(readFileSync(wrong, "utf8")).toBe("wrong");
 });
 
@@ -203,7 +218,7 @@ test("rejects hardlinked existing outputs before network access", async () => {
   writeFileSync(output, fixtureData.binary, { mode: 0o700 });
   linkSync(output, join(directory, "aft-bin-alias"));
   installFetcher(async () => { throw new Error("network must not run"); });
-  await expect(acquireReviewedAftRelease(output, fixtureData.pin, TOKEN)).rejects.toThrow("exactly one hard link");
+  await expect(acquire(output, fixtureData.pin, TOKEN)).rejects.toThrow("exactly one hard link");
   expect(lstatSync(output).nlink).toBe(2);
 });
 
@@ -215,7 +230,7 @@ test("rejects symlinked output parents before network access", async () => {
   mkdirSync(realParent);
   symlinkSync(realParent, linkParent);
   installFetcher(async () => { throw new Error("network must not run"); });
-  await expect(acquireReviewedAftRelease(join(linkParent, "aft-bin"), fixtureData.pin, TOKEN)).rejects.toThrow("symlink component");
+  await expect(acquire(join(linkParent, "aft-bin"), fixtureData.pin, TOKEN)).rejects.toThrow("symlink component");
 });
 
 test("rejects retargeted tags, release metadata, workflow runs, and assets", async () => {
@@ -229,7 +244,7 @@ test("rejects retargeted tags, release metadata, workflow runs, and assets", asy
   ];
   for (const [name, change, message] of cases) {
     installFetcher(fetcherFor(fixtureData.pin, fixtureData.binary, fixtureData.checksum, change));
-    await expect(acquireReviewedAftRelease(join(directory, name), fixtureData.pin, TOKEN)).rejects.toThrow(message);
+    await expect(acquire(join(directory, name), fixtureData.pin, TOKEN)).rejects.toThrow(message);
   }
 });
 
@@ -238,18 +253,18 @@ test("rejects wrong digests, checksum lines, size caps, and leaves no temporary 
   const directory = root();
   const wrongDigest = Buffer.alloc(fixtureData.binary.byteLength, "x");
   installFetcher(fetcherFor(fixtureData.pin, wrongDigest, fixtureData.checksum));
-  await expect(acquireReviewedAftRelease(join(directory, "digest"), fixtureData.pin, TOKEN)).rejects.toThrow("binary asset hash or size");
+  await expect(acquire(join(directory, "digest"), fixtureData.pin, TOKEN)).rejects.toThrow("binary asset hash or size");
   const wrongChecksum = Buffer.from(`${"0".repeat(64)}  ${fixtureData.asset.name}\n`);
   const linePin = structuredClone(fixtureData.pin);
   const checksumAsset = linePin.assets.find((asset) => asset.name === "checksums.sha256")!;
   checksumAsset.size = wrongChecksum.byteLength;
   checksumAsset.sha256 = sha256(wrongChecksum);
   installFetcher(fetcherFor(linePin, fixtureData.binary, wrongChecksum));
-  await expect(acquireReviewedAftRelease(join(directory, "checksum"), linePin, TOKEN)).rejects.toThrow("checksum line");
+  await expect(acquire(join(directory, "checksum"), linePin, TOKEN)).rejects.toThrow("checksum line");
   const smallPin = structuredClone(fixtureData.pin);
   smallPin.limits.maxBinaryBytes = 1;
   installFetcher(fetcherFor(smallPin, fixtureData.binary, fixtureData.checksum));
-  await expect(acquireReviewedAftRelease(join(directory, "oversized"), smallPin, TOKEN)).rejects.toThrow("binary asset response exceeds");
+  await expect(acquire(join(directory, "oversized"), smallPin, TOKEN)).rejects.toThrow("binary asset response exceeds");
   expect(temporaryEntries(directory)).toEqual([]);
 });
 
@@ -259,12 +274,12 @@ test("cancels redirect bodies and enforces exact origin and redirect limits", as
   const cancelled = { value: false };
   const outside = fetcherFor(fixtureData.pin, fixtureData.binary, fixtureData.checksum, (url, init) => url.endsWith(String(fixtureData.asset.id)) && new Headers(init.headers).get("accept") === "application/octet-stream" ? new Response(stream(Buffer.alloc(0), false, () => { cancelled.value = true; }), { status: 302, headers: { location: "https://evil.example.invalid/aft" } }) : undefined);
   installFetcher(outside);
-  await expect(acquireReviewedAftRelease(join(directory, "outside"), fixtureData.pin, TOKEN)).rejects.toThrow("unapproved origin");
+  await expect(acquire(join(directory, "outside"), fixtureData.pin, TOKEN)).rejects.toThrow("unapproved origin");
   expect(cancelled.value).toBe(true);
   const limited = structuredClone(fixtureData.pin);
   limited.limits.maxRedirects = 0;
   installFetcher(fetcherFor(limited, fixtureData.binary, fixtureData.checksum));
-  await expect(acquireReviewedAftRelease(join(directory, "limited"), limited, TOKEN)).rejects.toThrow("redirect limit");
+  await expect(acquire(join(directory, "limited"), limited, TOKEN)).rejects.toThrow("redirect limit");
 });
 
 test("detects source substitution during the real probe and a raced output target", async () => {
@@ -272,7 +287,7 @@ test("detects source substitution during the real probe and a raced output targe
   const changing = Buffer.from("#!/bin/sh\nprintf 'aft 0.47.0\\n'\nprintf changed > \"$0\"\n");
   const changingFixture = fixture(changing);
   installFetcher(fetcherFor(changingFixture.pin, changingFixture.binary, changingFixture.checksum));
-  await expect(acquireReviewedAftRelease(join(directory, "changed"), changingFixture.pin, TOKEN)).rejects.toThrow("identity changed");
+  await expect(acquire(join(directory, "changed"), changingFixture.pin, TOKEN)).rejects.toThrow("identity changed");
 
   const raced = fixture();
   const output = join(directory, "raced");
@@ -280,7 +295,7 @@ test("detects source substitution during the real probe and a raced output targe
     if (url.endsWith(String(raced.asset.id))) writeFileSync(output, "raced wrong", { mode: 0o700 });
     return undefined;
   }));
-  await expect(acquireReviewedAftRelease(output, raced.pin, TOKEN)).rejects.toThrow();
+  await expect(acquire(output, raced.pin, TOKEN)).rejects.toThrow();
   expect(readFileSync(output, "utf8")).toBe("raced wrong");
 });
 
@@ -292,7 +307,7 @@ test("rejects a symlink output itself and cleans failed publications", async () 
   writeFileSync(target, "wrong", { mode: 0o700 });
   symlinkSync(target, output);
   installFetcher(fetcherFor(fixtureData.pin, fixtureData.binary, fixtureData.checksum));
-  await expect(acquireReviewedAftRelease(output, fixtureData.pin, TOKEN)).rejects.toThrow("symlink");
+  await expect(acquire(output, fixtureData.pin, TOKEN)).rejects.toThrow("symlink");
   expect(readFileSync(target, "utf8")).toBe("wrong");
   expect(temporaryEntries(directory)).toEqual([]);
 });
