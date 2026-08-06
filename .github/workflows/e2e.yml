@@ -191,7 +191,7 @@ jobs:
       # in package.json and executed nowhere, which reads as coverage that does not exist.
       - name: Typecheck the full source set
         working-directory: cortexkit-e2e
-        run: bunx tsc --noEmit -p tsconfig.json
+        run: node_modules/.bin/tsc --noEmit -p tsconfig.json
 
       # CKE2E_REQUIRE_BINS=1 turns a missing spine binary into a LOUD failure instead of a
       # clean skip — so a build-step misconfiguration can never silently green this gate

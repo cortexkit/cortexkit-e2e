@@ -128,7 +128,7 @@ test("pins every E2E sibling checkout to the reviewed source authority", () => {
   const rootTypecheck = steps.find((step) => step.name === "Typecheck the full source set");
   expect(rootTypecheck).toMatchObject({
     "working-directory": "cortexkit-e2e",
-    run: "bunx tsc --noEmit -p tsconfig.json",
+    run: "node_modules/.bin/tsc --noEmit -p tsconfig.json",
   });
   expect(steps.findIndex((step) => step.name === "Typecheck the full source set")).toBeGreaterThan(
     steps.findIndex((step) => step.name === "Install dependencies"),
