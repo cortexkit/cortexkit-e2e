@@ -801,6 +801,12 @@ describe("Bootstrap-v2 closed generated catalog and registries", () => {
     }
   });
 
+  // The compile is fast (67-297ms warm locally), but this spawns `rustc`, and on a
+  // fresh CI image rustup resolves the pinned toolchain on first use. That fetch
+  // happens inside the test's budget and has overrun Bun's 5s default, failing
+  // under this test's name rather than the toolchain sync that actually took the
+  // time. 30s matches the budget the frame-materializer tests already use for
+  // spawned work: headroom for the fetch, not for the compile.
   test("generated Rust registry compiles independently without lib.rs wiring", async () => {
     const temporaryRoot = await mkdtemp(join(tmpdir(), "bootstrap-v2-rust-registry-"));
     try {
@@ -827,7 +833,7 @@ describe("Bootstrap-v2 closed generated catalog and registries", () => {
     } finally {
       await rm(temporaryRoot, { recursive: true, force: true });
     }
-  });
+  }, { timeout: 30_000 });
 
   test("independent design inventories reject every missing and extra category with a specific reason", async () => {
     const documents = await loadDocuments();
