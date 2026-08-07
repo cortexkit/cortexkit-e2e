@@ -18,11 +18,11 @@
 // (first-fold, mint guard, kill→recover) live in the component repos and the
 // local full-stack gate; this spine proves the shipped binaries interoperate.
 //
-// SIBLING REQUIREMENT: mc-module builds from the magic-context sibling
-// checkout's `subc-migration` branch, which is LOCAL-ONLY until its push is
-// cleared. In CI this suite therefore skips LOUDLY (never silently green);
-// flip CKE2E_REQUIRE_TRANSFORM=1 once the branch is public and CI checks out
-// magic-context as a fifth sibling.
+// SIBLING REQUIREMENT: this suite needs the ck-mc binary from the
+// magic-context sibling repository. CI checks that sibling out and builds it
+// before the suite runs, so a missing binary there means the build failed and
+// must fail loudly through the shared CKE2E_REQUIRE_BINS gate. Locally, where
+// not every sibling is built, it skips with a warning naming the command.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
@@ -32,7 +32,8 @@ import { join } from "node:path";
 
 import { Rig, subcCoreBin } from "../src/rig.js";
 import { startMultiTurnReadMock, type ModuleMockHandle } from "../src/aimock-module.js";
-import { aftBin, binExists, brocaContract } from "../src/bin.js";
+import { aftBin, brocaContract } from "../src/bin.js";
+import { requiredBinsAvailable } from './helpers/required-bins.js';
 import { settleCleanup } from './helpers/cleanup.js';
 
 const MC_MODULE =
@@ -54,26 +55,12 @@ const REQUIRED_BINS: Array<[string, string]> = [
   [RUNNER.sessionBinaryName, RUNNER_SESSION],
   ["ck-subc", SUBC_CORE],
 ];
-const missing = REQUIRED_BINS.filter(([, path]) => !binExists(path));
-// CKE2E_REQUIRE_TRANSFORM is this suite's own anti-masking gate, DELIBERATELY
-// separate from CKE2E_REQUIRE_BINS: the mc-module sibling is not in CI yet, so
-// the main job must require the core bins while this suite skips loudly.
-const requireTransform = !!process.env.CKE2E_REQUIRE_TRANSFORM;
-if (missing.length > 0 && requireTransform) {
-  throw new Error(
-    `[transform-spine] REQUIRED binaries missing (CKE2E_REQUIRE_TRANSFORM set): ` +
-      missing.map(([name, path]) => `${name} @ ${path}`).join(", ") +
-      `. Build ck-mc: (cd magic-context && cargo build --release -p mc-module --bin ck-mc).`,
-  );
-}
-const available = missing.length === 0;
-if (!available) {
-  // eslint-disable-next-line no-console
-  console.warn(
-    `[transform-spine] SKIPPING (missing: ${missing.map(([n]) => n).join(", ")}). ` +
-      `This is the loud marker — the transform spine was NOT proven in this run.`,
-  );
-}
+const available = requiredBinsAvailable(
+  "transform-spine",
+  REQUIRED_BINS,
+  "Build ck-mc: (cd magic-context && cargo build --release -p mc-module --bin ck-mc).",
+);
+
 
 interface JsonEvent {
   event: string;

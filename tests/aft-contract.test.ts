@@ -18,15 +18,16 @@ import { SubcClient, type RouteHandle } from "@cortexkit/subc-client";
 
 import { Rig } from "../src/rig.js";
 import { routeOpenWithRetry } from "../src/route.js";
-import { aftBin, binExists } from "../src/bin.js";
+import { aftBin } from "../src/bin.js";
 import { settleCleanup } from './helpers/cleanup.js';
+import { requiredBinsAvailable } from './helpers/required-bins.js';
 
 const AFT_BIN = aftBin();
-const available = binExists(AFT_BIN);
-if (!available) {
-  // eslint-disable-next-line no-console
-  console.warn(`[aft-contract] skipping: ${AFT_BIN} not built (cargo build --bin aft)`);
-}
+const available = requiredBinsAvailable(
+  "aft-contract",
+  [["aft", AFT_BIN]],
+  "Build it: (cd aft && cargo build --bin aft).",
+);
 
 const ROUTE_API_METHODS = ["request", "subscribe", "closeRoute", "closeManagedRoute"] as const satisfies readonly (keyof SubcClient)[];
 const ROUTE_HANDLE_TYPE_ASSERTIONS: readonly [

@@ -24,17 +24,18 @@ import { join } from "node:path";
 
 import { Rig } from "../src/rig.js";
 import { startReadToolMock, type AimockHandle } from "../src/aimock-server.js";
-import { aftBin, binExists, brocaContract } from "../src/bin.js";
+import { aftBin, brocaContract } from "../src/bin.js";
 import { settleCleanup } from './helpers/cleanup.js';
+import { requiredBinsAvailable } from './helpers/required-bins.js';
 
 const AFT_BIN = aftBin();
 const RUNNER = brocaContract();
 const RUNNER_BIN = RUNNER.runBin;
-const available = binExists(AFT_BIN) && binExists(RUNNER_BIN);
-if (!available) {
-  // eslint-disable-next-line no-console
-  console.warn(`[m2] skipping: need aft (${existsSync(AFT_BIN)}) + Broca run binary (${existsSync(RUNNER_BIN)}) built`);
-}
+const available = requiredBinsAvailable(
+  "m2",
+  [["aft", AFT_BIN], [RUNNER.runBinaryName, RUNNER_BIN]],
+  "Build them: (cd aft && cargo build --bin aft) and (cd broca && cargo build -p broca-run --bins).",
+);
 
 interface JsonEvent {
   event: string;

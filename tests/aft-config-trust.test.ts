@@ -24,15 +24,16 @@ import { SubcClient } from "@cortexkit/subc-client";
 
 import { Rig } from "../src/rig.js";
 import { routeOpenWithRetry } from "../src/route.js";
-import { aftBin, binExists } from "../src/bin.js";
+import { aftBin } from "../src/bin.js";
 import { settleCleanup } from './helpers/cleanup.js';
+import { requiredBinsAvailable } from './helpers/required-bins.js';
 
 const AFT_BIN = aftBin();
-const available = binExists(AFT_BIN);
-if (!available) {
-  // eslint-disable-next-line no-console
-  console.warn(`[aft-config-trust] skipping: ${AFT_BIN} not built`);
-}
+const available = requiredBinsAvailable(
+  "aft-config-trust",
+  [["aft", AFT_BIN]],
+  "Build it: (cd aft && cargo build --bin aft).",
+);
 
 const PRIVATE_MARKER = "PRIVATE-CONFIG-MARKER";
 const PRIVILEGED = JSON.stringify({ url_fetch_allow_private: true });
