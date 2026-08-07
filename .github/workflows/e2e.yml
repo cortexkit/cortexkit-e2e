@@ -60,9 +60,11 @@ jobs:
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$CHAOS_SPECIMEN_DIR/workflow-started.json"
 
       # The harness builds binaries from sibling checkouts and acquires the reviewed AFT release.
-      # subconscious, Broca, and Synapse are private, so the default GITHUB_TOKEN cannot read them.
-      # Mint a short-lived token from the org-installed cortexkit-ci GitHub App (Contents: read).
-      # Public siblings and the AFT release stay outside this installation scope.
+      # subconscious, Broca, Synapse and subc-federation are private, so the default GITHUB_TOKEN
+      # cannot read them. Mint a short-lived token from the org-installed cortexkit-ci GitHub App
+      # (Contents: read). Public siblings and the AFT release stay outside this installation scope.
+      # The list below is the token's whole scope: a repository missing from it fails the checkout
+      # with "repository not found", which is indistinguishable from the repository not existing.
       - name: Mint cross-repo read token
         id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
@@ -72,7 +74,7 @@ jobs:
           client-id: ${{ vars.CK_CI_APP_CLIENT_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
           owner: cortexkit
-          repositories: subconscious,broca,synapse
+          repositories: subconscious,broca,synapse,subc-federation
 
       # The sibling repos are checked out at the workspace root because the cargo
       # path-deps resolve that way: Broca's subc path-deps ../../../subconscious
