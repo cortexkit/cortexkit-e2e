@@ -82,6 +82,15 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' || steps.platform-change.outputs.changed == 'true' }}
         run: bun scripts/verify-k3s-binary.ts --network --output /tmp/k3s-verified
 
+      # The permanent half of the bootstrap-v2 contract-foundation verifier: the
+      # shipped parser's public API matches the pinned ABI, it has no unreachable
+      # code, and it performs no I/O at runtime. Nothing else in the repository
+      # checks any of that. The campaign half is deliberately not run here -- it
+      # judges a finished project against commits frozen at its close, so it
+      # reports every commit since as a violation.
+      - name: Verify bootstrap-v2 runtime invariants
+        run: bun run chaos:verify-bootstrap-v2-invariants
+
       - name: Verify locked Rust dependency graph
         run: cargo metadata --locked --format-version 1 > /dev/null
 

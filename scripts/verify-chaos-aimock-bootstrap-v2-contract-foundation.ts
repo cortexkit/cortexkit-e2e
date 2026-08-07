@@ -5,6 +5,28 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
 
+// Two modes, because the seven rules are not all the same kind of thing.
+//
+// "campaign" runs all seven and answers a question about a FINISHED project:
+// did the bootstrap-v2 contract-foundation campaign stay inside its declared
+// scope? Rules 1, 2 and the lib.rs arm of rule 3 all compare the working tree
+// against commits frozen when that campaign closed, so they report every commit
+// made since as a violation. That is correct for their question and useless as a
+// standing gate.
+//
+// "invariants" runs the subset that is permanently true of the shipped parser:
+// its public API matches the pinned ABI, it has no unreachable code, it performs
+// no I/O at runtime, the generators write only where they declare, and the
+// capability rules are AST-based rather than text searches. Nothing else in the
+// repository checks any of these, so this mode is what CI gates on.
+//
+// Rules 2 and 3-lib.rs look permanent because they pass today. They pass because
+// nothing has touched Cargo.lock or the crate manifest since the campaign base
+// (0 of the 64 commits since; 1 touched lib.rs), not because they hold in
+// general -- appending a comment to Cargo.lock or adding an unrelated public
+// function to lib.rs makes both fire.
+type Mode = "campaign" | "invariants";
+
 const SOURCE_BASELINE = "3cd333305918da3cffb5def7e10ea9756b589f72";
 const CAMPAIGN_START = "f6b05ea135e3c3c2cecf6fd23c2ea74cf7419ab9";
 const VERIFIER_PATH = "scripts/verify-chaos-aimock-bootstrap-v2-contract-foundation.ts";
@@ -574,7 +596,7 @@ function derivedParityAbi(root: string): Readonly<{ typescript: ReadonlySet<stri
   return { typescript, rust };
 }
 
-function checkExports(root: string, tsAnalysis: TsAnalysis, rustAnalysis: RustAnalysis, currentLib: RustAnalysis, baselineLib: RustAnalysis): readonly Failure[] {
+function checkExports(root: string, tsAnalysis: TsAnalysis, rustAnalysis: RustAnalysis, currentLib: RustAnalysis, baselineLib: RustAnalysis, mode: Mode): readonly Failure[] {
   const abiPath = "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json";
   let allowlists: Readonly<{ typescript: ReadonlySet<string>; rust: ReadonlySet<string> }>;
   try {
@@ -596,12 +618,17 @@ function checkExports(root: string, tsAnalysis: TsAnalysis, rustAnalysis: RustAn
   for (const item of allowlists.rust) {
     if (!rustAnalysis.publicItems.includes(item)) failures.push(failure(3, RUST_RUNTIME_PATH, item, "required normative parity ABI item is absent"));
   }
-  const addedLibItems = currentLib.publicItems.filter((item) => !baselineLib.publicItems.includes(item));
-  for (const item of addedLibItems) {
-    if (item !== "mod:aimock_bootstrap_v2") failures.push(failure(3, RUST_LIB_PATH, item, "lib.rs exposes an unapproved public item"));
+  // Campaign-scoped arm: any public item lib.rs gained since the campaign base,
+  // regardless of what it is for. Excluded from invariants mode because an
+  // unrelated future export is legitimate and would fail this comparison.
+  if (mode === "campaign") {
+    const addedLibItems = currentLib.publicItems.filter((item) => !baselineLib.publicItems.includes(item));
+    for (const item of addedLibItems) {
+      if (item !== "mod:aimock_bootstrap_v2") failures.push(failure(3, RUST_LIB_PATH, item, "lib.rs exposes an unapproved public item"));
+    }
+    const addedPublicUses = currentLib.publicUses.filter((item) => !baselineLib.publicUses.includes(item));
+    for (const item of addedPublicUses) failures.push(failure(3, RUST_LIB_PATH, item, "lib.rs adds a public re-export"));
   }
-  const addedPublicUses = currentLib.publicUses.filter((item) => !baselineLib.publicUses.includes(item));
-  for (const item of addedPublicUses) failures.push(failure(3, RUST_LIB_PATH, item, "lib.rs adds a public re-export"));
   for (const statement of tsAnalysis.sourceFile.statements) {
     if (!ts.isImportDeclaration(statement)) continue;
     const module = ts.isStringLiteral(statement.moduleSpecifier) ? statement.moduleSpecifier.text : undefined;
@@ -899,6 +926,14 @@ function expressionUsesTemporaryPath(expression: ts.Expression): boolean {
 
 function checkMutationScope(root: string): readonly Failure[] {
   const failures: Failure[] = [];
+  // R6 resolves write calls through the type checker and only counts one whose
+  // symbol declaration lives in @types/node (staticWriteCalls). Those types are
+  // resolved from the PROCESS WORKING DIRECTORY, not from --root, so running this
+  // from a directory without node_modules yields zero writes everywhere and the
+  // rule passes having inspected nothing. Measured with one variable changed:
+  // same tree, same --root, cwd with node_modules PASSes a deliberate violation,
+  // cwd without it reports the control below.
+  let observedWrites = 0;
   const entrypoints = [
     "scripts/verify-chaos-aimock-bootstrap-v2-normative-inputs.ts",
     "scripts/generate-chaos-aimock-bootstrap-v2-schemas.ts",
@@ -926,6 +961,7 @@ function checkMutationScope(root: string): readonly Failure[] {
       continue;
     }
     const writes = staticWriteCalls(checked, program.getTypeChecker());
+    observedWrites += writes.length;
     for (const write of writes) {
       const argument = write.node.arguments[0];
       if (!argument) {
@@ -936,6 +972,13 @@ function checkMutationScope(root: string): readonly Failure[] {
         failures.push(failure(6, path, write.name, "verifier may write only to a disposable temporary path"));
       }
     }
+  }
+  // Positive control: these entrypoints are generators, so at least one resolved
+  // write must exist. Zero across all of them means resolution failed rather than
+  // the code being clean -- the one outcome this rule cannot distinguish on its
+  // own, and the one that silently turns it into a no-op.
+  if (observedWrites === 0) {
+    failures.push(failure(6, VERIFIER_PATH, "write detection", "no resolved filesystem write found in any generator entrypoint, so the rule inspected nothing -- run from a directory where @types/node resolves"));
   }
   return failures;
 }
@@ -973,30 +1016,52 @@ function snapshot(root: string): string {
   return `${head}\n${tree}\n${status}`;
 }
 
-function report(failures: readonly Failure[]): void {
+function report(failures: readonly Failure[], mode: Mode): void {
+  // Name the rules actually evaluated. "PASS (rules 1-7)" from a run that
+  // skipped three of them is the shape this whole split exists to avoid.
+  const scope = mode === "campaign" ? "rules 1-7 checked" : "rules 3-7 checked; 1, 2 and the lib.rs arm of 3 are campaign-scoped";
   if (failures.length === 0) {
-    console.log("campaign scope verifier: PASS (rules 1-7 checked)");
+    console.log(`bootstrap-v2 contract foundation (${mode}): PASS (${scope})`);
     return;
   }
   for (const item of failures) console.error(`R${item.rule} ${item.path}: ${item.item} — ${item.detail}`);
-  console.error(`campaign scope verifier: FAIL (${failures.length} finding${failures.length === 1 ? "" : "s"})`);
+  console.error(`bootstrap-v2 contract foundation (${mode}): FAIL (${failures.length} finding${failures.length === 1 ? "" : "s"}, ${scope})`);
+}
+
+function modeFromArguments(): Mode {
+  const flag = process.argv.indexOf("--mode");
+  if (flag < 0) return "campaign";
+  const value = process.argv[flag + 1];
+  if (value !== "campaign" && value !== "invariants") throw new Error("--mode requires 'campaign' or 'invariants'");
+  return value;
 }
 
 async function main(): Promise<void> {
   const root = rootFromArguments();
+  const mode = modeFromArguments();
   const before = snapshot(root);
   const failures: Failure[] = [];
-  if (before.split("\n").slice(2).join("\n") !== "") failures.push(failure(6, ".", "pre-run worktree mutation", "verifier requires a clean C snapshot before it can prove non-mutation"));
-  let candidate = "";
-  try {
-    candidate = command(root, ["rev-parse", "HEAD"]).trim();
-  } catch (error) {
-    failures.push(failure(1, ".", "candidate commit", error instanceof Error ? error.message : String(error)));
+  // Campaign mode additionally requires a clean tree up front, because its
+  // question is about a specific candidate commit and a dirty tree means the
+  // thing being judged is not the thing on disk. Invariants mode does not need
+  // it: the non-mutation proof is the before/after comparison below, which holds
+  // whatever the starting state, and demanding a clean tree would make the rule
+  // unrunnable on work in progress -- which is how a check stops being run.
+  if (mode === "campaign" && before.split("\n").slice(2).join("\n") !== "") {
+    failures.push(failure(6, ".", "pre-run worktree mutation", "verifier requires a clean C snapshot before it can prove non-mutation"));
   }
-  if (candidate) failures.push(...checkInventory(root, candidate), ...checkCargo(root, candidate));
+  if (mode === "campaign") {
+    let candidate = "";
+    try {
+      candidate = command(root, ["rev-parse", "HEAD"]).trim();
+    } catch (error) {
+      failures.push(failure(1, ".", "candidate commit", error instanceof Error ? error.message : String(error)));
+    }
+    if (candidate) failures.push(...checkInventory(root, candidate), ...checkCargo(root, candidate));
+  }
   try {
     const analysis = checkReachabilityAndEffects(root);
-    failures.push(...checkExports(root, analysis.tsAnalysis, analysis.rustAnalysis, analysis.currentLib, analysis.baselineLib), ...analysis.failures);
+    failures.push(...checkExports(root, analysis.tsAnalysis, analysis.rustAnalysis, analysis.currentLib, analysis.baselineLib, mode), ...analysis.failures);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     failures.push(failure(3, TS_RUNTIME_PATH, "AST analysis", detail), failure(4, RUST_RUNTIME_PATH, "AST analysis", detail), failure(5, TS_RUNTIME_PATH, "AST analysis", detail));
@@ -1004,7 +1069,7 @@ async function main(): Promise<void> {
   failures.push(...checkMutationScope(root), ...checkAstImplementation(root));
   const after = snapshot(root);
   if (after !== before) failures.push(failure(6, ".", "repository snapshot changed", "verifier or a child process mutated C during verification"));
-  report(failures);
+  report(failures, mode);
   if (failures.length > 0) process.exitCode = 1;
 }
 

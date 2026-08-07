@@ -43,6 +43,24 @@ function git(root: string, ...args: string[]) {
 // job spells the same commands out as its own steps. So the workflow needs its own
 // assertion, or the two can drift and the pinned script becomes a claim about
 // something nobody executes.
+// The invariants verifier is only a gate if a job runs it. This is the same
+// class the verifier itself was in until now -- present, correct, and invoked by
+// nothing -- so pin the step rather than trusting that it stays wired.
+test("the foundation job gates the bootstrap-v2 runtime invariants", () => {
+  const foundation = workflow(".github/workflows/chaos-foundation.yml");
+  const validation = record(record(foundation.jobs, "foundation jobs").validation, "validation job");
+  const steps = validation.steps as Array<Record<string, unknown>>;
+  const invariants = steps.find((step) => step.name === "Verify bootstrap-v2 runtime invariants");
+  expect(invariants).toMatchObject({ run: "bun run chaos:verify-bootstrap-v2-invariants" });
+  // --mode invariants specifically: the campaign mode fails by design on any
+  // commit made since the campaign closed, so wiring the wrong one turns this
+  // job permanently red and the first fix would be to remove it again.
+  const scripts = record(JSON.parse(readFileSync("package.json", "utf8")) as Record<string, unknown>, "package.json").scripts;
+  expect(record(scripts, "scripts")["chaos:verify-bootstrap-v2-invariants"]).toBe(
+    "bun scripts/verify-chaos-aimock-bootstrap-v2-contract-foundation.ts --mode invariants",
+  );
+});
+
 test("the foundation job runs cargo test over every test population", () => {
   const foundation = workflow(".github/workflows/chaos-foundation.yml");
   const validation = record(record(foundation.jobs, "foundation jobs").validation, "validation job");

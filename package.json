@@ -14,6 +14,7 @@
     "chaos:generate-aimock-v3-schemas": "bun scripts/generate-chaos-aimock-v3-schemas.ts",
     "chaos:generate-aimock-v3-corpus": "cargo run --quiet --locked -p chaos-wire --features aimock-v3-corpus --bin generate_aimock_v3_fixture",
     "chaos:verify-manifest": "bun scripts/verify-chaos-manifest.ts",
+    "chaos:verify-bootstrap-v2-invariants": "bun scripts/verify-chaos-aimock-bootstrap-v2-contract-foundation.ts --mode invariants",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
