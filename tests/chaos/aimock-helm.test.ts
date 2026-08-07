@@ -86,8 +86,18 @@ function valueAt(values: Values, expression: string): JsonValue {
   return current;
 }
 
+// Renders the narrow subset of Helm templating this chart uses, so the manifests can be
+// asserted without a helm binary. Anything outside that subset throws rather than being
+// approximated: a renderer that quietly disagrees with helm would prove only that the
+// chart matches this reimplementation. Whitespace-chomping markers are part of that
+// contract — helm's {{- removes the preceding whitespace, this renderer does not, and the
+// two produce different YAML structure, so a chomped expression is refused rather than
+// mis-rendered. The chart uses none today; this keeps that true.
 function renderSupportedTemplateSubset(source: string, values: Values): string {
-  return source.replace(/{{-?\s*([\s\S]*?)\s*-?}}/g, (_whole: string, rawExpression: string) => {
+  return source.replace(/{{(-?)\s*([\s\S]*?)\s*(-?)}}/g, (_whole: string, leftChomp: string, rawExpression: string, rightChomp: string) => {
+    if (leftChomp === "-" || rightChomp === "-") {
+      throw new Error(`whitespace chomping is not supported by this renderer: {{${leftChomp} ${rawExpression} ${rightChomp}}}`);
+    }
     const expression = rawExpression.trim();
     const required = expression.match(/^required\s+"([^"]+)"\s+(\.[A-Za-z0-9_.]+)$/);
     if (required) {

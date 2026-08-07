@@ -6,10 +6,15 @@ const chart = resolve(import.meta.dir, "../charts/chaos-aimock");
 const valuesFile = process.env.AIMOCK_HELM_VALUES;
 const helm = spawnSync("helm", ["version", "--short"], { encoding: "utf8" });
 
+// A missing helm used to exit 0 with a message. That is the worst shape a validator can
+// take: wired into a pipeline on a machine without helm, it would report success having
+// rendered nothing, and the green result would be indistinguishable from a real one. An
+// absent tool means this check could not run, which is a failure to validate rather than a
+// validation that passed, so it exits non-zero and says what to install.
 const errorCode = helm.error && "code" in helm.error ? helm.error.code : undefined;
 if (errorCode === "ENOENT") {
-  console.log("helm unavailable; skipped Helm lint/template validation");
-  process.exit(0);
+  console.error("helm is not installed, so the chart was never linted or rendered; install helm to run this check");
+  process.exit(3);
 }
 if (helm.status !== 0) {
   console.error(helm.stderr || "helm version failed");
