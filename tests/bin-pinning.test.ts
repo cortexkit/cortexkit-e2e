@@ -3,7 +3,7 @@ import { chmodSync, linkSync, lstatSync, mkdtempSync, readFileSync, rmSync, writ
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
-import { aftBin, brocaContract, ckBin, subcCoreBin, synapseBin, synapseLlamaWorkerBin } from "../src/bin.js";
+import { aftBin, brocaContract, callosumBin, ckBin, subcCoreBin, synapseBin, synapseLlamaWorkerBin } from "../src/bin.js";
 
 const roots: string[] = [];
 const overrides = [
@@ -15,6 +15,7 @@ const overrides = [
   "BROCA_SESSION_BIN",
   "SYNAPSE_BIN",
   "SYNAPSE_LLAMA_WORKER_BIN",
+  "CALLOSUM_BIN",
 ] as const;
 const originalEnvironment = new Map(overrides.map((name) => [name, process.env[name]]));
 
@@ -48,6 +49,9 @@ test("environment-selected binaries are snapshotted to stable single-link paths"
     brocaSession: hardlinkedExecutable(root, "broca-session"),
     synapse: hardlinkedExecutable(root, "ck-synapse"),
     llama: hardlinkedExecutable(root, "ck-synapse-worker-llama"),
+    // Named for the crate's [[bin]], not the deployed binary: the module is
+    // callosum, the artifact cargo produces is still fed-module.
+    callosum: hardlinkedExecutable(root, "fed-module"),
   };
   process.env.SUBC_CORE_BIN = sources.subc;
   process.env.CK_BIN = sources.ck;
@@ -57,6 +61,7 @@ test("environment-selected binaries are snapshotted to stable single-link paths"
   process.env.BROCA_SESSION_BIN = sources.brocaSession;
   process.env.SYNAPSE_BIN = sources.synapse;
   process.env.SYNAPSE_LLAMA_WORKER_BIN = sources.llama;
+  process.env.CALLOSUM_BIN = sources.callosum;
 
   const broca = brocaContract();
   const resolved = [
@@ -68,6 +73,7 @@ test("environment-selected binaries are snapshotted to stable single-link paths"
     [broca.sessionBin, sources.brocaSession, "broca-session"],
     [synapseBin(), sources.synapse, "ck-synapse"],
     [synapseLlamaWorkerBin(), sources.llama, "ck-synapse-worker-llama"],
+    [callosumBin(), sources.callosum, "fed-module"],
   ] as const;
 
   for (const [snapshot, source, expectedName] of resolved) {

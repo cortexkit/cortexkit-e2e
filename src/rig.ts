@@ -31,6 +31,24 @@ export interface ModuleSpec {
   args?: string[];
   /** Env injected into the spawned module process. */
   env?: Record<string, string>;
+  /**
+   * Mark the module reserved, as production does for security-boundary modules.
+   * The daemon then admits a HELLO claiming this id only from the process it
+   * spawned, proven by the launch nonce it injected; any other connection
+   * claiming the id is refused with `reserved_module` before registration.
+   * Default false, which is the daemon's behaviour for an unreserved id: ANY
+   * connection may claim a free id. Set this whenever the module under test is
+   * reserved in production, or the test proves registration over a
+   * configuration production does not use.
+   */
+  reserved?: boolean;
+  /**
+   * Namespaces this module owns, e.g. `["fed:"]`. A HELLO claiming an id under
+   * one of these prefixes is admitted only with the owner's launch nonce. Match
+   * production exactly: this is what protects a module's re-exported names,
+   * which is a wider surface than its own id.
+   */
+  reservedPrefixes?: string[];
 }
 
 export interface RigOptions {
@@ -171,6 +189,14 @@ export class Rig {
         args: m.args ?? [],
         env: m.env ?? {},
         enabled: true,
+        // Both keys are serde-defaulted daemon-side, so writing them explicitly is
+        // not required -- it keeps the generated config the same SHAPE as a
+        // production entry, so a diff against one shows only values. The daemon
+        // rejects prefixes without reserved=true, and rejects any prefix not
+        // ending in ':', so a malformed spec fails at config load rather than
+        // silently leaving the module unprotected.
+        reserved: m.reserved ?? false,
+        reserved_prefixes: m.reservedPrefixes ?? [],
       };
     }
     // Central storage policy: modules that consume a managed store (mc-module,
