@@ -189,8 +189,14 @@ gated(() => {
   }, { timeout: CLAIM_TEST_TIMEOUT_MS });
 
   test("refuses another process claiming a name inside its namespace", async () => {
-    // The wider half of the protection: callosum re-exports remote tools under
-    // `fed:*`, so the namespace is a larger surface than its own id.
+    // The wider half of the protection, and the reason a namespace is worth
+    // reserving at all: one id protects one name, a prefix protects every name
+    // under it.
+    //
+    // What this proves is the DAEMON's prefix guard, using the prefix production
+    // configures for callosum. It does not prove anything about which names
+    // callosum actually publishes -- that lives in their tree, and if they change
+    // the prefix this test keeps passing while no longer mirroring production.
     const claimed = `${RESERVED_PREFIXES[0]}peerA:tool`;
     const { exitCode, stderr } = await claimIdentity(rig.connectionFile, claimed, profileFor("impostor-prefix"));
     expect(exitCode).toBe(1);
