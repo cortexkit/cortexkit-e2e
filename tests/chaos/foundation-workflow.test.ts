@@ -138,8 +138,21 @@ test("pins every E2E sibling checkout to the reviewed source authority", () => {
     ).toBe(false);
   }
   const checkouts = steps.filter((step) => typeof step.name === "string" && step.name.startsWith("Checkout "));
+  // The App token's scope is exactly the private repositories checked out here.
+  // Pinned because it is the least visible way this job can break: a repository
+  // missing from the list fails its checkout with "repository not found", which
+  // reads as the repository not existing rather than as a scope gap. Widening it
+  // beyond what the job checks out is the other direction worth catching.
+  const appToken = steps.find((step) => step.id === "app-token");
+  expect(record(appToken?.with, "app-token inputs").repositories).toBe("subconscious,broca,synapse,subc-federation");
+
   const siblingCheckouts = checkouts.filter((step) => record(step.with, `${String(step.name)} inputs`).repository !== undefined);
-  expect(siblingCheckouts).toHaveLength(5);
+  // The count is load-bearing alongside the per-checkout ref assertions below:
+  // those prove every checkout present is pinned, and cannot notice one that was
+  // added without a reviewed pin, because such a step simply is not in the map.
+  // subconscious, broca, magic-context, synapse, commons, and callosum (whose
+  // repository is still named subc-federation).
+  expect(siblingCheckouts).toHaveLength(6);
   for (const checkout of siblingCheckouts) {
     const inputs = record(checkout.with, `${String(checkout.name)} inputs`);
     const repository = `https://github.com/${String(inputs.repository)}`;
