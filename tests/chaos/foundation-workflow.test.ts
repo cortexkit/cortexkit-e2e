@@ -139,7 +139,12 @@ test("pins every E2E sibling checkout to the reviewed source authority", () => {
   }
   const checkouts = steps.filter((step) => typeof step.name === "string" && step.name.startsWith("Checkout "));
   const siblingCheckouts = checkouts.filter((step) => record(step.with, `${String(step.name)} inputs`).repository !== undefined);
-  expect(siblingCheckouts).toHaveLength(5);
+  // The count is load-bearing alongside the per-checkout ref assertions below:
+  // those prove every checkout present is pinned, and cannot notice one that was
+  // added without a reviewed pin, because such a step simply is not in the map.
+  // subconscious, broca, magic-context, synapse, commons, and callosum (whose
+  // repository is still named subc-federation).
+  expect(siblingCheckouts).toHaveLength(6);
   for (const checkout of siblingCheckouts) {
     const inputs = record(checkout.with, `${String(checkout.name)} inputs`);
     const repository = `https://github.com/${String(inputs.repository)}`;
