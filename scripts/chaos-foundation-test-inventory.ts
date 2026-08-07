@@ -1,3 +1,13 @@
+// Every tests/chaos file belongs to the foundation gate unless it is listed here with a
+// reason. Membership is therefore decided by an explicit rule rather than by absence from
+// a list: a file nobody classified is reported as unclassified instead of quietly leaving
+// the gate. The runner and tests/chaos/foundation-workflow.test.ts both check this list
+// and the inventory against the directory itself, so the three cannot drift apart.
+export const foundationExcludedTests: Readonly<Record<string, string>> = {
+  "tests/chaos/local-c03.linux.test.ts":
+    "drives a real ck-subc rig with built sibling binaries, which the secret-free foundation job has no access to",
+};
+
 export const foundationTestInventory = [
   "tests/chaos/schema.test.ts",
   "tests/chaos/aimock-bootstrap-v2-normative.test.ts",
@@ -29,4 +39,6 @@ export const foundationTestInventory = [
   "tests/chaos/local-c03-template.test.ts",
   "tests/chaos/linux-process.test.ts",
   "tests/chaos/injection-guard.linux.test.ts",
+  "tests/chaos/aimock-helm.test.ts",
+  "tests/chaos/aimock-recovery-schema.test.ts",
 ] as const;

@@ -1,12 +1,39 @@
-import { statSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 
-import { foundationTestInventory } from "./chaos-foundation-test-inventory.js";
+import { foundationExcludedTests, foundationTestInventory } from "./chaos-foundation-test-inventory.js";
 import { runBunTestFilesInSeparateProcesses } from "./run-bun-test-files.js";
 
-const FOUNDATION_TEST_COUNT = 30;
+const FOUNDATION_TEST_COUNT = 32;
+const FOUNDATION_TEST_ROOT = "tests/chaos";
 const foundationTestPathPattern = /^tests\/chaos\/[^/]+\.test\.ts$/;
 
 // Each foundation file receives a fresh Bun process so test-owned child lifecycles cannot cross file boundaries.
+
+// The inventory's own length proves it has not shrunk, but it cannot prove completeness:
+// completeness is a claim about the directory, while the count is a claim about the list.
+// So the population is read from disk, and any file that is neither listed nor excluded by
+// name is reported and fails the run, rather than silently leaving the gate.
+function validateInventoryCoversDirectory(): void {
+  const present = new Set<string>();
+  for (const entry of readdirSync(FOUNDATION_TEST_ROOT)) {
+    if (entry.endsWith(".test.ts")) present.add(`${FOUNDATION_TEST_ROOT}/${entry}`);
+  }
+  const listed = new Set<string>(foundationTestInventory);
+  const excluded = new Set(Object.keys(foundationExcludedTests));
+  const unclassified: string[] = [];
+  for (const file of present) {
+    if (!listed.has(file) && !excluded.has(file)) unclassified.push(file);
+  }
+  if (unclassified.length > 0) {
+    throw new Error(
+      `Foundation test files are neither in the inventory nor excluded by name: ${unclassified.sort().join(", ")}`,
+    );
+  }
+  for (const file of excluded) {
+    if (!present.has(file)) throw new Error(`Foundation exclusion names a file that does not exist: ${file}`);
+    if (listed.has(file)) throw new Error(`Foundation test is both excluded and in the inventory: ${file}`);
+  }
+}
 
 function validateInventory(): void {
   if (foundationTestInventory.length !== FOUNDATION_TEST_COUNT) {
@@ -29,6 +56,7 @@ function validateInventory(): void {
 async function main(): Promise<void> {
   if (process.argv.slice(2).length !== 0) throw new Error("The foundation runner does not accept command-line arguments");
   validateInventory();
+  validateInventoryCoversDirectory();
   await runBunTestFilesInSeparateProcesses(foundationTestInventory, "Foundation Bun test");
 }
 
