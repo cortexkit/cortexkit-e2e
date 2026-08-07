@@ -7,6 +7,14 @@ import { parse as parseYaml } from "yaml";
 import { foundationExcludedTests, foundationTestInventory } from '../../scripts/chaos-foundation-test-inventory.js';
 
 const roots: string[] = [];
+// The `cargo test` half is deliberately `--workspace` and NOT `--all-targets`,
+// which reads like the weaker choice and is not: cargo has three test
+// populations -- inline #[cfg(test)] modules, tests/*.rs, and doc-tests -- and
+// `--all-targets` EXCLUDES doc-tests. Measured on this workspace: `--workspace`
+// emits a `Doc-tests chaos_wire` target running 4 tests, `--all-targets` emits
+// none. Clippy above keeps `--all-targets` because linting has no doc-test
+// population to lose. Anyone "strengthening" the test command to match clippy's
+// flags would silently drop those 4 while every other target stayed green.
 const rustFoundationCommands =
   "cargo metadata --locked --format-version 1 > /dev/null && cargo fmt --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace && cargo test --locked -p chaos-wire --features aimock-v3-corpus --test aimock_authority_v3 --bin generate_aimock_v3_fixture -- --test-threads=1";
 
@@ -30,6 +38,23 @@ function privateSourceAccessAllowed(eventName: string, privileged: boolean): boo
 function git(root: string, ...args: string[]) {
   return Bun.spawnSync(["git", "-C", root, ...args]);
 }
+
+// The package.json script is pinned above, but CI does not run it: the foundation
+// job spells the same commands out as its own steps. So the workflow needs its own
+// assertion, or the two can drift and the pinned script becomes a claim about
+// something nobody executes.
+test("the foundation job runs cargo test over every test population", () => {
+  const foundation = workflow(".github/workflows/chaos-foundation.yml");
+  const validation = record(record(foundation.jobs, "foundation jobs").validation, "validation job");
+  const steps = validation.steps as Array<Record<string, unknown>>;
+  const cargoTest = steps.find((step) => step.name === "Test Rust wire crate");
+  // Deliberately --workspace and NOT --all-targets. See the comment on
+  // rustFoundationCommands: --all-targets silently excludes doc-tests, of which
+  // this workspace has 4.
+  expect(cargoTest).toMatchObject({ run: "cargo test --locked --workspace" });
+  const clippy = steps.find((step) => step.name === "Lint Rust wire crate");
+  expect(clippy).toMatchObject({ run: "cargo clippy --locked --workspace --all-targets -- -D warnings" });
+});
 
 test("uses an exact privileged reusable bridge without manual source inputs", () => {
   const foundation = workflow(".github/workflows/chaos-foundation.yml");
