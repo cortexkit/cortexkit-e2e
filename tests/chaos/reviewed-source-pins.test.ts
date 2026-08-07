@@ -15,7 +15,7 @@ const EXPECTED_SOURCES: readonly ExpectedSource[] = [
   { outputName: "subconscious", repository: "https://github.com/cortexkit/subconscious" },
   { outputName: "broca", repository: "https://github.com/cortexkit/broca", requiresTag: true },
   { outputName: "synapse", repository: "https://github.com/cortexkit/synapse" },
-  { outputName: "subc_federation", repository: "https://github.com/cortexkit/subc-federation" },
+  { outputName: "callosum", repository: "https://github.com/cortexkit/callosum" },
   { outputName: "commons", repository: "https://github.com/cortexkit/commons" },
   { outputName: "magic_context", repository: "https://github.com/cortexkit/magic-context" },
 ];
@@ -24,7 +24,7 @@ const EXPECTED_SOURCE_PINS = {
   "https://github.com/cortexkit/subconscious": "bc84e46661622fd2cbca35678567bc6620097e94",
   "https://github.com/cortexkit/broca": "5595cb4916838f60d6d5aabf1320f71097c0e801",
   "https://github.com/cortexkit/synapse": "5f58df48cdd7ccfecde3d0bb7a6288231dcf220e",
-  "https://github.com/cortexkit/subc-federation": "489c1e7b83828759bb35c442da9e57536fdd2e9d",
+  "https://github.com/cortexkit/callosum": "489c1e7b83828759bb35c442da9e57536fdd2e9d",
   "https://github.com/cortexkit/commons": "16aed47fde0f12deac3340bd140fbbbe6fd3bd0d",
   "https://github.com/cortexkit/magic-context": "a0da9ada094c360f9ab42a8afa320a1388b80566",
 } as const;

@@ -86,12 +86,12 @@ test("uses an exact privileged reusable bridge without manual source inputs", ()
   expect(checkouts.get("Checkout subconscious at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.subconscious_sha }}");
   expect(checkouts.get("Checkout broca at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.broca_sha }}");
   expect(checkouts.get("Checkout synapse at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.synapse_sha }}");
-  expect(checkouts.get("Checkout subc-federation at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.subc_federation_sha }}");
+  expect(checkouts.get("Checkout callosum at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.callosum_sha }}");
   expect(checkouts.get("Checkout commons at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.commons_sha }}");
   expect(checkouts.get("Checkout Magic Context at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.magic_context_sha }}");
   const provenanceRun = String(steps.find((step) => step.name === "Record and verify immutable checkout provenance")?.run);
-  for (const output of ["subconscious_repository", "subconscious_sha", "broca_repository", "broca_sha", "broca_tag", "synapse_repository", "synapse_sha", "subc_federation_repository", "subc_federation_sha", "commons_repository", "commons_sha", "magic_context_repository", "magic_context_sha"]) expect(provenanceRun).toContain(`steps.reviewed-source-pins.outputs.${output}`);
-  for (const manualInput of ["subconscious_sha", "broca_sha", "synapse_sha", "subc_federation_sha", "commons_sha", "magic_context_sha"]) expect(JSON.stringify(foundation)).not.toContain(`inputs.${manualInput}`);
+  for (const output of ["subconscious_repository", "subconscious_sha", "broca_repository", "broca_sha", "broca_tag", "synapse_repository", "synapse_sha", "callosum_repository", "callosum_sha", "commons_repository", "commons_sha", "magic_context_repository", "magic_context_sha"]) expect(provenanceRun).toContain(`steps.reviewed-source-pins.outputs.${output}`);
+  for (const manualInput of ["subconscious_sha", "broca_sha", "synapse_sha", "callosum_sha", "commons_sha", "magic_context_sha"]) expect(JSON.stringify(foundation)).not.toContain(`inputs.${manualInput}`);
 
   const e2e = workflow(".github/workflows/e2e.yml");
   const bridge = record(record(e2e.jobs, "E2E jobs")["chaos-foundation"], "E2E chaos foundation bridge");
@@ -144,14 +144,13 @@ test("pins every E2E sibling checkout to the reviewed source authority", () => {
   // reads as the repository not existing rather than as a scope gap. Widening it
   // beyond what the job checks out is the other direction worth catching.
   const appToken = steps.find((step) => step.id === "app-token");
-  expect(record(appToken?.with, "app-token inputs").repositories).toBe("subconscious,broca,synapse,subc-federation");
+  expect(record(appToken?.with, "app-token inputs").repositories).toBe("subconscious,broca,synapse,callosum");
 
   const siblingCheckouts = checkouts.filter((step) => record(step.with, `${String(step.name)} inputs`).repository !== undefined);
   // The count is load-bearing alongside the per-checkout ref assertions below:
   // those prove every checkout present is pinned, and cannot notice one that was
   // added without a reviewed pin, because such a step simply is not in the map.
-  // subconscious, broca, magic-context, synapse, commons, and callosum (whose
-  // repository is still named subc-federation).
+  // subconscious, broca, magic-context, synapse, commons, and callosum.
   expect(siblingCheckouts).toHaveLength(6);
   for (const checkout of siblingCheckouts) {
     const inputs = record(checkout.with, `${String(checkout.name)} inputs`);

@@ -123,7 +123,7 @@ const REVIEWED_SOURCE_REPOSITORY_ORDER = [
   "https://github.com/cortexkit/subconscious",
   "https://github.com/cortexkit/broca",
   "https://github.com/cortexkit/synapse",
-  "https://github.com/cortexkit/subc-federation",
+  "https://github.com/cortexkit/callosum",
   "https://github.com/cortexkit/commons",
   "https://github.com/cortexkit/magic-context",
 ] as const;

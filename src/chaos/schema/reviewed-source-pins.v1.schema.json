@@ -47,7 +47,7 @@
             "additionalProperties": false,
             "required": ["repository", "headSha"],
             "properties": {
-              "repository": { "const": "https://github.com/cortexkit/subc-federation" },
+              "repository": { "const": "https://github.com/cortexkit/callosum" },
               "headSha": { "$ref": "#/definitions/fullLowercaseGitSha" }
             }
           },

@@ -128,7 +128,7 @@ jobs:
           client-id: ${{ vars.CK_CI_APP_CLIENT_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
           owner: cortexkit
-          repositories: subconscious,broca,synapse,subc-federation
+          repositories: subconscious,broca,synapse,callosum
 
       - name: Checkout subconscious at reviewed SHA
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
@@ -163,12 +163,12 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
-      - name: Checkout subc-federation at reviewed SHA
+      - name: Checkout callosum at reviewed SHA
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
-          repository: cortexkit/subc-federation
-          ref: ${{ steps.reviewed-source-pins.outputs.subc_federation_sha }}
-          path: subc-federation
+          repository: cortexkit/callosum
+          ref: ${{ steps.reviewed-source-pins.outputs.callosum_sha }}
+          path: callosum
           fetch-depth: 0
           fetch-tags: true
           token: ${{ steps.app-token.outputs.token }}
@@ -199,7 +199,7 @@ jobs:
             "${{ steps.reviewed-source-pins.outputs.subconscious_repository }},${{ steps.reviewed-source-pins.outputs.subconscious_sha }},subconscious" \
             "${{ steps.reviewed-source-pins.outputs.broca_repository }},${{ steps.reviewed-source-pins.outputs.broca_sha }},broca,${{ steps.reviewed-source-pins.outputs.broca_tag }}" \
             "${{ steps.reviewed-source-pins.outputs.synapse_repository }},${{ steps.reviewed-source-pins.outputs.synapse_sha }},synapse" \
-            "${{ steps.reviewed-source-pins.outputs.subc_federation_repository }},${{ steps.reviewed-source-pins.outputs.subc_federation_sha }},subc-federation" \
+            "${{ steps.reviewed-source-pins.outputs.callosum_repository }},${{ steps.reviewed-source-pins.outputs.callosum_sha }},callosum" \
             "${{ steps.reviewed-source-pins.outputs.commons_repository }},${{ steps.reviewed-source-pins.outputs.commons_sha }},commons" \
             "${{ steps.reviewed-source-pins.outputs.magic_context_repository }},${{ steps.reviewed-source-pins.outputs.magic_context_sha }},magic-context"
 

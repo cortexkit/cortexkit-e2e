@@ -22,10 +22,9 @@ const BROCA_TARGET = join(homedir(), "Work/Projects/CortexKit/broca/target/debug
 const DEFAULT_BROCA_RUN = join(BROCA_TARGET, "broca-run");
 const DEFAULT_BROCA_MODULE = join(BROCA_TARGET, "ck-broca");
 const DEFAULT_BROCA_SESSION = join(BROCA_TARGET, "broca-session");
-// The federation module. Its repository and crate are still named subc-federation
-// and fed-module; the fleet renamed the MODULE and its deployed binary to
-// callosum/ck-callosum, and the crate's own [[bin]] is still fed-module, so the
-// built artifact carries the old name while the module id is the new one.
+// The federation module. Repository and module id are both callosum now; the
+// CRATE and its [[bin]] are still fed-module, so the built artifact carries the
+// old name. That is why this path ends in fed-module rather than ck-callosum.
 const CALLOSUM_TARGET = join(homedir(), "Work/Projects/CortexKit/callosum/target/debug");
 const DEFAULT_CALLOSUM = join(CALLOSUM_TARGET, "fed-module");
 const SYNAPSE_TARGET = join(homedir(), "Work/Projects/CortexKit/synapse/target/release");

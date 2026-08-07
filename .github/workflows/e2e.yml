@@ -60,7 +60,7 @@ jobs:
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$CHAOS_SPECIMEN_DIR/workflow-started.json"
 
       # The harness builds binaries from sibling checkouts and acquires the reviewed AFT release.
-      # subconscious, Broca, Synapse and subc-federation are private, so the default GITHUB_TOKEN
+      # subconscious, Broca, Synapse and callosum are private, so the default GITHUB_TOKEN
       # cannot read them. Mint a short-lived token from the org-installed cortexkit-ci GitHub App
       # (Contents: read). Public siblings and the AFT release stay outside this installation scope.
       # The list below is the token's whole scope: a repository missing from it fails the checkout
@@ -74,7 +74,7 @@ jobs:
           client-id: ${{ vars.CK_CI_APP_CLIENT_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
           owner: cortexkit
-          repositories: subconscious,broca,synapse,subc-federation
+          repositories: subconscious,broca,synapse,callosum
 
       # The sibling repos are checked out at the workspace root because the cargo
       # path-deps resolve that way: Broca's subc path-deps ../../../subconscious
@@ -124,14 +124,13 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
-      # The callosum module. Its repository is still named subc-federation -- the
-      # fleet renamed the module and its deployed binary, not the repo -- so the
-      # reviewed pin and the checkout keep the repository's own name while the
-      # path matches the module.
+      # The callosum module. The repository was renamed from subc-federation to
+      # match the module id; the CRATE and its [[bin]] are still fed-module, which
+      # is why the build step below and the harness still use that name.
       - name: Checkout callosum
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
-          repository: cortexkit/subc-federation
+          repository: cortexkit/callosum
           ref: 489c1e7b83828759bb35c442da9e57536fdd2e9d
           path: callosum
           token: ${{ steps.app-token.outputs.token }}

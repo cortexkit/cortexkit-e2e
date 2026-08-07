@@ -57,7 +57,19 @@ function profileFor(label: string): string {
   roots.push(root);
   const keyPath = join(root, "device-key.json");
   const keygen = spawnSync(CALLOSUM_BIN, ["keygen", keyPath], { encoding: "utf8" });
-  if (keygen.status !== 0) throw new Error(`callosum keygen failed: ${keygen.stderr}`);
+  // status is null when the process was killed rather than exiting -- on macOS the
+  // first exec of a freshly built binary can block for seconds in the system
+  // security scan (see CONSTRAINTS #10657), which overruns the hook budget and
+  // kills the spawn with empty stderr. Report that case as itself; a bare
+  // "keygen failed:" with no message sends the reader after the module.
+  if (keygen.status === null) {
+    throw new Error(
+      `callosum keygen was killed before exiting (signal ${String(keygen.signal)}). ` +
+        `On macOS the first exec of a newly built binary can block in the security scan; ` +
+        `run ${CALLOSUM_BIN} keygen once by hand to warm it.`,
+    );
+  }
+  if (keygen.status !== 0) throw new Error(`callosum keygen exited ${keygen.status}: ${keygen.stderr}`);
   const profilePath = join(root, "profile.json");
   writeFileSync(profilePath, JSON.stringify({ device_key_path: keyPath }, null, 2));
   return profilePath;
@@ -154,8 +166,11 @@ gated(() => {
       const entry = catalog.find((module) => module.module_id === MODULE_ID);
       // The catalog reports the id the module CLAIMED in its HELLO, not the
       // config key, so this also proves SUBC_MODULE_ID reached the process:
-      // without it the module registers under its compiled default,
-      // "subc-federation", and this lookup finds nothing.
+      // without it the module registers under its compiled-in default and this
+      // lookup finds nothing. That default is "subc-federation": a constant in
+      // the callosum crate (crates/fed-module/src/main.rs), unrelated to this
+      // repository's naming, so it keeps that spelling here until the callosum
+      // project changes it -- the repository rename to callosum did not.
       expect(entry, `catalog: ${catalog.map((module) => module.module_id).join(", ")}`).toBeDefined();
       expect(catalog.filter((module) => module.module_id === "subc-federation")).toEqual([]);
     } finally {
