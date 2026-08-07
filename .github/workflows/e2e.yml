@@ -60,11 +60,9 @@ jobs:
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$CHAOS_SPECIMEN_DIR/workflow-started.json"
 
       # The harness builds binaries from sibling checkouts and acquires the reviewed AFT release.
-      # subconscious, Broca, Synapse and subc-federation are private, so the default GITHUB_TOKEN
-      # cannot read them. Mint a short-lived token from the org-installed cortexkit-ci GitHub App
-      # (Contents: read). Public siblings and the AFT release stay outside this installation scope.
-      # The list below is the token's whole scope: a repository missing from it fails the checkout
-      # with "repository not found", which is indistinguishable from the repository not existing.
+      # subconscious, Broca, and Synapse are private, so the default GITHUB_TOKEN cannot read them.
+      # Mint a short-lived token from the org-installed cortexkit-ci GitHub App (Contents: read).
+      # Public siblings and the AFT release stay outside this installation scope.
       - name: Mint cross-repo read token
         id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
@@ -74,7 +72,7 @@ jobs:
           client-id: ${{ vars.CK_CI_APP_CLIENT_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
           owner: cortexkit
-          repositories: subconscious,broca,synapse,subc-federation
+          repositories: subconscious,broca,synapse
 
       # The sibling repos are checked out at the workspace root because the cargo
       # path-deps resolve that way: Broca's subc path-deps ../../../subconscious
@@ -124,19 +122,6 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
-      # The callosum module. Its repository is still named subc-federation -- the
-      # fleet renamed the module and its deployed binary, not the repo -- so the
-      # reviewed pin and the checkout keep the repository's own name while the
-      # path matches the module.
-      - name: Checkout callosum
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
-        with:
-          repository: cortexkit/subc-federation
-          ref: 9a3bff87c015ff08f09d090d759e0fe84a78a330
-          path: callosum
-          token: ${{ steps.app-token.outputs.token }}
-          persist-credentials: false
-
       - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # master; Rust 1.96.0
         with:
           toolchain: 1.96.0
@@ -154,13 +139,6 @@ jobs:
       - name: Build Synapse binaries
         working-directory: synapse
         run: cargo build --locked --release -p synapse-module -p synapse-worker-llama --bins
-
-      # The crate and its [[bin]] are still fed-module; the deployed binary is
-      # ck-callosum. The harness resolves the built artifact, so it wants the
-      # crate's name here.
-      - name: Build callosum module
-        working-directory: callosum
-        run: cargo build --locked -p fed-module --bins
 
       - name: Build Magic Context module
         working-directory: magic-context
@@ -233,7 +211,6 @@ jobs:
           MC_MODULE_BIN: ${{ github.workspace }}/magic-context/target/release/ck-mc
           SYNAPSE_BIN: ${{ github.workspace }}/synapse/target/release/ck-synapse
           SYNAPSE_LLAMA_WORKER_BIN: ${{ github.workspace }}/synapse/target/release/ck-synapse-worker-llama
-          CALLOSUM_BIN: ${{ github.workspace }}/callosum/target/debug/fed-module
           AFT_BIN: ${{ github.workspace }}/cortexkit-e2e/aft-bin
         run: bun run test
 
