@@ -340,6 +340,46 @@ fn json_compatible_yaml_is_rejected_rather_than_canonicalized_by_the_json_path()
     );
 }
 
+// OpaqueBinary retains input bytes exactly; CanonicalJson re-emits them under RFC 8785.
+// Those two paths produce IDENTICAL output for input that is already canonical JSON, so no
+// assertion over such an input can tell which one ran. This vector therefore uses JSON
+// whose canonical form differs from its source bytes — the only shape where exact retention
+// and canonical emission disagree. The one OpaqueBinary corpus row is invalid UTF-8, so a
+// mistaken fall-through to JSON currently fails on decoding instead, which catches the
+// defect for a reason unrelated to what is being asserted.
+#[test]
+fn opaque_binary_retains_decodable_json_exactly_rather_than_canonicalizing_it() {
+    let noncanonical_json = br#"{ "a" : 1 }"#;
+    let retained = canonicalize_bootstrap_v2_for_parity(
+        noncanonical_json,
+        BootstrapV2SourceFormatForParity::OpaqueBinary,
+    );
+    match retained {
+        BootstrapV2CanonicalizationResultForParity::Canonicalized {
+            canonical_bytes, ..
+        } => {
+            assert_eq!(canonical_bytes.as_slice(), noncanonical_json.as_slice());
+        }
+        other => panic!("OpaqueBinary must retain exact bytes, got {other:?}"),
+    }
+
+    // Control: the same bytes under CanonicalJson are re-emitted canonically. Without this
+    // the assertion above would also pass if OpaqueBinary had silently routed through JSON
+    // and the input had happened to be canonical already.
+    let canonicalized = canonicalize_bootstrap_v2_for_parity(
+        noncanonical_json,
+        BootstrapV2SourceFormatForParity::CanonicalJson,
+    );
+    match canonicalized {
+        BootstrapV2CanonicalizationResultForParity::Canonicalized {
+            canonical_bytes, ..
+        } => {
+            assert_eq!(canonical_bytes.as_slice(), br#"{"a":1}"#.as_slice());
+        }
+        other => panic!("CanonicalJson must canonicalize the control input, got {other:?}"),
+    }
+}
+
 #[test]
 fn canonicalize_is_total_over_the_closed_source_format_enum() {
     // Totality: every declared member of the closed five-member source-format enum

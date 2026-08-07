@@ -188,6 +188,29 @@ describe("YAML formats fail closed (unreachable-by-catalog)", () => {
     const control = canonicalizeBootstrapV2ForParity(jsonCompatibleYaml, "CanonicalJson");
     expect(control.tag).toBe("Canonicalized");
   });
+
+  // OpaqueBinary retains input bytes exactly; CanonicalJson re-emits them under RFC 8785.
+  // Those two paths produce IDENTICAL output for input that is already canonical JSON, so
+  // no assertion over such an input can tell which one ran. This vector therefore uses
+  // JSON whose canonical form differs from its source bytes — the only shape where exact
+  // retention and canonical emission disagree. The one OpaqueBinary corpus row is invalid
+  // UTF-8, so a mistaken fall-through to JSON currently fails on decoding instead, which
+  // catches the defect for a reason unrelated to what is being asserted.
+  countedTest("OpaqueBinary retains decodable JSON exactly rather than canonicalizing it", () => {
+    const noncanonicalJson = new TextEncoder().encode('{ "a" : 1 }');
+    const retained = canonicalizeBootstrapV2ForParity(noncanonicalJson, "OpaqueBinary");
+    expect(retained.tag).toBe("Canonicalized");
+    if (retained.tag !== "Canonicalized") return;
+    expect(new TextDecoder().decode(retained.canonicalBytes)).toBe('{ "a" : 1 }');
+
+    // Control: the same bytes under CanonicalJson are re-emitted canonically. Without
+    // this the assertion above would also pass if OpaqueBinary had silently routed
+    // through JSON and the input had happened to be canonical already.
+    const canonicalized = canonicalizeBootstrapV2ForParity(noncanonicalJson, "CanonicalJson");
+    expect(canonicalized.tag).toBe("Canonicalized");
+    if (canonicalized.tag !== "Canonicalized") return;
+    expect(new TextDecoder().decode(canonicalized.canonicalBytes)).toBe('{"a":1}');
+  });
 });
 
 describe("canonicalize is total over the closed source-format enum", () => {
@@ -968,7 +991,7 @@ describe("bound schema reference integrity", () => {
   });
 });
 
-const EXPECTED_TEST_COUNT = 102;
+const EXPECTED_TEST_COUNT = 103;
 afterAll(() => {
   expect(registeredTestCount).toBe(EXPECTED_TEST_COUNT);
 });
