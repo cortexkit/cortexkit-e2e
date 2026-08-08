@@ -3,14 +3,44 @@
 // The suite spawns real module binaries from sibling checkouts' target trees
 // (debug for the regular spine, release for Synapse). Those checkouts are actively developed, so target/debug/aft can
 // be mid-rebuild (or a broken intermediate) while the suite runs. To stay
-// deterministic, snapshot each binary to a process-stable path ONCE at first use:
-// every rig in a run then spawns that frozen copy, immune to a concurrent rebuild.
-// A fresh run re-snapshots, so we still test the current build — just never a
-// half-written one. Environment overrides let CI pin every binary explicitly.
+// deterministic, snapshot each binary to a stable path ONCE per distinct build:
+// every rig then spawns that frozen copy, immune to a concurrent rebuild. A
+// rebuilt binary has different bytes, so it pins to a different entry and we
+// still test the current build — just never a half-written one. Environment
+// overrides let CI pin every binary explicitly.
+//
+// The snapshot is CONTENT-ADDRESSED and lives in the user cache rather than a
+// per-process temp dir, for two measured reasons:
+//
+//  1. macOS assesses a binary on the FIRST exec of each new inode. Measured on
+//     the 57MB callosum module: first exec of a fresh copy 1179ms, second exec of
+//     the same inode 11ms, another fresh copy 1031ms. The old per-process temp dir
+//     minted a new inode in every test process, so the suite paid that penalty
+//     dozens of times per run and it was the direct cause of intermittent timeouts
+//     (a rig start execs several binaries against a 5s hook budget).
+//  2. The old temp dirs were never removed. 146 of them, 434 binaries and 18.3 GB
+//     had accumulated over two days on a volume at 99% capacity.
+//
+// Hashing is NOT free — sha256 of that binary is ~120ms against ~15ms to copy it,
+// so this is 8x more expensive per call in isolation. It wins only because a cache
+// hit skips the 1000ms+ assessment, and it is a net loss for any workload that
+// pins a binary once and never re-execs it.
 
 import { createHash } from "node:crypto";
-import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import {
+  constants,
+  copyFileSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  utimesSync,
+} from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 const DEFAULT_AFT = join(homedir(), "Work/Projects/CortexKit/aft/target/debug/aft");
@@ -33,21 +63,159 @@ const SYNAPSE_TARGET = join(homedir(), "Work/Projects/CortexKit/synapse/target/r
 const DEFAULT_SYNAPSE = join(SYNAPSE_TARGET, "ck-synapse");
 const DEFAULT_SYNAPSE_WORKER_LLAMA = join(SYNAPSE_TARGET, "ck-synapse-worker-llama");
 
-const pinDir = mkdtempSync(join(tmpdir(), "cke2e-pinned-"));
+/**
+ * Root of the shared snapshot cache. Under XDG_CACHE_HOME so a test that wants an
+ * isolated cache can redirect it, and so it survives across processes -- which is
+ * the entire point: a second test process must REUSE the first one's inode rather
+ * than minting its own.
+ *
+ * Note this reads process.env at call time. Rig sets XDG_CACHE_HOME on the env
+ * object it passes to spawned CHILDREN (src/rig.ts), never on its own process, so
+ * the root does not move under a running suite.
+ */
+export function pinCacheRoot(): string {
+  const base = process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache");
+  return join(base, "cortexkit", "cke2e-pinned");
+}
+
+/** Process-local memo, so repeated calls in one process skip even the hash. */
 const pinned = new Map<string, string>();
 
-/** Snapshot `src` to a process-stable, single-link path once; return the frozen copy. */
+/**
+ * How long an unused cache entry survives. A cached inode is only valuable while
+ * something still execs it; a binary from a build nobody runs any more is pure
+ * disk cost. Seven days keeps a week of sibling rebuilds warm.
+ */
+const PIN_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Delete cache entries untouched for longer than the max age, plus any staging
+ * file left by a process that died mid-copy.
+ *
+ * This exists because the previous per-process temp directories were never
+ * removed at all: 146 directories, 434 binaries, 18.3 GB across two days. A shared
+ * cache without a sweep would reproduce exactly that leak in a longer-lived
+ * location, so the sweep is the half of this change that keeps it honest.
+ *
+ * Never fails a run -- a cache we cannot tidy is a disk-space problem, not a test
+ * result. Exported so the maintenance behaviour can be exercised directly against
+ * a scratch root; pin() reaches it through sweepPinCacheOnce.
+ */
+export function sweepPinCache(root: string): void {
+  const cutoff = Date.now() - PIN_CACHE_MAX_AGE_MS;
+  let entries: string[];
+  try {
+    entries = readdirSync(root);
+  } catch {
+    return; // No cache yet, or unreadable. Nothing to sweep.
+  }
+  for (const entry of entries) {
+    const directory = join(root, entry);
+    try {
+      const contents = readdirSync(directory);
+      let newest = 0;
+      let live = false;
+      for (const file of contents) {
+        // A staging file is only meaningful to the process that created it; any
+        // that outlive their creator are debris from a crash mid-publication.
+        if (file.startsWith(".staging-")) continue;
+        live = true;
+        newest = Math.max(newest, statSync(join(directory, file)).mtimeMs);
+      }
+      // An entry with no published binary is either crash debris or a directory
+      // another process created microseconds ago and has not finished copying into.
+      // Those are indistinguishable by content, so fall back to the directory's own
+      // age: sweeping on emptiness alone would delete a live pin out from under a
+      // concurrent writer, turning a tidy-up into a test failure.
+      if (!live) newest = statSync(directory).mtimeMs;
+      if (newest < cutoff) rmSync(directory, { recursive: true, force: true });
+    } catch {
+      // Concurrent sweeps race on the same directories; whoever loses simply finds
+      // it gone. Not an error.
+    }
+  }
+}
+
+let sweptThisProcess = false;
+
+/** Sweep at most once per process, so a suite pinning nine binaries scans once. */
+function sweepPinCacheOnce(root: string): void {
+  if (sweptThisProcess) return;
+  sweptThisProcess = true;
+  sweepPinCache(root);
+}
+
+/**
+ * Snapshot `src` to a stable, single-link path keyed by its CONTENT; return the
+ * frozen copy. Identical bytes from any source path, in any process, resolve to
+ * one inode -- so macOS assesses them once and every later exec is warm.
+ *
+ * Publication is atomic: the copy lands on a unique temp name in the same
+ * directory and is then hardlinked into place. Concurrent pinners racing on the
+ * same content therefore never observe a partially written binary, and the loser
+ * of the race keeps the winner's inode (linkSync fails with EEXIST, which is the
+ * success path, not an error).
+ */
 function pin(src: string, name: string): string {
   if (!existsSync(src)) return src; // caller checks existence + skips
   const source = resolve(src);
   const key = `${name}\0${source}`;
-  const cached = pinned.get(key);
-  if (cached) return cached;
-  const sourceDir = createHash("sha256").update(key).digest("hex").slice(0, 16);
-  const destinationDir = join(pinDir, sourceDir);
+  const memo = pinned.get(key);
+  if (memo !== undefined && existsSync(memo)) return memo;
+
+  // The key is content AND permission bits, not content alone. Two sources with
+  // identical bytes and different modes are different binaries for our purposes:
+  // one is executable and the other is not. Keying on content alone let the second
+  // adopt the first's entry and therefore the first's mode, which silently made a
+  // NON-EXECUTABLE source spawnable -- caught by tests/rig-teardown.test.ts, which
+  // asserts that a 0644 program fails with EACCES.
+  const permissions = statSync(source).mode & 0o777;
+  const digest = createHash("sha256").update(readFileSync(source)).update(`\0${permissions.toString(8)}`).digest("hex");
+  const root = pinCacheRoot();
+  sweepPinCacheOnce(root);
+  const destinationDir = join(root, digest.slice(0, 16));
   const destination = join(destinationDir, name);
-  mkdirSync(destinationDir);
-  copyFileSync(source, destination, constants.COPYFILE_EXCL);
+
+  if (existsSync(destination)) {
+    // Cache hit: this inode has been executed before, so it is already assessed.
+    // Touch it so the sweep below can distinguish live entries from abandoned ones.
+    try {
+      const now = new Date();
+      utimesSync(destination, now, now);
+    } catch {
+      // A read-only or full cache must not fail a test run; a stale mtime only
+      // risks the entry being swept early, which costs one re-copy.
+    }
+    pinned.set(key, destination);
+    return destination;
+  }
+
+  mkdirSync(destinationDir, { recursive: true });
+  const staging = join(destinationDir, `.staging-${process.pid}-${createHash("sha256").update(`${process.pid}${Date.now()}${Math.random()}`).digest("hex").slice(0, 16)}`);
+  try {
+    // copyFileSync preserves the source's permission bits (measured: 644 -> 644,
+    // 755 -> 755), which is what we want. An earlier revision chmod'd the copy to
+    // 0700 and that was a real defect: it made a NON-EXECUTABLE source executable,
+    // so a misconfigured binary path spawned instead of failing with EACCES. The
+    // snapshot must be a faithful copy, not a more privileged one.
+    copyFileSync(source, staging, constants.COPYFILE_EXCL);
+    try {
+      linkSync(staging, destination);
+    } catch (error) {
+      // EEXIST means another process published the same content first. Its copy is
+      // byte-identical by construction, so adopting it is correct and preferable:
+      // that inode may already be assessed.
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  } finally {
+    try {
+      unlinkSync(staging);
+    } catch {
+      // Best effort: if this unlink fails, a later sweep removes the file when it
+      // sees the `.staging-` prefix, and treats the entry as unpublished meanwhile.
+    }
+  }
+
   pinned.set(key, destination);
   return destination;
 }

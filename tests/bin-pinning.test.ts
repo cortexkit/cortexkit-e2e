@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, linkSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
-import { aftBin, brocaContract, callosumBin, ckBin, subcCoreBin, synapseBin, synapseLlamaWorkerBin } from "../src/bin.js";
+import { aftBin, brocaContract, callosumBin, ckBin, pinCacheRoot, subcCoreBin, sweepPinCache, synapseBin, synapseLlamaWorkerBin } from "../src/bin.js";
 
 const roots: string[] = [];
 const overrides = [
@@ -18,6 +18,7 @@ const overrides = [
   "CALLOSUM_BIN",
 ] as const;
 const originalEnvironment = new Map(overrides.map((name) => [name, process.env[name]]));
+const originalCacheHome = process.env.XDG_CACHE_HOME;
 
 afterEach(() => {
   for (const name of overrides) {
@@ -25,8 +26,29 @@ afterEach(() => {
     if (original === undefined) delete process.env[name];
     else process.env[name] = original;
   }
+  if (originalCacheHome === undefined) delete process.env.XDG_CACHE_HOME;
+  else process.env.XDG_CACHE_HOME = originalCacheHome;
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
+
+/**
+ * Point the pin cache at a scratch directory. Without this the tests would write
+ * into the developer's real cache, and the entry-count assertions below would be
+ * measured against whatever a previous suite run left there.
+ */
+function isolatedCache(): string {
+  const root = mkdtempSync(join(tmpdir(), "cke2e-pin-cache-"));
+  roots.push(root);
+  process.env.XDG_CACHE_HOME = root;
+  return root;
+}
+
+function executableAt(path: string, body: string): string {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, body);
+  chmodSync(path, 0o755);
+  return path;
+}
 
 function hardlinkedExecutable(root: string, name: string): string {
   const source = join(root, `${name}.source`);
@@ -38,6 +60,7 @@ function hardlinkedExecutable(root: string, name: string): string {
 }
 
 test("environment-selected binaries are snapshotted to stable single-link paths", () => {
+  isolatedCache();
   const root = mkdtempSync(join(tmpdir(), "cke2e-bin-pinning-"));
   roots.push(root);
   const sources = {
@@ -89,4 +112,120 @@ test("environment-selected binaries are snapshotted to stable single-link paths"
   writeFileSync(sources.subc, "changed after snapshot");
   expect(subcCoreBin()).toBe(pinnedSubc);
   expect(readFileSync(pinnedSubc)).toEqual(pinnedBytes);
+});
+
+// The snapshot is keyed by CONTENT, and these two tests are the pair that pins that
+// down: identical bytes must converge on one inode even from different source paths
+// (this is what lets a second test process reuse the first one's already-assessed
+// copy), and differing bytes must never share one (a rebuild has to produce a new
+// snapshot, or the suite would run yesterday's binary).
+test("identical bytes from different source paths resolve to one shared inode", () => {
+  const cache = isolatedCache();
+  const root = mkdtempSync(join(tmpdir(), "cke2e-bin-content-"));
+  roots.push(root);
+  const body = "#!/bin/sh\nprintf 'same\\n'\n";
+
+  process.env.SUBC_CORE_BIN = executableAt(join(root, "buildA", "ck-subc"), body);
+  const first = subcCoreBin();
+  process.env.SUBC_CORE_BIN = executableAt(join(root, "buildB", "ck-subc"), body);
+  const second = subcCoreBin();
+
+  expect(second).toBe(first);
+  // The inode is the operative claim, not the path: macOS assesses per inode, so
+  // two equal paths backed by different inodes would still pay the cost twice.
+  expect(statSync(second).ino).toBe(statSync(first).ino);
+  expect(readdirSync(join(cache, "cortexkit", "cke2e-pinned"))).toHaveLength(1);
+});
+
+// Regression for a defect the rig-teardown suite caught: keying the cache on
+// content ALONE let two sources with identical bytes and different permissions
+// share one entry, so a NON-EXECUTABLE program adopted an executable snapshot and
+// spawned instead of failing with EACCES. A snapshot must never be more privileged
+// than its source.
+test("identical bytes with different permissions never share a snapshot", () => {
+  const cache = isolatedCache();
+  const root = mkdtempSync(join(tmpdir(), "cke2e-bin-mode-"));
+  roots.push(root);
+  const body = "#!/bin/sh\nexit 0\n";
+
+  process.env.SUBC_CORE_BIN = executableAt(join(root, "runnable", "ck-subc"), body);
+  const runnable = subcCoreBin();
+  const inert = join(root, "inert", "ck-subc");
+  mkdirSync(dirname(inert), { recursive: true });
+  writeFileSync(inert, body);
+  chmodSync(inert, 0o644);
+  process.env.SUBC_CORE_BIN = inert;
+  const pinnedInert = subcCoreBin();
+
+  expect(pinnedInert).not.toBe(runnable);
+  expect(statSync(runnable).mode & 0o777).toBe(0o755);
+  expect(statSync(pinnedInert).mode & 0o777).toBe(0o644);
+  expect(readdirSync(join(cache, "cortexkit", "cke2e-pinned"))).toHaveLength(2);
+});
+
+test("different bytes never share a snapshot", () => {
+  const cache = isolatedCache();
+  const root = mkdtempSync(join(tmpdir(), "cke2e-bin-distinct-"));
+  roots.push(root);
+
+  process.env.SUBC_CORE_BIN = executableAt(join(root, "old", "ck-subc"), "#!/bin/sh\nprintf 'old\\n'\n");
+  const before = subcCoreBin();
+  process.env.SUBC_CORE_BIN = executableAt(join(root, "new", "ck-subc"), "#!/bin/sh\nprintf 'new\\n'\n");
+  const after = subcCoreBin();
+
+  expect(after).not.toBe(before);
+  expect(readFileSync(after, "utf8")).toContain("new");
+  expect(readFileSync(before, "utf8")).toContain("old");
+  expect(readdirSync(join(cache, "cortexkit", "cke2e-pinned"))).toHaveLength(2);
+});
+
+// The sweep is the half of the cache that stops it becoming the leak it replaced:
+// the previous per-process temp dirs were never removed and reached 18.3 GB. Both
+// directions matter, and the second is the one a naive sweep gets wrong.
+test("the sweep removes stale entries and keeps recent ones", () => {
+  const cache = isolatedCache();
+  const pinRoot = join(cache, "cortexkit", "cke2e-pinned");
+  const stale = join(pinRoot, "0000000000000000");
+  const fresh = join(pinRoot, "1111111111111111");
+  executableAt(join(stale, "ck-subc"), "#!/bin/sh\nexit 0\n");
+  executableAt(join(fresh, "ck-subc"), "#!/bin/sh\nexit 0\n");
+  const ancient = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+  utimesSync(join(stale, "ck-subc"), ancient, ancient);
+
+  sweepPinCache(pinRoot);
+
+  expect(existsSync(stale)).toBe(false);
+  expect(existsSync(fresh)).toBe(true);
+});
+
+test("the sweep leaves a just-created empty entry alone", () => {
+  const cache = isolatedCache();
+  const pinRoot = join(cache, "cortexkit", "cke2e-pinned");
+  // Exactly the state another process is in between mkdir and the copy landing.
+  // Sweeping on emptiness alone would delete a live pin out from under it, turning
+  // routine tidy-up into a test failure -- so the sweep falls back to directory age.
+  const inFlight = join(pinRoot, "2222222222222222");
+  mkdirSync(inFlight, { recursive: true });
+
+  sweepPinCache(pinRoot);
+
+  expect(existsSync(inFlight)).toBe(true);
+});
+
+test("pinning leaves no staging files behind", () => {
+  const cache = isolatedCache();
+  const root = mkdtempSync(join(tmpdir(), "cke2e-bin-staging-"));
+  roots.push(root);
+  process.env.SUBC_CORE_BIN = executableAt(join(root, "ck-subc"), "#!/bin/sh\nexit 0\n");
+
+  const pinnedPath = subcCoreBin();
+
+  // Publication copies to a staging name and hardlinks it into place, so a missed
+  // unlink would double every snapshot's disk cost and leave the entry looking
+  // occupied to the sweep.
+  const entries = readdirSync(dirname(pinnedPath));
+  expect(entries.filter((entry) => entry.startsWith(".staging-"))).toHaveLength(0);
+  expect(entries).toEqual(["ck-subc"]);
+  expect(lstatSync(pinnedPath).nlink).toBe(1);
+  expect(readdirSync(join(cache, "cortexkit", "cke2e-pinned"))).toHaveLength(1);
 });
