@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { runBunTestFilesInSeparateProcesses } from "../../scripts/run-bun-test-files.js";
+import { assertNoUndiscoverableSuites, discoverAllTypeScript, partitionDiscovered } from "../../scripts/run-cross-module-bun-tests.js";
 import { runLedgerPath } from "../../scripts/run-ledger.js";
 
 // Both Bun gates route every test file through this one function, so if it ever reported
@@ -121,6 +122,42 @@ test("a listed file that does not exist fails the run rather than being passed o
 // the time of writing: zero of the 42 files across both gate populations execute no tests.
 // If the runner is ever made strict about this, this test is the one that will redden, and
 // the correct response is to update it rather than to restore the weaker behaviour.
+// The cross-module gate discovers its population by scanning tests/ for *.test.ts. A file
+// that declares tests under any other name runs NOWHERE -- not in this gate, not under Bun's
+// own runner, which uses the same convention -- and nothing reports it. These prove the
+// guard against that, in both directions: an undiscoverable suite is named and fails, and a
+// genuine non-test helper is not.
+test("a file declaring tests that discovery cannot see is named and rejected", () => {
+  const root = fixtureRoot();
+  const orphan = join(root, "renamed-suite.ts");
+  writeFileSync(orphan, `import { test } from "bun:test";\ntest("still here", () => {});\n`);
+  const helper = join(root, "helper.ts");
+  writeFileSync(helper, `export const shared = 1;\n`);
+  const discoverable = join(root, "real.test.ts");
+  writeFileSync(discoverable, `import { test } from "bun:test";\ntest("ok", () => {});\n`);
+
+  const all = discoverAllTypeScript(root).sort();
+  const { files } = partitionDiscovered(all);
+  expect(files).toEqual([discoverable]);
+  // Naming the file is the point: "a suite is missing" without saying which one leaves the
+  // reader to diff a directory against their memory of it.
+  expect(() => assertNoUndiscoverableSuites(all, files)).toThrow(orphan);
+  // The helper must not be swept up, or the rule becomes noise and gets suppressed.
+  expect(() => assertNoUndiscoverableSuites(all, files)).not.toThrow(helper);
+});
+
+test("helpers that declare no tests are not reported", () => {
+  const root = fixtureRoot();
+  writeFileSync(join(root, "support.ts"), `export function build() { return 1; }\n`);
+  writeFileSync(join(root, "real.test.ts"), `import { test } from "bun:test";\ntest("ok", () => {});\n`);
+
+  const all = discoverAllTypeScript(root).sort();
+  const { files } = partitionDiscovered(all);
+  // The negative direction: without this, a rule that flagged every non-test file would
+  // pass the test above while being unusable in practice.
+  expect(() => assertNoUndiscoverableSuites(all, files)).not.toThrow();
+});
+
 test("a file that executes no tests is currently indistinguishable from a passing one", async () => {
   const root = fixtureRoot();
   const empty = join(root, "empty.test.ts");

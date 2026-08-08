@@ -319,7 +319,12 @@ test("canonical foundation gate has the exact secret-free inventory and required
   const crossModuleSource = readFileSync("scripts/run-cross-module-bun-tests.ts", "utf8");
   expect(crossModuleSource).toContain('import { runBunTestFilesInSeparateProcesses } from "./run-bun-test-files.js"');
   expect(crossModuleSource).toContain('runBunTestFilesInSeparateProcesses(files, "Cross-module Bun test")');
-  expect(crossModuleSource).toContain("discoverTestFiles(TEST_ROOT).sort()");
+  expect(crossModuleSource).toContain("discoverAllTypeScript(TEST_ROOT).sort()");
+  // Discovery alone cannot see a suite renamed out of the *.test.ts convention -- such a
+  // file runs nowhere and nothing reports it. The behaviour of this guard is proved in
+  // foundation-test-runner.test.ts; pinned here so removing the CALL fails too, since a
+  // guard that is never invoked passes its own unit tests forever.
+  expect(crossModuleSource).toContain("assertNoUndiscoverableSuites(all, files)");
   const discoveredCrossModuleFiles = readdirSync("tests", { recursive: true, encoding: "utf8" }).filter((entry) => entry.endsWith(".test.ts"));
   for (const foundationFile of foundationTestInventory) {
     expect(discoveredCrossModuleFiles).toContain(foundationFile.slice("tests/".length));
