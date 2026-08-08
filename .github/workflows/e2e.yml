@@ -266,6 +266,7 @@ jobs:
           CKE2E_REQUIRE_BINS: "1"
           SUBC_CORE_BIN: ${{ github.workspace }}/subconscious/target/debug/ck-subc
           CK_BIN: ${{ github.workspace }}/subconscious/target/debug/ck
+          SUBC_MCP_BIN: ${{ github.workspace }}/subconscious/target/debug/ck-subc-mcp
           BROCA_RUN_BIN: ${{ github.workspace }}/broca/target/debug/broca-run
           BROCA_MODULE_BIN: ${{ github.workspace }}/broca/target/debug/ck-broca
           BROCA_SESSION_BIN: ${{ github.workspace }}/broca/target/debug/broca-session

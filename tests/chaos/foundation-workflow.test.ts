@@ -199,6 +199,13 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // compiled -- and a pinned dependency no consumer builds is untested rather than proven.
   const buildStep = steps.find((step) => typeof step.name === "string" && step.name.startsWith("Build ck-subc"));
   expect(String(record(buildStep, "ck-subc build step").run)).toBe("cargo build --locked -p subc-core -p subc-mcp --bins");
+  // Building the binary is only half of it: the suite resolves each binary by env var, so a
+  // build with no matching *_BIN entry produces a binary nothing can find. That gap is what
+  // reddened CI on the commit that added the build step, and it is invisible locally, where
+  // the default sibling-checkout path resolves without any env var at all.
+  const suiteStep = steps.find((step) => step.name === "Cross-module E2E suite");
+  const suiteEnv = record(record(suiteStep, "cross-module suite step").env, "cross-module suite env");
+  expect(String(suiteEnv.SUBC_MCP_BIN)).toContain("ck-subc-mcp");
 
   const recordStep = steps.find((step) => step.name === "Record resolved sibling commits");
   const recordRun = String(record(recordStep, "resolved sibling commit recorder").run);
