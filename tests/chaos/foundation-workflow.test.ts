@@ -189,6 +189,17 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
 
   // Without this, a red nightly run does not identify the six commits it built, and
   // the first diagnostic step becomes guessing at sibling history.
+  // Require the build to cover subc-mcp. Dropping `-p subc-mcp` breaks no other step: it
+  // silently stops producing ck-subc-mcp, and the suite that drives it would then skip on a
+  // developer machine. This assertion is the first line of defence, checking the build
+  // command itself; CKE2E_REQUIRE_BINS turning that skip into a failure is the second.
+  //
+  // ck-subc-mcp is worth pinning specifically because it was, until this step existed, the
+  // one binary in the subconscious commit this repository pins that nothing here ever
+  // compiled -- and a pinned dependency no consumer builds is untested rather than proven.
+  const buildStep = steps.find((step) => typeof step.name === "string" && step.name.startsWith("Build ck-subc"));
+  expect(String(record(buildStep, "ck-subc build step").run)).toBe("cargo build --locked -p subc-core -p subc-mcp --bins");
+
   const recordStep = steps.find((step) => step.name === "Record resolved sibling commits");
   const recordRun = String(record(recordStep, "resolved sibling commit recorder").run);
   for (const repo of ["subconscious", "commons", "broca", "magic-context", "synapse", "callosum"]) {

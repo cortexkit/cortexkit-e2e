@@ -47,6 +47,7 @@ const DEFAULT_AFT = join(homedir(), "Work/Projects/CortexKit/aft/target/debug/af
 const SUBCONSCIOUS_TARGET = join(homedir(), "Work/Projects/CortexKit/subconscious/target/debug");
 const DEFAULT_SUBC_CORE = join(SUBCONSCIOUS_TARGET, "ck-subc");
 const DEFAULT_CK = join(SUBCONSCIOUS_TARGET, "ck");
+const DEFAULT_SUBC_MCP = join(SUBCONSCIOUS_TARGET, "ck-subc-mcp");
 const BROCA_TARGET = join(homedir(), "Work/Projects/CortexKit/broca/target/debug");
 // The supervised Broca module and its management-surface clients all come from one target tree.
 const DEFAULT_BROCA_RUN = join(BROCA_TARGET, "broca-run");
@@ -228,6 +229,11 @@ export function subcCoreBin(): string {
 /** The operator CLI path, selected by CK_BIN when set and then pinned. */
 export function ckBin(): string {
   return pin(process.env.CK_BIN ?? DEFAULT_CK, "ck");
+}
+
+/** The MCP gateway module path, selected by SUBC_MCP_BIN when set and then pinned. */
+export function subcMcpBin(): string {
+  return pin(process.env.SUBC_MCP_BIN ?? DEFAULT_SUBC_MCP, "ck-subc-mcp");
 }
 
 /** The AFT path, selected by AFT_BIN when set and then pinned. */

@@ -174,9 +174,16 @@ jobs:
           toolchain: 1.96.0
 
       # ck-subc (from the subc-core package) is the daemon the rig supervises.
-      - name: Build ck-subc
+      #
+      # subc-mcp is built alongside it because ck-subc-mcp was the ONLY binary in the
+      # reviewed subconscious pin that nothing here compiled: building -p subc-core --bins
+      # transitively compiles subc-control, subc-jsonc, subc-protocol and subc-transport, so
+      # those are exercised, but the MCP gateway was neither built nor run. A pinned member
+      # no consumer builds is unfalsified rather than verified -- which is how the callosum
+      # pin reached a state where it could not compile against its own reviewed counterpart.
+      - name: Build ck-subc and the MCP gateway
         working-directory: subconscious
-        run: cargo build --locked -p subc-core --bins
+        run: cargo build --locked -p subc-core -p subc-mcp --bins
 
       # broca-run drives the M2 loop; broca-module-serve builds ck-broca and broca-session.
       - name: Build Broca binaries
