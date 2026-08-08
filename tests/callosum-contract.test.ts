@@ -146,7 +146,13 @@ gated(() => {
         },
       ],
     });
-  });
+    // 30s, matching aft-contract's rig hook. Bun's 5s default is not enough: starting a rig
+    // execs freshly-copied binaries (src/bin.ts pin() snapshots each one to a new inode), and
+    // on macOS the first exec of a new inode pays a security-assessment cost -- measured at
+    // 1.2-1.5s per exec for this 57MB module, several execs per rig start. That is under 5s
+    // on a quiet machine and over it on a busy one, which is exactly the intermittency this
+    // suite showed before the budget was raised.
+  }, 30_000);
 
   afterAll(async () => {
     await settleCleanup([

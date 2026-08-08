@@ -12,6 +12,10 @@
  * success once every one of them has completed successfully.
  */
 
+import { hostname, platform } from "node:os";
+
+import { appendRunLedgerEntry } from "./run-ledger.js";
+
 let activeChild: ReturnType<typeof Bun.spawn> | undefined;
 let interruptedSignal: NodeJS.Signals | undefined;
 
@@ -57,13 +61,22 @@ async function runOneFile(file: string): Promise<number> {
  */
 export async function runBunTestFilesInSeparateProcesses(files: readonly string[], label: string): Promise<void> {
   const expectedCount = files.length;
+  const startedAt = Date.now();
   let invokedCount = 0;
   let completedCount = 0;
+  // Recorded as the run proceeds so the ledger can name the file that failed. Reconstructing
+  // it from completedCount afterwards would be a guess at which file the count stopped on.
+  let failedFile: string | undefined;
+  let exitCode: number | undefined;
   try {
     for (const file of files) {
       invokedCount += 1;
-      const exitCode = await runOneFile(file);
-      if (exitCode !== 0) throw new Error(`${file} exited with code ${exitCode}`);
+      const code = await runOneFile(file);
+      if (code !== 0) {
+        failedFile = file;
+        exitCode = code;
+        throw new Error(`${file} exited with code ${code}`);
+      }
       completedCount += 1;
       console.log(`${label} completed ${completedCount}/${expectedCount}: ${file}`);
     }
@@ -72,6 +85,19 @@ export async function runBunTestFilesInSeparateProcesses(files: readonly string[
     }
     console.log(`${label} completed exactly ${expectedCount} files.`);
   } finally {
+    // In `finally` so an interrupted or failed run is recorded too: a ledger that holds only
+    // successes cannot answer "was the machine healthy then", which is half of why it exists.
+    appendRunLedgerEntry({
+      finishedAt: new Date().toISOString(),
+      label,
+      outcome: completedCount === expectedCount ? "pass" : "fail",
+      expectedFiles: expectedCount,
+      completedFiles: completedCount,
+      durationMs: Date.now() - startedAt,
+      ...(failedFile === undefined ? {} : { failedFile }),
+      ...(exitCode === undefined ? {} : { exitCode }),
+      host: { platform: platform(), hostname: hostname() },
+    });
     await reconcileActiveChild();
   }
 }

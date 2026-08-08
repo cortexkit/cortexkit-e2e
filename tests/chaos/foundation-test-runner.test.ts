@@ -1,9 +1,10 @@
-import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { runBunTestFilesInSeparateProcesses } from "../../scripts/run-bun-test-files.js";
+import { runLedgerPath } from "../../scripts/run-ledger.js";
 
 // Both Bun gates route every test file through this one function, so if it ever reported
 // success for a file that failed, each gate would be green forever and nothing else in the
@@ -16,6 +17,24 @@ import { runBunTestFilesInSeparateProcesses } from "../../scripts/run-bun-test-f
 // deliberately failing file as one of its own.
 
 const roots: string[] = [];
+
+// Every test here invokes the real runner, which appends to the run ledger. Without this
+// redirect the fixture runs would write "probe" entries into the developer's real ledger --
+// the durable record whose whole value is answering "when did a REAL gate last pass here".
+// Diluting it with fixture noise would defeat the thing being tested.
+let previousStateHome: string | undefined;
+
+beforeEach(() => {
+  previousStateHome = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = mkdtempSync(join(tmpdir(), "cke2e-ledger-"));
+});
+
+afterEach(() => {
+  const used = process.env.XDG_STATE_HOME;
+  if (previousStateHome === undefined) delete process.env.XDG_STATE_HOME;
+  else process.env.XDG_STATE_HOME = previousStateHome;
+  if (used !== undefined) rmSync(used, { recursive: true, force: true });
+});
 
 function fixtureRoot(): string {
   const root = mkdtempSync(join(tmpdir(), "cke2e-runner-"));
@@ -108,4 +127,84 @@ test("a file that executes no tests is currently indistinguishable from a passin
   writeFileSync(empty, `export const nothing = 1;\n`);
 
   await runBunTestFilesInSeparateProcesses([empty], "probe");
+});
+
+// The ledger exists to answer "when did a gate last pass on this machine" long after the
+// run. A ledger that silently stops being written is worse than none, because the gap only
+// shows up when someone is relying on the history being complete -- so these read the file
+// back rather than trusting that the call was made.
+//
+// XDG_STATE_HOME redirects the path into a temp directory, which keeps the assertions off
+// the developer's real ledger and lets them assert on an exact line count.
+function ledgerEntries(root: string): Array<Record<string, unknown>> {
+  const path = runLedgerPath({ XDG_STATE_HOME: root } as NodeJS.ProcessEnv);
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8")
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+// The blanket redirect above keeps fixture runs out of the real ledger; this narrows it
+// further to a root the test can read back and count exactly.
+async function withLedgerRoot<T>(root: string, run: () => Promise<T>): Promise<T> {
+  const previous = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = root;
+  try {
+    return await run();
+  } finally {
+    if (previous === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previous;
+  }
+}
+
+test("a passing run appends one ledger entry recording the outcome and file count", async () => {
+  const root = fixtureRoot();
+  const passing = writePassingFile(root, "ok", join(root, "ok.marker"));
+
+  await withLedgerRoot(root, () => runBunTestFilesInSeparateProcesses([passing], "probe"));
+
+  const entries = ledgerEntries(root);
+  expect(entries).toHaveLength(1);
+  expect(entries[0]).toMatchObject({ label: "probe", outcome: "pass", expectedFiles: 1, completedFiles: 1 });
+  // Asserting the timestamp PARSES rather than that the field exists: an unparseable string
+  // would satisfy toMatchObject and make every dated query silently wrong.
+  expect(Number.isNaN(Date.parse(String(entries[0]!.finishedAt)))).toBe(false);
+});
+
+test("a failing run is recorded too, naming the file and exit code", async () => {
+  const root = fixtureRoot();
+  const failing = writeFailingFile(root, "bad");
+
+  await withLedgerRoot(root, async () => {
+    await expect(runBunTestFilesInSeparateProcesses([failing], "probe")).rejects.toThrow(failing);
+  });
+
+  // The failure case is the one a bare "did it write something" check would miss: recording
+  // only successes cannot answer whether the machine was healthy at a given moment, which is
+  // half of what the ledger is for.
+  const entries = ledgerEntries(root);
+  expect(entries).toHaveLength(1);
+  expect(entries[0]).toMatchObject({
+    outcome: "fail",
+    expectedFiles: 1,
+    completedFiles: 0,
+    failedFile: failing,
+    exitCode: FIXTURE_EXIT_CODE,
+  });
+});
+
+test("an unwritable ledger does not change a run's verdict", async () => {
+  const root = fixtureRoot();
+  const passing = writePassingFile(root, "ok", join(root, "ok.marker"));
+  // A regular file where the ledger's parent directory must go, so mkdirSync cannot create
+  // it. A full disk or a read-only home reaches the same branch.
+  const blocked = join(root, "blocked");
+  writeFileSync(blocked, "not a directory");
+
+  // The point of the whole test: refusing to report a green suite because a log line could
+  // not be appended would turn a full disk into a test failure.
+  await withLedgerRoot(blocked, () => runBunTestFilesInSeparateProcesses([passing], "probe"));
+
+  expect(ledgerEntries(blocked)).toHaveLength(0);
 });
