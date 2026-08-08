@@ -287,6 +287,114 @@ describe("acyclic release authority", () => {
   });
 });
 
+// measureRuntimeArtifacts is what scripts/verify-chaos-manifest.ts runs INSIDE the
+// chaos runtime image to prove the baked artifacts still match their manifest. It
+// was imported by this file and never called -- an unused import reads as coverage
+// to anything counting references, so the function had none at all. Its only other
+// caller is the in-image script, which cannot run here (/opt/cortexkit does not
+// exist on a dev box), so these are the only tests it will ever have.
+describe("runtime artifact measurement", () => {
+  // Only model artifacts can be measured by this path: the binary arm refuses
+  // outright, since a binary's probe requires enrolled host-witness sandbox
+  // authority the runtime verifier does not hold (provenance.ts:1086).
+  function modelManifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      schemaVersion: "chaos.artifact-manifest/v1",
+      runtimeImagePolicySha256: HASH, sourceLockSha256: HASH, recipeSha256: HASH, platform: "linux/amd64",
+      releaseBuildInputs: Object.fromEntries(Object.keys(BROCA_OUTPUTS).map((id) => [`${id}.sha256`, { artifactId: id, sha256: HASH }])),
+      artifacts: [{
+        id: "fixture-model", kind: "model", runtimeRelativePath: "models/fixture.onnx",
+        sha256: sha256(CONTENT.model), size: CONTENT.model.byteLength, mode: 0o444,
+        originUrl: "https://models.example/fixture.onnx", originSha256: sha256(CONTENT.model), format: "onnx",
+        ...overrides,
+      }],
+    };
+  }
+
+  function stagedRoot(bytes: Uint8Array = CONTENT.model, mode = 0o444): string {
+    const root = temporaryRoot();
+    mkdirSync(join(root, "models"), { recursive: true });
+    const path = join(root, "models", "fixture.onnx");
+    writeFileSync(path, bytes);
+    chmodSync(path, mode);
+    return root;
+  }
+
+  test("reports the measured identity of an artifact matching its manifest", () => {
+    const observations = measureRuntimeArtifacts(modelManifest(), stagedRoot());
+    // Asserting the measured VALUES, not merely that it returned: a function that
+    // ignored the file entirely would satisfy a "did not throw" check.
+    expect(observations).toEqual([{
+      artifactId: "fixture-model", sha256: sha256(CONTENT.model), size: CONTENT.model.byteLength, mode: 0o444, probeOutput: null,
+    }]);
+  });
+
+  test("rejects bytes or mode drifting from the manifest", () => {
+    // The whole point of the in-image check: the image is measured, so a runtime
+    // artifact that no longer matches what was baked is a supply-chain event.
+    // Same LENGTH, different bytes -- the manifest's size doubles as the read bound,
+    // so a longer file is refused by the bound before any digest is compared, and
+    // this arm would then prove the bound rather than the digest.
+    const sameLength = Buffer.from("MODEL");
+    expect(sameLength.byteLength).toBe(CONTENT.model.byteLength);
+    expect(() => measureRuntimeArtifacts(modelManifest(), stagedRoot(sameLength)))
+      .toThrow("runtime artifact bytes or mode mismatch for fixture-model");
+    expect(() => measureRuntimeArtifacts(modelManifest(), stagedRoot(CONTENT.model, 0o644)))
+      .toThrow("runtime artifact bytes or mode mismatch for fixture-model");
+  });
+
+  test("rejects a file longer than the manifest declares before reading it whole", () => {
+    // The declared size is also the read bound, so an oversized artifact is refused
+    // on the bound. Asserted separately from the digest cases above so the two
+    // rejections cannot be confused for one another.
+    expect(() => measureRuntimeArtifacts(modelManifest(), stagedRoot(Buffer.from("model-and-then-some"))))
+      .toThrow("artifact fixture-model size exceeds reviewed maxBytes policy");
+  });
+
+  test("refuses to measure a binary, which needs sandbox probe authority it does not hold", () => {
+    const root = temporaryRoot();
+    // A real ELF: the binary arm inspects the header before it reaches the refusal,
+    // so a stub file would fail as "truncated ELF" and prove nothing about authority.
+    const elf = Buffer.alloc(120);
+    elf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0], 0);
+    elf.writeUInt16LE(2, 16); elf.writeUInt16LE(0x3e, 18); elf.writeUInt32LE(1, 20);
+    elf.writeBigUInt64LE(64n, 32); elf.writeUInt16LE(64, 52); elf.writeUInt16LE(56, 54); elf.writeUInt16LE(1, 56);
+    elf.writeUInt32LE(1, 64); elf.writeUInt32LE(5, 68); elf.writeBigUInt64LE(0n, 72);
+    elf.writeBigUInt64LE(0x400000n, 80); elf.writeBigUInt64LE(120n, 96); elf.writeBigUInt64LE(120n, 104); elf.writeBigUInt64LE(4096n, 112);
+    writeFileSync(join(root, "tool"), elf);
+    chmodSync(join(root, "tool"), 0o755);
+    const manifest = modelManifest();
+    (manifest.artifacts as Array<Record<string, unknown>>)[0] = {
+      id: "tool", kind: "released-binary", runtimeRelativePath: "tool",
+      sha256: sha256(elf), size: elf.byteLength, mode: 0o755,
+      releaseAssetId: 1, releaseAssetUrl: "https://api.github.com/repos/cortexkit/aft/releases/assets/1",
+      releaseAssetSha256: HASH, target: "x86_64-unknown-linux-gnu", elfMachine: "x86-64",
+      probe: { argv: ["--version"], timeoutMs: 2000, measuredOutput: "aft 0.47.0" },
+    };
+    expect(() => measureRuntimeArtifacts(manifest, root)).toThrow("requires enrolled host-witness sandbox probe authority");
+  });
+
+  test("refuses a runtime path that escapes the trusted root through a symlink", () => {
+    const root = stagedRoot();
+    const outside = temporaryRoot();
+    writeFileSync(join(outside, "planted.onnx"), CONTENT.model);
+    rmSync(join(root, "models", "fixture.onnx"));
+    symlinkSync(join(outside, "planted.onnx"), join(root, "models", "fixture.onnx"));
+    // The bytes match, so every digest check would pass. Only the path check
+    // separates "the right content" from "content the image actually contains".
+    expect(() => measureRuntimeArtifacts(modelManifest(), root)).toThrow("artifact fixture-model uses symlinked staging/runtime path component");
+  });
+
+  test("rejects a document that is not an artifact manifest", () => {
+    // Matching the exact schema-validation message, not a bare toThrow(): with the
+    // validation call removed this input still throws, because reading .artifacts
+    // off the wrong document type crashes. A bare toThrow() passes either way and
+    // would certify the guard while proving only that something went wrong.
+    expect(() => measureRuntimeArtifacts({ schemaVersion: "chaos.source-lock/v1" }, stagedRoot()))
+      .toThrow("expected schema version chaos.artifact-manifest/v1, got chaos.source-lock/v1");
+  });
+});
+
 describe("artifact compiler and campaign admission", () => {
   test("compares every immutable artifact metadata field deterministically", () => {
     const metadata: ArtifactMetadataSnapshot = { dev: 1n, ino: 2n, size: 4096n, mtimeNs: 3n, ctimeNs: 4n, modePermissions: 0o755n, nlink: 1n, blocks: 8n, sparse: false };
