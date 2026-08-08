@@ -123,9 +123,7 @@ test("uses an exact privileged reusable bridge without manual source inputs", ()
   expect(foundationConcurrency.group).not.toBe(e2eConcurrency.group);
 });
 
-test("pins every E2E sibling checkout to the reviewed source authority", () => {
-  const pins = JSON.parse(readFileSync("chaos/reviewed-source-pins.json", "utf8")) as { repositories: Array<{ repository: string; headSha: string }> };
-  const byRepository = new Map(pins.repositories.map((pin) => [pin.repository, pin.headSha]));
+test("floats every E2E sibling checkout to its default branch and runs nightly", () => {
   const e2e = workflow(".github/workflows/e2e.yml");
   const shipGate = record(record(e2e.jobs, "E2E jobs")["ship-gate"], "ship gate");
   const steps = shipGate.steps as Array<Record<string, unknown>>;
@@ -165,16 +163,39 @@ test("pins every E2E sibling checkout to the reviewed source authority", () => {
   expect(record(appToken?.with, "app-token inputs").repositories).toBe("subconscious,broca,synapse,callosum");
 
   const siblingCheckouts = checkouts.filter((step) => record(step.with, `${String(step.name)} inputs`).repository !== undefined);
-  // The count is load-bearing alongside the per-checkout ref assertions below:
-  // those prove every checkout present is pinned, and cannot notice one that was
-  // added without a reviewed pin, because such a step simply is not in the map.
+  // The count is load-bearing alongside the per-checkout assertion below: that
+  // assertion proves every checkout present floats, and cannot notice one that was
+  // added, because such a step simply is not in the list it iterates.
   // subconscious, broca, magic-context, synapse, commons, and callosum.
   expect(siblingCheckouts).toHaveLength(6);
   for (const checkout of siblingCheckouts) {
     const inputs = record(checkout.with, `${String(checkout.name)} inputs`);
-    const repository = `https://github.com/${String(inputs.repository)}`;
-    expect(inputs.ref, repository).toBe(byRepository.get(repository));
+    // No ref at all: actions/checkout then takes the repository's default branch.
+    // Asserting ABSENCE rather than a branch name is deliberate -- naming "master"
+    // here would silently stop tracking a repository that renames its default
+    // branch, and would fail in a way that reads as the branch not existing.
+    //
+    // This is the inverse of what this test asserted until the float: it required
+    // every ref to equal chaos/reviewed-source-pins.json. That file is still the
+    // authority for the CHAOS foundation workflow, which pins deliberately; it is
+    // no longer consulted here, and the two must not be re-coupled.
+    expect(inputs.ref, `${String(checkout.name)} must float to the default branch`).toBeUndefined();
   }
+
+  // A floating suite that only fires on push samples the fleet at moments this
+  // repository happens to change, which is uncorrelated with when siblings break.
+  const schedules = (record(e2e.on, "E2E triggers").schedule ?? []) as Array<Record<string, unknown>>;
+  expect(schedules.map((entry) => entry.cron)).toEqual(["0 3 * * *"]);
+
+  // Without this, a red nightly run does not identify the six commits it built, and
+  // the first diagnostic step becomes guessing at sibling history.
+  const recordStep = steps.find((step) => step.name === "Record resolved sibling commits");
+  const recordRun = String(record(recordStep, "resolved sibling commit recorder").run);
+  for (const repo of ["subconscious", "commons", "broca", "magic-context", "synapse", "callosum"]) {
+    expect(recordRun, `${repo} must appear in the resolved-commit record`).toContain(repo);
+  }
+  expect(recordRun).toContain("rev-parse HEAD");
+  expect(recordRun).toContain("GITHUB_STEP_SUMMARY");
 
   // The root tsconfig spans src, tests and scripts and needs @cortexkit/subc-client,
   // which the foundation job's isolated dependency set deliberately omits. So this is
