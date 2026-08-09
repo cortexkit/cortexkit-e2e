@@ -155,10 +155,26 @@ gated(() => {
       const catalog = await client.catalogList();
       const entry = catalog.find((module) => module.module_id === MODULE_ID);
       // The catalog reports the id the module CLAIMED in its HELLO rather than the
-      // config key (subc-core control.rs builds the entry from the HELLO manifest),
-      // so this also proves SUBC_MODULE_ID reached the process. Without it the
-      // module registers under whatever default it compiles in, and this lookup
-      // finds nothing.
+      // config key (subc-core control.rs builds the entry from the HELLO manifest).
+      //
+      // WHAT THAT DOES AND DOES NOT ESTABLISH, since the obvious reading is too
+      // strong. subc-mcp has NO compiled-in default id, and module mode refuses to
+      // start at all without SUBC_MODULE_ID: require_spawn_attestation demands both
+      // it and SUBC_LAUNCH_NONCE, exiting non-zero otherwise (subconscious
+      // crates/subc-mcp/src/main.rs:2217-2233), because an unattested facade would
+      // bind as the trusted `direct` principal instead of `reserved:<module_id>`.
+      // Verified by running the binary with the variable unset: it exits 1 naming
+      // that requirement.
+      //
+      // So finding it here does prove the variable arrived -- but by a different
+      // mechanism than callosum, where a module missing the variable registers under
+      // a DIFFERENT name. Here it would not start, so the rig's registration gate
+      // fails before this test runs.
+      //
+      // Stated because the sibling suites (engram, insula) look identical and prove
+      // strictly less: their compiled defaults equal their configured ids, so a
+      // module that never received the variable falls back to exactly the string
+      // asserted. Same assertion, three different strengths.
       expect(entry, `catalog: ${catalog.map((module) => module.module_id).join(", ")}`).toBeDefined();
     } finally {
       client.close();
