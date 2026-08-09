@@ -468,6 +468,12 @@ test("canonical foundation gate has the exact secret-free inventory and required
   // guard that is never invoked passes its own unit tests forever.
   expect(crossModuleSource).toContain("assertNoUndiscoverableSuites(all, files)");
   const discoveredCrossModuleFiles = readdirSync("tests", { recursive: true, encoding: "utf8" }).filter((entry) => entry.endsWith(".test.ts"));
+  // This is the containment check: every foundation file must also be discoverable by the
+  // scanning gate. If the scan returned nothing -- wrong directory, a changed extension
+  // convention -- the assertions below would still run and fail, but the floor states the
+  // precondition where it is cheap to read rather than leaving it to be inferred from a
+  // confusing per-file failure.
+  expect(discoveredCrossModuleFiles.length).toBeGreaterThan(0);
   for (const foundationFile of foundationTestInventory) {
     expect(discoveredCrossModuleFiles).toContain(foundationFile.slice("tests/".length));
   }
@@ -505,6 +511,11 @@ test("canonical foundation gate has the exact secret-free inventory and required
 test("every foundation job runs on blacksmith-2vcpu-ubuntu-2404", () => {
   const foundation = workflow(".github/workflows/chaos-foundation.yml");
   const jobs = record(foundation.jobs, "foundation jobs");
+  // A loop over an empty map agrees with every claim made about it, so "all jobs use the
+  // right runner" would hold vacuously if the file were renamed, emptied, or restructured
+  // so that jobs parsed to nothing. The floor makes that read as a failure to check
+  // rather than as a pass.
+  expect(Object.keys(jobs).length).toBeGreaterThan(0);
   for (const [jobId, jobVal] of Object.entries(jobs)) {
     const job = record(jobVal, `job ${jobId}`);
     expect(job["runs-on"]).toBe("blacksmith-2vcpu-ubuntu-2404");
