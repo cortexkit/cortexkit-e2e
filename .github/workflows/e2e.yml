@@ -324,9 +324,23 @@ jobs:
           mc_version="$(target/release/ck-mc --version)"
           test "$mc_version" = "ck-mc 0.1.0"
 
-      # Turn the attempted-all builds back into a hard gate. Without this the job would
-      # go green with broken siblings, which is the failure mode continue-on-error invites
-      # and is worse than the fail-fast it replaced.
+      # THIS STEP DOES TWO JOBS AND ONLY THE FIRST IS OBVIOUS. Do not simplify it away.
+      #
+      # 1. It turns the attempted-all builds back into a hard gate. `continue-on-error`
+      #    ALONE CONVERTS A LOUD FAILURE INTO A SILENT ONE, so without this the job would
+      #    go green with broken siblings -- trading "one break hides nine repositories"
+      #    for "nine breaks hide themselves", which is strictly worse. A red run naming
+      #    one repository is at least true about that repository; a green run with broken
+      #    siblings is false about all ten.
+      #
+      # 2. It is the ONLY PLACE THE REAL PER-STEP RESULTS ARE VISIBLE FROM OUTSIDE. A
+      #    `continue-on-error` step reports `conclusion: success` in the GitHub jobs API
+      #    even when it failed, and the API exposes no `outcome` field at all -- `outcome`
+      #    exists only inside the workflow. So `gh api .../jobs` shows every build green
+      #    regardless of what happened, and anything reading it gets a confident wrong
+      #    answer that points at this reporter rather than at the broken build. A
+      #    suppression mechanism that hides a failure from the runner also hides it from
+      #    every external reader, so the workflow has to publish the truth itself.
       #
       # Naming every failure in one line is the point: the run reports the complete set of
       # broken repositories rather than the first one alphabetically-by-step-order.
