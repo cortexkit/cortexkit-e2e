@@ -11,8 +11,10 @@ use std::os::unix::fs::MetadataExt;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use serde_json::{Map, Value};
+use ed25519_dalek::{Signer, SigningKey};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::aimock_v3::{
     AUDIT_JOURNAL_ID, AUTHORITY_JOURNAL_ID, COMMAND_JOURNAL_ID, DescriptorReplaySnapshot,
@@ -28,6 +30,7 @@ const COMMAND_BUNDLES_ENTRY: &str = "command-bundles";
 const COMMAND_BUNDLE_SHA256_ENTRY: &str = "sha256";
 const INGRESS_BODIES_ENTRY: &str = "ingress-bodies";
 const QUARANTINE_ENTRY: &str = "quarantine";
+const SINGLE_SIGNER_SCHEMA: &str = "chaos.aimock-single-signer-envelope/v1";
 const MAX_LIFECYCLE_BYTES: usize = 1024 * 1024;
 const SPKI_PREFIX: &[u8] = &[
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
@@ -486,6 +489,51 @@ impl Drop for ReceiverLockGuard {
     }
 }
 
+struct InheritedFdProcessHardeningProof {
+    sidecar_process: Value,
+    held_receiver_lock_evidence: Value,
+    store_mount_identity: Value,
+}
+
+fn verify_hardening_capability_evidence(
+    hardening: &InheritedFdProcessHardeningProof,
+    store_root: &VerifiedStoreDirectory,
+    receiver_lock: &ReceiverLockGuard,
+) -> Result<(), WireError> {
+    let (lock_device, lock_inode) = receiver_lock.identity();
+    let held = object(
+        &hardening.held_receiver_lock_evidence,
+        "held receiver lock evidence",
+    )?;
+    if text(&hardening.held_receiver_lock_evidence, "lockDevice")? != lock_device.to_string()
+        || text(&hardening.held_receiver_lock_evidence, "lockInode")? != lock_inode.to_string()
+        || held.get("ownerProcess") != Some(&hardening.sidecar_process)
+        || held.get("lockMode").and_then(Value::as_str) != Some("ExclusiveFcntl")
+    {
+        return Err(failure(
+            "signed held-lock evidence differs from the live receiver.lock capability",
+        ));
+    }
+    let (root_device, root_inode) = store_root.descriptor_identity();
+    let mount = &hardening.store_mount_identity;
+    if text(mount, "mountDevice")? != root_device
+        || text(mount, "mountInode")? != root_inode
+        || mount
+            .pointer("/rootDirectoryIdentity/device")
+            .and_then(Value::as_str)
+            != Some(root_device)
+        || mount
+            .pointer("/rootDirectoryIdentity/inode")
+            .and_then(Value::as_str)
+            != Some(root_inode)
+    {
+        return Err(failure(
+            "signed Store mount evidence differs from the live Store root capability",
+        ));
+    }
+    Ok(())
+}
+
 trait TrustedMonotonicClock {
     fn boot_id(&self) -> Result<String, WireError>;
     fn now_boottime(&self) -> Result<u64, WireError>;
@@ -620,41 +668,45 @@ impl StoreJournals {
             .ok_or_else(|| failure("journal is outside the fixed Store roster"))
     }
 
-    fn assert_live(&mut self) -> Result<(), WireError> {
-        for (journal_id, observed) in [
-            (
-                AUTHORITY_JOURNAL_ID,
-                journal_replay(
-                    AUTHORITY_JOURNAL_ID,
-                    self.authority.descriptor_replay_snapshot()?,
-                )?,
-            ),
-            (
-                EPISODE_JOURNAL_ID,
-                journal_replay(
-                    EPISODE_JOURNAL_ID,
-                    self.episodes.descriptor_replay_snapshot()?,
-                )?,
-            ),
-            (
-                COMMAND_JOURNAL_ID,
-                journal_replay(
-                    COMMAND_JOURNAL_ID,
-                    self.commands.descriptor_replay_snapshot()?,
-                )?,
-            ),
-            (
-                AUDIT_JOURNAL_ID,
-                journal_replay(AUDIT_JOURNAL_ID, self.audit.descriptor_replay_snapshot()?)?,
-            ),
+    fn assert_live(&self) -> Result<(), WireError> {
+        for (journal_id, journal) in [
+            (AUTHORITY_JOURNAL_ID, &self.authority),
+            (EPISODE_JOURNAL_ID, &self.episodes),
+            (COMMAND_JOURNAL_ID, &self.commands),
+            (AUDIT_JOURNAL_ID, &self.audit),
         ] {
-            if self.replay(journal_id)? != &observed {
-                return Err(failure(
-                    "journal replay changed after capability enrollment",
-                ));
-            }
+            journal.assert_live_at_head(self.replay(journal_id)?.latest_receipt())?;
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn append_for_test(
+        &mut self,
+        journal_id: &'static str,
+        payload: &[u8],
+        schema: V3Schema,
+    ) -> Result<StoreAppendReceipt, WireError> {
+        let value = parse_v3_artifact_for_parity(payload, schema)?;
+        let journal = match journal_id {
+            AUTHORITY_JOURNAL_ID => &mut self.authority,
+            EPISODE_JOURNAL_ID => &mut self.episodes,
+            COMMAND_JOURNAL_ID => &mut self.commands,
+            AUDIT_JOURNAL_ID => &mut self.audit,
+            _ => return Err(failure("journal is outside the fixed Store roster")),
+        };
+        let receipt = journal.append_and_sync(payload)?;
+        self.replay
+            .get_mut(journal_id)
+            .expect("fixed replay map is complete")
+            .frames
+            .push(ObservedFrame {
+                payload: payload.to_vec(),
+                value,
+                schema,
+                receipt: receipt.clone(),
+            });
+        Ok(receipt)
     }
 }
 
@@ -1114,13 +1166,311 @@ fn replay_authority_lifecycle(
     Ok(lifecycle)
 }
 
+fn verify_journal_head_binding(
+    head: &Value,
+    journal_id: &str,
+    receipt: Option<&StoreAppendReceipt>,
+) -> Result<(), WireError> {
+    if text(head, "journalId")? != journal_id {
+        return Err(failure("journal head binding has the wrong fixed journal"));
+    }
+    match receipt {
+        Some(receipt) => {
+            if text(head, "sequence")? != receipt.sequence()
+                || text(head, "endOffset")? != receipt.end_offset()
+                || text(head, "headDigest")? != receipt.head_digest()
+                || head.pointer("/fileIdentity/device").and_then(Value::as_str)
+                    != Some(receipt.device())
+                || head.pointer("/fileIdentity/inode").and_then(Value::as_str)
+                    != Some(receipt.inode())
+            {
+                return Err(failure(
+                    "journal head binding differs from exact replay receipt",
+                ));
+            }
+        }
+        None => {
+            if text(head, "sequence")? != "0"
+                || text(head, "endOffset")? != "0"
+                || text(head, "headDigest")? != ZERO_SHA256
+            {
+                return Err(failure(
+                    "empty journal head is not the canonical zero binding",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Zeroize, ZeroizeOnDrop)]
+struct ReceiverSecret {
+    seed: Zeroizing<[u8; 32]>,
+    key_id: String,
+    spki_sha256: String,
+}
+
+impl ReceiverSecret {
+    fn generate() -> Result<Self, WireError> {
+        let mut seed = Zeroizing::new([0_u8; 32]);
+        getrandom::fill(seed.as_mut())
+            .map_err(|source| failure(format!("receiver key generation failed: {source}")))?;
+        let signing_key = SigningKey::from_bytes(&seed);
+        let mut spki = SPKI_PREFIX.to_vec();
+        spki.extend_from_slice(signing_key.verifying_key().as_bytes());
+        let spki_sha256 = digest(&spki);
+        let key_id = format!("receiver:{spki_sha256}");
+        Ok(Self {
+            seed,
+            key_id,
+            spki_sha256,
+        })
+    }
+
+    fn trusted_public(&self) -> TrustedBootstrapKey {
+        TrustedBootstrapKey {
+            role: "authority-sidecar".to_owned(),
+            key_id: self.key_id.clone(),
+            spki_sha256: self.spki_sha256.clone(),
+            raw_public_key: SigningKey::from_bytes(&self.seed)
+                .verifying_key()
+                .to_bytes(),
+        }
+    }
+
+    fn spki_base64(&self) -> String {
+        let signing_key = SigningKey::from_bytes(&self.seed);
+        let mut spki = SPKI_PREFIX.to_vec();
+        spki.extend_from_slice(signing_key.verifying_key().as_bytes());
+        BASE64.encode(spki)
+    }
+
+    fn sign_envelope(
+        &self,
+        payload: &[u8],
+        schema: V3Schema,
+        tag: &str,
+        role: &str,
+        domain: &str,
+    ) -> Result<Vec<u8>, WireError> {
+        parse_v3_artifact_for_parity(payload, schema)?;
+        let mut preimage = domain.as_bytes().to_vec();
+        preimage.push(0);
+        let length = u32::try_from(payload.len())
+            .map_err(|_| failure("lifecycle signing payload exceeds u32"))?;
+        preimage.extend_from_slice(&length.to_be_bytes());
+        preimage.extend_from_slice(payload);
+        let signing_key = SigningKey::from_bytes(&self.seed);
+        let signature = signing_key.sign(&preimage);
+        let envelope = json!({
+            "schemaVersion": SINGLE_SIGNER_SCHEMA,
+            "tag": "SingleSignerEnvelope",
+            "innerPayloadSchemaVersion": schema.version(),
+            "innerPayloadTag": tag,
+            "signerRole": role,
+            "signerKeyId": self.key_id,
+            "signerSpkiSha256": self.spki_sha256,
+            "payloadBase64": BASE64.encode(payload),
+            "payloadSha256": digest(payload),
+            "signatureBase64": BASE64.encode(signature.to_bytes()),
+        });
+        let bytes = canonical(&envelope);
+        parse_v3_artifact_for_parity(&bytes, V3Schema::SingleSignerEnvelope)?;
+        Ok(bytes)
+    }
+}
+
+struct AuthorityContext {
+    receiver_secret: ReceiverSecret,
+    roots: VerifiedHostBootstrapRoots,
+    hardening: InheritedFdProcessHardeningProof,
+    store_root: VerifiedStoreDirectory,
+    receiver_lock: ReceiverLockGuard,
+    directories: FixedDirectoryCapabilities,
+    journals: StoreJournals,
+    lifecycle: ReplayedLifecycle,
+    clock: Box<dyn TrustedMonotonicClock + Send + Sync>,
+    receiver_enrollment_digest: String,
+    process_activation_digest: String,
+    freshness_head_digest: String,
+    admission_head_digest: String,
+    volume_enrollment_head_digest: String,
+    readiness_receipt: StoreAppendReceipt,
+    validity: ValidityWindow,
+    revoked: bool,
+}
+
+impl AuthorityContext {
+    fn assert_current(&self) -> Result<(), WireError> {
+        self.store_root.assert_live()?;
+        self.receiver_lock.assert_held()?;
+        verify_hardening_capability_evidence(
+            &self.hardening,
+            &self.store_root,
+            &self.receiver_lock,
+        )?;
+        self.directories.assert_live()?;
+        self.journals.assert_live()?;
+        self.validity.assert_live(self.clock.as_ref())?;
+        let (readiness_bytes, readiness_receipt, readiness_validity) = self
+            .lifecycle
+            .readiness
+            .as_ref()
+            .ok_or_else(|| failure("authority context has no retained readiness cut"))?;
+        readiness_validity.assert_live(self.clock.as_ref())?;
+        if self.revoked || self.lifecycle.revoked || self.lifecycle.phase != LifecyclePhase::Ready {
+            return Err(failure(
+                "authority context is not at the live readiness phase",
+            ));
+        }
+        if readiness_receipt != &self.readiness_receipt
+            || self.journals.replay(AUTHORITY_JOURNAL_ID)?.latest_receipt()
+                != Some(&self.readiness_receipt)
+        {
+            return Err(failure(
+                "authority readiness receipt is not the live authority head",
+            ));
+        }
+        let readiness_envelope =
+            parse_v3_artifact_for_parity(readiness_bytes, V3Schema::SingleSignerEnvelope)?;
+        let readiness_payload = decode(&readiness_envelope, "payloadBase64", MAX_LIFECYCLE_BYTES)?;
+        let readiness =
+            parse_v3_artifact_for_parity(&readiness_payload, V3Schema::AuthorityReadiness)?;
+        let enrollment = self
+            .lifecycle
+            .enrollment
+            .as_ref()
+            .ok_or_else(|| failure("authority context lost receiver enrollment"))?;
+        let activation = self
+            .lifecycle
+            .activation
+            .as_ref()
+            .ok_or_else(|| failure("authority context lost process activation"))?;
+        let freshness = self
+            .lifecycle
+            .freshness
+            .as_ref()
+            .ok_or_else(|| failure("authority context lost current freshness"))?;
+        freshness.2.assert_live(self.clock.as_ref())?;
+        let retained_public = self.receiver_secret.trusted_public();
+        let lifecycle_public = self
+            .lifecycle
+            .receiver_key
+            .as_ref()
+            .ok_or_else(|| failure("authority context lost receiver public key"))?;
+        if retained_public.key_id != lifecycle_public.key_id
+            || retained_public.spki_sha256 != lifecycle_public.spki_sha256
+            || retained_public.raw_public_key != lifecycle_public.raw_public_key
+            || digest(&enrollment.0) != self.receiver_enrollment_digest
+            || digest(&activation.0) != self.process_activation_digest
+            || digest(&freshness.0) != self.freshness_head_digest
+            || self.roots.admission_head_digest != self.admission_head_digest
+            || self.roots.volume_enrollment_head_digest != self.volume_enrollment_head_digest
+            || text(&readiness, "receiverEnrollmentDigest")? != self.receiver_enrollment_digest
+            || text(&readiness, "processActivationDigest")? != self.process_activation_digest
+            || text(&readiness, "currentFreshnessHeadDigest")? != self.freshness_head_digest
+            || text(&readiness, "admissionHeadDigest")? != self.admission_head_digest
+            || text(&readiness, "volumeEnrollmentHeadDigest")? != self.volume_enrollment_head_digest
+            || field(&readiness, "receiverEnrollmentReceipt")? != &enrollment.1.to_embedded_value()
+            || field(&readiness, "processActivationReceipt")? != &activation.1.to_embedded_value()
+            || field(&readiness, "currentFreshnessHeadReceipt")? != &freshness.1.to_embedded_value()
+        {
+            return Err(failure("authority context retained lifecycle cut drift"));
+        }
+        let seal = self
+            .lifecycle
+            .recovery_seal
+            .as_ref()
+            .ok_or_else(|| failure("authority context lost recovery seal"))?;
+        if field(&readiness, "recoverySealReceipt")? != &seal.to_embedded_value()
+            || field(&readiness, "priorAuthorityReceipt")? != &seal.to_embedded_value()
+        {
+            return Err(failure("authority context readiness/seal cut drift"));
+        }
+        for (axis, journal_id) in [
+            ("episodes", EPISODE_JOURNAL_ID),
+            ("commands", COMMAND_JOURNAL_ID),
+            ("audit", AUDIT_JOURNAL_ID),
+        ] {
+            let receipt = self.journals.replay(journal_id)?.latest_receipt();
+            let supplied = field(&readiness, &format!("{axis}Receipt"))?;
+            if !(matches!(receipt, Some(value) if supplied == &value.to_embedded_value())
+                || receipt.is_none() && supplied.is_null())
+            {
+                return Err(failure("authority context readiness journal receipt drift"));
+            }
+            verify_journal_head_binding(
+                field(&readiness, &format!("{axis}Head"))?,
+                journal_id,
+                receipt,
+            )?;
+        }
+        verify_journal_head_binding(
+            field(&readiness, "authorityHead")?,
+            AUTHORITY_JOURNAL_ID,
+            Some(seal),
+        )?;
+        if field(&readiness, "authorityReceipt")? != &seal.to_embedded_value() {
+            return Err(failure(
+                "authority context readiness authority predecessor drift",
+            ));
+        }
+        Ok(())
+    }
+
+    fn authority_cut(&self) -> Result<AuthorityUse<'_>, WireError> {
+        self.assert_current()?;
+        Ok(AuthorityUse { context: self })
+    }
+}
+
+struct AuthorityUse<'a> {
+    context: &'a AuthorityContext,
+}
+
+impl AuthorityUse<'_> {
+    fn receiver_enrollment_digest(&self) -> &str {
+        &self.context.receiver_enrollment_digest
+    }
+
+    fn process_activation_digest(&self) -> &str {
+        &self.context.process_activation_digest
+    }
+
+    fn freshness_head_digest(&self) -> &str {
+        &self.context.freshness_head_digest
+    }
+
+    fn admission_head_digest(&self) -> &str {
+        &self.context.admission_head_digest
+    }
+
+    fn volume_enrollment_head_digest(&self) -> &str {
+        &self.context.volume_enrollment_head_digest
+    }
+
+    fn readiness_receipt(&self) -> &StoreAppendReceipt {
+        &self.context.readiness_receipt
+    }
+}
+
+struct AuthorityReady {
+    context: AuthorityContext,
+}
+
+impl AuthorityReady {
+    fn use_authority(&self) -> Result<AuthorityUse<'_>, WireError> {
+        self.context.authority_cut()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs::Permissions;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::sync::OnceLock;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, OnceLock};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use ed25519_dalek::{Signer, SigningKey};
@@ -2104,7 +2454,7 @@ mod tests {
     fn store_journals_assert_live_rejects_journal_path_replacement() {
         let (_cleanup, root, _owner) = prepared_store("journal-replacement");
         let directory = VerifiedStoreDirectory::open(&root).unwrap();
-        let mut journals = StoreJournals::open(&directory).unwrap();
+        let journals = StoreJournals::open(&directory).unwrap();
         assert!(
             journals
                 .replay(AUTHORITY_JOURNAL_ID)
@@ -2120,6 +2470,486 @@ mod tests {
         std::fs::write(&enrolled, b"").unwrap();
         std::fs::set_permissions(&enrolled, Permissions::from_mode(0o640)).unwrap();
         assert!(journals.assert_live().is_err());
+    }
+
+    #[derive(Clone)]
+    struct SharedTestClock {
+        now: Arc<AtomicU64>,
+    }
+
+    impl TrustedMonotonicClock for SharedTestClock {
+        fn boot_id(&self) -> Result<String, WireError> {
+            Ok("test-boot".to_owned())
+        }
+
+        fn now_boottime(&self) -> Result<u64, WireError> {
+            Ok(self.now.load(Ordering::SeqCst))
+        }
+    }
+
+    struct AuthorityFixture {
+        _cleanup: TempStore,
+        root: PathBuf,
+        owner: RequiredStoreOwner,
+        ready: AuthorityReady,
+        now: Arc<AtomicU64>,
+    }
+
+    fn receiver_secret_from_seed(byte: u8) -> ReceiverSecret {
+        let seed = Zeroizing::new([byte; 32]);
+        let signing_key = SigningKey::from_bytes(&seed);
+        let mut spki = SPKI_PREFIX.to_vec();
+        spki.extend_from_slice(signing_key.verifying_key().as_bytes());
+        let spki_sha256 = digest(&spki);
+        ReceiverSecret {
+            seed,
+            key_id: format!("receiver:{spki_sha256}"),
+            spki_sha256,
+        }
+    }
+
+    fn sign_test_lifecycle_payload(
+        receiver: &ReceiverSecret,
+        schema: V3Schema,
+        tag: &str,
+        role: &str,
+        domain: &str,
+        seed: &str,
+    ) -> Vec<u8> {
+        receiver
+            .sign_envelope(
+                &canonical(&sample_artifact(schema, seed)),
+                schema,
+                tag,
+                role,
+                domain,
+            )
+            .unwrap()
+    }
+
+    fn journal_head(journal_id: &str, receipt: Option<&StoreAppendReceipt>) -> Value {
+        match receipt {
+            Some(receipt) => json!({
+                "schemaVersion": "chaos.aimock-journal-head-binding/v1",
+                "tag": "JournalHeadBinding",
+                "journalId": journal_id,
+                "fileIdentity": {"device": receipt.device(), "inode": receipt.inode()},
+                "sequence": receipt.sequence(),
+                "endOffset": receipt.end_offset(),
+                "headDigest": receipt.head_digest(),
+            }),
+            None => json!({
+                "schemaVersion": "chaos.aimock-journal-head-binding/v1",
+                "tag": "JournalHeadBinding",
+                "journalId": journal_id,
+                "fileIdentity": {"device": "0", "inode": "0"},
+                "sequence": "0",
+                "endOffset": "0",
+                "headDigest": ZERO_SHA256,
+            }),
+        }
+    }
+
+    fn append_authority_record(
+        journal: &mut NativeStoreJournal,
+        kind: AuthorityRecordKind,
+        payload: &[u8],
+        prior: Option<&StoreAppendReceipt>,
+    ) -> StoreAppendReceipt {
+        let record = authority_record(
+            kind,
+            payload,
+            prior.map_or(Value::Null, StoreAppendReceipt::to_embedded_value),
+        );
+        parse_v3_artifact_for_parity(&record, V3Schema::AuthorityRecord).unwrap();
+        journal.append_and_sync(&record).unwrap()
+    }
+
+    fn authority_fixture(label: &str) -> AuthorityFixture {
+        let (cleanup, root, owner) = prepared_store(label);
+        let store_root = VerifiedStoreDirectory::open(&root).unwrap();
+        let receiver_secret = receiver_secret_from_seed(42);
+        let receiver_public = receiver_secret.trusted_public();
+        let (mut authority_journal, receipts) =
+            store_root.open_journal(AUTHORITY_JOURNAL_ID).unwrap();
+        assert!(receipts.is_empty());
+
+        let enrollment_bytes = sign_test_lifecycle_payload(
+            &receiver_secret,
+            V3Schema::ReceiverEnrollment,
+            "ReceiverEnrollment",
+            "host-witness",
+            "cortexkit-chaos-receiver-enrollment/v1",
+            "context-enrollment",
+        );
+        let enrollment_receipt = append_authority_record(
+            &mut authority_journal,
+            AuthorityRecordKind::ReceiverEnrollment,
+            &enrollment_bytes,
+            None,
+        );
+        let activation_bytes = sign_test_lifecycle_payload(
+            &receiver_secret,
+            V3Schema::ProcessActivation,
+            "ProcessActivation",
+            "host-witness",
+            "cortexkit-chaos-process-activation/v1",
+            "context-activation",
+        );
+        let activation_receipt = append_authority_record(
+            &mut authority_journal,
+            AuthorityRecordKind::ProcessActivation,
+            &activation_bytes,
+            Some(&enrollment_receipt),
+        );
+        let freshness_bytes = sign_test_lifecycle_payload(
+            &receiver_secret,
+            V3Schema::FreshnessHead,
+            "FreshnessHead",
+            "host-witness",
+            "cortexkit-chaos-freshness-head/v1",
+            "context-freshness",
+        );
+        let freshness_receipt = append_authority_record(
+            &mut authority_journal,
+            AuthorityRecordKind::FreshnessHead,
+            &freshness_bytes,
+            Some(&activation_receipt),
+        );
+        let seal_bytes = canonical(&sample_artifact(
+            V3Schema::SafePrefixRecoveryCompleted,
+            "context-seal",
+        ));
+        let seal_receipt = append_authority_record(
+            &mut authority_journal,
+            AuthorityRecordKind::SafePrefixRecoveryCompleted,
+            &seal_bytes,
+            Some(&freshness_receipt),
+        );
+
+        let receiver_enrollment_digest = digest(&enrollment_bytes);
+        let process_activation_digest = digest(&activation_bytes);
+        let freshness_head_digest = digest(&freshness_bytes);
+        let admission_head_digest = "2".repeat(64);
+        let volume_enrollment_head_digest = "3".repeat(64);
+        let mut readiness = sample_artifact(V3Schema::AuthorityReadiness, "context-readiness");
+        readiness["bootId"] = Value::String("test-boot".to_owned());
+        readiness["notBefore"] = Value::String("1".to_owned());
+        readiness["expiresAt"] = Value::String("100".to_owned());
+        readiness["receiverEnrollmentDigest"] = Value::String(receiver_enrollment_digest.clone());
+        readiness["receiverEnrollmentReceipt"] = enrollment_receipt.to_embedded_value();
+        readiness["processActivationDigest"] = Value::String(process_activation_digest.clone());
+        readiness["processActivationReceipt"] = activation_receipt.to_embedded_value();
+        readiness["currentFreshnessHeadDigest"] = Value::String(freshness_head_digest.clone());
+        readiness["currentFreshnessHeadReceipt"] = freshness_receipt.to_embedded_value();
+        readiness["admissionHeadDigest"] = Value::String(admission_head_digest.clone());
+        readiness["volumeEnrollmentHeadDigest"] =
+            Value::String(volume_enrollment_head_digest.clone());
+        readiness["recoverySealReceipt"] = seal_receipt.to_embedded_value();
+        readiness["priorAuthorityReceipt"] = seal_receipt.to_embedded_value();
+        readiness["authorityReceipt"] = seal_receipt.to_embedded_value();
+        readiness["authorityHead"] = journal_head(AUTHORITY_JOURNAL_ID, Some(&seal_receipt));
+        for (axis, journal_id) in [
+            ("episodes", EPISODE_JOURNAL_ID),
+            ("commands", COMMAND_JOURNAL_ID),
+            ("audit", AUDIT_JOURNAL_ID),
+        ] {
+            readiness[format!("{axis}Receipt")] = Value::Null;
+            readiness[format!("{axis}Head")] = journal_head(journal_id, None);
+        }
+        readiness["ready"] = Value::Bool(true);
+        let readiness_bytes = receiver_secret
+            .sign_envelope(
+                &canonical(&readiness),
+                V3Schema::AuthorityReadiness,
+                "AuthorityReadiness",
+                "authority-sidecar",
+                "cortexkit-chaos-aimock-authority-readiness/v1",
+            )
+            .unwrap();
+        let readiness_receipt = append_authority_record(
+            &mut authority_journal,
+            AuthorityRecordKind::AuthorityReadiness,
+            &readiness_bytes,
+            Some(&seal_receipt),
+        );
+        drop(authority_journal);
+
+        let receiver_lock = ReceiverLockGuard::acquire(&store_root, owner).unwrap();
+        let (lock_device, lock_inode) = receiver_lock.identity();
+        let (root_device, root_inode) = store_root.descriptor_identity();
+        let sidecar_process = json!({"pid": "1", "startTime": "1"});
+        let hardening = InheritedFdProcessHardeningProof {
+            sidecar_process: sidecar_process.clone(),
+            held_receiver_lock_evidence: json!({
+                "lockDevice": lock_device.to_string(),
+                "lockInode": lock_inode.to_string(),
+                "ownerProcess": sidecar_process,
+                "lockMode": "ExclusiveFcntl",
+            }),
+            store_mount_identity: json!({
+                "mountDevice": root_device,
+                "mountInode": root_inode,
+                "rootDirectoryIdentity": {"device": root_device, "inode": root_inode},
+            }),
+        };
+        let directories = FixedDirectoryCapabilities::open(&store_root, owner).unwrap();
+        let journals = StoreJournals::open(&store_root).unwrap();
+        let validity = ValidityWindow {
+            boot_id: "test-boot".to_owned(),
+            not_before: 1,
+            expires_at: 100,
+        };
+        let lifecycle = ReplayedLifecycle {
+            phase: LifecyclePhase::Ready,
+            current_start: None,
+            current_start_payload: None,
+            receiver_key: Some(receiver_public),
+            enrollment: Some((enrollment_bytes, enrollment_receipt)),
+            store_replay: None,
+            volume_acknowledgement: None,
+            activation: Some((activation_bytes, activation_receipt)),
+            freshness: Some((freshness_bytes, freshness_receipt, validity.clone())),
+            recovery_seal: Some(seal_receipt),
+            readiness: Some((readiness_bytes, readiness_receipt.clone(), validity.clone())),
+            revoked: false,
+        };
+        let now = Arc::new(AtomicU64::new(10));
+        let roots = test_roots(vec![]);
+        let context = AuthorityContext {
+            receiver_secret,
+            roots,
+            hardening,
+            store_root,
+            receiver_lock,
+            directories,
+            journals,
+            lifecycle,
+            clock: Box::new(SharedTestClock { now: now.clone() }),
+            receiver_enrollment_digest,
+            process_activation_digest,
+            freshness_head_digest,
+            admission_head_digest,
+            volume_enrollment_head_digest,
+            readiness_receipt,
+            validity,
+            revoked: false,
+        };
+        AuthorityFixture {
+            _cleanup: cleanup,
+            root,
+            owner,
+            ready: AuthorityReady { context },
+            now,
+        }
+    }
+
+    fn assert_seed_zeroized_on_drop(secret: ReceiverSecret) {
+        let layout = std::alloc::Layout::new::<ReceiverSecret>();
+        let raw = unsafe { std::alloc::alloc(layout) }.cast::<ReceiverSecret>();
+        if raw.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        unsafe {
+            raw.write(secret);
+            let seed = (*raw).seed.as_ptr();
+            assert!(
+                std::slice::from_raw_parts(seed, 32)
+                    .iter()
+                    .any(|byte| *byte != 0)
+            );
+            std::ptr::drop_in_place(raw);
+            assert!(
+                std::slice::from_raw_parts(seed, 32)
+                    .iter()
+                    .all(|byte| *byte == 0)
+            );
+            std::alloc::dealloc(raw.cast(), layout);
+        }
+    }
+
+    #[test]
+    fn authority_use_exposes_only_a_revalidated_current_cut() {
+        let mut fixture = authority_fixture("current-cut");
+        let authority = fixture.ready.use_authority().unwrap();
+        assert_eq!(
+            authority.receiver_enrollment_digest(),
+            fixture.ready.context.receiver_enrollment_digest
+        );
+        assert_eq!(
+            authority.process_activation_digest(),
+            fixture.ready.context.process_activation_digest
+        );
+        assert_eq!(
+            authority.freshness_head_digest(),
+            fixture.ready.context.freshness_head_digest
+        );
+        assert_eq!(
+            authority.admission_head_digest(),
+            fixture.ready.context.admission_head_digest
+        );
+        assert_eq!(
+            authority.volume_enrollment_head_digest(),
+            fixture.ready.context.volume_enrollment_head_digest
+        );
+        assert_eq!(
+            authority.readiness_receipt(),
+            &fixture.ready.context.readiness_receipt
+        );
+
+        let generated = ReceiverSecret::generate().unwrap();
+        assert_eq!(
+            digest(&BASE64.decode(generated.spki_base64()).unwrap()),
+            generated.spki_sha256
+        );
+
+        fixture.ready.context.revoked = true;
+        assert_error_contains(
+            fixture.ready.use_authority(),
+            "authority context is not at the live readiness phase",
+        );
+    }
+
+    #[test]
+    fn authority_use_revalidates_store_root_path_identity() {
+        let fixture = authority_fixture("context-store-root");
+        fixture.ready.use_authority().unwrap();
+        let displaced = fixture.root.with_extension("retained-store-root");
+        std::fs::rename(&fixture.root, &displaced).unwrap();
+        std::fs::create_dir(&fixture.root).unwrap();
+        std::fs::set_permissions(&fixture.root, Permissions::from_mode(0o750)).unwrap();
+        assert_error_contains(
+            fixture.ready.use_authority(),
+            "Store enrolled path identity drift",
+        );
+        std::fs::remove_dir(&fixture.root).unwrap();
+        std::fs::rename(displaced, &fixture.root).unwrap();
+    }
+
+    #[test]
+    fn authority_use_revalidates_receiver_lock_capability() {
+        let fixture = authority_fixture("context-lock");
+        fixture.ready.use_authority().unwrap();
+        std::fs::set_permissions(
+            fixture.root.join(RECEIVER_LOCK_ENTRY),
+            Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        assert_error_contains(
+            fixture.ready.use_authority(),
+            "receiver.lock capability drift",
+        );
+    }
+
+    #[test]
+    fn authority_use_revalidates_hardening_evidence() {
+        let mut fixture = authority_fixture("context-hardening");
+        fixture.ready.use_authority().unwrap();
+        fixture.ready.context.hardening.held_receiver_lock_evidence["lockInode"] =
+            Value::String("0".to_owned());
+        assert_error_contains(
+            fixture.ready.use_authority(),
+            "signed held-lock evidence differs from the live receiver.lock capability",
+        );
+    }
+
+    #[test]
+    fn authority_use_revalidates_fixed_directories() {
+        let fixture = authority_fixture("context-directories");
+        fixture.ready.use_authority().unwrap();
+        std::fs::set_permissions(
+            fixture.root.join(QUARANTINE_ENTRY),
+            Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        assert_error_contains(
+            fixture.ready.use_authority(),
+            "QuarantineDirectory directory capability drift",
+        );
+    }
+
+    #[test]
+    fn authority_use_revalidates_store_journals() {
+        let fixture = authority_fixture("context-journals");
+        fixture.ready.use_authority().unwrap();
+        std::fs::set_permissions(
+            fixture.root.join(AUDIT_JOURNAL_ID),
+            Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        assert_error_contains(
+            fixture.ready.use_authority(),
+            "Store journal mode is not exactly 0640",
+        );
+    }
+
+    #[test]
+    fn authority_use_revalidates_context_validity_window() {
+        let mut fixture = authority_fixture("context-validity");
+        fixture.ready.use_authority().unwrap();
+        fixture.ready.context.validity.expires_at = 10;
+        assert_error_contains(
+            fixture.ready.use_authority(),
+            "authority freshness is not currently valid",
+        );
+    }
+
+    #[test]
+    fn authority_use_refuses_stale_readiness_receipt() {
+        let mut fixture = authority_fixture("stale-readiness");
+        fixture.ready.use_authority().unwrap();
+        let payload = canonical(&sample_artifact(
+            V3Schema::SafePrefixRecoveryCompleted,
+            "new-live-authority-head",
+        ));
+        fixture
+            .ready
+            .context
+            .journals
+            .append_for_test(
+                AUTHORITY_JOURNAL_ID,
+                &payload,
+                V3Schema::SafePrefixRecoveryCompleted,
+            )
+            .unwrap();
+        assert_error_contains(
+            fixture.ready.use_authority(),
+            "authority readiness receipt is not the live authority head",
+        );
+    }
+
+    #[test]
+    fn authority_use_refuses_expiry_equality_at_every_use() {
+        let fixture = authority_fixture("expiry-equality");
+        fixture.ready.use_authority().unwrap();
+        fixture.now.store(100, Ordering::SeqCst);
+        assert_error_contains(
+            fixture.ready.use_authority(),
+            "authority freshness is not currently valid",
+        );
+    }
+
+    #[test]
+    fn revoked_authority_context_is_refused() {
+        let mut fixture = authority_fixture("revoked-context");
+        fixture.ready.use_authority().unwrap();
+        fixture.ready.context.revoked = true;
+        assert_error_contains(
+            fixture.ready.use_authority(),
+            "authority context is not at the live readiness phase",
+        );
+    }
+
+    #[test]
+    fn receiver_secret_seed_is_zeroized_when_secret_drops() {
+        assert_seed_zeroized_on_drop(receiver_secret_from_seed(73));
+        let mut fixture = authority_fixture("zeroize-sentinel");
+        fixture.ready.use_authority().unwrap();
+        fixture.ready.context.revoked = true;
+        assert_error_contains(
+            fixture.ready.use_authority(),
+            "authority context is not at the live readiness phase",
+        );
     }
 
     struct TestClock {
