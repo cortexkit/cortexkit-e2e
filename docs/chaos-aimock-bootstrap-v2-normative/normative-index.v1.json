@@ -4,7 +4,7 @@
   "campaignBaseCommit": "3cd333305918da3cffb5def7e10ea9756b589f72",
   "designContentCommit": "a00428d697c093e5c8deb61fb4aa2d1dec5e4f74",
   "authorizationCommit": "3cd333305918da3cffb5def7e10ea9756b589f72",
-  "cargoLockSha256": "fde5e1c25d09ce5bb4333db16aeaff4f2047972c8806473464246726d9306069",
+  "cargoLockSha256": "d3de510b064676c4ec4cd9d23364266a2bd778c392f1f72f381ca0fcb5fdb4e8",
   "bunLockSha256": "32d1de799d3b385c19ecd9fabd389912c200d27b1f2656495951ded20b375523",
   "rawHashAlgorithm": "SHA-256 over exact repository file bytes",
   "semanticHashAlgorithm": "SHA-256 over RFC 8785 JSON Canonicalization Scheme bytes of the parsed JSON value",

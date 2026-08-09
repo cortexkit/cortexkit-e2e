@@ -399,17 +399,17 @@
     {
       "path": "native/chaos-wire/aimock-bootstrap-v2-schema-catalog.json",
       "class": "native-catalog",
-      "sha256": "a1bf25af147e74d9b5d31f2ec8daa4a5b6e1b142ca6924eee7167435395317b9"
+      "sha256": "4e3cc458a1fb987276a2a426af53213fcdb6abaa7eb0937913198f9d9c5daf9c"
     },
     {
       "path": "native/chaos-wire/src/aimock_bootstrap_v2_registry.generated.rs",
       "class": "registry",
-      "sha256": "73d4cf626ccb9e5f5a707e6f779dacce916396a8a398e4b9515d43abe534b404"
+      "sha256": "294b1b6908701079102ba8673d53c02b5a64baf46f6fd72ae2d6ba559d644115"
     },
     {
       "path": "src/chaos/aimock-bootstrap-v2-schema-registry.generated.ts",
       "class": "registry",
-      "sha256": "aac69f430ee8b0b6341d75b0c57c4cf29774351a049b60e210600e9156c01f6f"
+      "sha256": "8e4098980addfb95bd52b44b7e59a77161261357cd3aa1d527ec9c5dfa643e25"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/admission-authority-receipt.v2.schema.json",
@@ -805,7 +805,7 @@
   "generatorInputs": [
     {
       "path": "Cargo.lock",
-      "sha256": "fde5e1c25d09ce5bb4333db16aeaff4f2047972c8806473464246726d9306069"
+      "sha256": "d3de510b064676c4ec4cd9d23364266a2bd778c392f1f72f381ca0fcb5fdb4e8"
     },
     {
       "path": "bun.lock",
@@ -841,7 +841,7 @@
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/normative-index.v1.json",
-      "sha256": "7b3bcf898e9016a02065d8654f710eb15042de08acc9282095a3ab3aa3c555f1"
+      "sha256": "fd097fdc1211dcbf773ebb063f86990d4d4bfea8ab27f996c7c82e6a52129bec"
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json",
@@ -877,11 +877,11 @@
     },
     {
       "path": "scripts/generate-chaos-aimock-bootstrap-v2-schemas.ts",
-      "sha256": "8fb03810f11256767326473cf320eab3285e662dd45fa3fc9707deefc45ea646"
+      "sha256": "51db42b895ea597aa2b9a1cdfc9ba046d8802cf22e885741769ae34ea026e866"
     },
     {
       "path": "scripts/verify-chaos-aimock-bootstrap-v2-normative-inputs.ts",
-      "sha256": "3d505947b60bb35daec78f6d240cc57dfcca22f6899d58ca1f606d19a5361a69"
+      "sha256": "5b01ee95aefe95f96cb7368b73c37db964ea34be00d25eea7c7a6d4ddff24b60"
     },
     {
       "path": "src/chaos/schema/active-campaign-marker.v1.schema.json",
@@ -956,5 +956,5 @@
       "sha256": "add6f4e5bfec6c48edb15be76c15a0b71fc80c06fe2a3cdac735fb5064afc42f"
     }
   ],
-  "generatorInputSetSha256": "69b1edbb6fb6b23351be115fab8aca25a6193054322994ce22cef55975dad10f"
+  "generatorInputSetSha256": "6cb86289f2e33a1ead4f97e31001b2a635f814c6a3392d1f2fbbdfb0d95271cb"
 }
