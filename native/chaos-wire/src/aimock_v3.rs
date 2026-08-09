@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+use std::ffi::CStr;
 use std::ffi::CString;
 use std::fs::{File, Metadata};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -438,6 +440,143 @@ pub struct VerifiedStoreDirectory {
     identity: FileIdentity,
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum InventoryDirectoryRole {
+    CommandBundles,
+    IngressBodies,
+    Quarantine,
+}
+
+#[cfg(test)]
+impl InventoryDirectoryRole {
+    fn wire_name(self) -> &'static str {
+        match self {
+            Self::CommandBundles => "CommandBundleDirectory",
+            Self::IngressBodies => "IngressBodyDirectory",
+            Self::Quarantine => "QuarantineDirectory",
+        }
+    }
+
+    fn fixed_components(self) -> &'static [&'static str] {
+        match self {
+            Self::CommandBundles => &["command-bundles", "sha256"],
+            Self::IngressBodies => &["ingress-bodies"],
+            Self::Quarantine => &["quarantine"],
+        }
+    }
+
+    fn per_file_cap(self) -> usize {
+        match self {
+            Self::CommandBundles => MAX_COMMAND_BUNDLE_BYTES,
+            Self::IngressBodies => MAX_PROVIDER_BODY_BYTES,
+            Self::Quarantine => MAX_COMMAND_BUNDLE_BYTES,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct DescriptorDirectorySnapshot {
+    exact_inventory: Value,
+    content_scan_complete: bool,
+}
+
+#[cfg(test)]
+impl DescriptorDirectorySnapshot {
+    pub(crate) fn exact_inventory(&self) -> &Value {
+        &self.exact_inventory
+    }
+
+    pub(crate) fn content_scan_complete(&self) -> bool {
+        self.content_scan_complete
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct VerifiedInventoryDirectory {
+    role: InventoryDirectoryRole,
+    root: File,
+    root_identity: FileIdentity,
+    parent: File,
+    parent_identity: FileIdentity,
+    parent_entry_name: Option<String>,
+    entry_name: String,
+    directory: File,
+    identity: FileIdentity,
+    expected_uid: u32,
+    expected_gid: u32,
+}
+
+#[cfg(test)]
+pub(crate) struct FixedInventoryDirectories {
+    command_bundles: VerifiedInventoryDirectory,
+    ingress_bodies: VerifiedInventoryDirectory,
+    quarantine: VerifiedInventoryDirectory,
+}
+
+#[cfg(test)]
+impl FixedInventoryDirectories {
+    pub(crate) fn command_bundles(&self) -> &VerifiedInventoryDirectory {
+        debug_assert_eq!(
+            self.command_bundles.role,
+            InventoryDirectoryRole::CommandBundles
+        );
+        &self.command_bundles
+    }
+
+    pub(crate) fn ingress_bodies(&self) -> &VerifiedInventoryDirectory {
+        debug_assert_eq!(
+            self.ingress_bodies.role,
+            InventoryDirectoryRole::IngressBodies
+        );
+        &self.ingress_bodies
+    }
+
+    pub(crate) fn quarantine(&self) -> &VerifiedInventoryDirectory {
+        debug_assert_eq!(self.quarantine.role, InventoryDirectoryRole::Quarantine);
+        &self.quarantine
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct DescriptorReplayFrame {
+    payload: Vec<u8>,
+    receipt: StoreAppendReceipt,
+}
+
+#[cfg(test)]
+impl DescriptorReplayFrame {
+    pub(crate) fn payload(&self) -> &[u8] {
+        &self.payload
+    }
+
+    pub(crate) fn receipt(&self) -> &StoreAppendReceipt {
+        &self.receipt
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct DescriptorReplaySnapshot {
+    journal_id: String,
+    frames: Vec<DescriptorReplayFrame>,
+    terminal_head: Value,
+}
+
+#[cfg(test)]
+impl DescriptorReplaySnapshot {
+    pub(crate) fn journal_id(&self) -> &str {
+        &self.journal_id
+    }
+
+    pub(crate) fn frames(&self) -> &[DescriptorReplayFrame] {
+        &self.frames
+    }
+
+    pub(crate) fn terminal_head(&self) -> &Value {
+        &self.terminal_head
+    }
+}
+
 impl VerifiedStoreDirectory {
     #[cfg(unix)]
     pub fn open(path: &Path) -> Result<Self, WireError> {
@@ -469,6 +608,34 @@ impl VerifiedStoreDirectory {
                 inode: metadata.ino().to_string(),
             },
             directory,
+        })
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn open_fixed_inventory_directories_for_test(
+        &self,
+        expected_uid: u32,
+        expected_gid: u32,
+    ) -> Result<FixedInventoryDirectories, WireError> {
+        Ok(FixedInventoryDirectories {
+            command_bundles: VerifiedInventoryDirectory::open_fixed_for_test(
+                self,
+                InventoryDirectoryRole::CommandBundles,
+                expected_uid,
+                expected_gid,
+            )?,
+            ingress_bodies: VerifiedInventoryDirectory::open_fixed_for_test(
+                self,
+                InventoryDirectoryRole::IngressBodies,
+                expected_uid,
+                expected_gid,
+            )?,
+            quarantine: VerifiedInventoryDirectory::open_fixed_for_test(
+                self,
+                InventoryDirectoryRole::Quarantine,
+                expected_uid,
+                expected_gid,
+            )?,
         })
     }
 
@@ -572,6 +739,453 @@ impl VerifiedStoreDirectory {
     }
 }
 
+#[cfg(all(test, unix))]
+fn inventory_identity(metadata: &Metadata) -> FileIdentity {
+    FileIdentity {
+        device: metadata.dev().to_string(),
+        inode: metadata.ino().to_string(),
+    }
+}
+
+#[cfg(all(test, unix))]
+fn validate_inventory_directory_metadata(
+    metadata: &Metadata,
+    expected_uid: u32,
+    expected_gid: u32,
+    label: &str,
+) -> Result<(), WireError> {
+    if metadata.mode() & FILE_TYPE_MASK != DIRECTORY_FILE_TYPE
+        || metadata.mode() & 0o777 != 0o750
+        || metadata.uid() != expected_uid
+        || metadata.gid() != expected_gid
+    {
+        return Err(error(format!(
+            "{label} type, mode, or owner does not match the enrolled inventory role"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+fn open_inventory_directory_at(parent: &File, entry: &str) -> Result<File, WireError> {
+    let name = CString::new(entry).map_err(|_| error("fixed inventory child contains NUL"))?;
+    let descriptor = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if descriptor < 0 {
+        return Err(error(format!(
+            "fixed inventory child openat failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    let directory = unsafe { File::from_raw_fd(descriptor) };
+    assert_cloexec(&directory, "fixed inventory directory")?;
+    Ok(directory)
+}
+
+#[cfg(all(test, unix))]
+fn assert_inventory_child_binding(
+    parent: &File,
+    entry: &str,
+    expected: &FileIdentity,
+) -> Result<(), WireError> {
+    let name = CString::new(entry).map_err(|_| error("fixed inventory child contains NUL"))?;
+    let mut status: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe {
+        libc::fstatat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            &mut status,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(error(format!(
+            "fixed inventory child fstatat failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    if status.st_mode & libc::S_IFMT != libc::S_IFDIR
+        || status.st_dev.to_string() != expected.device
+        || status.st_ino.to_string() != expected.inode
+    {
+        return Err(error("fixed inventory child identity or type drift"));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+fn set_errno(value: libc::c_int) {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        *libc::__errno_location() = value;
+    }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        *libc::__error() = value;
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+fn current_errno() -> libc::c_int {
+    unsafe { *libc::__errno_location() }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+fn current_errno() -> libc::c_int {
+    unsafe { *libc::__error() }
+}
+
+#[cfg(test)]
+impl VerifiedInventoryDirectory {
+    #[cfg(all(test, unix))]
+    fn open_fixed_for_test(
+        store: &VerifiedStoreDirectory,
+        role: InventoryDirectoryRole,
+        expected_uid: u32,
+        expected_gid: u32,
+    ) -> Result<Self, WireError> {
+        let root_metadata = store
+            .directory
+            .metadata()
+            .map_err(|source| error(format!("Store root fstat failed: {source}")))?;
+        validate_inventory_directory_metadata(
+            &root_metadata,
+            expected_uid,
+            expected_gid,
+            "Store root",
+        )?;
+        if inventory_identity(&root_metadata) != store.identity {
+            return Err(error(
+                "Store root identity drift before inventory enrollment",
+            ));
+        }
+        let components = role.fixed_components();
+        let root = store
+            .directory
+            .try_clone()
+            .map_err(|source| error(format!("Store root descriptor clone failed: {source}")))?;
+        let (parent, parent_identity, parent_entry_name, entry_name, directory) =
+            if components.len() == 2 {
+                let parent = open_inventory_directory_at(&store.directory, components[0])?;
+                let parent_metadata = parent
+                    .metadata()
+                    .map_err(|source| error(format!("inventory parent fstat failed: {source}")))?;
+                validate_inventory_directory_metadata(
+                    &parent_metadata,
+                    expected_uid,
+                    expected_gid,
+                    "inventory parent",
+                )?;
+                let parent_identity = inventory_identity(&parent_metadata);
+                assert_inventory_child_binding(&store.directory, components[0], &parent_identity)?;
+                let directory = open_inventory_directory_at(&parent, components[1])?;
+                (
+                    parent,
+                    parent_identity,
+                    Some(components[0].to_owned()),
+                    components[1].to_owned(),
+                    directory,
+                )
+            } else {
+                let parent = store.directory.try_clone().map_err(|source| {
+                    error(format!(
+                        "inventory parent descriptor clone failed: {source}"
+                    ))
+                })?;
+                let directory = open_inventory_directory_at(&parent, components[0])?;
+                (
+                    parent,
+                    store.identity.clone(),
+                    None,
+                    components[0].to_owned(),
+                    directory,
+                )
+            };
+        let metadata = directory
+            .metadata()
+            .map_err(|source| error(format!("fixed inventory directory fstat failed: {source}")))?;
+        validate_inventory_directory_metadata(
+            &metadata,
+            expected_uid,
+            expected_gid,
+            role.wire_name(),
+        )?;
+        let identity = inventory_identity(&metadata);
+        assert_inventory_child_binding(&parent, &entry_name, &identity)?;
+        Ok(Self {
+            role,
+            root,
+            root_identity: store.identity.clone(),
+            parent,
+            parent_identity,
+            parent_entry_name,
+            entry_name,
+            directory,
+            identity,
+            expected_uid,
+            expected_gid,
+        })
+    }
+
+    #[cfg(unix)]
+    fn validate_chain(
+        &self,
+    ) -> Result<(MetadataSnapshot, MetadataSnapshot, MetadataSnapshot), WireError> {
+        let components = self.role.fixed_components();
+        if components.last().copied() != Some(self.entry_name.as_str())
+            || self.parent_entry_name.as_deref()
+                != components
+                    .first()
+                    .copied()
+                    .filter(|_| components.len() == 2)
+        {
+            return Err(error("inventory role and fixed child binding drift"));
+        }
+        let root = self
+            .root
+            .metadata()
+            .map_err(|source| error(format!("inventory Store-root fstat failed: {source}")))?;
+        validate_inventory_directory_metadata(
+            &root,
+            self.expected_uid,
+            self.expected_gid,
+            "inventory Store root",
+        )?;
+        if inventory_identity(&root) != self.root_identity {
+            return Err(error("inventory Store-root identity drift"));
+        }
+        let parent = self
+            .parent
+            .metadata()
+            .map_err(|source| error(format!("inventory parent fstat failed: {source}")))?;
+        validate_inventory_directory_metadata(
+            &parent,
+            self.expected_uid,
+            self.expected_gid,
+            "inventory parent",
+        )?;
+        if inventory_identity(&parent) != self.parent_identity {
+            return Err(error("inventory parent identity drift"));
+        }
+        if let Some(parent_entry_name) = &self.parent_entry_name {
+            assert_inventory_child_binding(&self.root, parent_entry_name, &self.parent_identity)?;
+        }
+        assert_inventory_child_binding(&self.parent, &self.entry_name, &self.identity)?;
+        let directory = self
+            .directory
+            .metadata()
+            .map_err(|source| error(format!("inventory directory fstat failed: {source}")))?;
+        validate_inventory_directory_metadata(
+            &directory,
+            self.expected_uid,
+            self.expected_gid,
+            self.role.wire_name(),
+        )?;
+        if inventory_identity(&directory) != self.identity {
+            return Err(error("inventory directory identity drift"));
+        }
+        Ok((snapshot(&root), snapshot(&parent), snapshot(&directory)))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn snapshot(&self) -> Result<DescriptorDirectorySnapshot, WireError> {
+        let before = self.validate_chain()?;
+        let mut filesystem: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstatvfs(self.directory.as_raw_fd(), &mut filesystem) } != 0 {
+            return Err(error(format!(
+                "inventory fstatvfs failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        let allocation_unit = filesystem.f_frsize as u64;
+        if allocation_unit == 0 || !allocation_unit.is_multiple_of(512) {
+            return Err(error("inventory allocation unit is invalid"));
+        }
+        let duplicate =
+            unsafe { libc::fcntl(self.directory.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+        if duplicate < 0 {
+            return Err(error(format!(
+                "inventory descriptor duplication failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        let stream = unsafe { libc::fdopendir(duplicate) };
+        if stream.is_null() {
+            unsafe { libc::close(duplicate) };
+            return Err(error(format!(
+                "inventory fdopendir failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        struct DirectoryStream(*mut libc::DIR);
+        impl Drop for DirectoryStream {
+            fn drop(&mut self) {
+                unsafe { libc::closedir(self.0) };
+            }
+        }
+        let stream = DirectoryStream(stream);
+        unsafe { libc::rewinddir(stream.0) };
+        let mut entries = Vec::new();
+        loop {
+            set_errno(0);
+            let entry = unsafe { libc::readdir(stream.0) };
+            if entry.is_null() {
+                let errno = current_errno();
+                if errno != 0 {
+                    return Err(error(format!(
+                        "inventory readdir failed with errno {errno}"
+                    )));
+                }
+                break;
+            }
+            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+            let name_bytes = name.to_bytes();
+            if name_bytes == b"." || name_bytes == b".." {
+                continue;
+            }
+            let entry_name = std::str::from_utf8(name_bytes)
+                .map_err(|_| error("inventory entry name is not UTF-8"))?;
+            if entry_name.is_empty()
+                || entry_name.contains('/')
+                || entry_name.contains('\\')
+                || entry_name.chars().any(char::is_control)
+            {
+                return Err(error("inventory entry name is invalid"));
+            }
+            let mut status: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe {
+                libc::fstatat(
+                    self.directory.as_raw_fd(),
+                    name.as_ptr(),
+                    &mut status,
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            } != 0
+            {
+                return Err(error(format!(
+                    "inventory entry fstatat failed: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+            if status.st_mode & libc::S_IFMT != libc::S_IFREG {
+                return Err(error("inventory entry is not a regular file"));
+            }
+            let descriptor = unsafe {
+                libc::openat(
+                    self.directory.as_raw_fd(),
+                    name.as_ptr(),
+                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+            if descriptor < 0 {
+                return Err(error(format!(
+                    "inventory entry openat failed: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+            let mut file = unsafe { File::from_raw_fd(descriptor) };
+            let file_metadata = file
+                .metadata()
+                .map_err(|source| error(format!("inventory entry fstat failed: {source}")))?;
+            let file_before = snapshot(&file_metadata);
+            if file_before.device != status.st_dev as u64
+                || file_before.inode != status.st_ino as u64
+                || file_metadata.mode() & FILE_TYPE_MASK != REGULAR_FILE_TYPE
+                || file_metadata.mode() & 0o777 != 0o640
+                || file_metadata.nlink() != 1
+                || file_metadata.uid() != self.expected_uid
+                || file_metadata.gid() != self.expected_gid
+            {
+                return Err(error(
+                    "inventory entry identity, mode, owner, or link drift",
+                ));
+            }
+            let cap = self.role.per_file_cap();
+            if file_metadata.len() > cap as u64 {
+                return Err(error(format!(
+                    "{} entry exceeds its reviewed per-file cap",
+                    self.role.wire_name()
+                )));
+            }
+            file.seek(SeekFrom::Start(0))
+                .map_err(|source| error(format!("inventory entry seek failed: {source}")))?;
+            let mut digest = Sha256::new();
+            let mut scanned = 0_usize;
+            let mut buffer = [0_u8; 64 * 1024];
+            loop {
+                let read = file.read(&mut buffer).map_err(|source| {
+                    error(format!("inventory entry streaming read failed: {source}"))
+                })?;
+                if read == 0 {
+                    break;
+                }
+                scanned = scanned
+                    .checked_add(read)
+                    .ok_or_else(|| error("inventory entry scanned byte count overflow"))?;
+                if scanned > cap {
+                    return Err(error(format!(
+                        "{} entry exceeded its reviewed cap during streaming read",
+                        self.role.wire_name()
+                    )));
+                }
+                digest.update(&buffer[..read]);
+            }
+            let file_after_metadata = file.metadata().map_err(|source| {
+                error(format!("inventory entry post-read fstat failed: {source}"))
+            })?;
+            if file_before != snapshot(&file_after_metadata)
+                || scanned as u64 != file_metadata.len()
+            {
+                return Err(error("inventory entry partial read or metadata drift"));
+            }
+            let mut final_status: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe {
+                libc::fstatat(
+                    self.directory.as_raw_fd(),
+                    name.as_ptr(),
+                    &mut final_status,
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            } != 0
+                || final_status.st_dev as u64 != file_before.device
+                || final_status.st_ino as u64 != file_before.inode
+            {
+                return Err(error("inventory entry replacement detected during scan"));
+            }
+            entries.push(json!({
+                "directoryRole": self.role.wire_name(),
+                "relPath": entry_name,
+                "metadata": metadata_inventory_value(&file_after_metadata, allocation_unit)?,
+                "contentSha256": hex::encode(digest.finalize()),
+                "byteLength": scanned.to_string(),
+            }));
+        }
+        entries.sort_by(|left, right| left["relPath"].as_str().cmp(&right["relPath"].as_str()));
+        let after = self.validate_chain()?;
+        if before != after {
+            return Err(error(
+                "inventory directory or parent metadata drift during snapshot",
+            ));
+        }
+        Ok(DescriptorDirectorySnapshot {
+            exact_inventory: json!({
+                "directoryRole": self.role.wire_name(),
+                "directory": metadata_inventory_value(
+                    &self.directory.metadata().map_err(|source| error(format!("inventory final fstat failed: {source}")))?,
+                    allocation_unit,
+                )?,
+                "entries": entries,
+            }),
+            content_scan_complete: false,
+        })
+    }
+}
+
 struct VerifiedStoreDescriptor {
     file: File,
     parent: File,
@@ -593,6 +1207,37 @@ fn assert_cloexec(file: &File, label: &str) -> Result<(), WireError> {
     }
     Ok(())
 }
+#[cfg(all(test, unix))]
+fn metadata_inventory_value(metadata: &Metadata, allocation_unit: u64) -> Result<Value, WireError> {
+    let modified_seconds = u64::try_from(metadata.mtime())
+        .map_err(|_| error("inventory mtime precedes the Unix epoch"))?;
+    let modified_nanoseconds = u64::try_from(metadata.mtime_nsec())
+        .map_err(|_| error("inventory mtime nanoseconds are negative"))?;
+    let changed_seconds = u64::try_from(metadata.ctime())
+        .map_err(|_| error("inventory ctime precedes the Unix epoch"))?;
+    let changed_nanoseconds = u64::try_from(metadata.ctime_nsec())
+        .map_err(|_| error("inventory ctime nanoseconds are negative"))?;
+    let mtime_ns = modified_seconds
+        .checked_mul(1_000_000_000)
+        .and_then(|value| value.checked_add(modified_nanoseconds))
+        .ok_or_else(|| error("inventory mtime nanoseconds overflow"))?;
+    let ctime_ns = changed_seconds
+        .checked_mul(1_000_000_000)
+        .and_then(|value| value.checked_add(changed_nanoseconds))
+        .ok_or_else(|| error("inventory ctime nanoseconds overflow"))?;
+    Ok(json!({
+        "device": metadata.dev().to_string(),
+        "inode": metadata.ino().to_string(),
+        "size": metadata.len().to_string(),
+        "mtimeNs": mtime_ns.to_string(),
+        "ctimeNs": ctime_ns.to_string(),
+        "nlink": metadata.nlink().to_string(),
+        "blocks": metadata.blocks().to_string(),
+        "mode": metadata.mode().to_string(),
+        "allocationUnit": allocation_unit.to_string(),
+    }))
+}
+
 #[cfg(unix)]
 fn validate_store_file(file: &File) -> Result<MetadataSnapshot, WireError> {
     let metadata = file
@@ -890,6 +1535,96 @@ impl NativeStoreJournal {
 
     pub fn descriptor_identity(&self) -> (&str, &str) {
         (&self.identity.device, &self.identity.inode)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn descriptor_replay_snapshot(
+        &mut self,
+    ) -> Result<DescriptorReplaySnapshot, WireError> {
+        let before = self.validate_verified_descriptor()?;
+        self.file
+            .seek(SeekFrom::Start(0))
+            .map_err(|source| error(format!("descriptor replay snapshot seek failed: {source}")))?;
+        let mut bytes = Vec::new();
+        self.file
+            .read_to_end(&mut bytes)
+            .map_err(|source| error(format!("descriptor replay snapshot read failed: {source}")))?;
+        let after = self.validate_verified_descriptor()?;
+        if before != after || after.length != bytes.len() as u64 || after.length != self.end_offset
+        {
+            return Err(error(
+                "descriptor replay snapshot bytes, metadata, or enrolled length drift",
+            ));
+        }
+        let receipts = replay_bytes(&bytes, &self.journal_id, &self.identity)?;
+        if receipts.len() as u64 + 1 != self.next_sequence
+            || receipts
+                .last()
+                .map_or(ZERO_SHA256, StoreAppendReceipt::head_digest)
+                != self.previous_head_digest
+        {
+            return Err(error("descriptor replay snapshot writer state drift"));
+        }
+        let mut frames = Vec::with_capacity(receipts.len());
+        for receipt in receipts {
+            let start =
+                canonical_u64(receipt.start_offset(), "snapshot startOffset", false)? as usize;
+            let end = canonical_u64(receipt.end_offset(), "snapshot endOffset", false)? as usize;
+            let frame: Value = serde_json::from_slice(
+                bytes
+                    .get(
+                        start
+                            ..end
+                                .checked_sub(1)
+                                .ok_or_else(|| error("empty snapshot frame"))?,
+                    )
+                    .ok_or_else(|| error("snapshot frame offsets exceed descriptor bytes"))?,
+            )
+            .map_err(|source| error(format!("snapshot frame JSON failed: {source}")))?;
+            let payload = decode_base64(
+                frame
+                    .get("payloadBase64")
+                    .ok_or_else(|| error("snapshot frame lacks payloadBase64"))?,
+                "snapshot payloadBase64",
+                MAX_TRANSACTION_FRAME_BYTES,
+            )?;
+            if sha256_hex(&payload) != receipt.payload_sha256() {
+                return Err(error("snapshot payload/receipt digest drift"));
+            }
+            frames.push(DescriptorReplayFrame { payload, receipt });
+        }
+        self.file.seek(SeekFrom::End(0)).map_err(|source| {
+            error(format!(
+                "descriptor replay snapshot end seek failed: {source}"
+            ))
+        })?;
+        let terminal_head = if let Some(frame) = frames.last() {
+            let receipt = frame.receipt();
+            json!({
+                "schemaVersion": "chaos.aimock-journal-head-binding/v1",
+                "tag": "JournalHeadBinding",
+                "journalId": receipt.journal_id(),
+                "fileIdentity": {"device": receipt.device(), "inode": receipt.inode()},
+                "sequence": receipt.sequence(),
+                "endOffset": receipt.end_offset(),
+                "headDigest": receipt.head_digest(),
+            })
+        } else {
+            json!({
+                "schemaVersion": "chaos.aimock-journal-head-binding/v1",
+                "tag": "JournalHeadBinding",
+                "journalId": self.journal_id,
+                "fileIdentity": {"device": self.identity.device, "inode": self.identity.inode},
+                "sequence": "0",
+                "endOffset": "0",
+                "headDigest": ZERO_SHA256,
+            })
+        };
+        Ok(DescriptorReplaySnapshot {
+            journal_id: self.journal_id.clone(),
+            frames,
+            terminal_head,
+        })
     }
 }
 #[cfg(feature = "aimock-v3-corpus")]
