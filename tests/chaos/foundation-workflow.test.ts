@@ -241,8 +241,14 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
     "thalamus build step",
   );
   expect(String(thalamusBuild.run)).toContain("cargo build --locked -p thalamus-module --bins");
-  expect(String(thalamusBuild.run)).toContain("insteadOf");
-  expect(record(thalamusBuild.env, "thalamus build env").CARGO_NET_GIT_FETCH_WITH_CLI).toBe("true");
+  const thalamusEnv = record(thalamusBuild.env, "thalamus build env");
+  expect(thalamusEnv.CARGO_NET_GIT_FETCH_WITH_CLI).toBe("true");
+  expect(String(thalamusEnv.GIT_CONFIG_KEY_0)).toContain("insteadOf");
+  // The rewrite must stay env-scoped. `git config --global` would persist onto the
+  // runner for every later step, and checkout-provenance asserts the exact origin URL a
+  // checkout reports -- under a global rewrite git returns the token-bearing form and
+  // that test fails, several steps away from the line that caused it.
+  expect(String(thalamusBuild.run)).not.toContain("config --global");
   expect(String(suiteEnv.THALAMUS_BIN)).toContain("ck-thalamus");
 
   const recordStep = steps.find((step) => step.name === "Record resolved sibling commits");

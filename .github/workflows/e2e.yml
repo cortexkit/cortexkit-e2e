@@ -254,15 +254,21 @@ jobs:
       # from master -- a real compatibility question, and a narrower one than the other
       # legs answer. Moving thalamus to path deps like engram/insula/prefrontal would make
       # it float; that is thalamus's call and has been reported.
+      #
+      # THE CREDENTIAL REWRITE IS ENV-SCOPED, NOT `git config --global`, and that is a
+      # correctness requirement rather than hygiene. A global rewrite persists for every
+      # later step on the runner, and tests/chaos/checkout-provenance.test.ts asserts the
+      # exact origin URL a checkout reports -- under a global rewrite git returns the
+      # token-bearing form and that test fails, which is how it failed here. GIT_CONFIG_*
+      # applies to this step's processes only and leaves no state behind.
       - name: Build thalamus
         working-directory: thalamus
         env:
           CARGO_NET_GIT_FETCH_WITH_CLI: "true"
-          CK_GIT_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: |
-          set -euo pipefail
-          git config --global url."https://x-access-token:${CK_GIT_TOKEN}@github.com/".insteadOf "https://github.com/"
-          cargo build --locked -p thalamus-module --bins
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ steps.app-token.outputs.token }}@github.com/.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/
+        run: cargo build --locked -p thalamus-module --bins
 
       - name: Build Synapse binaries
         working-directory: synapse
