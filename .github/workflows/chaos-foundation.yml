@@ -212,6 +212,56 @@ jobs:
             "${{ steps.reviewed-source-pins.outputs.commons_repository }},${{ steps.reviewed-source-pins.outputs.commons_sha }},commons" \
             "${{ steps.reviewed-source-pins.outputs.magic_context_repository }},${{ steps.reviewed-source-pins.outputs.magic_context_sha }},magic-context"
 
+      # A PIN SET IS A CLAIM ABOUT MUTUAL COMPATIBILITY, AND HASHING EACH MEMBER VERIFIES
+      # NONE OF IT. Until the E2E job floated, it checked these same SHAs out and built them,
+      # so the set was compile-verified on every run as a side effect. Floating that job onto
+      # default branches -- which is what it is for -- silently removed the only consumer that
+      # ever compiled the pins, leaving all six unfalsified rather than verified. That is the
+      # exact state in which the callosum pin drifted until it could no longer compile against
+      # its own reviewed subconscious, and nothing reported it because nothing tried.
+      #
+      # The checkouts above already produce the sibling layout these path dependencies expect,
+      # so this only adds a toolchain and one package per repository. --locked is the point:
+      # it fails if a committed lockfile disagrees with the reviewed sources, which is how a
+      # pair that has drifted apart announces itself.
+      #
+      # commons is deliberately absent from the list: it has no binary of its own and is
+      # compiled transitively by every one of these, so a separate check would add minutes
+      # and prove nothing new.
+      - name: Set up the reviewed Rust toolchain
+        uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # master; Rust 1.96.0
+        with:
+          toolchain: 1.96.0
+
+      - name: Verify the reviewed pins compile together
+        run: |
+          set -euo pipefail
+          # Attempt every repository and report the complete set, for the same reason the
+          # cross-module gate does: stopping at the first failure would mean learning one
+          # repository's state per fix cycle, and a drifted pair is exactly the situation
+          # where a second one is likely to be hiding behind the first.
+          failed=""
+          checked=0
+          for pair in subconscious:subc-core broca:broca-module-serve synapse:synapse-module callosum:fed-module magic-context:mc-module; do
+            directory="${pair%%:*}"
+            package="${pair#*:}"
+            checked=$((checked + 1))
+            if ! (cd "$directory" && cargo check --locked -p "$package"); then
+              failed="$failed $directory($package)"
+            fi
+          done
+          # A loop over an empty list agrees with every claim made about it, so the count is
+          # asserted before any verdict is derived from it.
+          if [ "$checked" -ne 5 ]; then
+            echo "Expected 5 pinned packages, checked $checked: this gate did not run, which is not the same as passing."
+            exit 1
+          fi
+          if [ -n "$failed" ]; then
+            echo "Reviewed pins do not compile together:$failed"
+            exit 1
+          fi
+          echo "All 5 pinned packages compile against the reviewed sibling sources."
+
       - name: Upload verified checkout provenance
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

@@ -508,6 +508,45 @@ test("canonical foundation gate has the exact secret-free inventory and required
   expect(injectionGuardTest).toContain('describe.if(process.platform === "linux")');
 });
 
+test("the privileged job compiles the reviewed pins rather than only hashing them", () => {
+  const foundation = workflow(".github/workflows/chaos-foundation.yml");
+  const job = record(record(foundation.jobs, "foundation jobs")["private-source-access"], "private-source-access job");
+  const steps = job.steps as Array<Record<string, unknown>>;
+  const verify = steps.findIndex((step) => step.name === "Verify the reviewed pins compile together");
+  expect(verify).toBeGreaterThan(-1);
+
+  // Order is load-bearing twice over: the check needs every sibling on disk to satisfy the
+  // path dependencies, and it needs a toolchain. Either one placed after it fails at runtime
+  // in a way that points at cargo rather than at the workflow.
+  const lastCheckout = steps.reduce(
+    (last, step, index) => (String(step.name).startsWith("Checkout ") ? index : last),
+    -1,
+  );
+  const toolchain = steps.findIndex((step) => String(step.uses).includes("rust-toolchain"));
+  expect(lastCheckout).toBeGreaterThan(-1);
+  expect(toolchain).toBeGreaterThan(lastCheckout);
+  expect(verify).toBeGreaterThan(toolchain);
+
+  const run = String(record(steps[verify], "pin compile step").run);
+  // --locked is the whole mechanism: without it cargo silently updates a lockfile that
+  // disagrees with the reviewed sources, which is precisely the drift being tested for.
+  expect(run).toContain("cargo check --locked");
+  // Every repository whose sources are checked out must be represented, or a pin can drift
+  // with nothing reporting it. commons is excluded by design -- no binary, compiled
+  // transitively by all of these.
+  for (const pair of [
+    "subconscious:subc-core",
+    "broca:broca-module-serve",
+    "synapse:synapse-module",
+    "callosum:fed-module",
+    "magic-context:mc-module",
+  ]) {
+    expect(run).toContain(pair);
+  }
+  // A loop over an empty list agrees with every claim made about it.
+  expect(run).toContain("-ne 5");
+});
+
 test("every foundation job runs on blacksmith-2vcpu-ubuntu-2404", () => {
   const foundation = workflow(".github/workflows/chaos-foundation.yml");
   const jobs = record(foundation.jobs, "foundation jobs");
