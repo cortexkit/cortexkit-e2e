@@ -1,5 +1,7 @@
 pub mod aimock_bootstrap_v2;
 pub mod aimock_v3;
+#[cfg(test)]
+mod aimock_v3_recovery_compiler;
 pub mod aimock_v3_transport;
 
 use std::collections::{BTreeMap, HashMap};
