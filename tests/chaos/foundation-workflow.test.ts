@@ -160,15 +160,17 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // reads as the repository not existing rather than as a scope gap. Widening it
   // beyond what the job checks out is the other direction worth catching.
   const appToken = steps.find((step) => step.id === "app-token");
-  expect(record(appToken?.with, "app-token inputs").repositories).toBe("subconscious,broca,synapse,callosum,engram,insula,prefrontal");
+  expect(record(appToken?.with, "app-token inputs").repositories).toBe(
+    "subconscious,broca,synapse,callosum,engram,insula,prefrontal,thalamus",
+  );
 
   const siblingCheckouts = checkouts.filter((step) => record(step.with, `${String(step.name)} inputs`).repository !== undefined);
   // The count is load-bearing alongside the per-checkout assertion below: that
   // assertion proves every checkout present floats, and cannot notice one that was
   // added, because such a step simply is not in the list it iterates.
-  // The nine sibling repositories expected to have checkout steps: subconscious,
-  // broca, magic-context, synapse, commons, callosum, engram, insula, and prefrontal.
-  expect(siblingCheckouts).toHaveLength(9);
+  // The ten sibling repositories expected to have checkout steps: subconscious, broca,
+  // magic-context, synapse, commons, callosum, engram, insula, prefrontal, and thalamus.
+  expect(siblingCheckouts).toHaveLength(10);
   for (const checkout of siblingCheckouts) {
     const inputs = record(checkout.with, `${String(checkout.name)} inputs`);
     // No ref at all: actions/checkout then takes the repository's default branch.
@@ -229,6 +231,9 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   );
   expect(String(suiteEnv.PREFRONTAL_CORE_BIN)).toContain("ck-prefrontal-core");
   expect(String(suiteEnv.PREFRONTAL_ROUTING_BIN)).toContain("ck-prefrontal-routing");
+  const thalamusBuild = steps.find((step) => step.name === "Build thalamus");
+  expect(record(thalamusBuild, "thalamus build step").run).toBe("cargo build --locked -p thalamus-module --bins");
+  expect(String(suiteEnv.THALAMUS_BIN)).toContain("ck-thalamus");
 
   const recordStep = steps.find((step) => step.name === "Record resolved sibling commits");
   const recordRun = String(record(recordStep, "resolved sibling commit recorder").run);
