@@ -29,6 +29,16 @@ const SUBC_CORE_BIN = subcCoreBin();
 // registration over a configuration production does not use.
 const MODULE_ID = "callosum";
 const RESERVED_PREFIXES = ["fed:"] as const;
+// The id callosum registers under when SUBC_MODULE_ID does NOT reach it: a constant
+// in the callosum crate (crates/fed-module/src/main.rs), unrelated to this
+// repository's naming, which the repository rename to callosum did not change.
+//
+// This is the ONLY reason the catalog test below proves identity delivery rather
+// than mere admission -- the two ids differ, so a module that missed the variable
+// registers under a name the assertions reject. The sibling suites (engram, insula,
+// subc-mcp) cannot make that claim because their compiled defaults equal their
+// configured ids.
+const COMPILED_DEFAULT_MODULE_ID = "subc-federation";
 
 // How long to wait for a claiming process to exit before concluding it was
 // admitted. A refusal arrives in tens of milliseconds, so this window is only
@@ -166,19 +176,29 @@ gated(() => {
   });
 
   test("registers under the configured id and is reachable in the catalog", async () => {
+    // The discriminator, asserted rather than assumed. This suite is the only one in
+    // the repository that can prove SUBC_MODULE_ID delivery, and it can ONLY do so
+    // while these two ids differ: if callosum ever changes its compiled default to
+    // "callosum", both assertions below keep passing while proving nothing, because a
+    // module that never received the variable would register under exactly the name
+    // being looked for. That failure is silent by construction, so it gets a guard --
+    // updating the constant to match forces this line to fail rather than quietly
+    // hollowing out the test.
+    expect(
+      COMPILED_DEFAULT_MODULE_ID,
+      "callosum's compiled default now equals its configured id, so this suite no longer proves SUBC_MODULE_ID delivery",
+    ).not.toBe(MODULE_ID);
+
     const client = await SubcClient.connect({ connectionFile: rig.connectionFile });
     try {
       const catalog = await client.catalogList();
       const entry = catalog.find((module) => module.module_id === MODULE_ID);
-      // The catalog reports the id the module CLAIMED in its HELLO, not the
-      // config key, so this also proves SUBC_MODULE_ID reached the process:
-      // without it the module registers under its compiled-in default and this
-      // lookup finds nothing. That default is "subc-federation": a constant in
-      // the callosum crate (crates/fed-module/src/main.rs), unrelated to this
-      // repository's naming, so it keeps that spelling here until the callosum
-      // project changes it -- the repository rename to callosum did not.
+      // The catalog reports the id the module CLAIMED in its HELLO, not the config
+      // key, so with the discriminator above holding, this proves SUBC_MODULE_ID
+      // reached the process: without it the module registers under its compiled
+      // default and this lookup finds nothing.
       expect(entry, `catalog: ${catalog.map((module) => module.module_id).join(", ")}`).toBeDefined();
-      expect(catalog.filter((module) => module.module_id === "subc-federation")).toEqual([]);
+      expect(catalog.filter((module) => module.module_id === COMPILED_DEFAULT_MODULE_ID)).toEqual([]);
     } finally {
       client.close();
     }
