@@ -1399,6 +1399,14 @@ fn recovery_plan_inventory_roots_bind_real_replayed_files_and_canonical_heads() 
         plan["preRecoveryImmutableBundlesInventory"]["items"][0]["contentIdentity"]["contentSha256"],
         Value::String(sha256(b"undefined"))
     );
+    assert_eq!(
+        plan["preRecoveryImmutableBundlesInventory"]["items"][0]["contentIdentity"]["contentSha256"],
+        Value::String(sha256(b"real command bundle bytes"))
+    );
+    assert_eq!(
+        plan["preRecoveryIngressBodiesInventory"]["items"][0]["contentIdentity"]["contentSha256"],
+        Value::String(sha256(b"real ingress body bytes"))
+    );
 }
 
 #[test]
