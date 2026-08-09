@@ -57,7 +57,9 @@ const DEFAULT_BROCA_SESSION = join(BROCA_TARGET, "broca-session");
 // CRATE and its [[bin]] are still fed-module, so the built artifact carries the
 // old name. That is why this path ends in fed-module rather than ck-callosum.
 const CALLOSUM_TARGET = join(homedir(), "Work/Projects/CortexKit/callosum/target/debug");
+const ENGRAM_TARGET = join(homedir(), "Work/Projects/CortexKit/engram/target/debug");
 const DEFAULT_CALLOSUM = join(CALLOSUM_TARGET, "fed-module");
+const DEFAULT_ENGRAM = join(ENGRAM_TARGET, "ck-engram");
 const SYNAPSE_TARGET = join(homedir(), "Work/Projects/CortexKit/synapse/target/release");
 // Fleet ck-* binary naming: the synapse module builds as ck-synapse, its llama
 // worker as ck-synapse-worker-llama (module_id stays "synapse").
@@ -229,6 +231,11 @@ export function subcCoreBin(): string {
 /** The operator CLI path, selected by CK_BIN when set and then pinned. */
 export function ckBin(): string {
   return pin(process.env.CK_BIN ?? DEFAULT_CK, "ck");
+}
+
+/** The engram memory module path, selected by ENGRAM_BIN when set and then pinned. */
+export function engramBin(): string {
+  return pin(process.env.ENGRAM_BIN ?? DEFAULT_ENGRAM, "ck-engram");
 }
 
 /** The MCP gateway module path, selected by SUBC_MCP_BIN when set and then pinned. */

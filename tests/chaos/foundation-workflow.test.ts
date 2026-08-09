@@ -160,14 +160,15 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // reads as the repository not existing rather than as a scope gap. Widening it
   // beyond what the job checks out is the other direction worth catching.
   const appToken = steps.find((step) => step.id === "app-token");
-  expect(record(appToken?.with, "app-token inputs").repositories).toBe("subconscious,broca,synapse,callosum");
+  expect(record(appToken?.with, "app-token inputs").repositories).toBe("subconscious,broca,synapse,callosum,engram");
 
   const siblingCheckouts = checkouts.filter((step) => record(step.with, `${String(step.name)} inputs`).repository !== undefined);
   // The count is load-bearing alongside the per-checkout assertion below: that
   // assertion proves every checkout present floats, and cannot notice one that was
   // added, because such a step simply is not in the list it iterates.
-  // subconscious, broca, magic-context, synapse, commons, and callosum.
-  expect(siblingCheckouts).toHaveLength(6);
+  // The seven sibling repositories expected to have checkout steps: subconscious,
+  // broca, magic-context, synapse, commons, callosum, and engram.
+  expect(siblingCheckouts).toHaveLength(7);
   for (const checkout of siblingCheckouts) {
     const inputs = record(checkout.with, `${String(checkout.name)} inputs`);
     // No ref at all: actions/checkout then takes the repository's default branch.
@@ -207,10 +208,26 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   const suiteEnv = record(record(suiteStep, "cross-module suite step").env, "cross-module suite env");
   expect(String(suiteEnv.SUBC_MCP_BIN)).toContain("ck-subc-mcp");
 
+  // Driving a module needs FOUR things, and omitting any one fails in a different
+  // place: a checkout, a build, an env var pointing at the built path, and (for a
+  // private repository) the App token scope. The build/env pair is asserted here
+  // because that gap reddened CI once already -- the binary was built and the suite
+  // could not find it, which is invisible locally where the resolver falls back to a
+  // sibling checkout path that exists on a developer machine and not in CI.
+  const engramBuild = steps.find((step) => step.name === "Build engram");
+  expect(record(engramBuild, "engram build step").run).toBe("cargo build --locked -p engram-module --bins");
+  expect(String(suiteEnv.ENGRAM_BIN)).toContain("ck-engram");
+
   const recordStep = steps.find((step) => step.name === "Record resolved sibling commits");
   const recordRun = String(record(recordStep, "resolved sibling commit recorder").run);
-  for (const repo of ["subconscious", "commons", "broca", "magic-context", "synapse", "callosum"]) {
-    expect(recordRun, `${repo} must appear in the resolved-commit record`).toContain(repo);
+  // Derived from the checkout steps rather than a second hand-written list: the
+  // recorder's own loop is a hardcoded set, and it had already drifted -- six names
+  // against seven checkouts -- the moment a repository was added. A transcribed list
+  // agrees with its source only at the moment it is typed, and a recorder that omits
+  // a repository degrades silently, since its output is a summary nobody diffs.
+  for (const checkout of siblingCheckouts) {
+    const path = String(record(checkout.with, `${String(checkout.name)} inputs`).path);
+    expect(recordRun, `${path} must appear in the resolved-commit record`).toContain(path);
   }
   expect(recordRun).toContain("rev-parse HEAD");
   expect(recordRun).toContain("GITHUB_STEP_SUMMARY");

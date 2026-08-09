@@ -80,7 +80,7 @@ jobs:
           client-id: ${{ vars.CK_CI_APP_CLIENT_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
           owner: cortexkit
-          repositories: subconscious,broca,synapse,callosum
+          repositories: subconscious,broca,synapse,callosum,engram
 
       # The sibling repos are checked out at the workspace root because the cargo
       # path-deps resolve that way: Broca's subc path-deps ../../../subconscious
@@ -162,12 +162,21 @@ jobs:
             echo
             echo "| repository | commit | committed |"
             echo "| --- | --- | --- |"
-            for repo in subconscious commons broca magic-context synapse callosum; do
+            for repo in subconscious commons broca magic-context synapse callosum engram; do
               sha="$(git -C "$repo" rev-parse HEAD)"
               when="$(git -C "$repo" show -s --format=%cI HEAD)"
               echo "| $repo | \`${sha}\` | ${when} |"
             done
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # engram path-deps ../subconscious, so it needs no layout beyond the one above.
+      - name: Checkout engram
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          repository: cortexkit/engram
+          path: engram
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # master; Rust 1.96.0
         with:
@@ -189,6 +198,10 @@ jobs:
       - name: Build Broca binaries
         working-directory: broca
         run: cargo build --locked -p broca-run -p broca-module-serve --bins
+
+      - name: Build engram
+        working-directory: engram
+        run: cargo build --locked -p engram-module --bins
 
       - name: Build Synapse binaries
         working-directory: synapse
@@ -267,6 +280,7 @@ jobs:
           SUBC_CORE_BIN: ${{ github.workspace }}/subconscious/target/debug/ck-subc
           CK_BIN: ${{ github.workspace }}/subconscious/target/debug/ck
           SUBC_MCP_BIN: ${{ github.workspace }}/subconscious/target/debug/ck-subc-mcp
+          ENGRAM_BIN: ${{ github.workspace }}/engram/target/debug/ck-engram
           BROCA_RUN_BIN: ${{ github.workspace }}/broca/target/debug/broca-run
           BROCA_MODULE_BIN: ${{ github.workspace }}/broca/target/debug/ck-broca
           BROCA_SESSION_BIN: ${{ github.workspace }}/broca/target/debug/broca-session
