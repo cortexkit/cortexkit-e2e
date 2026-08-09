@@ -318,6 +318,12 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // if: always() -- otherwise a failed build skips the very step that reports it.
   expect(String(reportStep.if)).toBe("always()");
   expect(String(reportStep.run)).toContain("exit 1");
+  // A LOOP OVER AN EMPTY LIST AGREES WITH EVERY CLAIM MADE ABOUT IT. If OUTCOMES arrived
+  // empty or short the loop would run zero times and report that every build passed, so
+  // the count is asserted before any verdict is derived from it. The expected count must
+  // track the number of builds, which is why it is compared against them here rather than
+  // written as a literal in two places.
+  expect(String(reportStep.run)).toContain(`expected=${siblingBuilds.length}`);
 
   const recordIndex = steps.findIndex((step) => step.name === "Record resolved sibling commits");
   for (const checkout of siblingCheckouts) {

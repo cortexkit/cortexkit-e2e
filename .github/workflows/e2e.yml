@@ -359,6 +359,18 @@ jobs:
             magic-context=${{ steps.build-magic-context.outcome }}
         run: |
           set -euo pipefail
+          # A LOOP OVER AN EMPTY LIST AGREES WITH EVERY CLAIM MADE ABOUT IT. Without this
+          # floor, an OUTCOMES that arrived empty or truncated -- the env block dropped, an
+          # expression failing to expand, a repository removed from the map -- would iterate
+          # zero times, leave `failed` empty, print that every build succeeded and exit 0.
+          # A digest check that examined nothing reads exactly like one that passed, so the
+          # count is asserted before any verdict is derived from it.
+          expected=9
+          seen="$(printf '%s\n' $OUTCOMES | grep -c '=' || true)"
+          if [ "$seen" -ne "$expected" ]; then
+            echo "Expected $expected build outcomes, saw $seen: this check did not run, which is not the same as passing."
+            exit 1
+          fi
           failed=""
           for pair in $OUTCOMES; do
             repo="${pair%%=*}"
