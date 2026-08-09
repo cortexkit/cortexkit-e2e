@@ -58,8 +58,10 @@ const DEFAULT_BROCA_SESSION = join(BROCA_TARGET, "broca-session");
 // old name. That is why this path ends in fed-module rather than ck-callosum.
 const CALLOSUM_TARGET = join(homedir(), "Work/Projects/CortexKit/callosum/target/debug");
 const ENGRAM_TARGET = join(homedir(), "Work/Projects/CortexKit/engram/target/debug");
+const INSULA_TARGET = join(homedir(), "Work/Projects/CortexKit/insula/target/debug");
 const DEFAULT_CALLOSUM = join(CALLOSUM_TARGET, "fed-module");
 const DEFAULT_ENGRAM = join(ENGRAM_TARGET, "ck-engram");
+const DEFAULT_INSULA = join(INSULA_TARGET, "ck-insula");
 const SYNAPSE_TARGET = join(homedir(), "Work/Projects/CortexKit/synapse/target/release");
 // Fleet ck-* binary naming: the synapse module builds as ck-synapse, its llama
 // worker as ck-synapse-worker-llama (module_id stays "synapse").
@@ -236,6 +238,11 @@ export function ckBin(): string {
 /** The engram memory module path, selected by ENGRAM_BIN when set and then pinned. */
 export function engramBin(): string {
   return pin(process.env.ENGRAM_BIN ?? DEFAULT_ENGRAM, "ck-engram");
+}
+
+/** The insula quota module path, selected by INSULA_BIN when set and then pinned. */
+export function insulaBin(): string {
+  return pin(process.env.INSULA_BIN ?? DEFAULT_INSULA, "ck-insula");
 }
 
 /** The MCP gateway module path, selected by SUBC_MCP_BIN when set and then pinned. */

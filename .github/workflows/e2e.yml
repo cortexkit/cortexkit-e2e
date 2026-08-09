@@ -80,7 +80,7 @@ jobs:
           client-id: ${{ vars.CK_CI_APP_CLIENT_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
           owner: cortexkit
-          repositories: subconscious,broca,synapse,callosum,engram
+          repositories: subconscious,broca,synapse,callosum,engram,insula
 
       # The sibling repos are checked out at the workspace root because the cargo
       # path-deps resolve that way: Broca's subc path-deps ../../../subconscious
@@ -149,12 +149,21 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
-      # engram path-deps ../subconscious, so it needs no layout beyond the one above.
+      # engram and insula path-dep ../subconscious, so they need no layout beyond the
+      # one above. Both must be checked out BEFORE the resolved-commit recorder below.
       - name: Checkout engram
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: cortexkit/engram
           path: engram
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
+
+      - name: Checkout insula
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          repository: cortexkit/insula
+          path: insula
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
@@ -175,7 +184,7 @@ jobs:
             echo
             echo "| repository | commit | committed |"
             echo "| --- | --- | --- |"
-            for repo in subconscious commons broca magic-context synapse callosum engram; do
+            for repo in subconscious commons broca magic-context synapse callosum engram insula; do
               sha="$(git -C "$repo" rev-parse HEAD)"
               when="$(git -C "$repo" show -s --format=%cI HEAD)"
               echo "| $repo | \`${sha}\` | ${when} |"
@@ -206,6 +215,10 @@ jobs:
       - name: Build engram
         working-directory: engram
         run: cargo build --locked -p engram-module --bins
+
+      - name: Build insula
+        working-directory: insula
+        run: cargo build --locked -p quota-module --bins
 
       - name: Build Synapse binaries
         working-directory: synapse
@@ -285,6 +298,7 @@ jobs:
           CK_BIN: ${{ github.workspace }}/subconscious/target/debug/ck
           SUBC_MCP_BIN: ${{ github.workspace }}/subconscious/target/debug/ck-subc-mcp
           ENGRAM_BIN: ${{ github.workspace }}/engram/target/debug/ck-engram
+          INSULA_BIN: ${{ github.workspace }}/insula/target/debug/ck-insula
           BROCA_RUN_BIN: ${{ github.workspace }}/broca/target/debug/broca-run
           BROCA_MODULE_BIN: ${{ github.workspace }}/broca/target/debug/ck-broca
           BROCA_SESSION_BIN: ${{ github.workspace }}/broca/target/debug/broca-session

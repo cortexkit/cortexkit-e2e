@@ -160,15 +160,15 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // reads as the repository not existing rather than as a scope gap. Widening it
   // beyond what the job checks out is the other direction worth catching.
   const appToken = steps.find((step) => step.id === "app-token");
-  expect(record(appToken?.with, "app-token inputs").repositories).toBe("subconscious,broca,synapse,callosum,engram");
+  expect(record(appToken?.with, "app-token inputs").repositories).toBe("subconscious,broca,synapse,callosum,engram,insula");
 
   const siblingCheckouts = checkouts.filter((step) => record(step.with, `${String(step.name)} inputs`).repository !== undefined);
   // The count is load-bearing alongside the per-checkout assertion below: that
   // assertion proves every checkout present floats, and cannot notice one that was
   // added, because such a step simply is not in the list it iterates.
-  // The seven sibling repositories expected to have checkout steps: subconscious,
-  // broca, magic-context, synapse, commons, callosum, and engram.
-  expect(siblingCheckouts).toHaveLength(7);
+  // The eight sibling repositories expected to have checkout steps: subconscious,
+  // broca, magic-context, synapse, commons, callosum, engram, and insula.
+  expect(siblingCheckouts).toHaveLength(8);
   for (const checkout of siblingCheckouts) {
     const inputs = record(checkout.with, `${String(checkout.name)} inputs`);
     // No ref at all: actions/checkout then takes the repository's default branch.
@@ -217,6 +217,9 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   const engramBuild = steps.find((step) => step.name === "Build engram");
   expect(record(engramBuild, "engram build step").run).toBe("cargo build --locked -p engram-module --bins");
   expect(String(suiteEnv.ENGRAM_BIN)).toContain("ck-engram");
+  const insulaBuild = steps.find((step) => step.name === "Build insula");
+  expect(record(insulaBuild, "insula build step").run).toBe("cargo build --locked -p quota-module --bins");
+  expect(String(suiteEnv.INSULA_BIN)).toContain("ck-insula");
 
   const recordStep = steps.find((step) => step.name === "Record resolved sibling commits");
   const recordRun = String(record(recordStep, "resolved sibling commit recorder").run);
