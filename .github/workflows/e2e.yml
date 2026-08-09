@@ -433,6 +433,50 @@ jobs:
           done
           bash scripts/provision-synapse-fixtures.sh
 
+  # A nightly nobody reads is decorative: the whole point of floating the sibling
+  # checkouts is that a break surfaces within a day, and that only holds if a red run
+  # reaches a person. GitHub's own notification for a SCHEDULED run goes to whoever
+  # created the workflow or last edited the cron -- not the repository owner -- and
+  # delivery is opt-in per account, defaulting to "Don't notify". So the default
+  # outcome for a failing nightly is silence, and nothing in the run says so.
+  #
+  # This files an issue instead: visible in the repository, owned by no individual
+  # account's settings, and needing no external service or secret. Scheduled runs only
+  # -- a push or pull_request failure is already in front of the person who caused it,
+  # and filing for those would train everyone to ignore the label.
+  nightly-alarm:
+    name: Report a failed nightly
+    needs: [ship-gate, synapse-fixture-cache-hit]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    permissions:
+      issues: write
+    steps:
+      - name: File an issue naming the run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # Create the label rather than assuming it: `gh issue create` FAILS on an
+          # unknown label, so an alarm depending on repository state someone has to
+          # remember to set up would break at the one moment it matters -- and it would
+          # break silently, because nobody watches a job that only runs on failure.
+          # --force makes it idempotent.
+          gh label create nightly-failure --force \
+            --color B60205 --description "Nightly cross-module E2E failed against sibling default branches"
+          # Reuse one open issue rather than filing nightly duplicates: a fleet break
+          # that takes days to fix would otherwise produce an issue per night, and a
+          # label that arrives every morning stops being read.
+          existing="$(gh issue list --label nightly-failure --state open --limit 1 --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "Nightly failed again: ${RUN_URL}"
+          else
+            gh issue create --label nightly-failure \
+              --title "Nightly cross-module E2E failed" \
+              --body "$(printf 'The nightly run against the siblings default branches failed.\n\n%s\n\nThe run summary lists the exact sibling commits under test, which is where to start: the suite floats every sibling checkout, so a failure here usually means a sibling landed a breaking change rather than that this repository regressed.\n\nThis issue is reused for subsequent nightly failures; close it once the run is green.' "${RUN_URL}")"
+          fi
+
   chaos-foundation:
     name: Chaos foundation
     if: ${{ github.event_name == 'workflow_dispatch' }}

@@ -258,6 +258,30 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // against seven checkouts -- the moment a repository was added. A transcribed list
   // agrees with its source only at the moment it is typed, and a recorder that omits
   // a repository degrades silently, since its output is a summary nobody diffs.
+  // The nightly alarm. Every clause here is load-bearing and each fails silently if
+  // dropped, because this job runs ONLY when a scheduled run has already failed -- so
+  // nobody watches it, and a defect surfaces as an absence of alarm rather than an error.
+  const alarm = record(record(e2e.jobs, "e2e jobs")["nightly-alarm"], "nightly-alarm job");
+  // Scheduled runs only: a push or pull_request failure is already in front of the
+  // person who caused it, and filing for those trains everyone to ignore the label.
+  expect(String(alarm.if)).toContain("failure()");
+  expect(String(alarm.if)).toContain("github.event_name == 'schedule'");
+  // Without `needs` the job races the gates instead of reacting to them.
+  expect(alarm.needs).toEqual(["ship-gate", "synapse-fixture-cache-hit"]);
+  // A job-level permissions block REPLACES the defaults, so anything unlisted becomes
+  // none. issues: write is what the labels and issues endpoints require, and is enough.
+  expect(record(alarm.permissions, "nightly-alarm permissions").issues).toBe("write");
+  const alarmRun = String(record((alarm.steps as Record<string, unknown>[])[0], "alarm step").run);
+  // The label must be created rather than assumed: `gh issue create` FAILS on an unknown
+  // label, so an alarm depending on someone having set up repository state would break at
+  // the one moment it matters.
+  expect(alarmRun).toContain("gh label create nightly-failure --force");
+  // Reuse one open issue rather than filing nightly duplicates -- a fleet break that takes
+  // days to fix would otherwise produce an issue per night, and a label that arrives every
+  // morning stops being read.
+  expect(alarmRun).toContain("gh issue comment");
+  expect(alarmRun).toContain("gh issue create");
+
   const recordIndex = steps.findIndex((step) => step.name === "Record resolved sibling commits");
   for (const checkout of siblingCheckouts) {
     const path = String(record(checkout.with, `${String(checkout.name)} inputs`).path);
