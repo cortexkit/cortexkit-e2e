@@ -250,10 +250,16 @@ jobs:
       # CONSEQUENCE WORTH KNOWING BEFORE READING A GREEN RUN: this leg does NOT float on
       # the subconscious axis. thalamus pins subc-protocol/transport/core/client-rs at
       # rev f4c66051, currently ~1069 commits behind master, and that wire code is
-      # compiled into the binary. So this tests thalamus-as-pinned against a daemon built
-      # from master -- a real compatibility question, and a narrower one than the other
-      # legs answer. Moving thalamus to path deps like engram/insula/prefrontal would make
-      # it float; that is thalamus's call and has been reported.
+      # COMPILED INTO THE BINARY.
+      #
+      # State the limit precisely, because "narrower coverage" understates it: THIS LEG
+      # CANNOT DETECT A WIRE REGRESSION THAT A REBUILT THALAMUS WOULD HIT. If subconscious
+      # lands a change that is backward compatible in one direction only, the pinned
+      # binary keeps interoperating and this stays green -- evidence about a binary nobody
+      # ships. What it does prove is that thalamus-as-pinned still talks to a daemon built
+      # from master, which is a real question while that pin stands. Moving thalamus to
+      # path deps like engram/insula/prefrontal would make it float; that is thalamus's
+      # call and has been reported.
       #
       # THE CREDENTIAL REWRITE IS ENV-SCOPED, NOT `git config --global`, and that is a
       # correctness requirement rather than hygiene. A global rewrite persists for every
