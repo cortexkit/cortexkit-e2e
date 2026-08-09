@@ -225,9 +225,16 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // against seven checkouts -- the moment a repository was added. A transcribed list
   // agrees with its source only at the moment it is typed, and a recorder that omits
   // a repository degrades silently, since its output is a summary nobody diffs.
+  const recordIndex = steps.findIndex((step) => step.name === "Record resolved sibling commits");
   for (const checkout of siblingCheckouts) {
     const path = String(record(checkout.with, `${String(checkout.name)} inputs`).path);
     expect(recordRun, `${path} must appear in the resolved-commit record`).toContain(path);
+    // ORDER, not just membership. The recorder reads each working tree, so a checkout
+    // placed after it fails at runtime with "cannot change to '<repo>'" -- which points
+    // at the recorder rather than at the misplaced step. Caught in CI exactly that way
+    // when engram's checkout landed below it; the membership assertion above passed,
+    // because the name was in the loop and the directory was not yet on disk.
+    expect(steps.indexOf(checkout), `${path} checkout must precede the resolved-commit record`).toBeLessThan(recordIndex);
   }
   expect(recordRun).toContain("rev-parse HEAD");
   expect(recordRun).toContain("GITHUB_STEP_SUMMARY");

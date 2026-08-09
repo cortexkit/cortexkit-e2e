@@ -149,11 +149,24 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
+      # engram path-deps ../subconscious, so it needs no layout beyond the one above.
+      - name: Checkout engram
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          repository: cortexkit/engram
+          path: engram
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
+
       # Floating checkouts move the diagnosis problem: a red run no longer identifies
       # its own inputs, and "which commit broke this" becomes a manual archaeology
-      # exercise against six repositories. Recording the resolved SHAs costs one step
-      # and makes a failing run self-describing -- including in the job summary, so it
-      # is readable without downloading anything.
+      # exercise across every sibling repository. Recording the resolved SHAs costs one
+      # step and makes a failing run self-describing -- including in the job summary, so
+      # it is readable without downloading anything.
+      #
+      # MUST STAY AFTER EVERY CHECKOUT: it reads each working tree, so a checkout added
+      # below it fails here with "cannot change to '<repo>': No such file or directory"
+      # rather than anywhere near the change that caused it.
       - name: Record resolved sibling commits
         run: |
           set -euo pipefail
@@ -168,15 +181,6 @@ jobs:
               echo "| $repo | \`${sha}\` | ${when} |"
             done
           } >> "$GITHUB_STEP_SUMMARY"
-
-      # engram path-deps ../subconscious, so it needs no layout beyond the one above.
-      - name: Checkout engram
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
-        with:
-          repository: cortexkit/engram
-          path: engram
-          token: ${{ steps.app-token.outputs.token }}
-          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # master; Rust 1.96.0
         with:
