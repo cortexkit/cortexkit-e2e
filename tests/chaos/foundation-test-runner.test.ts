@@ -245,3 +245,23 @@ test("an unwritable ledger does not change a run's verdict", async () => {
 
   expect(ledgerEntries(blocked)).toHaveLength(0);
 });
+
+test("an unwritable ledger does not mask the failure of the run it was recording", async () => {
+  const root = fixtureRoot();
+  const failing = writeFailingFile(root, "boom");
+  const blocked = join(root, "blocked");
+  writeFileSync(blocked, "not a directory");
+
+  // The ledger write happens in a `finally`, which is the one place an incidental error can
+  // REPLACE the real one: a throw there would surface as "could not append to ..." and send
+  // whoever reads it to debug the disk rather than the failing test. The test above proves a
+  // ledger failure does not turn a green run red; this proves the harder direction, that it
+  // does not overwrite WHY a red run was red.
+  await withLedgerRoot(blocked, async () => {
+    await expect(runBunTestFilesInSeparateProcesses([failing], "probe")).rejects.toThrow(
+      new RegExp(`exited with code ${FIXTURE_EXIT_CODE}`),
+    );
+  });
+
+  expect(ledgerEntries(blocked)).toHaveLength(0);
+});
