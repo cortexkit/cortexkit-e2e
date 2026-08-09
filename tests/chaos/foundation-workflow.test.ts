@@ -271,7 +271,12 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // A job-level permissions block REPLACES the defaults, so anything unlisted becomes
   // none. issues: write is what the labels and issues endpoints require, and is enough.
   expect(record(alarm.permissions, "nightly-alarm permissions").issues).toBe("write");
-  const alarmRun = String(record((alarm.steps as Record<string, unknown>[])[0], "alarm step").run);
+  const alarmStep = record((alarm.steps as Record<string, unknown>[])[0], "alarm step");
+  // The job has no checkout by design, so gh has no git remote to infer the repository
+  // from and exits before reaching the API without this. Pinned because the failure is
+  // invisible until the alarm actually fires, which is the moment it must not fail.
+  expect(String(record(alarmStep.env, "alarm step env").GH_REPO)).toContain("github.repository");
+  const alarmRun = String(alarmStep.run);
   // The label must be created rather than assumed: `gh issue create` FAILS on an unknown
   // label, so an alarm depending on someone having set up repository state would break at
   // the one moment it matters.

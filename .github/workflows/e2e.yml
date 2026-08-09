@@ -455,6 +455,13 @@ jobs:
       - name: File an issue naming the run
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # GH_REPO is required, not decorative: this job deliberately has no checkout --
+          # it only files an issue -- and with no git remote to infer from, gh exits with
+          # "failed to run git: not a git repository" before touching the API. Verified by
+          # running gh from a directory that is not a repository, with a control proving
+          # the same command succeeds once GH_REPO is set. Cheaper and clearer than adding
+          # a checkout step whose only purpose would be to give gh a remote to read.
+          GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -468,6 +475,13 @@ jobs:
           # Reuse one open issue rather than filing nightly duplicates: a fleet break
           # that takes days to fix would otherwise produce an issue per night, and a
           # label that arrives every morning stops being read.
+          #
+          # This lookup reads GitHub's search index, which lags writes by seconds --
+          # observed directly while verifying this script. Two failures landing close
+          # together could therefore both see "none" and file separately. That is the
+          # right way round to be wrong: the cost is a duplicate issue on a night that
+          # is already broken, not a missed alarm, and deduping harder would risk the
+          # opposite.
           existing="$(gh issue list --label nightly-failure --state open --limit 1 --json number --jq '.[0].number // empty')"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "Nightly failed again: ${RUN_URL}"
