@@ -10,7 +10,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use base64::Engine;
@@ -438,6 +438,7 @@ struct UnbrandedAppendPreview {
 pub struct VerifiedStoreDirectory {
     directory: File,
     identity: FileIdentity,
+    path: PathBuf,
 }
 
 #[cfg(test)]
@@ -584,6 +585,51 @@ impl VerifiedStoreDirectory {
     }
 
     #[cfg(unix)]
+    pub(crate) fn descriptor_identity(&self) -> (&str, &str) {
+        (&self.identity.device, &self.identity.inode)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn assert_live(&self) -> Result<(), WireError> {
+        assert_cloexec(&self.directory, "Store directory")?;
+        let retained = self
+            .directory
+            .metadata()
+            .map_err(|source| error(format!("Store directory live fstat failed: {source}")))?;
+        if retained.mode() & FILE_TYPE_MASK != DIRECTORY_FILE_TYPE
+            || retained.dev().to_string() != self.identity.device
+            || retained.ino().to_string() != self.identity.inode
+        {
+            return Err(error("retained Store directory identity drift"));
+        }
+        let path_bytes = CString::new(self.path.as_os_str().as_bytes())
+            .map_err(|_| error("Store directory path contains NUL"))?;
+        let descriptor = unsafe {
+            libc::open(
+                path_bytes.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if descriptor < 0 {
+            return Err(error(format!(
+                "Store enrolled path reopen failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        let enrolled = unsafe { File::from_raw_fd(descriptor) };
+        assert_cloexec(&enrolled, "Store enrolled directory")?;
+        let metadata = enrolled
+            .metadata()
+            .map_err(|source| error(format!("Store enrolled path fstat failed: {source}")))?;
+        if metadata.dev().to_string() != self.identity.device
+            || metadata.ino().to_string() != self.identity.inode
+        {
+            return Err(error("Store enrolled path identity drift"));
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
     pub fn open(path: &Path) -> Result<Self, WireError> {
         let path_bytes = CString::new(path.as_os_str().as_bytes())
             .map_err(|_| error("Store directory path contains NUL"))?;
@@ -613,6 +659,7 @@ impl VerifiedStoreDirectory {
                 inode: metadata.ino().to_string(),
             },
             directory,
+            path: path.to_owned(),
         })
     }
 
@@ -1629,6 +1676,52 @@ impl NativeStoreJournal {
             frames,
             terminal_head,
         })
+    }
+
+    pub(crate) fn assert_live_at_head(
+        &self,
+        expected: Option<&StoreAppendReceipt>,
+    ) -> Result<(), WireError> {
+        if self.poisoned {
+            return Err(error("journal writer is poisoned"));
+        }
+        assert_cloexec(&self.file, "Store journal")?;
+        assert_cloexec(&self.parent, "Store directory")?;
+        let before = self.validate_verified_descriptor()?;
+        let mut descriptor = self
+            .file
+            .try_clone()
+            .map_err(|source| error(format!("journal live descriptor clone failed: {source}")))?;
+        descriptor
+            .seek(SeekFrom::Start(0))
+            .map_err(|source| error(format!("journal live replay seek failed: {source}")))?;
+        let mut bytes = Vec::new();
+        descriptor
+            .read_to_end(&mut bytes)
+            .map_err(|source| error(format!("journal live replay read failed: {source}")))?;
+        let after = self.validate_verified_descriptor()?;
+        if before != after
+            || before.length != bytes.len() as u64
+            || before.length != self.end_offset
+        {
+            return Err(error("journal live descriptor metadata drift"));
+        }
+        let replay = replay_bytes(&bytes, &self.journal_id, &self.identity)?;
+        let observed = replay.last();
+        if observed != expected {
+            return Err(error("journal live replay head differs from retained cut"));
+        }
+        let expected_sequence = observed
+            .map(|receipt| canonical_u64(&receipt.sequence, "receipt sequence", true))
+            .transpose()?
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| error("journal sequence overflow"))?;
+        let expected_head = observed.map_or(ZERO_SHA256, |receipt| receipt.head_digest.as_str());
+        if self.next_sequence != expected_sequence || self.previous_head_digest != expected_head {
+            return Err(error("journal writer state differs from live replay head"));
+        }
+        Ok(())
     }
 }
 #[cfg(feature = "aimock-v3-corpus")]
