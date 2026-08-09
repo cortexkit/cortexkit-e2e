@@ -4056,6 +4056,7 @@ struct AuthorityLifecycleAdapter {
     journals: StoreJournals,
     lifecycle: ReplayedLifecycle,
     receiver_secret: Option<ReceiverSecret>,
+    recovery: Option<RecoveryExecution>,
     clock: Box<dyn TrustedMonotonicClock + Send + Sync>,
 }
 
@@ -4125,6 +4126,7 @@ impl AuthorityLifecycleAdapter {
             journals,
             lifecycle,
             receiver_secret: None,
+            recovery: None,
             clock,
         })
     }
@@ -4197,9 +4199,12 @@ impl AuthorityLifecycleAdapter {
         kind: AuthorityRecordKind,
         payload_bytes: &[u8],
     ) -> Result<StoreAppendReceipt, WireError> {
-        if kind != AuthorityRecordKind::StoreReplayHeadReceipt {
+        if !matches!(
+            kind,
+            AuthorityRecordKind::StoreReplayHeadReceipt | AuthorityRecordKind::AuthorityReadiness
+        ) {
             return Err(failure(
-                "sidecar signing is closed to pre-recovery typed lifecycle artifacts",
+                "sidecar signing is closed to typed lifecycle artifacts",
             ));
         }
         let parsed = parse_v3_artifact_for_parity(payload_bytes, kind.schema())?;
@@ -4320,15 +4325,6 @@ impl AuthorityLifecycleAdapter {
                 "lifecycle inner prior receipt disagrees with its authority wrapper",
             ));
         }
-        if matches!(
-            kind,
-            AuthorityRecordKind::SafePrefixRecoveryCompleted
-                | AuthorityRecordKind::AuthorityReadiness
-        ) {
-            return Err(failure(
-                "recovery lifecycle construction is unavailable at this boundary",
-            ));
-        }
         let receipt = self.journals.append(
             AUTHORITY_JOURNAL_ID,
             wrapper_bytes,
@@ -4361,16 +4357,340 @@ impl AuthorityLifecycleAdapter {
                 self.lifecycle.freshness =
                     Some((encoded_payload.to_vec(), receipt.clone(), validity));
             }
+            AuthorityRecordKind::SafePrefixRecoveryCompleted => {
+                self.lifecycle.recovery_seal = Some(receipt.clone());
+            }
+            AuthorityRecordKind::AuthorityReadiness => {
+                let envelope =
+                    parse_v3_artifact_for_parity(encoded_payload, V3Schema::SingleSignerEnvelope)?;
+                let readiness_bytes = decode(&envelope, "payloadBase64", MAX_LIFECYCLE_BYTES)?;
+                let readiness =
+                    parse_v3_artifact_for_parity(&readiness_bytes, V3Schema::AuthorityReadiness)?;
+                let validity = ValidityWindow::from_payload(&readiness)?;
+                validity.assert_live(self.clock.as_ref())?;
+                self.lifecycle.readiness =
+                    Some((encoded_payload.to_vec(), receipt.clone(), validity));
+            }
             AuthorityRecordKind::Revocation => {
                 self.lifecycle.revoked = true;
                 self.lifecycle.readiness = None;
             }
-            AuthorityRecordKind::SafePrefixRecoveryCompleted
-            | AuthorityRecordKind::AuthorityReadiness => {
-                unreachable!("recovery lifecycle records are rejected before the authority append")
-            }
         }
         Ok(receipt)
+    }
+
+    fn begin_recovery(&mut self, plan: RecoveryPlan) -> Result<(), WireError> {
+        self.assert_runtime_capabilities()?;
+        if self.lifecycle.phase != LifecyclePhase::Fresh {
+            return Err(failure(
+                "recovery cannot begin before a current freshness head",
+            ));
+        }
+        self.lifecycle
+            .freshness
+            .as_ref()
+            .ok_or_else(|| failure("fresh lifecycle phase has no freshness evidence"))?
+            .2
+            .assert_live(self.clock.as_ref())?;
+        if self.recovery.is_some() {
+            return Err(failure("a recovery plan is already active"));
+        }
+        plan.assert_initial_cut(&self.journals, &self.lifecycle, &self.roots)?;
+        self.recovery = Some(RecoveryExecution::append_plan(plan, &mut self.journals)?);
+        Ok(())
+    }
+
+    fn execute_next_recovery_repair(
+        &mut self,
+        intent_bytes: &[u8],
+    ) -> Result<PerformedRepair, WireError> {
+        self.assert_runtime_capabilities()?;
+        self.lifecycle
+            .freshness
+            .as_ref()
+            .ok_or_else(|| failure("recovery intent lacks current freshness"))?
+            .2
+            .assert_live(self.clock.as_ref())?;
+        let activation_digest = digest(
+            &self
+                .lifecycle
+                .activation
+                .as_ref()
+                .ok_or_else(|| failure("repair intent lacks process activation"))?
+                .0,
+        );
+        self.recovery
+            .as_mut()
+            .ok_or_else(|| failure("repair intent has no active recovery plan"))?
+            .execute_intent(
+                intent_bytes,
+                &mut self.journals,
+                &self.directories,
+                &activation_digest,
+                &self.lifecycle,
+                &self.roots,
+            )
+    }
+
+    fn append_recovery_completion(
+        &mut self,
+        bytes: &[u8],
+        performed: &PerformedRepair,
+    ) -> Result<StoreAppendReceipt, WireError> {
+        self.assert_runtime_capabilities()?;
+        self.lifecycle
+            .freshness
+            .as_ref()
+            .ok_or_else(|| failure("recovery completion lacks current freshness"))?
+            .2
+            .assert_live(self.clock.as_ref())?;
+        self.recovery
+            .as_mut()
+            .ok_or_else(|| failure("repair completion has no active recovery plan"))?
+            .append_completion(bytes, performed, &mut self.journals)
+    }
+
+    fn append_recovery_inventory(&mut self, bytes: &[u8]) -> Result<StoreAppendReceipt, WireError> {
+        self.assert_runtime_capabilities()?;
+        self.lifecycle
+            .freshness
+            .as_ref()
+            .ok_or_else(|| failure("recovery inventory lacks current freshness"))?
+            .2
+            .assert_live(self.clock.as_ref())?;
+        self.recovery
+            .as_mut()
+            .ok_or_else(|| failure("recovery inventory has no active recovery plan"))?
+            .append_inventory(bytes, &mut self.journals, &self.directories)
+    }
+
+    fn append_recovery_seal(&mut self, bytes: &[u8]) -> Result<StoreAppendReceipt, WireError> {
+        self.assert_runtime_capabilities()?;
+        let recovery = self
+            .recovery
+            .as_ref()
+            .ok_or_else(|| failure("recovery seal has no active recovery plan"))?;
+        if !recovery.is_complete() {
+            return Err(failure("recovery seal precedes completion or inventory"));
+        }
+        let seal = parse_v3_artifact_for_parity(bytes, V3Schema::SafePrefixRecoveryCompleted)?;
+        let prior = self
+            .journals
+            .replay(AUTHORITY_JOURNAL_ID)?
+            .latest_receipt()
+            .ok_or_else(|| failure("recovery seal lacks prior authority receipt"))?;
+        let final_audit = self
+            .journals
+            .replay(AUDIT_JOURNAL_ID)?
+            .latest_receipt()
+            .ok_or_else(|| failure("recovery seal lacks final audit receipt"))?;
+        if field(&seal, "priorAuthorityReceipt")? != &prior.to_embedded_value()
+            || field(&seal, "finalAuditReceipt")? != &final_audit.to_embedded_value()
+            || field(&seal, "recoveryPlanReceipt")? != &recovery.plan_receipt.to_embedded_value()
+            || text(&seal, "pendingRepairCount")? != "0"
+            || field(&seal, "noPendingRepairs")? != &Value::Bool(true)
+            || text(&seal, "campaignId")? != self.roots.campaign_id
+            || text(&seal, "pvcUid")? != self.roots.pvc_uid
+            || text(&seal, "volumeHandle")? != self.roots.volume_handle
+            || canonical_decimal(text(&seal, "volumeGeneration")?, "volumeGeneration")?
+                != self.roots.volume_generation
+            || text(&seal, "volumeEnrollmentHeadDigest")?
+                != self.roots.volume_enrollment_head_digest
+        {
+            return Err(failure(
+                "recovery seal does not bind the completed safe prefix",
+            ));
+        }
+        verify_journal_head_binding(
+            field(&seal, "finalEpisodesHead")?,
+            EPISODE_JOURNAL_ID,
+            self.journals.replay(EPISODE_JOURNAL_ID)?.latest_receipt(),
+        )?;
+        verify_journal_head_binding(
+            field(&seal, "finalCommandsHead")?,
+            COMMAND_JOURNAL_ID,
+            self.journals.replay(COMMAND_JOURNAL_ID)?.latest_receipt(),
+        )?;
+        let enrollment = self
+            .lifecycle
+            .enrollment
+            .as_ref()
+            .ok_or_else(|| failure("recovery seal lacks current enrollment"))?;
+        let activation = self
+            .lifecycle
+            .activation
+            .as_ref()
+            .ok_or_else(|| failure("recovery seal lacks current activation"))?;
+        let freshness = self
+            .lifecycle
+            .freshness
+            .as_ref()
+            .ok_or_else(|| failure("recovery seal lacks current freshness"))?;
+        freshness.2.assert_live(self.clock.as_ref())?;
+        if text(&seal, "newReceiverEnrollmentDigest")? != digest(&enrollment.0)
+            || text(&seal, "newProcessActivationDigest")? != digest(&activation.0)
+        {
+            return Err(failure("recovery seal activation/enrollment digest drift"));
+        }
+        let start_payload = self
+            .lifecycle
+            .current_start_payload
+            .as_ref()
+            .ok_or_else(|| failure("recovery seal lacks lifecycle start payload"))?;
+        match self.lifecycle.current_start {
+            Some(AuthorityRecordKind::NoPriorEnrollment) => {
+                if !field(&seal, "oldReceiverEnrollmentDigest")?.is_null()
+                    || !field(&seal, "oldProcessActivationDigest")?.is_null()
+                {
+                    return Err(failure(
+                        "genesis recovery seal invents old authority digests",
+                    ));
+                }
+            }
+            Some(AuthorityRecordKind::ReceiverSuperseded) => {
+                if field(&seal, "oldReceiverEnrollmentDigest")?
+                    != field(start_payload, "oldReceiverEnrollmentDigest")?
+                    || field(&seal, "oldProcessActivationDigest")?
+                        != field(start_payload, "oldProcessActivationDigest")?
+                {
+                    return Err(failure(
+                        "replacement recovery seal old authority digest drift",
+                    ));
+                }
+            }
+            _ => return Err(failure("recovery seal lifecycle start kind is invalid")),
+        }
+        let completion_vector = Value::Array(recovery.completion_entries.clone());
+        if canonical_decimal(
+            text(&seal, "orderedRepairCompletionCount")?,
+            "orderedRepairCompletionCount",
+        )? != recovery.completion_entries.len() as u64
+            || recovery.completion_entries.len() != recovery.plan.repairs.len()
+            || text(&seal, "orderedRepairCompletionVectorDigest")?
+                != domain_digest(
+                    "cortexkit-chaos-aimock-repair-completion-vector/v1",
+                    &completion_vector,
+                )?
+        {
+            return Err(failure("recovery seal ordered completion vector drift"));
+        }
+        for (category, field_name) in [
+            ("ImmutableBundles", "immutableBundlesInventoryReceipt"),
+            ("IngressBodies", "ingressBodiesInventoryReceipt"),
+            ("HandlerClosures", "handlerClosuresInventoryReceipt"),
+            ("EpisodeBoundaries", "episodeBoundariesInventoryReceipt"),
+        ] {
+            if field(&seal, field_name)?
+                != &recovery
+                    .inventories
+                    .get(category)
+                    .ok_or_else(|| failure("recovery seal omits an inventory category"))?
+                    .0
+                    .to_embedded_value()
+            {
+                return Err(failure("recovery seal inventory receipt drift"));
+            }
+        }
+        verify_seal_prerequisites(
+            field(&seal, "authorityPrerequisiteVector")?,
+            recovery,
+            self.lifecycle.current_start,
+            &self.journals,
+            &self.lifecycle,
+            &self.roots,
+        )?;
+        verify_seal_summaries(&seal, recovery, &self.journals)?;
+        self.append_wrapped(AuthorityRecordKind::SafePrefixRecoveryCompleted, bytes)
+    }
+
+    fn finish_readiness(mut self, payload: &[u8]) -> Result<AuthorityReady, WireError> {
+        self.receiver_lock.assert_held()?;
+        self.directories.assert_live()?;
+        if self.lifecycle.phase != LifecyclePhase::RecoverySealed {
+            return Err(failure(
+                "AuthorityReady cannot exist before the recovery seal",
+            ));
+        }
+        let readiness = parse_v3_artifact_for_parity(payload, V3Schema::AuthorityReadiness)?;
+        let validity = ValidityWindow::from_payload(&readiness)?;
+        validity.assert_live(self.clock.as_ref())?;
+        let seal = self
+            .lifecycle
+            .recovery_seal
+            .as_ref()
+            .ok_or_else(|| failure("readiness has no observed recovery seal"))?;
+        let enrollment = self
+            .lifecycle
+            .enrollment
+            .as_ref()
+            .ok_or_else(|| failure("readiness has no receiver enrollment"))?;
+        let activation = self
+            .lifecycle
+            .activation
+            .as_ref()
+            .ok_or_else(|| failure("readiness has no process activation"))?;
+        let freshness = self
+            .lifecycle
+            .freshness
+            .as_ref()
+            .ok_or_else(|| failure("readiness has no freshness head"))?;
+        let freshness_envelope =
+            parse_v3_artifact_for_parity(&freshness.0, V3Schema::SingleSignerEnvelope)?;
+        let freshness_payload = decode(&freshness_envelope, "payloadBase64", MAX_LIFECYCLE_BYTES)?;
+        let freshness_payload =
+            parse_v3_artifact_for_parity(&freshness_payload, V3Schema::FreshnessHead)?;
+        if field(&readiness, "recoverySealReceipt")? != &seal.to_embedded_value()
+            || field(&readiness, "priorAuthorityReceipt")? != &seal.to_embedded_value()
+            || text(&readiness, "receiverEnrollmentDigest")? != digest(&enrollment.0)
+            || field(&readiness, "receiverEnrollmentReceipt")? != &enrollment.1.to_embedded_value()
+            || text(&readiness, "processActivationDigest")? != digest(&activation.0)
+            || field(&readiness, "processActivationReceipt")? != &activation.1.to_embedded_value()
+            || text(&readiness, "currentFreshnessHeadDigest")? != digest(&freshness.0)
+            || field(&readiness, "currentFreshnessHeadReceipt")? != &freshness.1.to_embedded_value()
+            || field(&readiness, "eadAdmission")? != field(&freshness_payload, "eadAdmission")?
+            || text(&readiness, "admissionHeadDigest")? != self.roots.admission_head_digest
+            || text(&readiness, "volumeEnrollmentHeadDigest")?
+                != self.roots.volume_enrollment_head_digest
+            || canonical_bytes(field(&readiness, "signedVolumeHeadEnvelopeBytes")?)?
+                != self.roots.signed_volume_head_envelope_bytes
+            || text(&readiness, "signedVolumeHeadEnvelopeSha256")?
+                != digest(&self.roots.signed_volume_head_envelope_bytes)
+        {
+            return Err(failure("readiness does not bind the current lifecycle cut"));
+        }
+        verify_lifecycle_head_vector(&readiness, &self.journals)?;
+        let receiver_enrollment_digest = digest(&enrollment.0);
+        let process_activation_digest = digest(&activation.0);
+        let freshness_head_digest = digest(&freshness.0);
+        let receipt = self
+            .append_sidecar_lifecycle_payload(AuthorityRecordKind::AuthorityReadiness, payload)?;
+        let secret = self
+            .receiver_secret
+            .take()
+            .ok_or_else(|| failure("readiness has no live receiver seed"))?;
+        let admission_head_digest = self.roots.admission_head_digest.clone();
+        let volume_enrollment_head_digest = self.roots.volume_enrollment_head_digest.clone();
+        let context = AuthorityContext {
+            receiver_secret: secret,
+            roots: self.roots,
+            hardening: self.hardening,
+            store_root: self.store_root,
+            receiver_lock: self.receiver_lock,
+            directories: self.directories,
+            journals: self.journals,
+            lifecycle: self.lifecycle,
+            clock: self.clock,
+            receiver_enrollment_digest,
+            process_activation_digest,
+            freshness_head_digest,
+            admission_head_digest,
+            volume_enrollment_head_digest,
+            readiness_receipt: receipt,
+            validity,
+            revoked: false,
+        };
+        context.assert_current()?;
+        Ok(AuthorityReady { context })
     }
 
     fn current_authority_receipt_value(&self) -> Result<Value, WireError> {
@@ -4600,6 +4920,194 @@ fn verify_prerequisite_evidence(
             return Err(failure("prerequisite freshness is not current"));
         }
         _ => {}
+    }
+    Ok(())
+}
+
+fn verify_seal_prerequisites(
+    value: &Value,
+    recovery: &RecoveryExecution,
+    current_start: Option<AuthorityRecordKind>,
+    journals: &StoreJournals,
+    lifecycle: &ReplayedLifecycle,
+    roots: &VerifiedHostBootstrapRoots,
+) -> Result<(), WireError> {
+    let entries = value
+        .as_array()
+        .ok_or_else(|| failure("seal authorityPrerequisiteVector must be an array"))?;
+    let expected_tags: &[&str] = match current_start {
+        Some(AuthorityRecordKind::NoPriorEnrollment) => &[
+            "SignedVolumeHeadAcknowledgement",
+            "NoPriorEnrollmentProof",
+            "NewReceiverEnrollment",
+            "NewProcessActivation",
+            "CurrentFreshnessHead",
+            "CurrentAdmissionHead",
+            "CurrentVolumeEnrollment",
+        ],
+        Some(AuthorityRecordKind::ReceiverSuperseded) => &[
+            "SignedVolumeHeadAcknowledgement",
+            "ReceiverSuperseded",
+            "OldActivationRevocation",
+            "OldSidecarDeath",
+            "OldBunDeath",
+            "ReceiverLockRelease",
+            "NewReceiverEnrollment",
+            "NewProcessActivation",
+            "CurrentFreshnessHead",
+            "CurrentAdmissionHead",
+            "CurrentVolumeEnrollment",
+        ],
+        _ => {
+            return Err(failure(
+                "recovery seal has no current genesis/supersession start",
+            ));
+        }
+    };
+    if entries.len() != expected_tags.len() {
+        return Err(failure("seal authority prerequisite cardinality drift"));
+    }
+    let planned = recovery
+        .plan
+        .repairs
+        .iter()
+        .filter(|repair| repair.kind == "ReconcileAuthorityPrerequisite")
+        .map(|repair| field(field(&repair.element, "targetIdentity")?, "prerequisite").cloned())
+        .collect::<Result<Vec<_>, WireError>>()?;
+    if planned.len() != entries.len() {
+        return Err(failure(
+            "seal prerequisites differ from the complete recovery plan",
+        ));
+    }
+    for ((entry, expected_tag), planned) in entries.iter().zip(expected_tags).zip(planned) {
+        if text(field(entry, "prerequisite")?, "tag")? != *expected_tag
+            || field(entry, "prerequisite")? != &planned
+            || text(entry, "disposition")? != "VerifiedExistingExact"
+        {
+            return Err(failure("seal authority prerequisite order/value drift"));
+        }
+        let authority_receipt = field(entry, "authorityReceipt")?;
+        let evidence_receipt = field(entry, "evidenceReceipt")?;
+        if authority_receipt.is_null() == evidence_receipt.is_null() {
+            return Err(failure("seal prerequisite receipt xor drift"));
+        }
+        let selected = if authority_receipt.is_null() {
+            evidence_receipt
+        } else {
+            authority_receipt
+        };
+        verify_prerequisite_evidence(
+            field(entry, "prerequisite")?,
+            selected,
+            journals,
+            lifecycle,
+            roots,
+        )?;
+    }
+    Ok(())
+}
+
+fn verify_seal_summaries(
+    seal: &Value,
+    recovery: &RecoveryExecution,
+    journals: &StoreJournals,
+) -> Result<(), WireError> {
+    let handler_items = &recovery
+        .inventories
+        .get("HandlerClosures")
+        .ok_or_else(|| failure("handler inventory is absent"))?
+        .1["items"];
+    let boundary_items = &recovery
+        .inventories
+        .get("EpisodeBoundaries")
+        .ok_or_else(|| failure("boundary inventory is absent"))?
+        .1["items"];
+    let handlers = field(seal, "handlerSummary")?
+        .as_array()
+        .ok_or_else(|| failure("handlerSummary must be an array"))?;
+    let boundaries = field(seal, "episodeBoundarySummary")?
+        .as_array()
+        .ok_or_else(|| failure("episodeBoundarySummary must be an array"))?;
+    let handler_items = handler_items
+        .as_array()
+        .ok_or_else(|| failure("handler inventory items must be an array"))?;
+    let boundary_items = boundary_items
+        .as_array()
+        .ok_or_else(|| failure("boundary inventory items must be an array"))?;
+    if handlers.len() != handler_items.len() || boundaries.len() != boundary_items.len() {
+        return Err(failure("seal summary/inventory cardinality drift"));
+    }
+    for (summary, item) in handlers.iter().zip(handler_items) {
+        for name in [
+            "actionId",
+            "episode",
+            "attempt",
+            "handlerId",
+            "handlerIncarnationId",
+            "sourceKind",
+            "proofSha256",
+            "terminalReceipt",
+        ] {
+            if field(summary, name)? != field(item, name)? {
+                return Err(failure("handler summary differs from inventory"));
+            }
+        }
+        if field(summary, "closureOrDeathReceipt")? != field(item, "auditReceipt")? {
+            return Err(failure("handler summary closure receipt drift"));
+        }
+    }
+    for (summary, item) in boundaries.iter().zip(boundary_items) {
+        for (summary_name, item_name) in [
+            ("actionId", "actionId"),
+            ("episode", "episode"),
+            ("terminalReceipt", "terminalReceipt"),
+            ("coveredClosureReceipts", "closureReceiptVector"),
+            ("coveredClosureVectorDigest", "closureReceiptVectorDigest"),
+            ("coveredClosureCount", "closureReceiptCount"),
+            ("boundaryReceipt", "boundaryReceipt"),
+            ("retainedSummarySha256", "retainedSummarySha256"),
+        ] {
+            if field(summary, summary_name)? != field(item, item_name)? {
+                return Err(failure("episode boundary summary differs from inventory"));
+            }
+        }
+    }
+    let terminals = field(seal, "terminalSummary")?
+        .as_array()
+        .ok_or_else(|| failure("terminalSummary must be an array"))?;
+    if terminals.len() != boundary_items.len() {
+        return Err(failure("terminal summary/boundary cardinality drift"));
+    }
+    for (terminal, boundary) in terminals.iter().zip(boundary_items) {
+        let receipt = field(boundary, "terminalReceipt")?;
+        let frame = journals
+            .replay(EPISODE_JOURNAL_ID)?
+            .frames
+            .iter()
+            .find(|frame| receipt == &frame.receipt.to_embedded_value())
+            .ok_or_else(|| failure("terminal summary receipt is absent from episode replay"))?;
+        if field(terminal, "actionId")? != field(boundary, "actionId")?
+            || field(terminal, "episode")? != field(boundary, "episode")?
+            || field(terminal, "terminalReceipt")? != receipt
+            || text(terminal, "terminalState")?
+                != frame
+                    .value
+                    .get("state")
+                    .or_else(|| frame.value.get("resultingState"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| failure("terminal replay payload lacks state"))?
+        {
+            return Err(failure("terminal summary differs from episode replay"));
+        }
+        let cause = frame
+            .value
+            .get("cause")
+            .or_else(|| frame.value.get("terminalCause"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| failure("terminal replay payload lacks cause"))?;
+        if text(terminal, "terminalCause")? != cause {
+            return Err(failure("terminal summary cause drift"));
+        }
     }
     Ok(())
 }
@@ -5847,6 +6355,658 @@ mod tests {
         );
     }
 
+    struct FreshLifecycleFixture {
+        fixture: AdapterFixture,
+        no_prior_envelope: Vec<u8>,
+        no_prior_receipt: StoreAppendReceipt,
+        enrollment: EnrollmentStep,
+        volume_envelope: Vec<u8>,
+        volume_receipt: StoreAppendReceipt,
+        activation_envelope: Vec<u8>,
+        activation_receipt: StoreAppendReceipt,
+        freshness_envelope: Vec<u8>,
+        freshness_receipt: StoreAppendReceipt,
+    }
+
+    fn fresh_lifecycle_fixture(label: &str) -> FreshLifecycleFixture {
+        let mut fixture = lifecycle_adapter_fixture(label);
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Empty);
+
+        let no_prior_envelope = dual_envelope(
+            V3Schema::NoPriorEnrollment,
+            "NoPriorEnrollment",
+            "cortexkit-chaos-no-prior-enrollment/v1",
+            &fixture.no_prior,
+            (&fixture.runner, &fixture.runner_signing),
+            (&fixture.host, &fixture.host_signing),
+        );
+        let no_prior_receipt = fixture
+            .adapter
+            .append_host_lifecycle_envelope(
+                AuthorityRecordKind::NoPriorEnrollment,
+                &no_prior_envelope,
+            )
+            .unwrap();
+        assert_eq!(
+            fixture.adapter.lifecycle.phase,
+            LifecyclePhase::GenesisProof
+        );
+
+        let enrollment = append_adapter_enrollment(&mut fixture, &no_prior_receipt);
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Enrolled);
+
+        let replay = replay_payload(&fixture, &enrollment);
+        fixture
+            .adapter
+            .append_sidecar_lifecycle_payload(
+                AuthorityRecordKind::StoreReplayHeadReceipt,
+                &canonical(&replay),
+            )
+            .unwrap();
+        assert_eq!(
+            fixture.adapter.lifecycle.phase,
+            LifecyclePhase::ReplayAttested
+        );
+
+        let (volume_envelope, volume_receipt) = append_adapter_volume(&mut fixture);
+        assert_eq!(
+            fixture.adapter.lifecycle.phase,
+            LifecyclePhase::VolumeAcknowledged
+        );
+
+        let (activation_envelope, activation_receipt) =
+            append_adapter_activation(&mut fixture, &enrollment, &volume_envelope, &volume_receipt);
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Activated);
+
+        let freshness_receipt = append_adapter_freshness(
+            &mut fixture,
+            &enrollment,
+            &activation_envelope,
+            &activation_receipt,
+        );
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Fresh);
+        let freshness_envelope = fixture
+            .adapter
+            .lifecycle
+            .freshness
+            .as_ref()
+            .unwrap()
+            .0
+            .clone();
+
+        FreshLifecycleFixture {
+            fixture,
+            no_prior_envelope,
+            no_prior_receipt,
+            enrollment,
+            volume_envelope,
+            volume_receipt,
+            activation_envelope,
+            activation_receipt,
+            freshness_envelope,
+            freshness_receipt,
+        }
+    }
+
+    fn bound_artifact(
+        kind: &str,
+        schema: V3Schema,
+        bytes: &[u8],
+        receipt: &StoreAppendReceipt,
+    ) -> Value {
+        json!({
+            "schemaVersion": "chaos.aimock-recovery-nested/v1",
+            "tag": "BoundSignedArtifact",
+            "artifactKind": kind,
+            "artifactSchemaVersion": schema.version(),
+            "exactBytes": canonical_bytes_value(bytes),
+            "artifactSha256": digest(bytes),
+            "storeReceipt": receipt.to_embedded_value(),
+        })
+    }
+
+    fn prerequisite(tag: &str, volume_digest: &str, fields: Map<String, Value>) -> Value {
+        let mut value = Map::from_iter([
+            (
+                "schemaVersion".to_owned(),
+                Value::String("chaos.aimock-recovery-nested/v1".to_owned()),
+            ),
+            ("tag".to_owned(), Value::String(tag.to_owned())),
+            ("prerequisiteKind".to_owned(), Value::String(tag.to_owned())),
+            ("volumeGeneration".to_owned(), Value::String("1".to_owned())),
+            (
+                "volumeEnrollmentHeadDigest".to_owned(),
+                Value::String(volume_digest.to_owned()),
+            ),
+        ]);
+        value.extend(fields);
+        Value::Object(value)
+    }
+
+    fn genesis_prerequisites(fresh: &FreshLifecycleFixture) -> Vec<(Value, StoreAppendReceipt)> {
+        let current_volume = fresh
+            .fixture
+            .adapter
+            .roots
+            .volume_enrollment_head_digest
+            .clone();
+        vec![
+            (
+                prerequisite(
+                    "SignedVolumeHeadAcknowledgement",
+                    &current_volume,
+                    Map::from_iter([
+                        (
+                            "signedVolumeHeadBytes".to_owned(),
+                            canonical_bytes_value(&fresh.volume_envelope),
+                        ),
+                        (
+                            "signedVolumeHeadSha256".to_owned(),
+                            Value::String(digest(&fresh.volume_envelope)),
+                        ),
+                        (
+                            "authorityReceipt".to_owned(),
+                            fresh.volume_receipt.to_embedded_value(),
+                        ),
+                    ]),
+                ),
+                fresh.volume_receipt.clone(),
+            ),
+            (
+                prerequisite(
+                    "NoPriorEnrollmentProof",
+                    &current_volume,
+                    Map::from_iter([
+                        (
+                            "exactProofBytes".to_owned(),
+                            canonical_bytes_value(&fresh.no_prior_envelope),
+                        ),
+                        (
+                            "proofSha256".to_owned(),
+                            Value::String(digest(&fresh.no_prior_envelope)),
+                        ),
+                        (
+                            "authorityReceipt".to_owned(),
+                            fresh.no_prior_receipt.to_embedded_value(),
+                        ),
+                    ]),
+                ),
+                fresh.no_prior_receipt.clone(),
+            ),
+            (
+                prerequisite(
+                    "NewReceiverEnrollment",
+                    &current_volume,
+                    Map::from_iter([(
+                        "enrollment".to_owned(),
+                        bound_artifact(
+                            "ReceiverEnrollment",
+                            V3Schema::ReceiverEnrollment,
+                            &fresh.enrollment.envelope,
+                            &fresh.enrollment.receipt,
+                        ),
+                    )]),
+                ),
+                fresh.enrollment.receipt.clone(),
+            ),
+            (
+                prerequisite(
+                    "NewProcessActivation",
+                    &current_volume,
+                    Map::from_iter([(
+                        "activation".to_owned(),
+                        bound_artifact(
+                            "ProcessActivation",
+                            V3Schema::ProcessActivation,
+                            &fresh.activation_envelope,
+                            &fresh.activation_receipt,
+                        ),
+                    )]),
+                ),
+                fresh.activation_receipt.clone(),
+            ),
+            (
+                prerequisite(
+                    "CurrentFreshnessHead",
+                    &current_volume,
+                    Map::from_iter([(
+                        "freshness".to_owned(),
+                        bound_artifact(
+                            "FreshnessHead",
+                            V3Schema::FreshnessHead,
+                            &fresh.freshness_envelope,
+                            &fresh.freshness_receipt,
+                        ),
+                    )]),
+                ),
+                fresh.freshness_receipt.clone(),
+            ),
+            (
+                prerequisite(
+                    "CurrentAdmissionHead",
+                    &current_volume,
+                    Map::from_iter([
+                        (
+                            "admission".to_owned(),
+                            fresh.fixture.public_inputs["eadAdmission"].clone(),
+                        ),
+                        (
+                            "acknowledgementRecordKind".to_owned(),
+                            Value::String("FreshnessHead".to_owned()),
+                        ),
+                        (
+                            "authorityAcknowledgementReceipt".to_owned(),
+                            fresh.freshness_receipt.to_embedded_value(),
+                        ),
+                    ]),
+                ),
+                fresh.freshness_receipt.clone(),
+            ),
+            (
+                prerequisite(
+                    "CurrentVolumeEnrollment",
+                    &current_volume,
+                    Map::from_iter([
+                        (
+                            "signedVolumeHeadBytes".to_owned(),
+                            canonical_bytes_value(&fresh.volume_envelope),
+                        ),
+                        (
+                            "signedVolumeHeadSha256".to_owned(),
+                            Value::String(digest(&fresh.volume_envelope)),
+                        ),
+                        (
+                            "authorityAcknowledgementReceipt".to_owned(),
+                            fresh.volume_receipt.to_embedded_value(),
+                        ),
+                    ]),
+                ),
+                fresh.volume_receipt.clone(),
+            ),
+        ]
+    }
+
+    fn recovery_for_prerequisites(
+        prerequisites: &[(Value, StoreAppendReceipt)],
+        plan_receipt: StoreAppendReceipt,
+    ) -> RecoveryExecution {
+        let repairs = prerequisites
+            .iter()
+            .enumerate()
+            .map(|(index, (prerequisite, _))| PlannedRepair {
+                repair_id: format!("{:064x}", index + 1),
+                kind: "ReconcileAuthorityPrerequisite".to_owned(),
+                element: json!({
+                    "targetIdentity": {
+                        "prerequisite": prerequisite,
+                    },
+                }),
+                dependency: None,
+            })
+            .collect::<Vec<_>>();
+        RecoveryExecution {
+            plan: RecoveryPlan {
+                bytes: Vec::new(),
+                value: json!({"planId": "test-plan"}),
+                repairs,
+            },
+            plan_receipt,
+            next_repair: 0,
+            completed_effect_receipts: BTreeMap::new(),
+            completion_receipts: Vec::new(),
+            completion_entries: Vec::new(),
+            inventories: BTreeMap::new(),
+            poisoned: false,
+        }
+    }
+
+    struct PrerequisiteFixture {
+        fresh: FreshLifecycleFixture,
+        entries: Value,
+        recovery: RecoveryExecution,
+    }
+
+    fn prerequisite_fixture(label: &str) -> PrerequisiteFixture {
+        let fresh = fresh_lifecycle_fixture(label);
+        let prerequisites = genesis_prerequisites(&fresh);
+        let entries = Value::Array(
+            prerequisites
+                .iter()
+                .map(|(prerequisite, receipt)| {
+                    json!({
+                        "prerequisite": prerequisite,
+                        "authorityReceipt": receipt.to_embedded_value(),
+                        "evidenceReceipt": null,
+                        "disposition": "VerifiedExistingExact",
+                    })
+                })
+                .collect(),
+        );
+        let recovery = recovery_for_prerequisites(&prerequisites, fresh.freshness_receipt.clone());
+        PrerequisiteFixture {
+            fresh,
+            entries,
+            recovery,
+        }
+    }
+
+    fn verify_prerequisite_fixture(fixture: &PrerequisiteFixture) -> Result<(), WireError> {
+        verify_seal_prerequisites(
+            &fixture.entries,
+            &fixture.recovery,
+            Some(AuthorityRecordKind::NoPriorEnrollment),
+            &fixture.fresh.fixture.adapter.journals,
+            &fixture.fresh.fixture.adapter.lifecycle,
+            &fixture.fresh.fixture.adapter.roots,
+        )
+    }
+
+    fn append_unchecked_test_frame(
+        journals: &mut StoreJournals,
+        journal_id: &'static str,
+        value: Value,
+        schema: V3Schema,
+    ) -> StoreAppendReceipt {
+        let payload = canonical(&value);
+        let receipt = journals
+            .journal_mut(journal_id)
+            .unwrap()
+            .append_and_sync(&payload)
+            .unwrap();
+        journals
+            .replay
+            .get_mut(journal_id)
+            .unwrap()
+            .frames
+            .push(ObservedFrame {
+                payload,
+                value,
+                schema,
+                receipt: receipt.clone(),
+            });
+        receipt
+    }
+
+    fn live_journal_head(journals: &StoreJournals, journal_id: &str) -> Value {
+        let receipt = journals.replay(journal_id).unwrap().latest_receipt();
+        let journal = match journal_id {
+            AUTHORITY_JOURNAL_ID => &journals.authority,
+            EPISODE_JOURNAL_ID => &journals.episodes,
+            COMMAND_JOURNAL_ID => &journals.commands,
+            AUDIT_JOURNAL_ID => &journals.audit,
+            _ => panic!("fixed journal"),
+        };
+        let (device, inode) = journal.descriptor_identity();
+        json!({
+            "schemaVersion": "chaos.aimock-journal-head-binding/v1",
+            "tag": "JournalHeadBinding",
+            "journalId": journal_id,
+            "fileIdentity": {"device": device, "inode": inode},
+            "sequence": receipt.map_or("0", StoreAppendReceipt::sequence),
+            "endOffset": receipt.map_or("0", StoreAppendReceipt::end_offset),
+            "headDigest": receipt.map_or(ZERO_SHA256, StoreAppendReceipt::head_digest),
+        })
+    }
+
+    fn complete_recovery_seal(fresh: &mut FreshLifecycleFixture) -> StoreAppendReceipt {
+        let prerequisites = genesis_prerequisites(fresh);
+        let plan_receipt = append_unchecked_test_frame(
+            &mut fresh.fixture.adapter.journals,
+            AUDIT_JOURNAL_ID,
+            json!({
+                "schemaVersion": V3Schema::RecoveryPlan.version(),
+                "testRecord": "recovery-plan",
+            }),
+            V3Schema::RecoveryPlan,
+        );
+        let mut recovery = recovery_for_prerequisites(&prerequisites, plan_receipt.clone());
+        recovery.next_repair = recovery.plan.repairs.len();
+        recovery.completion_entries = recovery
+            .plan
+            .repairs
+            .iter()
+            .map(|repair| json!({"repairId": repair.repair_id}))
+            .collect();
+        for category in [
+            "ImmutableBundles",
+            "IngressBodies",
+            "HandlerClosures",
+            "EpisodeBoundaries",
+        ] {
+            let inventory = json!({
+                "schemaVersion": V3Schema::RecoveryInventory.version(),
+                "category": category,
+                "items": [],
+            });
+            let receipt = append_unchecked_test_frame(
+                &mut fresh.fixture.adapter.journals,
+                AUDIT_JOURNAL_ID,
+                inventory.clone(),
+                V3Schema::RecoveryInventory,
+            );
+            recovery
+                .inventories
+                .insert(category.to_owned(), (receipt, inventory));
+        }
+        assert!(recovery.is_complete());
+        fresh.fixture.adapter.recovery = Some(recovery);
+
+        let recovery = fresh.fixture.adapter.recovery.as_ref().unwrap();
+        let completion_vector = Value::Array(recovery.completion_entries.clone());
+        let prerequisite_vector = prerequisites
+            .iter()
+            .map(|(prerequisite, receipt)| {
+                json!({
+                    "schemaVersion": "chaos.aimock-recovery-nested/v1",
+                    "tag": "AuthorityPrerequisiteVectorEntry",
+                    "prerequisite": prerequisite,
+                    "authorityReceipt": receipt.to_embedded_value(),
+                    "evidenceReceipt": null,
+                    "disposition": "VerifiedExistingExact",
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut seal = sample_artifact(V3Schema::SafePrefixRecoveryCompleted, "complete-seal");
+        seal["campaignId"] = Value::String(fresh.fixture.adapter.roots.campaign_id.clone());
+        seal["pvcUid"] = Value::String(fresh.fixture.adapter.roots.pvc_uid.clone());
+        seal["volumeHandle"] = Value::String(fresh.fixture.adapter.roots.volume_handle.clone());
+        seal["volumeGeneration"] =
+            Value::String(fresh.fixture.adapter.roots.volume_generation.to_string());
+        seal["volumeEnrollmentHeadDigest"] = Value::String(
+            fresh
+                .fixture
+                .adapter
+                .roots
+                .volume_enrollment_head_digest
+                .clone(),
+        );
+        seal["oldReceiverEnrollmentDigest"] = Value::Null;
+        seal["oldProcessActivationDigest"] = Value::Null;
+        seal["newReceiverEnrollmentDigest"] = Value::String(digest(&fresh.enrollment.envelope));
+        seal["newProcessActivationDigest"] = Value::String(digest(&fresh.activation_envelope));
+        seal["priorAuthorityReceipt"] = fresh.freshness_receipt.to_embedded_value();
+        seal["finalEpisodesHead"] =
+            live_journal_head(&fresh.fixture.adapter.journals, EPISODE_JOURNAL_ID);
+        seal["finalCommandsHead"] =
+            live_journal_head(&fresh.fixture.adapter.journals, COMMAND_JOURNAL_ID);
+        seal["finalAuditReceipt"] = fresh
+            .fixture
+            .adapter
+            .journals
+            .replay(AUDIT_JOURNAL_ID)
+            .unwrap()
+            .latest_receipt()
+            .unwrap()
+            .to_embedded_value();
+        seal["recoveryPlanReceipt"] = plan_receipt.to_embedded_value();
+        seal["orderedRepairCompletionVectorDigest"] = Value::String(
+            domain_digest(
+                "cortexkit-chaos-aimock-repair-completion-vector/v1",
+                &completion_vector,
+            )
+            .unwrap(),
+        );
+        seal["orderedRepairCompletionCount"] =
+            Value::String(recovery.completion_entries.len().to_string());
+        seal["immutableBundlesInventoryReceipt"] = recovery.inventories["ImmutableBundles"]
+            .0
+            .to_embedded_value();
+        seal["ingressBodiesInventoryReceipt"] =
+            recovery.inventories["IngressBodies"].0.to_embedded_value();
+        seal["handlerClosuresInventoryReceipt"] = recovery.inventories["HandlerClosures"]
+            .0
+            .to_embedded_value();
+        seal["episodeBoundariesInventoryReceipt"] = recovery.inventories["EpisodeBoundaries"]
+            .0
+            .to_embedded_value();
+        seal["authorityPrerequisiteVector"] = Value::Array(prerequisite_vector);
+        seal["terminalSummary"] = Value::Array(Vec::new());
+        seal["handlerSummary"] = Value::Array(Vec::new());
+        seal["episodeBoundarySummary"] = Value::Array(Vec::new());
+        seal["pendingRepairCount"] = Value::String("0".to_owned());
+        seal["noPendingRepairs"] = Value::Bool(true);
+        let receipt = fresh
+            .fixture
+            .adapter
+            .append_recovery_seal(&canonical(&seal))
+            .unwrap();
+        assert_eq!(
+            fresh.fixture.adapter.lifecycle.phase,
+            LifecyclePhase::RecoverySealed
+        );
+        receipt
+    }
+
+    fn readiness_payload(
+        fresh: &FreshLifecycleFixture,
+        seal_receipt: &StoreAppendReceipt,
+    ) -> Value {
+        let mut readiness = sample_artifact(V3Schema::AuthorityReadiness, "readiness");
+        patch_lifecycle_scope(&mut readiness, &fresh.fixture.admission);
+        patch_lifecycle_volume(
+            &mut readiness,
+            &fresh.fixture.adapter.roots.volume_enrollment_head_digest,
+        );
+        patch_lifecycle_validity(&mut readiness);
+        copy_receiver_identity(&mut readiness, &fresh.enrollment.payload);
+        readiness["activeMarkerDigest"] = Value::String("1".repeat(64));
+        readiness["receiverEnrollmentDigest"] = Value::String(digest(&fresh.enrollment.envelope));
+        readiness["receiverEnrollmentReceipt"] = fresh.enrollment.receipt.to_embedded_value();
+        readiness["processActivationDigest"] = Value::String(digest(&fresh.activation_envelope));
+        readiness["processActivationReceipt"] = fresh.activation_receipt.to_embedded_value();
+        readiness["currentFreshnessHeadDigest"] = Value::String(digest(&fresh.freshness_envelope));
+        readiness["currentFreshnessHeadReceipt"] = fresh.freshness_receipt.to_embedded_value();
+        readiness["eadAdmission"] = fresh.fixture.public_inputs["eadAdmission"].clone();
+        set_canonical_test_bytes(
+            &mut readiness["signedVolumeHeadEnvelopeBytes"],
+            &fresh.volume_envelope,
+        );
+        readiness["signedVolumeHeadEnvelopeSha256"] = Value::String(digest(&fresh.volume_envelope));
+        readiness["recoverySealReceipt"] = seal_receipt.to_embedded_value();
+        readiness["priorAuthorityReceipt"] = seal_receipt.to_embedded_value();
+        readiness["ready"] = Value::Bool(true);
+        set_lifecycle_head_vector(&mut readiness, &fresh.fixture.adapter.journals);
+        readiness
+    }
+
+    struct SummaryFixture {
+        fixture: AdapterFixture,
+        recovery: RecoveryExecution,
+        seal: Value,
+    }
+
+    fn summary_fixture(label: &str) -> SummaryFixture {
+        let mut fixture = lifecycle_adapter_fixture(label);
+        let terminal_receipt = append_unchecked_test_frame(
+            &mut fixture.adapter.journals,
+            EPISODE_JOURNAL_ID,
+            json!({
+                "resultingState": "Delivered",
+                "terminalCause": "ResponseFlushed",
+            }),
+            V3Schema::ReceiverAttestation,
+        );
+        let inventory_receipt = terminal_receipt.clone();
+        let plan_receipt = terminal_receipt.clone();
+        let handler_item = json!({
+            "actionId": "action",
+            "episode": 1,
+            "attempt": 1,
+            "handlerId": "handler",
+            "handlerIncarnationId": "incarnation",
+            "sourceKind": "HandlerClosed",
+            "proofSha256": "1".repeat(64),
+            "terminalReceipt": terminal_receipt.to_embedded_value(),
+            "auditReceipt": terminal_receipt.to_embedded_value(),
+        });
+        let closure_receipts = Value::Array(vec![terminal_receipt.to_embedded_value()]);
+        let boundary_item = json!({
+            "actionId": "action",
+            "episode": 1,
+            "terminalReceipt": terminal_receipt.to_embedded_value(),
+            "closureReceiptVector": closure_receipts,
+            "closureReceiptVectorDigest": "2".repeat(64),
+            "closureReceiptCount": "1",
+            "boundaryReceipt": terminal_receipt.to_embedded_value(),
+            "retainedSummarySha256": "3".repeat(64),
+        });
+        let mut recovery = recovery_for_prerequisites(&[], plan_receipt);
+        recovery.inventories.insert(
+            "HandlerClosures".to_owned(),
+            (
+                inventory_receipt.clone(),
+                json!({"items": [handler_item.clone()]}),
+            ),
+        );
+        recovery.inventories.insert(
+            "EpisodeBoundaries".to_owned(),
+            (inventory_receipt, json!({"items": [boundary_item.clone()]})),
+        );
+        let seal = json!({
+            "handlerSummary": [{
+                "actionId": handler_item["actionId"],
+                "episode": handler_item["episode"],
+                "attempt": handler_item["attempt"],
+                "handlerId": handler_item["handlerId"],
+                "handlerIncarnationId": handler_item["handlerIncarnationId"],
+                "sourceKind": handler_item["sourceKind"],
+                "proofSha256": handler_item["proofSha256"],
+                "terminalReceipt": handler_item["terminalReceipt"],
+                "closureOrDeathReceipt": handler_item["auditReceipt"],
+            }],
+            "episodeBoundarySummary": [{
+                "actionId": boundary_item["actionId"],
+                "episode": boundary_item["episode"],
+                "terminalReceipt": boundary_item["terminalReceipt"],
+                "coveredClosureReceipts": boundary_item["closureReceiptVector"],
+                "coveredClosureVectorDigest": boundary_item["closureReceiptVectorDigest"],
+                "coveredClosureCount": boundary_item["closureReceiptCount"],
+                "boundaryReceipt": boundary_item["boundaryReceipt"],
+                "retainedSummarySha256": boundary_item["retainedSummarySha256"],
+            }],
+            "terminalSummary": [{
+                "actionId": boundary_item["actionId"],
+                "episode": boundary_item["episode"],
+                "terminalReceipt": boundary_item["terminalReceipt"],
+                "terminalState": "Delivered",
+                "terminalCause": "ResponseFlushed",
+            }],
+        });
+        SummaryFixture {
+            fixture,
+            recovery,
+            seal,
+        }
+    }
+
+    fn verify_summary_fixture(fixture: &SummaryFixture) -> Result<(), WireError> {
+        verify_seal_summaries(
+            &fixture.seal,
+            &fixture.recovery,
+            &fixture.fixture.adapter.journals,
+        )
+    }
+
     fn sign_preimage(domain: &str, payload: &[u8]) -> Vec<u8> {
         let mut preimage = domain.as_bytes().to_vec();
         preimage.push(0);
@@ -6286,6 +7446,558 @@ mod tests {
         );
         assert_eq!(std::fs::read(&temporary_path).unwrap(), bytes);
         assert!(!destination_path.exists());
+    }
+
+    #[test]
+    fn sidecar_signing_guard_refuses_every_non_permitted_kind() {
+        let mut fixture = lifecycle_adapter_fixture("sidecar-signing-complement");
+        for kind in [
+            AuthorityRecordKind::NoPriorEnrollment,
+            AuthorityRecordKind::ReceiverSuperseded,
+            AuthorityRecordKind::ReceiverEnrollment,
+            AuthorityRecordKind::VolumeEnrollmentHeadAcknowledged,
+            AuthorityRecordKind::ProcessActivation,
+            AuthorityRecordKind::FreshnessHead,
+            AuthorityRecordKind::Revocation,
+            AuthorityRecordKind::SafePrefixRecoveryCompleted,
+        ] {
+            assert_error_contains(
+                fixture
+                    .adapter
+                    .append_sidecar_lifecycle_payload(kind, b"not-json"),
+                "sidecar signing is closed to typed lifecycle artifacts",
+            );
+        }
+    }
+
+    #[test]
+    fn recovery_seal_append_is_refused_from_the_wrong_phase() {
+        let mut fixture = lifecycle_adapter_fixture("seal-wrong-phase");
+        assert_error_contains(
+            fixture.adapter.append_wrapped(
+                AuthorityRecordKind::SafePrefixRecoveryCompleted,
+                b"not-json",
+            ),
+            "authority lifecycle record order is illegal",
+        );
+    }
+
+    #[test]
+    fn readiness_append_is_refused_from_the_wrong_phase() {
+        let mut fresh = fresh_lifecycle_fixture("readiness-append-wrong-phase");
+        assert_error_contains(
+            fresh
+                .fixture
+                .adapter
+                .append_wrapped(AuthorityRecordKind::AuthorityReadiness, b"not-json"),
+            "authority lifecycle record order is illegal",
+        );
+    }
+
+    #[test]
+    fn finish_readiness_refuses_fresh_phase_before_parsing_payload() {
+        let fresh = fresh_lifecycle_fixture("readiness-before-seal");
+        assert_error_contains(
+            fresh.fixture.adapter.finish_readiness(b"not-json"),
+            "AuthorityReady cannot exist before the recovery seal",
+        );
+    }
+
+    #[test]
+    fn recovery_seal_refuses_an_unexecuted_repair_before_parsing_payload() {
+        let mut fresh = fresh_lifecycle_fixture("incomplete-recovery-seal");
+        let prerequisites = genesis_prerequisites(&fresh);
+        let plan_receipt = append_unchecked_test_frame(
+            &mut fresh.fixture.adapter.journals,
+            AUDIT_JOURNAL_ID,
+            json!({
+                "schemaVersion": V3Schema::RecoveryPlan.version(),
+                "testRecord": "incomplete-plan",
+            }),
+            V3Schema::RecoveryPlan,
+        );
+        let recovery = recovery_for_prerequisites(&prerequisites, plan_receipt);
+        assert_eq!(recovery.next_repair, 0);
+        assert!(!recovery.is_complete());
+        fresh.fixture.adapter.recovery = Some(recovery);
+        assert_error_contains(
+            fresh.fixture.adapter.append_recovery_seal(b"not-json"),
+            "recovery seal precedes completion or inventory",
+        );
+    }
+
+    #[test]
+    fn finish_readiness_is_the_only_path_to_a_revalidated_authority_ready() {
+        let mut fresh = fresh_lifecycle_fixture("finish-readiness-only-constructor");
+        let seal_receipt = complete_recovery_seal(&mut fresh);
+        let readiness = readiness_payload(&fresh, &seal_receipt);
+        let ready = fresh
+            .fixture
+            .adapter
+            .finish_readiness(&canonical(&readiness))
+            .unwrap();
+        assert_eq!(ready.context.lifecycle.phase, LifecyclePhase::Ready);
+        let authority = ready.use_authority().unwrap();
+        assert_eq!(
+            authority.receiver_enrollment_digest(),
+            digest(&fresh.enrollment.envelope)
+        );
+        assert_eq!(
+            authority.process_activation_digest(),
+            digest(&fresh.activation_envelope)
+        );
+        assert_eq!(
+            authority.freshness_head_digest(),
+            digest(&fresh.freshness_envelope)
+        );
+        assert_eq!(
+            authority.readiness_receipt().journal_id(),
+            AUTHORITY_JOURNAL_ID
+        );
+    }
+
+    #[test]
+    fn readiness_rejects_an_internally_consistent_artifact_from_another_lifecycle_role() {
+        let mut fresh = fresh_lifecycle_fixture("readiness-wrong-lifecycle-cut");
+        let seal_receipt = complete_recovery_seal(&mut fresh);
+        let mut readiness = readiness_payload(&fresh, &seal_receipt);
+        readiness["receiverEnrollmentDigest"] = Value::String(digest(&fresh.activation_envelope));
+        readiness["receiverEnrollmentReceipt"] = fresh.activation_receipt.to_embedded_value();
+        assert_error_contains(
+            fresh
+                .fixture
+                .adapter
+                .finish_readiness(&canonical(&readiness)),
+            "readiness does not bind the current lifecycle cut",
+        );
+    }
+
+    #[test]
+    fn seal_prerequisites_accept_the_complete_genesis_vector() {
+        let fixture = prerequisite_fixture("prerequisite-positive");
+        verify_prerequisite_fixture(&fixture).unwrap();
+    }
+
+    #[test]
+    fn seal_prerequisites_require_an_array() {
+        let mut fixture = prerequisite_fixture("prerequisite-array");
+        fixture.entries = Value::Null;
+        assert_error_contains(
+            verify_prerequisite_fixture(&fixture),
+            "authorityPrerequisiteVector must be an array",
+        );
+    }
+
+    #[test]
+    fn seal_prerequisites_require_a_current_lifecycle_start() {
+        let fixture = prerequisite_fixture("prerequisite-start");
+        assert_error_contains(
+            verify_seal_prerequisites(
+                &fixture.entries,
+                &fixture.recovery,
+                None,
+                &fixture.fresh.fixture.adapter.journals,
+                &fixture.fresh.fixture.adapter.lifecycle,
+                &fixture.fresh.fixture.adapter.roots,
+            ),
+            "no current genesis/supersession start",
+        );
+    }
+
+    #[test]
+    fn seal_prerequisites_bind_expected_cardinality() {
+        let mut fixture = prerequisite_fixture("prerequisite-cardinality");
+        fixture.entries.as_array_mut().unwrap().pop();
+        assert_error_contains(
+            verify_prerequisite_fixture(&fixture),
+            "authority prerequisite cardinality drift",
+        );
+    }
+
+    #[test]
+    fn seal_prerequisites_bind_the_complete_recovery_plan() {
+        let mut fixture = prerequisite_fixture("prerequisite-complete-plan");
+        fixture.recovery.plan.repairs.pop();
+        assert_error_contains(
+            verify_prerequisite_fixture(&fixture),
+            "differ from the complete recovery plan",
+        );
+    }
+
+    #[test]
+    fn seal_prerequisites_bind_the_normative_order_independently_of_plan_order() {
+        let mut fixture = prerequisite_fixture("prerequisite-order");
+        fixture.entries.as_array_mut().unwrap().swap(0, 1);
+        fixture.recovery.plan.repairs.swap(0, 1);
+        assert_error_contains(
+            verify_prerequisite_fixture(&fixture),
+            "authority prerequisite order/value drift",
+        );
+    }
+
+    #[test]
+    fn seal_prerequisites_bind_each_value_to_its_planned_value() {
+        let mut fixture = prerequisite_fixture("prerequisite-plan-value");
+        fixture.recovery.plan.repairs[0].element["targetIdentity"]["prerequisite"]["planOnlyDrift"] =
+            Value::Bool(true);
+        assert_error_contains(
+            verify_prerequisite_fixture(&fixture),
+            "authority prerequisite order/value drift",
+        );
+    }
+
+    #[test]
+    fn seal_prerequisites_require_verified_existing_exact_disposition() {
+        let mut fixture = prerequisite_fixture("prerequisite-disposition");
+        fixture.entries[0]["disposition"] = Value::String("Repaired".to_owned());
+        assert_error_contains(
+            verify_prerequisite_fixture(&fixture),
+            "authority prerequisite order/value drift",
+        );
+    }
+
+    #[test]
+    fn seal_prerequisites_reject_dual_receipts() {
+        let mut fixture = prerequisite_fixture("prerequisite-dual-receipts");
+        fixture.entries[0]["evidenceReceipt"] = fixture.entries[0]["authorityReceipt"].clone();
+        assert_error_contains(
+            verify_prerequisite_fixture(&fixture),
+            "prerequisite receipt xor drift",
+        );
+    }
+
+    #[test]
+    fn seal_prerequisites_reject_absent_receipts() {
+        let mut fixture = prerequisite_fixture("prerequisite-no-receipt");
+        fixture.entries[0]["authorityReceipt"] = Value::Null;
+        assert_error_contains(
+            verify_prerequisite_fixture(&fixture),
+            "prerequisite receipt xor drift",
+        );
+    }
+
+    macro_rules! prerequisite_evidence_binding_test {
+        ($name:ident, $index:expr) => {
+            #[test]
+            fn $name() {
+                let mut fixture = prerequisite_fixture(stringify!($name));
+                let entries = fixture.entries.as_array_mut().unwrap();
+                let replacement = entries[($index + 2) % entries.len()]["authorityReceipt"].clone();
+                entries[$index]["authorityReceipt"] = replacement;
+                assert!(verify_prerequisite_fixture(&fixture).is_err());
+            }
+        };
+    }
+
+    prerequisite_evidence_binding_test!(seal_binds_signed_volume_prerequisite_evidence, 0);
+    prerequisite_evidence_binding_test!(seal_binds_no_prior_prerequisite_evidence, 1);
+    prerequisite_evidence_binding_test!(seal_binds_receiver_enrollment_prerequisite_evidence, 2);
+    prerequisite_evidence_binding_test!(seal_binds_process_activation_prerequisite_evidence, 3);
+    prerequisite_evidence_binding_test!(seal_binds_freshness_prerequisite_evidence, 4);
+    prerequisite_evidence_binding_test!(seal_binds_admission_prerequisite_evidence, 5);
+    prerequisite_evidence_binding_test!(seal_binds_current_volume_prerequisite_evidence, 6);
+
+    #[test]
+    fn seal_summaries_accept_a_fully_populated_fixture() {
+        let fixture = summary_fixture("summary-positive");
+        verify_summary_fixture(&fixture).unwrap();
+    }
+
+    #[test]
+    fn seal_summaries_require_handler_inventory() {
+        let mut fixture = summary_fixture("summary-handler-inventory");
+        fixture.recovery.inventories.remove("HandlerClosures");
+        assert_error_contains(
+            verify_summary_fixture(&fixture),
+            "handler inventory is absent",
+        );
+    }
+
+    #[test]
+    fn seal_summaries_require_boundary_inventory() {
+        let mut fixture = summary_fixture("summary-boundary-inventory");
+        fixture.recovery.inventories.remove("EpisodeBoundaries");
+        assert_error_contains(
+            verify_summary_fixture(&fixture),
+            "boundary inventory is absent",
+        );
+    }
+
+    #[test]
+    fn seal_summaries_require_handler_summary_array() {
+        let mut fixture = summary_fixture("summary-handler-array");
+        fixture.seal["handlerSummary"] = Value::Null;
+        assert_error_contains(
+            verify_summary_fixture(&fixture),
+            "handlerSummary must be an array",
+        );
+    }
+
+    #[test]
+    fn seal_summaries_require_boundary_summary_array() {
+        let mut fixture = summary_fixture("summary-boundary-array");
+        fixture.seal["episodeBoundarySummary"] = Value::Null;
+        assert_error_contains(
+            verify_summary_fixture(&fixture),
+            "episodeBoundarySummary must be an array",
+        );
+    }
+
+    #[test]
+    fn seal_summaries_require_handler_inventory_items_array() {
+        let mut fixture = summary_fixture("summary-handler-items-array");
+        fixture
+            .recovery
+            .inventories
+            .get_mut("HandlerClosures")
+            .unwrap()
+            .1["items"] = Value::Null;
+        assert_error_contains(
+            verify_summary_fixture(&fixture),
+            "handler inventory items must be an array",
+        );
+    }
+
+    #[test]
+    fn seal_summaries_require_boundary_inventory_items_array() {
+        let mut fixture = summary_fixture("summary-boundary-items-array");
+        fixture
+            .recovery
+            .inventories
+            .get_mut("EpisodeBoundaries")
+            .unwrap()
+            .1["items"] = Value::Null;
+        assert_error_contains(
+            verify_summary_fixture(&fixture),
+            "boundary inventory items must be an array",
+        );
+    }
+
+    #[test]
+    fn seal_summaries_bind_handler_cardinality() {
+        let mut fixture = summary_fixture("summary-handler-cardinality");
+        fixture.seal["handlerSummary"] = Value::Array(Vec::new());
+        assert_error_contains(
+            verify_summary_fixture(&fixture),
+            "summary/inventory cardinality drift",
+        );
+    }
+
+    #[test]
+    fn seal_summaries_bind_boundary_cardinality() {
+        let mut fixture = summary_fixture("summary-boundary-cardinality");
+        fixture.seal["episodeBoundarySummary"] = Value::Array(Vec::new());
+        assert_error_contains(
+            verify_summary_fixture(&fixture),
+            "summary/inventory cardinality drift",
+        );
+    }
+
+    macro_rules! handler_summary_field_binding_test {
+        ($name:ident, $field:literal) => {
+            #[test]
+            fn $name() {
+                let mut fixture = summary_fixture(stringify!($name));
+                fixture.seal["handlerSummary"][0][$field] = Value::String("drift".to_owned());
+                assert_error_contains(
+                    verify_summary_fixture(&fixture),
+                    "handler summary differs from inventory",
+                );
+            }
+        };
+    }
+
+    handler_summary_field_binding_test!(seal_handler_summary_binds_action_id, "actionId");
+    handler_summary_field_binding_test!(seal_handler_summary_binds_episode, "episode");
+    handler_summary_field_binding_test!(seal_handler_summary_binds_attempt, "attempt");
+    handler_summary_field_binding_test!(seal_handler_summary_binds_handler_id, "handlerId");
+    handler_summary_field_binding_test!(
+        seal_handler_summary_binds_handler_incarnation_id,
+        "handlerIncarnationId"
+    );
+    handler_summary_field_binding_test!(seal_handler_summary_binds_source_kind, "sourceKind");
+    handler_summary_field_binding_test!(seal_handler_summary_binds_proof_sha256, "proofSha256");
+    handler_summary_field_binding_test!(
+        seal_handler_summary_binds_terminal_receipt,
+        "terminalReceipt"
+    );
+
+    #[test]
+    fn seal_handler_summary_binds_closure_or_death_receipt() {
+        let mut fixture = summary_fixture("summary-handler-closure-receipt");
+        fixture.seal["handlerSummary"][0]["closureOrDeathReceipt"] = Value::Null;
+        assert_error_contains(
+            verify_summary_fixture(&fixture),
+            "handler summary closure receipt drift",
+        );
+    }
+
+    macro_rules! boundary_summary_field_binding_test {
+        ($name:ident, $field:literal) => {
+            #[test]
+            fn $name() {
+                let mut fixture = summary_fixture(stringify!($name));
+                fixture.seal["episodeBoundarySummary"][0][$field] =
+                    Value::String("drift".to_owned());
+                assert_error_contains(
+                    verify_summary_fixture(&fixture),
+                    "episode boundary summary differs from inventory",
+                );
+            }
+        };
+    }
+
+    boundary_summary_field_binding_test!(seal_boundary_summary_binds_action_id, "actionId");
+    boundary_summary_field_binding_test!(seal_boundary_summary_binds_episode, "episode");
+    boundary_summary_field_binding_test!(
+        seal_boundary_summary_binds_terminal_receipt,
+        "terminalReceipt"
+    );
+    boundary_summary_field_binding_test!(
+        seal_boundary_summary_binds_covered_closure_receipts,
+        "coveredClosureReceipts"
+    );
+    boundary_summary_field_binding_test!(
+        seal_boundary_summary_binds_covered_closure_vector_digest,
+        "coveredClosureVectorDigest"
+    );
+    boundary_summary_field_binding_test!(
+        seal_boundary_summary_binds_covered_closure_count,
+        "coveredClosureCount"
+    );
+    boundary_summary_field_binding_test!(
+        seal_boundary_summary_binds_boundary_receipt,
+        "boundaryReceipt"
+    );
+    boundary_summary_field_binding_test!(
+        seal_boundary_summary_binds_retained_summary_sha256,
+        "retainedSummarySha256"
+    );
+
+    #[test]
+    fn seal_summaries_require_terminal_summary_array() {
+        let mut fixture = summary_fixture("summary-terminal-array");
+        fixture.seal["terminalSummary"] = Value::Null;
+        assert_error_contains(
+            verify_summary_fixture(&fixture),
+            "terminalSummary must be an array",
+        );
+    }
+
+    #[test]
+    fn seal_summaries_bind_terminal_cardinality() {
+        let mut fixture = summary_fixture("summary-terminal-cardinality");
+        fixture.seal["terminalSummary"] = Value::Array(Vec::new());
+        assert_error_contains(
+            verify_summary_fixture(&fixture),
+            "terminal summary/boundary cardinality drift",
+        );
+    }
+
+    #[test]
+    fn seal_terminal_summary_requires_receipt_in_episode_replay() {
+        let mut fixture = summary_fixture("summary-terminal-replay");
+        let mut missing = fixture.seal["terminalSummary"][0]["terminalReceipt"].clone();
+        missing["sequence"] = Value::String("999".to_owned());
+        fixture
+            .recovery
+            .inventories
+            .get_mut("EpisodeBoundaries")
+            .unwrap()
+            .1["items"][0]["terminalReceipt"] = missing.clone();
+        fixture.seal["episodeBoundarySummary"][0]["terminalReceipt"] = missing.clone();
+        fixture.seal["terminalSummary"][0]["terminalReceipt"] = missing;
+        assert_error_contains(
+            verify_summary_fixture(&fixture),
+            "terminal summary receipt is absent from episode replay",
+        );
+    }
+
+    #[test]
+    fn seal_terminal_summary_binds_action_id() {
+        let mut fixture = summary_fixture("summary-terminal-action");
+        fixture.seal["terminalSummary"][0]["actionId"] = Value::String("drift".to_owned());
+        assert_error_contains(
+            verify_summary_fixture(&fixture),
+            "terminal summary differs from episode replay",
+        );
+    }
+
+    #[test]
+    fn seal_terminal_summary_binds_episode() {
+        let mut fixture = summary_fixture("summary-terminal-episode");
+        fixture.seal["terminalSummary"][0]["episode"] = Value::String("drift".to_owned());
+        assert_error_contains(
+            verify_summary_fixture(&fixture),
+            "terminal summary differs from episode replay",
+        );
+    }
+
+    #[test]
+    fn seal_terminal_summary_binds_receipt() {
+        let mut fixture = summary_fixture("summary-terminal-receipt");
+        fixture.seal["terminalSummary"][0]["terminalReceipt"] = Value::Null;
+        assert_error_contains(
+            verify_summary_fixture(&fixture),
+            "terminal summary differs from episode replay",
+        );
+    }
+
+    #[test]
+    fn seal_terminal_summary_binds_state() {
+        let mut fixture = summary_fixture("summary-terminal-state");
+        fixture.seal["terminalSummary"][0]["terminalState"] = Value::String("Aborted".to_owned());
+        assert_error_contains(
+            verify_summary_fixture(&fixture),
+            "terminal summary differs from episode replay",
+        );
+    }
+
+    #[test]
+    fn seal_terminal_summary_requires_replay_state() {
+        let mut fixture = summary_fixture("summary-terminal-missing-state");
+        fixture
+            .fixture
+            .adapter
+            .journals
+            .replay
+            .get_mut(EPISODE_JOURNAL_ID)
+            .unwrap()
+            .frames[0]
+            .value = json!({"terminalCause": "ResponseFlushed"});
+        assert_error_contains(
+            verify_summary_fixture(&fixture),
+            "terminal replay payload lacks state",
+        );
+    }
+
+    #[test]
+    fn seal_terminal_summary_requires_replay_cause() {
+        let mut fixture = summary_fixture("summary-terminal-missing-cause");
+        fixture
+            .fixture
+            .adapter
+            .journals
+            .replay
+            .get_mut(EPISODE_JOURNAL_ID)
+            .unwrap()
+            .frames[0]
+            .value = json!({"resultingState": "Delivered"});
+        assert_error_contains(
+            verify_summary_fixture(&fixture),
+            "terminal replay payload lacks cause",
+        );
+    }
+
+    #[test]
+    fn seal_terminal_summary_binds_cause() {
+        let mut fixture = summary_fixture("summary-terminal-cause");
+        fixture.seal["terminalSummary"][0]["terminalCause"] =
+            Value::String("ClientLostBeforeDelivery".to_owned());
+        assert_error_contains(
+            verify_summary_fixture(&fixture),
+            "terminal summary cause drift",
+        );
     }
 
     #[test]
@@ -7279,7 +8991,7 @@ mod tests {
         _cleanup: TempStore,
         root: PathBuf,
         owner: RequiredStoreOwner,
-        ready: AuthorityReady,
+        context: AuthorityContext,
         now: Arc<AtomicU64>,
     }
 
@@ -7527,7 +9239,7 @@ mod tests {
             _cleanup: cleanup,
             root,
             owner,
-            ready: AuthorityReady { context },
+            context,
             now,
         }
     }
@@ -7559,30 +9271,30 @@ mod tests {
     #[test]
     fn authority_use_exposes_only_a_revalidated_current_cut() {
         let mut fixture = authority_fixture("current-cut");
-        let authority = fixture.ready.use_authority().unwrap();
+        let authority = fixture.context.authority_cut().unwrap();
         assert_eq!(
             authority.receiver_enrollment_digest(),
-            fixture.ready.context.receiver_enrollment_digest
+            fixture.context.receiver_enrollment_digest
         );
         assert_eq!(
             authority.process_activation_digest(),
-            fixture.ready.context.process_activation_digest
+            fixture.context.process_activation_digest
         );
         assert_eq!(
             authority.freshness_head_digest(),
-            fixture.ready.context.freshness_head_digest
+            fixture.context.freshness_head_digest
         );
         assert_eq!(
             authority.admission_head_digest(),
-            fixture.ready.context.admission_head_digest
+            fixture.context.admission_head_digest
         );
         assert_eq!(
             authority.volume_enrollment_head_digest(),
-            fixture.ready.context.volume_enrollment_head_digest
+            fixture.context.volume_enrollment_head_digest
         );
         assert_eq!(
             authority.readiness_receipt(),
-            &fixture.ready.context.readiness_receipt
+            &fixture.context.readiness_receipt
         );
 
         let generated = ReceiverSecret::generate().unwrap();
@@ -7591,9 +9303,9 @@ mod tests {
             generated.spki_sha256
         );
 
-        fixture.ready.context.revoked = true;
+        fixture.context.revoked = true;
         assert_error_contains(
-            fixture.ready.use_authority(),
+            fixture.context.authority_cut(),
             "authority context is not at the live readiness phase",
         );
     }
@@ -7601,13 +9313,13 @@ mod tests {
     #[test]
     fn authority_use_revalidates_store_root_path_identity() {
         let fixture = authority_fixture("context-store-root");
-        fixture.ready.use_authority().unwrap();
+        fixture.context.authority_cut().unwrap();
         let displaced = fixture.root.with_extension("retained-store-root");
         std::fs::rename(&fixture.root, &displaced).unwrap();
         std::fs::create_dir(&fixture.root).unwrap();
         std::fs::set_permissions(&fixture.root, Permissions::from_mode(0o750)).unwrap();
         assert_error_contains(
-            fixture.ready.use_authority(),
+            fixture.context.authority_cut(),
             "Store enrolled path identity drift",
         );
         std::fs::remove_dir(&fixture.root).unwrap();
@@ -7617,14 +9329,14 @@ mod tests {
     #[test]
     fn authority_use_revalidates_receiver_lock_capability() {
         let fixture = authority_fixture("context-lock");
-        fixture.ready.use_authority().unwrap();
+        fixture.context.authority_cut().unwrap();
         std::fs::set_permissions(
             fixture.root.join(RECEIVER_LOCK_ENTRY),
             Permissions::from_mode(0o600),
         )
         .unwrap();
         assert_error_contains(
-            fixture.ready.use_authority(),
+            fixture.context.authority_cut(),
             "receiver.lock capability drift",
         );
     }
@@ -7632,11 +9344,11 @@ mod tests {
     #[test]
     fn authority_use_revalidates_hardening_evidence() {
         let mut fixture = authority_fixture("context-hardening");
-        fixture.ready.use_authority().unwrap();
-        fixture.ready.context.hardening.held_receiver_lock_evidence["lockInode"] =
+        fixture.context.authority_cut().unwrap();
+        fixture.context.hardening.held_receiver_lock_evidence["lockInode"] =
             Value::String("0".to_owned());
         assert_error_contains(
-            fixture.ready.use_authority(),
+            fixture.context.authority_cut(),
             "signed held-lock evidence differs from the live receiver.lock capability",
         );
     }
@@ -7644,14 +9356,14 @@ mod tests {
     #[test]
     fn authority_use_revalidates_fixed_directories() {
         let fixture = authority_fixture("context-directories");
-        fixture.ready.use_authority().unwrap();
+        fixture.context.authority_cut().unwrap();
         std::fs::set_permissions(
             fixture.root.join(QUARANTINE_ENTRY),
             Permissions::from_mode(0o700),
         )
         .unwrap();
         assert_error_contains(
-            fixture.ready.use_authority(),
+            fixture.context.authority_cut(),
             "QuarantineDirectory directory capability drift",
         );
     }
@@ -7659,14 +9371,14 @@ mod tests {
     #[test]
     fn authority_use_revalidates_store_journals() {
         let fixture = authority_fixture("context-journals");
-        fixture.ready.use_authority().unwrap();
+        fixture.context.authority_cut().unwrap();
         std::fs::set_permissions(
             fixture.root.join(AUDIT_JOURNAL_ID),
             Permissions::from_mode(0o600),
         )
         .unwrap();
         assert_error_contains(
-            fixture.ready.use_authority(),
+            fixture.context.authority_cut(),
             "Store journal mode is not exactly 0640",
         );
     }
@@ -7674,10 +9386,10 @@ mod tests {
     #[test]
     fn authority_use_revalidates_context_validity_window() {
         let mut fixture = authority_fixture("context-validity");
-        fixture.ready.use_authority().unwrap();
-        fixture.ready.context.validity.expires_at = 10;
+        fixture.context.authority_cut().unwrap();
+        fixture.context.validity.expires_at = 10;
         assert_error_contains(
-            fixture.ready.use_authority(),
+            fixture.context.authority_cut(),
             "authority freshness is not currently valid",
         );
     }
@@ -7685,13 +9397,12 @@ mod tests {
     #[test]
     fn authority_use_refuses_stale_readiness_receipt() {
         let mut fixture = authority_fixture("stale-readiness");
-        fixture.ready.use_authority().unwrap();
+        fixture.context.authority_cut().unwrap();
         let payload = canonical(&sample_artifact(
             V3Schema::SafePrefixRecoveryCompleted,
             "new-live-authority-head",
         ));
         fixture
-            .ready
             .context
             .journals
             .append(
@@ -7701,7 +9412,7 @@ mod tests {
             )
             .unwrap();
         assert_error_contains(
-            fixture.ready.use_authority(),
+            fixture.context.authority_cut(),
             "authority readiness receipt is not the live authority head",
         );
     }
@@ -7709,10 +9420,10 @@ mod tests {
     #[test]
     fn authority_use_refuses_expiry_equality_at_every_use() {
         let fixture = authority_fixture("expiry-equality");
-        fixture.ready.use_authority().unwrap();
+        fixture.context.authority_cut().unwrap();
         fixture.now.store(100, Ordering::SeqCst);
         assert_error_contains(
-            fixture.ready.use_authority(),
+            fixture.context.authority_cut(),
             "authority freshness is not currently valid",
         );
     }
@@ -7720,10 +9431,10 @@ mod tests {
     #[test]
     fn revoked_authority_context_is_refused() {
         let mut fixture = authority_fixture("revoked-context");
-        fixture.ready.use_authority().unwrap();
-        fixture.ready.context.revoked = true;
+        fixture.context.authority_cut().unwrap();
+        fixture.context.revoked = true;
         assert_error_contains(
-            fixture.ready.use_authority(),
+            fixture.context.authority_cut(),
             "authority context is not at the live readiness phase",
         );
     }
@@ -7732,10 +9443,10 @@ mod tests {
     fn receiver_secret_seed_is_zeroized_when_secret_drops() {
         assert_seed_zeroized_on_drop(receiver_secret_from_seed(73));
         let mut fixture = authority_fixture("zeroize-sentinel");
-        fixture.ready.use_authority().unwrap();
-        fixture.ready.context.revoked = true;
+        fixture.context.authority_cut().unwrap();
+        fixture.context.revoked = true;
         assert_error_contains(
-            fixture.ready.use_authority(),
+            fixture.context.authority_cut(),
             "authority context is not at the live readiness phase",
         );
     }
