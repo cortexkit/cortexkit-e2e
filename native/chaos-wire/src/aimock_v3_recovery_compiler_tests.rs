@@ -5,7 +5,16 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::*;
-use crate::aimock_v3::VerifiedStoreDirectory;
+use crate::aimock_v3::{
+    BuiltPreRecoveryInventoryRootForParity, PreRecoveryEmbeddedInventoryCategorySizes,
+    PreRecoveryInventoryCategoryForParity, PreRecoveryInventoryContentScanBudgetForParity,
+    PreRecoveryInventoryScopeForParity, PreRecoveryPhysicalInventoryObservationForParity,
+    RetainedStoreReplayEntryForParity, VerifiedStoreDirectory,
+    build_pre_recovery_journal_inventory_root_for_parity,
+    build_pre_recovery_physical_inventory_root_for_parity, encode_native_store_frame_v3,
+    enforce_pre_recovery_embedded_inventory_cap_for_parity,
+    validate_pre_recovery_inventory_root_preimage_for_parity,
+};
 
 static NEXT_TEST_ROOT: AtomicU64 = AtomicU64::new(0);
 
@@ -494,12 +503,300 @@ fn domain_digest_u32(domain: &str, value: &Value) -> String {
     sha256(&preimage)
 }
 
+fn metadata_identity(metadata: &Value) -> Value {
+    json!({
+        "schemaVersion": NESTED_SCHEMA,
+        "tag": "FileMetadata",
+        "device": metadata["device"],
+        "inode": metadata["inode"],
+        "size": metadata["size"],
+        "mtimeNs": metadata["mtimeNs"],
+        "ctimeNs": metadata["ctimeNs"],
+        "nlink": metadata["nlink"],
+        "blocks": metadata["blocks"],
+        "mode": metadata["mode"],
+        "allocationUnit": metadata["allocationUnit"],
+    })
+}
+
+fn observed_directory_identity(inventory: &Value) -> Value {
+    let metadata = &inventory["directory"];
+    json!({
+        "schemaVersion": NESTED_SCHEMA,
+        "tag": "ObservedDirectoryIdentity",
+        "directoryRole": inventory["directoryRole"],
+        "device": metadata["device"],
+        "inode": metadata["inode"],
+        "size": metadata["size"],
+        "mtimeNs": metadata["mtimeNs"],
+        "ctimeNs": metadata["ctimeNs"],
+        "nlink": metadata["nlink"],
+        "blocks": metadata["blocks"],
+        "mode": metadata["mode"],
+        "allocationUnit": metadata["allocationUnit"],
+    })
+}
+
+fn build_physical_inventory_root(
+    category: PreRecoveryInventoryCategoryForParity,
+    scope: &PreRecoveryInventoryScopeForParity<'_>,
+    inventory: &Value,
+    content_scan: &mut PreRecoveryInventoryContentScanBudgetForParity,
+) -> BuiltPreRecoveryInventoryRootForParity {
+    let (directory_role, file_role) = match category {
+        PreRecoveryInventoryCategoryForParity::ImmutableBundles => {
+            ("CommandBundleDirectory", "ImmutableCommandBundleT0")
+        }
+        PreRecoveryInventoryCategoryForParity::IngressBodies => {
+            ("IngressBodyDirectory", "ImmutableIngressBody")
+        }
+        _ => panic!("journal category used for physical inventory"),
+    };
+    assert_eq!(inventory["directoryRole"], directory_role);
+    let directory = observed_directory_identity(inventory);
+    let mut owned = Vec::new();
+    for entry in inventory["entries"].as_array().expect("inventory entries") {
+        let content = json!({
+            "schemaVersion": NESTED_SCHEMA,
+            "tag": "ContentIdentity",
+            "contentSha256": entry["contentSha256"],
+            "byteLength": entry["byteLength"],
+        });
+        let entry_identity = json!({
+            "schemaVersion": NESTED_SCHEMA,
+            "tag": "DirectoryEntryIdentity",
+            "directoryIdentity": directory,
+            "entryName": entry["relPath"],
+            "fileIdentity": {
+                "schemaVersion": NESTED_SCHEMA,
+                "tag": "ObservedFileIdentity",
+                "fileRole": file_role,
+                "metadata": metadata_identity(&entry["metadata"]),
+                "contentIdentity": content,
+            },
+        });
+        owned.push((
+            entry["relPath"]
+                .as_str()
+                .expect("UTF-8 inventory name")
+                .as_bytes()
+                .to_vec(),
+            entry_identity,
+            content,
+        ));
+    }
+    let observations = owned
+        .iter()
+        .map(|(rel_path, entry_identity, content)| {
+            PreRecoveryPhysicalInventoryObservationForParity {
+                rel_path,
+                directory_entry_identity: entry_identity,
+                content_identity: content,
+            }
+        })
+        .collect::<Vec<_>>();
+    build_pre_recovery_physical_inventory_root_for_parity(
+        category,
+        scope,
+        &directory,
+        content_scan,
+        &observations,
+    )
+    .expect("physical pre-recovery inventory root")
+}
+
+struct OwnedReplayEntry {
+    receipt: Value,
+    payload: Vec<u8>,
+    framed: Vec<u8>,
+}
+
+fn owned_replay_entries(journal: &mut NativeStoreJournal) -> Vec<OwnedReplayEntry> {
+    let snapshot = journal
+        .descriptor_replay_snapshot()
+        .expect("descriptor replay snapshot");
+    snapshot
+        .frames()
+        .iter()
+        .map(|frame| {
+            let payload = frame.payload().to_vec();
+            let receipt = frame.receipt();
+            let framed = encode_native_store_frame_v3(
+                &payload,
+                receipt.journal_id(),
+                receipt.sequence().parse().expect("replay sequence"),
+                receipt.previous_head_digest(),
+            )
+            .expect("reconstruct retained frame");
+            assert_eq!(sha256(&framed), receipt.frame_digest());
+            OwnedReplayEntry {
+                receipt: receipt_value(receipt),
+                payload,
+                framed,
+            }
+        })
+        .collect()
+}
+
+fn replay_refs(entries: &[OwnedReplayEntry]) -> Vec<RetainedStoreReplayEntryForParity<'_>> {
+    entries
+        .iter()
+        .map(|entry| RetainedStoreReplayEntryForParity {
+            receipt: &entry.receipt,
+            payload_bytes: &entry.payload,
+            framed_bytes: &entry.framed,
+        })
+        .collect()
+}
+
+fn positions_with_schema<'a>(entries: &'a [OwnedReplayEntry], schemas: &[&str]) -> Vec<&'a str> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let value: Value = serde_json::from_slice(&entry.payload).expect("replayed JSON");
+            schemas
+                .contains(&value["schemaVersion"].as_str().expect("replayed schema"))
+                .then(|| {
+                    entry.receipt["sequence"]
+                        .as_str()
+                        .expect("receipt sequence")
+                })
+        })
+        .collect()
+}
+
+fn bind_pre_recovery_inventories(plan: &mut Value, store: &mut TestStore) {
+    let heads = [
+        plan["preRecoveryAuthorityHead"].clone(),
+        plan["preRecoveryEpisodesHead"].clone(),
+        plan["preRecoveryCommandsHead"].clone(),
+        plan["preRecoveryAuditHead"].clone(),
+    ];
+    let enrollment = plan["newReceiverEnrollmentDigest"]
+        .as_str()
+        .expect("receiver digest")
+        .to_owned();
+    let activation = plan["newProcessActivationDigest"]
+        .as_str()
+        .expect("process digest")
+        .to_owned();
+    let generation = plan["volumeGeneration"]
+        .as_str()
+        .expect("generation")
+        .to_owned();
+    let volume_head = plan["volumeEnrollmentHeadDigest"]
+        .as_str()
+        .expect("volume head digest")
+        .to_owned();
+    let scope = PreRecoveryInventoryScopeForParity {
+        new_receiver_enrollment_digest: &enrollment,
+        new_process_activation_digest: &activation,
+        volume_generation: &generation,
+        volume_enrollment_head_digest: &volume_head,
+        pre_recovery_heads: &heads,
+    };
+
+    let command_inventory = store
+        .inventories
+        .command_bundles()
+        .snapshot()
+        .expect("command bundle inventory snapshot")
+        .exact_inventory()
+        .clone();
+    let ingress_inventory = store
+        .inventories
+        .ingress_bodies()
+        .snapshot()
+        .expect("ingress body inventory snapshot")
+        .exact_inventory()
+        .clone();
+    let mut content_scan = PreRecoveryInventoryContentScanBudgetForParity::default();
+    let immutable = build_physical_inventory_root(
+        PreRecoveryInventoryCategoryForParity::ImmutableBundles,
+        &scope,
+        &command_inventory,
+        &mut content_scan,
+    );
+    let ingress = build_physical_inventory_root(
+        PreRecoveryInventoryCategoryForParity::IngressBodies,
+        &scope,
+        &ingress_inventory,
+        &mut content_scan,
+    );
+
+    let mut audit_entries = owned_replay_entries(&mut store.audit);
+    let mut episode_entries = owned_replay_entries(&mut store.episodes);
+    let mut retained = Vec::with_capacity(audit_entries.len() + episode_entries.len());
+    retained.append(&mut audit_entries);
+    retained.append(&mut episode_entries);
+    let retained_refs = replay_refs(&retained);
+    let handler_positions = positions_with_schema(
+        &retained,
+        &[
+            V3Schema::HandlerClosed.version(),
+            V3Schema::ClientDeathAttested.version(),
+        ],
+    );
+    let boundary_positions =
+        positions_with_schema(&retained, &[V3Schema::EpisodeBoundary.version()]);
+    let closures = build_pre_recovery_journal_inventory_root_for_parity(
+        PreRecoveryInventoryCategoryForParity::HandlerClosures,
+        &scope,
+        &retained_refs,
+        &handler_positions,
+    )
+    .expect("handler closure pre-recovery inventory root");
+    let boundaries = build_pre_recovery_journal_inventory_root_for_parity(
+        PreRecoveryInventoryCategoryForParity::EpisodeBoundaries,
+        &scope,
+        &retained_refs,
+        &boundary_positions,
+    )
+    .expect("episode boundary pre-recovery inventory root");
+
+    enforce_pre_recovery_embedded_inventory_cap_for_parity(
+        PreRecoveryEmbeddedInventoryCategorySizes {
+            immutable_bundles: canonical(&immutable.preimage).len(),
+            ingress_bodies: canonical(&ingress.preimage).len(),
+            handler_closures: canonical(&closures.preimage).len(),
+            episode_boundaries: canonical(&boundaries.preimage).len(),
+        },
+    )
+    .expect("pre-recovery embedded inventory cap");
+
+    for (preimage_field, root_field, built) in [
+        (
+            "preRecoveryImmutableBundlesInventory",
+            "preRecoveryImmutableBundleInventoryRoot",
+            immutable,
+        ),
+        (
+            "preRecoveryIngressBodiesInventory",
+            "preRecoveryIngressBodyInventoryRoot",
+            ingress,
+        ),
+        (
+            "preRecoveryHandlerClosuresInventory",
+            "preRecoveryHandlerClosureInventoryRoot",
+            closures,
+        ),
+        (
+            "preRecoveryEpisodeBoundariesInventory",
+            "preRecoveryEpisodeBoundaryInventoryRoot",
+            boundaries,
+        ),
+    ] {
+        plan[preimage_field] = built.preimage;
+        plan[root_field] = Value::String(built.root_digest);
+    }
+}
+
 fn plan_base(store: &mut TestStore, lifecycle: &TestLifecycle, seed: &str) -> Value {
     let authority = latest_receipt(&mut store.authority);
     let episodes = latest_receipt(&mut store.episodes);
     let commands = latest_receipt(&mut store.commands);
     let audit = latest_receipt(&mut store.audit);
-    json!({
+    let mut plan = json!({
         "schemaVersion": V3Schema::RecoveryPlan.version(),
         "planId": sha256(format!("plan-{seed}").as_bytes()),
         "campaignId": lifecycle.facts.campaign_id,
@@ -513,12 +810,14 @@ fn plan_base(store: &mut TestStore, lifecycle: &TestLifecycle, seed: &str) -> Va
         "preRecoveryEpisodesHead": head(&store.episodes, episodes.as_ref(), EPISODE_JOURNAL_ID),
         "preRecoveryCommandsHead": head(&store.commands, commands.as_ref(), COMMAND_JOURNAL_ID),
         "preRecoveryAuditHead": head(&store.audit, audit.as_ref(), AUDIT_JOURNAL_ID),
-        "preRecoveryImmutableBundleInventoryRoot": sha256(format!("undefined-bundle-root-{seed}").as_bytes()),
-        "preRecoveryIngressBodyInventoryRoot": sha256(format!("undefined-body-root-{seed}").as_bytes()),
-        "preRecoveryHandlerClosureInventoryRoot": sha256(format!("undefined-handler-root-{seed}").as_bytes()),
-        "preRecoveryEpisodeBoundaryInventoryRoot": sha256(format!("undefined-boundary-root-{seed}").as_bytes()),
+        "preRecoveryImmutableBundleInventoryRoot": ZERO_SHA256,
+        "preRecoveryIngressBodyInventoryRoot": ZERO_SHA256,
+        "preRecoveryHandlerClosureInventoryRoot": ZERO_SHA256,
+        "preRecoveryEpisodeBoundaryInventoryRoot": ZERO_SHA256,
         "orderedIntents": [],
-    })
+    });
+    bind_pre_recovery_inventories(&mut plan, store);
+    plan
 }
 
 fn authority_element(lifecycle: &TestLifecycle, repair_seed: &str) -> Value {
@@ -1021,6 +1320,88 @@ fn plan_only_history_uses_real_plan_receipt_and_generated_kind_order() {
 }
 
 #[test]
+fn recovery_plan_inventory_roots_bind_real_replayed_files_and_canonical_heads() {
+    let mut store = TestStore::new("real-inventory-roots");
+    let lifecycle = append_lifecycle(&mut store, "real-inventory-roots");
+    let bundle_name = format!("{}.json", sha256(b"real-command-bundle"));
+    let bundle_path = store
+        ._root
+        .0
+        .join("store/command-bundles/sha256")
+        .join(bundle_name);
+    fs::write(&bundle_path, b"real command bundle bytes").expect("command bundle");
+    fs::set_permissions(&bundle_path, fs::Permissions::from_mode(0o640)).expect("bundle mode");
+    let body_name = format!("1-{}.bin", sha256(b"real-ingress-body"));
+    let body_path = store._root.0.join("store/ingress-bodies").join(body_name);
+    fs::write(&body_path, b"real ingress body bytes").expect("ingress body");
+    fs::set_permissions(&body_path, fs::Permissions::from_mode(0o640)).expect("body mode");
+
+    let (plan, _) = append_authority_plan(&mut store, &lifecycle, "real-inventory-roots");
+    for (preimage_field, root_field, category) in [
+        (
+            "preRecoveryImmutableBundlesInventory",
+            "preRecoveryImmutableBundleInventoryRoot",
+            PreRecoveryInventoryCategoryForParity::ImmutableBundles,
+        ),
+        (
+            "preRecoveryIngressBodiesInventory",
+            "preRecoveryIngressBodyInventoryRoot",
+            PreRecoveryInventoryCategoryForParity::IngressBodies,
+        ),
+        (
+            "preRecoveryHandlerClosuresInventory",
+            "preRecoveryHandlerClosureInventoryRoot",
+            PreRecoveryInventoryCategoryForParity::HandlerClosures,
+        ),
+        (
+            "preRecoveryEpisodeBoundariesInventory",
+            "preRecoveryEpisodeBoundaryInventoryRoot",
+            PreRecoveryInventoryCategoryForParity::EpisodeBoundaries,
+        ),
+    ] {
+        let root = validate_pre_recovery_inventory_root_preimage_for_parity(
+            &plan[preimage_field],
+            Some(category),
+        )
+        .expect("computed inventory root preimage");
+        assert_eq!(plan[root_field].as_str(), Some(root.as_str()));
+        let heads = plan[preimage_field]["preRecoveryHeads"]
+            .as_array()
+            .expect("canonical pre-recovery head vector");
+        assert_eq!(
+            heads
+                .iter()
+                .map(|head| head["journalId"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec![
+                AUTHORITY_JOURNAL_ID,
+                EPISODE_JOURNAL_ID,
+                COMMAND_JOURNAL_ID,
+                AUDIT_JOURNAL_ID,
+            ]
+        );
+    }
+    assert_eq!(
+        plan["preRecoveryImmutableBundlesInventory"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        plan["preRecoveryIngressBodiesInventory"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_ne!(
+        plan["preRecoveryImmutableBundlesInventory"]["items"][0]["contentIdentity"]["contentSha256"],
+        Value::String(sha256(b"undefined"))
+    );
+}
+
+#[test]
 fn five_real_reconciliation_prefixes_classify_exact_physical_frontiers() {
     let phases = [
         HistoricalPhase::PlanOnly,
@@ -1399,9 +1780,13 @@ fn generated_filesystem_plan(store: &mut TestStore, lifecycle: &TestLifecycle) -
         "preRecoveryCommandsHead",
         "preRecoveryAuditHead",
         "preRecoveryImmutableBundleInventoryRoot",
+        "preRecoveryImmutableBundlesInventory",
         "preRecoveryIngressBodyInventoryRoot",
+        "preRecoveryIngressBodiesInventory",
         "preRecoveryHandlerClosureInventoryRoot",
+        "preRecoveryHandlerClosuresInventory",
         "preRecoveryEpisodeBoundaryInventoryRoot",
+        "preRecoveryEpisodeBoundariesInventory",
     ] {
         generated[field] = base[field].clone();
     }
