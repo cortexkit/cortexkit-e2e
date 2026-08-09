@@ -3,9 +3,10 @@
 //! Construction starts from a verified Store directory and kernel descriptors. Caller-supplied
 //! keyrings, paths, clocks, and replay summaries cannot be converted into these capabilities.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
 use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -677,6 +678,16 @@ impl StoreJournals {
             .ok_or_else(|| failure("journal is outside the fixed Store roster"))
     }
 
+    fn journal_mut(&mut self, journal_id: &str) -> Result<&mut NativeStoreJournal, WireError> {
+        match journal_id {
+            AUTHORITY_JOURNAL_ID => Ok(&mut self.authority),
+            EPISODE_JOURNAL_ID => Ok(&mut self.episodes),
+            COMMAND_JOURNAL_ID => Ok(&mut self.commands),
+            AUDIT_JOURNAL_ID => Ok(&mut self.audit),
+            _ => Err(failure("journal is outside the fixed Store roster")),
+        }
+    }
+
     fn assert_live(&self) -> Result<(), WireError> {
         for (journal_id, journal) in [
             (AUTHORITY_JOURNAL_ID, &self.authority),
@@ -695,16 +706,26 @@ impl StoreJournals {
         payload: &[u8],
         schema: V3Schema,
     ) -> Result<StoreAppendReceipt, WireError> {
-        self.assert_live()?;
+        let expected_prior = self.replay(journal_id)?.latest_receipt().cloned();
+        self.append_expected(journal_id, payload, schema, expected_prior.as_ref())
+    }
+
+    fn append_expected(
+        &mut self,
+        journal_id: &'static str,
+        payload: &[u8],
+        schema: V3Schema,
+        expected_prior: Option<&StoreAppendReceipt>,
+    ) -> Result<StoreAppendReceipt, WireError> {
         let value = parse_v3_artifact_for_parity(payload, schema)?;
-        let journal = match journal_id {
-            AUTHORITY_JOURNAL_ID => &mut self.authority,
-            EPISODE_JOURNAL_ID => &mut self.episodes,
-            COMMAND_JOURNAL_ID => &mut self.commands,
-            AUDIT_JOURNAL_ID => &mut self.audit,
-            _ => return Err(failure("journal is outside the fixed Store roster")),
-        };
-        let receipt = journal.append_and_sync(payload)?;
+        let current_prior = self.replay(journal_id)?.latest_receipt().cloned();
+        if current_prior.as_ref() != expected_prior {
+            return Err(failure(
+                "expected append predecessor is not the current replay head",
+            ));
+        }
+        self.assert_live()?;
+        let receipt = self.journal_mut(journal_id)?.append_and_sync(payload)?;
         self.replay
             .get_mut(journal_id)
             .expect("fixed replay map is complete")
@@ -716,6 +737,93 @@ impl StoreJournals {
                 receipt: receipt.clone(),
             });
         Ok(receipt)
+    }
+
+    fn append_from_expectation(
+        &mut self,
+        expectation: &Value,
+    ) -> Result<StoreAppendReceipt, WireError> {
+        let journal_id = fixed_journal_id(text(expectation, "journalId")?)?;
+        if journal_id == AUTHORITY_JOURNAL_ID {
+            return Err(failure("recovery effects cannot append authority records"));
+        }
+        let schema = V3Schema::from_version(text(expectation, "payloadSchemaVersion")?)
+            .ok_or_else(|| failure("repair append schema is outside the v3 roster"))?;
+        let payload = decode(
+            field(expectation, "payloadBytes")?,
+            "bytesBase64",
+            16 * 1024 * 1024,
+        )?;
+        let replay = self.replay(journal_id)?;
+        let destination_prior = replay.latest_receipt().cloned();
+        let expected_prior_value = expectation
+            .get("priorReceipt")
+            .or_else(|| expectation.get("appendPriorReceipt"))
+            .ok_or_else(|| failure("append expectation lacks its stage predecessor slot"))?;
+        let genesis = expectation
+            .get("genesisJournal")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let stage_prior = if expected_prior_value.is_null() {
+            if !genesis {
+                return Err(failure("null stage predecessor is not declared genesis"));
+            }
+            None
+        } else {
+            Some(
+                replay
+                    .frames
+                    .iter()
+                    .find(|frame| expected_prior_value == &frame.receipt.to_embedded_value())
+                    .map(|frame| frame.receipt.clone())
+                    .ok_or_else(|| failure("stage predecessor is absent from exact replay"))?,
+            )
+        };
+        if stage_prior.as_ref() != destination_prior.as_ref() {
+            if journal_id != AUDIT_JOURNAL_ID {
+                return Err(failure(
+                    "append expectation predecessor is not the current destination head",
+                ));
+            }
+            let stage_sequence = stage_prior
+                .as_ref()
+                .map(|receipt| receipt.sequence().parse::<u64>())
+                .transpose()
+                .map_err(|_| failure("audit append stage sequence is invalid"))?
+                .unwrap_or(0);
+            let suffix = replay
+                .frames
+                .iter()
+                .filter(|frame| {
+                    frame.receipt.sequence().parse::<u64>().unwrap_or(u64::MAX) > stage_sequence
+                })
+                .collect::<Vec<_>>();
+            if suffix.len() != 2
+                || suffix[0].schema != V3Schema::RecoveryPlan
+                || suffix[1].schema != V3Schema::RepairIntent
+                || field(&suffix[1].value, "recoveryPlanReceipt")?
+                    != &suffix[0].receipt.to_embedded_value()
+                || field(&suffix[0].value, "planId")? != field(&suffix[1].value, "planId")?
+            {
+                return Err(failure(
+                    "audit effect append lacks its exact external plan/intent prefix",
+                ));
+            }
+            if schema == V3Schema::HistoricalRecoveryReconciled {
+                let historical =
+                    parse_v3_artifact_for_parity(&payload, V3Schema::HistoricalRecoveryReconciled)?;
+                if field(&suffix[0].value, "planId")? != field(&historical, "planId")?
+                    || field(&suffix[1].value, "repairId")? != field(&historical, "repairId")?
+                {
+                    return Err(failure(
+                        "historical reconciliation append plan/repair prefix drift",
+                    ));
+                }
+            }
+        }
+        let prior_head = field(expectation, "priorHead")?;
+        verify_journal_head_binding(prior_head, journal_id, stage_prior.as_ref())?;
+        self.append_expected(journal_id, &payload, schema, destination_prior.as_ref())
     }
 }
 
@@ -774,6 +882,276 @@ fn journal_replay(
         return Err(failure("same-descriptor replay terminal head drift"));
     }
     Ok(JournalReplay { frames })
+}
+
+fn fixed_journal_id(value: &str) -> Result<&'static str, WireError> {
+    match value {
+        AUTHORITY_JOURNAL_ID => Ok(AUTHORITY_JOURNAL_ID),
+        EPISODE_JOURNAL_ID => Ok(EPISODE_JOURNAL_ID),
+        COMMAND_JOURNAL_ID => Ok(COMMAND_JOURNAL_ID),
+        AUDIT_JOURNAL_ID => Ok(AUDIT_JOURNAL_ID),
+        _ => Err(failure("journal is outside the fixed Store roster")),
+    }
+}
+
+fn operation_append_expectation(operation: &Value) -> Option<&Value> {
+    [
+        "resolvedAppendExpectation",
+        "appendExpectation",
+        "reconstructedReferenceAppend",
+        "reconciliationAppend",
+    ]
+    .iter()
+    .find_map(|name| operation.get(*name).filter(|value| !value.is_null()))
+    .or_else(|| {
+        operation.get("targetIdentity").and_then(|target| {
+            [
+                "resolvedAppendExpectation",
+                "appendExpectation",
+                "reconstructedReferenceAppend",
+                "reconciliationAppend",
+            ]
+            .iter()
+            .find_map(|name| target.get(*name).filter(|value| !value.is_null()))
+        })
+    })
+}
+
+fn verify_recovery_append_route(
+    kind: &str,
+    expectation: &Value,
+    operation: &Value,
+) -> Result<(), WireError> {
+    let (journal, allowed_schemas): (&str, &[V3Schema]) = match kind {
+        "CompletePreparedT1" => (EPISODE_JOURNAL_ID, &[V3Schema::CommandApplied]),
+        "AbandonPreparedCommand" => (AUDIT_JOURNAL_ID, &[V3Schema::CommandPreparationAbandoned]),
+        "RepairCommandCommittedT2" => (COMMAND_JOURNAL_ID, &[V3Schema::CommandCommitted]),
+        "RepairAttestationStoredT3" => (COMMAND_JOURNAL_ID, &[V3Schema::AttestationStored]),
+        "TerminalizePreDeliveryEpisode" | "TerminalizeAuthorizedAbortCrash" => {
+            (EPISODE_JOURNAL_ID, &[V3Schema::Abandoned])
+        }
+        "TerminalizeDeliveryAmbiguous" => (EPISODE_JOURNAL_ID, &[V3Schema::DeliveryAmbiguous]),
+        "CloseHandlerAttempt" => (
+            AUDIT_JOURNAL_ID,
+            &[V3Schema::HandlerClosed, V3Schema::ClientDeathAttested],
+        ),
+        "AppendEpisodeBoundary" => (EPISODE_JOURNAL_ID, &[V3Schema::EpisodeBoundary]),
+        "ReconcileIngressAuditReference" => (AUDIT_JOURNAL_ID, &[V3Schema::IngressAuditReference]),
+        "ReconcileRejectedNonceBurn" => (AUDIT_JOURNAL_ID, &[V3Schema::CommandRejected]),
+        "ReconcileAbandonedNonceReservation" => {
+            (AUDIT_JOURNAL_ID, &[V3Schema::CommandPreparationAbandoned])
+        }
+        "ReconcileIncompleteRecoveryArtifact" => {
+            (AUDIT_JOURNAL_ID, &[V3Schema::HistoricalRecoveryReconciled])
+        }
+        _ => {
+            return Err(failure(
+                "journal repair kind is outside the exact append roster",
+            ));
+        }
+    };
+    let schema = V3Schema::from_version(text(expectation, "payloadSchemaVersion")?)
+        .ok_or_else(|| failure("repair append schema is outside the v3 roster"))?;
+    if text(expectation, "journalId")? != journal || !allowed_schemas.contains(&schema) {
+        return Err(failure("repair append journal/schema route drift"));
+    }
+    let target = field(operation, "targetIdentity")?;
+    let expected_plan_value = match kind {
+        "RepairCommandCommittedT2" | "RepairAttestationStoredT3" => {
+            let historical = field(operation, "appendExpectation")?;
+            let resolved = field(operation, "resolvedAppendExpectation")?;
+            if historical.is_null() == resolved.is_null() {
+                return Err(failure("T2/T3 operation append mode xor drift"));
+            }
+            if historical.is_null() {
+                None
+            } else {
+                let name = "historicalAppendExpectation";
+                Some(field(target, name)?)
+            }
+        }
+        "ReconcileIngressAuditReference" => Some(field(target, "reconstructedReferenceAppend")?),
+        "ReconcileIncompleteRecoveryArtifact" => Some(field(target, "reconciliationAppend")?),
+        _ => Some(field(target, "appendExpectation")?),
+    };
+    if let Some(expected) = expected_plan_value
+        && expected != expectation
+    {
+        return Err(failure(
+            "repair operation append expectation differs from the indexed target",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_resolved_dependency(
+    planned: &Value,
+    resolved: &Value,
+    actual_receipt: &StoreAppendReceipt,
+) -> Result<(), WireError> {
+    for name in [
+        "producerRepairId",
+        "producerKind",
+        "producerDispositionTag",
+        "consumerJournalId",
+    ] {
+        if field(planned, name)? != field(resolved, name)? {
+            return Err(failure("resolved dependency differs from its planned edge"));
+        }
+    }
+    if field(resolved, "actualProducerReceipt")? != &actual_receipt.to_embedded_value() {
+        return Err(failure(
+            "resolved dependency does not bind the producer effect receipt",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_dependent_transaction_materialization(
+    kind: &str,
+    operation: &Value,
+    expectation: &Value,
+    journals: &StoreJournals,
+) -> Result<(), WireError> {
+    if !matches!(
+        kind,
+        "RepairCommandCommittedT2" | "RepairAttestationStoredT3"
+    ) {
+        return Ok(());
+    }
+    let resolved = field(operation, "resolvedDependency")?;
+    let target = field(operation, "targetIdentity")?;
+    if resolved.is_null() {
+        let (operation_identity, target_identity) = match kind {
+            "RepairCommandCommittedT2" => (
+                field(operation, "appliedT1Identity")?,
+                field(target, "historicalAppliedT1")?,
+            ),
+            "RepairAttestationStoredT3" => (
+                field(operation, "committedT2Identity")?,
+                field(target, "historicalCommittedT2")?,
+            ),
+            _ => return Err(failure("historical transaction mode used by another kind")),
+        };
+        if operation_identity != target_identity || target_identity.is_null() {
+            return Err(failure("historical T2/T3 operation identity drift"));
+        }
+        return Ok(());
+    }
+    let producer_receipt = field(resolved, "actualProducerReceipt")?;
+    let payload = decode(
+        field(expectation, "payloadBytes")?,
+        "bytesBase64",
+        16 * 1024 * 1024,
+    )?;
+    match kind {
+        "RepairCommandCommittedT2" => {
+            let value = parse_v3_artifact_for_parity(&payload, V3Schema::CommandCommitted)?;
+            let identity = field(operation, "appliedT1Identity")?;
+            if field(identity, "preparedIdentity")? != field(target, "preparedIdentity")?
+                || field(identity, "actualT1Receipt")? != producer_receipt
+                || field(&value, "committedT1Receipt")? != producer_receipt
+            {
+                return Err(failure(
+                    "dependent T2 materialization receipt/identity drift",
+                ));
+            }
+            let prepared = field(target, "preparedIdentity")?;
+            for (payload_field, prepared_field) in [
+                ("preparationId", "preparationId"),
+                ("commandBundleSha256", "commandBundleSha256"),
+                ("armCommandBundleSha256", "armCommandBundleSha256"),
+                ("armT0PublicationReceipt", "armT0PublicationReceipt"),
+                ("nonce", "nonce"),
+                ("acceptedOrdinal", "prospectiveAcceptedOrdinal"),
+                ("episode", "episode"),
+                ("operation", "operation"),
+                ("preparationReceipt", "p0Receipt"),
+            ] {
+                if field(&value, payload_field)? != field(prepared, prepared_field)? {
+                    return Err(failure("dependent T2 fixed historical projection drift"));
+                }
+            }
+            let response = field(prepared, "responseScriptIdentity")?;
+            for name in [
+                "responseScriptSha256",
+                "responseScriptByteLength",
+                "responseContentType",
+                "responseStatus",
+            ] {
+                if field(&value, name)? != field(response, name)? {
+                    return Err(failure("dependent T2 response projection drift"));
+                }
+            }
+        }
+        "RepairAttestationStoredT3" => {
+            let value = parse_v3_artifact_for_parity(&payload, V3Schema::AttestationStored)?;
+            let identity = field(operation, "committedT2Identity")?;
+            let actual_t2 = field(identity, "actualT2Receipt")?;
+            if actual_t2 != producer_receipt
+                || field(&value, "commandCommittedT2Receipt")? != producer_receipt
+                || field(identity, "materializedT2PayloadBytes")?["sha256"]
+                    != producer_receipt["payloadSha256"]
+            {
+                return Err(failure(
+                    "dependent T3 materialization receipt/identity drift",
+                ));
+            }
+            let producer = journals
+                .replay(COMMAND_JOURNAL_ID)?
+                .frames
+                .iter()
+                .find(|frame| producer_receipt == &frame.receipt.to_embedded_value())
+                .ok_or_else(|| failure("dependent T3 producer payload is absent from replay"))?;
+            if producer.schema != V3Schema::CommandCommitted
+                || producer.payload
+                    != decode(
+                        field(identity, "materializedT2PayloadBytes")?,
+                        "bytesBase64",
+                        16 * 1024 * 1024,
+                    )?
+            {
+                return Err(failure("dependent T3 transitive projection drift"));
+            }
+            let t2 = &producer.value;
+            for name in [
+                "preparationId",
+                "preparationReceipt",
+                "committedT1Receipt",
+                "commandBundleSha256",
+                "armCommandBundleSha256",
+                "armT0PublicationReceipt",
+                "responseScriptSha256",
+                "responseScriptByteLength",
+                "responseContentType",
+                "responseStatus",
+                "commandRecordSha256",
+                "receiverAttestationBase64",
+                "receiverAttestationSha256",
+                "receiverEnrollmentDigest",
+                "processActivationDigest",
+                "signingFreshnessLeaseDigest",
+                "signingAdmissionHeadDigest",
+                "nonce",
+                "acceptedOrdinal",
+                "episode",
+                "operation",
+                "resultBytesBase64",
+                "resultSha256",
+                "resultStatus",
+            ] {
+                if field(&value, name)? != field(t2, name)? {
+                    return Err(failure("dependent T3 fixed historical projection drift"));
+                }
+            }
+        }
+        _ => {
+            return Err(failure(
+                "resolved dependency used by a non-dependent repair",
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1207,6 +1585,2202 @@ fn verify_journal_head_binding(
                     "empty journal head is not the canonical zero binding",
                 ));
             }
+        }
+    }
+    Ok(())
+}
+
+struct PlannedRepair {
+    repair_id: String,
+    kind: String,
+    element: Value,
+    dependency: Option<String>,
+}
+
+struct RecoveryPlan {
+    bytes: Vec<u8>,
+    value: Value,
+    repairs: Vec<PlannedRepair>,
+}
+
+impl RecoveryPlan {
+    fn parse(bytes: &[u8]) -> Result<Self, WireError> {
+        let value = parse_v3_artifact_for_parity(bytes, V3Schema::RecoveryPlan)?;
+        let mut seen = BTreeMap::<String, (String, String)>::new();
+        let mut consumers = BTreeSet::new();
+        let mut repairs = Vec::new();
+        for element in field(&value, "orderedIntents")?
+            .as_array()
+            .ok_or_else(|| failure("orderedIntents must be an array"))?
+        {
+            let repair_id = text(element, "repairId")?.to_owned();
+            let kind = text(element, "kind")?.to_owned();
+            if seen.contains_key(&repair_id) {
+                return Err(failure("recovery plan repeats a repair ID"));
+            }
+            let disposition_tag = text(field(element, "intendedLegalDisposition")?, "tag")?;
+            let dependency = field(element, "plannedDependency")?
+                .as_object()
+                .map(|dependency| {
+                    let producer = dependency
+                        .get("producerRepairId")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| failure("planned dependency lacks producerRepairId"))?;
+                    let (producer_kind, producer_disposition) =
+                        seen.get(producer).ok_or_else(|| {
+                            failure("recovery dependency is forward, cyclic, or missing")
+                        })?;
+                    if dependency.get("producerKind").and_then(Value::as_str)
+                        != Some(producer_kind.as_str())
+                        || dependency
+                            .get("producerDispositionTag")
+                            .and_then(Value::as_str)
+                            != Some(producer_disposition)
+                    {
+                        return Err(failure("recovery dependency producer identity drift"));
+                    }
+                    if !consumers.insert(producer.to_owned()) {
+                        return Err(failure("recovery producer has duplicate dependency edges"));
+                    }
+                    Ok(producer.to_owned())
+                })
+                .transpose()?;
+            seen.insert(
+                repair_id.clone(),
+                (kind.clone(), disposition_tag.to_owned()),
+            );
+            repairs.push(PlannedRepair {
+                repair_id,
+                kind,
+                element: element.clone(),
+                dependency,
+            });
+        }
+        Ok(Self {
+            bytes: bytes.to_vec(),
+            value,
+            repairs,
+        })
+    }
+
+    fn assert_initial_cut(
+        &self,
+        journals: &StoreJournals,
+        lifecycle: &ReplayedLifecycle,
+        roots: &VerifiedHostBootstrapRoots,
+    ) -> Result<(), WireError> {
+        let enrollment = lifecycle
+            .enrollment
+            .as_ref()
+            .ok_or_else(|| failure("recovery plan lacks current enrollment"))?;
+        let activation = lifecycle
+            .activation
+            .as_ref()
+            .ok_or_else(|| failure("recovery plan lacks current activation"))?;
+        if text(&self.value, "campaignId")? != roots.campaign_id
+            || text(&self.value, "pvcUid")? != roots.pvc_uid
+            || text(&self.value, "volumeHandle")? != roots.volume_handle
+            || canonical_decimal(text(&self.value, "volumeGeneration")?, "volumeGeneration")?
+                != roots.volume_generation
+            || text(&self.value, "volumeEnrollmentHeadDigest")?
+                != roots.volume_enrollment_head_digest
+            || text(&self.value, "newReceiverEnrollmentDigest")? != digest(&enrollment.0)
+            || text(&self.value, "newProcessActivationDigest")? != digest(&activation.0)
+        {
+            return Err(failure(
+                "recovery plan authority, campaign, or volume cut drift",
+            ));
+        }
+        for (field_name, journal_id) in [
+            ("preRecoveryAuthorityHead", AUTHORITY_JOURNAL_ID),
+            ("preRecoveryEpisodesHead", EPISODE_JOURNAL_ID),
+            ("preRecoveryCommandsHead", COMMAND_JOURNAL_ID),
+            ("preRecoveryAuditHead", AUDIT_JOURNAL_ID),
+        ] {
+            verify_journal_head_binding(
+                field(&self.value, field_name)?,
+                journal_id,
+                journals.replay(journal_id)?.latest_receipt(),
+            )?;
+        }
+        let replay_envelope = &lifecycle
+            .store_replay
+            .as_ref()
+            .ok_or_else(|| failure("recovery plan lacks Store replay receipt"))?
+            .0;
+        let replay_envelope =
+            parse_v3_artifact_for_parity(replay_envelope, V3Schema::SingleSignerEnvelope)?;
+        let replay_payload = decode(&replay_envelope, "payloadBase64", MAX_LIFECYCLE_BYTES)?;
+        let replay_payload =
+            parse_v3_artifact_for_parity(&replay_payload, V3Schema::StoreReplayHeadReceipt)?;
+        for (plan_field, replay_field) in [
+            (
+                "preRecoveryImmutableBundleInventoryRoot",
+                "immutableBundleRoot",
+            ),
+            ("preRecoveryIngressBodyInventoryRoot", "ingressBodyRoot"),
+            (
+                "preRecoveryHandlerClosureInventoryRoot",
+                "handlerClosureRoot",
+            ),
+            (
+                "preRecoveryEpisodeBoundaryInventoryRoot",
+                "episodeBoundaryRoot",
+            ),
+        ] {
+            if field(&self.value, plan_field)? != field(&replay_payload, replay_field)? {
+                return Err(failure("recovery plan pre-recovery root drift"));
+            }
+        }
+        Ok(())
+    }
+}
+
+struct PerformedJournalEffect {
+    receipt: StoreAppendReceipt,
+    append_expectation: Value,
+}
+
+enum PerformedEffect {
+    Journal(PerformedJournalEffect),
+    Filesystem(PerformedFilesystemEffect),
+}
+
+struct PerformedFilesystemEffect {
+    operation_id: String,
+    process_activation_digest: String,
+    mutation: String,
+    pre_entries: Vec<Value>,
+    post_entries: Vec<Value>,
+    required_fsync_plan: Vec<Value>,
+    required_fsync_receipts: Vec<Value>,
+}
+
+struct PerformedRepair {
+    repair_id: String,
+    intent_receipt: StoreAppendReceipt,
+    effect: Option<PerformedEffect>,
+}
+
+struct RecoveryExecution {
+    plan: RecoveryPlan,
+    plan_receipt: StoreAppendReceipt,
+    next_repair: usize,
+    completed_effect_receipts: BTreeMap<String, StoreAppendReceipt>,
+    completion_receipts: Vec<StoreAppendReceipt>,
+    completion_entries: Vec<Value>,
+    inventories: BTreeMap<String, (StoreAppendReceipt, Value)>,
+    poisoned: bool,
+}
+
+impl RecoveryExecution {
+    fn append_plan(plan: RecoveryPlan, journals: &mut StoreJournals) -> Result<Self, WireError> {
+        let receipt = journals.append(AUDIT_JOURNAL_ID, &plan.bytes, V3Schema::RecoveryPlan)?;
+        Ok(Self {
+            plan,
+            plan_receipt: receipt,
+            next_repair: 0,
+            completed_effect_receipts: BTreeMap::new(),
+            completion_receipts: Vec::new(),
+            completion_entries: Vec::new(),
+            inventories: BTreeMap::new(),
+            poisoned: false,
+        })
+    }
+
+    fn validate_intent(&self, bytes: &[u8]) -> Result<Value, WireError> {
+        if self.poisoned {
+            return Err(failure("recovery execution is poisoned"));
+        }
+        let intent = parse_v3_artifact_for_parity(bytes, V3Schema::RepairIntent)?;
+        let planned = self
+            .plan
+            .repairs
+            .get(self.next_repair)
+            .ok_or_else(|| failure("repair intent appears after the complete plan"))?;
+        if field(&intent, "recoveryPlanReceipt")? != &self.plan_receipt.to_embedded_value()
+            || text(&intent, "planId")? != text(&self.plan.value, "planId")?
+            || text(&intent, "repairId")? != planned.repair_id
+            || text(&intent, "kind")? != planned.kind
+        {
+            return Err(failure(
+                "repair intent does not identify the current plan element",
+            ));
+        }
+        for name in [
+            "repairId",
+            "kind",
+            "targetIdentity",
+            "expectedPriorReceipt",
+            "plannedDependency",
+            "expectedHead",
+            "observedTargetBytesSha256",
+            "intendedLegalDisposition",
+        ] {
+            if field(&intent, name)? != field(&planned.element, name)? {
+                return Err(failure(
+                    "repair intent differs from its canonical plan element",
+                ));
+            }
+        }
+        match &planned.dependency {
+            Some(producer) => {
+                let receipt = self
+                    .completed_effect_receipts
+                    .get(producer)
+                    .ok_or_else(|| {
+                        failure("dependent repair intent precedes producer Applied completion")
+                    })?;
+                verify_resolved_dependency(
+                    field(&planned.element, "plannedDependency")?,
+                    field(&intent, "resolvedDependency")?,
+                    receipt,
+                )?;
+            }
+            None if !field(&intent, "resolvedDependency")?.is_null() => {
+                return Err(failure("independent repair carries a resolved dependency"));
+            }
+            None => {}
+        }
+        Ok(intent)
+    }
+
+    fn execute_intent(
+        &mut self,
+        bytes: &[u8],
+        journals: &mut StoreJournals,
+        directories: &FixedDirectoryCapabilities,
+        process_activation_digest: &str,
+        lifecycle: &ReplayedLifecycle,
+        roots: &VerifiedHostBootstrapRoots,
+    ) -> Result<PerformedRepair, WireError> {
+        let result = self.execute_intent_once(
+            bytes,
+            journals,
+            directories,
+            process_activation_digest,
+            lifecycle,
+            roots,
+        );
+        if result.is_err() {
+            self.poisoned = true;
+        }
+        result
+    }
+
+    fn execute_intent_once(
+        &self,
+        bytes: &[u8],
+        journals: &mut StoreJournals,
+        directories: &FixedDirectoryCapabilities,
+        process_activation_digest: &str,
+        lifecycle: &ReplayedLifecycle,
+        roots: &VerifiedHostBootstrapRoots,
+    ) -> Result<PerformedRepair, WireError> {
+        let intent = self.validate_intent(bytes)?;
+        let planned = self
+            .plan
+            .repairs
+            .get(self.next_repair)
+            .ok_or_else(|| failure("repair intent appears after the complete plan"))?;
+        let operation = field(&intent, "operationParameters")?;
+        let effect_class = text(operation, "effectClass")?;
+        if matches!(effect_class, "JournalAppend" | "JournalAppendCopyOnly") {
+            let expectation = operation_append_expectation(operation)
+                .ok_or_else(|| failure("journal repair has no exact append expectation"))?;
+            verify_recovery_append_route(&planned.kind, expectation, operation)?;
+            verify_dependent_transaction_materialization(
+                &planned.kind,
+                operation,
+                expectation,
+                journals,
+            )?;
+            if planned.kind == "ReconcileIncompleteRecoveryArtifact" {
+                verify_historical_reconciliation(
+                    operation,
+                    expectation,
+                    &self.plan,
+                    &planned.repair_id,
+                    journals,
+                    directories,
+                )?;
+            }
+        }
+        let intent_receipt = journals.append(AUDIT_JOURNAL_ID, bytes, V3Schema::RepairIntent)?;
+        let effect = match effect_class {
+            "VerifyOnly" => {
+                verify_only_recovery_effect(operation, journals, directories, lifecycle, roots)?;
+                None
+            }
+            "JournalAppend" | "JournalAppendCopyOnly" => {
+                let expectation = operation_append_expectation(operation)
+                    .ok_or_else(|| failure("journal repair has no exact append expectation"))?;
+                Some(PerformedEffect::Journal(PerformedJournalEffect {
+                    receipt: journals.append_from_expectation(expectation)?,
+                    append_expectation: expectation.clone(),
+                }))
+            }
+            "FilesystemMutation" => Some(PerformedEffect::Filesystem(execute_filesystem_effect(
+                operation,
+                directories,
+                process_activation_digest,
+                &planned.repair_id,
+            )?)),
+            _ => return Err(failure("repair effect class is outside the closed roster")),
+        };
+        Ok(PerformedRepair {
+            repair_id: planned.repair_id.clone(),
+            intent_receipt,
+            effect,
+        })
+    }
+
+    fn append_completion(
+        &mut self,
+        bytes: &[u8],
+        performed: &PerformedRepair,
+        journals: &mut StoreJournals,
+    ) -> Result<StoreAppendReceipt, WireError> {
+        if self.poisoned {
+            return Err(failure("recovery execution is poisoned"));
+        }
+        let completion = parse_v3_artifact_for_parity(bytes, V3Schema::RepairCompletion)?;
+        let planned = self
+            .plan
+            .repairs
+            .get(self.next_repair)
+            .ok_or_else(|| failure("repair completion appears after the complete plan"))?;
+        if performed.repair_id != planned.repair_id
+            || field(&completion, "recoveryPlanReceipt")? != &self.plan_receipt.to_embedded_value()
+            || field(&completion, "repairIntentReceipt")?
+                != &performed.intent_receipt.to_embedded_value()
+            || text(&completion, "repairId")? != planned.repair_id
+        {
+            return Err(failure(
+                "repair completion does not bind its plan and intent",
+            ));
+        }
+        let result = field(&completion, "result")?;
+        match (text(result, "tag")?, performed.effect.as_ref()) {
+            ("Applied", Some(PerformedEffect::Journal(effect))) => {
+                let embedded = result
+                    .pointer("/resultingReceipt/storeAppendReceipt")
+                    .ok_or_else(|| failure("Applied completion lacks journal effect receipt"))?;
+                let append_expectation = result
+                    .pointer("/resultingReceipt/appendExpectation")
+                    .ok_or_else(|| {
+                        failure("Applied completion lacks journal append expectation")
+                    })?;
+                if embedded != &effect.receipt.to_embedded_value()
+                    || append_expectation != &effect.append_expectation
+                    || field(result, "resultingDisposition")?
+                        != field(&planned.element, "intendedLegalDisposition")?
+                    || !field(result, "requiredFsyncReceiptVector")?["items"]
+                        .as_array()
+                        .is_some_and(Vec::is_empty)
+                {
+                    return Err(failure(
+                        "Applied journal completion differs from the exact effect",
+                    ));
+                }
+                self.completed_effect_receipts
+                    .insert(planned.repair_id.clone(), effect.receipt.clone());
+            }
+            ("Applied", Some(PerformedEffect::Filesystem(effect))) => {
+                if field(result, "resultingDisposition")?
+                    != field(&planned.element, "intendedLegalDisposition")?
+                {
+                    return Err(failure(
+                        "filesystem completion disposition differs from the plan",
+                    ));
+                }
+                verify_filesystem_completion(result, effect)?;
+            }
+            ("NoOp", None) => {
+                let expected_reason = if planned.kind == "RetainUnreferencedT0" {
+                    "ContentAddressedTargetAlreadyDurable"
+                } else {
+                    "AlreadyAtExactDisposition"
+                };
+                if text(result, "proofReason")? != expected_reason {
+                    return Err(failure("NoOp completion proof reason drift"));
+                }
+                for (result_field, plan_field) in [
+                    ("priorTargetReceipt", "expectedPriorReceipt"),
+                    ("priorTargetDigest", "observedTargetBytesSha256"),
+                    ("priorTargetHead", "expectedHead"),
+                    ("intendedDisposition", "intendedLegalDisposition"),
+                ] {
+                    if field(result, result_field)? != field(&planned.element, plan_field)? {
+                        return Err(failure("NoOp completion proof differs from plan"));
+                    }
+                }
+            }
+            ("Applied", None) => {
+                return Err(failure("Applied completion has no prior durable effect"));
+            }
+            ("NoOp", Some(_)) => {
+                return Err(failure("NoOp completion cannot hide a performed effect"));
+            }
+            _ => return Err(failure("unknown repair completion result")),
+        }
+        let receipt = journals.append(AUDIT_JOURNAL_ID, bytes, V3Schema::RepairCompletion)?;
+        let disposition = if text(result, "tag")? == "Applied" {
+            field(result, "resultingDisposition")?.clone()
+        } else {
+            field(result, "intendedDisposition")?.clone()
+        };
+        self.completion_entries.push(json!({
+            "schemaVersion": "chaos.aimock-recovery-nested/v1",
+            "tag": "OrderedRepairCompletionEntry",
+            "repairId": planned.repair_id.clone(),
+            "repairIntentReceipt": performed.intent_receipt.to_embedded_value(),
+            "repairCompletionReceipt": receipt.to_embedded_value(),
+            "resultingDisposition": disposition,
+        }));
+        self.completion_receipts.push(receipt.clone());
+        self.next_repair += 1;
+        Ok(receipt)
+    }
+
+    fn append_inventory(
+        &mut self,
+        bytes: &[u8],
+        journals: &mut StoreJournals,
+        directories: &FixedDirectoryCapabilities,
+    ) -> Result<StoreAppendReceipt, WireError> {
+        if self.poisoned {
+            return Err(failure("recovery execution is poisoned"));
+        }
+        if self.next_repair != self.plan.repairs.len() {
+            return Err(failure(
+                "recovery inventory appears before all repairs complete",
+            ));
+        }
+        let inventory = parse_v3_artifact_for_parity(bytes, V3Schema::RecoveryInventory)?;
+        if field(&inventory, "recoveryPlanReceipt")? != &self.plan_receipt.to_embedded_value()
+            || text(&inventory, "planId")? != text(&self.plan.value, "planId")?
+        {
+            return Err(failure("recovery inventory does not bind the current plan"));
+        }
+        let category = text(&inventory, "category")?.to_owned();
+        let expected = [
+            "ImmutableBundles",
+            "IngressBodies",
+            "HandlerClosures",
+            "EpisodeBoundaries",
+        ];
+        if expected.get(self.inventories.len()) != Some(&category.as_str()) {
+            return Err(failure(
+                "recovery inventories are absent, duplicated, or out of order",
+            ));
+        }
+        let items = field(&inventory, "items")?
+            .as_array()
+            .ok_or_else(|| failure("recovery inventory items must be an array"))?;
+        if canonical_decimal(text(&inventory, "itemCount")?, "itemCount")? != items.len() as u64
+            || text(&inventory, "itemVectorDigest")?
+                != domain_digest(
+                    "cortexkit-chaos-aimock-recovery-inventory-items/v1",
+                    field(&inventory, "items")?,
+                )?
+        {
+            return Err(failure("recovery inventory count or vector digest drift"));
+        }
+        let expected_tag = match category.as_str() {
+            "ImmutableBundles" => "ImmutableBundleInventoryItem",
+            "IngressBodies" => "IngressBodyInventoryItem",
+            "HandlerClosures" => "HandlerClosureInventoryItem",
+            "EpisodeBoundaries" => "EpisodeBoundaryInventoryItem",
+            _ => return Err(failure("unknown recovery inventory category")),
+        };
+        let mut prior_key: Option<Vec<u8>> = None;
+        let mut total = 0_u64;
+        for item in items {
+            if text(item, "tag")? != expected_tag {
+                return Err(failure("inventory item tag/category drift"));
+            }
+            let key = inventory_item_key(item)?;
+            if prior_key.as_ref().is_some_and(|prior| prior >= &key) {
+                return Err(failure("inventory items are not uniquely sorted"));
+            }
+            prior_key = Some(key);
+            verify_inventory_item(&category, item, journals, directories)?;
+            let length = match category.as_str() {
+                "ImmutableBundles" => item.pointer("/bundleContentIdentity/byteLength"),
+                "IngressBodies" => item.pointer("/bodyContentIdentity/byteLength"),
+                "HandlerClosures" | "EpisodeBoundaries" => item.get("payloadByteLength"),
+                _ => None,
+            }
+            .and_then(Value::as_str)
+            .ok_or_else(|| failure("inventory item byte length is absent"))?;
+            total = total
+                .checked_add(canonical_decimal(length, "inventory item byte length")?)
+                .ok_or_else(|| failure("inventory total byte length overflow"))?;
+        }
+        if canonical_decimal(text(&inventory, "totalByteLength")?, "totalByteLength")? != total {
+            return Err(failure("inventory total byte length drift"));
+        }
+        verify_source_prefix_heads(field(&inventory, "sourceJournalPrefixHeads")?, journals)?;
+        let receipt = journals.append(AUDIT_JOURNAL_ID, bytes, V3Schema::RecoveryInventory)?;
+        self.inventories
+            .insert(category, (receipt.clone(), inventory));
+        Ok(receipt)
+    }
+
+    fn is_complete(&self) -> bool {
+        !self.poisoned && self.next_repair == self.plan.repairs.len() && self.inventories.len() == 4
+    }
+}
+
+fn inventory_item_key(item: &Value) -> Result<Vec<u8>, WireError> {
+    let tag = text(item, "tag")?;
+    let key = match tag {
+        "ImmutableBundleInventoryItem" => json!({
+            "tag": tag,
+            "contentSha256": text(field(item, "bundleContentIdentity")?, "contentSha256")?,
+        }),
+        "IngressBodyInventoryItem" => json!({
+            "tag": tag,
+            "contentSha256": text(field(item, "bodyContentIdentity")?, "contentSha256")?,
+        }),
+        "HandlerClosureInventoryItem" => json!({
+            "tag": tag,
+            "actionId": text(item, "actionId")?,
+            "episode": field(item, "episode")?,
+            "attempt": field(item, "attempt")?,
+        }),
+        "EpisodeBoundaryInventoryItem" => json!({
+            "tag": tag,
+            "actionId": text(item, "actionId")?,
+            "episode": field(item, "episode")?,
+        }),
+        _ => return Err(failure("unknown inventory item tag")),
+    };
+    Ok(canonical(&key))
+}
+
+fn verify_inventory_item(
+    category: &str,
+    item: &Value,
+    journals: &StoreJournals,
+    directories: &FixedDirectoryCapabilities,
+) -> Result<(), WireError> {
+    match category {
+        "ImmutableBundles" => {
+            let content = field(item, "bundleContentIdentity")?;
+            let name = format!("{}.json", text(content, "contentSha256")?);
+            let observed = observed_entry(
+                &directories.command_bundles,
+                &name,
+                "ImmutableCommandBundleT0",
+            )?;
+            if field(&observed, "fileIdentity")? != field(item, "bundleFileIdentity")?
+                || field(field(&observed, "fileIdentity")?, "contentIdentity")? != content
+            {
+                return Err(failure("immutable bundle inventory differs from disk"));
+            }
+            if field(item, "sourceT0Receipt")?.is_null()
+                != (text(item, "referenceStatus")? == "Unreferenced")
+            {
+                return Err(failure(
+                    "immutable bundle reference receipt nullability drift",
+                ));
+            }
+            if !field(item, "sourceT0Receipt")?.is_null()
+                && frame_for_receipt(journals, field(item, "sourceT0Receipt")?).is_none()
+            {
+                return Err(failure(
+                    "immutable bundle source receipt is absent from replay",
+                ));
+            }
+        }
+        "IngressBodies" => {
+            let snapshot = observe_directory_snapshot(&directories.ingress_bodies)?;
+            let expected_file = field(item, "bodyFileIdentity")?;
+            let content = field(item, "bodyContentIdentity")?;
+            let matching = snapshot.entries.iter().filter(|entry| {
+                entry.get("fileIdentity") == Some(expected_file)
+                    && entry
+                        .pointer("/fileIdentity/contentIdentity")
+                        .is_some_and(|identity| identity == content)
+            });
+            if matching.count() != 1 {
+                return Err(failure("ingress body inventory differs from disk"));
+            }
+            verify_reference_receipts(field(item, "auditReferenceReceipts")?, journals)?;
+            verify_reference_receipts(field(item, "episodeReferenceReceipts")?, journals)?;
+        }
+        "HandlerClosures" => {
+            let audit = frame_for_receipt(journals, field(item, "auditReceipt")?)
+                .ok_or_else(|| failure("handler inventory audit receipt is absent"))?;
+            let expected_schema = match text(item, "sourceKind")? {
+                "HandlerClosed" => V3Schema::HandlerClosed,
+                "ClientDeathAttested" => V3Schema::ClientDeathAttested,
+                _ => return Err(failure("handler inventory source kind drift")),
+            };
+            if audit.schema != expected_schema
+                || audit.receipt.journal_id() != AUDIT_JOURNAL_ID
+                || audit.payload.len().to_string() != text(item, "payloadByteLength")?
+                || audit.receipt.payload_sha256() != text(item, "payloadSha256")?
+                || frame_for_receipt(journals, field(item, "terminalReceipt")?).is_none()
+            {
+                return Err(failure("handler inventory receipt/payload drift"));
+            }
+        }
+        "EpisodeBoundaries" => {
+            let boundary = frame_for_receipt(journals, field(item, "boundaryReceipt")?)
+                .ok_or_else(|| failure("episode boundary inventory receipt is absent"))?;
+            let closures = field(item, "closureReceiptVector")?
+                .as_array()
+                .ok_or_else(|| failure("boundary closure vector must be an array"))?;
+            if boundary.schema != V3Schema::EpisodeBoundary
+                || boundary.receipt.journal_id() != EPISODE_JOURNAL_ID
+                || boundary.payload.len().to_string() != text(item, "payloadByteLength")?
+                || boundary.receipt.payload_sha256() != text(item, "payloadSha256")?
+                || canonical_decimal(text(item, "closureReceiptCount")?, "closureReceiptCount")?
+                    != closures.len() as u64
+                || frame_for_receipt(journals, field(item, "terminalReceipt")?).is_none()
+                || closures
+                    .iter()
+                    .any(|receipt| frame_for_receipt(journals, receipt).is_none())
+            {
+                return Err(failure("episode boundary inventory receipt/payload drift"));
+            }
+        }
+        _ => return Err(failure("unknown recovery inventory category")),
+    }
+    Ok(())
+}
+
+fn directory_for_role<'a>(
+    directories: &'a FixedDirectoryCapabilities,
+    role: &str,
+) -> Result<&'a DirectoryCapability, WireError> {
+    match role {
+        "CommandBundleDirectory" => Ok(&directories.command_bundles),
+        "IngressBodyDirectory" => Ok(&directories.ingress_bodies),
+        "QuarantineDirectory" => Ok(&directories.quarantine),
+        _ => Err(failure("filesystem effect uses an unknown directory role")),
+    }
+}
+
+fn validate_entry_name(name: &str) -> Result<CString, WireError> {
+    if name.is_empty()
+        || name.len() > 255
+        || name == "."
+        || name == ".."
+        || name
+            .bytes()
+            .any(|byte| byte == 0 || byte == b'/' || byte == b'\\' || byte.is_ascii_control())
+    {
+        return Err(failure("filesystem effect entry name is unsafe"));
+    }
+    CString::new(name).map_err(|_| failure("filesystem effect entry name has NUL"))
+}
+
+fn allocation_unit(file: &File) -> Result<u64, WireError> {
+    let mut value = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    if unsafe { libc::fstatvfs(file.as_raw_fd(), value.as_mut_ptr()) } != 0 {
+        return Err(failure(format!(
+            "fstatvfs failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    let value = unsafe { value.assume_init() };
+    Ok(value.f_frsize)
+}
+
+fn file_metadata_value(file: &File) -> Result<Value, WireError> {
+    let metadata = file
+        .metadata()
+        .map_err(|source| failure(format!("recovery file fstat failed: {source}")))?;
+    let allocation_unit = allocation_unit(file)?;
+    let allocated_bytes = metadata
+        .blocks()
+        .checked_mul(512)
+        .ok_or_else(|| failure("recovery file allocated byte count overflow"))?;
+    let sparse_or_allocation_drift = if metadata.len() == 0 {
+        metadata.blocks() != 0
+    } else {
+        metadata.len() > allocated_bytes
+            || allocated_bytes
+                >= metadata
+                    .len()
+                    .checked_add(allocation_unit)
+                    .ok_or_else(|| failure("recovery allocation bound overflow"))?
+    };
+    if metadata.mode() & 0o170000 != 0o100000
+        || metadata.mode() & 0o7777 != 0o640
+        || metadata.nlink() != 1
+        || allocation_unit == 0
+        || allocation_unit % 512 != 0
+        || sparse_or_allocation_drift
+    {
+        return Err(failure("recovery file type/mode/link/allocation drift"));
+    }
+    Ok(json!({
+        "schemaVersion": "chaos.aimock-recovery-nested/v1",
+        "tag": "FileMetadata",
+        "device": metadata.dev().to_string(),
+        "inode": metadata.ino().to_string(),
+        "size": metadata.len().to_string(),
+        "mtimeNs": (metadata.mtime() as i128 * 1_000_000_000_i128 + metadata.mtime_nsec() as i128).to_string(),
+        "ctimeNs": (metadata.ctime() as i128 * 1_000_000_000_i128 + metadata.ctime_nsec() as i128).to_string(),
+        "nlink": metadata.nlink().to_string(),
+        "blocks": metadata.blocks().to_string(),
+        "mode": metadata.mode().to_string(),
+        "allocationUnit": allocation_unit.to_string(),
+    }))
+}
+
+fn directory_identity_value(capability: &DirectoryCapability) -> Result<Value, WireError> {
+    let metadata = capability
+        .descriptor
+        .metadata()
+        .map_err(|source| failure(format!("recovery directory fstat failed: {source}")))?;
+    Ok(json!({
+        "schemaVersion": "chaos.aimock-recovery-nested/v1",
+        "tag": "ObservedDirectoryIdentity",
+        "directoryRole": capability.role,
+        "device": metadata.dev().to_string(),
+        "inode": metadata.ino().to_string(),
+        "size": metadata.len().to_string(),
+        "mtimeNs": (metadata.mtime() as i128 * 1_000_000_000_i128 + metadata.mtime_nsec() as i128).to_string(),
+        "ctimeNs": (metadata.ctime() as i128 * 1_000_000_000_i128 + metadata.ctime_nsec() as i128).to_string(),
+        "nlink": metadata.nlink().to_string(),
+        "blocks": metadata.blocks().to_string(),
+        "mode": metadata.mode().to_string(),
+        "allocationUnit": allocation_unit(&capability.descriptor)?.to_string(),
+    }))
+}
+
+fn open_entry(capability: &DirectoryCapability, name: &str) -> Result<Option<File>, WireError> {
+    let name = validate_entry_name(name)?;
+    let descriptor = unsafe {
+        libc::openat(
+            capability.descriptor.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if descriptor >= 0 {
+        return Ok(Some(unsafe { File::from_raw_fd(descriptor) }));
+    }
+    let source = std::io::Error::last_os_error();
+    if source.raw_os_error() == Some(libc::ENOENT) {
+        Ok(None)
+    } else {
+        Err(failure(format!("recovery entry open failed: {source}")))
+    }
+}
+
+fn observed_entry(
+    capability: &DirectoryCapability,
+    name: &str,
+    file_role: &str,
+) -> Result<Value, WireError> {
+    let directory_identity = directory_identity_value(capability)?;
+    let file_identity = match open_entry(capability, name)? {
+        Some(mut file) => {
+            let before = file_metadata_value(&file)?;
+            file.seek(SeekFrom::Start(0))
+                .map_err(|source| failure(format!("recovery file seek failed: {source}")))?;
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)
+                .map_err(|source| failure(format!("recovery file read failed: {source}")))?;
+            let after = file_metadata_value(&file)?;
+            if before != after || text(&after, "size")? != bytes.len().to_string() {
+                return Err(failure(
+                    "recovery file changed during same-descriptor reread",
+                ));
+            }
+            json!({
+                "schemaVersion": "chaos.aimock-recovery-nested/v1",
+                "tag": "ObservedFileIdentity",
+                "fileRole": file_role,
+                "metadata": after,
+                "contentIdentity": {
+                    "schemaVersion": "chaos.aimock-recovery-nested/v1",
+                    "tag": "ContentIdentity",
+                    "contentSha256": digest(&bytes),
+                    "byteLength": bytes.len().to_string(),
+                },
+            })
+        }
+        None => Value::Null,
+    };
+    Ok(json!({
+        "schemaVersion": "chaos.aimock-recovery-nested/v1",
+        "tag": "DirectoryEntryIdentity",
+        "directoryIdentity": directory_identity,
+        "entryName": name,
+        "fileIdentity": file_identity,
+    }))
+}
+
+fn filesystem_entry_sort_key(entry: &Value) -> Vec<u8> {
+    let directory_role = entry
+        .pointer("/directoryIdentity/directoryRole")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let entry_name = entry
+        .get("entryName")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    [directory_role.as_bytes(), &[0], entry_name.as_bytes()].concat()
+}
+
+fn entry_parts(entry: &Value) -> Result<(&str, &str, &str), WireError> {
+    let role = text(field(entry, "directoryIdentity")?, "directoryRole")?;
+    let name = text(entry, "entryName")?;
+    let file_role = entry
+        .pointer("/fileIdentity/fileRole")
+        .and_then(Value::as_str)
+        .ok_or_else(|| failure("source entry lacks an observed file role"))?;
+    Ok((role, name, file_role))
+}
+
+fn destination_parts(destination: &Value) -> Result<(&Value, &str, &str, &str), WireError> {
+    let entry = field(destination, "entry")?;
+    let directory_role = text(destination, "directoryRole")?;
+    if text(field(entry, "directoryIdentity")?, "directoryRole")? != directory_role {
+        return Err(failure("content destination directory role drift"));
+    }
+    Ok((
+        entry,
+        directory_role,
+        text(entry, "entryName")?,
+        text(destination, "intendedFileRole")?,
+    ))
+}
+
+fn is_lower_hex_64(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn validate_role_entry_name(
+    file_role: &str,
+    entry_name: &str,
+    content_sha256: &str,
+    repair_id: &str,
+) -> Result<(), WireError> {
+    let valid = match file_role {
+        "CommandBundleTemporary" => entry_name
+            .strip_prefix(".cortexkit-tmp-")
+            .is_some_and(is_lower_hex_64),
+        "ImmutableCommandBundleT0" => entry_name
+            .strip_suffix(".json")
+            .is_some_and(|digest| digest == content_sha256 && is_lower_hex_64(digest)),
+        "ImmutableIngressBody" => entry_name
+            .strip_suffix(".bin")
+            .and_then(|name| name.rsplit_once('-'))
+            .is_some_and(|(ordinal, digest)| {
+                canonical_decimal(ordinal, "ingress ordinal").is_ok()
+                    && ordinal != "0"
+                    && digest == content_sha256
+                    && is_lower_hex_64(digest)
+            }),
+        "QuarantineArtifact" => entry_name
+            .strip_suffix(".quarantine")
+            .and_then(|name| {
+                let (prefix, content) = name.rsplit_once('-')?;
+                let (source, repair) = prefix.rsplit_once('-')?;
+                Some((source, repair, content))
+            })
+            .is_some_and(|(source, repair, content)| {
+                is_lower_hex_64(source)
+                    && repair == repair_id
+                    && is_lower_hex_64(repair)
+                    && content == content_sha256
+                    && is_lower_hex_64(content)
+            }),
+        _ => false,
+    };
+    if !valid {
+        return Err(failure("filesystem entry name/role/content grammar drift"));
+    }
+    Ok(())
+}
+
+struct DirectorySnapshot {
+    identity: Value,
+    entries: Vec<Value>,
+}
+
+fn clear_errno() {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        *libc::__errno_location() = 0;
+    }
+    #[cfg(not(target_os = "linux"))]
+    unsafe {
+        *libc::__error() = 0;
+    }
+}
+
+fn observe_directory_snapshot(
+    directory: &DirectoryCapability,
+) -> Result<DirectorySnapshot, WireError> {
+    let duplicate =
+        unsafe { libc::fcntl(directory.descriptor.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    if duplicate < 0 {
+        return Err(failure(format!(
+            "directory enumeration descriptor clone failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    let stream = unsafe { libc::fdopendir(duplicate) };
+    if stream.is_null() {
+        unsafe {
+            libc::close(duplicate);
+        }
+        return Err(failure(format!(
+            "directory enumeration open failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    let mut names = Vec::new();
+    loop {
+        clear_errno();
+        let entry = unsafe { libc::readdir(stream) };
+        if entry.is_null() {
+            let source = std::io::Error::last_os_error();
+            unsafe {
+                libc::closedir(stream);
+            }
+            if source.raw_os_error().unwrap_or(0) != 0 {
+                return Err(failure(format!("directory enumeration failed: {source}")));
+            }
+            break;
+        }
+        let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) }
+            .to_str()
+            .map_err(|_| failure("directory entry name is not UTF-8"))?;
+        if name != "." && name != ".." {
+            names.push(name.to_owned());
+        }
+    }
+    names.sort_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
+    if names.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(failure("directory enumeration repeated an entry"));
+    }
+    let mut entries = Vec::with_capacity(names.len());
+    for name in names {
+        let file = open_entry(directory, &name)?
+            .ok_or_else(|| failure("directory entry disappeared during enumeration"))?;
+        let metadata = file_metadata_value(&file)?;
+        let role = match directory.role {
+            "CommandBundleDirectory" if name.starts_with(".cortexkit-tmp-") => {
+                "CommandBundleTemporary"
+            }
+            "CommandBundleDirectory" => "ImmutableCommandBundleT0",
+            "IngressBodyDirectory" => "ImmutableIngressBody",
+            "QuarantineDirectory" => "QuarantineArtifact",
+            _ => return Err(failure("enumerated directory role is not content-bearing")),
+        };
+        let mut file = file;
+        file.seek(SeekFrom::Start(0))
+            .map_err(|source| failure(format!("directory entry seek failed: {source}")))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .map_err(|source| failure(format!("directory entry read failed: {source}")))?;
+        if file_metadata_value(&file)? != metadata
+            || canonical_decimal(text(&metadata, "size")?, "entry size")? != bytes.len() as u64
+        {
+            return Err(failure("directory entry changed during inventory reread"));
+        }
+        entries.push(json!({
+            "schemaVersion": "chaos.aimock-recovery-nested/v1",
+            "tag": "DirectoryEntryIdentity",
+            "directoryIdentity": directory_identity_value(directory)?,
+            "entryName": name,
+            "fileIdentity": {
+                "schemaVersion": "chaos.aimock-recovery-nested/v1",
+                "tag": "ObservedFileIdentity",
+                "fileRole": role,
+                "metadata": metadata,
+                "contentIdentity": {
+                    "schemaVersion": "chaos.aimock-recovery-nested/v1",
+                    "tag": "ContentIdentity",
+                    "contentSha256": digest(&bytes),
+                    "byteLength": bytes.len().to_string(),
+                },
+            },
+        }));
+    }
+    Ok(DirectorySnapshot {
+        identity: directory_identity_value(directory)?,
+        entries,
+    })
+}
+
+fn snapshot_entry(snapshot: &DirectorySnapshot, name: &str) -> Value {
+    snapshot
+        .entries
+        .iter()
+        .find(|entry| entry.get("entryName").and_then(Value::as_str) == Some(name))
+        .cloned()
+        .unwrap_or_else(|| {
+            json!({
+                "schemaVersion": "chaos.aimock-recovery-nested/v1",
+                "tag": "DirectoryEntryIdentity",
+                "directoryIdentity": snapshot.identity.clone(),
+                "entryName": name,
+                "fileIdentity": null,
+            })
+        })
+}
+
+fn native_fsync_evidence(operation_id: &str, evidence_type: &str) -> Result<Value, WireError> {
+    let bytes = canonical(&json!({
+        "errno": 0,
+        "nativeOperationId": operation_id,
+        "return": 0,
+        "syscall": "fsync",
+    }));
+    if bytes.len() > 64 * 1024 {
+        return Err(failure("native fsync evidence exceeds its fixed cap"));
+    }
+    Ok(json!({
+        "schemaVersion": "chaos.aimock-recovery-nested/v1",
+        "tag": "NativeFsyncEvidence",
+        "producer": "AuthoritySidecarNative",
+        "evidenceType": evidence_type,
+        "nativeOperationId": operation_id,
+        "syscallReturn": 0,
+        "errno": 0,
+        "bytesBase64": BASE64.encode(&bytes),
+        "byteLength": bytes.len().to_string(),
+        "sha256": digest(&bytes),
+    }))
+}
+
+fn execute_required_fsyncs(
+    plan: &[Value],
+    directories: &FixedDirectoryCapabilities,
+    operation_id: &str,
+    process_activation_digest: &str,
+    mutation: &str,
+    pre_snapshots: &BTreeMap<String, DirectorySnapshot>,
+) -> Result<Vec<Value>, WireError> {
+    let mut receipts = Vec::with_capacity(plan.len());
+    for (index, requirement) in plan.iter().enumerate() {
+        if canonical_decimal(text(requirement, "operationSequence")?, "operationSequence")?
+            != (index + 1) as u64
+        {
+            return Err(failure("required fsync plan sequence is not gapless"));
+        }
+        let directory_role = text(requirement, "directoryRole")?;
+        let entry_name = text(requirement, "entryName")?;
+        let directory = directory_for_role(directories, directory_role)?;
+        let receipt = match text(requirement, "receiptTag")? {
+            "FileFsyncReceipt" => {
+                let file_role = field(requirement, "fileRole")?
+                    .as_str()
+                    .ok_or_else(|| failure("file fsync requirement lacks fileRole"))?;
+                let mut file = open_entry(directory, entry_name)?
+                    .ok_or_else(|| failure("required fsync file is absent after effect"))?;
+                let pre_metadata = file_metadata_value(&file)?;
+                file.seek(SeekFrom::Start(0))
+                    .map_err(|source| failure(format!("recovery file seek failed: {source}")))?;
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes)
+                    .map_err(|source| failure(format!("recovery file read failed: {source}")))?;
+                file.sync_all()
+                    .map_err(|source| failure(format!("recovery file fsync failed: {source}")))?;
+                file.seek(SeekFrom::Start(0)).map_err(|source| {
+                    failure(format!("recovery file reread seek failed: {source}"))
+                })?;
+                let mut reread = Vec::new();
+                file.read_to_end(&mut reread)
+                    .map_err(|source| failure(format!("recovery file reread failed: {source}")))?;
+                let post_metadata = file_metadata_value(&file)?;
+                if pre_metadata != post_metadata || bytes != reread {
+                    return Err(failure("recovery file changed across its fsync/reread cut"));
+                }
+                json!({
+                    "schemaVersion": "chaos.aimock-recovery-nested/v1",
+                    "tag": "FileFsyncReceipt",
+                    "nativeOperationId": operation_id,
+                    "operationSequence": (index + 1).to_string(),
+                    "processActivationDigest": process_activation_digest,
+                    "directoryRole": directory_role,
+                    "entryName": entry_name,
+                    "fileRole": file_role,
+                    "preMetadata": pre_metadata,
+                    "postMetadata": post_metadata,
+                    "contentIdentity": {
+                        "schemaVersion": "chaos.aimock-recovery-nested/v1",
+                        "tag": "ContentIdentity",
+                        "contentSha256": digest(&reread),
+                        "byteLength": reread.len().to_string(),
+                    },
+                    "sameDescriptorRereadSha256": digest(&reread),
+                    "nativeEvidence": native_fsync_evidence(operation_id, "FileFsyncSyscall")?,
+                    "syscall": "fsync",
+                    "success": true,
+                })
+            }
+            "DirectoryFsyncReceipt" => {
+                let pre = pre_snapshots
+                    .get(directory_role)
+                    .ok_or_else(|| failure("directory fsync has no pre-mutation snapshot"))?;
+                directory.descriptor.sync_all().map_err(|source| {
+                    failure(format!("recovery directory fsync failed: {source}"))
+                })?;
+                let post = observe_directory_snapshot(directory)?;
+                json!({
+                    "schemaVersion": "chaos.aimock-recovery-nested/v1",
+                    "tag": "DirectoryFsyncReceipt",
+                    "nativeOperationId": operation_id,
+                    "operationSequence": (index + 1).to_string(),
+                    "processActivationDigest": process_activation_digest,
+                    "directoryRole": directory_role,
+                    "preDirectoryIdentity": pre.identity.clone(),
+                    "postDirectoryIdentity": post.identity.clone(),
+                    "mutation": mutation,
+                    "entryName": entry_name,
+                    "preEntry": snapshot_entry(pre, entry_name),
+                    "postEntry": snapshot_entry(&post, entry_name),
+                    "preEntryVectorDigest": digest(&canonical(&Value::Array(pre.entries.clone()))),
+                    "postEntryVectorDigest": digest(&canonical(&Value::Array(post.entries))),
+                    "nativeEvidence": native_fsync_evidence(operation_id, "DirectoryFsyncSyscall")?,
+                    "syscall": "fsync",
+                    "success": true,
+                })
+            }
+            _ => return Err(failure("unknown required fsync receipt tag")),
+        };
+        receipts.push(receipt);
+    }
+    Ok(receipts)
+}
+
+fn validate_fsync_plan(
+    plan: &[Value],
+    mutation: &str,
+    source_role: &str,
+    source_name: &str,
+    destination_role: &str,
+    destination_name: &str,
+    destination_file_role: &str,
+) -> Result<(), WireError> {
+    let expected = match mutation {
+        "PublishNoReplace" if source_role == destination_role => vec![
+            (
+                "FileFsyncReceipt",
+                destination_role,
+                destination_name,
+                Some(destination_file_role),
+            ),
+            (
+                "DirectoryFsyncReceipt",
+                destination_role,
+                destination_name,
+                None,
+            ),
+        ],
+        "QuarantineNoReplace" if source_role != destination_role => vec![
+            (
+                "FileFsyncReceipt",
+                destination_role,
+                destination_name,
+                Some(destination_file_role),
+            ),
+            ("DirectoryFsyncReceipt", source_role, source_name, None),
+            (
+                "DirectoryFsyncReceipt",
+                destination_role,
+                destination_name,
+                None,
+            ),
+        ],
+        "RemoveTemporaryAfterDestinationProof" if source_role == destination_role => {
+            vec![("DirectoryFsyncReceipt", source_role, source_name, None)]
+        }
+        _ => return Err(failure("filesystem mutation directory topology is illegal")),
+    };
+    if plan.len() != expected.len() {
+        return Err(failure("filesystem mutation fsync plan cardinality drift"));
+    }
+    for (index, (requirement, expected)) in plan.iter().zip(expected).enumerate() {
+        if canonical_decimal(text(requirement, "operationSequence")?, "operationSequence")?
+            != (index + 1) as u64
+            || text(requirement, "receiptTag")? != expected.0
+            || text(requirement, "directoryRole")? != expected.1
+            || text(requirement, "entryName")? != expected.2
+            || field(requirement, "fileRole")?.as_str() != expected.3
+        {
+            return Err(failure("filesystem mutation fsync plan cut/order drift"));
+        }
+    }
+    Ok(())
+}
+
+fn no_replace_link(
+    source_directory: &DirectoryCapability,
+    source_name: &str,
+    destination_directory: &DirectoryCapability,
+    destination_name: &str,
+) -> Result<(), WireError> {
+    let source = validate_entry_name(source_name)?;
+    let destination = validate_entry_name(destination_name)?;
+    if open_entry(destination_directory, destination_name)?.is_some() {
+        return Err(failure("recovery no-replace destination already exists"));
+    }
+    if unsafe {
+        libc::linkat(
+            source_directory.descriptor.as_raw_fd(),
+            source.as_ptr(),
+            destination_directory.descriptor.as_raw_fd(),
+            destination.as_ptr(),
+            0,
+        )
+    } != 0
+    {
+        return Err(failure(format!(
+            "recovery no-replace link failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    Ok(())
+}
+
+fn unlink_entry(directory: &DirectoryCapability, name: &str) -> Result<(), WireError> {
+    let name = validate_entry_name(name)?;
+    if unsafe { libc::unlinkat(directory.descriptor.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+        return Err(failure(format!(
+            "recovery unlink failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    Ok(())
+}
+
+fn execute_filesystem_effect(
+    operation: &Value,
+    directories: &FixedDirectoryCapabilities,
+    process_activation_digest: &str,
+    repair_id: &str,
+) -> Result<PerformedFilesystemEffect, WireError> {
+    directories.assert_live()?;
+    let target = field(operation, "targetIdentity")?;
+    let disposition = text(field(operation, "intendedLegalDisposition")?, "tag")?;
+    let (source_entry, destination, mutation) = match disposition {
+        "PublishExactTemporaryContent" => (
+            field(field(target, "validation")?, "temporaryEntry")?,
+            field(target, "publicationDestination")?,
+            "PublishNoReplace",
+        ),
+        "RemoveTemporaryAfterExactDestinationProof" => (
+            field(field(target, "validation")?, "temporaryEntry")?,
+            field(target, "publicationDestination")?,
+            "RemoveTemporaryAfterDestinationProof",
+        ),
+        "QuarantineBoundedInvalidTemporary" => (
+            field(field(target, "validation")?, "temporaryEntry")?,
+            field(target, "quarantineDestination")?,
+            "QuarantineNoReplace",
+        ),
+        "ContradictoryIngressBodyQuarantined" => (
+            field(field(target, "contentDestination")?, "entry")?,
+            field(target, "quarantineDestination")?,
+            "QuarantineNoReplace",
+        ),
+        "ContradictoryIngressReferenceQuarantined" => (
+            field(target, "bodyEntry")?,
+            field(target, "quarantineDestination")?,
+            "QuarantineNoReplace",
+        ),
+        _ => {
+            return Err(failure(
+                "filesystem disposition is outside the exact mutation roster",
+            ));
+        }
+    };
+    let (source_role, source_name, source_file_role) = entry_parts(source_entry)?;
+    let (destination_entry, destination_role, destination_name, destination_file_role) =
+        destination_parts(destination)?;
+    let source_content = source_entry
+        .pointer("/fileIdentity/contentIdentity")
+        .ok_or_else(|| failure("filesystem source has no observed content identity"))?;
+    let destination_content = field(destination, "contentIdentity")?;
+    if source_content != destination_content {
+        return Err(failure(
+            "filesystem destination content differs from the observed source",
+        ));
+    }
+    let content_sha256 = text(source_content, "contentSha256")?;
+    validate_role_entry_name(source_file_role, source_name, content_sha256, repair_id)?;
+    validate_role_entry_name(
+        destination_file_role,
+        destination_name,
+        content_sha256,
+        repair_id,
+    )?;
+    let required_fsync_plan = field(operation, "requiredFsyncPlan")?
+        .as_array()
+        .ok_or_else(|| failure("filesystem effect requiredFsyncPlan must be an array"))?
+        .clone();
+    validate_fsync_plan(
+        &required_fsync_plan,
+        mutation,
+        source_role,
+        source_name,
+        destination_role,
+        destination_name,
+        destination_file_role,
+    )?;
+    let source_directory = directory_for_role(directories, source_role)?;
+    let destination_directory = directory_for_role(directories, destination_role)?;
+    let mut pre_snapshots = BTreeMap::new();
+    pre_snapshots.insert(
+        source_role.to_owned(),
+        observe_directory_snapshot(source_directory)?,
+    );
+    if source_role != destination_role {
+        pre_snapshots.insert(
+            destination_role.to_owned(),
+            observe_directory_snapshot(destination_directory)?,
+        );
+    }
+    let observed_source = observed_entry(source_directory, source_name, source_file_role)?;
+    let observed_destination = observed_entry(
+        destination_directory,
+        destination_name,
+        destination_file_role,
+    )?;
+    if &observed_source != source_entry || &observed_destination != destination_entry {
+        return Err(failure(
+            "filesystem target identity differs from live dirfd observation",
+        ));
+    }
+    if let Some(source_directory_identity) = target.get("sourceDirectory")
+        && source_directory_identity != field(source_entry, "directoryIdentity")?
+    {
+        return Err(failure("orphan source directory identity drift"));
+    }
+    if disposition == "RemoveTemporaryAfterExactDestinationProof" {
+        let destination_observed_content = destination_entry
+            .pointer("/fileIdentity/contentIdentity")
+            .ok_or_else(|| failure("temporary removal lacks exact durable destination"))?;
+        if destination_observed_content != source_content {
+            return Err(failure(
+                "temporary removal destination does not prove the exact source content",
+            ));
+        }
+    } else if !destination_entry["fileIdentity"].is_null() {
+        return Err(failure("no-replace destination is not absent"));
+    }
+    let mut pre_entries = vec![observed_source, observed_destination];
+    pre_entries.sort_by_key(filesystem_entry_sort_key);
+    match disposition {
+        "RemoveTemporaryAfterExactDestinationProof" => {
+            unlink_entry(source_directory, source_name)?;
+        }
+        _ => {
+            no_replace_link(
+                source_directory,
+                source_name,
+                destination_directory,
+                destination_name,
+            )?;
+            unlink_entry(source_directory, source_name)?;
+        }
+    }
+    let mut operation_bytes = Zeroizing::new([0_u8; 32]);
+    getrandom::fill(operation_bytes.as_mut()).map_err(|source| {
+        failure(format!(
+            "filesystem operation ID generation failed: {source}"
+        ))
+    })?;
+    let operation_id = hex::encode(*operation_bytes);
+    let required_fsync_receipts = execute_required_fsyncs(
+        &required_fsync_plan,
+        directories,
+        &operation_id,
+        process_activation_digest,
+        mutation,
+        &pre_snapshots,
+    )?;
+    let mut post_entries = vec![
+        observed_entry(source_directory, source_name, source_file_role)?,
+        observed_entry(
+            destination_directory,
+            destination_name,
+            destination_file_role,
+        )?,
+    ];
+    post_entries.sort_by_key(filesystem_entry_sort_key);
+    Ok(PerformedFilesystemEffect {
+        operation_id,
+        process_activation_digest: process_activation_digest.to_owned(),
+        mutation: mutation.to_owned(),
+        pre_entries,
+        post_entries,
+        required_fsync_plan,
+        required_fsync_receipts,
+    })
+}
+
+fn frame_for_receipt<'a>(
+    journals: &'a StoreJournals,
+    receipt: &Value,
+) -> Option<&'a ObservedFrame> {
+    journals
+        .replay
+        .values()
+        .flat_map(|replay| &replay.frames)
+        .find(|frame| receipt == &frame.receipt.to_embedded_value())
+}
+
+fn verify_reference_receipts(vector: &Value, journals: &StoreJournals) -> Result<(), WireError> {
+    let items = field(vector, "items")?
+        .as_array()
+        .ok_or_else(|| failure("reference receipt vector must be an array"))?;
+    let mut prior: Option<(&str, u64, &str)> = None;
+    for receipt in items {
+        let frame = frame_for_receipt(journals, receipt)
+            .ok_or_else(|| failure("reference receipt is absent from replay"))?;
+        let key = (
+            frame.receipt.journal_id(),
+            canonical_decimal(frame.receipt.sequence(), "reference sequence")?,
+            frame.receipt.frame_digest(),
+        );
+        if prior.is_some_and(|previous| previous >= key) {
+            return Err(failure("reference receipt vector is not uniquely sorted"));
+        }
+        prior = Some(key);
+    }
+    Ok(())
+}
+
+struct NonceEvidenceProjection {
+    schema: V3Schema,
+    request_target_field: &'static str,
+    request_payload_field: &'static str,
+    result_target_field: &'static str,
+    result_payload_field: &'static str,
+}
+
+fn verify_nonce_evidence(
+    target: &Value,
+    journals: &StoreJournals,
+    projection: NonceEvidenceProjection,
+) -> Result<(), WireError> {
+    let receipt = field(target, "auditReceipt")?;
+    if receipt.is_null() {
+        return Err(failure(
+            "verify-only nonce evidence lacks its audit receipt",
+        ));
+    }
+    let frame = frame_for_receipt(journals, receipt)
+        .ok_or_else(|| failure("nonce evidence receipt is absent from replay"))?;
+    if frame.schema != projection.schema || frame.receipt.journal_id() != AUDIT_JOURNAL_ID {
+        return Err(failure("nonce evidence receipt schema/journal drift"));
+    }
+    let request = decode(
+        field(target, projection.request_target_field)?,
+        "bytesBase64",
+        MAX_LIFECYCLE_BYTES,
+    )?;
+    let result = decode(
+        field(target, projection.result_target_field)?,
+        "bytesBase64",
+        MAX_LIFECYCLE_BYTES,
+    )?;
+    if decode(
+        &frame.value,
+        projection.request_payload_field,
+        MAX_LIFECYCLE_BYTES,
+    )? != request
+        || decode(
+            &frame.value,
+            projection.result_payload_field,
+            MAX_LIFECYCLE_BYTES,
+        )? != result
+        || field(&frame.value, "nonce")? != field(target, "nonce")?
+    {
+        return Err(failure("nonce evidence exact request/result drift"));
+    }
+    Ok(())
+}
+
+fn receipt_sequence(receipt: &Value) -> Result<u64, WireError> {
+    canonical_decimal(text(receipt, "sequence")?, "receipt sequence")
+}
+
+fn expected_receipt_suffix(
+    journals: &StoreJournals,
+    journal_id: &str,
+    after_sequence: u64,
+    through_sequence: u64,
+) -> Result<Vec<Value>, WireError> {
+    if after_sequence > through_sequence {
+        return Err(failure("receipt suffix begins after its terminal head"));
+    }
+    Ok(journals
+        .replay(journal_id)?
+        .frames
+        .iter()
+        .filter(|frame| {
+            let sequence = frame.receipt.sequence().parse::<u64>().unwrap_or(u64::MAX);
+            sequence > after_sequence && sequence <= through_sequence
+        })
+        .map(|frame| frame.receipt.to_embedded_value())
+        .collect())
+}
+
+fn phase_locator(target: &Value) -> Result<&Value, WireError> {
+    match text(target, "historicalPhase")? {
+        "PlanOnly" => field(target, "historicalRecoveryPlanReceipt"),
+        "IntentWithoutEffect" => field(target, "historicalIntentReceipt"),
+        "EffectWithoutCompletion" => {
+            let effect = field(target, "historicalEffect")?;
+            if text(effect, "tag")? == "HistoricalJournalEffectReceipt"
+                && text(field(effect, "resultingReceipt")?, "journalId")? == AUDIT_JOURNAL_ID
+            {
+                field(effect, "resultingReceipt")
+            } else {
+                field(target, "historicalIntentReceipt")
+            }
+        }
+        "CompletionWithoutInventories" => field(target, "historicalCompletionReceipt"),
+        "InventoriesWithoutSeal" => field(target, "historicalInventoryReceipts")?
+            .as_array()
+            .and_then(|receipts| receipts.last())
+            .ok_or_else(|| failure("historical inventory locator is absent")),
+        _ => Err(failure("historical recovery phase is unknown")),
+    }
+}
+
+fn verify_historical_pre_recovery_heads(
+    heads: &Value,
+    current_plan: &Value,
+) -> Result<(), WireError> {
+    for (evidence_field, plan_field) in [
+        ("authorityHead", "preRecoveryAuthorityHead"),
+        ("episodesHead", "preRecoveryEpisodesHead"),
+        ("commandsHead", "preRecoveryCommandsHead"),
+        ("auditHead", "preRecoveryAuditHead"),
+    ] {
+        if field(heads, evidence_field)? != field(current_plan, plan_field)? {
+            return Err(failure("historical replay pre-recovery head vector drift"));
+        }
+    }
+    Ok(())
+}
+
+fn verify_filesystem_absence_observation(
+    historical_target: &Value,
+    directories: &FixedDirectoryCapabilities,
+) -> Result<(), WireError> {
+    match text(historical_target, "kind")? {
+        "ReconcileOrphanTemporary" => {
+            let source = field(field(historical_target, "validation")?, "temporaryEntry")?;
+            let (role, name, file_role) = entry_parts(source)?;
+            if observed_entry(directory_for_role(directories, role)?, name, file_role)? != *source {
+                return Err(failure(
+                    "historical orphan target changed during absence proof",
+                ));
+            }
+            for destination in ["publicationDestination", "quarantineDestination"] {
+                let value = field(historical_target, destination)?;
+                if !value.is_null() {
+                    let (entry, role, name, file_role) = destination_parts(value)?;
+                    if observed_entry(directory_for_role(directories, role)?, name, file_role)?
+                        != *entry
+                    {
+                        return Err(failure(
+                            "historical orphan destination changed during absence proof",
+                        ));
+                    }
+                }
+            }
+        }
+        "ReconcileIngressBody" => {
+            for destination in ["contentDestination", "quarantineDestination"] {
+                let value = field(historical_target, destination)?;
+                let (entry, role, name, file_role) = destination_parts(value)?;
+                if observed_entry(directory_for_role(directories, role)?, name, file_role)?
+                    != *entry
+                {
+                    return Err(failure(
+                        "historical ingress target changed during absence proof",
+                    ));
+                }
+            }
+        }
+        "ReconcileIngressAuditReference" => {
+            let source = field(historical_target, "bodyEntry")?;
+            let (role, name, file_role) = entry_parts(source)?;
+            if observed_entry(directory_for_role(directories, role)?, name, file_role)? != *source {
+                return Err(failure("historical ingress reference body changed"));
+            }
+            let destination = field(historical_target, "quarantineDestination")?;
+            let (entry, role, name, file_role) = destination_parts(destination)?;
+            if observed_entry(directory_for_role(directories, role)?, name, file_role)? != *entry {
+                return Err(failure("historical ingress quarantine target changed"));
+            }
+        }
+        _ => {
+            return Err(failure(
+                "historical filesystem absence kind is not supported",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn verify_historical_replay_evidence(
+    payload: &Value,
+    historical_intent: Option<&ObservedFrame>,
+    current_plan: &Value,
+    journals: &StoreJournals,
+    directories: &FixedDirectoryCapabilities,
+) -> Result<(), WireError> {
+    let replay = field(payload, "replayEvidence")?;
+    verify_historical_pre_recovery_heads(field(replay, "preRecoveryHeads")?, current_plan)?;
+    let locator = field(payload, "historicalArtifactReceipt")?;
+    let audit_head = field(current_plan, "preRecoveryAuditHead")?;
+    let suffix = expected_receipt_suffix(
+        journals,
+        AUDIT_JOURNAL_ID,
+        receipt_sequence(locator)?,
+        canonical_decimal(text(audit_head, "sequence")?, "audit head sequence")?,
+    )?;
+    if field(replay, "auditSuffixReceipts")? != &Value::Array(suffix.clone()) {
+        return Err(failure(
+            "historical audit replay suffix is not exact/contiguous",
+        ));
+    }
+    let historical_plan_id = text(payload, "historicalPlanId")?;
+    let historical_repair_id = text(payload, "historicalRepairId")?;
+    match text(replay, "tag")? {
+        "PlanOnlyReplayAbsenceEvidence" => {
+            if !field(replay, "matchingIntentReceipt")?.is_null()
+                || suffix.iter().any(|receipt| {
+                    frame_for_receipt(journals, receipt).is_some_and(|frame| {
+                        frame.schema == V3Schema::RepairIntent
+                            && frame.value.get("planId").and_then(Value::as_str)
+                                == Some(historical_plan_id)
+                            && frame.value.get("repairId").and_then(Value::as_str)
+                                == Some(historical_repair_id)
+                    })
+                })
+            {
+                return Err(failure("historical plan-only intent absence is false"));
+            }
+        }
+        "IntentWithoutEffectReplayAbsenceEvidence" => {
+            let intent = historical_intent
+                .ok_or_else(|| failure("historical intent replay evidence lacks intent"))?;
+            if field(replay, "historicalIntentReceipt")? != &intent.receipt.to_embedded_value()
+                || suffix.iter().any(|receipt| {
+                    frame_for_receipt(journals, receipt).is_some_and(|frame| {
+                        (frame.schema == V3Schema::RepairCompletion
+                            && frame.value.get("planId").and_then(Value::as_str)
+                                == Some(historical_plan_id)
+                            && frame.value.get("repairId").and_then(Value::as_str)
+                                == Some(historical_repair_id))
+                            || (frame.schema == V3Schema::HistoricalRecoveryReconciled
+                                && frame.value.get("historicalPlanId").and_then(Value::as_str)
+                                    == Some(historical_plan_id)
+                                && frame
+                                    .value
+                                    .get("historicalRepairId")
+                                    .and_then(Value::as_str)
+                                    == Some(historical_repair_id))
+                    })
+                })
+            {
+                return Err(failure(
+                    "historical intent effect/completion absence is false",
+                ));
+            }
+            let operation = field(&intent.value, "operationParameters")?;
+            let absence = field(replay, "effectAbsence")?;
+            match text(absence, "tag")? {
+                "VerifyOnlyEffectAbsenceEvidence" => {
+                    if text(operation, "effectClass")? != "VerifyOnly"
+                        || text(absence, "operationParametersSha256")?
+                            != digest(&canonical(operation))
+                    {
+                        return Err(failure("historical verify-only absence digest drift"));
+                    }
+                }
+                "JournalAppendEffectAbsenceEvidence" => {
+                    let expectation = operation_append_expectation(operation).ok_or_else(|| {
+                        failure("historical journal absence lacks append expectation")
+                    })?;
+                    if text(operation, "effectClass")? != "JournalAppend"
+                        || field(absence, "appendExpectation")? != expectation
+                        || !field(absence, "matchingEffectReceipt")?.is_null()
+                    {
+                        return Err(failure("historical journal absence expectation drift"));
+                    }
+                    let journal_id = text(expectation, "journalId")?;
+                    let plan_head = match journal_id {
+                        AUTHORITY_JOURNAL_ID => "preRecoveryAuthorityHead",
+                        EPISODE_JOURNAL_ID => "preRecoveryEpisodesHead",
+                        COMMAND_JOURNAL_ID => "preRecoveryCommandsHead",
+                        AUDIT_JOURNAL_ID => "preRecoveryAuditHead",
+                        _ => return Err(failure("historical absence journal is unknown")),
+                    };
+                    if field(absence, "destinationHead")? != field(current_plan, plan_head)? {
+                        return Err(failure("historical absence destination head drift"));
+                    }
+                    let prior = field(expectation, "priorReceipt")?;
+                    let prior_sequence = if prior.is_null() {
+                        0
+                    } else {
+                        receipt_sequence(prior)?
+                    };
+                    let destination_sequence = canonical_decimal(
+                        text(field(absence, "destinationHead")?, "sequence")?,
+                        "destination head sequence",
+                    )?;
+                    let destination_suffix = expected_receipt_suffix(
+                        journals,
+                        journal_id,
+                        prior_sequence,
+                        destination_sequence,
+                    )?;
+                    if field(absence, "destinationSuffixReceipts")?
+                        != &Value::Array(destination_suffix.clone())
+                        || !destination_suffix.is_empty()
+                    {
+                        return Err(failure(
+                            "historical journal expected coordinate is occupied",
+                        ));
+                    }
+                }
+                "FilesystemMutationEffectAbsenceEvidence" => {
+                    if text(operation, "effectClass")? != "FilesystemMutation" {
+                        return Err(failure("historical filesystem absence class drift"));
+                    }
+                    let target = field(&intent.value, "targetIdentity")?;
+                    let planned = canonical(target);
+                    if canonical_bytes(field(absence, "plannedTargetIdentityBytes")?)? != planned
+                        || canonical_bytes(field(absence, "observedTargetIdentityBytes")?)?
+                            != planned
+                        || text(absence, "observedTargetIdentitySha256")? != digest(&planned)
+                    {
+                        return Err(failure("historical filesystem absence bytes drift"));
+                    }
+                    verify_filesystem_absence_observation(target, directories)?;
+                }
+                _ => return Err(failure("historical effect absence arm is unknown")),
+            }
+        }
+        _ => return Err(failure("historical replay evidence arm is unknown")),
+    }
+    Ok(())
+}
+
+fn verify_recursive_historical_locator_order(
+    historical_kind: &str,
+    historical_element: &Value,
+    current_locator: &Value,
+) -> Result<(), WireError> {
+    if historical_kind == "ReconcileIncompleteRecoveryArtifact" {
+        let nested = field(historical_element, "targetIdentity")?;
+        if receipt_sequence(phase_locator(nested)?)? >= receipt_sequence(current_locator)? {
+            return Err(failure("recursive historical locator does not decrease"));
+        }
+    }
+    Ok(())
+}
+
+fn verify_historical_noop_completion_proof(
+    payload: &Value,
+    journals: &StoreJournals,
+) -> Result<(), WireError> {
+    if field(payload, "historicalCompletionResultTag")?.as_str() != Some("NoOp") {
+        return Ok(());
+    }
+    let completion = frame_for_receipt(journals, field(payload, "historicalCompletionReceipt")?)
+        .ok_or_else(|| failure("historical NoOp completion receipt is absent"))?;
+    if completion.schema != V3Schema::RepairCompletion
+        || completion
+            .value
+            .pointer("/result/tag")
+            .and_then(Value::as_str)
+            != Some("NoOp")
+        || completion.value.pointer("/result/proofReason") != payload.get("proofReason")
+        || field(payload, "proofReason")?.is_null()
+        || !field(payload, "replayEvidence")?.is_null()
+    {
+        return Err(failure(
+            "historical NoOp must reuse its exact approved proof only",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_historical_reconciliation(
+    operation: &Value,
+    expectation: &Value,
+    current_plan: &RecoveryPlan,
+    current_repair_id: &str,
+    journals: &StoreJournals,
+    directories: &FixedDirectoryCapabilities,
+) -> Result<(), WireError> {
+    let payload_bytes = canonical_bytes(field(expectation, "payloadBytes")?)?;
+    let payload =
+        parse_v3_artifact_for_parity(&payload_bytes, V3Schema::HistoricalRecoveryReconciled)?;
+    let target = field(operation, "targetIdentity")?;
+    for (payload_field, target_field) in [
+        ("historicalPlanId", "historicalPlanId"),
+        (
+            "historicalRecoveryPlanReceipt",
+            "historicalRecoveryPlanReceipt",
+        ),
+        ("historicalRepairId", "historicalRepairId"),
+        ("historicalKind", "historicalKind"),
+        ("historicalPhase", "historicalPhase"),
+        ("historicalIntentReceipt", "historicalIntentReceipt"),
+        ("historicalEffect", "historicalEffect"),
+        ("historicalCompletionReceipt", "historicalCompletionReceipt"),
+        (
+            "historicalCompletionResultTag",
+            "historicalCompletionResultTag",
+        ),
+        ("historicalInventoryReceipts", "historicalInventoryReceipts"),
+        ("historicalAuditHead", "historicalAuditHead"),
+        ("proofReason", "proofReason"),
+    ] {
+        if field(&payload, payload_field)? != field(target, target_field)? {
+            return Err(failure("historical reconciliation target projection drift"));
+        }
+    }
+    for name in ["planId", "campaignId", "pvcUid", "volumeHandle"] {
+        if field(&payload, name)? != field(&current_plan.value, name)? {
+            return Err(failure(
+                "historical reconciliation current plan scope drift",
+            ));
+        }
+    }
+    for name in [
+        "volumeGeneration",
+        "volumeEnrollmentHeadDigest",
+        "newReceiverEnrollmentDigest",
+        "newProcessActivationDigest",
+    ] {
+        if field(&payload, name)? != field(&current_plan.value, name)? {
+            return Err(failure(
+                "historical reconciliation current authority cut drift",
+            ));
+        }
+    }
+    if text(&payload, "repairId")? != current_repair_id {
+        return Err(failure("historical reconciliation repair ID drift"));
+    }
+    if text(&payload, "currentAuthorityHeadDigest")?
+        != text(
+            field(&current_plan.value, "preRecoveryAuthorityHead")?,
+            "headDigest",
+        )?
+        || field(&payload, "historicalAuditHead")?
+            != field(&current_plan.value, "preRecoveryAuditHead")?
+        || field(&payload, "reconciliationDisposition")?
+            != field(operation, "intendedLegalDisposition")?
+    {
+        return Err(failure("historical reconciliation head/disposition drift"));
+    }
+    let historical_plan_receipt = field(&payload, "historicalRecoveryPlanReceipt")?;
+    let historical_plan_frame = frame_for_receipt(journals, historical_plan_receipt)
+        .ok_or_else(|| failure("historical recovery plan receipt is absent"))?;
+    if historical_plan_frame.schema != V3Schema::RecoveryPlan {
+        return Err(failure("historical plan locator is not a recovery plan"));
+    }
+    let historical_element = field(&historical_plan_frame.value, "orderedIntents")?
+        .as_array()
+        .and_then(|elements| {
+            elements.iter().find(|element| {
+                element.get("repairId").and_then(Value::as_str)
+                    == payload.get("historicalRepairId").and_then(Value::as_str)
+            })
+        })
+        .ok_or_else(|| failure("historical repair is absent from its indexed plan"))?;
+    let historical_disposition = field(historical_element, "intendedLegalDisposition")?;
+    let disposition_digest = domain_digest_u64(
+        "cortexkit-chaos-historical-intended-disposition/v1",
+        historical_disposition,
+    )?;
+    if field(&payload, "historicalIntendedDisposition")? != historical_disposition
+        || text(&payload, "historicalIntendedDispositionSha256")? != disposition_digest
+        || field(&payload, "historicalArtifactReceipt")? != phase_locator(target)?
+    {
+        return Err(failure(
+            "historical disposition/locator reconstruction drift",
+        ));
+    }
+    if let Some(effect) = field(&payload, "historicalEffect")?.as_object()
+        && effect
+            .get("resultingDispositionSha256")
+            .and_then(Value::as_str)
+            != Some(&disposition_digest)
+    {
+        return Err(failure("historical effect disposition digest drift"));
+    }
+    let historical_intent = field(&payload, "historicalIntentReceipt")?
+        .as_object()
+        .and_then(|_| {
+            frame_for_receipt(journals, field(&payload, "historicalIntentReceipt").ok()?)
+        });
+    if let Some(intent) = historical_intent
+        && (intent.schema != V3Schema::RepairIntent
+            || intent.value.get("planId") != payload.get("historicalPlanId")
+            || intent.value.get("repairId") != payload.get("historicalRepairId"))
+    {
+        return Err(failure("historical intent locator drift"));
+    }
+    verify_historical_noop_completion_proof(&payload, journals)?;
+    if field(&payload, "historicalCompletionResultTag")?.as_str() != Some("NoOp")
+        && !field(&payload, "replayEvidence")?.is_null()
+    {
+        verify_historical_replay_evidence(
+            &payload,
+            historical_intent,
+            &current_plan.value,
+            journals,
+            directories,
+        )?;
+    } else if !field(&payload, "proofReason")?.is_null()
+        && field(&payload, "proofReason")? != field(target, "proofReason")?
+    {
+        return Err(failure("historical approved proof reason drift"));
+    }
+    verify_recursive_historical_locator_order(
+        text(&payload, "historicalKind")?,
+        historical_element,
+        field(&payload, "historicalArtifactReceipt")?,
+    )?;
+    Ok(())
+}
+
+fn verify_only_recovery_effect(
+    operation: &Value,
+    journals: &StoreJournals,
+    directories: &FixedDirectoryCapabilities,
+    lifecycle: &ReplayedLifecycle,
+    roots: &VerifiedHostBootstrapRoots,
+) -> Result<(), WireError> {
+    let target = field(operation, "targetIdentity")?;
+    match text(operation, "kind")? {
+        "RetainUnreferencedT0" => {
+            let entry = field(target, "bundleEntry")?;
+            let (role, name, file_role) = entry_parts(entry)?;
+            let observed = observed_entry(directory_for_role(directories, role)?, name, file_role)?;
+            let content = field(field(entry, "fileIdentity")?, "contentIdentity")?;
+            let bundle_bytes = field(target, "bundleBytes")?;
+            if observed != *entry
+                || text(content, "contentSha256")? != text(bundle_bytes, "sha256")?
+                || text(content, "byteLength")? != text(bundle_bytes, "byteLength")?
+            {
+                return Err(failure("unreferenced T0 verify-only identity drift"));
+            }
+        }
+        "ReconcileIngressBody" => {
+            let entry = field(field(target, "contentDestination")?, "entry")?;
+            let (role, name, file_role) = entry_parts(entry)?;
+            if observed_entry(directory_for_role(directories, role)?, name, file_role)? != *entry
+                || entry.pointer("/fileIdentity/contentIdentity")
+                    != Some(field(target, "expectedBodyIdentity")?)
+            {
+                return Err(failure("ingress body verify-only identity drift"));
+            }
+            verify_reference_receipts(field(target, "auditReferenceReceipts")?, journals)?;
+            verify_reference_receipts(field(target, "episodeReferenceReceipts")?, journals)?;
+        }
+        "ReconcileIngressAuditReference" => {
+            let entry = field(target, "bodyEntry")?;
+            let (role, name, file_role) = entry_parts(entry)?;
+            if observed_entry(directory_for_role(directories, role)?, name, file_role)? != *entry
+                || entry.pointer("/fileIdentity/contentIdentity")
+                    != Some(field(target, "bodyIdentity")?)
+                || text(target, "missingDirection")? != "None"
+                || !field(target, "reconstructedReferenceAppend")?.is_null()
+            {
+                return Err(failure("ingress reference verify-only identity drift"));
+            }
+            verify_reference_receipts(field(target, "auditReferenceReceipts")?, journals)?;
+            verify_reference_receipts(field(target, "episodeReferenceReceipts")?, journals)?;
+        }
+        "ReconcileRejectedNonceBurn" => verify_nonce_evidence(
+            target,
+            journals,
+            NonceEvidenceProjection {
+                schema: V3Schema::CommandRejected,
+                request_target_field: "authenticatedRequestBytes",
+                request_payload_field: "acceptControlCommandRequestBytesBase64",
+                result_target_field: "rejectionResultBytes",
+                result_payload_field: "rejectionResultBytesBase64",
+            },
+        )?,
+        "ReconcileAbandonedNonceReservation" => verify_nonce_evidence(
+            target,
+            journals,
+            NonceEvidenceProjection {
+                schema: V3Schema::CommandPreparationAbandoned,
+                request_target_field: "authenticatedRequestBytes",
+                request_payload_field: "acceptControlCommandRequestBytesBase64",
+                result_target_field: "abandonmentResultBytes",
+                result_payload_field: "abandonmentResultBytesBase64",
+            },
+        )?,
+        "ReconcileAuthorityPrerequisite" => {
+            let expected = field(target, "authorityPriorReceipt")?;
+            let frame = frame_for_receipt(journals, expected)
+                .ok_or_else(|| failure("authority prerequisite receipt is absent from replay"))?;
+            if frame.receipt.journal_id() != AUTHORITY_JOURNAL_ID {
+                return Err(failure(
+                    "authority prerequisite receipt is not an authority record",
+                ));
+            }
+            verify_journal_head_binding(
+                field(target, "authorityPriorHead")?,
+                AUTHORITY_JOURNAL_ID,
+                Some(&frame.receipt),
+            )?;
+            verify_prerequisite_evidence(
+                field(target, "prerequisite")?,
+                expected,
+                journals,
+                lifecycle,
+                roots,
+            )?;
+        }
+        _ => {
+            return Err(failure(
+                "verify-only recovery kind is outside the exact roster",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn verify_filesystem_completion(
+    result: &Value,
+    effect: &PerformedFilesystemEffect,
+) -> Result<(), WireError> {
+    let receipt = field(result, "resultingReceipt")?;
+    if text(receipt, "tag")? != "FilesystemAppliedEffectReceipt"
+        || field(receipt, "preEntries")? != &Value::Array(effect.pre_entries.clone())
+        || field(receipt, "postEntries")? != &Value::Array(effect.post_entries.clone())
+    {
+        return Err(failure(
+            "filesystem completion entries differ from live effect",
+        ));
+    }
+    let vector = field(result, "requiredFsyncReceiptVector")?;
+    let items = field(vector, "items")?
+        .as_array()
+        .ok_or_else(|| failure("filesystem completion fsync vector must be an array"))?;
+    if items != &effect.required_fsync_receipts
+        || items.len() != effect.required_fsync_plan.len()
+        || canonical_decimal(text(vector, "itemCount")?, "fsync itemCount")? != items.len() as u64
+        || text(vector, "vectorSha256")?
+            != domain_digest(
+                "cortexkit-chaos-aimock-required-fsync-vector/v1",
+                field(vector, "items")?,
+            )?
+    {
+        return Err(failure(
+            "filesystem completion fsync receipts differ from native effects",
+        ));
+    }
+    for (index, (item, requirement)) in items.iter().zip(&effect.required_fsync_plan).enumerate() {
+        if text(item, "nativeOperationId")? != effect.operation_id
+            || text(item, "processActivationDigest")? != effect.process_activation_digest
+            || canonical_decimal(text(item, "operationSequence")?, "operationSequence")?
+                != (index + 1) as u64
+            || text(item, "tag")? != text(requirement, "receiptTag")?
+            || text(item, "directoryRole")? != text(requirement, "directoryRole")?
+            || text(item, "entryName")? != text(requirement, "entryName")?
+            || field(item, "success")? != &Value::Bool(true)
+        {
+            return Err(failure("filesystem completion fsync receipt drift"));
+        }
+    }
+    if field(receipt, "requiredFsyncReceiptVectorSha256")? != field(vector, "vectorSha256")? {
+        return Err(failure(
+            "filesystem effect does not bind its exact fsync vector",
+        ));
+    }
+    let quarantine = effect.mutation == "QuarantineNoReplace";
+    let supplied_quarantine = field(receipt, "quarantineProof")?;
+    if quarantine {
+        let source = effect
+            .pre_entries
+            .iter()
+            .find(|entry| !entry["fileIdentity"].is_null())
+            .ok_or_else(|| failure("quarantine effect lacks its source entry"))?;
+        let destination = effect
+            .post_entries
+            .iter()
+            .find(|entry| {
+                entry
+                    .pointer("/fileIdentity/fileRole")
+                    .and_then(Value::as_str)
+                    == Some("QuarantineArtifact")
+            })
+            .ok_or_else(|| failure("quarantine effect lacks its destination entry"))?;
+        let sequences = items
+            .iter()
+            .map(|item| field(item, "operationSequence").cloned())
+            .collect::<Result<Vec<_>, WireError>>()?;
+        let expected = json!({
+            "schemaVersion": "chaos.aimock-recovery-nested/v1",
+            "tag": "QuarantineProof",
+            "sourceEntry": source,
+            "quarantineEntry": destination,
+            "contentIdentity": field(field(source, "fileIdentity")?, "contentIdentity")?,
+            "fsyncOperationSequences": sequences,
+        });
+        if supplied_quarantine != &expected {
+            return Err(failure("filesystem quarantine proof drift"));
+        }
+    } else if !supplied_quarantine.is_null() {
+        return Err(failure("non-quarantine effect carries quarantine proof"));
+    }
+    let effect_without_digest = json!({
+        "schemaVersion": "chaos.aimock-recovery-nested/v1",
+        "tag": "FilesystemAppliedEffectReceipt",
+        "preEntries": effect.pre_entries,
+        "postEntries": effect.post_entries,
+        "quarantineProof": supplied_quarantine,
+        "requiredFsyncReceiptVectorSha256": text(vector, "vectorSha256")?,
+    });
+    if text(receipt, "effectSha256")?
+        != domain_digest(
+            "cortexkit-chaos-aimock-filesystem-effect/v1",
+            &effect_without_digest,
+        )?
+    {
+        return Err(failure("filesystem effect digest drift"));
+    }
+    Ok(())
+}
+
+fn verify_source_prefix_heads(value: &Value, journals: &StoreJournals) -> Result<(), WireError> {
+    for (field_name, journal_id, nullable) in [
+        ("authority", AUTHORITY_JOURNAL_ID, false),
+        ("episodes", EPISODE_JOURNAL_ID, true),
+        ("commands", COMMAND_JOURNAL_ID, true),
+        ("audit", AUDIT_JOURNAL_ID, false),
+    ] {
+        let observed = journals.replay(journal_id)?.latest_receipt();
+        let supplied = field(value, field_name)?;
+        match observed {
+            Some(receipt) if supplied == &receipt.to_embedded_value() => {}
+            None if nullable && supplied.is_null() => {}
+            _ => return Err(failure("inventory source journal prefix head drift")),
         }
     }
     Ok(())
@@ -1859,6 +4433,177 @@ fn verified_bound_artifact_bytes(
     Ok(bytes)
 }
 
+fn verify_prerequisite_evidence(
+    prerequisite: &Value,
+    selected_receipt: &Value,
+    journals: &StoreJournals,
+    lifecycle: &ReplayedLifecycle,
+    roots: &VerifiedHostBootstrapRoots,
+) -> Result<(), WireError> {
+    if canonical_decimal(
+        text(prerequisite, "volumeGeneration")?,
+        "prerequisite volumeGeneration",
+    )? != roots.volume_generation
+        || text(prerequisite, "volumeEnrollmentHeadDigest")? != roots.volume_enrollment_head_digest
+    {
+        return Err(failure("authority prerequisite volume cut drift"));
+    }
+    let frame = frame_for_receipt(journals, selected_receipt)
+        .ok_or_else(|| failure("authority prerequisite receipt is absent from replay"))?;
+    let encoded = authority_encoded_payload(frame)?;
+    let (receipt_value, exact_bytes, expected_kind) = match text(prerequisite, "tag")? {
+        "SignedVolumeHeadAcknowledgement" => (
+            field(prerequisite, "authorityReceipt")?,
+            canonical_bytes(field(prerequisite, "signedVolumeHeadBytes")?)?,
+            "VolumeEnrollmentHeadAcknowledged",
+        ),
+        "NoPriorEnrollmentProof" => (
+            field(prerequisite, "authorityReceipt")?,
+            canonical_bytes(field(prerequisite, "exactProofBytes")?)?,
+            "NoPriorEnrollment",
+        ),
+        "ReceiverSuperseded" => (
+            field(prerequisite, "authorityReceipt")?,
+            canonical_bytes(field(prerequisite, "supersessionBytes")?)?,
+            "ReceiverSuperseded",
+        ),
+        "OldActivationRevocation" => {
+            let artifact = field(prerequisite, "revocation")?;
+            (
+                field(artifact, "storeReceipt")?,
+                verified_bound_artifact_bytes(
+                    artifact,
+                    "ActivationRevocation",
+                    V3Schema::Revocation,
+                )?,
+                "Revocation",
+            )
+        }
+        "OldSidecarDeath" | "OldBunDeath" | "ReceiverLockRelease" => {
+            let component = field(prerequisite, "component")?;
+            (
+                field(component, "supersessionReceipt")?,
+                canonical_bytes(field(component, "supersessionBytes")?)?,
+                "ReceiverSuperseded",
+            )
+        }
+        "NewReceiverEnrollment" => {
+            let artifact = field(prerequisite, "enrollment")?;
+            (
+                field(artifact, "storeReceipt")?,
+                verified_bound_artifact_bytes(
+                    artifact,
+                    "ReceiverEnrollment",
+                    V3Schema::ReceiverEnrollment,
+                )?,
+                "ReceiverEnrollment",
+            )
+        }
+        "NewProcessActivation" => {
+            let artifact = field(prerequisite, "activation")?;
+            (
+                field(artifact, "storeReceipt")?,
+                verified_bound_artifact_bytes(
+                    artifact,
+                    "ProcessActivation",
+                    V3Schema::ProcessActivation,
+                )?,
+                "ProcessActivation",
+            )
+        }
+        "CurrentFreshnessHead" => {
+            let artifact = field(prerequisite, "freshness")?;
+            (
+                field(artifact, "storeReceipt")?,
+                verified_bound_artifact_bytes(artifact, "FreshnessHead", V3Schema::FreshnessHead)?,
+                "FreshnessHead",
+            )
+        }
+        "CurrentAdmissionHead" => {
+            let acknowledgement = field(prerequisite, "authorityAcknowledgementReceipt")?;
+            let acknowledgement_kind = text(prerequisite, "acknowledgementRecordKind")?;
+            let current_receipt = match acknowledgement_kind {
+                "ProcessActivation" => lifecycle.activation.as_ref().map(|value| &value.1),
+                "FreshnessHead" => lifecycle.freshness.as_ref().map(|value| &value.1),
+                _ => None,
+            };
+            if acknowledgement != selected_receipt
+                || text(&frame.value, "recordKind")? != acknowledgement_kind
+                || !current_receipt
+                    .is_some_and(|receipt| selected_receipt == &receipt.to_embedded_value())
+            {
+                return Err(failure("current admission acknowledgement receipt drift"));
+            }
+            let envelope = parse_v3_artifact_for_parity(&encoded, V3Schema::SingleSignerEnvelope)?;
+            let inner = decode(&envelope, "payloadBase64", MAX_LIFECYCLE_BYTES)?;
+            let schema = V3Schema::from_version(text(&envelope, "innerPayloadSchemaVersion")?)
+                .ok_or_else(|| failure("admission acknowledgement schema is unknown"))?;
+            let inner = parse_v3_artifact_for_parity(&inner, schema)?;
+            if field(&inner, "eadAdmission")? != field(prerequisite, "admission")? {
+                return Err(failure(
+                    "current admission binding differs from authority replay",
+                ));
+            }
+            return Ok(());
+        }
+        "CurrentVolumeEnrollment" => (
+            field(prerequisite, "authorityAcknowledgementReceipt")?,
+            canonical_bytes(field(prerequisite, "signedVolumeHeadBytes")?)?,
+            "VolumeEnrollmentHeadAcknowledged",
+        ),
+        _ => return Err(failure("unknown authority prerequisite evidence tag")),
+    };
+    let repeated_digest_field = match text(prerequisite, "tag")? {
+        "SignedVolumeHeadAcknowledgement" | "CurrentVolumeEnrollment" => {
+            Some("signedVolumeHeadSha256")
+        }
+        "NoPriorEnrollmentProof" => Some("proofSha256"),
+        "ReceiverSuperseded" => Some("supersessionSha256"),
+        _ => None,
+    };
+    if repeated_digest_field.is_some_and(|name| {
+        prerequisite.get(name).and_then(Value::as_str) != Some(digest(&exact_bytes).as_str())
+    }) {
+        return Err(failure("authority prerequisite repeated digest drift"));
+    }
+    if receipt_value != selected_receipt
+        || encoded != exact_bytes
+        || text(&frame.value, "recordKind")? != expected_kind
+    {
+        return Err(failure(
+            "authority prerequisite exact bytes/receipt/record kind drift",
+        ));
+    }
+    match text(prerequisite, "tag")? {
+        "NewReceiverEnrollment"
+            if !lifecycle
+                .enrollment
+                .as_ref()
+                .is_some_and(|value| selected_receipt == &value.1.to_embedded_value()) =>
+        {
+            return Err(failure("prerequisite enrollment is not current"));
+        }
+        "NewProcessActivation"
+            if !lifecycle
+                .activation
+                .as_ref()
+                .is_some_and(|value| selected_receipt == &value.1.to_embedded_value()) =>
+        {
+            return Err(failure("prerequisite activation is not current"));
+        }
+        "CurrentFreshnessHead"
+            if !lifecycle
+                .freshness
+                .as_ref()
+                .is_some_and(|value| selected_receipt == &value.1.to_embedded_value()) =>
+        {
+            return Err(failure("prerequisite freshness is not current"));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 struct EnrollmentPublicMaterial<'a> {
     key_id: &'a str,
     spki_sha256: &'a str,
@@ -2220,6 +4965,387 @@ mod tests {
         let mut value = sample_schema(root, root, seed);
         fix_sample(&mut value);
         value
+    }
+
+    fn sample_definition(schema: V3Schema, definition: &str, seed: &str) -> Value {
+        let root = &test_catalog()["schemas"][schema.version()]["schema"];
+        let mut value = sample_schema(&root["$defs"][definition], root, seed);
+        fix_sample(&mut value);
+        value
+    }
+
+    fn canonical_bytes_value(bytes: &[u8]) -> Value {
+        json!({
+            "schemaVersion": "chaos.aimock-recovery-nested/v1",
+            "tag": "CanonicalBytes",
+            "bytesBase64": BASE64.encode(bytes),
+            "byteLength": bytes.len().to_string(),
+            "sha256": digest(bytes),
+        })
+    }
+
+    fn content_destination(
+        directory_role: &str,
+        entry: Value,
+        file_role: &str,
+        content_identity: Value,
+    ) -> Value {
+        json!({
+            "schemaVersion": "chaos.aimock-recovery-nested/v1",
+            "tag": "ContentDestinationIdentity",
+            "directoryRole": directory_role,
+            "entry": entry,
+            "intendedFileRole": file_role,
+            "contentIdentity": content_identity,
+        })
+    }
+
+    fn fsync_requirement(
+        sequence: u64,
+        receipt_tag: &str,
+        directory_role: &str,
+        entry_name: &str,
+        file_role: Option<&str>,
+    ) -> Value {
+        json!({
+            "schemaVersion": "chaos.aimock-recovery-nested/v1",
+            "tag": "FsyncRequirement",
+            "operationSequence": sequence.to_string(),
+            "receiptTag": receipt_tag,
+            "directoryRole": directory_role,
+            "fileRole": file_role,
+            "entryName": entry_name,
+        })
+    }
+
+    fn filesystem_operation(
+        tag: &str,
+        kind: &str,
+        target: &Value,
+        disposition: &Value,
+        required_fsync_plan: Vec<Value>,
+    ) -> Value {
+        json!({
+            "schemaVersion": "chaos.aimock-recovery-nested/v1",
+            "tag": tag,
+            "kind": kind,
+            "targetIdentity": target,
+            "intendedLegalDisposition": disposition,
+            "effectClass": "FilesystemMutation",
+            "requiredFsyncPlan": required_fsync_plan,
+        })
+    }
+
+    fn plan_element(repair_id: &str, kind: &str, target: &Value, disposition: &Value) -> Value {
+        json!({
+            "schemaVersion": "chaos.aimock-recovery-nested/v1",
+            "tag": "RecoveryPlanElement",
+            "repairId": repair_id,
+            "kind": kind,
+            "targetIdentity": target,
+            "expectedPriorReceipt": null,
+            "plannedDependency": null,
+            "expectedHead": null,
+            "observedTargetBytesSha256": null,
+            "intendedLegalDisposition": disposition,
+        })
+    }
+
+    fn intent_bytes(
+        plan_id: &str,
+        plan_receipt: &StoreAppendReceipt,
+        element: &Value,
+        operation: Value,
+    ) -> Vec<u8> {
+        canonical(&json!({
+            "schemaVersion": V3Schema::RepairIntent.version(),
+            "planId": plan_id,
+            "recoveryPlanReceipt": plan_receipt.to_embedded_value(),
+            "repairId": element["repairId"],
+            "kind": element["kind"],
+            "targetIdentity": element["targetIdentity"],
+            "expectedPriorReceipt": element["expectedPriorReceipt"],
+            "plannedDependency": element["plannedDependency"],
+            "resolvedDependency": null,
+            "expectedHead": element["expectedHead"],
+            "observedTargetBytesSha256": element["observedTargetBytesSha256"],
+            "intendedLegalDisposition": element["intendedLegalDisposition"],
+            "operationParameters": operation,
+        }))
+    }
+
+    fn filesystem_completion_bytes(
+        plan_id: &str,
+        plan_receipt: &StoreAppendReceipt,
+        element: &Value,
+        performed: &PerformedRepair,
+    ) -> Vec<u8> {
+        let Some(PerformedEffect::Filesystem(effect)) = performed.effect.as_ref() else {
+            panic!("expected a filesystem effect")
+        };
+        let items = Value::Array(effect.required_fsync_receipts.clone());
+        let vector_sha =
+            domain_digest("cortexkit-chaos-aimock-required-fsync-vector/v1", &items).unwrap();
+        let effect_without_digest = json!({
+            "schemaVersion": "chaos.aimock-recovery-nested/v1",
+            "tag": "FilesystemAppliedEffectReceipt",
+            "preEntries": effect.pre_entries,
+            "postEntries": effect.post_entries,
+            "quarantineProof": if effect.mutation == "QuarantineNoReplace" {
+                let source = effect.pre_entries.iter().find(|entry| !entry["fileIdentity"].is_null()).unwrap();
+                let destination = effect.post_entries.iter().find(|entry| {
+                    entry.pointer("/fileIdentity/fileRole").and_then(Value::as_str)
+                        == Some("QuarantineArtifact")
+                }).unwrap();
+                let sequences = effect.required_fsync_receipts.iter()
+                    .map(|receipt| receipt["operationSequence"].clone())
+                    .collect::<Vec<_>>();
+                json!({
+                    "schemaVersion": "chaos.aimock-recovery-nested/v1",
+                    "tag": "QuarantineProof",
+                    "sourceEntry": source,
+                    "quarantineEntry": destination,
+                    "contentIdentity": source["fileIdentity"]["contentIdentity"],
+                    "fsyncOperationSequences": sequences,
+                })
+            } else {
+                Value::Null
+            },
+            "requiredFsyncReceiptVectorSha256": vector_sha,
+        });
+        let mut resulting_receipt = effect_without_digest.clone();
+        resulting_receipt["effectSha256"] = Value::String(
+            domain_digest(
+                "cortexkit-chaos-aimock-filesystem-effect/v1",
+                &effect_without_digest,
+            )
+            .unwrap(),
+        );
+        canonical(&json!({
+            "schemaVersion": V3Schema::RepairCompletion.version(),
+            "planId": plan_id,
+            "recoveryPlanReceipt": plan_receipt.to_embedded_value(),
+            "repairId": element["repairId"],
+            "repairIntentReceipt": performed.intent_receipt.to_embedded_value(),
+            "result": {
+                "schemaVersion": "chaos.aimock-recovery-nested/v1",
+                "tag": "Applied",
+                "resultingReceipt": resulting_receipt,
+                "resultingDisposition": element["intendedLegalDisposition"],
+                "requiredFsyncReceiptVector": {
+                    "schemaVersion": "chaos.aimock-recovery-nested/v1",
+                    "tag": "RequiredFsyncReceiptVector",
+                    "items": items,
+                    "itemCount": effect.required_fsync_receipts.len().to_string(),
+                    "vectorSha256": vector_sha,
+                },
+            },
+        }))
+    }
+
+    fn orphan_publication_case(
+        directories: &FixedDirectoryCapabilities,
+        temporary_name: &str,
+        destination_name: &str,
+        bytes: &[u8],
+    ) -> (Value, Value, Value) {
+        let source = observed_entry(
+            &directories.command_bundles,
+            temporary_name,
+            "CommandBundleTemporary",
+        )
+        .unwrap();
+        let destination = observed_entry(
+            &directories.command_bundles,
+            destination_name,
+            "ImmutableCommandBundleT0",
+        )
+        .unwrap();
+        let content = source["fileIdentity"]["contentIdentity"].clone();
+        let mut target = sample_definition(
+            V3Schema::RecoveryPlan,
+            "OrphanTemporaryTarget",
+            "orphan-publication",
+        );
+        target["sourceDirectory"] = source["directoryIdentity"].clone();
+        target["validation"]["tempNonce"] = Value::String(
+            temporary_name
+                .strip_prefix(".cortexkit-tmp-")
+                .unwrap()
+                .to_owned(),
+        );
+        target["validation"]["temporaryEntry"] = source;
+        target["validation"]["bundleBytes"] = canonical_bytes_value(bytes);
+        target["validation"]["contentIdentity"] = content.clone();
+        target["validation"]["commandBundleSha256"] =
+            Value::String(text(&content, "contentSha256").unwrap().to_owned());
+        target["publicationDestination"] = content_destination(
+            "CommandBundleDirectory",
+            destination,
+            "ImmutableCommandBundleT0",
+            content,
+        );
+        target["quarantineDestination"] = Value::Null;
+        let disposition = json!({
+            "schemaVersion": "chaos.aimock-recovery-nested/v1",
+            "tag": "PublishExactTemporaryContent",
+            "kind": "ReconcileOrphanTemporary",
+        });
+        let operation = filesystem_operation(
+            "ReconcileOrphanTemporaryOperation",
+            "ReconcileOrphanTemporary",
+            &target,
+            &disposition,
+            vec![
+                fsync_requirement(
+                    1,
+                    "FileFsyncReceipt",
+                    "CommandBundleDirectory",
+                    destination_name,
+                    Some("ImmutableCommandBundleT0"),
+                ),
+                fsync_requirement(
+                    2,
+                    "DirectoryFsyncReceipt",
+                    "CommandBundleDirectory",
+                    destination_name,
+                    None,
+                ),
+            ],
+        );
+        (target, disposition, operation)
+    }
+
+    fn ingress_quarantine_case(
+        directories: &FixedDirectoryCapabilities,
+        source_name: &str,
+        destination_name: &str,
+    ) -> (Value, Value, Value) {
+        let source = observed_entry(
+            &directories.ingress_bodies,
+            source_name,
+            "ImmutableIngressBody",
+        )
+        .unwrap();
+        let destination = observed_entry(
+            &directories.quarantine,
+            destination_name,
+            "QuarantineArtifact",
+        )
+        .unwrap();
+        let content = source["fileIdentity"]["contentIdentity"].clone();
+        let mut target = sample_definition(
+            V3Schema::RecoveryPlan,
+            "IngressBodyTarget",
+            "ingress-quarantine",
+        );
+        target["contentDestination"] = content_destination(
+            "IngressBodyDirectory",
+            source,
+            "ImmutableIngressBody",
+            content.clone(),
+        );
+        target["expectedBodyIdentity"] = content.clone();
+        target["auditReferenceReceipts"]["items"] = Value::Array(Vec::new());
+        target["episodeReferenceReceipts"]["items"] = Value::Array(Vec::new());
+        target["quarantineDestination"] = content_destination(
+            "QuarantineDirectory",
+            destination,
+            "QuarantineArtifact",
+            content,
+        );
+        let disposition = json!({
+            "schemaVersion": "chaos.aimock-recovery-nested/v1",
+            "tag": "ContradictoryIngressBodyQuarantined",
+            "kind": "ReconcileIngressBody",
+        });
+        let operation = filesystem_operation(
+            "ReconcileIngressBodyOperation",
+            "ReconcileIngressBody",
+            &target,
+            &disposition,
+            vec![
+                fsync_requirement(
+                    1,
+                    "FileFsyncReceipt",
+                    "QuarantineDirectory",
+                    destination_name,
+                    Some("QuarantineArtifact"),
+                ),
+                fsync_requirement(
+                    2,
+                    "DirectoryFsyncReceipt",
+                    "IngressBodyDirectory",
+                    source_name,
+                    None,
+                ),
+                fsync_requirement(
+                    3,
+                    "DirectoryFsyncReceipt",
+                    "QuarantineDirectory",
+                    destination_name,
+                    None,
+                ),
+            ],
+        );
+        (target, disposition, operation)
+    }
+
+    fn append_inventories(
+        execution: &mut RecoveryExecution,
+        journals: &mut StoreJournals,
+        directories: &FixedDirectoryCapabilities,
+        immutable_bundle: Option<Value>,
+    ) {
+        for category in [
+            "ImmutableBundles",
+            "IngressBodies",
+            "HandlerClosures",
+            "EpisodeBoundaries",
+        ] {
+            let items = if category == "ImmutableBundles" {
+                immutable_bundle.iter().cloned().collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            let total_byte_length = items
+                .iter()
+                .map(|item| {
+                    item.pointer("/bundleContentIdentity/byteLength")
+                        .and_then(Value::as_str)
+                        .unwrap()
+                        .parse::<u64>()
+                        .unwrap()
+                })
+                .sum::<u64>();
+            let items = Value::Array(items);
+            let inventory = json!({
+                "schemaVersion": V3Schema::RecoveryInventory.version(),
+                "planId": execution.plan.value["planId"],
+                "recoveryPlanReceipt": execution.plan_receipt.to_embedded_value(),
+                "category": category,
+                "items": items,
+                "itemCount": items.as_array().unwrap().len().to_string(),
+                "totalByteLength": total_byte_length.to_string(),
+                "itemVectorDigest": domain_digest(
+                    "cortexkit-chaos-aimock-recovery-inventory-items/v1",
+                    &items,
+                ).unwrap(),
+                "sourceJournalPrefixHeads": {
+                    "schemaVersion": "chaos.aimock-recovery-nested/v1",
+                    "tag": "SourceJournalPrefixHeads",
+                    "authority": journals.replay(AUTHORITY_JOURNAL_ID).unwrap()
+                        .latest_receipt().unwrap().to_embedded_value(),
+                    "episodes": null,
+                    "commands": null,
+                    "audit": journals.replay(AUDIT_JOURNAL_ID).unwrap()
+                        .latest_receipt().unwrap().to_embedded_value(),
+                },
+            });
+            execution
+                .append_inventory(&canonical(&inventory), journals, directories)
+                .unwrap();
+        }
     }
 
     fn test_signing_key(byte: u8) -> SigningKey {
@@ -3037,6 +6163,371 @@ mod tests {
                 "expected {expected:?}, got {error}"
             ),
         }
+    }
+
+    #[test]
+    fn filesystem_publication_is_observed_on_disk_with_exact_fsync_descriptors() {
+        let (_cleanup, root, owner) = prepared_store("filesystem-publication");
+        let directory = VerifiedStoreDirectory::open(&root).unwrap();
+        let directories = FixedDirectoryCapabilities::open(&directory, owner).unwrap();
+        let bytes = b"exact command bundle";
+        let temporary_name = format!(".cortexkit-tmp-{}", "a".repeat(64));
+        let destination_name = format!("{}.json", digest(bytes));
+        let temporary_path = root
+            .join(COMMAND_BUNDLES_ENTRY)
+            .join(COMMAND_BUNDLE_SHA256_ENTRY)
+            .join(&temporary_name);
+        let destination_path = temporary_path.with_file_name(&destination_name);
+        std::fs::write(&temporary_path, bytes).unwrap();
+        std::fs::set_permissions(&temporary_path, Permissions::from_mode(0o640)).unwrap();
+        let (_, _, operation) =
+            orphan_publication_case(&directories, &temporary_name, &destination_name, bytes);
+
+        let effect =
+            execute_filesystem_effect(&operation, &directories, &"b".repeat(64), &"c".repeat(64))
+                .unwrap();
+
+        assert!(!temporary_path.exists());
+        assert_eq!(std::fs::read(&destination_path).unwrap(), bytes);
+        let metadata = std::fs::metadata(&destination_path).unwrap();
+        assert_eq!(metadata.mode() & 0o7777, 0o640);
+        assert_eq!(metadata.nlink(), 1);
+        assert_eq!(effect.required_fsync_receipts.len(), 2);
+        let file_receipt = &effect.required_fsync_receipts[0];
+        assert_eq!(file_receipt["directoryRole"], "CommandBundleDirectory");
+        assert_eq!(file_receipt["entryName"], destination_name);
+        assert_eq!(
+            file_receipt["preMetadata"]["device"],
+            metadata.dev().to_string()
+        );
+        assert_eq!(
+            file_receipt["preMetadata"]["inode"],
+            metadata.ino().to_string()
+        );
+        let directory_receipt = &effect.required_fsync_receipts[1];
+        let directory_metadata = directories.command_bundles.descriptor.metadata().unwrap();
+        assert_eq!(
+            directory_receipt["postDirectoryIdentity"]["device"],
+            directory_metadata.dev().to_string()
+        );
+        assert_eq!(
+            directory_receipt["postDirectoryIdentity"]["inode"],
+            directory_metadata.ino().to_string()
+        );
+        for receipt in &effect.required_fsync_receipts {
+            assert_eq!(receipt["nativeOperationId"], effect.operation_id);
+            let evidence = decode(&receipt["nativeEvidence"], "bytesBase64", 64 * 1024).unwrap();
+            let evidence: Value = serde_json::from_slice(&evidence).unwrap();
+            assert_eq!(evidence["nativeOperationId"], effect.operation_id);
+            assert_eq!(evidence["syscall"], "fsync");
+        }
+    }
+
+    #[test]
+    fn no_replace_link_refuses_without_changing_existing_destination() {
+        let (_cleanup, root, owner) = prepared_store("no-replace-link");
+        let directory = VerifiedStoreDirectory::open(&root).unwrap();
+        let directories = FixedDirectoryCapabilities::open(&directory, owner).unwrap();
+        let parent = root
+            .join(COMMAND_BUNDLES_ENTRY)
+            .join(COMMAND_BUNDLE_SHA256_ENTRY);
+        let source_name = "source";
+        let destination_name = "destination";
+        let source_path = parent.join(source_name);
+        let destination_path = parent.join(destination_name);
+        std::fs::write(&source_path, b"new bytes").unwrap();
+        std::fs::write(&destination_path, b"preserved bytes").unwrap();
+        let before = std::fs::metadata(&destination_path).unwrap();
+
+        assert_error_contains(
+            no_replace_link(
+                &directories.command_bundles,
+                source_name,
+                &directories.command_bundles,
+                destination_name,
+            ),
+            "destination already exists",
+        );
+
+        assert_eq!(
+            std::fs::read(&destination_path).unwrap(),
+            b"preserved bytes"
+        );
+        let after = std::fs::metadata(&destination_path).unwrap();
+        assert_eq!(
+            (before.dev(), before.ino(), before.len()),
+            (after.dev(), after.ino(), after.len())
+        );
+        assert_eq!(std::fs::read(&source_path).unwrap(), b"new bytes");
+    }
+
+    #[test]
+    fn filesystem_effect_refuses_a_missing_required_fsync_before_mutation() {
+        let (_cleanup, root, owner) = prepared_store("missing-fsync");
+        let directory = VerifiedStoreDirectory::open(&root).unwrap();
+        let directories = FixedDirectoryCapabilities::open(&directory, owner).unwrap();
+        let bytes = b"fsync plan must be complete";
+        let temporary_name = format!(".cortexkit-tmp-{}", "d".repeat(64));
+        let destination_name = format!("{}.json", digest(bytes));
+        let temporary_path = root
+            .join(COMMAND_BUNDLES_ENTRY)
+            .join(COMMAND_BUNDLE_SHA256_ENTRY)
+            .join(&temporary_name);
+        let destination_path = temporary_path.with_file_name(&destination_name);
+        std::fs::write(&temporary_path, bytes).unwrap();
+        std::fs::set_permissions(&temporary_path, Permissions::from_mode(0o640)).unwrap();
+        let (_, _, mut operation) =
+            orphan_publication_case(&directories, &temporary_name, &destination_name, bytes);
+        operation["requiredFsyncPlan"].as_array_mut().unwrap().pop();
+
+        assert_error_contains(
+            execute_filesystem_effect(&operation, &directories, &"e".repeat(64), &"f".repeat(64)),
+            "fsync plan cardinality",
+        );
+        assert_eq!(std::fs::read(&temporary_path).unwrap(), bytes);
+        assert!(!destination_path.exists());
+    }
+
+    #[test]
+    fn two_kind_recovery_executes_once_and_completes_with_real_filesystem_state() {
+        let mut fixture = lifecycle_adapter_fixture("two-kind-recovery");
+        append_adapter_genesis(&mut fixture);
+        let root = fixture.root.clone();
+        let directories = &fixture.adapter.directories;
+
+        let bundle_bytes = b"published by recovery";
+        let temporary_name = format!(".cortexkit-tmp-{}", "1".repeat(64));
+        let bundle_name = format!("{}.json", digest(bundle_bytes));
+        let bundle_temporary_path = root
+            .join(COMMAND_BUNDLES_ENTRY)
+            .join(COMMAND_BUNDLE_SHA256_ENTRY)
+            .join(&temporary_name);
+        let bundle_path = bundle_temporary_path.with_file_name(&bundle_name);
+        std::fs::write(&bundle_temporary_path, bundle_bytes).unwrap();
+        std::fs::set_permissions(&bundle_temporary_path, Permissions::from_mode(0o640)).unwrap();
+
+        let ingress_bytes = b"contradictory ingress body";
+        let ingress_sha = digest(ingress_bytes);
+        let ingress_name = format!("1-{ingress_sha}.bin");
+        let ingress_path = root.join(INGRESS_BODIES_ENTRY).join(&ingress_name);
+        std::fs::write(&ingress_path, ingress_bytes).unwrap();
+        std::fs::set_permissions(&ingress_path, Permissions::from_mode(0o640)).unwrap();
+        let first_repair_id = "2".repeat(64);
+        let second_repair_id = "3".repeat(64);
+        let quarantine_name = format!("{ingress_sha}-{second_repair_id}-{ingress_sha}.quarantine");
+        let quarantine_path = root.join(QUARANTINE_ENTRY).join(&quarantine_name);
+
+        let (orphan_target, orphan_disposition, orphan_operation) =
+            orphan_publication_case(directories, &temporary_name, &bundle_name, bundle_bytes);
+        let (ingress_target, ingress_disposition, ingress_operation) =
+            ingress_quarantine_case(directories, &ingress_name, &quarantine_name);
+        let elements = vec![
+            plan_element(
+                &first_repair_id,
+                "ReconcileOrphanTemporary",
+                &orphan_target,
+                &orphan_disposition,
+            ),
+            plan_element(
+                &second_repair_id,
+                "ReconcileIngressBody",
+                &ingress_target,
+                &ingress_disposition,
+            ),
+        ];
+        let plan_id = "4".repeat(64);
+        let mut plan_value = sample_artifact(V3Schema::RecoveryPlan, "two-kind-plan");
+        plan_value["planId"] = Value::String(plan_id.clone());
+        plan_value["orderedIntents"] = Value::Array(elements.clone());
+        let inventory_heads = vec![
+            journal_head(AUTHORITY_JOURNAL_ID, None),
+            journal_head(EPISODE_JOURNAL_ID, None),
+            journal_head(COMMAND_JOURNAL_ID, None),
+            journal_head(AUDIT_JOURNAL_ID, None),
+        ];
+        for (index, field_name) in [
+            "preRecoveryAuthorityHead",
+            "preRecoveryEpisodesHead",
+            "preRecoveryCommandsHead",
+            "preRecoveryAuditHead",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            plan_value[field_name] = inventory_heads[index].clone();
+        }
+        for (preimage_field, root_field, directory_role) in [
+            (
+                "preRecoveryImmutableBundlesInventory",
+                "preRecoveryImmutableBundleInventoryRoot",
+                Some("CommandBundleDirectory"),
+            ),
+            (
+                "preRecoveryIngressBodiesInventory",
+                "preRecoveryIngressBodyInventoryRoot",
+                Some("IngressBodyDirectory"),
+            ),
+            (
+                "preRecoveryHandlerClosuresInventory",
+                "preRecoveryHandlerClosureInventoryRoot",
+                None,
+            ),
+            (
+                "preRecoveryEpisodeBoundariesInventory",
+                "preRecoveryEpisodeBoundaryInventoryRoot",
+                None,
+            ),
+        ] {
+            for scope_field in [
+                "newReceiverEnrollmentDigest",
+                "newProcessActivationDigest",
+                "volumeGeneration",
+                "volumeEnrollmentHeadDigest",
+            ] {
+                plan_value[preimage_field][scope_field] = plan_value[scope_field].clone();
+            }
+            plan_value[preimage_field]["preRecoveryHeads"] = Value::Array(inventory_heads.clone());
+            plan_value[preimage_field]["items"] = Value::Array(Vec::new());
+            plan_value[preimage_field]["itemCount"] = Value::String("0".to_owned());
+            plan_value[preimage_field]["vectorDigest"] = Value::String(
+                domain_digest_u64(
+                    "cortexkit-chaos-aimock-pre-recovery-inventory-vector/v1",
+                    &Value::Array(Vec::new()),
+                )
+                .unwrap(),
+            );
+            if let Some(directory_role) = directory_role {
+                plan_value[preimage_field]["directoryIdentity"]["directoryRole"] =
+                    Value::String(directory_role.to_owned());
+            }
+            plan_value[root_field] = Value::String(
+                domain_digest_u64(
+                    "cortexkit-chaos-aimock-pre-recovery-inventory-root/v1",
+                    &plan_value[preimage_field],
+                )
+                .unwrap(),
+            );
+        }
+        let plan = RecoveryPlan::parse(&canonical(&plan_value)).unwrap();
+        let mut execution =
+            RecoveryExecution::append_plan(plan, &mut fixture.adapter.journals).unwrap();
+        let plan_receipt = execution.plan_receipt.clone();
+        let activation = "5".repeat(64);
+
+        let first_intent = intent_bytes(&plan_id, &plan_receipt, &elements[0], orphan_operation);
+        let mut wrong_intent: Value = serde_json::from_slice(&first_intent).unwrap();
+        wrong_intent["repairId"] = Value::String("f".repeat(64));
+        assert_error_contains(
+            execution.validate_intent(&canonical(&wrong_intent)),
+            "current plan element",
+        );
+        let first_performed = execution
+            .execute_intent_once(
+                &first_intent,
+                &mut fixture.adapter.journals,
+                directories,
+                &activation,
+                &fixture.adapter.lifecycle,
+                &fixture.adapter.roots,
+            )
+            .unwrap();
+        let published_before_retry = std::fs::read(&bundle_path).unwrap();
+        let published_metadata_before_retry = std::fs::metadata(&bundle_path).unwrap();
+        assert_error_contains(
+            execution.execute_intent_once(
+                &first_intent,
+                &mut fixture.adapter.journals,
+                directories,
+                &activation,
+                &fixture.adapter.lifecycle,
+                &fixture.adapter.roots,
+            ),
+            "differs from live dirfd observation",
+        );
+        assert_eq!(std::fs::read(&bundle_path).unwrap(), published_before_retry);
+        let published_metadata_after_retry = std::fs::metadata(&bundle_path).unwrap();
+        assert_eq!(
+            (
+                published_metadata_before_retry.dev(),
+                published_metadata_before_retry.ino(),
+                published_metadata_before_retry.len(),
+                published_metadata_before_retry.mode(),
+                published_metadata_before_retry.nlink(),
+            ),
+            (
+                published_metadata_after_retry.dev(),
+                published_metadata_after_retry.ino(),
+                published_metadata_after_retry.len(),
+                published_metadata_after_retry.mode(),
+                published_metadata_after_retry.nlink(),
+            )
+        );
+        let first_completion =
+            filesystem_completion_bytes(&plan_id, &plan_receipt, &elements[0], &first_performed);
+        execution
+            .append_completion(
+                &first_completion,
+                &first_performed,
+                &mut fixture.adapter.journals,
+            )
+            .unwrap();
+
+        let second_intent = intent_bytes(&plan_id, &plan_receipt, &elements[1], ingress_operation);
+        let second_performed = execution
+            .execute_intent(
+                &second_intent,
+                &mut fixture.adapter.journals,
+                directories,
+                &activation,
+                &fixture.adapter.lifecycle,
+                &fixture.adapter.roots,
+            )
+            .unwrap();
+        let second_completion =
+            filesystem_completion_bytes(&plan_id, &plan_receipt, &elements[1], &second_performed);
+        execution
+            .append_completion(
+                &second_completion,
+                &second_performed,
+                &mut fixture.adapter.journals,
+            )
+            .unwrap();
+
+        assert!(!bundle_temporary_path.exists());
+        assert_eq!(std::fs::read(&bundle_path).unwrap(), bundle_bytes);
+        let bundle_metadata = std::fs::metadata(&bundle_path).unwrap();
+        assert_eq!(bundle_metadata.mode() & 0o7777, 0o640);
+        assert_eq!(bundle_metadata.nlink(), 1);
+        assert!(!ingress_path.exists());
+        assert_eq!(std::fs::read(&quarantine_path).unwrap(), ingress_bytes);
+        let quarantine_metadata = std::fs::metadata(&quarantine_path).unwrap();
+        assert_eq!(quarantine_metadata.mode() & 0o7777, 0o640);
+        assert_eq!(quarantine_metadata.nlink(), 1);
+
+        let observed_bundle = observed_entry(
+            &directories.command_bundles,
+            &bundle_name,
+            "ImmutableCommandBundleT0",
+        )
+        .unwrap();
+        let mut inventory_item = sample_definition(
+            V3Schema::RecoveryInventory,
+            "ImmutableBundleInventoryItem",
+            "published-bundle",
+        );
+        inventory_item["bundleContentIdentity"] =
+            observed_bundle["fileIdentity"]["contentIdentity"].clone();
+        inventory_item["bundleFileIdentity"] = observed_bundle["fileIdentity"].clone();
+        inventory_item["sourceT0Receipt"] = Value::Null;
+        inventory_item["referenceStatus"] = Value::String("Unreferenced".to_owned());
+        inventory_item["legalDisposition"] = Value::String("UnreferencedT0Retained".to_owned());
+        append_inventories(
+            &mut execution,
+            &mut fixture.adapter.journals,
+            directories,
+            Some(inventory_item),
+        );
+        assert!(execution.is_complete());
     }
 
     #[test]
