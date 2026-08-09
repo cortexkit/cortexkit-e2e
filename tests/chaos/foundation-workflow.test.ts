@@ -231,8 +231,18 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   );
   expect(String(suiteEnv.PREFRONTAL_CORE_BIN)).toContain("ck-prefrontal-core");
   expect(String(suiteEnv.PREFRONTAL_ROUTING_BIN)).toContain("ck-prefrontal-routing");
-  const thalamusBuild = steps.find((step) => step.name === "Build thalamus");
-  expect(record(thalamusBuild, "thalamus build step").run).toBe("cargo build --locked -p thalamus-module --bins");
+  // thalamus reaches its siblings by git dependency rather than by path, and two of
+  // those repositories are private, so its build needs cargo to authenticate. Pinned
+  // because the failure is remote-only and unmistakable in the wrong direction: without
+  // it cargo reports "failed to acquire username/password", which reads as a credential
+  // problem in this repository rather than as a missing rewrite for that build step.
+  const thalamusBuild = record(
+    steps.find((step) => step.name === "Build thalamus"),
+    "thalamus build step",
+  );
+  expect(String(thalamusBuild.run)).toContain("cargo build --locked -p thalamus-module --bins");
+  expect(String(thalamusBuild.run)).toContain("insteadOf");
+  expect(record(thalamusBuild.env, "thalamus build env").CARGO_NET_GIT_FETCH_WITH_CLI).toBe("true");
   expect(String(suiteEnv.THALAMUS_BIN)).toContain("ck-thalamus");
 
   const recordStep = steps.find((step) => step.name === "Record resolved sibling commits");
