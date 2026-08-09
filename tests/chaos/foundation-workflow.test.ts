@@ -160,15 +160,15 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // reads as the repository not existing rather than as a scope gap. Widening it
   // beyond what the job checks out is the other direction worth catching.
   const appToken = steps.find((step) => step.id === "app-token");
-  expect(record(appToken?.with, "app-token inputs").repositories).toBe("subconscious,broca,synapse,callosum,engram,insula");
+  expect(record(appToken?.with, "app-token inputs").repositories).toBe("subconscious,broca,synapse,callosum,engram,insula,prefrontal");
 
   const siblingCheckouts = checkouts.filter((step) => record(step.with, `${String(step.name)} inputs`).repository !== undefined);
   // The count is load-bearing alongside the per-checkout assertion below: that
   // assertion proves every checkout present floats, and cannot notice one that was
   // added, because such a step simply is not in the list it iterates.
-  // The eight sibling repositories expected to have checkout steps: subconscious,
-  // broca, magic-context, synapse, commons, callosum, engram, and insula.
-  expect(siblingCheckouts).toHaveLength(8);
+  // The nine sibling repositories expected to have checkout steps: subconscious,
+  // broca, magic-context, synapse, commons, callosum, engram, insula, and prefrontal.
+  expect(siblingCheckouts).toHaveLength(9);
   for (const checkout of siblingCheckouts) {
     const inputs = record(checkout.with, `${String(checkout.name)} inputs`);
     // No ref at all: actions/checkout then takes the repository's default branch.
@@ -220,6 +220,15 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   const insulaBuild = steps.find((step) => step.name === "Build insula");
   expect(record(insulaBuild, "insula build step").run).toBe("cargo build --locked -p quota-module --bins");
   expect(String(suiteEnv.INSULA_BIN)).toContain("ck-insula");
+  // One repository, two binaries, so both packages must appear in the single build
+  // and each needs its own env entry -- dropping either leaves a binary unbuilt or
+  // unfindable while the other keeps working, which is the quietest half-failure here.
+  const prefrontalBuild = steps.find((step) => step.name === "Build prefrontal");
+  expect(record(prefrontalBuild, "prefrontal build step").run).toBe(
+    "cargo build --locked -p prefrontal-core-module -p prefrontal-routing-module --bins",
+  );
+  expect(String(suiteEnv.PREFRONTAL_CORE_BIN)).toContain("ck-prefrontal-core");
+  expect(String(suiteEnv.PREFRONTAL_ROUTING_BIN)).toContain("ck-prefrontal-routing");
 
   const recordStep = steps.find((step) => step.name === "Record resolved sibling commits");
   const recordRun = String(record(recordStep, "resolved sibling commit recorder").run);

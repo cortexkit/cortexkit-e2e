@@ -59,9 +59,12 @@ const DEFAULT_BROCA_SESSION = join(BROCA_TARGET, "broca-session");
 const CALLOSUM_TARGET = join(homedir(), "Work/Projects/CortexKit/callosum/target/debug");
 const ENGRAM_TARGET = join(homedir(), "Work/Projects/CortexKit/engram/target/debug");
 const INSULA_TARGET = join(homedir(), "Work/Projects/CortexKit/insula/target/debug");
+const PREFRONTAL_TARGET = join(homedir(), "Work/Projects/CortexKit/prefrontal/target/debug");
 const DEFAULT_CALLOSUM = join(CALLOSUM_TARGET, "fed-module");
 const DEFAULT_ENGRAM = join(ENGRAM_TARGET, "ck-engram");
 const DEFAULT_INSULA = join(INSULA_TARGET, "ck-insula");
+const DEFAULT_PREFRONTAL_CORE = join(PREFRONTAL_TARGET, "ck-prefrontal-core");
+const DEFAULT_PREFRONTAL_ROUTING = join(PREFRONTAL_TARGET, "ck-prefrontal-routing");
 const SYNAPSE_TARGET = join(homedir(), "Work/Projects/CortexKit/synapse/target/release");
 // Fleet ck-* binary naming: the synapse module builds as ck-synapse, its llama
 // worker as ck-synapse-worker-llama (module_id stays "synapse").
@@ -243,6 +246,16 @@ export function engramBin(): string {
 /** The insula quota module path, selected by INSULA_BIN when set and then pinned. */
 export function insulaBin(): string {
   return pin(process.env.INSULA_BIN ?? DEFAULT_INSULA, "ck-insula");
+}
+
+/** The prefrontal core module path, selected by PREFRONTAL_CORE_BIN when set and then pinned. */
+export function prefrontalCoreBin(): string {
+  return pin(process.env.PREFRONTAL_CORE_BIN ?? DEFAULT_PREFRONTAL_CORE, "ck-prefrontal-core");
+}
+
+/** The prefrontal routing module path, selected by PREFRONTAL_ROUTING_BIN when set and then pinned. */
+export function prefrontalRoutingBin(): string {
+  return pin(process.env.PREFRONTAL_ROUTING_BIN ?? DEFAULT_PREFRONTAL_ROUTING, "ck-prefrontal-routing");
 }
 
 /** The MCP gateway module path, selected by SUBC_MCP_BIN when set and then pinned. */

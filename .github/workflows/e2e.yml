@@ -80,7 +80,7 @@ jobs:
           client-id: ${{ vars.CK_CI_APP_CLIENT_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
           owner: cortexkit
-          repositories: subconscious,broca,synapse,callosum,engram,insula
+          repositories: subconscious,broca,synapse,callosum,engram,insula,prefrontal
 
       # The sibling repos are checked out at the workspace root because the cargo
       # path-deps resolve that way: Broca's subc path-deps ../../../subconscious
@@ -167,6 +167,16 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
+      # One checkout, two supervised modules: prefrontal ships ck-prefrontal-core and
+      # ck-prefrontal-routing from the same repository, and they deploy side by side.
+      - name: Checkout prefrontal
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          repository: cortexkit/prefrontal
+          path: prefrontal
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
+
       # Floating checkouts move the diagnosis problem: a red run no longer identifies
       # its own inputs, and "which commit broke this" becomes a manual archaeology
       # exercise across every sibling repository. Recording the resolved SHAs costs one
@@ -184,7 +194,7 @@ jobs:
             echo
             echo "| repository | commit | committed |"
             echo "| --- | --- | --- |"
-            for repo in subconscious commons broca magic-context synapse callosum engram insula; do
+            for repo in subconscious commons broca magic-context synapse callosum engram insula prefrontal; do
               sha="$(git -C "$repo" rev-parse HEAD)"
               when="$(git -C "$repo" show -s --format=%cI HEAD)"
               echo "| $repo | \`${sha}\` | ${when} |"
@@ -219,6 +229,10 @@ jobs:
       - name: Build insula
         working-directory: insula
         run: cargo build --locked -p quota-module --bins
+
+      - name: Build prefrontal
+        working-directory: prefrontal
+        run: cargo build --locked -p prefrontal-core-module -p prefrontal-routing-module --bins
 
       - name: Build Synapse binaries
         working-directory: synapse
@@ -299,6 +313,8 @@ jobs:
           SUBC_MCP_BIN: ${{ github.workspace }}/subconscious/target/debug/ck-subc-mcp
           ENGRAM_BIN: ${{ github.workspace }}/engram/target/debug/ck-engram
           INSULA_BIN: ${{ github.workspace }}/insula/target/debug/ck-insula
+          PREFRONTAL_CORE_BIN: ${{ github.workspace }}/prefrontal/target/debug/ck-prefrontal-core
+          PREFRONTAL_ROUTING_BIN: ${{ github.workspace }}/prefrontal/target/debug/ck-prefrontal-routing
           BROCA_RUN_BIN: ${{ github.workspace }}/broca/target/debug/broca-run
           BROCA_MODULE_BIN: ${{ github.workspace }}/broca/target/debug/ck-broca
           BROCA_SESSION_BIN: ${{ github.workspace }}/broca/target/debug/broca-session
