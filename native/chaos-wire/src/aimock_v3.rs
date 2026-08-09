@@ -538,13 +538,11 @@ impl FixedInventoryDirectories {
     }
 }
 
-#[cfg(test)]
 pub(crate) struct DescriptorReplayFrame {
     payload: Vec<u8>,
     receipt: StoreAppendReceipt,
 }
 
-#[cfg(test)]
 impl DescriptorReplayFrame {
     pub(crate) fn payload(&self) -> &[u8] {
         &self.payload
@@ -555,14 +553,12 @@ impl DescriptorReplayFrame {
     }
 }
 
-#[cfg(test)]
 pub(crate) struct DescriptorReplaySnapshot {
     journal_id: String,
     frames: Vec<DescriptorReplayFrame>,
     terminal_head: Value,
 }
 
-#[cfg(test)]
 impl DescriptorReplaySnapshot {
     pub(crate) fn journal_id(&self) -> &str {
         &self.journal_id
@@ -578,6 +574,15 @@ impl DescriptorReplaySnapshot {
 }
 
 impl VerifiedStoreDirectory {
+    pub(crate) fn duplicate_descriptor(&self) -> Result<File, WireError> {
+        let descriptor = self
+            .directory
+            .try_clone()
+            .map_err(|source| error(format!("Store directory clone failed: {source}")))?;
+        assert_cloexec(&descriptor, "Store directory clone")?;
+        Ok(descriptor)
+    }
+
     #[cfg(unix)]
     pub fn open(path: &Path) -> Result<Self, WireError> {
         let path_bytes = CString::new(path.as_os_str().as_bytes())
@@ -1537,7 +1542,6 @@ impl NativeStoreJournal {
         (&self.identity.device, &self.identity.inode)
     }
 
-    #[cfg(test)]
     pub(crate) fn descriptor_replay_snapshot(
         &mut self,
     ) -> Result<DescriptorReplaySnapshot, WireError> {
