@@ -16,8 +16,10 @@ use sha2::{Digest, Sha256};
 
 use crate::aimock_v3::{
     AUDIT_JOURNAL_ID, AUTHORITY_JOURNAL_ID, COMMAND_JOURNAL_ID, DescriptorReplaySnapshot,
-    EPISODE_JOURNAL_ID, NativeStoreJournal, StoreAppendReceipt, V3Schema, VerifiedStoreDirectory,
-    ZERO_SHA256, parse_v3_artifact_for_parity,
+    EPISODE_JOURNAL_ID, NativeStoreJournal, StoreAppendReceipt, SuppliedPublicKey,
+    SuppliedPublicKeyVector, V3Schema, VerifiedStoreDirectory, ZERO_SHA256,
+    parse_v3_artifact_for_parity, verify_dual_signer_envelope_against_supplied_keys,
+    verify_single_signer_envelope_against_supplied_keys,
 };
 use crate::{WireError, canonical_value};
 
@@ -26,6 +28,10 @@ const COMMAND_BUNDLES_ENTRY: &str = "command-bundles";
 const COMMAND_BUNDLE_SHA256_ENTRY: &str = "sha256";
 const INGRESS_BODIES_ENTRY: &str = "ingress-bodies";
 const QUARANTINE_ENTRY: &str = "quarantine";
+const MAX_LIFECYCLE_BYTES: usize = 1024 * 1024;
+const SPKI_PREFIX: &[u8] = &[
+    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+];
 
 fn failure(message: impl Into<String>) -> WireError {
     WireError(message.into())
@@ -709,13 +715,416 @@ fn journal_replay(
     Ok(JournalReplay { frames })
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AuthorityRecordKind {
+    NoPriorEnrollment,
+    ReceiverSuperseded,
+    ReceiverEnrollment,
+    StoreReplayHeadReceipt,
+    VolumeEnrollmentHeadAcknowledged,
+    ProcessActivation,
+    FreshnessHead,
+    Revocation,
+    SafePrefixRecoveryCompleted,
+    AuthorityReadiness,
+}
+
+impl AuthorityRecordKind {
+    fn parse(value: &str) -> Result<Self, WireError> {
+        match value {
+            "NoPriorEnrollment" => Ok(Self::NoPriorEnrollment),
+            "ReceiverSuperseded" => Ok(Self::ReceiverSuperseded),
+            "ReceiverEnrollment" => Ok(Self::ReceiverEnrollment),
+            "StoreReplayHeadReceipt" => Ok(Self::StoreReplayHeadReceipt),
+            "VolumeEnrollmentHeadAcknowledged" => Ok(Self::VolumeEnrollmentHeadAcknowledged),
+            "ProcessActivation" => Ok(Self::ProcessActivation),
+            "FreshnessHead" => Ok(Self::FreshnessHead),
+            "Revocation" => Ok(Self::Revocation),
+            "SafePrefixRecoveryCompleted" => Ok(Self::SafePrefixRecoveryCompleted),
+            "AuthorityReadiness" => Ok(Self::AuthorityReadiness),
+            _ => Err(failure("unknown authority record kind")),
+        }
+    }
+
+    fn wire_name(self) -> &'static str {
+        match self {
+            Self::NoPriorEnrollment => "NoPriorEnrollment",
+            Self::ReceiverSuperseded => "ReceiverSuperseded",
+            Self::ReceiverEnrollment => "ReceiverEnrollment",
+            Self::StoreReplayHeadReceipt => "StoreReplayHeadReceipt",
+            Self::VolumeEnrollmentHeadAcknowledged => "VolumeEnrollmentHeadAcknowledged",
+            Self::ProcessActivation => "ProcessActivation",
+            Self::FreshnessHead => "FreshnessHead",
+            Self::Revocation => "Revocation",
+            Self::SafePrefixRecoveryCompleted => "SafePrefixRecoveryCompleted",
+            Self::AuthorityReadiness => "AuthorityReadiness",
+        }
+    }
+
+    fn schema(self) -> V3Schema {
+        match self {
+            Self::NoPriorEnrollment => V3Schema::NoPriorEnrollment,
+            Self::ReceiverSuperseded => V3Schema::ReceiverSupersession,
+            Self::ReceiverEnrollment => V3Schema::ReceiverEnrollment,
+            Self::StoreReplayHeadReceipt => V3Schema::StoreReplayHeadReceipt,
+            Self::VolumeEnrollmentHeadAcknowledged => V3Schema::VolumeEnrollmentHead,
+            Self::ProcessActivation => V3Schema::ProcessActivation,
+            Self::FreshnessHead => V3Schema::FreshnessHead,
+            Self::Revocation => V3Schema::Revocation,
+            Self::SafePrefixRecoveryCompleted => V3Schema::SafePrefixRecoveryCompleted,
+            Self::AuthorityReadiness => V3Schema::AuthorityReadiness,
+        }
+    }
+
+    fn tag(self) -> &'static str {
+        match self {
+            Self::ReceiverSuperseded => "ReceiverSupersession",
+            Self::VolumeEnrollmentHeadAcknowledged => "VolumeEnrollmentHead",
+            other => other.wire_name(),
+        }
+    }
+
+    fn encoding(self) -> &'static str {
+        match self {
+            Self::NoPriorEnrollment | Self::ReceiverSuperseded | Self::Revocation => {
+                "DualSignerEnvelope"
+            }
+            Self::SafePrefixRecoveryCompleted => "CanonicalPayload",
+            _ => "SingleSignerEnvelope",
+        }
+    }
+
+    fn signer(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::ReceiverEnrollment => {
+                Some(("host-witness", "cortexkit-chaos-receiver-enrollment/v1"))
+            }
+            Self::StoreReplayHeadReceipt => Some((
+                "authority-sidecar",
+                "cortexkit-chaos-aimock-store-replay-head-receipt/v1",
+            )),
+            Self::VolumeEnrollmentHeadAcknowledged => {
+                Some(("runner", "cortexkit-chaos-volume-enrollment-head/v1"))
+            }
+            Self::ProcessActivation => {
+                Some(("host-witness", "cortexkit-chaos-process-activation/v1"))
+            }
+            Self::FreshnessHead => Some(("host-witness", "cortexkit-chaos-freshness-head/v1")),
+            Self::AuthorityReadiness => Some((
+                "authority-sidecar",
+                "cortexkit-chaos-aimock-authority-readiness/v1",
+            )),
+            _ => None,
+        }
+    }
+
+    fn dual_domain(self) -> Option<&'static str> {
+        match self {
+            Self::NoPriorEnrollment => Some("cortexkit-chaos-no-prior-enrollment/v1"),
+            Self::ReceiverSuperseded => Some("cortexkit-chaos-aimock-receiver-supersession/v1"),
+            Self::Revocation => Some("cortexkit-chaos-aimock-revocation/v1"),
+            _ => None,
+        }
+    }
+}
+
+struct ParsedAuthorityRecord {
+    kind: AuthorityRecordKind,
+    encoded_payload: Vec<u8>,
+    inner: Value,
+}
+
+fn supplied_keys(
+    roots: &VerifiedHostBootstrapRoots,
+    receiver: Option<&TrustedBootstrapKey>,
+) -> SuppliedPublicKeyVector {
+    let mut keys = roots.trusted_keys.clone();
+    if let Some(receiver) = receiver {
+        keys.push(receiver.clone());
+    }
+    keys.sort_by(|left, right| (&left.role, &left.key_id).cmp(&(&right.role, &right.key_id)));
+    SuppliedPublicKeyVector {
+        schema_version: "chaos.offline.aimock-supplied-public-keys/v1".to_owned(),
+        tag: "SuppliedPublicKeyVector".to_owned(),
+        items: keys
+            .into_iter()
+            .map(|key| SuppliedPublicKey {
+                schema_version: "chaos.offline.aimock-supplied-public-key/v1".to_owned(),
+                tag: "SuppliedPublicKey".to_owned(),
+                role: key.role,
+                key_id: key.key_id,
+                spki_sha256: key.spki_sha256,
+                public_key_base64: BASE64.encode(key.raw_public_key),
+            })
+            .collect(),
+    }
+}
+
+fn parse_authority_record(
+    bytes: &[u8],
+    roots: &VerifiedHostBootstrapRoots,
+    receiver: Option<&TrustedBootstrapKey>,
+) -> Result<ParsedAuthorityRecord, WireError> {
+    let record = parse_v3_artifact_for_parity(bytes, V3Schema::AuthorityRecord)?;
+    let kind = AuthorityRecordKind::parse(text(&record, "recordKind")?)?;
+    let encoded = decode(&record, "payloadBytesBase64", MAX_LIFECYCLE_BYTES)?;
+    let inner_bytes = if kind.encoding() == "CanonicalPayload" {
+        encoded.clone()
+    } else {
+        let envelope = parse_v3_artifact_for_parity(
+            &encoded,
+            if kind.encoding() == "SingleSignerEnvelope" {
+                V3Schema::SingleSignerEnvelope
+            } else {
+                V3Schema::DualSignerEnvelope
+            },
+        )?;
+        decode(&envelope, "payloadBase64", MAX_LIFECYCLE_BYTES)?
+    };
+    let inner = parse_v3_artifact_for_parity(&inner_bytes, kind.schema())?;
+    let keys = supplied_keys(roots, receiver);
+    if let Some((role, domain)) = kind.signer() {
+        verify_single_signer_envelope_against_supplied_keys(
+            &encoded,
+            kind.schema(),
+            kind.tag(),
+            role,
+            domain,
+            &keys,
+        )?;
+    } else if let Some(domain) = kind.dual_domain() {
+        verify_dual_signer_envelope_against_supplied_keys(
+            &encoded,
+            kind.schema(),
+            kind.tag(),
+            domain,
+            &keys,
+        )?;
+    }
+    Ok(ParsedAuthorityRecord {
+        kind,
+        encoded_payload: encoded,
+        inner,
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LifecyclePhase {
+    Empty,
+    GenesisProof,
+    Superseded,
+    Enrolled,
+    ReplayAttested,
+    VolumeAcknowledged,
+    Activated,
+    Fresh,
+    RecoverySealed,
+    Ready,
+    Revoked,
+}
+
+impl LifecyclePhase {
+    fn transition(self, kind: AuthorityRecordKind) -> Result<Self, WireError> {
+        match (self, kind) {
+            (Self::Empty, AuthorityRecordKind::NoPriorEnrollment) => Ok(Self::GenesisProof),
+            (Self::Empty | Self::Revoked, AuthorityRecordKind::ReceiverSuperseded) => {
+                Ok(Self::Superseded)
+            }
+            (Self::GenesisProof | Self::Superseded, AuthorityRecordKind::ReceiverEnrollment) => {
+                Ok(Self::Enrolled)
+            }
+            (Self::Enrolled, AuthorityRecordKind::StoreReplayHeadReceipt) => {
+                Ok(Self::ReplayAttested)
+            }
+            (Self::ReplayAttested, AuthorityRecordKind::VolumeEnrollmentHeadAcknowledged) => {
+                Ok(Self::VolumeAcknowledged)
+            }
+            (Self::VolumeAcknowledged, AuthorityRecordKind::ProcessActivation) => {
+                Ok(Self::Activated)
+            }
+            (Self::Activated | Self::Fresh, AuthorityRecordKind::FreshnessHead) => Ok(Self::Fresh),
+            (Self::Fresh, AuthorityRecordKind::SafePrefixRecoveryCompleted) => {
+                Ok(Self::RecoverySealed)
+            }
+            (Self::RecoverySealed, AuthorityRecordKind::AuthorityReadiness) => Ok(Self::Ready),
+            (
+                Self::Activated | Self::Fresh | Self::RecoverySealed | Self::Ready,
+                AuthorityRecordKind::Revocation,
+            ) => Ok(Self::Revoked),
+            _ => Err(failure("authority lifecycle record order is illegal")),
+        }
+    }
+}
+
+struct ReplayedLifecycle {
+    phase: LifecyclePhase,
+    current_start: Option<AuthorityRecordKind>,
+    current_start_payload: Option<Value>,
+    receiver_key: Option<TrustedBootstrapKey>,
+    enrollment: Option<(Vec<u8>, StoreAppendReceipt)>,
+    store_replay: Option<(Vec<u8>, StoreAppendReceipt)>,
+    volume_acknowledgement: Option<(Vec<u8>, StoreAppendReceipt)>,
+    activation: Option<(Vec<u8>, StoreAppendReceipt)>,
+    freshness: Option<(Vec<u8>, StoreAppendReceipt, ValidityWindow)>,
+    recovery_seal: Option<StoreAppendReceipt>,
+    readiness: Option<(Vec<u8>, StoreAppendReceipt, ValidityWindow)>,
+    revoked: bool,
+}
+
+impl ReplayedLifecycle {
+    fn empty() -> Self {
+        Self {
+            phase: LifecyclePhase::Empty,
+            current_start: None,
+            current_start_payload: None,
+            receiver_key: None,
+            enrollment: None,
+            store_replay: None,
+            volume_acknowledgement: None,
+            activation: None,
+            freshness: None,
+            recovery_seal: None,
+            readiness: None,
+            revoked: false,
+        }
+    }
+}
+
+fn receiver_key_from_enrollment(inner: &Value) -> Result<TrustedBootstrapKey, WireError> {
+    let spki = decode(inner, "receiverPublicKeySpkiBase64", 1024)?;
+    if spki.len() != SPKI_PREFIX.len() + 32 || !spki.starts_with(SPKI_PREFIX) {
+        return Err(failure(
+            "receiver enrollment SPKI is not canonical Ed25519 SPKI",
+        ));
+    }
+    if digest(&spki) != text(inner, "receiverSpkiSha256")? {
+        return Err(failure("receiver enrollment SPKI digest mismatch"));
+    }
+    let raw_public_key: [u8; 32] = spki[SPKI_PREFIX.len()..]
+        .try_into()
+        .map_err(|_| failure("receiver enrollment public key length mismatch"))?;
+    Ok(TrustedBootstrapKey {
+        role: "authority-sidecar".to_owned(),
+        key_id: text(inner, "receiverKeyId")?.to_owned(),
+        spki_sha256: text(inner, "receiverSpkiSha256")?.to_owned(),
+        raw_public_key,
+    })
+}
+
+fn replay_authority_lifecycle(
+    replay: &JournalReplay,
+    roots: &VerifiedHostBootstrapRoots,
+) -> Result<ReplayedLifecycle, WireError> {
+    let mut lifecycle = ReplayedLifecycle::empty();
+    let mut previous: Option<&StoreAppendReceipt> = None;
+    for frame in &replay.frames {
+        if frame.schema != V3Schema::AuthorityRecord {
+            return Err(failure(
+                "lifecycle inner payload was appended without authority wrapper",
+            ));
+        }
+        let parsed =
+            parse_authority_record(&frame.payload, roots, lifecycle.receiver_key.as_ref())?;
+        let wrapped_prior = field(&frame.value, "priorAuthorityReceipt")?;
+        match previous {
+            Some(receipt) if wrapped_prior != &receipt.to_embedded_value() => {
+                return Err(failure(
+                    "authority wrapper does not name its immediate prior receipt",
+                ));
+            }
+            None if !wrapped_prior.is_null() => {
+                return Err(failure(
+                    "first authority wrapper has a synthetic prior receipt",
+                ));
+            }
+            None if parsed.kind != AuthorityRecordKind::NoPriorEnrollment => {
+                return Err(failure("first authority record is not canonical genesis"));
+            }
+            _ => {}
+        }
+        if let Some(inner_prior) = parsed.inner.get("priorAuthorityReceipt") {
+            match previous {
+                Some(receipt) if inner_prior != &receipt.to_embedded_value() => {
+                    return Err(failure("lifecycle inner prior receipt is not immediate"));
+                }
+                None if !inner_prior.is_null() => {
+                    return Err(failure("genesis inner payload carries a synthetic receipt"));
+                }
+                _ => {}
+            }
+        }
+        lifecycle.phase = lifecycle.phase.transition(parsed.kind)?;
+        match parsed.kind {
+            AuthorityRecordKind::NoPriorEnrollment | AuthorityRecordKind::ReceiverSuperseded => {
+                lifecycle.current_start = Some(parsed.kind);
+                lifecycle.current_start_payload = Some(parsed.inner.clone());
+            }
+            AuthorityRecordKind::ReceiverEnrollment => {
+                lifecycle.receiver_key = Some(receiver_key_from_enrollment(&parsed.inner)?);
+                lifecycle.enrollment = Some((parsed.encoded_payload, frame.receipt.clone()));
+                lifecycle.store_replay = None;
+                lifecycle.volume_acknowledgement = None;
+                lifecycle.activation = None;
+                lifecycle.freshness = None;
+                lifecycle.recovery_seal = None;
+                lifecycle.readiness = None;
+                lifecycle.revoked = false;
+            }
+            AuthorityRecordKind::StoreReplayHeadReceipt => {
+                lifecycle.store_replay = Some((parsed.encoded_payload, frame.receipt.clone()));
+            }
+            AuthorityRecordKind::VolumeEnrollmentHeadAcknowledged => {
+                lifecycle.volume_acknowledgement =
+                    Some((parsed.encoded_payload, frame.receipt.clone()));
+            }
+            AuthorityRecordKind::ProcessActivation => {
+                lifecycle.activation = Some((parsed.encoded_payload, frame.receipt.clone()));
+            }
+            AuthorityRecordKind::FreshnessHead => {
+                let validity = ValidityWindow::from_payload(&parsed.inner)?;
+                lifecycle.freshness =
+                    Some((parsed.encoded_payload, frame.receipt.clone(), validity));
+            }
+            AuthorityRecordKind::SafePrefixRecoveryCompleted => {
+                lifecycle.recovery_seal = Some(frame.receipt.clone());
+            }
+            AuthorityRecordKind::AuthorityReadiness => {
+                let seal = lifecycle
+                    .recovery_seal
+                    .as_ref()
+                    .ok_or_else(|| failure("readiness appears before recovery seal"))?;
+                if field(&parsed.inner, "recoverySealReceipt")? != &seal.to_embedded_value() {
+                    return Err(failure(
+                        "readiness does not bind the exact recovery seal receipt",
+                    ));
+                }
+                lifecycle.readiness = Some((
+                    parsed.encoded_payload,
+                    frame.receipt.clone(),
+                    ValidityWindow::from_payload(&parsed.inner)?,
+                ));
+            }
+            AuthorityRecordKind::Revocation => {
+                lifecycle.revoked = true;
+                lifecycle.readiness = None;
+            }
+        }
+        previous = Some(&frame.receipt);
+    }
+    Ok(lifecycle)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs::Permissions;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
+    use std::sync::OnceLock;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    use ed25519_dalek::{Signer, SigningKey};
+    use serde_json::json;
 
     use super::*;
 
@@ -760,6 +1169,760 @@ mod tests {
             gid: unsafe { libc::getegid() },
         };
         (TempStore(root.clone()), root, owner)
+    }
+
+    fn test_catalog() -> &'static Value {
+        static CATALOG: OnceLock<Value> = OnceLock::new();
+        CATALOG.get_or_init(|| {
+            serde_json::from_str(include_str!("../aimock-v3-schema-catalog.json"))
+                .expect("schema catalog")
+        })
+    }
+
+    fn sample_schema(schema: &Value, root: &Value, seed: &str) -> Value {
+        if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+            let name = reference
+                .strip_prefix("#/$defs/")
+                .expect("local schema ref");
+            return sample_schema(&root["$defs"][name], root, seed);
+        }
+        if let Some(value) = schema.get("const") {
+            return value.clone();
+        }
+        if let Some(values) = schema.get("enum").and_then(Value::as_array) {
+            return values[0].clone();
+        }
+        if let Some(values) = schema.get("oneOf").and_then(Value::as_array) {
+            return sample_schema(&values[0], root, seed);
+        }
+        if let Some(values) = schema.get("anyOf").and_then(Value::as_array) {
+            return sample_schema(&values[0], root, seed);
+        }
+        match schema.get("type").and_then(Value::as_str) {
+            Some("object") => Value::Object(
+                schema["properties"]
+                    .as_object()
+                    .expect("object properties")
+                    .iter()
+                    .map(|(name, field_schema)| {
+                        (
+                            name.clone(),
+                            sample_schema(field_schema, root, &format!("{seed}:{name}")),
+                        )
+                    })
+                    .collect(),
+            ),
+            Some("array") => Value::Array(Vec::new()),
+            Some("integer") => json!(schema.get("minimum").and_then(Value::as_u64).unwrap_or(0)),
+            Some("boolean") => Value::Bool(true),
+            Some("null") => Value::Null,
+            Some("string") => {
+                let pattern = schema.get("pattern").and_then(Value::as_str).unwrap_or("");
+                if pattern.contains("[0-9a-f]{64}") {
+                    Value::String(digest(seed.as_bytes()))
+                } else if pattern.contains("[a-z0-9!#$&") {
+                    Value::String("application/json".to_owned())
+                } else if pattern.contains("A-Za-z0-9+/") {
+                    Value::String(String::new())
+                } else if pattern.contains("[1-9][0-9]") || pattern.contains("(0|[1-9]") {
+                    Value::String("1".to_owned())
+                } else {
+                    Value::String("fixture".to_owned())
+                }
+            }
+            _ => Value::Null,
+        }
+    }
+
+    fn fix_sample(value: &mut Value) {
+        if let Some(items) = value.as_array_mut() {
+            for item in items {
+                fix_sample(item);
+            }
+            return;
+        }
+        let Some(object) = value.as_object_mut() else {
+            return;
+        };
+        for child in object.values_mut() {
+            fix_sample(child);
+        }
+        if object.contains_key("notBefore") && object.contains_key("expiresAt") {
+            object.insert("notBefore".to_owned(), Value::String("1".to_owned()));
+            object.insert("expiresAt".to_owned(), Value::String("100".to_owned()));
+        }
+        if object.contains_key("authorityReceipt")
+            && object.contains_key("authorityHead")
+            && object.contains_key("episodesHead")
+            && object.contains_key("commandsHead")
+            && object.contains_key("auditHead")
+        {
+            for axis in ["authority", "episodes", "commands", "audit"] {
+                object.insert(format!("{axis}Receipt"), Value::Null);
+                let head = object[&format!("{axis}Head")]
+                    .as_object_mut()
+                    .expect("head object");
+                head.insert("sequence".to_owned(), Value::String("0".to_owned()));
+                head.insert("endOffset".to_owned(), Value::String("0".to_owned()));
+                head.insert(
+                    "headDigest".to_owned(),
+                    Value::String(ZERO_SHA256.to_owned()),
+                );
+            }
+        }
+        let keys = object.keys().cloned().collect::<Vec<_>>();
+        for key in keys {
+            if !key.ends_with("Base64") {
+                continue;
+            }
+            let bytes = if key.to_ascii_lowercase().contains("challenge") {
+                vec![0_u8; 32]
+            } else if key.to_ascii_lowercase().contains("signature") {
+                vec![0_u8; 64]
+            } else {
+                Vec::new()
+            };
+            object.insert(key.clone(), Value::String(BASE64.encode(&bytes)));
+            let prefix = key.trim_end_matches("Base64");
+            let base = prefix.trim_end_matches("Bytes");
+            for digest_name in [
+                format!("{prefix}Sha256"),
+                format!("{base}Sha256"),
+                format!("{prefix}Digest"),
+                format!("{base}Digest"),
+            ] {
+                if object.contains_key(&digest_name) {
+                    object.insert(digest_name, Value::String(digest(&bytes)));
+                }
+            }
+            for length_name in [
+                format!("{prefix}ByteLength"),
+                format!("{base}ByteLength"),
+                "byteLength".to_owned(),
+            ] {
+                if object.contains_key(&length_name) {
+                    object.insert(length_name, Value::String(bytes.len().to_string()));
+                }
+            }
+        }
+        if object.get("tag").and_then(Value::as_str) == Some("CanonicalBytes") {
+            let bytes = BASE64
+                .decode(object["bytesBase64"].as_str().expect("canonical bytes"))
+                .expect("base64");
+            object.insert(
+                "byteLength".to_owned(),
+                Value::String(bytes.len().to_string()),
+            );
+            object.insert("sha256".to_owned(), Value::String(digest(&bytes)));
+        }
+    }
+
+    fn sample_artifact(schema: V3Schema, seed: &str) -> Value {
+        let root = &test_catalog()["schemas"][schema.version()]["schema"];
+        let mut value = sample_schema(root, root, seed);
+        fix_sample(&mut value);
+        value
+    }
+
+    fn test_signing_key(byte: u8) -> SigningKey {
+        SigningKey::from_bytes(&[byte; 32])
+    }
+
+    fn trusted_key(role: &str, key_id: &str, key: &SigningKey) -> TrustedBootstrapKey {
+        let mut spki = SPKI_PREFIX.to_vec();
+        spki.extend_from_slice(key.verifying_key().as_bytes());
+        TrustedBootstrapKey {
+            role: role.to_owned(),
+            key_id: key_id.to_owned(),
+            spki_sha256: digest(&spki),
+            raw_public_key: key.verifying_key().to_bytes(),
+        }
+    }
+
+    fn test_roots(keys: Vec<TrustedBootstrapKey>) -> VerifiedHostBootstrapRoots {
+        VerifiedHostBootstrapRoots {
+            pre_lock_session_hello_bytes: Vec::new(),
+            public_authority_inputs_bytes: Vec::new(),
+            active_campaign_bytes: Vec::new(),
+            host_witness_enrollment_bytes: Vec::new(),
+            campaign_id: "campaign".to_owned(),
+            scenario_id: "scenario".to_owned(),
+            universe: 1,
+            active_marker_digest: "1".repeat(64),
+            admission_head_digest: "2".repeat(64),
+            pvc_uid: "pvc".to_owned(),
+            volume_handle: "volume".to_owned(),
+            volume_generation: 1,
+            volume_enrollment_head_digest: "3".repeat(64),
+            signed_volume_head_envelope_bytes: Vec::new(),
+            connection_challenge: [0_u8; 32],
+            trusted_keys: keys,
+        }
+    }
+
+    fn sign_preimage(domain: &str, payload: &[u8]) -> Vec<u8> {
+        let mut preimage = domain.as_bytes().to_vec();
+        preimage.push(0);
+        preimage.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        preimage.extend_from_slice(payload);
+        preimage
+    }
+
+    fn single_envelope(
+        schema: V3Schema,
+        tag: &str,
+        role: &str,
+        domain: &str,
+        payload: &Value,
+        trusted: &TrustedBootstrapKey,
+        key: &SigningKey,
+    ) -> Vec<u8> {
+        let payload = canonical(payload);
+        let signature = key.sign(&sign_preimage(domain, &payload));
+        canonical(&json!({
+            "schemaVersion": "chaos.aimock-single-signer-envelope/v1",
+            "tag": "SingleSignerEnvelope",
+            "innerPayloadSchemaVersion": schema.version(),
+            "innerPayloadTag": tag,
+            "signerRole": role,
+            "signerKeyId": trusted.key_id,
+            "signerSpkiSha256": trusted.spki_sha256,
+            "payloadBase64": BASE64.encode(&payload),
+            "payloadSha256": digest(&payload),
+            "signatureBase64": BASE64.encode(signature.to_bytes()),
+        }))
+    }
+
+    fn dual_envelope(
+        schema: V3Schema,
+        tag: &str,
+        domain: &str,
+        payload: &Value,
+        runner: (&TrustedBootstrapKey, &SigningKey),
+        host: (&TrustedBootstrapKey, &SigningKey),
+    ) -> Vec<u8> {
+        let payload = canonical(payload);
+        let preimage = sign_preimage(domain, &payload);
+        canonical(&json!({
+            "schemaVersion": "chaos.aimock-dual-signer-envelope/v1",
+            "tag": "DualSignerEnvelope",
+            "innerPayloadSchemaVersion": schema.version(),
+            "innerPayloadTag": tag,
+            "payloadBase64": BASE64.encode(&payload),
+            "payloadSha256": digest(&payload),
+            "runnerKeyId": runner.0.key_id,
+            "runnerSpkiSha256": runner.0.spki_sha256,
+            "runnerSignatureBase64": BASE64.encode(runner.1.sign(&preimage).to_bytes()),
+            "hostWitnessKeyId": host.0.key_id,
+            "hostWitnessSpkiSha256": host.0.spki_sha256,
+            "hostWitnessSignatureBase64": BASE64.encode(host.1.sign(&preimage).to_bytes()),
+        }))
+    }
+
+    fn authority_record(
+        kind: AuthorityRecordKind,
+        encoded_payload: &[u8],
+        prior: Value,
+    ) -> Vec<u8> {
+        canonical(&json!({
+            "schemaVersion": "chaos.aimock-authority-record/v1",
+            "recordKind": kind.wire_name(),
+            "payloadEncoding": kind.encoding(),
+            "payloadSchemaVersion": kind.schema().version(),
+            "payloadTag": kind.tag(),
+            "payloadBytesBase64": BASE64.encode(encoded_payload),
+            "payloadByteLength": encoded_payload.len().to_string(),
+            "payloadSha256": digest(encoded_payload),
+            "priorAuthorityReceipt": prior,
+        }))
+    }
+
+    fn set_receiver_material(payload: &mut Value, receiver: &TrustedBootstrapKey) {
+        let mut spki = SPKI_PREFIX.to_vec();
+        spki.extend_from_slice(&receiver.raw_public_key);
+        payload["receiverRole"] = Value::String("authority-sidecar".to_owned());
+        payload["receiverKeyId"] = Value::String(receiver.key_id.clone());
+        payload["receiverSpkiSha256"] = Value::String(receiver.spki_sha256.clone());
+        payload["receiverPublicKeySpkiBase64"] = Value::String(BASE64.encode(spki));
+    }
+
+    fn receiver_enrollment(receiver: &TrustedBootstrapKey, prior: Value, seed: &str) -> Value {
+        let mut payload = sample_artifact(V3Schema::ReceiverEnrollment, seed);
+        set_receiver_material(&mut payload, receiver);
+        payload["priorAuthorityReceipt"] = prior;
+        payload
+    }
+
+    fn copy_receiver_identity(payload: &mut Value, enrollment: &Value) {
+        for field in [
+            "receiverRole",
+            "receiverId",
+            "receiverIncarnation",
+            "enrollmentId",
+            "receiverKeyId",
+            "receiverSpkiSha256",
+        ] {
+            if payload.get(field).is_some() {
+                payload[field] = enrollment[field].clone();
+            }
+        }
+    }
+
+    fn store_replay_payload(enrollment: &Value, seed: &str) -> Value {
+        let mut payload = sample_artifact(V3Schema::StoreReplayHeadReceipt, seed);
+        copy_receiver_identity(&mut payload, enrollment);
+        payload
+    }
+
+    struct TestAuthorityJournal {
+        _cleanup: TempStore,
+        journal: NativeStoreJournal,
+    }
+
+    impl TestAuthorityJournal {
+        fn open(label: &str) -> Self {
+            let (cleanup, root, _owner) = prepared_store(label);
+            let directory = VerifiedStoreDirectory::open(&root).expect("open test Store");
+            let (journal, _) = directory
+                .open_journal(AUTHORITY_JOURNAL_ID)
+                .expect("open authority journal");
+            Self {
+                _cleanup: cleanup,
+                journal,
+            }
+        }
+
+        fn append(
+            &mut self,
+            kind: AuthorityRecordKind,
+            encoded_payload: &[u8],
+            wrapped_prior: Value,
+        ) -> StoreAppendReceipt {
+            let record = authority_record(kind, encoded_payload, wrapped_prior);
+            self.journal
+                .append_and_sync(&record)
+                .expect("append authority record")
+        }
+
+        fn replay(&mut self) -> JournalReplay {
+            journal_replay(
+                AUTHORITY_JOURNAL_ID,
+                self.journal
+                    .descriptor_replay_snapshot()
+                    .expect("snapshot authority journal"),
+            )
+            .expect("replay authority journal")
+        }
+    }
+
+    struct LifecycleTestKeys {
+        runner_signing: SigningKey,
+        host_signing: SigningKey,
+        receiver_signing: SigningKey,
+        runner: TrustedBootstrapKey,
+        host: TrustedBootstrapKey,
+        receiver: TrustedBootstrapKey,
+    }
+
+    impl LifecycleTestKeys {
+        fn new() -> Self {
+            let runner_signing = test_signing_key(11);
+            let host_signing = test_signing_key(12);
+            let receiver_signing = test_signing_key(13);
+            let runner = trusted_key("runner", "runner-key", &runner_signing);
+            let host = trusted_key("host-witness", "host-key", &host_signing);
+            let receiver = trusted_key("authority-sidecar", "receiver-key", &receiver_signing);
+            Self {
+                runner_signing,
+                host_signing,
+                receiver_signing,
+                runner,
+                host,
+                receiver,
+            }
+        }
+
+        fn roots(&self) -> VerifiedHostBootstrapRoots {
+            test_roots(vec![self.runner.clone(), self.host.clone()])
+        }
+    }
+
+    fn append_genesis(
+        journal: &mut TestAuthorityJournal,
+        keys: &LifecycleTestKeys,
+        wrapped_prior: Value,
+    ) -> StoreAppendReceipt {
+        let payload = sample_artifact(V3Schema::NoPriorEnrollment, "genesis");
+        let envelope = dual_envelope(
+            V3Schema::NoPriorEnrollment,
+            "NoPriorEnrollment",
+            "cortexkit-chaos-no-prior-enrollment/v1",
+            &payload,
+            (&keys.runner, &keys.runner_signing),
+            (&keys.host, &keys.host_signing),
+        );
+        journal.append(
+            AuthorityRecordKind::NoPriorEnrollment,
+            &envelope,
+            wrapped_prior,
+        )
+    }
+
+    fn append_enrollment(
+        journal: &mut TestAuthorityJournal,
+        keys: &LifecycleTestKeys,
+        receiver: &TrustedBootstrapKey,
+        inner_prior: Value,
+        wrapped_prior: Value,
+        seed: &str,
+    ) -> (Value, StoreAppendReceipt) {
+        let payload = receiver_enrollment(receiver, inner_prior, seed);
+        let envelope = single_envelope(
+            V3Schema::ReceiverEnrollment,
+            "ReceiverEnrollment",
+            "host-witness",
+            "cortexkit-chaos-receiver-enrollment/v1",
+            &payload,
+            &keys.host,
+            &keys.host_signing,
+        );
+        let receipt = journal.append(
+            AuthorityRecordKind::ReceiverEnrollment,
+            &envelope,
+            wrapped_prior,
+        );
+        (payload, receipt)
+    }
+
+    fn append_store_replay(
+        journal: &mut TestAuthorityJournal,
+        enrollment: &Value,
+        signer: (&TrustedBootstrapKey, &SigningKey),
+        wrapped_prior: Value,
+        seed: &str,
+    ) -> StoreAppendReceipt {
+        let payload = store_replay_payload(enrollment, seed);
+        let envelope = single_envelope(
+            V3Schema::StoreReplayHeadReceipt,
+            "StoreReplayHeadReceipt",
+            "authority-sidecar",
+            "cortexkit-chaos-aimock-store-replay-head-receipt/v1",
+            &payload,
+            signer.0,
+            signer.1,
+        );
+        journal.append(
+            AuthorityRecordKind::StoreReplayHeadReceipt,
+            &envelope,
+            wrapped_prior,
+        )
+    }
+
+    fn append_volume_acknowledgement(
+        journal: &mut TestAuthorityJournal,
+        keys: &LifecycleTestKeys,
+        enrollment: &Value,
+        wrapped_prior: Value,
+    ) -> StoreAppendReceipt {
+        let mut payload = sample_artifact(V3Schema::VolumeEnrollmentHead, "volume-acknowledgement");
+        copy_receiver_identity(&mut payload, enrollment);
+        let envelope = single_envelope(
+            V3Schema::VolumeEnrollmentHead,
+            "VolumeEnrollmentHead",
+            "runner",
+            "cortexkit-chaos-volume-enrollment-head/v1",
+            &payload,
+            &keys.runner,
+            &keys.runner_signing,
+        );
+        journal.append(
+            AuthorityRecordKind::VolumeEnrollmentHeadAcknowledged,
+            &envelope,
+            wrapped_prior,
+        )
+    }
+
+    fn append_process_activation(
+        journal: &mut TestAuthorityJournal,
+        keys: &LifecycleTestKeys,
+        enrollment: &Value,
+        inner_prior: Value,
+        wrapped_prior: Value,
+    ) -> StoreAppendReceipt {
+        let mut payload = sample_artifact(V3Schema::ProcessActivation, "process-activation");
+        copy_receiver_identity(&mut payload, enrollment);
+        payload["priorAuthorityReceipt"] = inner_prior;
+        let envelope = single_envelope(
+            V3Schema::ProcessActivation,
+            "ProcessActivation",
+            "host-witness",
+            "cortexkit-chaos-process-activation/v1",
+            &payload,
+            &keys.host,
+            &keys.host_signing,
+        );
+        journal.append(
+            AuthorityRecordKind::ProcessActivation,
+            &envelope,
+            wrapped_prior,
+        )
+    }
+
+    fn assert_error_contains<T>(result: Result<T, WireError>, expected: &str) {
+        match result {
+            Ok(_) => panic!("expected error containing {expected:?}"),
+            Err(error) => assert!(
+                error.to_string().contains(expected),
+                "expected {expected:?}, got {error}"
+            ),
+        }
+    }
+
+    #[test]
+    fn authority_record_rejects_signer_outside_verified_roots() {
+        let keys = LifecycleTestKeys::new();
+        let rogue_signing = test_signing_key(99);
+        let rogue = trusted_key("host-witness", "rogue-host", &rogue_signing);
+        let synthetic_prior =
+            crate::aimock_v3::store_append_receipt_for_transport_test(77).to_embedded_value();
+        let payload = receiver_enrollment(&keys.receiver, synthetic_prior, "rogue-enrollment");
+        let envelope = single_envelope(
+            V3Schema::ReceiverEnrollment,
+            "ReceiverEnrollment",
+            "host-witness",
+            "cortexkit-chaos-receiver-enrollment/v1",
+            &payload,
+            &rogue,
+            &rogue_signing,
+        );
+        let record = authority_record(
+            AuthorityRecordKind::ReceiverEnrollment,
+            &envelope,
+            Value::Null,
+        );
+
+        assert_error_contains(
+            parse_authority_record(&record, &keys.roots(), None),
+            "supplied key",
+        );
+    }
+
+    #[test]
+    fn receiver_enrollment_rejects_spki_digest_mismatch() {
+        let keys = LifecycleTestKeys::new();
+        let roots = keys.roots();
+        let mut journal = TestAuthorityJournal::open("receiver-spki-digest-mismatch");
+        let genesis = append_genesis(&mut journal, &keys, Value::Null);
+        let mut enrollment = receiver_enrollment(
+            &keys.receiver,
+            genesis.to_embedded_value(),
+            "digest-mismatch",
+        );
+        enrollment["receiverSpkiSha256"] = Value::String("0".repeat(64));
+        let envelope = single_envelope(
+            V3Schema::ReceiverEnrollment,
+            "ReceiverEnrollment",
+            "host-witness",
+            "cortexkit-chaos-receiver-enrollment/v1",
+            &enrollment,
+            &keys.host,
+            &keys.host_signing,
+        );
+        journal.append(
+            AuthorityRecordKind::ReceiverEnrollment,
+            &envelope,
+            genesis.to_embedded_value(),
+        );
+
+        assert_error_contains(
+            replay_authority_lifecycle(&journal.replay(), &roots),
+            "SPKI digest mismatch",
+        );
+    }
+
+    #[test]
+    fn enrolled_receiver_key_must_verify_the_following_record() {
+        let keys = LifecycleTestKeys::new();
+        let roots = keys.roots();
+        let alternate_signing = test_signing_key(14);
+        let alternate_receiver =
+            trusted_key("authority-sidecar", "receiver-key", &alternate_signing);
+        let mut journal = TestAuthorityJournal::open("receiver-following-signer");
+        let genesis = append_genesis(&mut journal, &keys, Value::Null);
+        let (enrollment, enrollment_receipt) = append_enrollment(
+            &mut journal,
+            &keys,
+            &alternate_receiver,
+            genesis.to_embedded_value(),
+            genesis.to_embedded_value(),
+            "alternate-receiver",
+        );
+        append_store_replay(
+            &mut journal,
+            &enrollment,
+            (&keys.receiver, &keys.receiver_signing),
+            enrollment_receipt.to_embedded_value(),
+            "wrong-following-signer",
+        );
+
+        assert_error_contains(
+            replay_authority_lifecycle(&journal.replay(), &roots),
+            "supplied key",
+        );
+    }
+
+    #[test]
+    fn lifecycle_wrapper_requires_immediate_prior_receipt() {
+        let keys = LifecycleTestKeys::new();
+        let roots = keys.roots();
+        let mut journal = TestAuthorityJournal::open("non-immediate-wrapper");
+        let genesis = append_genesis(&mut journal, &keys, Value::Null);
+        let (enrollment, _) = append_enrollment(
+            &mut journal,
+            &keys,
+            &keys.receiver,
+            genesis.to_embedded_value(),
+            genesis.to_embedded_value(),
+            "wrapper-enrollment",
+        );
+        append_store_replay(
+            &mut journal,
+            &enrollment,
+            (&keys.receiver, &keys.receiver_signing),
+            genesis.to_embedded_value(),
+            "wrong-wrapper-prior",
+        );
+
+        assert_error_contains(
+            replay_authority_lifecycle(&journal.replay(), &roots),
+            "wrapper does not name its immediate prior receipt",
+        );
+    }
+
+    #[test]
+    fn lifecycle_inner_payload_requires_immediate_prior_receipt() {
+        let keys = LifecycleTestKeys::new();
+        let roots = keys.roots();
+        let mut journal = TestAuthorityJournal::open("non-immediate-inner");
+        let genesis = append_genesis(&mut journal, &keys, Value::Null);
+        let (enrollment, enrollment_receipt) = append_enrollment(
+            &mut journal,
+            &keys,
+            &keys.receiver,
+            genesis.to_embedded_value(),
+            genesis.to_embedded_value(),
+            "inner-enrollment",
+        );
+        let store_replay_receipt = append_store_replay(
+            &mut journal,
+            &enrollment,
+            (&keys.receiver, &keys.receiver_signing),
+            enrollment_receipt.to_embedded_value(),
+            "inner-store-replay",
+        );
+        let volume_receipt = append_volume_acknowledgement(
+            &mut journal,
+            &keys,
+            &enrollment,
+            store_replay_receipt.to_embedded_value(),
+        );
+        append_process_activation(
+            &mut journal,
+            &keys,
+            &enrollment,
+            genesis.to_embedded_value(),
+            volume_receipt.to_embedded_value(),
+        );
+
+        assert_error_contains(
+            replay_authority_lifecycle(&journal.replay(), &roots),
+            "inner prior receipt is not immediate",
+        );
+    }
+
+    #[test]
+    fn lifecycle_refuses_non_genesis_first_record() {
+        let keys = LifecycleTestKeys::new();
+        let roots = keys.roots();
+        let mut journal = TestAuthorityJournal::open("non-genesis-first");
+        let synthetic_inner_prior =
+            crate::aimock_v3::store_append_receipt_for_transport_test(90).to_embedded_value();
+        append_enrollment(
+            &mut journal,
+            &keys,
+            &keys.receiver,
+            synthetic_inner_prior,
+            Value::Null,
+            "non-genesis-first",
+        );
+
+        assert_error_contains(
+            replay_authority_lifecycle(&journal.replay(), &roots),
+            "first authority record is not canonical genesis",
+        );
+    }
+
+    #[test]
+    fn lifecycle_refuses_genesis_with_non_null_prior() {
+        let keys = LifecycleTestKeys::new();
+        let roots = keys.roots();
+        let mut journal = TestAuthorityJournal::open("genesis-synthetic-prior");
+        let prior = crate::aimock_v3::store_append_receipt_for_transport_test(91);
+        append_genesis(&mut journal, &keys, prior.to_embedded_value());
+
+        assert_error_contains(
+            replay_authority_lifecycle(&journal.replay(), &roots),
+            "first authority wrapper has a synthetic prior receipt",
+        );
+    }
+
+    #[test]
+    fn lifecycle_phase_machine_accepts_legal_prefix_and_rejects_illegal_transition() {
+        let keys = LifecycleTestKeys::new();
+        let roots = keys.roots();
+        let mut legal = TestAuthorityJournal::open("legal-phase-prefix");
+        let genesis = append_genesis(&mut legal, &keys, Value::Null);
+        let (enrollment, enrollment_receipt) = append_enrollment(
+            &mut legal,
+            &keys,
+            &keys.receiver,
+            genesis.to_embedded_value(),
+            genesis.to_embedded_value(),
+            "legal-enrollment",
+        );
+        append_store_replay(
+            &mut legal,
+            &enrollment,
+            (&keys.receiver, &keys.receiver_signing),
+            enrollment_receipt.to_embedded_value(),
+            "legal-replay",
+        );
+        let lifecycle = replay_authority_lifecycle(&legal.replay(), &roots)
+            .expect("legal lifecycle prefix must replay");
+        assert_eq!(lifecycle.phase, LifecyclePhase::ReplayAttested);
+
+        let mut illegal = TestAuthorityJournal::open("illegal-phase-transition");
+        let genesis = append_genesis(&mut illegal, &keys, Value::Null);
+        let (_, enrollment_receipt) = append_enrollment(
+            &mut illegal,
+            &keys,
+            &keys.receiver,
+            genesis.to_embedded_value(),
+            genesis.to_embedded_value(),
+            "first-enrollment",
+        );
+        append_enrollment(
+            &mut illegal,
+            &keys,
+            &keys.receiver,
+            enrollment_receipt.to_embedded_value(),
+            enrollment_receipt.to_embedded_value(),
+            "second-enrollment",
+        );
+        assert_error_contains(
+            replay_authority_lifecycle(&illegal.replay(), &roots),
+            "record order is illegal",
+        );
     }
 
     #[test]
