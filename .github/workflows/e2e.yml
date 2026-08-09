@@ -221,24 +221,46 @@ jobs:
       # those are exercised, but the MCP gateway was neither built nor run. A pinned member
       # no consumer builds is unfalsified rather than verified -- which is how the callosum
       # pin reached a state where it could not compile against its own reviewed counterpart.
+      # EVERY SIBLING BUILD BELOW IS continue-on-error, AND THE REPORT STEP AFTER THEM
+      # FAILS THE JOB. This is not leniency -- it changes what one run tells you.
+      #
+      # These checkouts float on ten repositories' default branches, so any of them can
+      # break on any day. With fail-fast, the first break skips every later build and the
+      # whole suite, so a run says "insula is broken" and NOTHING about the other nine --
+      # you learn one repository's state per fix cycle, and a second break hiding behind
+      # the first only appears after someone else's fix lands. That was harmless while the
+      # checkouts were pinned to known-good commits; it is the wrong shape once they float.
+      #
+      # Attempting all ten costs a few minutes of runner time on an already-failing run
+      # and buys the complete picture in one pass.
       - name: Build ck-subc and the MCP gateway
+        id: build-subconscious
+        continue-on-error: true
         working-directory: subconscious
         run: cargo build --locked -p subc-core -p subc-mcp --bins
 
       # broca-run drives the M2 loop; broca-module-serve builds ck-broca and broca-session.
       - name: Build Broca binaries
+        id: build-broca
+        continue-on-error: true
         working-directory: broca
         run: cargo build --locked -p broca-run -p broca-module-serve --bins
 
       - name: Build engram
+        id: build-engram
+        continue-on-error: true
         working-directory: engram
         run: cargo build --locked -p engram-module --bins
 
       - name: Build insula
+        id: build-insula
+        continue-on-error: true
         working-directory: insula
         run: cargo build --locked -p quota-module --bins
 
       - name: Build prefrontal
+        id: build-prefrontal
+        continue-on-error: true
         working-directory: prefrontal
         run: cargo build --locked -p prefrontal-core-module -p prefrontal-routing-module --bins
 
@@ -268,6 +290,8 @@ jobs:
       # token-bearing form and that test fails, which is how it failed here. GIT_CONFIG_*
       # applies to this step's processes only and leaves no state behind.
       - name: Build thalamus
+        id: build-thalamus
+        continue-on-error: true
         working-directory: thalamus
         env:
           CARGO_NET_GIT_FETCH_WITH_CLI: "true"
@@ -277,6 +301,8 @@ jobs:
         run: cargo build --locked -p thalamus-module --bins
 
       - name: Build Synapse binaries
+        id: build-synapse
+        continue-on-error: true
         working-directory: synapse
         run: cargo build --locked --release -p synapse-module -p synapse-worker-llama --bins
 
@@ -284,15 +310,58 @@ jobs:
       # ck-callosum. The harness resolves the built artifact, so it wants the
       # crate's name here.
       - name: Build callosum module
+        id: build-callosum
+        continue-on-error: true
         working-directory: callosum
         run: cargo build --locked -p fed-module --bins
 
       - name: Build Magic Context module
+        id: build-magic-context
+        continue-on-error: true
         working-directory: magic-context
         run: |
           cargo build --locked --release -p mc-module --bin ck-mc
           mc_version="$(target/release/ck-mc --version)"
           test "$mc_version" = "ck-mc 0.1.0"
+
+      # Turn the attempted-all builds back into a hard gate. Without this the job would
+      # go green with broken siblings, which is the failure mode continue-on-error invites
+      # and is worse than the fail-fast it replaced.
+      #
+      # Naming every failure in one line is the point: the run reports the complete set of
+      # broken repositories rather than the first one alphabetically-by-step-order.
+      - name: Report sibling build failures
+        if: always()
+        env:
+          OUTCOMES: >-
+            subconscious=${{ steps.build-subconscious.outcome }}
+            broca=${{ steps.build-broca.outcome }}
+            engram=${{ steps.build-engram.outcome }}
+            insula=${{ steps.build-insula.outcome }}
+            prefrontal=${{ steps.build-prefrontal.outcome }}
+            thalamus=${{ steps.build-thalamus.outcome }}
+            synapse=${{ steps.build-synapse.outcome }}
+            callosum=${{ steps.build-callosum.outcome }}
+            magic-context=${{ steps.build-magic-context.outcome }}
+        run: |
+          set -euo pipefail
+          failed=""
+          for pair in $OUTCOMES; do
+            repo="${pair%%=*}"
+            outcome="${pair#*=}"
+            # A skipped build is not a pass: it means an earlier step stopped the job
+            # before this one ran, so its repository's state is simply unknown.
+            if [ "$outcome" != "success" ]; then
+              failed="$failed $repo($outcome)"
+            fi
+          done
+          if [ -n "$failed" ]; then
+            echo "Sibling builds failed:$failed"
+            echo "### Sibling build failures" >> "$GITHUB_STEP_SUMMARY"
+            echo "\`$failed\`" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "All nine sibling builds succeeded."
 
       # Cache the immutable, digest-keyed layout consumed by the suite. Provisioning always
       # verifies bytes, including cache hits, before publishing the sidecars Synapse ingests.

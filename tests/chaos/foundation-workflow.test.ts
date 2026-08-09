@@ -287,6 +287,38 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   expect(alarmRun).toContain("gh issue comment");
   expect(alarmRun).toContain("gh issue create");
 
+  // Sibling builds attempt ALL repositories rather than stopping at the first failure,
+  // so one broken sibling still reports the other eight. Every clause is load-bearing:
+  // without continue-on-error the run learns one repository per fix cycle; without the
+  // report step it goes GREEN with broken siblings, which is worse than the fail-fast it
+  // replaced; and the report must sit between the builds and the suite so a broken build
+  // never reaches the tests.
+  const siblingBuilds = steps.filter(
+    (step) => /^Build /.test(String(step.name)) && !String(step.name).includes("subc TypeScript"),
+  );
+  expect(siblingBuilds.length).toBe(9);
+  for (const build of siblingBuilds) {
+    expect(build["continue-on-error"]).toBe(true);
+    // The report reads each build's outcome by id, so a build without one is invisible to it.
+    expect(typeof build.id).toBe("string");
+  }
+  const reportIndex = steps.findIndex((step) => step.name === "Report sibling build failures");
+  const lastBuild = record(siblingBuilds[siblingBuilds.length - 1], "last sibling build");
+  const lastBuildIndex = steps.lastIndexOf(lastBuild);
+  const suiteIndex = steps.findIndex((step) => step.name === "Cross-module E2E suite");
+  expect(reportIndex).toBeGreaterThan(lastBuildIndex);
+  expect(suiteIndex).toBeGreaterThan(reportIndex);
+  const reportStep = record(steps[reportIndex], "report step");
+  // Every build id must appear in the report's outcome map, or that repository can fail
+  // silently -- the exact hole this step exists to close.
+  const outcomes = String(record(reportStep.env, "report env").OUTCOMES);
+  for (const build of siblingBuilds) {
+    expect(outcomes).toContain(`steps.${String(build.id)}.outcome`);
+  }
+  // if: always() -- otherwise a failed build skips the very step that reports it.
+  expect(String(reportStep.if)).toBe("always()");
+  expect(String(reportStep.run)).toContain("exit 1");
+
   const recordIndex = steps.findIndex((step) => step.name === "Record resolved sibling commits");
   for (const checkout of siblingCheckouts) {
     const path = String(record(checkout.with, `${String(checkout.name)} inputs`).path);
