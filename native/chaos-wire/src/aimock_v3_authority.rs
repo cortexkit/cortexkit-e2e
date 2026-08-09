@@ -8,6 +8,7 @@ use std::ffi::CString;
 use std::fs::File;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -25,11 +26,13 @@ use crate::aimock_v3::{
 };
 use crate::{WireError, canonical_value};
 
+const STORE_ROOT: &str = "/var/lib/cortexkit/chaos-aimock";
 const RECEIVER_LOCK_ENTRY: &str = "receiver.lock";
 const COMMAND_BUNDLES_ENTRY: &str = "command-bundles";
 const COMMAND_BUNDLE_SHA256_ENTRY: &str = "sha256";
 const INGRESS_BODIES_ENTRY: &str = "ingress-bodies";
 const QUARANTINE_ENTRY: &str = "quarantine";
+const AUTHORITY_RECORD_SCHEMA: &str = "chaos.aimock-authority-record/v1";
 const SINGLE_SIGNER_SCHEMA: &str = "chaos.aimock-single-signer-envelope/v1";
 const MAX_LIFECYCLE_BYTES: usize = 1024 * 1024;
 const SPKI_PREFIX: &[u8] = &[
@@ -489,6 +492,12 @@ impl Drop for ReceiverLockGuard {
     }
 }
 
+#[cfg(test)]
+struct TestStoreRoot {
+    path: std::path::PathBuf,
+    owner: RequiredStoreOwner,
+}
+
 struct InheritedFdProcessHardeningProof {
     sidecar_process: Value,
     held_receiver_lock_evidence: Value,
@@ -680,13 +689,13 @@ impl StoreJournals {
         Ok(())
     }
 
-    #[cfg(test)]
-    fn append_for_test(
+    fn append(
         &mut self,
         journal_id: &'static str,
         payload: &[u8],
         schema: V3Schema,
     ) -> Result<StoreAppendReceipt, WireError> {
+        self.assert_live()?;
         let value = parse_v3_artifact_for_parity(payload, schema)?;
         let journal = match journal_id {
             AUTHORITY_JOURNAL_ID => &mut self.authority,
@@ -1464,6 +1473,545 @@ impl AuthorityReady {
     }
 }
 
+struct AuthorityLifecycleAdapter {
+    roots: VerifiedHostBootstrapRoots,
+    hardening: InheritedFdProcessHardeningProof,
+    store_root: VerifiedStoreDirectory,
+    receiver_lock: ReceiverLockGuard,
+    directories: FixedDirectoryCapabilities,
+    journals: StoreJournals,
+    lifecycle: ReplayedLifecycle,
+    receiver_secret: Option<ReceiverSecret>,
+    clock: Box<dyn TrustedMonotonicClock + Send + Sync>,
+}
+
+impl AuthorityLifecycleAdapter {
+    /// Production cannot call this until a native host-bootstrap verifier can construct `VerifiedHostBootstrapRoots` from the fixed trust roots.
+    fn bootstrap_unavailable_boundary(
+        roots: VerifiedHostBootstrapRoots,
+        hardening: InheritedFdProcessHardeningProof,
+        clock: Box<dyn TrustedMonotonicClock + Send + Sync>,
+    ) -> Result<Self, WireError> {
+        let store_root = VerifiedStoreDirectory::open(Path::new(STORE_ROOT))?;
+        Self::bootstrap_with_store(
+            roots,
+            hardening,
+            clock,
+            store_root,
+            RequiredStoreOwner {
+                uid: 65_532,
+                gid: 65_532,
+            },
+        )
+    }
+
+    #[cfg(test)]
+    fn bootstrap_for_test(
+        roots: VerifiedHostBootstrapRoots,
+        hardening: InheritedFdProcessHardeningProof,
+        clock: Box<dyn TrustedMonotonicClock + Send + Sync>,
+        test_root: TestStoreRoot,
+    ) -> Result<Self, WireError> {
+        let store_root = VerifiedStoreDirectory::open(&test_root.path)?;
+        Self::bootstrap_with_store(roots, hardening, clock, store_root, test_root.owner)
+    }
+
+    fn bootstrap_with_store(
+        roots: VerifiedHostBootstrapRoots,
+        hardening: InheritedFdProcessHardeningProof,
+        clock: Box<dyn TrustedMonotonicClock + Send + Sync>,
+        store_root: VerifiedStoreDirectory,
+        owner: RequiredStoreOwner,
+    ) -> Result<Self, WireError> {
+        let hello = parse_v3_artifact_for_parity(
+            &roots.pre_lock_session_hello_bytes,
+            V3Schema::PreLockSessionHello,
+        )?;
+        let inputs = parse_v3_artifact_for_parity(
+            &roots.public_authority_inputs_bytes,
+            V3Schema::PublicAuthorityInputs,
+        )?;
+        verify_bootstrap_exactness(&roots, &hardening, &hello, &inputs)?;
+        let receiver_lock = ReceiverLockGuard::acquire(&store_root, owner)?;
+        receiver_lock.assert_held()?;
+        verify_hardening_capability_evidence(&hardening, &store_root, &receiver_lock)?;
+        let directories = FixedDirectoryCapabilities::open(&store_root, owner)?;
+        directories.assert_live()?;
+        let journals = StoreJournals::open(&store_root)?;
+        let lifecycle = replay_authority_lifecycle(journals.replay(AUTHORITY_JOURNAL_ID)?, &roots)?;
+        if let Some((_, _, validity)) = lifecycle.readiness.as_ref() {
+            validity.assert_live(clock.as_ref())?;
+        }
+        Ok(Self {
+            roots,
+            hardening,
+            store_root,
+            receiver_lock,
+            directories,
+            journals,
+            lifecycle,
+            receiver_secret: None,
+            clock,
+        })
+    }
+
+    fn assert_runtime_capabilities(&self) -> Result<(), WireError> {
+        self.receiver_lock.assert_held()?;
+        self.directories.assert_live()
+    }
+
+    fn begin_receiver_enrollment(&mut self) -> Result<EnrollmentPublicMaterial<'_>, WireError> {
+        self.assert_runtime_capabilities()?;
+        if !matches!(
+            self.lifecycle.phase,
+            LifecyclePhase::GenesisProof | LifecyclePhase::Superseded
+        ) {
+            return Err(failure("receiver enrollment is not the next lifecycle cut"));
+        }
+        self.receiver_secret = Some(ReceiverSecret::generate()?);
+        let secret = self
+            .receiver_secret
+            .as_ref()
+            .expect("receiver secret was just installed");
+        Ok(EnrollmentPublicMaterial {
+            key_id: &secret.key_id,
+            spki_sha256: &secret.spki_sha256,
+            spki_base64: secret.spki_base64(),
+        })
+    }
+
+    fn append_host_lifecycle_envelope(
+        &mut self,
+        kind: AuthorityRecordKind,
+        envelope_bytes: &[u8],
+    ) -> Result<StoreAppendReceipt, WireError> {
+        let parsed = self.verify_lifecycle_envelope(kind, envelope_bytes)?;
+        verify_lifecycle_join(&self.roots, &self.hardening, kind, &parsed)?;
+        if kind == AuthorityRecordKind::ReceiverEnrollment {
+            let expected = self
+                .receiver_secret
+                .as_ref()
+                .ok_or_else(|| failure("enrollment cannot precede private key generation"))?;
+            let public = receiver_key_from_enrollment(&parsed)?;
+            if public.key_id != expected.key_id
+                || public.spki_sha256 != expected.spki_sha256
+                || public.raw_public_key
+                    != SigningKey::from_bytes(&expected.seed)
+                        .verifying_key()
+                        .to_bytes()
+            {
+                return Err(failure(
+                    "host enrollment does not bind the generated receiver key",
+                ));
+            }
+        }
+        if kind == AuthorityRecordKind::VolumeEnrollmentHeadAcknowledged
+            && field(&parsed, "everEnrolled")? != &Value::Bool(true)
+        {
+            return Err(failure("volume acknowledgment is not everEnrolled:true"));
+        }
+        let receipt = self.append_wrapped(kind, envelope_bytes)?;
+        if kind == AuthorityRecordKind::VolumeEnrollmentHeadAcknowledged {
+            self.roots.volume_enrollment_head_digest = digest(envelope_bytes);
+            self.roots.signed_volume_head_envelope_bytes = envelope_bytes.to_vec();
+        }
+        Ok(receipt)
+    }
+
+    fn append_sidecar_lifecycle_payload(
+        &mut self,
+        kind: AuthorityRecordKind,
+        payload_bytes: &[u8],
+    ) -> Result<StoreAppendReceipt, WireError> {
+        if kind != AuthorityRecordKind::StoreReplayHeadReceipt {
+            return Err(failure(
+                "sidecar signing is closed to pre-recovery typed lifecycle artifacts",
+            ));
+        }
+        let parsed = parse_v3_artifact_for_parity(payload_bytes, kind.schema())?;
+        verify_lifecycle_join(&self.roots, &self.hardening, kind, &parsed)?;
+        ValidityWindow::from_payload(&parsed)?.assert_live(self.clock.as_ref())?;
+        let secret = self
+            .receiver_secret
+            .as_ref()
+            .ok_or_else(|| failure("sidecar lifecycle signing has no live receiver seed"))?;
+        let (role, domain) = kind
+            .signer()
+            .expect("sidecar lifecycle kind has signer mapping");
+        let envelope =
+            secret.sign_envelope(payload_bytes, kind.schema(), kind.tag(), role, domain)?;
+        ValidityWindow::from_payload(&parsed)?.assert_live(self.clock.as_ref())?;
+        self.append_wrapped(kind, &envelope)
+    }
+
+    fn verify_lifecycle_envelope(
+        &self,
+        kind: AuthorityRecordKind,
+        envelope: &[u8],
+    ) -> Result<Value, WireError> {
+        let keys = supplied_keys(
+            &self.roots,
+            self.receiver_secret
+                .as_ref()
+                .map(ReceiverSecret::trusted_public)
+                .as_ref(),
+        );
+        if let Some((role, domain)) = kind.signer() {
+            verify_single_signer_envelope_against_supplied_keys(
+                envelope,
+                kind.schema(),
+                kind.tag(),
+                role,
+                domain,
+                &keys,
+            )?;
+        } else if let Some(domain) = kind.dual_domain() {
+            verify_dual_signer_envelope_against_supplied_keys(
+                envelope,
+                kind.schema(),
+                kind.tag(),
+                domain,
+                &keys,
+            )?;
+        } else {
+            return Err(failure("unsigned lifecycle artifact is not accepted here"));
+        }
+        let envelope_value = parse_v3_artifact_for_parity(
+            envelope,
+            if kind.encoding() == "DualSignerEnvelope" {
+                V3Schema::DualSignerEnvelope
+            } else {
+                V3Schema::SingleSignerEnvelope
+            },
+        )?;
+        let payload = decode(&envelope_value, "payloadBase64", MAX_LIFECYCLE_BYTES)?;
+        let payload = parse_v3_artifact_for_parity(&payload, kind.schema())?;
+        if payload.get("notBefore").is_some() {
+            ValidityWindow::from_payload(&payload)?.assert_live(self.clock.as_ref())?;
+        }
+        Ok(payload)
+    }
+
+    fn append_wrapped(
+        &mut self,
+        kind: AuthorityRecordKind,
+        encoded_payload: &[u8],
+    ) -> Result<StoreAppendReceipt, WireError> {
+        let prior = self.current_authority_receipt_value()?;
+        let wrapper = json!({
+            "schemaVersion": AUTHORITY_RECORD_SCHEMA,
+            "recordKind": kind.wire_name(),
+            "payloadEncoding": kind.encoding(),
+            "payloadSchemaVersion": kind.schema().version(),
+            "payloadTag": kind.tag(),
+            "payloadBytesBase64": BASE64.encode(encoded_payload),
+            "payloadByteLength": encoded_payload.len().to_string(),
+            "payloadSha256": digest(encoded_payload),
+            "priorAuthorityReceipt": prior,
+        });
+        let bytes = canonical(&wrapper);
+        self.append_wrapped_record(kind, encoded_payload, &bytes)
+    }
+
+    fn append_wrapped_record(
+        &mut self,
+        kind: AuthorityRecordKind,
+        encoded_payload: &[u8],
+        wrapper_bytes: &[u8],
+    ) -> Result<StoreAppendReceipt, WireError> {
+        self.assert_runtime_capabilities()?;
+        let expected_phase = self.lifecycle.phase.transition(kind)?;
+        let expected_prior = self.current_authority_receipt_value()?;
+        let wrapper = parse_v3_artifact_for_parity(wrapper_bytes, V3Schema::AuthorityRecord)?;
+        let wrapped_prior = field(&wrapper, "priorAuthorityReceipt")?;
+        if wrapped_prior != &expected_prior {
+            return Err(failure(
+                "authority wrapper does not name its immediate prior receipt",
+            ));
+        }
+        let receiver = self
+            .receiver_secret
+            .as_ref()
+            .map(ReceiverSecret::trusted_public);
+        let parsed_record = parse_authority_record(wrapper_bytes, &self.roots, receiver.as_ref())?;
+        if parsed_record.kind != kind || parsed_record.encoded_payload != encoded_payload {
+            return Err(failure(
+                "authority wrapper inner payload differs from the append input",
+            ));
+        }
+        if let Some(inner_prior) = parsed_record.inner.get("priorAuthorityReceipt")
+            && inner_prior != wrapped_prior
+        {
+            return Err(failure(
+                "lifecycle inner prior receipt disagrees with its authority wrapper",
+            ));
+        }
+        if matches!(
+            kind,
+            AuthorityRecordKind::SafePrefixRecoveryCompleted
+                | AuthorityRecordKind::AuthorityReadiness
+        ) {
+            return Err(failure(
+                "recovery lifecycle construction is unavailable at this boundary",
+            ));
+        }
+        let receipt = self.journals.append(
+            AUTHORITY_JOURNAL_ID,
+            wrapper_bytes,
+            V3Schema::AuthorityRecord,
+        )?;
+        self.lifecycle.phase = expected_phase;
+        match kind {
+            AuthorityRecordKind::NoPriorEnrollment | AuthorityRecordKind::ReceiverSuperseded => {
+                self.lifecycle.current_start = Some(kind);
+                self.lifecycle.current_start_payload = Some(parsed_record.inner);
+            }
+            AuthorityRecordKind::ReceiverEnrollment => {
+                self.lifecycle.receiver_key = receiver;
+                self.lifecycle.enrollment = Some((encoded_payload.to_vec(), receipt.clone()));
+            }
+            AuthorityRecordKind::StoreReplayHeadReceipt => {
+                self.lifecycle.store_replay = Some((encoded_payload.to_vec(), receipt.clone()));
+            }
+            AuthorityRecordKind::VolumeEnrollmentHeadAcknowledged => {
+                self.lifecycle.volume_acknowledgement =
+                    Some((encoded_payload.to_vec(), receipt.clone()));
+            }
+            AuthorityRecordKind::ProcessActivation => {
+                self.lifecycle.activation = Some((encoded_payload.to_vec(), receipt.clone()));
+            }
+            AuthorityRecordKind::FreshnessHead => {
+                let parsed = self.verify_lifecycle_envelope(kind, encoded_payload)?;
+                let validity = ValidityWindow::from_payload(&parsed)?;
+                validity.assert_live(self.clock.as_ref())?;
+                self.lifecycle.freshness =
+                    Some((encoded_payload.to_vec(), receipt.clone(), validity));
+            }
+            AuthorityRecordKind::Revocation => {
+                self.lifecycle.revoked = true;
+                self.lifecycle.readiness = None;
+            }
+            AuthorityRecordKind::SafePrefixRecoveryCompleted
+            | AuthorityRecordKind::AuthorityReadiness => {
+                unreachable!("recovery lifecycle records are rejected before the authority append")
+            }
+        }
+        Ok(receipt)
+    }
+
+    fn current_authority_receipt_value(&self) -> Result<Value, WireError> {
+        Ok(self
+            .journals
+            .replay(AUTHORITY_JOURNAL_ID)?
+            .latest_receipt()
+            .map(StoreAppendReceipt::to_embedded_value)
+            .unwrap_or(Value::Null))
+    }
+}
+
+fn verify_lifecycle_head_vector(
+    payload: &Value,
+    journals: &StoreJournals,
+) -> Result<(), WireError> {
+    for (axis, journal_id) in [
+        ("authority", AUTHORITY_JOURNAL_ID),
+        ("episodes", EPISODE_JOURNAL_ID),
+        ("commands", COMMAND_JOURNAL_ID),
+        ("audit", AUDIT_JOURNAL_ID),
+    ] {
+        let receipt = journals.replay(journal_id)?.latest_receipt();
+        let supplied_receipt = field(payload, &format!("{axis}Receipt"))?;
+        match receipt {
+            Some(receipt) if supplied_receipt == &receipt.to_embedded_value() => {}
+            None if supplied_receipt.is_null() => {}
+            _ => return Err(failure("lifecycle head vector receipt drift")),
+        }
+        verify_journal_head_binding(field(payload, &format!("{axis}Head"))?, journal_id, receipt)?;
+    }
+    Ok(())
+}
+
+fn authority_encoded_payload(frame: &ObservedFrame) -> Result<Vec<u8>, WireError> {
+    if frame.schema != V3Schema::AuthorityRecord {
+        return Err(failure(
+            "authority prerequisite receipt is not an authority record",
+        ));
+    }
+    decode(&frame.value, "payloadBytesBase64", MAX_LIFECYCLE_BYTES)
+}
+
+fn canonical_bytes(value: &Value) -> Result<Vec<u8>, WireError> {
+    decode(value, "bytesBase64", 16 * 1024 * 1024)
+}
+
+fn verified_bound_artifact_bytes(
+    artifact: &Value,
+    expected_kind: &str,
+    expected_schema: V3Schema,
+) -> Result<Vec<u8>, WireError> {
+    let bytes = canonical_bytes(field(artifact, "exactBytes")?)?;
+    if text(artifact, "artifactKind")? != expected_kind
+        || text(artifact, "artifactSchemaVersion")? != expected_schema.version()
+        || text(artifact, "artifactSha256")? != digest(&bytes)
+    {
+        return Err(failure("bound authority artifact kind/schema/digest drift"));
+    }
+    Ok(bytes)
+}
+
+struct EnrollmentPublicMaterial<'a> {
+    key_id: &'a str,
+    spki_sha256: &'a str,
+    spki_base64: String,
+}
+
+fn verify_lifecycle_join(
+    roots: &VerifiedHostBootstrapRoots,
+    hardening: &InheritedFdProcessHardeningProof,
+    kind: AuthorityRecordKind,
+    payload: &Value,
+) -> Result<(), WireError> {
+    if let Some(campaign_id) = payload.get("campaignId")
+        && (campaign_id.as_str() != Some(&roots.campaign_id)
+            || payload.get("scenarioId").and_then(Value::as_str) != Some(&roots.scenario_id)
+            || payload.get("universe").and_then(Value::as_u64) != Some(roots.universe)
+            || payload.get("activeMarkerDigest").and_then(Value::as_str)
+                != Some(&roots.active_marker_digest)
+            || payload.get("admissionHeadDigest").and_then(Value::as_str)
+                != Some(&roots.admission_head_digest))
+    {
+        return Err(failure(
+            "lifecycle scope differs from trusted bootstrap roots",
+        ));
+    }
+    if let Some(pvc_uid) = payload.get("pvcUid")
+        && (pvc_uid.as_str() != Some(&roots.pvc_uid)
+            || payload.get("volumeHandle").and_then(Value::as_str) != Some(&roots.volume_handle)
+            || payload
+                .get("volumeGeneration")
+                .and_then(Value::as_str)
+                .map(|value| canonical_decimal(value, "volumeGeneration"))
+                .transpose()?
+                != Some(roots.volume_generation)
+            || payload
+                .get("volumeEnrollmentHeadDigest")
+                .and_then(Value::as_str)
+                .is_some_and(|digest| digest != roots.volume_enrollment_head_digest))
+    {
+        return Err(failure(
+            "lifecycle volume differs from trusted bootstrap roots",
+        ));
+    }
+    for process_field in ["newSidecarProcess", "sidecarProcess"] {
+        if let Some(process) = payload.get(process_field)
+            && process != &hardening.sidecar_process
+        {
+            return Err(failure(
+                "lifecycle sidecar process differs from hardening proof",
+            ));
+        }
+    }
+    for challenge_field in ["newConnectionChallengeBase64", "challengeBase64"] {
+        if payload.get(challenge_field).is_some()
+            && decode(payload, challenge_field, 32)? != roots.connection_challenge
+        {
+            return Err(failure("lifecycle challenge differs from pre-lock session"));
+        }
+    }
+    if let Some(lock) = payload.get("heldLockProof")
+        && lock != &hardening.held_receiver_lock_evidence
+    {
+        return Err(failure(
+            "lifecycle lock proof differs from inherited-FD hardening",
+        ));
+    }
+    if let Some(mount) = payload.get("storeMountIdentity")
+        && mount != &hardening.store_mount_identity
+    {
+        return Err(failure(
+            "lifecycle mount differs from inherited-FD hardening",
+        ));
+    }
+    if kind == AuthorityRecordKind::AuthorityReadiness
+        && payload.get("ready") != Some(&Value::Bool(true))
+    {
+        return Err(failure("authority readiness is not the literal ready cut"));
+    }
+    Ok(())
+}
+
+fn verify_bootstrap_exactness(
+    roots: &VerifiedHostBootstrapRoots,
+    hardening: &InheritedFdProcessHardeningProof,
+    hello: &Value,
+    inputs: &Value,
+) -> Result<(), WireError> {
+    for value in [hello, inputs] {
+        if text(value, "campaignId")? != roots.campaign_id
+            || text(value, "scenarioId")? != roots.scenario_id
+            || field(value, "universe")?.as_u64() != Some(roots.universe)
+            || text(value, "activeMarkerDigest")? != roots.active_marker_digest
+            || text(value, "admissionHeadDigest")? != roots.admission_head_digest
+        {
+            return Err(failure(
+                "bootstrap lifecycle scope differs from trusted roots",
+            ));
+        }
+    }
+    if text(hello, "pvcUid")? != roots.pvc_uid
+        || text(hello, "volumeHandle")? != roots.volume_handle
+        || canonical_decimal(text(hello, "volumeGeneration")?, "volumeGeneration")?
+            != roots.volume_generation
+        || text(hello, "volumeEnrollmentHeadDigest")? != roots.volume_enrollment_head_digest
+        || decode(hello, "connectionChallengeBase64", 32)? != roots.connection_challenge
+        || field(hello, "newSidecarProcess")? != &hardening.sidecar_process
+        || field(inputs, "campaignJson")?.get("bytesBase64")
+            != Some(&Value::String(BASE64.encode(&roots.active_campaign_bytes)))
+        || field(inputs, "hostWitnessEnrollment")?.get("bytesBase64")
+            != Some(&Value::String(
+                BASE64.encode(&roots.host_witness_enrollment_bytes),
+            ))
+        || field(inputs, "signedVolumeHeadEnvelopeBytes")?.get("bytesBase64")
+            != Some(&Value::String(
+                BASE64.encode(&roots.signed_volume_head_envelope_bytes),
+            ))
+        || text(inputs, "signedVolumeHeadEnvelopeSha256")?
+            != digest(&roots.signed_volume_head_envelope_bytes)
+        || field(inputs, "eadAdmission")?
+            .get("campaignId")
+            .and_then(Value::as_str)
+            != Some(&roots.campaign_id)
+        || field(inputs, "eadAdmission")?
+            .get("admissionHeadSha256")
+            .and_then(Value::as_str)
+            != Some(&roots.admission_head_digest)
+    {
+        return Err(failure("bootstrap bytes differ from trusted host evidence"));
+    }
+    let records = field(inputs, "publicKeyRecords")?
+        .as_array()
+        .ok_or_else(|| failure("bootstrap publicKeyRecords must be an array"))?;
+    if records.len() != roots.trusted_keys.len() {
+        return Err(failure(
+            "bootstrap public-key roster differs from trusted roots",
+        ));
+    }
+    for (record, trusted) in records.iter().zip(&roots.trusted_keys) {
+        let mut spki = SPKI_PREFIX.to_vec();
+        spki.extend_from_slice(&trusted.raw_public_key);
+        if text(record, "keyRole")? != trusted.role
+            || text(record, "keyId")? != trusted.key_id
+            || text(record, "spkiSha256")? != trusted.spki_sha256
+            || decode(record, "spkiBase64", 1024)? != spki
+        {
+            return Err(failure(
+                "bootstrap public-key record differs from trusted root",
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs::Permissions;
@@ -1708,6 +2256,469 @@ mod tests {
             connection_challenge: [0_u8; 32],
             trusted_keys: keys,
         }
+    }
+
+    fn public_key_record(key: &TrustedBootstrapKey) -> Value {
+        let mut spki = SPKI_PREFIX.to_vec();
+        spki.extend_from_slice(&key.raw_public_key);
+        json!({
+            "keyRole": key.role,
+            "keyId": key.key_id,
+            "spkiSha256": key.spki_sha256,
+            "spkiBase64": BASE64.encode(spki),
+        })
+    }
+
+    fn set_canonical_test_bytes(value: &mut Value, bytes: &[u8]) {
+        value["bytesBase64"] = Value::String(BASE64.encode(bytes));
+        value["byteLength"] = Value::String(bytes.len().to_string());
+        value["sha256"] = Value::String(digest(bytes));
+    }
+
+    fn set_opaque_test_bytes(value: &mut Value, bytes: &[u8]) {
+        value["bytesBase64"] = Value::String(BASE64.encode(bytes));
+        value["byteLength"] = Value::String(bytes.len().to_string());
+        value["sha256"] = Value::String(digest(bytes));
+    }
+
+    fn patch_lifecycle_scope(value: &mut Value, admission: &str) {
+        value["campaignId"] = Value::String("campaign".to_owned());
+        value["scenarioId"] = Value::String("scenario".to_owned());
+        value["universe"] = json!(1);
+        if value.get("activeMarkerDigest").is_some() {
+            value["activeMarkerDigest"] = Value::String("1".repeat(64));
+        }
+        if value.get("admissionHeadDigest").is_some() {
+            value["admissionHeadDigest"] = Value::String(admission.to_owned());
+        }
+    }
+
+    fn patch_lifecycle_volume(value: &mut Value, volume_digest: &str) {
+        value["pvcUid"] = Value::String("pvc".to_owned());
+        value["volumeHandle"] = Value::String("volume".to_owned());
+        value["volumeGeneration"] = Value::String("1".to_owned());
+        if value.get("volumeEnrollmentHeadDigest").is_some() {
+            value["volumeEnrollmentHeadDigest"] = Value::String(volume_digest.to_owned());
+        }
+        if value.get("rootGeneration").is_some() {
+            value["rootGeneration"] = Value::String("1".to_owned());
+        }
+    }
+
+    fn patch_lifecycle_validity(value: &mut Value) {
+        value["bootId"] = Value::String("boot".to_owned());
+        value["notBefore"] = Value::String("1".to_owned());
+        value["expiresAt"] = Value::String("100".to_owned());
+    }
+
+    fn set_lifecycle_head_vector(value: &mut Value, journals: &StoreJournals) {
+        for (axis, journal_id, journal) in [
+            ("authority", AUTHORITY_JOURNAL_ID, &journals.authority),
+            ("episodes", EPISODE_JOURNAL_ID, &journals.episodes),
+            ("commands", COMMAND_JOURNAL_ID, &journals.commands),
+            ("audit", AUDIT_JOURNAL_ID, &journals.audit),
+        ] {
+            let receipt = journals.replay(journal_id).unwrap().latest_receipt();
+            value[format!("{axis}Receipt")] = receipt
+                .map(StoreAppendReceipt::to_embedded_value)
+                .unwrap_or(Value::Null);
+            let (device, inode) = journal.descriptor_identity();
+            value[format!("{axis}Head")] = json!({
+                "schemaVersion": "chaos.aimock-journal-head-binding/v1",
+                "tag": "JournalHeadBinding",
+                "journalId": journal_id,
+                "fileIdentity": {"device": device, "inode": inode},
+                "sequence": receipt.map_or("0", StoreAppendReceipt::sequence),
+                "endOffset": receipt.map_or("0", StoreAppendReceipt::end_offset),
+                "headDigest": receipt.map_or(ZERO_SHA256, StoreAppendReceipt::head_digest),
+            });
+        }
+    }
+
+    struct AdapterTestClock;
+
+    impl TrustedMonotonicClock for AdapterTestClock {
+        fn boot_id(&self) -> Result<String, WireError> {
+            Ok("boot".to_owned())
+        }
+
+        fn now_boottime(&self) -> Result<u64, WireError> {
+            Ok(10)
+        }
+    }
+
+    struct AdapterFixture {
+        _cleanup: TempStore,
+        root: PathBuf,
+        adapter: AuthorityLifecycleAdapter,
+        runner_signing: SigningKey,
+        host_signing: SigningKey,
+        runner: TrustedBootstrapKey,
+        host: TrustedBootstrapKey,
+        admission: String,
+        initial_volume: String,
+        no_prior: Value,
+        public_inputs: Value,
+        sidecar_process: Value,
+    }
+
+    struct EnrollmentStep {
+        payload: Value,
+        envelope: Vec<u8>,
+        receipt: StoreAppendReceipt,
+    }
+
+    fn lifecycle_adapter_fixture(label: &str) -> AdapterFixture {
+        let (cleanup, path, owner) = prepared_store(label);
+        let lock_path = path.join(RECEIVER_LOCK_ENTRY);
+        std::fs::write(&lock_path, b"").unwrap();
+        std::fs::set_permissions(&lock_path, Permissions::from_mode(0o640)).unwrap();
+        File::open(&lock_path).unwrap().sync_all().unwrap();
+        File::open(&path).unwrap().sync_all().unwrap();
+
+        let runner_signing = test_signing_key(11);
+        let host_signing = test_signing_key(12);
+        let runner = trusted_key("runner", "runner-key", &runner_signing);
+        let host = trusted_key("host-witness", "host-key", &host_signing);
+        let admission = "a".repeat(64);
+        let initial_volume = "b".repeat(64);
+        let active_campaign_bytes = b"exact campaign bytes".to_vec();
+        let host_enrollment_bytes = b"exact host enrollment bytes".to_vec();
+
+        let mut no_prior = sample_artifact(V3Schema::NoPriorEnrollment, "no-prior");
+        patch_lifecycle_scope(&mut no_prior, &admission);
+        patch_lifecycle_volume(&mut no_prior, &initial_volume);
+        patch_lifecycle_validity(&mut no_prior);
+        no_prior["activeMarkerDigest"] = Value::String("1".repeat(64));
+        let sidecar_process = no_prior["newSidecarProcess"].clone();
+        let lock_metadata = std::fs::metadata(&lock_path).unwrap();
+        no_prior["heldLockProof"]["lockDevice"] = Value::String(lock_metadata.dev().to_string());
+        no_prior["heldLockProof"]["lockInode"] = Value::String(lock_metadata.ino().to_string());
+        no_prior["heldLockProof"]["ownerProcess"] = sidecar_process.clone();
+        let root_metadata = std::fs::metadata(&path).unwrap();
+        no_prior["storeMountIdentity"]["mountDevice"] =
+            Value::String(root_metadata.dev().to_string());
+        no_prior["storeMountIdentity"]["mountInode"] =
+            Value::String(root_metadata.ino().to_string());
+        no_prior["storeMountIdentity"]["rootDirectoryIdentity"]["device"] =
+            Value::String(root_metadata.dev().to_string());
+        no_prior["storeMountIdentity"]["rootDirectoryIdentity"]["inode"] =
+            Value::String(root_metadata.ino().to_string());
+
+        let mut hello = sample_artifact(V3Schema::PreLockSessionHello, "hello");
+        patch_lifecycle_scope(&mut hello, &admission);
+        patch_lifecycle_volume(&mut hello, &initial_volume);
+        patch_lifecycle_validity(&mut hello);
+        hello["activeMarkerDigest"] = Value::String("1".repeat(64));
+        hello["newSidecarProcess"] = sidecar_process.clone();
+        hello["connectionChallengeBase64"] = Value::String(BASE64.encode([0_u8; 32]));
+
+        let mut public_inputs = sample_artifact(V3Schema::PublicAuthorityInputs, "inputs");
+        patch_lifecycle_scope(&mut public_inputs, &admission);
+        public_inputs["activeMarkerDigest"] = Value::String("1".repeat(64));
+        set_opaque_test_bytes(&mut public_inputs["campaignJson"], &active_campaign_bytes);
+        set_opaque_test_bytes(
+            &mut public_inputs["hostWitnessEnrollment"],
+            &host_enrollment_bytes,
+        );
+        set_canonical_test_bytes(&mut public_inputs["signedVolumeHeadEnvelopeBytes"], b"");
+        public_inputs["signedVolumeHeadEnvelopeSha256"] = Value::String(digest(b""));
+        public_inputs["eadAdmission"]["campaignId"] = Value::String("campaign".to_owned());
+        public_inputs["eadAdmission"]["admissionHeadSha256"] = Value::String(admission.clone());
+        public_inputs["publicKeyRecords"] =
+            Value::Array(vec![public_key_record(&host), public_key_record(&runner)]);
+
+        let roots = VerifiedHostBootstrapRoots {
+            pre_lock_session_hello_bytes: canonical(&hello),
+            public_authority_inputs_bytes: canonical(&public_inputs),
+            active_campaign_bytes,
+            host_witness_enrollment_bytes: host_enrollment_bytes,
+            campaign_id: "campaign".to_owned(),
+            scenario_id: "scenario".to_owned(),
+            universe: 1,
+            active_marker_digest: "1".repeat(64),
+            admission_head_digest: admission.clone(),
+            pvc_uid: "pvc".to_owned(),
+            volume_handle: "volume".to_owned(),
+            volume_generation: 1,
+            volume_enrollment_head_digest: initial_volume.clone(),
+            signed_volume_head_envelope_bytes: Vec::new(),
+            connection_challenge: [0_u8; 32],
+            trusted_keys: vec![host.clone(), runner.clone()],
+        };
+        let hardening = InheritedFdProcessHardeningProof {
+            sidecar_process: sidecar_process.clone(),
+            held_receiver_lock_evidence: no_prior["heldLockProof"].clone(),
+            store_mount_identity: no_prior["storeMountIdentity"].clone(),
+        };
+        let adapter = AuthorityLifecycleAdapter::bootstrap_for_test(
+            roots,
+            hardening,
+            Box::new(AdapterTestClock),
+            TestStoreRoot {
+                path: path.clone(),
+                owner,
+            },
+        )
+        .unwrap();
+        AdapterFixture {
+            _cleanup: cleanup,
+            root: path,
+            adapter,
+            runner_signing,
+            host_signing,
+            runner,
+            host,
+            admission,
+            initial_volume,
+            no_prior,
+            public_inputs,
+            sidecar_process,
+        }
+    }
+
+    fn append_adapter_genesis(fixture: &mut AdapterFixture) -> StoreAppendReceipt {
+        let envelope = dual_envelope(
+            V3Schema::NoPriorEnrollment,
+            "NoPriorEnrollment",
+            "cortexkit-chaos-no-prior-enrollment/v1",
+            &fixture.no_prior,
+            (&fixture.runner, &fixture.runner_signing),
+            (&fixture.host, &fixture.host_signing),
+        );
+        fixture
+            .adapter
+            .append_host_lifecycle_envelope(AuthorityRecordKind::NoPriorEnrollment, &envelope)
+            .unwrap()
+    }
+
+    fn append_adapter_enrollment(
+        fixture: &mut AdapterFixture,
+        prior: &StoreAppendReceipt,
+    ) -> EnrollmentStep {
+        let material = fixture.adapter.begin_receiver_enrollment().unwrap();
+        let receiver_key_id = material.key_id.to_owned();
+        let receiver_spki_sha256 = material.spki_sha256.to_owned();
+        let receiver_spki_base64 = material.spki_base64.clone();
+        let mut payload = sample_artifact(V3Schema::ReceiverEnrollment, "enrollment");
+        patch_lifecycle_scope(&mut payload, &fixture.admission);
+        patch_lifecycle_volume(&mut payload, &fixture.initial_volume);
+        patch_lifecycle_validity(&mut payload);
+        payload["activeMarkerDigest"] = Value::String("1".repeat(64));
+        payload["receiverRole"] = Value::String("authority-sidecar".to_owned());
+        payload["receiverId"] = Value::String("receiver".to_owned());
+        payload["receiverIncarnation"] = Value::String("2".repeat(64));
+        payload["enrollmentId"] = Value::String("3".repeat(64));
+        payload["receiverKeyId"] = Value::String(receiver_key_id);
+        payload["receiverSpkiSha256"] = Value::String(receiver_spki_sha256);
+        payload["receiverPublicKeySpkiBase64"] = Value::String(receiver_spki_base64);
+        payload["challengeBase64"] = Value::String(BASE64.encode([0_u8; 32]));
+        payload["sidecarProcess"] = fixture.sidecar_process.clone();
+        payload["priorAuthorityReceipt"] = prior.to_embedded_value();
+        let envelope = single_envelope(
+            V3Schema::ReceiverEnrollment,
+            "ReceiverEnrollment",
+            "host-witness",
+            "cortexkit-chaos-receiver-enrollment/v1",
+            &payload,
+            &fixture.host,
+            &fixture.host_signing,
+        );
+        let receipt = fixture
+            .adapter
+            .append_host_lifecycle_envelope(AuthorityRecordKind::ReceiverEnrollment, &envelope)
+            .unwrap();
+        EnrollmentStep {
+            payload,
+            envelope,
+            receipt,
+        }
+    }
+
+    fn replay_payload(fixture: &AdapterFixture, enrollment: &EnrollmentStep) -> Value {
+        let mut replay = sample_artifact(V3Schema::StoreReplayHeadReceipt, "replay");
+        patch_lifecycle_scope(&mut replay, &fixture.admission);
+        patch_lifecycle_volume(&mut replay, &fixture.initial_volume);
+        patch_lifecycle_validity(&mut replay);
+        copy_receiver_identity(&mut replay, &enrollment.payload);
+        replay["activeMarkerDigest"] = Value::String("1".repeat(64));
+        replay["receiverEnrollmentDigest"] = Value::String(digest(&enrollment.envelope));
+        replay["receiverEnrollmentReceipt"] = enrollment.receipt.to_embedded_value();
+        replay["heldLockProof"] = fixture.no_prior["heldLockProof"].clone();
+        replay["sidecarProcess"] = fixture.sidecar_process.clone();
+        set_lifecycle_head_vector(&mut replay, &fixture.adapter.journals);
+        replay
+    }
+
+    fn append_adapter_replay(
+        fixture: &mut AdapterFixture,
+        enrollment: &EnrollmentStep,
+    ) -> StoreAppendReceipt {
+        let replay = replay_payload(fixture, enrollment);
+        fixture
+            .adapter
+            .append_sidecar_lifecycle_payload(
+                AuthorityRecordKind::StoreReplayHeadReceipt,
+                &canonical(&replay),
+            )
+            .unwrap()
+    }
+
+    fn append_adapter_volume(fixture: &mut AdapterFixture) -> (Vec<u8>, StoreAppendReceipt) {
+        let mut volume = sample_artifact(V3Schema::VolumeEnrollmentHead, "volume");
+        patch_lifecycle_scope(&mut volume, &fixture.admission);
+        patch_lifecycle_volume(&mut volume, &fixture.initial_volume);
+        volume["activeMarkerDigest"] = Value::String("1".repeat(64));
+        volume["everEnrolled"] = Value::Bool(true);
+        set_lifecycle_head_vector(&mut volume, &fixture.adapter.journals);
+        let envelope = single_envelope(
+            V3Schema::VolumeEnrollmentHead,
+            "VolumeEnrollmentHead",
+            "runner",
+            "cortexkit-chaos-volume-enrollment-head/v1",
+            &volume,
+            &fixture.runner,
+            &fixture.runner_signing,
+        );
+        let receipt = fixture
+            .adapter
+            .append_host_lifecycle_envelope(
+                AuthorityRecordKind::VolumeEnrollmentHeadAcknowledged,
+                &envelope,
+            )
+            .unwrap();
+        (envelope, receipt)
+    }
+
+    fn append_adapter_activation(
+        fixture: &mut AdapterFixture,
+        enrollment: &EnrollmentStep,
+        volume_envelope: &[u8],
+        volume_receipt: &StoreAppendReceipt,
+    ) -> (Vec<u8>, StoreAppendReceipt) {
+        let replay_envelope = fixture
+            .adapter
+            .lifecycle
+            .store_replay
+            .as_ref()
+            .unwrap()
+            .0
+            .clone();
+        let current_volume = digest(volume_envelope);
+        let mut replay_attestation =
+            sample_artifact(V3Schema::StoreReplayHeadAttestation, "replay-attestation");
+        patch_lifecycle_scope(&mut replay_attestation, &fixture.admission);
+        patch_lifecycle_volume(&mut replay_attestation, &current_volume);
+        patch_lifecycle_validity(&mut replay_attestation);
+        replay_attestation["activeMarkerDigest"] = Value::String("1".repeat(64));
+        set_canonical_test_bytes(
+            &mut replay_attestation["storeReplayHeadReceiptEnvelopeBytes"],
+            &replay_envelope,
+        );
+        replay_attestation["storeReplayHeadReceiptDigest"] =
+            Value::String(digest(&replay_envelope));
+        replay_attestation["storeMountIdentity"] = fixture.no_prior["storeMountIdentity"].clone();
+        replay_attestation["sidecarProcess"] = fixture.sidecar_process.clone();
+        set_lifecycle_head_vector(&mut replay_attestation, &fixture.adapter.journals);
+        let replay_attestation_envelope = single_envelope(
+            V3Schema::StoreReplayHeadAttestation,
+            "StoreReplayHeadAttestation",
+            "host-witness",
+            "cortexkit-chaos-aimock-store-replay-head-attestation/v1",
+            &replay_attestation,
+            &fixture.host,
+            &fixture.host_signing,
+        );
+
+        let mut activation = sample_artifact(V3Schema::ProcessActivation, "activation");
+        patch_lifecycle_scope(&mut activation, &fixture.admission);
+        patch_lifecycle_volume(&mut activation, &current_volume);
+        patch_lifecycle_validity(&mut activation);
+        copy_receiver_identity(&mut activation, &enrollment.payload);
+        activation["activeMarkerDigest"] = Value::String("1".repeat(64));
+        activation["receiverEnrollmentDigest"] = Value::String(digest(&enrollment.envelope));
+        activation["receiverEnrollmentReceipt"] = enrollment.receipt.to_embedded_value();
+        activation["challengeBase64"] = Value::String(BASE64.encode([0_u8; 32]));
+        activation["sidecarProcess"] = fixture.sidecar_process.clone();
+        set_canonical_test_bytes(
+            &mut activation["signedVolumeHeadEnvelopeBytes"],
+            volume_envelope,
+        );
+        activation["signedVolumeHeadEnvelopeSha256"] = Value::String(digest(volume_envelope));
+        activation["volumeHeadAcknowledgementReceipt"] = volume_receipt.to_embedded_value();
+        set_canonical_test_bytes(
+            &mut activation["storeReplayHeadReceiptEnvelopeBytes"],
+            &replay_envelope,
+        );
+        activation["storeReplayHeadReceiptDigest"] = Value::String(digest(&replay_envelope));
+        set_canonical_test_bytes(
+            &mut activation["storeReplayHeadAttestationEnvelopeBytes"],
+            &replay_attestation_envelope,
+        );
+        activation["storeReplayHeadAttestationDigest"] =
+            Value::String(digest(&replay_attestation_envelope));
+        activation["eadAdmission"] = fixture.public_inputs["eadAdmission"].clone();
+        activation["priorAuthorityReceipt"] = volume_receipt.to_embedded_value();
+        let envelope = single_envelope(
+            V3Schema::ProcessActivation,
+            "ProcessActivation",
+            "host-witness",
+            "cortexkit-chaos-process-activation/v1",
+            &activation,
+            &fixture.host,
+            &fixture.host_signing,
+        );
+        let receipt = fixture
+            .adapter
+            .append_host_lifecycle_envelope(AuthorityRecordKind::ProcessActivation, &envelope)
+            .unwrap();
+        (envelope, receipt)
+    }
+
+    fn append_adapter_freshness(
+        fixture: &mut AdapterFixture,
+        enrollment: &EnrollmentStep,
+        activation_envelope: &[u8],
+        activation_receipt: &StoreAppendReceipt,
+    ) -> StoreAppendReceipt {
+        let current_volume = fixture.adapter.roots.volume_enrollment_head_digest.clone();
+        let mut freshness = sample_artifact(V3Schema::FreshnessHead, "freshness");
+        patch_lifecycle_scope(&mut freshness, &fixture.admission);
+        patch_lifecycle_volume(&mut freshness, &current_volume);
+        patch_lifecycle_validity(&mut freshness);
+        copy_receiver_identity(&mut freshness, &enrollment.payload);
+        freshness["activeMarkerDigest"] = Value::String("1".repeat(64));
+        freshness["receiverEnrollmentDigest"] = Value::String(digest(&enrollment.envelope));
+        freshness["processActivationDigest"] = Value::String(digest(activation_envelope));
+        freshness["processActivationReceipt"] = activation_receipt.to_embedded_value();
+        freshness["eadAdmission"] = fixture.public_inputs["eadAdmission"].clone();
+        freshness["sequence"] = Value::String("1".to_owned());
+        freshness["priorFreshnessHeadDigest"] = Value::String(ZERO_SHA256.to_owned());
+        freshness["priorAuthorityReceipt"] = activation_receipt.to_embedded_value();
+        let envelope = single_envelope(
+            V3Schema::FreshnessHead,
+            "FreshnessHead",
+            "host-witness",
+            "cortexkit-chaos-freshness-head/v1",
+            &freshness,
+            &fixture.host,
+            &fixture.host_signing,
+        );
+        fixture
+            .adapter
+            .append_host_lifecycle_envelope(AuthorityRecordKind::FreshnessHead, &envelope)
+            .unwrap()
+    }
+
+    fn assert_illegal_lifecycle_kind(
+        fixture: &mut AdapterFixture,
+        kind: AuthorityRecordKind,
+        seed: &str,
+    ) {
+        assert_error_contains(
+            fixture.adapter.append_wrapped(kind, seed.as_bytes()),
+            "authority lifecycle record order is illegal",
+        );
     }
 
     fn sign_preimage(domain: &str, payload: &[u8]) -> Vec<u8> {
@@ -2025,6 +3036,292 @@ mod tests {
                 error.to_string().contains(expected),
                 "expected {expected:?}, got {error}"
             ),
+        }
+    }
+
+    #[test]
+    fn lifecycle_adapter_exercises_every_legal_step_through_fresh() {
+        let mut fixture = lifecycle_adapter_fixture("legal-through-fresh");
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Empty);
+
+        let genesis_receipt = append_adapter_genesis(&mut fixture);
+        assert_eq!(
+            fixture.adapter.lifecycle.phase,
+            LifecyclePhase::GenesisProof
+        );
+
+        let enrollment = append_adapter_enrollment(&mut fixture, &genesis_receipt);
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Enrolled);
+
+        append_adapter_replay(&mut fixture, &enrollment);
+        assert_eq!(
+            fixture.adapter.lifecycle.phase,
+            LifecyclePhase::ReplayAttested
+        );
+
+        let (volume_envelope, volume_receipt) = append_adapter_volume(&mut fixture);
+        assert_eq!(
+            fixture.adapter.lifecycle.phase,
+            LifecyclePhase::VolumeAcknowledged
+        );
+
+        let (activation_envelope, activation_receipt) =
+            append_adapter_activation(&mut fixture, &enrollment, &volume_envelope, &volume_receipt);
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Activated);
+
+        append_adapter_freshness(
+            &mut fixture,
+            &enrollment,
+            &activation_envelope,
+            &activation_receipt,
+        );
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Fresh);
+    }
+
+    #[test]
+    fn lifecycle_adapter_reports_order_error_for_wrong_kind_at_every_phase() {
+        let mut fixture = lifecycle_adapter_fixture("wrong-kind-every-phase");
+        assert_illegal_lifecycle_kind(
+            &mut fixture,
+            AuthorityRecordKind::ProcessActivation,
+            "wrong-empty",
+        );
+
+        let genesis_receipt = append_adapter_genesis(&mut fixture);
+        assert_illegal_lifecycle_kind(
+            &mut fixture,
+            AuthorityRecordKind::ProcessActivation,
+            "wrong-genesis",
+        );
+
+        let enrollment = append_adapter_enrollment(&mut fixture, &genesis_receipt);
+        assert_illegal_lifecycle_kind(
+            &mut fixture,
+            AuthorityRecordKind::ProcessActivation,
+            "wrong-enrolled",
+        );
+
+        append_adapter_replay(&mut fixture, &enrollment);
+        assert_illegal_lifecycle_kind(
+            &mut fixture,
+            AuthorityRecordKind::ProcessActivation,
+            "wrong-replay",
+        );
+
+        let (volume_envelope, volume_receipt) = append_adapter_volume(&mut fixture);
+        assert_illegal_lifecycle_kind(
+            &mut fixture,
+            AuthorityRecordKind::FreshnessHead,
+            "wrong-volume",
+        );
+
+        let (activation_envelope, activation_receipt) =
+            append_adapter_activation(&mut fixture, &enrollment, &volume_envelope, &volume_receipt);
+        assert_illegal_lifecycle_kind(
+            &mut fixture,
+            AuthorityRecordKind::ProcessActivation,
+            "wrong-activated",
+        );
+
+        append_adapter_freshness(
+            &mut fixture,
+            &enrollment,
+            &activation_envelope,
+            &activation_receipt,
+        );
+        assert_illegal_lifecycle_kind(
+            &mut fixture,
+            AuthorityRecordKind::ProcessActivation,
+            "wrong-fresh",
+        );
+    }
+
+    #[test]
+    fn wrapped_append_rejects_non_immediate_wrapper_receipt() {
+        let mut fixture = lifecycle_adapter_fixture("bad-wrapper-prior");
+        let genesis_receipt = append_adapter_genesis(&mut fixture);
+        let material = fixture.adapter.begin_receiver_enrollment().unwrap();
+        let receiver_key_id = material.key_id.to_owned();
+        let receiver_spki_sha256 = material.spki_sha256.to_owned();
+        let receiver_spki_base64 = material.spki_base64.clone();
+        let mut enrollment = sample_artifact(V3Schema::ReceiverEnrollment, "bad-wrapper");
+        patch_lifecycle_scope(&mut enrollment, &fixture.admission);
+        patch_lifecycle_volume(&mut enrollment, &fixture.initial_volume);
+        patch_lifecycle_validity(&mut enrollment);
+        enrollment["activeMarkerDigest"] = Value::String("1".repeat(64));
+        enrollment["receiverRole"] = Value::String("authority-sidecar".to_owned());
+        enrollment["receiverKeyId"] = Value::String(receiver_key_id);
+        enrollment["receiverSpkiSha256"] = Value::String(receiver_spki_sha256);
+        enrollment["receiverPublicKeySpkiBase64"] = Value::String(receiver_spki_base64);
+        enrollment["challengeBase64"] = Value::String(BASE64.encode([0_u8; 32]));
+        enrollment["sidecarProcess"] = fixture.sidecar_process.clone();
+        enrollment["priorAuthorityReceipt"] = genesis_receipt.to_embedded_value();
+        let envelope = single_envelope(
+            V3Schema::ReceiverEnrollment,
+            "ReceiverEnrollment",
+            "host-witness",
+            "cortexkit-chaos-receiver-enrollment/v1",
+            &enrollment,
+            &fixture.host,
+            &fixture.host_signing,
+        );
+        let wrapper = authority_record(
+            AuthorityRecordKind::ReceiverEnrollment,
+            &envelope,
+            Value::Null,
+        );
+        assert_error_contains(
+            fixture.adapter.append_wrapped_record(
+                AuthorityRecordKind::ReceiverEnrollment,
+                &envelope,
+                &wrapper,
+            ),
+            "authority wrapper does not name its immediate prior receipt",
+        );
+    }
+
+    #[test]
+    fn wrapped_append_rejects_inner_prior_receipt_disagreement() {
+        let mut fixture = lifecycle_adapter_fixture("bad-inner-prior");
+        let genesis_receipt = append_adapter_genesis(&mut fixture);
+        let material = fixture.adapter.begin_receiver_enrollment().unwrap();
+        let receiver_key_id = material.key_id.to_owned();
+        let receiver_spki_sha256 = material.spki_sha256.to_owned();
+        let receiver_spki_base64 = material.spki_base64.clone();
+        let mut enrollment = sample_artifact(V3Schema::ReceiverEnrollment, "bad-inner");
+        patch_lifecycle_scope(&mut enrollment, &fixture.admission);
+        patch_lifecycle_volume(&mut enrollment, &fixture.initial_volume);
+        patch_lifecycle_validity(&mut enrollment);
+        enrollment["activeMarkerDigest"] = Value::String("1".repeat(64));
+        enrollment["receiverRole"] = Value::String("authority-sidecar".to_owned());
+        enrollment["receiverKeyId"] = Value::String(receiver_key_id);
+        enrollment["receiverSpkiSha256"] = Value::String(receiver_spki_sha256);
+        enrollment["receiverPublicKeySpkiBase64"] = Value::String(receiver_spki_base64);
+        enrollment["challengeBase64"] = Value::String(BASE64.encode([0_u8; 32]));
+        enrollment["sidecarProcess"] = fixture.sidecar_process.clone();
+        let mut wrong_prior = genesis_receipt.to_embedded_value();
+        wrong_prior["sequence"] = Value::String("999".to_owned());
+        enrollment["priorAuthorityReceipt"] = wrong_prior;
+        let envelope = single_envelope(
+            V3Schema::ReceiverEnrollment,
+            "ReceiverEnrollment",
+            "host-witness",
+            "cortexkit-chaos-receiver-enrollment/v1",
+            &enrollment,
+            &fixture.host,
+            &fixture.host_signing,
+        );
+        let wrapper = authority_record(
+            AuthorityRecordKind::ReceiverEnrollment,
+            &envelope,
+            genesis_receipt.to_embedded_value(),
+        );
+        assert_error_contains(
+            fixture.adapter.append_wrapped_record(
+                AuthorityRecordKind::ReceiverEnrollment,
+                &envelope,
+                &wrapper,
+            ),
+            "lifecycle inner prior receipt disagrees with its authority wrapper",
+        );
+    }
+
+    #[test]
+    fn sidecar_append_uses_enrolled_receiver_and_refuses_other_signer() {
+        let mut fixture = lifecycle_adapter_fixture("receiver-only-sidecar-signing");
+        let genesis_receipt = append_adapter_genesis(&mut fixture);
+        let enrollment = append_adapter_enrollment(&mut fixture, &genesis_receipt);
+        let replay = replay_payload(&fixture, &enrollment);
+        let rogue_signing = test_signing_key(99);
+        let rogue = trusted_key("authority-sidecar", "rogue-receiver", &rogue_signing);
+        let rogue_envelope = single_envelope(
+            V3Schema::StoreReplayHeadReceipt,
+            "StoreReplayHeadReceipt",
+            "authority-sidecar",
+            "cortexkit-chaos-store-replay-head-receipt/v1",
+            &replay,
+            &rogue,
+            &rogue_signing,
+        );
+        assert!(
+            fixture
+                .adapter
+                .append_host_lifecycle_envelope(
+                    AuthorityRecordKind::StoreReplayHeadReceipt,
+                    &rogue_envelope,
+                )
+                .is_err()
+        );
+
+        append_adapter_replay(&mut fixture, &enrollment);
+        let enrolled_public = fixture
+            .adapter
+            .receiver_secret
+            .as_ref()
+            .unwrap()
+            .trusted_public();
+        let envelope_bytes = &fixture.adapter.lifecycle.store_replay.as_ref().unwrap().0;
+        let envelope =
+            parse_v3_artifact_for_parity(envelope_bytes, V3Schema::SingleSignerEnvelope).unwrap();
+        assert_eq!(
+            text(&envelope, "signerKeyId").unwrap(),
+            enrolled_public.key_id
+        );
+        assert_eq!(
+            text(&envelope, "signerSpkiSha256").unwrap(),
+            enrolled_public.spki_sha256
+        );
+        fixture
+            .adapter
+            .verify_lifecycle_envelope(AuthorityRecordKind::StoreReplayHeadReceipt, envelope_bytes)
+            .unwrap();
+    }
+
+    #[test]
+    fn runtime_capability_check_rejects_each_replaced_capability() {
+        let lock_fixture = lifecycle_adapter_fixture("runtime-lock");
+        let lock_path = lock_fixture.root.join(RECEIVER_LOCK_ENTRY);
+        std::fs::remove_file(&lock_path).unwrap();
+        std::fs::write(&lock_path, b"").unwrap();
+        std::fs::set_permissions(&lock_path, Permissions::from_mode(0o640)).unwrap();
+        assert!(lock_fixture.adapter.assert_runtime_capabilities().is_err());
+
+        let nested_fixture = lifecycle_adapter_fixture("runtime-command-bundle-sha256");
+        let enrolled = nested_fixture
+            .root
+            .join(COMMAND_BUNDLES_ENTRY)
+            .join(COMMAND_BUNDLE_SHA256_ENTRY);
+        let displaced = nested_fixture
+            .root
+            .join(COMMAND_BUNDLES_ENTRY)
+            .join("sha256.retained");
+        std::fs::rename(&enrolled, &displaced).unwrap();
+        std::fs::create_dir(&enrolled).unwrap();
+        std::fs::set_permissions(&enrolled, Permissions::from_mode(0o750)).unwrap();
+        assert!(
+            nested_fixture
+                .adapter
+                .assert_runtime_capabilities()
+                .is_err()
+        );
+
+        for entry in [
+            COMMAND_BUNDLES_ENTRY,
+            INGRESS_BODIES_ENTRY,
+            QUARANTINE_ENTRY,
+        ] {
+            let fixture = lifecycle_adapter_fixture(&format!("runtime-{entry}"));
+            let enrolled = fixture.root.join(entry);
+            let displaced = fixture.root.join(format!("{entry}.retained"));
+            std::fs::rename(&enrolled, &displaced).unwrap();
+            std::fs::create_dir(&enrolled).unwrap();
+            std::fs::set_permissions(&enrolled, Permissions::from_mode(0o750)).unwrap();
+            if entry == COMMAND_BUNDLES_ENTRY {
+                let sha256 = enrolled.join(COMMAND_BUNDLE_SHA256_ENTRY);
+                std::fs::create_dir(&sha256).unwrap();
+                std::fs::set_permissions(&sha256, Permissions::from_mode(0o750)).unwrap();
+            }
+            assert!(fixture.adapter.assert_runtime_capabilities().is_err());
         }
     }
 
@@ -2906,7 +4203,7 @@ mod tests {
             .ready
             .context
             .journals
-            .append_for_test(
+            .append(
                 AUTHORITY_JOURNAL_ID,
                 &payload,
                 V3Schema::SafePrefixRecoveryCompleted,
