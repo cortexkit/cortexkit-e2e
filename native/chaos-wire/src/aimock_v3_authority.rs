@@ -8205,7 +8205,12 @@ mod tests {
     fn volume_acknowledgement_envelope_digest_is_not_semantically_verified() {}
 
     #[test]
-    fn schema_valid_recovery_capstone_yields_a_revalidated_authority_cut() {
+    // Covers reachability: every phase transition from genesis to a served authority cut
+    // composes on one store. It does NOT prove the cut is revalidated at use — neutering
+    // assert_current leaves this test green, because a walk that never goes stale cannot
+    // observe staleness. The revalidation guarantee is proved by the authority_use_*
+    // tests, which construct the stale states this walk never reaches.
+    fn schema_valid_recovery_capstone_walks_genesis_to_authority_cut() {
         let mut fixture = lifecycle_adapter_fixture("recovery-capstone");
         assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Empty);
 
