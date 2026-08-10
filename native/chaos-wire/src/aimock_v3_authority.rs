@@ -492,7 +492,7 @@ impl ReceiverLockGuard {
         })
     }
 
-    fn assert_identity_and_locks_held(&self) -> Result<(), WireError> {
+    fn assert_identity(&self) -> Result<std::fs::Metadata, WireError> {
         let metadata = self
             .descriptor
             .metadata()
@@ -529,30 +529,68 @@ impl ReceiverLockGuard {
         {
             return Err(failure("receiver.lock capability drift"));
         }
+        Ok(metadata)
+    }
 
-        // Identity detects replacement, unlinking (including nlink == 0), and relinking, which
-        // lock-state observation cannot. The witnesses below separately prove lock holding, so
-        // neither check subsumes the other.
-        let fcntl_observation = observe_fcntl_lock(&metadata)?;
-        if fcntl_observation.lock_type == libc::F_UNLCK as libc::c_short {
-            return Err(failure("receiver.lock has no held fcntl lock"));
+    fn assert_identity_and_locks_held(&self) -> Result<(), WireError> {
+        // Identity checks detect replacement, unlinking (including nlink == 0), and relinking;
+        // lock-state observations cannot detect those identity changes. Platform-specific lock
+        // observations independently verify that the required locks remain held, so neither check
+        // replaces the other.
+        let _metadata = self.assert_identity()?;
+
+        #[cfg(target_os = "linux")]
+        {
+            // Linux acquire adds a process-and-inode POSIX lock after the per-description flock.
+            // Any close for this inode can drop only the POSIX half, so both /proc entries must
+            // remain present to rule out a half-armed guard.
+            let fcntl_observation = observe_fcntl_lock(&_metadata)?;
+            if fcntl_observation.lock_type == libc::F_UNLCK as libc::c_short {
+                return Err(failure("receiver.lock has no held fcntl lock"));
+            }
+            if fcntl_observation.lock_type != libc::F_WRLCK as libc::c_short {
+                return Err(failure("receiver.lock fcntl lock is not exclusive"));
+            }
+            if fcntl_observation.owner_pid != unsafe { libc::getpid() } {
+                return Err(failure(
+                    "receiver.lock exclusive fcntl lock is not owned by this process",
+                ));
+            }
+
+            let flock_observation = observe_flock_lock(&_metadata)?;
+            if flock_observation.lock_type == libc::F_UNLCK as libc::c_short {
+                return Err(failure("receiver.lock has no held flock lock"));
+            }
+            if flock_observation.lock_type != libc::F_WRLCK as libc::c_short {
+                return Err(failure("receiver.lock flock lock is not exclusive"));
+            }
         }
-        if fcntl_observation.lock_type != libc::F_WRLCK as libc::c_short {
-            return Err(failure("receiver.lock fcntl lock is not exclusive"));
+
+        #[cfg(target_os = "macos")]
+        {
+            // Darwin acquire takes only the per-description flock, which an unrelated open and
+            // close cannot drop. F_GETLK observes that flock without changing it and reports -1
+            // because flock ownership is not attributable to a process.
+            let flock_observation = observe_darwin_flock_lock(&self.descriptor)?;
+            if flock_observation.lock_type == libc::F_UNLCK as libc::c_short {
+                return Err(failure("receiver.lock has no held flock lock"));
+            }
+            if flock_observation.lock_type != libc::F_WRLCK as libc::c_short
+                || flock_observation.owner_pid != -1
+            {
+                return Err(failure(
+                    "receiver.lock Darwin flock witness is not an exclusive flock",
+                ));
+            }
         }
-        if fcntl_observation.owner_pid != unsafe { libc::getpid() } {
+
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
             return Err(failure(
-                "receiver.lock exclusive fcntl lock is not owned by this process",
+                "receiver.lock lock observation is unsupported on this platform",
             ));
         }
 
-        let flock_observation = observe_flock_lock(&metadata)?;
-        if flock_observation.lock_type == libc::F_UNLCK as libc::c_short {
-            return Err(failure("receiver.lock has no held flock lock"));
-        }
-        if flock_observation.lock_type != libc::F_WRLCK as libc::c_short {
-            return Err(failure("receiver.lock flock lock is not exclusive"));
-        }
         Ok(())
     }
 
@@ -813,14 +851,24 @@ fn observe_flock_lock(metadata: &std::fs::Metadata) -> Result<LockObservation, W
     observe_proc_lock(metadata, "FLOCK", "flock")
 }
 
-#[cfg(not(target_os = "linux"))]
-fn observe_fcntl_lock(_metadata: &std::fs::Metadata) -> Result<LockObservation, WireError> {
-    Err(failure("fcntl lock observation requires Linux /proc/locks"))
+#[cfg(target_os = "macos")]
+fn observe_darwin_flock_lock(descriptor: &File) -> Result<LockObservation, WireError> {
+    let mut query = whole_file_fcntl_lock(libc::F_WRLCK as libc::c_short);
+    if unsafe { libc::fcntl(descriptor.as_raw_fd(), libc::F_GETLK, &mut query) } < 0 {
+        return Err(failure(format!(
+            "receiver.lock Darwin flock observation failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    Ok(LockObservation {
+        lock_type: query.l_type,
+        owner_pid: query.l_pid,
+    })
 }
 
 #[cfg(not(target_os = "linux"))]
-fn observe_flock_lock(_metadata: &std::fs::Metadata) -> Result<LockObservation, WireError> {
-    Err(failure("flock lock observation requires Linux /proc/locks"))
+fn observe_fcntl_lock(_metadata: &std::fs::Metadata) -> Result<LockObservation, WireError> {
+    Err(failure("fcntl lock observation requires Linux /proc/locks"))
 }
 
 fn verify_hardening_capability_evidence(
@@ -9597,15 +9645,48 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     #[test]
     fn receiver_lock_identity_and_locks_assertion_requires_linux_proc_locks() {
-        let (_cleanup, root, owner) = prepared_store("lock-non-linux-observation");
+        let _serial = serialize_hardening_proof_test();
+        let (_cleanup, root, owner) = prepared_store("lock-linux-proc-required");
         let directory = VerifiedStoreDirectory::open(&root).unwrap();
         let guard = ReceiverLockGuard::acquire(&directory, owner).unwrap();
+        let metadata = guard.descriptor.metadata().unwrap();
+        assert_error_contains(
+            observe_proc_lock_from_read(
+                &metadata,
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "test read denial",
+                )),
+                "POSIX",
+                "fcntl",
+            ),
+            "/proc/locks read failed",
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_receiver_lock_flock_witness_refuses_a_dropped_lock() {
+        let (_cleanup, root, owner) = prepared_store("lock-darwin-flock-witness");
+        let directory = VerifiedStoreDirectory::open(&root).unwrap();
+        let guard = ReceiverLockGuard::acquire(&directory, owner).unwrap();
+        let before = observe_darwin_flock_lock(&guard.descriptor).unwrap();
+        assert_eq!(before.lock_type, libc::F_WRLCK as libc::c_short);
+        assert_eq!(before.owner_pid, -1);
+        guard.assert_identity_and_locks_held().unwrap();
+
+        assert_eq!(
+            unsafe { libc::flock(guard.descriptor.as_raw_fd(), libc::LOCK_UN) },
+            0
+        );
+        let after = observe_darwin_flock_lock(&guard.descriptor).unwrap();
+        assert_eq!(after.lock_type, libc::F_UNLCK as libc::c_short);
         assert_error_contains(
             guard.assert_identity_and_locks_held(),
-            "fcntl lock observation requires Linux /proc/locks",
+            "receiver.lock has no held flock lock",
         );
     }
 
