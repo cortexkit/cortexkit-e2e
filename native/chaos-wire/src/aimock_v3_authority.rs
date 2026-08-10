@@ -202,6 +202,10 @@ struct CanonicalBytesV2<Schema, Encoding, VerifiedProjection = ()> {
 
 struct ProvisioningAnchorDescriptorRole;
 
+/// `stableIdentityEqual` is not a content guarantee: `StableFileIdentityV2` excludes size, and an
+/// in-place rewrite can preserve device, inode, and size while changing bytes. Content integrity must
+/// carry its digest forward and must never re-read through this descriptor. That holds here because
+/// the marker digest comes from the single descriptor read and is carried forward, never re-derived.
 struct DescriptorObservationV2<Role> {
     bytes: Vec<u8>,
     role: PhantomData<Role>,
@@ -339,27 +343,17 @@ struct VerifiedLocalActiveCampaignMarker {
     active_campaign_marker_v1_schema: ActiveCampaignMarkerV1SchemaAttestation,
 }
 
-/// Exact `chaos.aimock-public-authority-inputs/v1` bytes whose bootstrap-v2 source is unresolved.
-///
-/// This is an explicit omission carrier, not an attestation or placeholder. Its projection parameter
-/// must disappear when the dedicated source-verification slice resolves the omission.
-struct UnresolvedV2PublicAuthorityInputsOmission {
-    exact_bytes: Vec<u8>,
-}
-
 mod projected_authority_anchors {
     use super::*;
 
     /// The fixed values this lifecycle machine compares every authority record against.
     ///
     /// Named for its role rather than its origin: these are the anchors, the narrow read-scope of the
-    /// authority layer. The projection below is their sole constructor. Its three inputs preserve the
-    /// three distinct trust states: verified epoch, independently verified local marker, and the
-    /// explicit unresolved v2 public-input omission. The fields stay private to this submodule so
-    /// sibling code in the authority module cannot bypass the projection with a struct literal.
+    /// authority layer. The constructor below accepts a previously verified epoch and a separately
+    /// verified local-marker record so those trust states cannot be combined. The fields stay private
+    /// to this submodule so sibling code cannot construct anchors directly with a struct literal.
     pub(super) struct VerifiedAuthorityAnchors {
         pre_lock_session_hello_bytes: Vec<u8>,
-        public_authority_inputs_bytes: Vec<u8>,
         active_campaign_bytes: Vec<u8>,
         host_witness_enrollment_bytes: Vec<u8>,
         campaign_id: String,
@@ -377,14 +371,9 @@ mod projected_authority_anchors {
     }
 
     /// Projects each attested source without letting one source stand in for another.
-    ///
-    /// `unresolved_v2_public_authority_inputs_omission` remains conspicuous because bootstrap v2 has
-    /// not assigned authority for those exact bytes. It must not be defaulted or inferred from another
-    /// field.
     pub(super) fn project_verified_authority_anchors(
         epoch: VerifiedBootstrapEpoch,
         verified_local_marker: VerifiedLocalActiveCampaignMarker,
-        unresolved_v2_public_authority_inputs_omission: UnresolvedV2PublicAuthorityInputsOmission,
     ) -> VerifiedAuthorityAnchors {
         let VerifiedBootstrapEpoch {
             local_provisioning_anchor: _local_provisioning_anchor,
@@ -453,8 +442,6 @@ mod projected_authority_anchors {
 
         VerifiedAuthorityAnchors {
             pre_lock_session_hello_bytes: hello.bytes,
-            public_authority_inputs_bytes: unresolved_v2_public_authority_inputs_omission
-                .exact_bytes,
             active_campaign_bytes: verified_local_marker.exact_fixed_bytes,
             host_witness_enrollment_bytes,
             campaign_id: accepted.campaign_id,
@@ -478,10 +465,6 @@ mod projected_authority_anchors {
     impl VerifiedAuthorityAnchors {
         pub(super) fn pre_lock_session_hello_bytes(&self) -> &[u8] {
             &self.pre_lock_session_hello_bytes
-        }
-
-        pub(super) fn public_authority_inputs_bytes(&self) -> &[u8] {
-            &self.public_authority_inputs_bytes
         }
 
         pub(super) fn active_campaign_bytes(&self) -> &[u8] {
@@ -4799,11 +4782,7 @@ impl AuthorityLifecycleAdapter {
             roots.pre_lock_session_hello_bytes(),
             V3Schema::PreLockSessionHello,
         )?;
-        let inputs = parse_v3_artifact_for_parity(
-            roots.public_authority_inputs_bytes(),
-            V3Schema::PublicAuthorityInputs,
-        )?;
-        verify_bootstrap_exactness(&roots, &hardening, &hello, &inputs)?;
+        verify_bootstrap_exactness(&roots, &hardening, &hello)?;
         let receiver_lock = ReceiverLockGuard::acquire(&store_root, owner)?;
         receiver_lock.assert_identity_and_locks_held()?;
         verify_hardening_capability_evidence(&hardening, &store_root, &receiver_lock)?;
@@ -5895,20 +5874,22 @@ fn verify_bootstrap_exactness(
     roots: &VerifiedAuthorityAnchors,
     hardening: &InheritedFdProcessHardeningProof,
     hello: &Value,
-    inputs: &Value,
 ) -> Result<(), WireError> {
-    for value in [hello, inputs] {
-        if text(value, "campaignId")? != roots.campaign_id()
-            || text(value, "scenarioId")? != roots.scenario_id()
-            || field(value, "universe")?.as_u64() != Some(roots.universe())
-            || text(value, "activeMarkerDigest")? != roots.active_marker_digest()
-            || text(value, "admissionHeadDigest")? != roots.admission_head_digest()
-        {
-            return Err(failure(
-                "bootstrap lifecycle scope differs from trusted roots",
-            ));
-        }
+    if text(hello, "campaignId")? != roots.campaign_id()
+        || text(hello, "scenarioId")? != roots.scenario_id()
+        || field(hello, "universe")?.as_u64() != Some(roots.universe())
+        || text(hello, "activeMarkerDigest")? != roots.active_marker_digest()
+        || text(hello, "admissionHeadDigest")? != roots.admission_head_digest()
+    {
+        return Err(failure(
+            "bootstrap lifecycle scope differs from trusted roots",
+        ));
     }
+
+    // `campaignJson` is intentionally not rechecked here. Design L200 carries `activeMarkerDigest`
+    // independently in the sidecar's local observation and the runner's connection observation.
+    // L206 requires both values to equal the campaign digest inside the runner + host-witness
+    // dual-signed v2 recipe for both acceptance and refusal.
     if text(hello, "pvcUid")? != roots.pvc_uid()
         || text(hello, "volumeHandle")? != roots.volume_handle()
         || canonical_decimal(text(hello, "volumeGeneration")?, "volumeGeneration")?
@@ -5916,49 +5897,8 @@ fn verify_bootstrap_exactness(
         || text(hello, "volumeEnrollmentHeadDigest")? != roots.volume_enrollment_head_digest()
         || decode(hello, "connectionChallengeBase64", 32)? != roots.connection_challenge()
         || field(hello, "newSidecarProcess")? != &hardening.sidecar_process
-        || field(inputs, "campaignJson")?.get("bytesBase64")
-            != Some(&Value::String(BASE64.encode(roots.active_campaign_bytes())))
-        || field(inputs, "hostWitnessEnrollment")?.get("bytesBase64")
-            != Some(&Value::String(
-                BASE64.encode(roots.host_witness_enrollment_bytes()),
-            ))
-        || field(inputs, "signedVolumeHeadEnvelopeBytes")?.get("bytesBase64")
-            != Some(&Value::String(
-                BASE64.encode(roots.signed_volume_head_envelope_bytes()),
-            ))
-        || text(inputs, "signedVolumeHeadEnvelopeSha256")?
-            != digest(roots.signed_volume_head_envelope_bytes())
-        || field(inputs, "eadAdmission")?
-            .get("campaignId")
-            .and_then(Value::as_str)
-            != Some(roots.campaign_id())
-        || field(inputs, "eadAdmission")?
-            .get("admissionHeadSha256")
-            .and_then(Value::as_str)
-            != Some(roots.admission_head_digest())
     {
         return Err(failure("bootstrap bytes differ from trusted host evidence"));
-    }
-    let records = field(inputs, "publicKeyRecords")?
-        .as_array()
-        .ok_or_else(|| failure("bootstrap publicKeyRecords must be an array"))?;
-    if records.len() != roots.trusted_keys().len() {
-        return Err(failure(
-            "bootstrap public-key roster differs from trusted roots",
-        ));
-    }
-    for (record, trusted) in records.iter().zip(roots.trusted_keys()) {
-        let mut spki = SPKI_PREFIX.to_vec();
-        spki.extend_from_slice(&trusted.raw_public_key);
-        if text(record, "keyRole")? != trusted.role
-            || text(record, "keyId")? != trusted.key_id
-            || text(record, "spkiSha256")? != trusted.spki_sha256
-            || decode(record, "spkiBase64", 1024)? != spki
-        {
-            return Err(failure(
-                "bootstrap public-key record differs from trusted root",
-            ));
-        }
     }
     Ok(())
 }
@@ -6688,7 +6628,6 @@ mod tests {
 
     struct TestAnchorSources {
         pre_lock_session_hello_bytes: Vec<u8>,
-        unresolved_public_authority_inputs_bytes: Vec<u8>,
         active_campaign_bytes: Vec<u8>,
         host_witness_enrollment_bytes: Vec<u8>,
         campaign_id: String,
@@ -6729,14 +6668,9 @@ mod tests {
 
     fn test_epoch(
         sources: TestAnchorSources,
-    ) -> (
-        VerifiedBootstrapEpoch,
-        VerifiedLocalActiveCampaignMarker,
-        UnresolvedV2PublicAuthorityInputsOmission,
-    ) {
+    ) -> (VerifiedBootstrapEpoch, VerifiedLocalActiveCampaignMarker) {
         let TestAnchorSources {
             pre_lock_session_hello_bytes,
-            unresolved_public_authority_inputs_bytes,
             active_campaign_bytes,
             host_witness_enrollment_bytes,
             campaign_id,
@@ -6862,21 +6796,17 @@ mod tests {
             strict_exact_json: StrictExactJsonV2Attestation,
             active_campaign_marker_v1_schema: ActiveCampaignMarkerV1SchemaAttestation,
         };
-        let unresolved = UnresolvedV2PublicAuthorityInputsOmission {
-            exact_bytes: unresolved_public_authority_inputs_bytes,
-        };
-        (epoch, marker, unresolved)
+        (epoch, marker)
     }
 
     fn test_roots_from_sources(sources: TestAnchorSources) -> VerifiedAuthorityAnchors {
-        let (epoch, marker, unresolved) = test_epoch(sources);
-        project_verified_authority_anchors(epoch, marker, unresolved)
+        let (epoch, marker) = test_epoch(sources);
+        project_verified_authority_anchors(epoch, marker)
     }
 
     fn default_test_anchor_sources(keys: Vec<TrustedBootstrapKey>) -> TestAnchorSources {
         TestAnchorSources {
             pre_lock_session_hello_bytes: Vec::new(),
-            unresolved_public_authority_inputs_bytes: Vec::new(),
             active_campaign_bytes: Vec::new(),
             host_witness_enrollment_bytes: Vec::new(),
             campaign_id: "campaign".to_owned(),
@@ -6927,12 +6857,8 @@ mod tests {
         "branch",
     ];
 
-    const AUTHORITY_ANCHOR_SOURCE_TRACE: [(&str, &str); 16] = [
+    const AUTHORITY_ANCHOR_SOURCE_TRACE: [(&str, &str); 15] = [
         ("pre_lock_session_hello_bytes", "epoch.hello"),
-        (
-            "public_authority_inputs_bytes",
-            "unresolved v2 omission passed as the explicitly named third projection input",
-        ),
         (
             "active_campaign_bytes",
             "verified local read of /var/lib/cortexkit-chaos/active-campaign.json",
@@ -7025,13 +6951,10 @@ mod tests {
 
     const ANCHORS_SOURCED_ELSEWHERE_BY_DESIGN: [(&str, &str); 1] = [(
         "active_campaign_bytes",
-        "the sidecar independently opens and verifies its fixed local marker so the runner cannot choose the sidecar's campaign identity",
+        "the sidecar's own marker read supplies the L200 digest carried into L206 dual-signed digest agreement; descriptor identity is not treated as content equality",
     )];
 
-    const ANCHORS_WITH_UNRESOLVED_V2_SOURCE: [(&str, &str); 1] = [(
-        "public_authority_inputs_bytes",
-        "bootstrap v2 omitted an attested source; the explicit third projection input remains until its gated slice resolves one",
-    )];
+    const ANCHORS_WITH_UNRESOLVED_V2_SOURCE: [(&str, &str); 0] = [];
 
     #[test]
     fn verified_bootstrap_epoch_has_the_normative_twenty_six_fields() {
@@ -7082,7 +7005,7 @@ mod tests {
             assert_eq!(Encoding::ENCODING, encoding);
         }
 
-        let (epoch, _marker, _unresolved) = test_epoch(default_test_anchor_sources(Vec::new()));
+        let (epoch, _marker) = test_epoch(default_test_anchor_sources(Vec::new()));
         assert_canonical_binding(
             &epoch.local_provisioning_anchor,
             "chaos.host-promotion-provisioning-anchor/v2",
@@ -7128,10 +7051,6 @@ mod tests {
             [
                 ("pre_lock_session_hello_bytes", "epoch.hello"),
                 (
-                    "public_authority_inputs_bytes",
-                    "unresolved v2 omission passed as the explicitly named third projection input",
-                ),
-                (
                     "active_campaign_bytes",
                     "verified local read of /var/lib/cortexkit-chaos/active-campaign.json",
                 ),
@@ -7165,8 +7084,6 @@ mod tests {
         let host = trusted_key("host-witness", "host-source-key", &test_signing_key(22));
         let mut sources = default_test_anchor_sources(vec![runner, host]);
         sources.pre_lock_session_hello_bytes = b"epoch hello bytes".to_vec();
-        sources.unresolved_public_authority_inputs_bytes =
-            b"explicit unresolved public inputs".to_vec();
         sources.active_campaign_bytes = b"independently read marker bytes".to_vec();
         sources.host_witness_enrollment_bytes = b"epoch host enrollment bytes".to_vec();
         sources.campaign_id = "campaign-from-accepted".to_owned();
@@ -7186,11 +7103,6 @@ mod tests {
             roots.pre_lock_session_hello_bytes(),
             b"epoch hello bytes",
             "pre_lock_session_hello_bytes must derive from epoch.hello"
-        );
-        assert_eq!(
-            roots.public_authority_inputs_bytes(),
-            b"explicit unresolved public inputs",
-            "public_authority_inputs_bytes must preserve the explicit unresolved third input"
         );
         assert_eq!(
             roots.active_campaign_bytes(),
@@ -7257,16 +7169,10 @@ mod tests {
             ANCHORS_SOURCED_ELSEWHERE_BY_DESIGN,
             [(
                 "active_campaign_bytes",
-                "the sidecar independently opens and verifies its fixed local marker so the runner cannot choose the sidecar's campaign identity",
+                "the sidecar's own marker read supplies the L200 digest carried into L206 dual-signed digest agreement; descriptor identity is not treated as content equality",
             )]
         );
-        assert_eq!(
-            ANCHORS_WITH_UNRESOLVED_V2_SOURCE,
-            [(
-                "public_authority_inputs_bytes",
-                "bootstrap v2 omitted an attested source; the explicit third projection input remains until its gated slice resolves one",
-            )]
-        );
+        assert_eq!(ANCHORS_WITH_UNRESOLVED_V2_SOURCE, []);
         assert!(
             EPOCH_FIELDS_DELIBERATELY_UNPROJECTED
                 .iter()
@@ -7274,24 +7180,38 @@ mod tests {
         );
     }
 
-    fn public_key_record(key: &TrustedBootstrapKey) -> Value {
-        let mut spki = SPKI_PREFIX.to_vec();
-        spki.extend_from_slice(&key.raw_public_key);
-        json!({
-            "keyRole": key.role,
-            "keyId": key.key_id,
-            "spkiSha256": key.spki_sha256,
-            "spkiBase64": BASE64.encode(spki),
-        })
+    #[test]
+    fn bootstrap_exactness_rejects_surviving_hello_campaign_mismatch() {
+        let sidecar_process = json!({"pid": "sidecar"});
+        let hardening = InheritedFdProcessHardeningProof {
+            sidecar_process: sidecar_process.clone(),
+            held_receiver_lock_evidence: Value::Null,
+            store_mount_identity: Value::Null,
+        };
+        let roots = test_roots(Vec::new());
+        let mut hello = json!({
+            "campaignId": "campaign",
+            "scenarioId": "scenario",
+            "universe": 1,
+            "activeMarkerDigest": "1".repeat(64),
+            "admissionHeadDigest": "2".repeat(64),
+            "pvcUid": "pvc",
+            "volumeHandle": "volume",
+            "volumeGeneration": "1",
+            "volumeEnrollmentHeadDigest": "3".repeat(64),
+            "connectionChallengeBase64": BASE64.encode([0_u8; 32]),
+            "newSidecarProcess": sidecar_process,
+        });
+        verify_bootstrap_exactness(&roots, &hardening, &hello).unwrap();
+
+        hello["campaignId"] = Value::String("campaiGn".to_owned());
+        assert_error_contains(
+            verify_bootstrap_exactness(&roots, &hardening, &hello),
+            "bootstrap lifecycle scope differs from trusted roots",
+        );
     }
 
     fn set_canonical_test_bytes(value: &mut Value, bytes: &[u8]) {
-        value["bytesBase64"] = Value::String(BASE64.encode(bytes));
-        value["byteLength"] = Value::String(bytes.len().to_string());
-        value["sha256"] = Value::String(digest(bytes));
-    }
-
-    fn set_opaque_test_bytes(value: &mut Value, bytes: &[u8]) {
         value["bytesBase64"] = Value::String(BASE64.encode(bytes));
         value["byteLength"] = Value::String(bytes.len().to_string());
         value["sha256"] = Value::String(digest(bytes));
@@ -7374,7 +7294,7 @@ mod tests {
         admission: String,
         initial_volume: String,
         no_prior: Value,
-        public_inputs: Value,
+        ead_admission: Value,
         sidecar_process: Value,
     }
 
@@ -7421,6 +7341,11 @@ mod tests {
         no_prior["storeMountIdentity"]["rootDirectoryIdentity"]["inode"] =
             Value::String(root_metadata.ino().to_string());
 
+        let mut ead_admission =
+            sample_artifact(V3Schema::ProcessActivation, "ead-admission")["eadAdmission"].clone();
+        ead_admission["campaignId"] = Value::String("campaign".to_owned());
+        ead_admission["admissionHeadSha256"] = Value::String(admission.clone());
+
         let mut hello = sample_artifact(V3Schema::PreLockSessionHello, "hello");
         patch_lifecycle_scope(&mut hello, &admission);
         patch_lifecycle_volume(&mut hello, &initial_volume);
@@ -7429,24 +7354,8 @@ mod tests {
         hello["newSidecarProcess"] = sidecar_process.clone();
         hello["connectionChallengeBase64"] = Value::String(BASE64.encode([0_u8; 32]));
 
-        let mut public_inputs = sample_artifact(V3Schema::PublicAuthorityInputs, "inputs");
-        patch_lifecycle_scope(&mut public_inputs, &admission);
-        public_inputs["activeMarkerDigest"] = Value::String("1".repeat(64));
-        set_opaque_test_bytes(&mut public_inputs["campaignJson"], &active_campaign_bytes);
-        set_opaque_test_bytes(
-            &mut public_inputs["hostWitnessEnrollment"],
-            &host_enrollment_bytes,
-        );
-        set_canonical_test_bytes(&mut public_inputs["signedVolumeHeadEnvelopeBytes"], b"");
-        public_inputs["signedVolumeHeadEnvelopeSha256"] = Value::String(digest(b""));
-        public_inputs["eadAdmission"]["campaignId"] = Value::String("campaign".to_owned());
-        public_inputs["eadAdmission"]["admissionHeadSha256"] = Value::String(admission.clone());
-        public_inputs["publicKeyRecords"] =
-            Value::Array(vec![public_key_record(&host), public_key_record(&runner)]);
-
         let roots = test_roots_from_sources(TestAnchorSources {
             pre_lock_session_hello_bytes: canonical(&hello),
-            unresolved_public_authority_inputs_bytes: canonical(&public_inputs),
             active_campaign_bytes,
             host_witness_enrollment_bytes: host_enrollment_bytes,
             campaign_id: "campaign".to_owned(),
@@ -7488,7 +7397,7 @@ mod tests {
             admission,
             initial_volume,
             no_prior,
-            public_inputs,
+            ead_admission,
             sidecar_process,
         }
     }
@@ -7677,7 +7586,7 @@ mod tests {
         );
         activation["storeReplayHeadAttestationDigest"] =
             Value::String(digest(&replay_attestation_envelope));
-        activation["eadAdmission"] = fixture.public_inputs["eadAdmission"].clone();
+        activation["eadAdmission"] = fixture.ead_admission.clone();
         activation["priorAuthorityReceipt"] = volume_receipt.to_embedded_value();
         let envelope = single_envelope(
             V3Schema::ProcessActivation,
@@ -7715,7 +7624,7 @@ mod tests {
         freshness["receiverEnrollmentDigest"] = Value::String(digest(&enrollment.envelope));
         freshness["processActivationDigest"] = Value::String(digest(activation_envelope));
         freshness["processActivationReceipt"] = activation_receipt.to_embedded_value();
-        freshness["eadAdmission"] = fixture.public_inputs["eadAdmission"].clone();
+        freshness["eadAdmission"] = fixture.ead_admission.clone();
         freshness["sequence"] = Value::String("1".to_owned());
         freshness["priorFreshnessHeadDigest"] = Value::String(ZERO_SHA256.to_owned());
         freshness["priorAuthorityReceipt"] = activation_receipt.to_embedded_value();
@@ -7976,10 +7885,7 @@ mod tests {
                     "CurrentAdmissionHead",
                     &current_volume,
                     Map::from_iter([
-                        (
-                            "admission".to_owned(),
-                            fresh.fixture.public_inputs["eadAdmission"].clone(),
-                        ),
+                        ("admission".to_owned(), fresh.fixture.ead_admission.clone()),
                         (
                             "acknowledgementRecordKind".to_owned(),
                             Value::String("FreshnessHead".to_owned()),
@@ -8287,7 +8193,7 @@ mod tests {
         readiness["processActivationReceipt"] = fresh.activation_receipt.to_embedded_value();
         readiness["currentFreshnessHeadDigest"] = Value::String(digest(&fresh.freshness_envelope));
         readiness["currentFreshnessHeadReceipt"] = fresh.freshness_receipt.to_embedded_value();
-        readiness["eadAdmission"] = fresh.fixture.public_inputs["eadAdmission"].clone();
+        readiness["eadAdmission"] = fresh.fixture.ead_admission.clone();
         set_canonical_test_bytes(
             &mut readiness["signedVolumeHeadEnvelopeBytes"],
             &fresh.volume_envelope,
