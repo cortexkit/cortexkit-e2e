@@ -61,10 +61,12 @@ const ENGRAM_TARGET = join(homedir(), "Work/Projects/CortexKit/engram/target/deb
 const INSULA_TARGET = join(homedir(), "Work/Projects/CortexKit/insula/target/debug");
 const PREFRONTAL_TARGET = join(homedir(), "Work/Projects/CortexKit/prefrontal/target/debug");
 const THALAMUS_TARGET = join(homedir(), "Work/Projects/CortexKit/thalamus/target/debug");
+const CLAUSTRUM_TARGET = join(homedir(), "Work/Projects/CortexKit/claustrum/target/debug");
 const DEFAULT_CALLOSUM = join(CALLOSUM_TARGET, "fed-module");
 const DEFAULT_ENGRAM = join(ENGRAM_TARGET, "ck-engram");
 const DEFAULT_INSULA = join(INSULA_TARGET, "ck-insula");
 const DEFAULT_THALAMUS = join(THALAMUS_TARGET, "ck-thalamus");
+const DEFAULT_CLAUSTRUM = join(CLAUSTRUM_TARGET, "ck-claustrum");
 const DEFAULT_PREFRONTAL_CORE = join(PREFRONTAL_TARGET, "ck-prefrontal-core");
 const DEFAULT_PREFRONTAL_ROUTING = join(PREFRONTAL_TARGET, "ck-prefrontal-routing");
 const SYNAPSE_TARGET = join(homedir(), "Work/Projects/CortexKit/synapse/target/release");
@@ -253,6 +255,11 @@ export function insulaBin(): string {
 /** The thalamus proxy module path, selected by THALAMUS_BIN when set and then pinned. */
 export function thalamusBin(): string {
   return pin(process.env.THALAMUS_BIN ?? DEFAULT_THALAMUS, "ck-thalamus");
+}
+
+/** The claustrum credential-vault module path, selected by CLAUSTRUM_BIN when set and then pinned. */
+export function claustrumBin(): string {
+  return pin(process.env.CLAUSTRUM_BIN ?? DEFAULT_CLAUSTRUM, "ck-claustrum");
 }
 
 /** The prefrontal core module path, selected by PREFRONTAL_CORE_BIN when set and then pinned. */

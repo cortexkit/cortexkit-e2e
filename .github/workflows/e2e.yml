@@ -92,7 +92,7 @@ jobs:
           client-id: ${{ vars.CK_CI_APP_CLIENT_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
           owner: cortexkit
-          repositories: subconscious,broca,synapse,callosum,engram,insula,prefrontal,thalamus
+          repositories: subconscious,broca,synapse,callosum,engram,insula,prefrontal,thalamus,claustrum
 
       # The sibling repos are checked out at the workspace root because the cargo
       # path-deps resolve that way: Broca's subc path-deps ../../../subconscious
@@ -194,6 +194,17 @@ jobs:
         with:
           repository: cortexkit/thalamus
           path: thalamus
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
+
+      # claustrum path-deps ../subconscious and ../commons (same layout as engram/insula).
+      # FLOATING: not in chaos/reviewed-source-pins.json; the chaos provenance set is exact-match
+      # and claustrum is not part of that signed-evidence claim.
+      - name: Checkout claustrum
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          repository: cortexkit/claustrum
+          path: claustrum
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
@@ -328,6 +339,14 @@ jobs:
         working-directory: callosum
         run: cargo build --locked -p fed-module --bins
 
+      # credentials-module builds ck-claustrum (supervised vault) and ck-auth (admin CLI).
+      # The contract suite drives ck-claustrum only.
+      - name: Build claustrum
+        id: build-claustrum
+        continue-on-error: true
+        working-directory: claustrum
+        run: cargo build --locked -p credentials-module --bins
+
       - name: Build Magic Context module
         id: build-magic-context
         continue-on-error: true
@@ -369,6 +388,7 @@ jobs:
             thalamus=${{ steps.build-thalamus.outcome }}
             synapse=${{ steps.build-synapse.outcome }}
             callosum=${{ steps.build-callosum.outcome }}
+            claustrum=${{ steps.build-claustrum.outcome }}
             magic-context=${{ steps.build-magic-context.outcome }}
         run: |
           set -euo pipefail
@@ -378,7 +398,7 @@ jobs:
           # zero times, leave `failed` empty, print that every build succeeded and exit 0.
           # A digest check that examined nothing reads exactly like one that passed, so the
           # count is asserted before any verdict is derived from it.
-          expected=9
+          expected=10
           seen="$(printf '%s\n' $OUTCOMES | grep -c '=' || true)"
           if [ "$seen" -ne "$expected" ]; then
             echo "Expected $expected build outcomes, saw $seen: this check did not run, which is not the same as passing."
@@ -400,7 +420,7 @@ jobs:
             echo "\`$failed\`" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          echo "All nine sibling builds succeeded."
+          echo "All ten sibling builds succeeded."
 
       # Cache the immutable, digest-keyed layout consumed by the suite. Provisioning always
       # verifies bytes, including cache hits, before publishing the sidecars Synapse ingests.
@@ -466,6 +486,7 @@ jobs:
           PREFRONTAL_CORE_BIN: ${{ github.workspace }}/prefrontal/target/debug/ck-prefrontal-core
           PREFRONTAL_ROUTING_BIN: ${{ github.workspace }}/prefrontal/target/debug/ck-prefrontal-routing
           THALAMUS_BIN: ${{ github.workspace }}/thalamus/target/debug/ck-thalamus
+          CLAUSTRUM_BIN: ${{ github.workspace }}/claustrum/target/debug/ck-claustrum
           BROCA_RUN_BIN: ${{ github.workspace }}/broca/target/debug/broca-run
           BROCA_MODULE_BIN: ${{ github.workspace }}/broca/target/debug/ck-broca
           BROCA_SESSION_BIN: ${{ github.workspace }}/broca/target/debug/broca-session

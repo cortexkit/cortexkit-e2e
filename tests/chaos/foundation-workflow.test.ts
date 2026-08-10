@@ -327,16 +327,17 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // beyond what the job checks out is the other direction worth catching.
   const appToken = steps.find((step) => step.id === "app-token");
   expect(record(appToken?.with, "app-token inputs").repositories).toBe(
-    "subconscious,broca,synapse,callosum,engram,insula,prefrontal,thalamus",
+    "subconscious,broca,synapse,callosum,engram,insula,prefrontal,thalamus,claustrum",
   );
 
   const siblingCheckouts = checkouts.filter((step) => record(step.with, `${String(step.name)} inputs`).repository !== undefined);
   // The count is load-bearing alongside the per-checkout assertion below: that
   // assertion proves every checkout present floats, and cannot notice one that was
   // added, because such a step simply is not in the list it iterates.
-  // The ten sibling repositories expected to have checkout steps: subconscious, broca,
-  // magic-context, synapse, commons, callosum, engram, insula, prefrontal, and thalamus.
-  expect(siblingCheckouts).toHaveLength(10);
+  // The eleven sibling repositories expected to have checkout steps: subconscious, broca,
+  // magic-context, synapse, commons, callosum, engram, insula, prefrontal, thalamus,
+  // and claustrum.
+  expect(siblingCheckouts).toHaveLength(11);
   for (const checkout of siblingCheckouts) {
     const inputs = record(checkout.with, `${String(checkout.name)} inputs`);
     // No ref at all: actions/checkout then takes the repository's default branch.
@@ -416,6 +417,15 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // that test fails, several steps away from the line that caused it.
   expect(String(thalamusBuild.run)).not.toContain("config --global");
   expect(String(suiteEnv.THALAMUS_BIN)).toContain("ck-thalamus");
+  // claustrum floats on its default branch like engram/insula. It is deliberately
+  // absent from chaos/reviewed-source-pins.json: that file is an exact-match set
+  // used to make chaos campaign evidence reproducible, and adding a repo that is
+  // not part of that provenance claim would break requireExactReviewedSourceRepositories.
+  const claustrumBuild = steps.find((step) => step.name === "Build claustrum");
+  expect(record(claustrumBuild, "claustrum build step").run).toBe(
+    "cargo build --locked -p credentials-module --bins",
+  );
+  expect(String(suiteEnv.CLAUSTRUM_BIN)).toContain("ck-claustrum");
 
   const recordStep = steps.find((step) => step.name === "Record resolved sibling commits");
   const recordRun = String(record(recordStep, "resolved sibling commit recorder").run);
@@ -461,7 +471,7 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   expect(alarmRun).toContain("gh issue create");
 
   // Sibling builds attempt ALL repositories rather than stopping at the first failure,
-  // so one broken sibling still reports the other eight. Every clause is load-bearing:
+  // so one broken sibling still reports the other nine. Every clause is load-bearing:
   // without continue-on-error the run learns one repository per fix cycle; without the
   // report step it goes GREEN with broken siblings, which is worse than the fail-fast it
   // replaced; and the report must sit between the builds and the suite so a broken build
@@ -469,7 +479,7 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   const siblingBuilds = steps.filter(
     (step) => /^Build /.test(String(step.name)) && !String(step.name).includes("subc TypeScript"),
   );
-  expect(siblingBuilds.length).toBe(9);
+  expect(siblingBuilds.length).toBe(10);
   for (const build of siblingBuilds) {
     expect(build["continue-on-error"]).toBe(true);
     // The report reads each build's outcome by id, so a build without one is invisible to it.
