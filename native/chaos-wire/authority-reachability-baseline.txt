@@ -1,0 +1,161 @@
+# Dead-symbol baseline for the v3 authority library, captured at master 08c19be.
+#
+# WHAT THIS IS. lib.rs carries `#[allow(dead_code)] mod aimock_v3_authority;` because
+# nothing in production calls the authority library yet: chaos-wire declares no
+# chaos-aimock-authority binary, so the whole layer is correct, tested, mutation-proved
+# and unreachable. The allow is correct today and it has a cost — with dead-code signal
+# off for the module, an unreachable item inside it is indistinguishable from a
+# reachable one.
+#
+# HOW IT WAS PRODUCED. Remove the allow in a scratch copy, then:
+#
+#     cargo check --locked -p chaos-wire
+#
+# and collect the symbol names from the dead_code warnings. Note the flags: NO
+# --all-targets and no test cfg. Reachability must mean "reachable from the crate root
+# and from run_sidecar", which is the question; under `cargo test` every item a test
+# touches counts as reachable, and this library is mutation-proved across six slices, so
+# a test-configuration reading is at risk of being clean for reasons unrelated to
+# whether the binary uses anything. Measured here the difference is small (137 non-test
+# vs 140 all-targets, because the authority module's test callers live in an inner
+# `#[cfg(test)] mod tests` that is itself not root-reachable) but the configuration is
+# stated so the post-wiring reading is taken the same way.
+#
+# WHAT IT IS FOR. When the sidecar binary is wired, re-run the same command and diff
+# against this file. Symbols that LEAVE the list are the ones the binary actually
+# reached. Symbols that REMAIN are components run_sidecar does not use — that set is the
+# whole point, and it is the compiler computing a zero-caller sweep across ~7,300 lines
+# that would otherwise be done by hand. A single post-wiring reading tells you only what
+# is dead; the diff tells you what the binary reached.
+#
+# THE TRAP THAT WOULD MAKE THE RE-READING VACUOUS. `dead_code` does not fire on `pub`
+# items reachable from a crate root, and a `src/bin/` target is its own crate root that
+# links the lib as an external dependency — "same directory" is not "same crate". This
+# is verified here rather than assumed: src/bin/generate_aimock_v3_fixture.rs reaches
+# the lib as `use chaos_wire::aimock_v3::{...}`, an external path, which is why
+# aimock_v3 is `pub mod` while aimock_v3_authority is private. So exposing the module as
+# `pub mod` to let a bin call it would silently disable the lint over exactly the items
+# being measured. Keep the module PRIVATE: put the entry point in the lib as a single
+# `pub fn run_sidecar()` and let a thin src/bin/ shim call only that symbol. One pub
+# symbol is a checkable property; "a few pub helpers" is not, and it arrives one
+# convenience at a time. If the shim ever needs a second call, the entry point is in the
+# wrong place — that is not a reason to widen the surface.
+#
+# 116 unique symbols, 130 warning sites in aimock_v3_authority.rs.
+
+AUTHORITY_RECORD_SCHEMA
+AuthorityContext
+AuthorityLifecycleAdapter
+AuthorityReady
+AuthorityUse
+COMMAND_BUNDLES_ENTRY
+COMMAND_BUNDLE_SHA256_ENTRY
+DescriptorReplayFrame
+DescriptorReplaySnapshot
+DirectoryCapability
+DirectorySnapshot
+EnrollmentPublicMaterial
+FixedDirectoryCapabilities
+INGRESS_BODIES_ENTRY
+InheritedFdProcessHardeningProof
+JournalReplay
+LinuxBoottimeClock
+MAX_LIFECYCLE_BYTES
+NonceEvidenceProjection
+ObservedFrame
+ParsedAuthorityRecord
+PerformedFilesystemEffect
+PerformedJournalEffect
+PerformedRepair
+PlannedRepair
+QUARANTINE_ENTRY
+RECEIVER_LOCK_ENTRY
+ReceiverLockGuard
+ReceiverSecret
+RecoveryExecution
+RecoveryPlan
+ReplayedLifecycle
+RequiredStoreOwner
+SINGLE_SIGNER_SCHEMA
+SPKI_PREFIX
+STORE_ROOT
+StoreJournals
+TrustedBootstrapKey
+ValidityWindow
+VerifiedHostBootstrapRootValues
+VerifiedHostBootstrapRoots
+allocation_unit
+authority_encoded_payload
+canonical
+canonical_bytes
+canonical_decimal
+clear_errno
+decode
+destination_parts
+digest
+directory_for_role
+directory_identity_value
+domain_digest
+domain_digest_u64
+empty
+entry_parts
+execute_filesystem_effect
+execute_required_fsyncs
+expected_receipt_suffix
+failure
+field
+file_metadata_value
+filesystem_entry_sort_key
+fixed_journal_id
+frame_for_receipt
+inventory_item_key
+is_lower_hex_64
+journal_replay
+latest_receipt
+native_fsync_evidence
+no_replace_link
+object
+observe_directory_snapshot
+observed_entry
+open_entry
+open_journal
+operation_append_expectation
+parse_authority_record
+path
+phase_locator
+receipt_sequence
+receiver_key_from_enrollment
+replay_authority_lifecycle
+snapshot_entry
+supplied_keys
+text
+transition
+unlink_entry
+use_authority
+validate_entry_name
+validate_fsync_plan
+validate_role_entry_name
+verified_bound_artifact_bytes
+verify_bootstrap_exactness
+verify_dependent_transaction_materialization
+verify_filesystem_absence_observation
+verify_filesystem_completion
+verify_hardening_capability_evidence
+verify_historical_noop_completion_proof
+verify_historical_pre_recovery_heads
+verify_historical_reconciliation
+verify_historical_replay_evidence
+verify_inventory_item
+verify_journal_head_binding
+verify_lifecycle_head_vector
+verify_lifecycle_join
+verify_nonce_evidence
+verify_only_recovery_effect
+verify_prerequisite_evidence
+verify_recovery_append_route
+verify_recursive_historical_locator_order
+verify_reference_receipts
+verify_resolved_dependency
+verify_seal_prerequisites
+verify_seal_summaries
+verify_source_prefix_heads
