@@ -122,15 +122,21 @@ struct TrustedBootstrapKey {
     raw_public_key: [u8; 32],
 }
 
-/// Opaque output of the native host-bootstrap verifier.
+/// The fixed values this lifecycle machine compares every authority record against.
+///
+/// Named for its ROLE rather than its origin: these are the anchors, the narrow read-scope of the
+/// authority layer. They are a PROJECTION of the bootstrap epoch's verified carriage, which is a
+/// separate and much wider type -- holding fields this layer never reads would be surface without
+/// purpose, since every extra field is something a future reader can wrongly believe is checked here.
 ///
 /// There is deliberately no constructor from supplied keys, parsed JSON, digests, corpus values,
-/// or transport proofs. A later adapter may construct this only from host-verified evidence.
-struct VerifiedHostBootstrapRoots {
-    inner: Arc<VerifiedHostBootstrapRootValues>,
+/// or transport proofs. The projection from the verified epoch is the only way to obtain one, and
+/// authority flows one way across it: epoch to anchors, never anchors assembled from parts.
+struct VerifiedAuthorityAnchors {
+    inner: Arc<VerifiedAuthorityAnchorValues>,
 }
 
-struct VerifiedHostBootstrapRootValues {
+struct VerifiedAuthorityAnchorValues {
     pre_lock_session_hello_bytes: Vec<u8>,
     public_authority_inputs_bytes: Vec<u8>,
     active_campaign_bytes: Vec<u8>,
@@ -149,7 +155,7 @@ struct VerifiedHostBootstrapRootValues {
     trusted_keys: Vec<TrustedBootstrapKey>,
 }
 
-impl VerifiedHostBootstrapRoots {
+impl VerifiedAuthorityAnchors {
     fn pre_lock_session_hello_bytes(&self) -> &[u8] {
         &self.inner.pre_lock_session_hello_bytes
     }
@@ -1640,7 +1646,7 @@ struct ParsedAuthorityRecord {
 }
 
 fn supplied_keys(
-    roots: &VerifiedHostBootstrapRoots,
+    roots: &VerifiedAuthorityAnchors,
     receiver: Option<&TrustedBootstrapKey>,
 ) -> SuppliedPublicKeyVector {
     let mut keys = roots.trusted_keys().to_vec();
@@ -1667,7 +1673,7 @@ fn supplied_keys(
 
 fn parse_authority_record(
     bytes: &[u8],
-    roots: &VerifiedHostBootstrapRoots,
+    roots: &VerifiedAuthorityAnchors,
     receiver: Option<&TrustedBootstrapKey>,
 ) -> Result<ParsedAuthorityRecord, WireError> {
     let record = parse_v3_artifact_for_parity(bytes, V3Schema::AuthorityRecord)?;
@@ -1818,7 +1824,7 @@ fn receiver_key_from_enrollment(inner: &Value) -> Result<TrustedBootstrapKey, Wi
 
 fn replay_authority_lifecycle(
     replay: &JournalReplay,
-    roots: &VerifiedHostBootstrapRoots,
+    roots: &VerifiedAuthorityAnchors,
 ) -> Result<ReplayedLifecycle, WireError> {
     let mut lifecycle = ReplayedLifecycle::empty();
     let mut previous: Option<&StoreAppendReceipt> = None;
@@ -2033,7 +2039,7 @@ impl RecoveryPlan {
         &self,
         journals: &StoreJournals,
         lifecycle: &ReplayedLifecycle,
-        roots: &VerifiedHostBootstrapRoots,
+        roots: &VerifiedAuthorityAnchors,
     ) -> Result<(), WireError> {
         let enrollment = lifecycle
             .enrollment
@@ -2218,7 +2224,7 @@ impl RecoveryExecution {
         directories: &FixedDirectoryCapabilities,
         process_activation_digest: &str,
         lifecycle: &ReplayedLifecycle,
-        roots: &VerifiedHostBootstrapRoots,
+        roots: &VerifiedAuthorityAnchors,
     ) -> Result<PerformedRepair, WireError> {
         let result = self.execute_intent_once(
             bytes,
@@ -2241,7 +2247,7 @@ impl RecoveryExecution {
         directories: &FixedDirectoryCapabilities,
         process_activation_digest: &str,
         lifecycle: &ReplayedLifecycle,
-        roots: &VerifiedHostBootstrapRoots,
+        roots: &VerifiedAuthorityAnchors,
     ) -> Result<PerformedRepair, WireError> {
         let intent = self.validate_intent(bytes)?;
         let planned = self
@@ -3935,7 +3941,7 @@ fn verify_only_recovery_effect(
     journals: &StoreJournals,
     directories: &FixedDirectoryCapabilities,
     lifecycle: &ReplayedLifecycle,
-    roots: &VerifiedHostBootstrapRoots,
+    roots: &VerifiedAuthorityAnchors,
 ) -> Result<(), WireError> {
     let target = field(operation, "targetIdentity")?;
     match text(operation, "kind")? {
@@ -4231,7 +4237,7 @@ impl ReceiverSecret {
 
 struct AuthorityContext {
     receiver_secret: ReceiverSecret,
-    roots: VerifiedHostBootstrapRoots,
+    roots: VerifiedAuthorityAnchors,
     hardening: InheritedFdProcessHardeningProof,
     store_root: VerifiedStoreDirectory,
     receiver_lock: ReceiverLockGuard,
@@ -4414,7 +4420,7 @@ impl AuthorityReady {
 }
 
 struct AuthorityLifecycleAdapter {
-    roots: VerifiedHostBootstrapRoots,
+    roots: VerifiedAuthorityAnchors,
     hardening: InheritedFdProcessHardeningProof,
     store_root: VerifiedStoreDirectory,
     receiver_lock: ReceiverLockGuard,
@@ -4427,9 +4433,9 @@ struct AuthorityLifecycleAdapter {
 }
 
 impl AuthorityLifecycleAdapter {
-    /// Production cannot call this until a native host-bootstrap verifier can construct `VerifiedHostBootstrapRoots` from the fixed trust roots.
+    /// Production cannot call this until a native host-bootstrap verifier can construct `VerifiedAuthorityAnchors` from the fixed trust roots.
     fn bootstrap_unavailable_boundary(
-        roots: VerifiedHostBootstrapRoots,
+        roots: VerifiedAuthorityAnchors,
         hardening: InheritedFdProcessHardeningProof,
         clock: Box<dyn TrustedMonotonicClock + Send + Sync>,
     ) -> Result<Self, WireError> {
@@ -4448,7 +4454,7 @@ impl AuthorityLifecycleAdapter {
 
     #[cfg(test)]
     fn bootstrap_for_test(
-        roots: VerifiedHostBootstrapRoots,
+        roots: VerifiedAuthorityAnchors,
         hardening: InheritedFdProcessHardeningProof,
         clock: Box<dyn TrustedMonotonicClock + Send + Sync>,
         test_root: TestStoreRoot,
@@ -4458,7 +4464,7 @@ impl AuthorityLifecycleAdapter {
     }
 
     fn bootstrap_with_store(
-        roots: VerifiedHostBootstrapRoots,
+        roots: VerifiedAuthorityAnchors,
         hardening: InheritedFdProcessHardeningProof,
         clock: Box<dyn TrustedMonotonicClock + Send + Sync>,
         store_root: VerifiedStoreDirectory,
@@ -5124,7 +5130,7 @@ fn verify_prerequisite_evidence(
     selected_receipt: &Value,
     journals: &StoreJournals,
     lifecycle: &ReplayedLifecycle,
-    roots: &VerifiedHostBootstrapRoots,
+    roots: &VerifiedAuthorityAnchors,
 ) -> Result<(), WireError> {
     if canonical_decimal(
         text(prerequisite, "volumeGeneration")?,
@@ -5297,7 +5303,7 @@ fn verify_seal_prerequisites(
     current_start: Option<AuthorityRecordKind>,
     journals: &StoreJournals,
     lifecycle: &ReplayedLifecycle,
-    roots: &VerifiedHostBootstrapRoots,
+    roots: &VerifiedAuthorityAnchors,
 ) -> Result<(), WireError> {
     let entries = value
         .as_array()
@@ -5486,7 +5492,7 @@ struct EnrollmentPublicMaterial<'a> {
 }
 
 fn verify_lifecycle_join(
-    roots: &VerifiedHostBootstrapRoots,
+    roots: &VerifiedAuthorityAnchors,
     hardening: &InheritedFdProcessHardeningProof,
     kind: AuthorityRecordKind,
     payload: &Value,
@@ -5561,7 +5567,7 @@ fn verify_lifecycle_join(
 }
 
 fn verify_bootstrap_exactness(
-    roots: &VerifiedHostBootstrapRoots,
+    roots: &VerifiedAuthorityAnchors,
     hardening: &InheritedFdProcessHardeningProof,
     hello: &Value,
     inputs: &Value,
@@ -6355,9 +6361,9 @@ mod tests {
         }
     }
 
-    fn test_roots(keys: Vec<TrustedBootstrapKey>) -> VerifiedHostBootstrapRoots {
-        VerifiedHostBootstrapRoots {
-            inner: Arc::new(VerifiedHostBootstrapRootValues {
+    fn test_roots(keys: Vec<TrustedBootstrapKey>) -> VerifiedAuthorityAnchors {
+        VerifiedAuthorityAnchors {
+            inner: Arc::new(VerifiedAuthorityAnchorValues {
                 pre_lock_session_hello_bytes: Vec::new(),
                 public_authority_inputs_bytes: Vec::new(),
                 active_campaign_bytes: Vec::new(),
@@ -6548,8 +6554,8 @@ mod tests {
         public_inputs["publicKeyRecords"] =
             Value::Array(vec![public_key_record(&host), public_key_record(&runner)]);
 
-        let roots = VerifiedHostBootstrapRoots {
-            inner: Arc::new(VerifiedHostBootstrapRootValues {
+        let roots = VerifiedAuthorityAnchors {
+            inner: Arc::new(VerifiedAuthorityAnchorValues {
                 pre_lock_session_hello_bytes: canonical(&hello),
                 public_authority_inputs_bytes: canonical(&public_inputs),
                 active_campaign_bytes,
@@ -7686,7 +7692,7 @@ mod tests {
             }
         }
 
-        fn roots(&self) -> VerifiedHostBootstrapRoots {
+        fn roots(&self) -> VerifiedAuthorityAnchors {
             test_roots(vec![self.runner.clone(), self.host.clone()])
         }
     }
