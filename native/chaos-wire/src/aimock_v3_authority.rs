@@ -19,6 +19,10 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256 as Sha256Hasher};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+use crate::aimock_bootstrap_v2::{
+    BootstrapV2ArtifactResultForParity, BootstrapV2ParityErrorCode,
+    parse_bootstrap_v2_artifact_for_parity,
+};
 use crate::aimock_v3::{
     AUDIT_JOURNAL_ID, AUTHORITY_JOURNAL_ID, COMMAND_JOURNAL_ID, DescriptorReplaySnapshot,
     EPISODE_JOURNAL_ID, NativeStoreJournal, StoreAppendReceipt, SuppliedPublicKey,
@@ -265,6 +269,677 @@ struct VolumeHeadAuthorityProjection {
     pvc_uid: String,
     volume_handle: String,
     volume_generation: u64,
+}
+
+const MANIFEST_MEMBER_VECTOR_DOMAIN: &str = "cortexkit-chaos-aimock-manifest-member-vector/v2";
+const ROSTER_VECTOR_DOMAIN: &str = "cortexkit-chaos-bootstrap-roster-vector/v2";
+const STATUS_VECTOR_DOMAIN: &str = "cortexkit-chaos-bootstrap-status-vector/v2";
+const EAD_VECTOR_DOMAIN: &str = "cortexkit-chaos-aimock-ead-vector/v2";
+const VOLUME_HEAD_VECTOR_DOMAIN: &str = "cortexkit-chaos-aimock-volume-head-vector/v2";
+const BOOTSTRAP_FRAME_VECTOR_DOMAIN: &str = "cortexkit-chaos-aimock-bootstrap-frame-vector/v2";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BootstrapEpochRejectionCode {
+    ParserRejected,
+    TerminalManifestMissing,
+    SuccessorFrame,
+    ManifestOwnDigest,
+    ManifestFutureDigest,
+    ManifestMemberCountBelowMinimum,
+    ManifestMemberCountAboveMaximum,
+    RosterCountBelowMinimum,
+    RosterCountAboveMaximum,
+    StatusCountBelowMinimum,
+    StatusCountAboveMaximum,
+    EadCountBelowMinimum,
+    EadCountAboveMaximum,
+    VolumeHeadCountBelowMinimum,
+    VolumeHeadCountAboveMaximum,
+    RuntimeObservationCountBelowMinimum,
+    RuntimeObservationCountAboveMaximum,
+    FixedFrameCountMismatch,
+    FrameOrderMismatch,
+    EadOrderMismatch,
+    ManifestCountFieldMismatch,
+    TransmittedMemberCountMismatch,
+    ProjectionCountMismatch,
+    EpochFrameCountMismatch,
+    ConnectionInboundFrameCountMismatch,
+    ManifestMemberVectorMismatch,
+    RosterVectorMismatch,
+    StatusVectorMismatch,
+    EadVectorMismatch,
+    VolumeHeadVectorMismatch,
+    BootstrapFrameVectorMismatch,
+}
+
+#[derive(Debug)]
+struct BootstrapEpochRejection {
+    code: BootstrapEpochRejectionCode,
+    detail: String,
+}
+
+impl BootstrapEpochRejection {
+    fn new(code: BootstrapEpochRejectionCode, detail: impl Into<String>) -> Self {
+        Self {
+            code,
+            detail: detail.into(),
+        }
+    }
+}
+
+struct AccumulatedBootstrapFrame {
+    frame_kind: String,
+    registration_id: String,
+    schema_id: String,
+    encoding: String,
+    frame_bytes: Vec<u8>,
+    payload_bytes: Vec<u8>,
+    payload_sha256: String,
+    payload: Value,
+}
+
+/// Retains byte-level parser output without treating it as semantically verified.
+/// Signature, roster, and local-descriptor checks must validate these frames before constructing
+/// `VerifiedBootstrapEpoch`.
+struct AccumulatedBootstrapEpochFrames {
+    prior_frames: Vec<AccumulatedBootstrapFrame>,
+    final_manifest_frame: Vec<u8>,
+    final_manifest_payload: Vec<u8>,
+    final_manifest_sha256: Sha256,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BootstrapEpochFrameClass {
+    ManifestMember,
+    PreMarkerBundle,
+    Roster,
+    Status,
+    Ead,
+    VolumeHead,
+    RuntimeObservation,
+    Hello,
+    Branch,
+    Manifest,
+}
+
+impl BootstrapEpochFrameClass {
+    const fn rank(self) -> u8 {
+        match self {
+            Self::ManifestMember => 0,
+            Self::PreMarkerBundle => 1,
+            Self::Roster => 2,
+            Self::Status => 3,
+            Self::Ead => 4,
+            Self::VolumeHead => 5,
+            Self::RuntimeObservation => 6,
+            Self::Hello => 7,
+            Self::Branch => 8,
+            Self::Manifest => 9,
+        }
+    }
+}
+
+const EAD_FRAME_ORDER: [&str; 12] = [
+    "TokenRequestObservation",
+    "CredentiallessAttestation",
+    "ExecutorEpochAdmission",
+    "PreLeaseEvidence",
+    "CredentialLeaseIssued",
+    "CredentialLeaseConsumed",
+    "CredentialReceiveReleased",
+    "SecretFreeDeliveryReceipt",
+    "PostReleaseEvidence",
+    "EadDurableDecision",
+    "ExecutorAdmissionProof",
+    "CampaignAdmitted",
+];
+
+fn bootstrap_epoch_rejection(
+    code: BootstrapEpochRejectionCode,
+    detail: impl Into<String>,
+) -> BootstrapEpochRejection {
+    BootstrapEpochRejection::new(code, detail)
+}
+
+fn bootstrap_epoch_frame_class(frame_kind: &str) -> Option<BootstrapEpochFrameClass> {
+    match frame_kind {
+        "CampaignManifestMember" => Some(BootstrapEpochFrameClass::ManifestMember),
+        "PreMarkerAuthorityBundle" => Some(BootstrapEpochFrameClass::PreMarkerBundle),
+        "RosterRecord" => Some(BootstrapEpochFrameClass::Roster),
+        "EnrollmentStatusRecord" => Some(BootstrapEpochFrameClass::Status),
+        "VolumeEnrollmentHead" => Some(BootstrapEpochFrameClass::VolumeHead),
+        "RuntimeObservation" => Some(BootstrapEpochFrameClass::RuntimeObservation),
+        "PreLockSessionHello" => Some(BootstrapEpochFrameClass::Hello),
+        "HostBootstrapBranchWitness" => Some(BootstrapEpochFrameClass::Branch),
+        "BootstrapEpochManifest" => Some(BootstrapEpochFrameClass::Manifest),
+        value if EAD_FRAME_ORDER.contains(&value) => Some(BootstrapEpochFrameClass::Ead),
+        _ => None,
+    }
+}
+
+fn raw_bootstrap_frame_kind(frame_bytes: &[u8]) -> Option<String> {
+    serde_json::from_slice::<Value>(frame_bytes)
+        .ok()?
+        .get("frameKind")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+fn raw_terminal_manifest_payload(frame_bytes: &[u8]) -> Option<Value> {
+    if raw_bootstrap_frame_kind(frame_bytes).as_deref() != Some("BootstrapEpochManifest") {
+        return None;
+    }
+    let wrapper: Value = serde_json::from_slice(frame_bytes).ok()?;
+    let encoded = wrapper.get("payloadBase64")?.as_str()?;
+    let payload = BASE64.decode(encoded).ok()?;
+    serde_json::from_slice(&payload).ok()
+}
+
+fn manifest_forbidden_digest_field(value: &Value) -> Option<(bool, String)> {
+    match value {
+        Value::Object(object) => {
+            for (name, nested) in object {
+                let lowercase = name.to_ascii_lowercase();
+                if lowercase.contains("epochmanifestsha256") {
+                    return Some((true, name.clone()));
+                }
+                if lowercase.contains("successor")
+                    || lowercase.contains("future")
+                    || lowercase.contains("nextframe")
+                {
+                    return Some((false, name.clone()));
+                }
+                if let Some(found) = manifest_forbidden_digest_field(nested) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(values) => values.iter().find_map(manifest_forbidden_digest_field),
+        _ => None,
+    }
+}
+
+fn parse_accumulated_bootstrap_frame(
+    frame_bytes: &[u8],
+) -> Result<AccumulatedBootstrapFrame, BootstrapEpochRejection> {
+    let artifact = match parse_bootstrap_v2_artifact_for_parity(frame_bytes) {
+        BootstrapV2ArtifactResultForParity::Parsed {
+            artifact,
+            semantic_authority: false,
+        } if !artifact.semantic_authority() => artifact,
+        BootstrapV2ArtifactResultForParity::Rejected { error, .. } => {
+            return Err(bootstrap_epoch_rejection(
+                BootstrapEpochRejectionCode::ParserRejected,
+                format!("bootstrap-v2 parser rejected with {}", error.code.as_str()),
+            ));
+        }
+        BootstrapV2ArtifactResultForParity::Parsed { .. } => {
+            return Err(bootstrap_epoch_rejection(
+                BootstrapEpochRejectionCode::ParserRejected,
+                "bootstrap-v2 parity parser claimed semantic authority",
+            ));
+        }
+    };
+    let wrapper: Value = serde_json::from_slice(artifact.frame_bytes()).map_err(|_| {
+        bootstrap_epoch_rejection(
+            BootstrapEpochRejectionCode::ParserRejected,
+            BootstrapV2ParityErrorCode::JsonSyntaxInvalid.as_str(),
+        )
+    })?;
+    let frame_kind = wrapper
+        .get("frameKind")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            bootstrap_epoch_rejection(
+                BootstrapEpochRejectionCode::ParserRejected,
+                BootstrapV2ParityErrorCode::FrameDispatchMismatch.as_str(),
+            )
+        })?;
+    let schema_id = wrapper
+        .get("schemaId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            bootstrap_epoch_rejection(
+                BootstrapEpochRejectionCode::ParserRejected,
+                BootstrapV2ParityErrorCode::FrameDispatchMismatch.as_str(),
+            )
+        })?;
+    let encoding = wrapper
+        .get("encoding")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            bootstrap_epoch_rejection(
+                BootstrapEpochRejectionCode::ParserRejected,
+                BootstrapV2ParityErrorCode::FrameDispatchMismatch.as_str(),
+            )
+        })?;
+    Ok(AccumulatedBootstrapFrame {
+        frame_kind: frame_kind.to_owned(),
+        registration_id: artifact.resolved_registration_id().to_owned(),
+        schema_id: schema_id.to_owned(),
+        encoding: encoding.to_owned(),
+        frame_bytes: artifact.frame_bytes().to_vec(),
+        payload_bytes: artifact.exact_payload_bytes().to_vec(),
+        payload_sha256: artifact.exact_payload_sha256().to_owned(),
+        payload: artifact.json_value().clone(),
+    })
+}
+
+fn manifest_member_kind(registration_id: &str) -> Option<&'static str> {
+    match registration_id {
+        "manifest-member.campaign-provenance-admission" => Some("CampaignProvenanceAdmission"),
+        "manifest-member.release-manifest" => Some("ReleaseManifest"),
+        "manifest-member.runtime-image-policy" => Some("RuntimeImagePolicy"),
+        "manifest-member.source-lock" => Some("SourceLock"),
+        "manifest-member.checkout-record-set" => Some("CheckoutRecordSet"),
+        "manifest-member.reviewed-broca-provenance" => Some("ReviewedBrocaProvenance"),
+        "manifest-member.artifact-manifest" => Some("ArtifactManifest"),
+        "manifest-member.capability-manifest" => Some("CapabilityManifest"),
+        "manifest-member.scenario-catalog" => Some("ScenarioCatalog"),
+        "manifest-member.workload-catalog" => Some("WorkloadCatalog"),
+        "manifest-member.host-witness-manifest" => Some("HostWitnessManifest"),
+        "manifest-member.selected-values" => Some("SelectedValues"),
+        "manifest-member.network-compiler-input" => Some("NetworkCompilerInput"),
+        "manifest-member.network-allowlist" => Some("NetworkAllowlist"),
+        "manifest-member.network-forbidden" => Some("NetworkForbidden"),
+        _ => None,
+    }
+}
+
+fn vector_entry(index: usize, frame: &AccumulatedBootstrapFrame, frame_digest: bool) -> Value {
+    json!({
+        "index": index,
+        "kind": frame.frame_kind,
+        "sha256": if frame_digest {
+            digest(&frame.frame_bytes)
+        } else {
+            frame.payload_sha256.clone()
+        },
+    })
+}
+
+fn accumulated_vector_digest(
+    domain: &str,
+    frames: &[&AccumulatedBootstrapFrame],
+    frame_digest: bool,
+) -> Result<String, BootstrapEpochRejection> {
+    let entries: Vec<Value> = frames
+        .iter()
+        .enumerate()
+        .map(|(index, frame)| vector_entry(index, frame, frame_digest))
+        .collect();
+    domain_digest(
+        domain,
+        &json!({
+            "count": entries.len(),
+            "entries": entries,
+        }),
+    )
+    .map_err(|error| {
+        bootstrap_epoch_rejection(BootstrapEpochRejectionCode::ParserRejected, error.0)
+    })
+}
+
+fn accumulated_manifest_vector_digest(
+    local_marker_projection: &Value,
+    members: &[&AccumulatedBootstrapFrame],
+) -> Result<String, BootstrapEpochRejection> {
+    let mut projections = Vec::with_capacity(members.len() + 1);
+    projections.push(local_marker_projection.clone());
+    for member in members {
+        let member_kind = manifest_member_kind(&member.registration_id).ok_or_else(|| {
+            bootstrap_epoch_rejection(
+                BootstrapEpochRejectionCode::ParserRejected,
+                "manifest member route has no projection discriminator",
+            )
+        })?;
+        projections.push(json!({
+            "memberKind": member_kind,
+            "encoding": member.encoding,
+            "schemaId": member.schema_id,
+            "byteLength": member.payload_bytes.len(),
+            "sha256": member.payload_sha256,
+            "source": "RunnerExactBytes",
+        }));
+    }
+    domain_digest(
+        MANIFEST_MEMBER_VECTOR_DOMAIN,
+        &json!({
+            "projectionCount": projections.len(),
+            "projections": projections,
+        }),
+    )
+    .map_err(|error| {
+        bootstrap_epoch_rejection(BootstrapEpochRejectionCode::ParserRejected, error.0)
+    })
+}
+
+fn manifest_u64(manifest: &Value, name: &str) -> Result<u64, BootstrapEpochRejection> {
+    manifest.get(name).and_then(Value::as_u64).ok_or_else(|| {
+        bootstrap_epoch_rejection(
+            BootstrapEpochRejectionCode::ParserRejected,
+            format!("terminal manifest {name} is not a u53"),
+        )
+    })
+}
+
+fn manifest_digest<'a>(
+    manifest: &'a Value,
+    name: &str,
+) -> Result<&'a str, BootstrapEpochRejection> {
+    manifest.get(name).and_then(Value::as_str).ok_or_else(|| {
+        bootstrap_epoch_rejection(
+            BootstrapEpochRejectionCode::ParserRejected,
+            format!("terminal manifest {name} is not a SHA-256"),
+        )
+    })
+}
+
+fn check_count_range(
+    count: usize,
+    minimum: usize,
+    maximum: usize,
+    below: BootstrapEpochRejectionCode,
+    above: BootstrapEpochRejectionCode,
+    label: &str,
+) -> Result<(), BootstrapEpochRejection> {
+    if count < minimum {
+        return Err(bootstrap_epoch_rejection(
+            below,
+            format!("{label} count {count} is below {minimum}"),
+        ));
+    }
+    if count > maximum {
+        return Err(bootstrap_epoch_rejection(
+            above,
+            format!("{label} count {count} exceeds {maximum}"),
+        ));
+    }
+    Ok(())
+}
+
+fn accumulate_bootstrap_epoch_frames(
+    frame_bytes: &[Vec<u8>],
+) -> Result<AccumulatedBootstrapEpochFrames, BootstrapEpochRejection> {
+    let raw_terminal_index = frame_bytes.iter().position(|bytes| {
+        raw_bootstrap_frame_kind(bytes).as_deref() == Some("BootstrapEpochManifest")
+    });
+    if raw_terminal_index.is_some_and(|index| index + 1 != frame_bytes.len()) {
+        return Err(bootstrap_epoch_rejection(
+            BootstrapEpochRejectionCode::SuccessorFrame,
+            "a frame follows the terminal bootstrap epoch manifest",
+        ));
+    }
+    if let Some(manifest) =
+        raw_terminal_index.and_then(|index| raw_terminal_manifest_payload(&frame_bytes[index]))
+    {
+        if let Some((own_digest, field)) = manifest_forbidden_digest_field(&manifest) {
+            let code = if own_digest {
+                BootstrapEpochRejectionCode::ManifestOwnDigest
+            } else {
+                BootstrapEpochRejectionCode::ManifestFutureDigest
+            };
+            return Err(bootstrap_epoch_rejection(
+                code,
+                format!("terminal manifest contains forbidden field {field}"),
+            ));
+        }
+        if manifest.get("projectionCount").and_then(Value::as_u64) != Some(16) {
+            return Err(bootstrap_epoch_rejection(
+                BootstrapEpochRejectionCode::ProjectionCountMismatch,
+                "projectionCount must equal 16 because the local marker is not transmitted",
+            ));
+        }
+    }
+
+    let frames: Vec<AccumulatedBootstrapFrame> = frame_bytes
+        .iter()
+        .map(|bytes| parse_accumulated_bootstrap_frame(bytes))
+        .collect::<Result<_, _>>()?;
+    let terminal_index = frames
+        .iter()
+        .position(|frame| frame.frame_kind == "BootstrapEpochManifest")
+        .ok_or_else(|| {
+            bootstrap_epoch_rejection(
+                BootstrapEpochRejectionCode::TerminalManifestMissing,
+                "bootstrap epoch ended without a terminal manifest",
+            )
+        })?;
+    let manifest_frame = &frames[terminal_index];
+    let prior_frames = &frames[..terminal_index];
+    let by_class = |class| {
+        prior_frames
+            .iter()
+            .filter(|frame| bootstrap_epoch_frame_class(&frame.frame_kind) == Some(class))
+            .collect::<Vec<_>>()
+    };
+    let manifest_members = by_class(BootstrapEpochFrameClass::ManifestMember);
+    let pre_marker_bundles = by_class(BootstrapEpochFrameClass::PreMarkerBundle);
+    let roster = by_class(BootstrapEpochFrameClass::Roster);
+    let status = by_class(BootstrapEpochFrameClass::Status);
+    let ead = by_class(BootstrapEpochFrameClass::Ead);
+    let volume_heads = by_class(BootstrapEpochFrameClass::VolumeHead);
+    let runtime_observations = by_class(BootstrapEpochFrameClass::RuntimeObservation);
+    let hello = by_class(BootstrapEpochFrameClass::Hello);
+    let branch = by_class(BootstrapEpochFrameClass::Branch);
+
+    check_count_range(
+        manifest_members.len(),
+        15,
+        15,
+        BootstrapEpochRejectionCode::ManifestMemberCountBelowMinimum,
+        BootstrapEpochRejectionCode::ManifestMemberCountAboveMaximum,
+        "manifest member",
+    )?;
+    check_count_range(
+        roster.len(),
+        1,
+        4,
+        BootstrapEpochRejectionCode::RosterCountBelowMinimum,
+        BootstrapEpochRejectionCode::RosterCountAboveMaximum,
+        "roster record",
+    )?;
+    check_count_range(
+        status.len(),
+        6,
+        12,
+        BootstrapEpochRejectionCode::StatusCountBelowMinimum,
+        BootstrapEpochRejectionCode::StatusCountAboveMaximum,
+        "status record",
+    )?;
+    check_count_range(
+        ead.len(),
+        12,
+        12,
+        BootstrapEpochRejectionCode::EadCountBelowMinimum,
+        BootstrapEpochRejectionCode::EadCountAboveMaximum,
+        "EAD frame",
+    )?;
+    check_count_range(
+        volume_heads.len(),
+        1,
+        16,
+        BootstrapEpochRejectionCode::VolumeHeadCountBelowMinimum,
+        BootstrapEpochRejectionCode::VolumeHeadCountAboveMaximum,
+        "volume head",
+    )?;
+    check_count_range(
+        runtime_observations.len(),
+        2,
+        2,
+        BootstrapEpochRejectionCode::RuntimeObservationCountBelowMinimum,
+        BootstrapEpochRejectionCode::RuntimeObservationCountAboveMaximum,
+        "runtime observation",
+    )?;
+    if pre_marker_bundles.len() != 1 || hello.len() != 1 || branch.len() != 1 {
+        return Err(bootstrap_epoch_rejection(
+            BootstrapEpochRejectionCode::FixedFrameCountMismatch,
+            "pre-marker bundle, hello, and branch counts must each equal one",
+        ));
+    }
+
+    let mut prior_rank = None;
+    for frame in prior_frames {
+        let class = bootstrap_epoch_frame_class(&frame.frame_kind).ok_or_else(|| {
+            bootstrap_epoch_rejection(
+                BootstrapEpochRejectionCode::FrameOrderMismatch,
+                format!("{} is not an epoch frame", frame.frame_kind),
+            )
+        })?;
+        if prior_rank.is_some_and(|rank| class.rank() < rank) {
+            return Err(bootstrap_epoch_rejection(
+                BootstrapEpochRejectionCode::FrameOrderMismatch,
+                format!("{} arrived after a later epoch phase", frame.frame_kind),
+            ));
+        }
+        prior_rank = Some(class.rank());
+    }
+    if ead
+        .iter()
+        .map(|frame| frame.frame_kind.as_str())
+        .ne(EAD_FRAME_ORDER)
+    {
+        return Err(bootstrap_epoch_rejection(
+            BootstrapEpochRejectionCode::EadOrderMismatch,
+            "EAD frames do not follow T0,T1,T2,T3,T4,T5,T6,T7,T8,T9,T11,T12",
+        ));
+    }
+
+    let manifest = &manifest_frame.payload;
+    let expected_counts = [
+        ("rosterRecordCount", roster.len()),
+        ("statusRecordCount", status.len()),
+        ("eadFrameCount", ead.len()),
+        ("volumeHeadCount", volume_heads.len()),
+    ];
+    if expected_counts.iter().any(|(name, expected)| {
+        manifest.get(*name).and_then(Value::as_u64) != u64::try_from(*expected).ok()
+    }) {
+        return Err(bootstrap_epoch_rejection(
+            BootstrapEpochRejectionCode::ManifestCountFieldMismatch,
+            "terminal manifest count does not equal the accumulated vector length",
+        ));
+    }
+    // The parity schema currently fixes `transmittedMemberCount` to 15. Recheck it here so a
+    // future schema change cannot break the relationship between 15 transmitted members and the
+    // 16 projections, which include the local marker.
+    if manifest_u64(manifest, "transmittedMemberCount")? != 15 {
+        return Err(bootstrap_epoch_rejection(
+            BootstrapEpochRejectionCode::TransmittedMemberCountMismatch,
+            "transmittedMemberCount must equal 15 because the local marker is not transmitted",
+        ));
+    }
+    let epoch_frame_count = u64::try_from(frames.len()).map_err(|_| {
+        bootstrap_epoch_rejection(
+            BootstrapEpochRejectionCode::EpochFrameCountMismatch,
+            "epoch frame count exceeds u64",
+        )
+    })?;
+    if manifest_u64(manifest, "epochFrameCount")? != epoch_frame_count {
+        return Err(bootstrap_epoch_rejection(
+            BootstrapEpochRejectionCode::EpochFrameCountMismatch,
+            "epochFrameCount does not include every epoch frame through the manifest",
+        ));
+    }
+    if manifest_u64(manifest, "connectionInboundFrameCount")?
+        != epoch_frame_count.checked_add(1).ok_or_else(|| {
+            bootstrap_epoch_rejection(
+                BootstrapEpochRejectionCode::ConnectionInboundFrameCountMismatch,
+                "epochFrameCount cannot be incremented",
+            )
+        })?
+    {
+        return Err(bootstrap_epoch_rejection(
+            BootstrapEpochRejectionCode::ConnectionInboundFrameCountMismatch,
+            "connectionInboundFrameCount must equal epochFrameCount plus one",
+        ));
+    }
+
+    let local_marker_projection = manifest.get("localMarkerProjection").ok_or_else(|| {
+        bootstrap_epoch_rejection(
+            BootstrapEpochRejectionCode::ParserRejected,
+            "terminal manifest omits localMarkerProjection",
+        )
+    })?;
+    let manifest_member_vector =
+        accumulated_manifest_vector_digest(local_marker_projection, &manifest_members)?;
+    if manifest_digest(manifest, "manifestMemberVectorSha256")? != manifest_member_vector {
+        return Err(bootstrap_epoch_rejection(
+            BootstrapEpochRejectionCode::ManifestMemberVectorMismatch,
+            "manifestMemberVectorSha256 does not match accumulated projections",
+        ));
+    }
+    let vector_checks = [
+        (
+            "rosterVectorSha256",
+            ROSTER_VECTOR_DOMAIN,
+            &roster,
+            BootstrapEpochRejectionCode::RosterVectorMismatch,
+        ),
+        (
+            "statusVectorSha256",
+            STATUS_VECTOR_DOMAIN,
+            &status,
+            BootstrapEpochRejectionCode::StatusVectorMismatch,
+        ),
+        (
+            "eadVectorSha256",
+            EAD_VECTOR_DOMAIN,
+            &ead,
+            BootstrapEpochRejectionCode::EadVectorMismatch,
+        ),
+        (
+            "volumeHeadVectorSha256",
+            VOLUME_HEAD_VECTOR_DOMAIN,
+            &volume_heads,
+            BootstrapEpochRejectionCode::VolumeHeadVectorMismatch,
+        ),
+    ];
+    for (field_name, domain, vector, rejection_code) in vector_checks {
+        let accumulated = accumulated_vector_digest(domain, vector, false)?;
+        if manifest_digest(manifest, field_name)? != accumulated {
+            return Err(bootstrap_epoch_rejection(
+                rejection_code,
+                format!("{field_name} does not match accumulated frames"),
+            ));
+        }
+    }
+    let all_prior: Vec<_> = prior_frames.iter().collect();
+    let bootstrap_vector =
+        accumulated_vector_digest(BOOTSTRAP_FRAME_VECTOR_DOMAIN, &all_prior, true)?;
+    if manifest_digest(manifest, "bootstrapFrameVectorSha256")? != bootstrap_vector {
+        return Err(bootstrap_epoch_rejection(
+            BootstrapEpochRejectionCode::BootstrapFrameVectorMismatch,
+            "bootstrapFrameVectorSha256 does not match all prior epoch frames",
+        ));
+    }
+
+    let final_manifest_frame = manifest_frame.frame_bytes.clone();
+    let final_manifest_payload = manifest_frame.payload_bytes.clone();
+    let final_manifest_sha256 = Sha256(Sha256Hasher::digest(&final_manifest_frame).into());
+    Ok(AccumulatedBootstrapEpochFrames {
+        prior_frames: frames.into_iter().take(terminal_index).collect(),
+        final_manifest_frame,
+        final_manifest_payload,
+        final_manifest_sha256,
+    })
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BootstrapEpochAccumulatorVerdict {
+    Accepted,
+    Rejected(BootstrapEpochRejectionCode),
+}
+
+#[cfg(test)]
+fn bootstrap_epoch_accumulator_verdict(frames: &[Vec<u8>]) -> BootstrapEpochAccumulatorVerdict {
+    match accumulate_bootstrap_epoch_frames(frames) {
+        Ok(_) => BootstrapEpochAccumulatorVerdict::Accepted,
+        Err(error) => BootstrapEpochAccumulatorVerdict::Rejected(error.code),
+    }
 }
 
 /// The complete private output shape minted only after bootstrap-v2 verification succeeds.
@@ -12002,5 +12677,832 @@ mod tests {
             now: 1,
         };
         assert_eq!(test.now_boottime().unwrap(), 1);
+    }
+
+    fn bootstrap_epoch_fixture(name: &str) -> Vec<u8> {
+        match name {
+            "manifest-campaign" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.campaign-provenance-admission.frame.json"
+            )
+            .to_vec(),
+            "manifest-release" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.release-manifest.frame.json"
+            )
+            .to_vec(),
+            "manifest-runtime" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.runtime-image-policy.frame.json"
+            )
+            .to_vec(),
+            "manifest-source" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.source-lock.frame.json"
+            )
+            .to_vec(),
+            "manifest-checkout" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.checkout-record-set.frame.json"
+            )
+            .to_vec(),
+            "manifest-artifact" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.artifact-manifest.frame.json"
+            )
+            .to_vec(),
+            "manifest-scenario" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.scenario-catalog.frame.json"
+            )
+            .to_vec(),
+            "manifest-workload" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.workload-catalog.frame.json"
+            )
+            .to_vec(),
+            "manifest-host" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.host-witness-manifest.frame.json"
+            )
+            .to_vec(),
+            "manifest-network-input" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.network-compiler-input.frame.json"
+            )
+            .to_vec(),
+            "manifest-allowlist" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.network-allowlist.frame.json"
+            )
+            .to_vec(),
+            "manifest-forbidden" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/manifest-member.network-forbidden.frame.json"
+            )
+            .to_vec(),
+            "pre-marker" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.pre-marker-authority-bundle.frame.json"
+            )
+            .to_vec(),
+            "roster" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.bootstrap-trust-roster-genesis-recipe.frame.json"
+            )
+            .to_vec(),
+            "status" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.bootstrap-trust-status-recipe.frame.json"
+            )
+            .to_vec(),
+            "t0" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.tokenrequest-response-observation.frame.json"
+            )
+            .to_vec(),
+            "t1" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.credentialless-executor-attestation.frame.json"
+            )
+            .to_vec(),
+            "t2" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.executor-epoch-admission-recipe.frame.json"
+            )
+            .to_vec(),
+            "t3" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.executor-pre-lease-admission-evidence.frame.json"
+            )
+            .to_vec(),
+            "t4" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.credential-unseal-lease-issued.frame.json"
+            )
+            .to_vec(),
+            "t5" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.credential-unseal-lease-consumed.frame.json"
+            )
+            .to_vec(),
+            "t6" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.credential-receive-released.frame.json"
+            )
+            .to_vec(),
+            "t7" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.secret-free-delivery-receipt.frame.json"
+            )
+            .to_vec(),
+            "t8" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.executor-post-release-evidence.frame.json"
+            )
+            .to_vec(),
+            "t9" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.ead-durable-decision-recipe.frame.json"
+            )
+            .to_vec(),
+            "t11" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.executor-admission-proof.frame.json"
+            )
+            .to_vec(),
+            "t12" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.campaign-admitted-recipe.frame.json"
+            )
+            .to_vec(),
+            "volume" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.volume-enrollment-head-v1.frame.json"
+            )
+            .to_vec(),
+            "runtime" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.runtime-process-observation.frame.json"
+            )
+            .to_vec(),
+            "hello" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.pre-lock-session-hello.frame.json"
+            )
+            .to_vec(),
+            "branch" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.host-bootstrap-branch-witness.frame.json"
+            )
+            .to_vec(),
+            "manifest" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.bootstrap-epoch-manifest.frame.json"
+            )
+            .to_vec(),
+            _ => panic!("unknown bootstrap epoch fixture {name}"),
+        }
+    }
+
+    fn bootstrap_epoch_test_wrapper(bytes: &[u8]) -> Value {
+        serde_json::from_slice(bytes).expect("fixture frame wrapper")
+    }
+
+    fn bootstrap_epoch_test_frame_kind(bytes: &[u8]) -> String {
+        bootstrap_epoch_test_wrapper(bytes)
+            .get("frameKind")
+            .and_then(Value::as_str)
+            .expect("fixture frameKind")
+            .to_owned()
+    }
+
+    fn bootstrap_epoch_test_payload(wrapper: &Value) -> Value {
+        let bytes = BASE64
+            .decode(
+                wrapper
+                    .get("payloadBase64")
+                    .and_then(Value::as_str)
+                    .expect("fixture payloadBase64"),
+            )
+            .expect("fixture payload base64");
+        serde_json::from_slice(&bytes).expect("fixture JSON payload")
+    }
+
+    fn bootstrap_epoch_test_hash(bytes: &[u8]) -> String {
+        hex::encode(Sha256Hasher::digest(bytes))
+    }
+
+    fn bootstrap_epoch_test_domain_digest(domain: &str, value: &Value) -> String {
+        let bytes = canonical_value(value).into_bytes();
+        let mut preimage = domain.as_bytes().to_vec();
+        preimage.push(0);
+        preimage.extend_from_slice(
+            &u32::try_from(bytes.len())
+                .expect("test vector canonical bytes fit u32")
+                .to_be_bytes(),
+        );
+        preimage.extend_from_slice(&bytes);
+        bootstrap_epoch_test_hash(&preimage)
+    }
+
+    fn bootstrap_epoch_test_member_kind(schema_id: &str) -> &str {
+        match schema_id {
+            "chaos.campaign-provenance-admission/v1" => "CampaignProvenanceAdmission",
+            "chaos.release-manifest/v1" => "ReleaseManifest",
+            "chaos.runtime-image-policy/v1" => "RuntimeImagePolicy",
+            "chaos.source-lock/v1" => "SourceLock",
+            "chaos.checkout-record/v1" => "CheckoutRecordSet",
+            "chaos.artifact-manifest/v1" => "ArtifactManifest",
+            "chaos.scenario-catalog/v1" => "ScenarioCatalog",
+            "chaos.workload-catalog/v1" => "WorkloadCatalog",
+            "chaos.host-witness-manifest/v2" => "HostWitnessManifest",
+            "chaos.network-compiler-input/v1" => "NetworkCompilerInput",
+            "chaos.network-allowlist/v1" => "NetworkAllowlist",
+            "chaos.network-forbidden/v1" => "NetworkForbidden",
+            _ => panic!("unexpected manifest member schema {schema_id}"),
+        }
+    }
+
+    fn bootstrap_epoch_test_vector(
+        prior: &[Vec<u8>],
+        frame_kinds: &[&str],
+        domain: &str,
+        full_frame_digest: bool,
+    ) -> String {
+        let entries: Vec<Value> = prior
+            .iter()
+            .filter_map(|bytes| {
+                let wrapper = bootstrap_epoch_test_wrapper(bytes);
+                let kind = wrapper.get("frameKind")?.as_str()?.to_owned();
+                frame_kinds
+                    .contains(&kind.as_str())
+                    .then_some((bytes, wrapper, kind))
+            })
+            .enumerate()
+            .map(|(index, (bytes, wrapper, kind))| {
+                json!({
+                    "index": index,
+                    "kind": kind,
+                    "sha256": if full_frame_digest {
+                        bootstrap_epoch_test_hash(bytes)
+                    } else {
+                        wrapper
+                            .get("payloadSha256")
+                            .and_then(Value::as_str)
+                            .expect("fixture payloadSha256")
+                            .to_owned()
+                    },
+                })
+            })
+            .collect();
+        bootstrap_epoch_test_domain_digest(
+            domain,
+            &json!({"count": entries.len(), "entries": entries}),
+        )
+    }
+
+    fn bootstrap_epoch_test_manifest_vector(prior: &[Vec<u8>], manifest: &Value) -> String {
+        let mut projections = vec![
+            manifest
+                .get("localMarkerProjection")
+                .expect("fixture local marker projection")
+                .clone(),
+        ];
+        for bytes in prior {
+            let wrapper = bootstrap_epoch_test_wrapper(bytes);
+            if wrapper.get("frameKind").and_then(Value::as_str) != Some("CampaignManifestMember") {
+                continue;
+            }
+            let schema_id = wrapper
+                .get("schemaId")
+                .and_then(Value::as_str)
+                .expect("fixture schemaId");
+            projections.push(json!({
+                "memberKind": bootstrap_epoch_test_member_kind(schema_id),
+                "encoding": wrapper.get("encoding").expect("fixture encoding"),
+                "schemaId": schema_id,
+                "byteLength": wrapper.get("decodedLength").expect("fixture decodedLength"),
+                "sha256": wrapper.get("payloadSha256").expect("fixture payloadSha256"),
+                "source": "RunnerExactBytes",
+            }));
+        }
+        bootstrap_epoch_test_domain_digest(
+            MANIFEST_MEMBER_VECTOR_DOMAIN,
+            &json!({
+                "projectionCount": projections.len(),
+                "projections": projections,
+            }),
+        )
+    }
+
+    fn bootstrap_epoch_test_count(prior: &[Vec<u8>], frame_kinds: &[&str]) -> usize {
+        prior
+            .iter()
+            .filter(|bytes| {
+                let kind = bootstrap_epoch_test_frame_kind(bytes);
+                frame_kinds.contains(&kind.as_str())
+            })
+            .count()
+    }
+
+    fn bootstrap_epoch_terminal_frame(
+        prior: &[Vec<u8>],
+        mutate: impl FnOnce(&mut Map<String, Value>),
+    ) -> Vec<u8> {
+        let mut wrapper = bootstrap_epoch_test_wrapper(&bootstrap_epoch_fixture("manifest"));
+        let mut manifest = bootstrap_epoch_test_payload(&wrapper);
+        let object = manifest.as_object_mut().expect("manifest object");
+        object.insert(
+            "rosterRecordCount".to_owned(),
+            bootstrap_epoch_test_count(prior, &["RosterRecord"])
+                .clamp(1, 4)
+                .into(),
+        );
+        object.insert(
+            "statusRecordCount".to_owned(),
+            bootstrap_epoch_test_count(prior, &["EnrollmentStatusRecord"])
+                .clamp(6, 12)
+                .into(),
+        );
+        object.insert("eadFrameCount".to_owned(), 12_u64.into());
+        object.insert(
+            "volumeHeadCount".to_owned(),
+            bootstrap_epoch_test_count(prior, &["VolumeEnrollmentHead"])
+                .clamp(1, 16)
+                .into(),
+        );
+        object.insert("transmittedMemberCount".to_owned(), 15_u64.into());
+        object.insert("projectionCount".to_owned(), 16_u64.into());
+        object.insert(
+            "epochFrameCount".to_owned(),
+            u64::try_from(prior.len() + 1)
+                .expect("test epoch count fits u64")
+                .into(),
+        );
+        object.insert(
+            "connectionInboundFrameCount".to_owned(),
+            u64::try_from(prior.len() + 2)
+                .expect("test inbound count fits u64")
+                .into(),
+        );
+        object.insert(
+            "rosterVectorSha256".to_owned(),
+            bootstrap_epoch_test_vector(prior, &["RosterRecord"], ROSTER_VECTOR_DOMAIN, false)
+                .into(),
+        );
+        object.insert(
+            "statusVectorSha256".to_owned(),
+            bootstrap_epoch_test_vector(
+                prior,
+                &["EnrollmentStatusRecord"],
+                STATUS_VECTOR_DOMAIN,
+                false,
+            )
+            .into(),
+        );
+        object.insert(
+            "eadVectorSha256".to_owned(),
+            bootstrap_epoch_test_vector(prior, &EAD_FRAME_ORDER, EAD_VECTOR_DOMAIN, false).into(),
+        );
+        object.insert(
+            "volumeHeadVectorSha256".to_owned(),
+            bootstrap_epoch_test_vector(
+                prior,
+                &["VolumeEnrollmentHead"],
+                VOLUME_HEAD_VECTOR_DOMAIN,
+                false,
+            )
+            .into(),
+        );
+        object.insert(
+            "bootstrapFrameVectorSha256".to_owned(),
+            bootstrap_epoch_test_vector(
+                prior,
+                &[
+                    "CampaignManifestMember",
+                    "PreMarkerAuthorityBundle",
+                    "RosterRecord",
+                    "EnrollmentStatusRecord",
+                    "TokenRequestObservation",
+                    "CredentiallessAttestation",
+                    "ExecutorEpochAdmission",
+                    "PreLeaseEvidence",
+                    "CredentialLeaseIssued",
+                    "CredentialLeaseConsumed",
+                    "CredentialReceiveReleased",
+                    "SecretFreeDeliveryReceipt",
+                    "PostReleaseEvidence",
+                    "EadDurableDecision",
+                    "ExecutorAdmissionProof",
+                    "CampaignAdmitted",
+                    "VolumeEnrollmentHead",
+                    "RuntimeObservation",
+                    "PreLockSessionHello",
+                    "HostBootstrapBranchWitness",
+                ],
+                BOOTSTRAP_FRAME_VECTOR_DOMAIN,
+                true,
+            )
+            .into(),
+        );
+        let manifest_vector = bootstrap_epoch_test_manifest_vector(prior, &manifest);
+        manifest.as_object_mut().expect("manifest object").insert(
+            "manifestMemberVectorSha256".to_owned(),
+            manifest_vector.into(),
+        );
+        mutate(manifest.as_object_mut().expect("manifest object"));
+
+        let payload_bytes = canonical_value(&manifest).into_bytes();
+        let wrapper_object = wrapper.as_object_mut().expect("wrapper object");
+        wrapper_object.insert(
+            "payloadBase64".to_owned(),
+            BASE64.encode(&payload_bytes).into(),
+        );
+        wrapper_object.insert(
+            "decodedLength".to_owned(),
+            u64::try_from(payload_bytes.len())
+                .expect("test manifest bytes fit u64")
+                .into(),
+        );
+        wrapper_object.insert(
+            "payloadSha256".to_owned(),
+            bootstrap_epoch_test_hash(&payload_bytes).into(),
+        );
+        canonical_value(&wrapper).into_bytes()
+    }
+
+    fn bootstrap_epoch_prior_frames() -> Vec<Vec<u8>> {
+        let manifest_members = [
+            "manifest-campaign",
+            "manifest-release",
+            "manifest-runtime",
+            "manifest-source",
+            "manifest-checkout",
+            "manifest-artifact",
+            "manifest-scenario",
+            "manifest-workload",
+            "manifest-host",
+            "manifest-network-input",
+            "manifest-allowlist",
+            "manifest-forbidden",
+            "manifest-artifact",
+            "manifest-source",
+            "manifest-host",
+        ];
+        let mut frames: Vec<Vec<u8>> = manifest_members
+            .into_iter()
+            .map(bootstrap_epoch_fixture)
+            .collect();
+        frames.push(bootstrap_epoch_fixture("pre-marker"));
+        frames.push(bootstrap_epoch_fixture("roster"));
+        frames.extend((0..6).map(|_| bootstrap_epoch_fixture("status")));
+        frames.extend(
+            [
+                "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t11", "t12",
+            ]
+            .into_iter()
+            .map(bootstrap_epoch_fixture),
+        );
+        frames.push(bootstrap_epoch_fixture("volume"));
+        frames.extend((0..2).map(|_| bootstrap_epoch_fixture("runtime")));
+        frames.push(bootstrap_epoch_fixture("hello"));
+        frames.push(bootstrap_epoch_fixture("branch"));
+        frames
+    }
+
+    fn bootstrap_epoch_with_prior(
+        prior: Vec<Vec<u8>>,
+        mutate: impl FnOnce(&mut Map<String, Value>),
+    ) -> Vec<Vec<u8>> {
+        let terminal = bootstrap_epoch_terminal_frame(&prior, mutate);
+        prior.into_iter().chain([terminal]).collect()
+    }
+
+    fn bootstrap_epoch_valid_frames() -> Vec<Vec<u8>> {
+        bootstrap_epoch_with_prior(bootstrap_epoch_prior_frames(), |_| {})
+    }
+
+    fn bootstrap_epoch_remove_first(prior: &mut Vec<Vec<u8>>, frame_kind: &str) {
+        let index = prior
+            .iter()
+            .position(|bytes| bootstrap_epoch_test_frame_kind(bytes) == frame_kind)
+            .expect("frame kind to remove");
+        prior.remove(index);
+    }
+
+    fn bootstrap_epoch_insert_before(
+        prior: &mut Vec<Vec<u8>>,
+        before_kind: &str,
+        fixture: &str,
+        count: usize,
+    ) {
+        let index = prior
+            .iter()
+            .position(|bytes| bootstrap_epoch_test_frame_kind(bytes) == before_kind)
+            .expect("following frame kind");
+        prior.splice(
+            index..index,
+            (0..count).map(|_| bootstrap_epoch_fixture(fixture)),
+        );
+    }
+
+    fn assert_bootstrap_epoch_rejection(frames: &[Vec<u8>], expected: BootstrapEpochRejectionCode) {
+        assert_eq!(
+            bootstrap_epoch_accumulator_verdict(frames),
+            BootstrapEpochAccumulatorVerdict::Rejected(expected)
+        );
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_accepts_a_complete_ordered_epoch() {
+        let frames = bootstrap_epoch_valid_frames();
+        assert_eq!(frames.len(), 41);
+        assert_eq!(
+            bootstrap_epoch_accumulator_verdict(&frames),
+            BootstrapEpochAccumulatorVerdict::Accepted
+        );
+        let accumulated = accumulate_bootstrap_epoch_frames(&frames).expect("accepted epoch");
+        assert_eq!(accumulated.prior_frames.len(), 40);
+        assert!(!accumulated.final_manifest_frame.is_empty());
+        assert!(!accumulated.final_manifest_payload.is_empty());
+        assert_ne!(accumulated.final_manifest_sha256.0, [0; 32]);
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_rejects_too_few_manifest_members() {
+        let mut prior = bootstrap_epoch_prior_frames();
+        bootstrap_epoch_remove_first(&mut prior, "CampaignManifestMember");
+        assert_bootstrap_epoch_rejection(
+            &bootstrap_epoch_with_prior(prior, |_| {}),
+            BootstrapEpochRejectionCode::ManifestMemberCountBelowMinimum,
+        );
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_rejects_too_many_manifest_members() {
+        let mut prior = bootstrap_epoch_prior_frames();
+        bootstrap_epoch_insert_before(
+            &mut prior,
+            "PreMarkerAuthorityBundle",
+            "manifest-artifact",
+            1,
+        );
+        assert_bootstrap_epoch_rejection(
+            &bootstrap_epoch_with_prior(prior, |_| {}),
+            BootstrapEpochRejectionCode::ManifestMemberCountAboveMaximum,
+        );
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_rejects_roster_below_minimum() {
+        let mut prior = bootstrap_epoch_prior_frames();
+        bootstrap_epoch_remove_first(&mut prior, "RosterRecord");
+        assert_bootstrap_epoch_rejection(
+            &bootstrap_epoch_with_prior(prior, |_| {}),
+            BootstrapEpochRejectionCode::RosterCountBelowMinimum,
+        );
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_rejects_roster_above_maximum() {
+        let mut prior = bootstrap_epoch_prior_frames();
+        bootstrap_epoch_insert_before(&mut prior, "EnrollmentStatusRecord", "roster", 4);
+        assert_bootstrap_epoch_rejection(
+            &bootstrap_epoch_with_prior(prior, |_| {}),
+            BootstrapEpochRejectionCode::RosterCountAboveMaximum,
+        );
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_rejects_status_below_minimum() {
+        let mut prior = bootstrap_epoch_prior_frames();
+        bootstrap_epoch_remove_first(&mut prior, "EnrollmentStatusRecord");
+        assert_bootstrap_epoch_rejection(
+            &bootstrap_epoch_with_prior(prior, |_| {}),
+            BootstrapEpochRejectionCode::StatusCountBelowMinimum,
+        );
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_rejects_status_above_maximum() {
+        let mut prior = bootstrap_epoch_prior_frames();
+        bootstrap_epoch_insert_before(&mut prior, "TokenRequestObservation", "status", 7);
+        assert_bootstrap_epoch_rejection(
+            &bootstrap_epoch_with_prior(prior, |_| {}),
+            BootstrapEpochRejectionCode::StatusCountAboveMaximum,
+        );
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_rejects_ead_below_exact_count() {
+        let mut prior = bootstrap_epoch_prior_frames();
+        bootstrap_epoch_remove_first(&mut prior, "TokenRequestObservation");
+        assert_bootstrap_epoch_rejection(
+            &bootstrap_epoch_with_prior(prior, |_| {}),
+            BootstrapEpochRejectionCode::EadCountBelowMinimum,
+        );
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_rejects_ead_above_exact_count() {
+        let mut prior = bootstrap_epoch_prior_frames();
+        bootstrap_epoch_insert_before(&mut prior, "VolumeEnrollmentHead", "t12", 1);
+        assert_bootstrap_epoch_rejection(
+            &bootstrap_epoch_with_prior(prior, |_| {}),
+            BootstrapEpochRejectionCode::EadCountAboveMaximum,
+        );
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_rejects_volume_heads_below_minimum() {
+        let mut prior = bootstrap_epoch_prior_frames();
+        bootstrap_epoch_remove_first(&mut prior, "VolumeEnrollmentHead");
+        assert_bootstrap_epoch_rejection(
+            &bootstrap_epoch_with_prior(prior, |_| {}),
+            BootstrapEpochRejectionCode::VolumeHeadCountBelowMinimum,
+        );
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_rejects_volume_heads_above_maximum() {
+        let mut prior = bootstrap_epoch_prior_frames();
+        bootstrap_epoch_insert_before(&mut prior, "RuntimeObservation", "volume", 16);
+        assert_bootstrap_epoch_rejection(
+            &bootstrap_epoch_with_prior(prior, |_| {}),
+            BootstrapEpochRejectionCode::VolumeHeadCountAboveMaximum,
+        );
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_rejects_runtime_observations_below_exact_count() {
+        let mut prior = bootstrap_epoch_prior_frames();
+        bootstrap_epoch_remove_first(&mut prior, "RuntimeObservation");
+        assert_bootstrap_epoch_rejection(
+            &bootstrap_epoch_with_prior(prior, |_| {}),
+            BootstrapEpochRejectionCode::RuntimeObservationCountBelowMinimum,
+        );
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_rejects_runtime_observations_above_exact_count() {
+        let mut prior = bootstrap_epoch_prior_frames();
+        bootstrap_epoch_insert_before(&mut prior, "PreLockSessionHello", "runtime", 1);
+        assert_bootstrap_epoch_rejection(
+            &bootstrap_epoch_with_prior(prior, |_| {}),
+            BootstrapEpochRejectionCode::RuntimeObservationCountAboveMaximum,
+        );
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_rejects_missing_fixed_frames() {
+        for frame_kind in [
+            "PreMarkerAuthorityBundle",
+            "PreLockSessionHello",
+            "HostBootstrapBranchWitness",
+        ] {
+            let mut prior = bootstrap_epoch_prior_frames();
+            bootstrap_epoch_remove_first(&mut prior, frame_kind);
+            assert_bootstrap_epoch_rejection(
+                &bootstrap_epoch_with_prior(prior, |_| {}),
+                BootstrapEpochRejectionCode::FixedFrameCountMismatch,
+            );
+        }
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_rejects_every_phase_boundary_reorder() {
+        let baseline = bootstrap_epoch_prior_frames();
+        let boundary_indexes: Vec<usize> = baseline
+            .windows(2)
+            .enumerate()
+            .filter_map(|(index, pair)| {
+                let left_kind = bootstrap_epoch_test_frame_kind(&pair[0]);
+                let right_kind = bootstrap_epoch_test_frame_kind(&pair[1]);
+                let left = bootstrap_epoch_frame_class(&left_kind)?;
+                let right = bootstrap_epoch_frame_class(&right_kind)?;
+                (left != right).then_some(index)
+            })
+            .collect();
+        assert_eq!(boundary_indexes.len(), 8);
+        for index in boundary_indexes {
+            let mut prior = baseline.clone();
+            prior.swap(index, index + 1);
+            assert_bootstrap_epoch_rejection(
+                &bootstrap_epoch_with_prior(prior, |_| {}),
+                BootstrapEpochRejectionCode::FrameOrderMismatch,
+            );
+        }
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_rejects_every_ead_reorder() {
+        let baseline = bootstrap_epoch_prior_frames();
+        let ead_indexes: Vec<usize> = baseline
+            .iter()
+            .enumerate()
+            .filter_map(|(index, bytes)| {
+                let kind = bootstrap_epoch_test_frame_kind(bytes);
+                EAD_FRAME_ORDER.contains(&kind.as_str()).then_some(index)
+            })
+            .collect();
+        assert_eq!(ead_indexes.len(), 12);
+        for pair in ead_indexes.windows(2) {
+            let mut prior = baseline.clone();
+            prior.swap(pair[0], pair[1]);
+            assert_bootstrap_epoch_rejection(
+                &bootstrap_epoch_with_prior(prior, |_| {}),
+                BootstrapEpochRejectionCode::EadOrderMismatch,
+            );
+        }
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_rejects_manifest_count_field_mismatch() {
+        for field in ["rosterRecordCount", "statusRecordCount", "volumeHeadCount"] {
+            let frames = bootstrap_epoch_with_prior(bootstrap_epoch_prior_frames(), |manifest| {
+                let value = manifest[field].as_u64().expect("count field");
+                manifest.insert(field.to_owned(), (value + 1).into());
+            });
+            assert_bootstrap_epoch_rejection(
+                &frames,
+                BootstrapEpochRejectionCode::ManifestCountFieldMismatch,
+            );
+        }
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_rejects_projection_arithmetic() {
+        let frames = bootstrap_epoch_with_prior(bootstrap_epoch_prior_frames(), |manifest| {
+            manifest.insert("projectionCount".to_owned(), 15_u64.into());
+        });
+        assert_bootstrap_epoch_rejection(
+            &frames,
+            BootstrapEpochRejectionCode::ProjectionCountMismatch,
+        );
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_rejects_epoch_frame_count_mismatch() {
+        let frames = bootstrap_epoch_with_prior(bootstrap_epoch_prior_frames(), |manifest| {
+            manifest.insert("epochFrameCount".to_owned(), 40_u64.into());
+        });
+        assert_bootstrap_epoch_rejection(
+            &frames,
+            BootstrapEpochRejectionCode::EpochFrameCountMismatch,
+        );
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_rejects_inbound_frame_arithmetic() {
+        let frames = bootstrap_epoch_with_prior(bootstrap_epoch_prior_frames(), |manifest| {
+            manifest.insert("connectionInboundFrameCount".to_owned(), 41_u64.into());
+        });
+        assert_bootstrap_epoch_rejection(
+            &frames,
+            BootstrapEpochRejectionCode::ConnectionInboundFrameCountMismatch,
+        );
+    }
+
+    fn assert_bootstrap_epoch_vector_mismatch(field: &str, expected: BootstrapEpochRejectionCode) {
+        let frames = bootstrap_epoch_with_prior(bootstrap_epoch_prior_frames(), |manifest| {
+            manifest.insert(field.to_owned(), "11".repeat(32).into());
+        });
+        assert_bootstrap_epoch_rejection(&frames, expected);
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_names_manifest_vector_mismatch() {
+        assert_bootstrap_epoch_vector_mismatch(
+            "manifestMemberVectorSha256",
+            BootstrapEpochRejectionCode::ManifestMemberVectorMismatch,
+        );
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_names_roster_vector_mismatch() {
+        assert_bootstrap_epoch_vector_mismatch(
+            "rosterVectorSha256",
+            BootstrapEpochRejectionCode::RosterVectorMismatch,
+        );
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_names_status_vector_mismatch() {
+        assert_bootstrap_epoch_vector_mismatch(
+            "statusVectorSha256",
+            BootstrapEpochRejectionCode::StatusVectorMismatch,
+        );
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_names_ead_vector_mismatch() {
+        assert_bootstrap_epoch_vector_mismatch(
+            "eadVectorSha256",
+            BootstrapEpochRejectionCode::EadVectorMismatch,
+        );
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_names_volume_head_vector_mismatch() {
+        assert_bootstrap_epoch_vector_mismatch(
+            "volumeHeadVectorSha256",
+            BootstrapEpochRejectionCode::VolumeHeadVectorMismatch,
+        );
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_names_bootstrap_frame_vector_mismatch() {
+        assert_bootstrap_epoch_vector_mismatch(
+            "bootstrapFrameVectorSha256",
+            BootstrapEpochRejectionCode::BootstrapFrameVectorMismatch,
+        );
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_rejects_successor_frames() {
+        for successor in [bootstrap_epoch_fixture("runtime"), b"not-json".to_vec()] {
+            let mut frames = bootstrap_epoch_valid_frames();
+            frames.push(successor);
+            assert_bootstrap_epoch_rejection(&frames, BootstrapEpochRejectionCode::SuccessorFrame);
+        }
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_rejects_a_manifest_own_digest() {
+        let frames = bootstrap_epoch_with_prior(bootstrap_epoch_prior_frames(), |manifest| {
+            manifest.insert(
+                "bootstrapEpochManifestSha256".to_owned(),
+                "11".repeat(32).into(),
+            );
+        });
+        assert_bootstrap_epoch_rejection(&frames, BootstrapEpochRejectionCode::ManifestOwnDigest);
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_rejects_a_manifest_future_digest() {
+        let frames = bootstrap_epoch_with_prior(bootstrap_epoch_prior_frames(), |manifest| {
+            manifest.insert("successorFrameSha256".to_owned(), "11".repeat(32).into());
+        });
+        assert_bootstrap_epoch_rejection(
+            &frames,
+            BootstrapEpochRejectionCode::ManifestFutureDigest,
+        );
+    }
+
+    #[test]
+    fn bootstrap_epoch_accumulator_requires_a_terminal_manifest() {
+        assert_bootstrap_epoch_rejection(
+            &bootstrap_epoch_prior_frames(),
+            BootstrapEpochRejectionCode::TerminalManifestMissing,
+        );
     }
 }
