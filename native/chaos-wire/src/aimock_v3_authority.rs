@@ -7180,34 +7180,227 @@ mod tests {
         );
     }
 
-    #[test]
-    fn bootstrap_exactness_rejects_surviving_hello_campaign_mismatch() {
-        let sidecar_process = json!({"pid": "sidecar"});
+    struct BootstrapExactnessFixture {
+        roots: VerifiedAuthorityAnchors,
+        hardening: InheritedFdProcessHardeningProof,
+        hello: Value,
+    }
+
+    fn bootstrap_exactness_fixture() -> BootstrapExactnessFixture {
+        let mut sources = default_test_anchor_sources(Vec::new());
+        let mut hello = sample_artifact(V3Schema::PreLockSessionHello, "bootstrap-exactness");
+        patch_lifecycle_scope(&mut hello, &sources.admission_head_digest);
+        patch_lifecycle_volume(&mut hello, &sources.volume_enrollment_head_digest);
+        patch_lifecycle_validity(&mut hello);
+        hello["activeMarkerDigest"] = Value::String(sources.active_marker_digest.clone());
+        hello["connectionChallengeBase64"] =
+            Value::String(BASE64.encode(sources.connection_challenge));
+
+        let sidecar_process = hello["newSidecarProcess"].clone();
+        sources.pre_lock_session_hello_bytes = canonical(&hello);
+        let roots = test_roots_from_sources(sources);
         let hardening = InheritedFdProcessHardeningProof {
-            sidecar_process: sidecar_process.clone(),
+            sidecar_process,
             held_receiver_lock_evidence: Value::Null,
             store_mount_identity: Value::Null,
         };
-        let roots = test_roots(Vec::new());
-        let mut hello = json!({
-            "campaignId": "campaign",
-            "scenarioId": "scenario",
-            "universe": 1,
-            "activeMarkerDigest": "1".repeat(64),
-            "admissionHeadDigest": "2".repeat(64),
-            "pvcUid": "pvc",
-            "volumeHandle": "volume",
-            "volumeGeneration": "1",
-            "volumeEnrollmentHeadDigest": "3".repeat(64),
-            "connectionChallengeBase64": BASE64.encode([0_u8; 32]),
-            "newSidecarProcess": sidecar_process,
-        });
-        verify_bootstrap_exactness(&roots, &hardening, &hello).unwrap();
 
-        hello["campaignId"] = Value::String("campaiGn".to_owned());
+        parse_v3_artifact_for_parity(&canonical(&hello), V3Schema::PreLockSessionHello)
+            .expect("exactness fixture follows the production hello schema");
+        verify_bootstrap_exactness(&roots, &hardening, &hello)
+            .expect("exactness fixture matches its trusted roots");
+        BootstrapExactnessFixture {
+            roots,
+            hardening,
+            hello,
+        }
+    }
+
+    fn different_text(value: &Value) -> Value {
+        Value::String(format!(
+            "{}-different",
+            value.as_str().expect("text comparison fixture")
+        ))
+    }
+
+    fn different_digest(value: &Value) -> Value {
+        let mut bytes = value
+            .as_str()
+            .expect("digest comparison fixture")
+            .as_bytes()
+            .to_vec();
+        bytes[0] = if bytes[0] == b'0' { b'1' } else { b'0' };
+        Value::String(String::from_utf8(bytes).expect("lowercase digest stays UTF-8"))
+    }
+
+    fn different_universe(value: &Value) -> Value {
+        json!(value.as_u64().expect("universe comparison fixture") + 1)
+    }
+
+    fn different_decimal(value: &Value) -> Value {
+        Value::String(
+            (value
+                .as_str()
+                .expect("decimal comparison fixture")
+                .parse::<u64>()
+                .expect("canonical decimal fixture")
+                + 1)
+            .to_string(),
+        )
+    }
+
+    fn different_challenge(value: &Value) -> Value {
+        let mut bytes = BASE64
+            .decode(value.as_str().expect("challenge comparison fixture"))
+            .expect("canonical challenge base64");
+        bytes[0] ^= 1;
+        Value::String(BASE64.encode(bytes))
+    }
+
+    fn different_sidecar_process(value: &Value) -> Value {
+        let mut process = value.clone();
+        process["hostPid"] = json!(
+            process["hostPid"]
+                .as_u64()
+                .expect("sidecar process host PID")
+                + 1
+        );
+        process
+    }
+
+    fn assert_bootstrap_exactness_rejects(
+        field_name: &str,
+        replacement: fn(&Value) -> Value,
+        expected_error: &str,
+    ) {
+        let BootstrapExactnessFixture {
+            roots,
+            hardening,
+            mut hello,
+        } = bootstrap_exactness_fixture();
+        let accepted_hello = hello.clone();
+        let original = hello
+            .get(field_name)
+            .expect("comparison field exists in constructed hello");
+        let replacement = replacement(original);
+        assert_ne!(
+            *original, replacement,
+            "comparison vector must falsify its field"
+        );
+        hello[field_name] = replacement;
+
+        let changed_fields = accepted_hello
+            .as_object()
+            .expect("constructed hello is an object")
+            .keys()
+            .filter(|name| accepted_hello.get(*name) != hello.get(*name))
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(changed_fields, vec![field_name]);
+        parse_v3_artifact_for_parity(&canonical(&hello), V3Schema::PreLockSessionHello)
+            .expect("falsifying vector remains a schema-valid hello");
         assert_error_contains(
             verify_bootstrap_exactness(&roots, &hardening, &hello),
+            expected_error,
+        );
+    }
+
+    #[test]
+    fn bootstrap_exactness_rejects_surviving_hello_campaign_mismatch() {
+        assert_bootstrap_exactness_rejects(
+            "campaignId",
+            different_text,
             "bootstrap lifecycle scope differs from trusted roots",
+        );
+    }
+
+    #[test]
+    fn bootstrap_exactness_rejects_surviving_hello_scenario_mismatch() {
+        assert_bootstrap_exactness_rejects(
+            "scenarioId",
+            different_text,
+            "bootstrap lifecycle scope differs from trusted roots",
+        );
+    }
+
+    #[test]
+    fn bootstrap_exactness_rejects_surviving_hello_universe_mismatch() {
+        assert_bootstrap_exactness_rejects(
+            "universe",
+            different_universe,
+            "bootstrap lifecycle scope differs from trusted roots",
+        );
+    }
+
+    #[test]
+    fn bootstrap_exactness_rejects_surviving_hello_active_marker_mismatch() {
+        assert_bootstrap_exactness_rejects(
+            "activeMarkerDigest",
+            different_digest,
+            "bootstrap lifecycle scope differs from trusted roots",
+        );
+    }
+
+    #[test]
+    fn bootstrap_exactness_rejects_surviving_hello_admission_head_mismatch() {
+        assert_bootstrap_exactness_rejects(
+            "admissionHeadDigest",
+            different_digest,
+            "bootstrap lifecycle scope differs from trusted roots",
+        );
+    }
+
+    #[test]
+    fn bootstrap_exactness_rejects_surviving_hello_pvc_mismatch() {
+        assert_bootstrap_exactness_rejects(
+            "pvcUid",
+            different_text,
+            "bootstrap bytes differ from trusted host evidence",
+        );
+    }
+
+    #[test]
+    fn bootstrap_exactness_rejects_surviving_hello_volume_handle_mismatch() {
+        assert_bootstrap_exactness_rejects(
+            "volumeHandle",
+            different_text,
+            "bootstrap bytes differ from trusted host evidence",
+        );
+    }
+
+    #[test]
+    fn bootstrap_exactness_rejects_surviving_hello_volume_generation_mismatch() {
+        assert_bootstrap_exactness_rejects(
+            "volumeGeneration",
+            different_decimal,
+            "bootstrap bytes differ from trusted host evidence",
+        );
+    }
+
+    #[test]
+    fn bootstrap_exactness_rejects_surviving_hello_volume_enrollment_head_mismatch() {
+        assert_bootstrap_exactness_rejects(
+            "volumeEnrollmentHeadDigest",
+            different_digest,
+            "bootstrap bytes differ from trusted host evidence",
+        );
+    }
+
+    #[test]
+    fn bootstrap_exactness_rejects_surviving_hello_connection_challenge_mismatch() {
+        assert_bootstrap_exactness_rejects(
+            "connectionChallengeBase64",
+            different_challenge,
+            "bootstrap bytes differ from trusted host evidence",
+        );
+    }
+
+    #[test]
+    fn bootstrap_exactness_rejects_surviving_hello_sidecar_process_mismatch() {
+        assert_bootstrap_exactness_rejects(
+            "newSidecarProcess",
+            different_sidecar_process,
+            "bootstrap bytes differ from trusted host evidence",
         );
     }
 
