@@ -2386,7 +2386,22 @@ fn external_absence_blocker(row: &ClassifiedRow) -> Option<CompilerBlockedOnExte
     })
 }
 
-fn compile_recovery(input: ReplayCompilerInput<'_>) -> Result<RecoveryCompilerResult, WireError> {
+/// Compiles a recovery plan from journals and inventories alone.
+///
+/// The name carries the reason this cannot be called from production. Journal integrity here is
+/// chain-based: every record's receipt carries its payload digest and chains its predecessor's head
+/// digest, so the chain proves integrity only relative to ITS OWN HEAD. A party able to rewrite the
+/// journal recomputes every payload digest and every link, and the rewritten chain verifies with
+/// nothing out of place. This function receives journals and inventories and no keys, so it cannot
+/// tell a rewritten chain from an original one.
+///
+/// A production caller must instead terminate verification at a signed anchor: `StoreReplayHeadReceipt`
+/// is signed and carries head digests for all four journals, which is the value a replayed head must
+/// be checked against. The module is `#[cfg(test)]`-gated, so a production call site fails to compile;
+/// the gate stops the caller and this name is what tells them why.
+fn compile_recovery_unanchored_test_only(
+    input: ReplayCompilerInput<'_>,
+) -> Result<RecoveryCompilerResult, WireError> {
     let command_bundles = input.inventories.command_bundles().snapshot()?;
     let ingress_bodies = input.inventories.ingress_bodies().snapshot()?;
     let quarantine = input.inventories.quarantine().snapshot()?;

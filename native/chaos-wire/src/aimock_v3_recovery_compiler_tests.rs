@@ -1239,7 +1239,8 @@ fn blocked(result: RecoveryCompilerResult) -> CompilerBlockedResult {
 fn exact_descriptor_replay_blocks_plan_output_and_retains_one_authority_candidate() {
     let mut store = TestStore::new("blocked-root");
     let lifecycle = append_lifecycle(&mut store, "first");
-    let result = blocked(compile_recovery(store.issue()).expect("read-only compile"));
+    let result =
+        blocked(compile_recovery_unanchored_test_only(store.issue()).expect("read-only compile"));
     assert_eq!(
         result.blockers,
         vec![
@@ -1289,7 +1290,8 @@ fn plan_only_history_uses_real_plan_receipt_and_generated_kind_order() {
     let mut store = TestStore::new("plan-only");
     let lifecycle = append_lifecycle(&mut store, "first");
     let (plan, receipt) = append_authority_plan(&mut store, &lifecycle, "old");
-    let result = blocked(compile_recovery(store.issue()).expect("classify plan-only"));
+    let result =
+        blocked(compile_recovery_unanchored_test_only(store.issue()).expect("classify plan-only"));
     assert_eq!(result.compiled_frontiers.len(), 1);
     let row = &result.compiled_frontiers[0];
     assert_eq!(row.phase, HistoricalPhase::PlanOnly);
@@ -1407,7 +1409,8 @@ fn five_real_reconciliation_prefixes_classify_exact_physical_frontiers() {
         let mut store = TestStore::new(phase.as_str());
         let lifecycle = append_lifecycle(&mut store, "receiver-a");
         append_authority_plan(&mut store, &lifecycle, "a");
-        let a_result = blocked(compile_recovery(store.issue()).expect("classify A"));
+        let a_result =
+            blocked(compile_recovery_unanchored_test_only(store.issue()).expect("classify A"));
         let a_frontier = a_result
             .compiled_frontiers
             .into_iter()
@@ -1416,7 +1419,9 @@ fn five_real_reconciliation_prefixes_classify_exact_physical_frontiers() {
         let (b_plan, b_receipt) =
             append_reconciliation_plan(&mut store, &lifecycle, &a_frontier, "b");
         append_reconciliation_prefix(&mut store, &b_plan, &b_receipt, phase);
-        let c_result = blocked(compile_recovery(store.issue()).expect("classify B prefix"));
+        let c_result = blocked(
+            compile_recovery_unanchored_test_only(store.issue()).expect("classify B prefix"),
+        );
         assert!(
             c_result
                 .blockers
@@ -1519,7 +1524,9 @@ fn fresh_lifecycle_rotation_binds_only_the_new_receiver_and_no_resume_api_exists
         old.facts.process_activation_digest,
         new.facts.process_activation_digest
     );
-    let result = blocked(compile_recovery(store.issue()).expect("fresh lifecycle compile"));
+    let result = blocked(
+        compile_recovery_unanchored_test_only(store.issue()).expect("fresh lifecycle compile"),
+    );
     assert_eq!(result.current_repairs.len(), 1);
     let target = &result.current_repairs[0].target_identity;
     assert_eq!(
@@ -1548,16 +1555,18 @@ fn os_random_ids_differ_without_affecting_descriptor_semantic_order() {
     let mut store = TestStore::new("stable-order");
     let lifecycle = append_lifecycle(&mut store, "stable");
     append_authority_plan(&mut store, &lifecycle, "stable");
-    let first_order = blocked(compile_recovery(store.issue()).expect("first ordering"))
-        .compiled_frontiers
-        .into_iter()
-        .map(|row| (row.historical_kind, receipt_key(&row.locator)))
-        .collect::<Vec<_>>();
-    let second_order = blocked(compile_recovery(store.issue()).expect("second ordering"))
-        .compiled_frontiers
-        .into_iter()
-        .map(|row| (row.historical_kind, receipt_key(&row.locator)))
-        .collect::<Vec<_>>();
+    let first_order =
+        blocked(compile_recovery_unanchored_test_only(store.issue()).expect("first ordering"))
+            .compiled_frontiers
+            .into_iter()
+            .map(|row| (row.historical_kind, receipt_key(&row.locator)))
+            .collect::<Vec<_>>();
+    let second_order =
+        blocked(compile_recovery_unanchored_test_only(store.issue()).expect("second ordering"))
+            .compiled_frontiers
+            .into_iter()
+            .map(|row| (row.historical_kind, receipt_key(&row.locator)))
+            .collect::<Vec<_>>();
     assert_eq!(first_order, second_order);
 }
 
@@ -1570,7 +1579,7 @@ fn assert_issue_or_compile_rejects(store: &mut TestStore) {
         &store.inventories,
     ) {
         Err(_) => {}
-        Ok(input) => assert!(compile_recovery(input).is_err()),
+        Ok(input) => assert!(compile_recovery_unanchored_test_only(input).is_err()),
     }
 }
 
@@ -1779,7 +1788,9 @@ fn multi_plan_history_uses_physical_locator_order_before_current_repair() {
     let lifecycle = append_lifecycle(&mut store, "multi");
     let (first, _) = append_authority_plan(&mut store, &lifecycle, "first");
     let (second, _) = append_authority_plan(&mut store, &lifecycle, "second");
-    let result = blocked(compile_recovery(store.issue()).expect("multi-plan classification"));
+    let result = blocked(
+        compile_recovery_unanchored_test_only(store.issue()).expect("multi-plan classification"),
+    );
     let plans = result
         .compiled_frontiers
         .iter()
@@ -1877,7 +1888,9 @@ fn filesystem_intent_without_effect_is_separate_external_absence_blocker() {
         .audit
         .append_and_sync(&intent_bytes)
         .expect("filesystem intent append");
-    let result = blocked(compile_recovery(store.issue()).expect("blocked filesystem compile"));
+    let result = blocked(
+        compile_recovery_unanchored_test_only(store.issue()).expect("blocked filesystem compile"),
+    );
     assert_eq!(result.compiled_frontiers.len(), 1);
     assert_eq!(
         result.compiled_frontiers[0].historical_kind,
@@ -1964,7 +1977,7 @@ fn fixed_inventory_children_and_per_file_caps_fail_closed() {
         .unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
     append_lifecycle(&mut store, "oversize");
-    assert!(compile_recovery(store.issue()).is_err());
+    assert!(compile_recovery_unanchored_test_only(store.issue()).is_err());
 
     let mut store = TestStore::new("enrolled-entry-replacement");
     append_lifecycle(&mut store, "replacement");
@@ -1972,7 +1985,7 @@ fn fixed_inventory_children_and_per_file_caps_fail_closed() {
     fs::rename(&ingress, store._root.0.join("store/ingress-bodies-old")).unwrap();
     fs::create_dir(&ingress).unwrap();
     fs::set_permissions(&ingress, fs::Permissions::from_mode(0o750)).unwrap();
-    assert!(compile_recovery(store.issue()).is_err());
+    assert!(compile_recovery_unanchored_test_only(store.issue()).is_err());
 
     #[cfg(target_os = "linux")]
     {
@@ -1983,7 +1996,7 @@ fn fixed_inventory_children_and_per_file_caps_fail_closed() {
         fs::write(&invalid_path, b"bounded").unwrap();
         fs::set_permissions(&invalid_path, fs::Permissions::from_mode(0o640)).unwrap();
         append_lifecycle(&mut store, "non-utf8");
-        assert!(compile_recovery(store.issue()).is_err());
+        assert!(compile_recovery_unanchored_test_only(store.issue()).is_err());
     }
 
     let mut store = TestStore::new("entry-replacement");
@@ -2001,7 +2014,7 @@ fn fixed_inventory_children_and_per_file_caps_fail_closed() {
         fs::Permissions::from_mode(0o750),
     )
     .unwrap();
-    assert!(compile_recovery(store.issue()).is_err());
+    assert!(compile_recovery_unanchored_test_only(store.issue()).is_err());
 }
 
 fn append_unrelated_audit_frame(store: &mut TestStore, lifecycle: &TestLifecycle, seed: &str) {
@@ -2489,7 +2502,7 @@ fn exact_audit_predecessors_reject_later_rows_and_late_same_audit_effects() {
         let mut store = TestStore::new("later-row-before-completion");
         let lifecycle = append_lifecycle(&mut store, "lineage");
         append_authority_plan(&mut store, &lifecycle, "a");
-        let a = blocked(compile_recovery(store.issue()).unwrap())
+        let a = blocked(compile_recovery_unanchored_test_only(store.issue()).unwrap())
             .compiled_frontiers
             .remove(0);
         let (plan, plan_receipt) = append_reconciliation_plan(&mut store, &lifecycle, &a, "b");
@@ -2500,7 +2513,7 @@ fn exact_audit_predecessors_reject_later_rows_and_late_same_audit_effects() {
         let mut store = TestStore::new("late-same-audit-effect");
         let lifecycle = append_lifecycle(&mut store, "lineage");
         append_authority_plan(&mut store, &lifecycle, "a");
-        let a = blocked(compile_recovery(store.issue()).unwrap())
+        let a = blocked(compile_recovery_unanchored_test_only(store.issue()).unwrap())
             .compiled_frontiers
             .remove(0);
         let (plan, plan_receipt) = append_reconciliation_plan(&mut store, &lifecycle, &a, "b");
@@ -2521,13 +2534,15 @@ fn unrelated_same_audit_successor_builds_exact_absence_evidence() {
     let mut store = TestStore::new("same-audit-unrelated-successor");
     let lifecycle = append_lifecycle(&mut store, "lineage");
     append_authority_plan(&mut store, &lifecycle, "a");
-    let a = blocked(compile_recovery(store.issue()).unwrap())
+    let a = blocked(compile_recovery_unanchored_test_only(store.issue()).unwrap())
         .compiled_frontiers
         .remove(0);
     let (plan, plan_receipt) = append_reconciliation_plan(&mut store, &lifecycle, &a, "b");
     append_intent(&mut store, &plan, &plan_receipt, 0);
     append_unrelated_audit_frame(&mut store, &lifecycle, "unrelated-successor");
-    let result = blocked(compile_recovery(store.issue()).expect("absence evidence compile"));
+    let result = blocked(
+        compile_recovery_unanchored_test_only(store.issue()).expect("absence evidence compile"),
+    );
     let repair_id = plan["orderedIntents"][0]["repairId"].as_str().unwrap();
     let frontier = result
         .compiled_frontiers
@@ -2558,7 +2573,7 @@ fn same_audit_owner_with_mismatched_recipe_bytes_is_corruption() {
     let mut store = TestStore::new("same-audit-owner-mismatch");
     let lifecycle = append_lifecycle(&mut store, "lineage");
     append_authority_plan(&mut store, &lifecycle, "a");
-    let a = blocked(compile_recovery(store.issue()).unwrap())
+    let a = blocked(compile_recovery_unanchored_test_only(store.issue()).unwrap())
         .compiled_frontiers
         .remove(0);
     let (plan, plan_receipt) = append_reconciliation_plan(&mut store, &lifecycle, &a, "b");
@@ -2611,7 +2626,7 @@ fn completed_reconciliation_for_seal(
     Vec<Value>,
 ) {
     append_authority_plan(store, lifecycle, "seal-a");
-    let a = blocked(compile_recovery(store.issue()).unwrap())
+    let a = blocked(compile_recovery_unanchored_test_only(store.issue()).unwrap())
         .compiled_frontiers
         .remove(0);
     let (plan, plan_receipt) = append_reconciliation_plan(store, lifecycle, &a, "seal-b");
@@ -2766,7 +2781,8 @@ fn exact_empty_current_authority_only_seal_suppresses_its_plan() {
         "SafePrefixRecoveryCompleted",
         &seal,
     );
-    let result = blocked(compile_recovery(store.issue()).expect("exact seal replay"));
+    let result =
+        blocked(compile_recovery_unanchored_test_only(store.issue()).expect("exact seal replay"));
     assert!(result.compiled_frontiers.is_empty());
     assert!(!result.blockers.iter().any(|blocker| {
         matches!(
@@ -2798,7 +2814,9 @@ fn seal_with_unimplemented_repair_or_summary_semantics_remains_unsealed() {
             "SafePrefixRecoveryCompleted",
             &seal,
         );
-        let result = blocked(compile_recovery(store.issue()).expect("blocked semantic seal"));
+        let result = blocked(
+            compile_recovery_unanchored_test_only(store.issue()).expect("blocked semantic seal"),
+        );
         assert!(!result.compiled_frontiers.is_empty());
         assert!(
             result
@@ -2837,7 +2855,9 @@ fn seal_with_unimplemented_repair_or_summary_semantics_remains_unsealed() {
             "SafePrefixRecoveryCompleted",
             &seal,
         );
-        let result = blocked(compile_recovery(store.issue()).expect("blocked summary seal"));
+        let result = blocked(
+            compile_recovery_unanchored_test_only(store.issue()).expect("blocked summary seal"),
+        );
         assert!(!result.compiled_frontiers.is_empty());
         assert!(
             result
@@ -2996,7 +3016,9 @@ fn verify_only_intent_retains_exact_operation_absence_evidence() {
     let lifecycle = append_lifecycle(&mut store, "current");
     let (plan, plan_receipt) = append_authority_plan(&mut store, &lifecycle, "verify-only");
     append_intent(&mut store, &plan, &plan_receipt, 0);
-    let result = blocked(compile_recovery(store.issue()).expect("verify-only classification"));
+    let result = blocked(
+        compile_recovery_unanchored_test_only(store.issue()).expect("verify-only classification"),
+    );
     let frontier = result
         .compiled_frontiers
         .iter()
