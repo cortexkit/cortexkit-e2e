@@ -13,3 +13,12 @@ pub const CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS: &[(&str, &str, &str)] = &[
     ("preRecoveryInventoryVector", "cortexkit-chaos-aimock-pre-recovery-inventory-vector/v1", "U64BE"),
     ("preRecoveryInventoryRoot", "cortexkit-chaos-aimock-pre-recovery-inventory-root/v1", "U64BE"),
 ];
+pub const RECOVERY_PLAN_IDENTITY_FIELDS: &[&str] = &[
+    "campaignId",
+    "pvcUid",
+    "volumeHandle",
+    "volumeGeneration",
+    "volumeEnrollmentHeadDigest",
+    "newReceiverEnrollmentDigest",
+    "newProcessActivationDigest",
+];

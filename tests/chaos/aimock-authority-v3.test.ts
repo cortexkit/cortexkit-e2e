@@ -124,8 +124,6 @@ describe("pre-recovery inventory root preimages", () => {
   const scopeFrom = (
     plan: Record<string, unknown>,
   ): PreRecoveryInventoryScopeForParity => ({
-    newReceiverEnrollmentDigest: String(plan.newReceiverEnrollmentDigest),
-    newProcessActivationDigest: String(plan.newProcessActivationDigest),
     volumeGeneration: String(plan.volumeGeneration),
     volumeEnrollmentHeadDigest: String(plan.volumeEnrollmentHeadDigest),
     preRecoveryHeads: [
@@ -243,33 +241,33 @@ describe("pre-recovery inventory root preimages", () => {
     );
     expect(measurements.categories).toEqual([
       {
-        canonicalPreimageBytes: "15217",
+        canonicalPreimageBytes: "15024",
         category: "ImmutableBundles",
         itemCount: "8",
         maxCanonicalItemBytes: "1664",
       },
       {
-        canonicalPreimageBytes: "15214",
+        canonicalPreimageBytes: "15021",
         category: "IngressBodies",
         itemCount: "8",
         maxCanonicalItemBytes: "1664",
       },
       {
-        canonicalPreimageBytes: "3771",
+        canonicalPreimageBytes: "3578",
         category: "HandlerClosures",
         itemCount: "8",
         maxCanonicalItemBytes: "272",
       },
       {
-        canonicalPreimageBytes: "3502",
+        canonicalPreimageBytes: "3309",
         category: "EpisodeBoundaries",
         itemCount: "7",
         maxCanonicalItemBytes: "272",
       },
     ]);
-    expect(measurements.totalCanonicalPreimageBytes).toBe("37704");
+    expect(measurements.totalCanonicalPreimageBytes).toBe("36932");
     expect(measurements.selectedMaximumBytes).toBe("262144");
-    expect(measurements.selectedHeadroomBytes).toBe("224440");
+    expect(measurements.selectedHeadroomBytes).toBe("225212");
     expect(measurements.physicalContent).toEqual([
       {
         category: "CommandBundles",

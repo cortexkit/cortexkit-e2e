@@ -779,8 +779,6 @@ export type PreRecoveryInventoryCategoryForParity =
   | "HandlerClosures"
   | "EpisodeBoundaries";
 export interface PreRecoveryInventoryScopeForParity {
-  readonly newReceiverEnrollmentDigest: string;
-  readonly newProcessActivationDigest: string;
   readonly volumeGeneration: string;
   readonly volumeEnrollmentHeadDigest: string;
   readonly preRecoveryHeads: readonly [
@@ -1046,8 +1044,6 @@ export function validatePreRecoveryInventoryRootPreimageForParity(
     "schemaVersion",
     "tag",
     "category",
-    "newReceiverEnrollmentDigest",
-    "newProcessActivationDigest",
     "volumeGeneration",
     "volumeEnrollmentHeadDigest",
     "preRecoveryHeads",
@@ -1160,8 +1156,6 @@ export function buildPreRecoveryPhysicalInventoryRootForParity(
     schemaVersion: "chaos.aimock-recovery-nested/v1",
     tag: PRE_RECOVERY_ARM_TAGS[category],
     category,
-    newReceiverEnrollmentDigest: scope.newReceiverEnrollmentDigest,
-    newProcessActivationDigest: scope.newProcessActivationDigest,
     volumeGeneration: scope.volumeGeneration,
     volumeEnrollmentHeadDigest: scope.volumeEnrollmentHeadDigest,
     preRecoveryHeads: clonePreRecoveryValue(scope.preRecoveryHeads),
@@ -1227,8 +1221,6 @@ export function buildPreRecoveryJournalInventoryRootForParity(
     schemaVersion: "chaos.aimock-recovery-nested/v1",
     tag: PRE_RECOVERY_ARM_TAGS[category],
     category,
-    newReceiverEnrollmentDigest: scope.newReceiverEnrollmentDigest,
-    newProcessActivationDigest: scope.newProcessActivationDigest,
     volumeGeneration: scope.volumeGeneration,
     volumeEnrollmentHeadDigest: scope.volumeEnrollmentHeadDigest,
     preRecoveryHeads: clonePreRecoveryValue(scope.preRecoveryHeads),
@@ -1254,12 +1246,7 @@ function validatePreRecoveryPlanInventories(object: Record<string, unknown>): vo
       preimage,
       category,
     );
-    for (const field of [
-      "newReceiverEnrollmentDigest",
-      "newProcessActivationDigest",
-      "volumeGeneration",
-      "volumeEnrollmentHeadDigest",
-    ])
+    for (const field of ["volumeGeneration", "volumeEnrollmentHeadDigest"])
       if (!sameCanonical(preimage[field], object[field]))
         throw new Error(`${preimageField}.${field} plan scope drift`);
     const heads = preimage.preRecoveryHeads as Array<unknown>;

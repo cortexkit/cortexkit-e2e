@@ -5879,12 +5879,7 @@ mod tests {
                 None,
             ),
         ] {
-            for scope_field in [
-                "newReceiverEnrollmentDigest",
-                "newProcessActivationDigest",
-                "volumeGeneration",
-                "volumeEnrollmentHeadDigest",
-            ] {
+            for scope_field in ["volumeGeneration", "volumeEnrollmentHeadDigest"] {
                 plan[preimage_field][scope_field] = plan[scope_field].clone();
             }
             plan[preimage_field]["preRecoveryHeads"] = Value::Array(heads.to_vec());
@@ -8056,7 +8051,7 @@ mod tests {
     }
 
     #[test]
-    fn schema_valid_recovery_capstone_still_cannot_cross_replay_future_scope_fixed_point() {
+    fn schema_valid_recovery_capstone_still_cannot_cross_volume_acknowledgement_fixed_point() {
         let mut fixture = lifecycle_adapter_fixture("recovery-capstone-fixed-point");
         assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Empty);
 
@@ -8173,38 +8168,33 @@ mod tests {
 
         let actual_activation_digest = digest(&activation_envelope);
         let actual_volume_head_digest = fixture.adapter.roots.volume_enrollment_head_digest.clone();
-        for (scope_field, actual_value) in [
-            ("newProcessActivationDigest", &actual_activation_digest),
-            ("volumeEnrollmentHeadDigest", &actual_volume_head_digest),
-        ] {
-            let mut one_future_value = plan_value.clone();
-            one_future_value[scope_field] = Value::String(actual_value.clone());
-            bind_empty_pre_recovery_inventories(&mut one_future_value, &stable_heads);
-            for ((_, plan_field), committed_root) in root_bindings.iter().zip(&committed_roots) {
-                assert_ne!(&one_future_value[*plan_field], committed_root);
-            }
+        let mut current_cut_plan = plan_value.clone();
+        current_cut_plan["newProcessActivationDigest"] = Value::String(actual_activation_digest);
+        bind_empty_pre_recovery_inventories(&mut current_cut_plan, &stable_heads);
+        for ((_, plan_field), committed_root) in root_bindings.iter().zip(&committed_roots) {
+            assert_eq!(&current_cut_plan[*plan_field], committed_root);
         }
-        plan_value["volumeEnrollmentHeadDigest"] = Value::String(actual_volume_head_digest);
-        plan_value["newProcessActivationDigest"] = Value::String(actual_activation_digest);
+
+        assert_ne!(actual_volume_head_digest, fixture.initial_volume);
+        current_cut_plan["volumeEnrollmentHeadDigest"] = Value::String(actual_volume_head_digest);
         for (field_name, journal_id) in [
             ("preRecoveryAuthorityHead", AUTHORITY_JOURNAL_ID),
             ("preRecoveryEpisodesHead", EPISODE_JOURNAL_ID),
             ("preRecoveryCommandsHead", COMMAND_JOURNAL_ID),
             ("preRecoveryAuditHead", AUDIT_JOURNAL_ID),
         ] {
-            plan_value[field_name] = live_journal_head(&fixture.adapter.journals, journal_id);
+            current_cut_plan[field_name] = live_journal_head(&fixture.adapter.journals, journal_id);
         }
-        let stable_heads = [
-            plan_value["preRecoveryEpisodesHead"].clone(),
-            plan_value["preRecoveryCommandsHead"].clone(),
-            plan_value["preRecoveryAuditHead"].clone(),
-        ];
-        bind_empty_pre_recovery_inventories(&mut plan_value, &stable_heads);
-        for ((_, plan_field), committed_root) in root_bindings.iter().zip(&committed_roots) {
-            assert_ne!(&plan_value[*plan_field], committed_root);
-        }
+        assert_error_contains(
+            RecoveryPlan::parse(&canonical(&current_cut_plan)),
+            "preRecoveryImmutableBundlesInventory.volumeEnrollmentHeadDigest plan scope drift",
+        );
 
-        let plan = RecoveryPlan::parse(&canonical(&plan_value)).unwrap();
+        bind_empty_pre_recovery_inventories(&mut current_cut_plan, &stable_heads);
+        for ((_, plan_field), committed_root) in root_bindings.iter().zip(&committed_roots) {
+            assert_ne!(&current_cut_plan[*plan_field], committed_root);
+        }
+        let plan = RecoveryPlan::parse(&canonical(&current_cut_plan)).unwrap();
         assert_error_contains(
             fixture.adapter.begin_recovery(plan),
             "recovery plan pre-recovery root drift",

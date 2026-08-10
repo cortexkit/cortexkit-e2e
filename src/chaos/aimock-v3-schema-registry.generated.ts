@@ -222,6 +222,15 @@ export const CHAOS_AIMOCK_V3_RECOVERY_KINDS = [
   "ReconcileIncompleteRecoveryArtifact",
   "ReconcileAuthorityPrerequisite"
 ] as const;
+export const CHAOS_AIMOCK_V3_RECOVERY_PLAN_IDENTITY_FIELDS = [
+  "campaignId",
+  "pvcUid",
+  "volumeHandle",
+  "volumeGeneration",
+  "volumeEnrollmentHeadDigest",
+  "newReceiverEnrollmentDigest",
+  "newProcessActivationDigest"
+] as const;
 export const CHAOS_AIMOCK_V3_RECOVERY_SEMANTIC_CLASSIFICATIONS = [
   {
     "kind": "ReconcileOrphanTemporary",

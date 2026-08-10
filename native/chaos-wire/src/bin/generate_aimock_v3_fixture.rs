@@ -3180,22 +3180,12 @@ fn bind_empty_pre_recovery_plan_inventories(value: &mut Value) {
         value["preRecoveryCommandsHead"].clone(),
         value["preRecoveryAuditHead"].clone(),
     ];
-    let enrollment = value["newReceiverEnrollmentDigest"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let activation = value["newProcessActivationDigest"]
-        .as_str()
-        .unwrap()
-        .to_owned();
     let generation = value["volumeGeneration"].as_str().unwrap().to_owned();
     let volume_head = value["volumeEnrollmentHeadDigest"]
         .as_str()
         .unwrap()
         .to_owned();
     let scope = PreRecoveryInventoryScopeForParity {
-        new_receiver_enrollment_digest: &enrollment,
-        new_process_activation_digest: &activation,
         volume_generation: &generation,
         volume_enrollment_head_digest: &volume_head,
         pre_recovery_heads: &heads,
@@ -4039,14 +4029,6 @@ fn generate() -> Value {
         representative_plan["preRecoveryCommandsHead"].clone(),
         representative_plan["preRecoveryAuditHead"].clone(),
     ];
-    let representative_enrollment = representative_plan["newReceiverEnrollmentDigest"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let representative_activation = representative_plan["newProcessActivationDigest"]
-        .as_str()
-        .unwrap()
-        .to_owned();
     let representative_generation = representative_plan["volumeGeneration"]
         .as_str()
         .unwrap()
@@ -4056,8 +4038,6 @@ fn generate() -> Value {
         .unwrap()
         .to_owned();
     let representative_scope = PreRecoveryInventoryScopeForParity {
-        new_receiver_enrollment_digest: &representative_enrollment,
-        new_process_activation_digest: &representative_activation,
         volume_generation: &representative_generation,
         volume_enrollment_head_digest: &representative_volume_head,
         pre_recovery_heads: &representative_heads,

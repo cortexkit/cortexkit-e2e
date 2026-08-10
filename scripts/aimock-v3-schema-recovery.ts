@@ -1251,7 +1251,7 @@ add("NoOpCompletion",obj({schemaVersion:c(N),tag:c("NoOp"),priorTargetReceipt:nu
 add("PreRecoveryPhysicalInventoryItem",obj({schemaVersion:c(N),tag:c("PreRecoveryPhysicalInventoryItem"),relPath:ref("CanonicalBytes"),directoryEntryIdentity:ref("DirectoryEntryIdentity"),contentIdentity:ref("ContentIdentity")}));
 add("PreRecoveryJournalInventoryItem",obj({schemaVersion:c(N),tag:c("PreRecoveryJournalInventoryItem"),position:PU64,receiptDigest:SHA,payloadDigest:SHA}));
 const preRecoveryHeads:Schema={type:"array",items:ref("JournalHeadBinding"),minItems:3,maxItems:3};
-const preRecoveryPreimageBase=(tag:string,category:string,items:Schema,physical=false):Schema=>obj({schemaVersion:c(N),tag:c(tag),category:c(category),newReceiverEnrollmentDigest:SHA,newProcessActivationDigest:SHA,volumeGeneration:PU64,volumeEnrollmentHeadDigest:SHA,preRecoveryHeads, ...(physical?{directoryIdentity:ref("ObservedDirectoryIdentity")}:{}) ,items:arr(items),itemCount:U64,vectorDigest:SHA});
+const preRecoveryPreimageBase=(tag:string,category:string,items:Schema,physical=false):Schema=>obj({schemaVersion:c(N),tag:c(tag),category:c(category),volumeGeneration:PU64,volumeEnrollmentHeadDigest:SHA,preRecoveryHeads, ...(physical?{directoryIdentity:ref("ObservedDirectoryIdentity")}:{}) ,items:arr(items),itemCount:U64,vectorDigest:SHA});
 add("PreRecoveryImmutableBundlesInventoryRootPreimage",preRecoveryPreimageBase("PreRecoveryImmutableBundlesInventoryRootPreimage","ImmutableBundles",ref("PreRecoveryPhysicalInventoryItem"),true));
 add("PreRecoveryIngressBodiesInventoryRootPreimage",preRecoveryPreimageBase("PreRecoveryIngressBodiesInventoryRootPreimage","IngressBodies",ref("PreRecoveryPhysicalInventoryItem"),true));
 add("PreRecoveryHandlerClosuresInventoryRootPreimage",preRecoveryPreimageBase("PreRecoveryHandlerClosuresInventoryRootPreimage","HandlerClosures",ref("PreRecoveryJournalInventoryItem")));
@@ -1546,6 +1546,18 @@ reg(
     ],
   },
 );
+const recoveryPlanIdentityFields: SchemaMap = {
+  campaignId: ID,
+  pvcUid: ID,
+  volumeHandle: OPAQUE,
+  volumeGeneration: PU64,
+  volumeEnrollmentHeadDigest: SHA,
+  newReceiverEnrollmentDigest: SHA,
+  newProcessActivationDigest: SHA,
+};
+export const RECOVERY_PLAN_IDENTITY_FIELDS = Object.freeze(
+  Object.keys(recoveryPlanIdentityFields),
+);
 reg(
   "chaos.aimock-recovery-plan/v1",
   "aimock-recovery-plan.v1.schema.json",
@@ -1553,13 +1565,7 @@ reg(
   obj({
     schemaVersion: c("chaos.aimock-recovery-plan/v1"),
     planId: HEX32,
-    campaignId: ID,
-    pvcUid: ID,
-    volumeHandle: OPAQUE,
-    volumeGeneration: PU64,
-    volumeEnrollmentHeadDigest: SHA,
-    newReceiverEnrollmentDigest: SHA,
-    newProcessActivationDigest: SHA,
+    ...recoveryPlanIdentityFields,
     preRecoveryAuthorityHead: ref("JournalHeadBinding"),
     preRecoveryEpisodesHead: ref("JournalHeadBinding"),
     preRecoveryCommandsHead: ref("JournalHeadBinding"),

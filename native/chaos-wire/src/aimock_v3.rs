@@ -2269,8 +2269,6 @@ impl PreRecoveryInventoryCategoryForParity {
 }
 
 pub struct PreRecoveryInventoryScopeForParity<'a> {
-    pub new_receiver_enrollment_digest: &'a str,
-    pub new_process_activation_digest: &'a str,
     pub volume_generation: &'a str,
     pub volume_enrollment_head_digest: &'a str,
     pub pre_recovery_heads: &'a [Value; 3],
@@ -2547,8 +2545,6 @@ pub fn validate_pre_recovery_inventory_root_preimage_for_parity(
             "schemaVersion",
             "tag",
             "category",
-            "newReceiverEnrollmentDigest",
-            "newProcessActivationDigest",
             "volumeGeneration",
             "volumeEnrollmentHeadDigest",
             "preRecoveryHeads",
@@ -2562,8 +2558,6 @@ pub fn validate_pre_recovery_inventory_root_preimage_for_parity(
             "schemaVersion",
             "tag",
             "category",
-            "newReceiverEnrollmentDigest",
-            "newProcessActivationDigest",
             "volumeGeneration",
             "volumeEnrollmentHeadDigest",
             "preRecoveryHeads",
@@ -2709,8 +2703,6 @@ pub fn build_pre_recovery_physical_inventory_root_for_parity(
         "schemaVersion": "chaos.aimock-recovery-nested/v1",
         "tag": category.tag(),
         "category": category.value(),
-        "newReceiverEnrollmentDigest": scope.new_receiver_enrollment_digest,
-        "newProcessActivationDigest": scope.new_process_activation_digest,
         "volumeGeneration": scope.volume_generation,
         "volumeEnrollmentHeadDigest": scope.volume_enrollment_head_digest,
         "preRecoveryHeads": scope.pre_recovery_heads,
@@ -2782,8 +2774,6 @@ pub fn build_pre_recovery_journal_inventory_root_for_parity(
         "schemaVersion": "chaos.aimock-recovery-nested/v1",
         "tag": category.tag(),
         "category": category.value(),
-        "newReceiverEnrollmentDigest": scope.new_receiver_enrollment_digest,
-        "newProcessActivationDigest": scope.new_process_activation_digest,
         "volumeGeneration": scope.volume_generation,
         "volumeEnrollmentHeadDigest": scope.volume_enrollment_head_digest,
         "preRecoveryHeads": scope.pre_recovery_heads,
@@ -2840,12 +2830,7 @@ fn validate_pre_recovery_plan_inventories(object: &Map<String, Value>) -> Result
             &object[preimage_field],
             Some(category),
         )?;
-        for field in [
-            "newReceiverEnrollmentDigest",
-            "newProcessActivationDigest",
-            "volumeGeneration",
-            "volumeEnrollmentHeadDigest",
-        ] {
+        for field in ["volumeGeneration", "volumeEnrollmentHeadDigest"] {
             if preimage[field] != object[field] {
                 return Err(error(format!("{preimage_field}.{field} plan scope drift")));
             }

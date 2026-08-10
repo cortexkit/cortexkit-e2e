@@ -215,8 +215,6 @@
         "schemaVersion",
         "tag",
         "category",
-        "newReceiverEnrollmentDigest",
-        "newProcessActivationDigest",
         "volumeGeneration",
         "volumeEnrollmentHeadDigest",
         "preRecoveryHeads",
@@ -234,18 +232,6 @@
         },
         "category": {
           "const": "ImmutableBundles"
-        },
-        "newReceiverEnrollmentDigest": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$",
-          "minLength": 64,
-          "maxLength": 64
-        },
-        "newProcessActivationDigest": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$",
-          "minLength": 64,
-          "maxLength": 64
         },
         "volumeGeneration": {
           "type": "string",
@@ -628,8 +614,6 @@
         "schemaVersion",
         "tag",
         "category",
-        "newReceiverEnrollmentDigest",
-        "newProcessActivationDigest",
         "volumeGeneration",
         "volumeEnrollmentHeadDigest",
         "preRecoveryHeads",
@@ -647,18 +631,6 @@
         },
         "category": {
           "const": "IngressBodies"
-        },
-        "newReceiverEnrollmentDigest": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$",
-          "minLength": 64,
-          "maxLength": 64
-        },
-        "newProcessActivationDigest": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$",
-          "minLength": 64,
-          "maxLength": 64
         },
         "volumeGeneration": {
           "type": "string",
@@ -711,8 +683,6 @@
         "schemaVersion",
         "tag",
         "category",
-        "newReceiverEnrollmentDigest",
-        "newProcessActivationDigest",
         "volumeGeneration",
         "volumeEnrollmentHeadDigest",
         "preRecoveryHeads",
@@ -729,18 +699,6 @@
         },
         "category": {
           "const": "HandlerClosures"
-        },
-        "newReceiverEnrollmentDigest": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$",
-          "minLength": 64,
-          "maxLength": 64
-        },
-        "newProcessActivationDigest": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$",
-          "minLength": 64,
-          "maxLength": 64
         },
         "volumeGeneration": {
           "type": "string",
@@ -827,8 +785,6 @@
         "schemaVersion",
         "tag",
         "category",
-        "newReceiverEnrollmentDigest",
-        "newProcessActivationDigest",
         "volumeGeneration",
         "volumeEnrollmentHeadDigest",
         "preRecoveryHeads",
@@ -845,18 +801,6 @@
         },
         "category": {
           "const": "EpisodeBoundaries"
-        },
-        "newReceiverEnrollmentDigest": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$",
-          "minLength": 64,
-          "maxLength": 64
-        },
-        "newProcessActivationDigest": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$",
-          "minLength": 64,
-          "maxLength": 64
         },
         "volumeGeneration": {
           "type": "string",

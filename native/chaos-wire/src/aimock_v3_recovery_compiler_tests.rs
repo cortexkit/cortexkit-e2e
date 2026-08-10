@@ -671,14 +671,6 @@ fn bind_pre_recovery_inventories(plan: &mut Value, store: &mut TestStore) {
         plan["preRecoveryCommandsHead"].clone(),
         plan["preRecoveryAuditHead"].clone(),
     ];
-    let enrollment = plan["newReceiverEnrollmentDigest"]
-        .as_str()
-        .expect("receiver digest")
-        .to_owned();
-    let activation = plan["newProcessActivationDigest"]
-        .as_str()
-        .expect("process digest")
-        .to_owned();
     let generation = plan["volumeGeneration"]
         .as_str()
         .expect("generation")
@@ -688,8 +680,6 @@ fn bind_pre_recovery_inventories(plan: &mut Value, store: &mut TestStore) {
         .expect("volume head digest")
         .to_owned();
     let scope = PreRecoveryInventoryScopeForParity {
-        new_receiver_enrollment_digest: &enrollment,
-        new_process_activation_digest: &activation,
         volume_generation: &generation,
         volume_enrollment_head_digest: &volume_head,
         pre_recovery_heads: &heads,
@@ -1725,6 +1715,46 @@ fn real_descriptor_mutations_fail_closed_before_any_plan_can_escape() {
         rejected.insert("malformed-torn-frame");
     }
     assert_eq!(rejected.len(), 9);
+}
+
+#[test]
+fn generated_plan_identity_fields_reject_one_sided_divergence_by_name() {
+    let catalog_fields = catalog().unwrap()["recoveryPlanIdentityFields"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        catalog_fields
+            .iter()
+            .map(|field| field.as_str().unwrap())
+            .collect::<Vec<_>>(),
+        RECOVERY_PLAN_IDENTITY_FIELDS
+    );
+    let schema_properties =
+        catalog().unwrap()["schemas"][V3Schema::RecoveryPlan.version()]["schema"]["properties"]
+            .as_object()
+            .unwrap();
+    let mut plan = Map::new();
+    for &field in RECOVERY_PLAN_IDENTITY_FIELDS {
+        assert!(schema_properties.contains_key(field));
+        plan.insert(field.to_owned(), Value::String(field.to_owned()));
+    }
+    let plan = Value::Object(plan);
+
+    let mut missing = plan.clone();
+    missing
+        .as_object_mut()
+        .unwrap()
+        .remove("newProcessActivationDigest");
+    let failure = assert_plan_identity_bindings(&plan, &missing, "test bindings").unwrap_err();
+    assert!(failure.0.contains("newProcessActivationDigest"));
+
+    let mut extra = plan.clone();
+    extra.as_object_mut().unwrap().insert(
+        "futureIdentityDigest".to_owned(),
+        Value::String("one-sided".to_owned()),
+    );
+    let failure = assert_plan_identity_bindings(&plan, &extra, "test bindings").unwrap_err();
+    assert!(failure.0.contains("futureIdentityDigest"));
 }
 
 #[test]

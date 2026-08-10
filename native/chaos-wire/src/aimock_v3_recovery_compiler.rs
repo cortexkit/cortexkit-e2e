@@ -11,8 +11,8 @@ use crate::WireError;
 use crate::aimock_v3::NativeStoreJournal;
 use crate::aimock_v3::{
     AUDIT_JOURNAL_ID, AUTHORITY_JOURNAL_ID, COMMAND_JOURNAL_ID, DescriptorReplaySnapshot,
-    EPISODE_JOURNAL_ID, FixedInventoryDirectories, StoreAppendReceipt, V3Schema, ZERO_SHA256,
-    parse_v3_artifact_for_parity,
+    EPISODE_JOURNAL_ID, FixedInventoryDirectories, RECOVERY_PLAN_IDENTITY_FIELDS,
+    StoreAppendReceipt, V3Schema, ZERO_SHA256, parse_v3_artifact_for_parity,
 };
 
 const NESTED_SCHEMA: &str = "chaos.aimock-recovery-nested/v1";
@@ -859,6 +859,33 @@ enum SealSemanticValidation {
     NotImplemented,
 }
 
+fn assert_plan_identity_bindings(
+    plan: &Value,
+    expected: &Value,
+    context: &str,
+) -> Result<(), WireError> {
+    let expected = object(expected, "plan identity bindings")?;
+    for &field in RECOVERY_PLAN_IDENTITY_FIELDS {
+        let expected_value = expected.get(field).ok_or_else(|| {
+            error(format!(
+                "{context} lacks generated plan identity field {field}"
+            ))
+        })?;
+        if plan.get(field) != Some(expected_value) {
+            return Err(error(format!("{context} {field} drift")));
+        }
+    }
+    if let Some(field) = expected
+        .keys()
+        .find(|field| !RECOVERY_PLAN_IDENTITY_FIELDS.contains(&field.as_str()))
+    {
+        return Err(error(format!(
+            "{context} has unexpected plan identity field {field}"
+        )));
+    }
+    Ok(())
+}
+
 fn sealed_plan_receipts(
     frames: &BTreeMap<String, Vec<ParsedFrame>>,
     plans: &BTreeMap<String, ParsedFrame>,
@@ -897,15 +924,7 @@ fn sealed_plan_receipts(
         {
             return Err(error("recovery seal priorAuthorityReceipt drift"));
         }
-        for field in [
-            "campaignId",
-            "pvcUid",
-            "volumeHandle",
-            "volumeGeneration",
-            "volumeEnrollmentHeadDigest",
-            "newReceiverEnrollmentDigest",
-            "newProcessActivationDigest",
-        ] {
+        for &field in RECOVERY_PLAN_IDENTITY_FIELDS {
             if record.inner.get(field) != plan.value.get(field) {
                 return Err(error(format!("recovery seal {field} plan lineage drift")));
             }
@@ -1100,21 +1119,11 @@ fn sealed_plan_receipts(
                 "current-authority-only sealed plan row is not the exact current candidate",
             ));
         }
-        for field in [
-            "campaignId",
-            "pvcUid",
-            "volumeHandle",
-            "volumeGeneration",
-            "volumeEnrollmentHeadDigest",
-            "newReceiverEnrollmentDigest",
-            "newProcessActivationDigest",
-        ] {
-            if plan.value.get(field) != candidate.plan_bindings.get(field) {
-                return Err(error(format!(
-                    "current-authority-only sealed plan {field} drift"
-                )));
-            }
-        }
+        assert_plan_identity_bindings(
+            &plan.value,
+            &candidate.plan_bindings,
+            "current-authority-only sealed plan",
+        )?;
         if plan.value.get("preRecoveryAuthorityHead")
             != Some(&head_for_receipt(&current_authority.freshness_receipt))
             || record.inner.get("finalEpisodesHead") != plan.value.get("preRecoveryEpisodesHead")

@@ -237,8 +237,6 @@ function repairRecoveryPlanSample(plan: JsonObject): void {
         "CommandBundleDirectory";
     if (preimageField === "preRecoveryIngressBodiesInventory")
       (preimage.directoryIdentity as JsonObject).directoryRole = "IngressBodyDirectory";
-    preimage.newReceiverEnrollmentDigest = plan.newReceiverEnrollmentDigest;
-    preimage.newProcessActivationDigest = plan.newProcessActivationDigest;
     preimage.volumeGeneration = plan.volumeGeneration;
     preimage.volumeEnrollmentHeadDigest = plan.volumeEnrollmentHeadDigest;
     preimage.preRecoveryHeads = structuredClone(heads);

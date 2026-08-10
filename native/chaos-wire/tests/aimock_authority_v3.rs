@@ -1721,9 +1721,9 @@ fn pre_recovery_inventory_preimages_have_exact_dual_parser_parity() {
     assert_eq!(scan_error.category_totals.ingress_bodies, 8_388_608);
 
     let measurements = normalized_fixed_value("pre-recovery-inventory-measurements");
-    assert_eq!(measurements["totalCanonicalPreimageBytes"], "37704");
+    assert_eq!(measurements["totalCanonicalPreimageBytes"], "36932");
     assert_eq!(measurements["selectedMaximumBytes"], "262144");
-    assert_eq!(measurements["selectedHeadroomBytes"], "224440");
+    assert_eq!(measurements["selectedHeadroomBytes"], "225212");
     assert_eq!(measurements["totalPhysicalContentBytes"], "1808");
     assert_eq!(measurements["selectedContentScanMaximumBytes"], "134217728");
     assert_eq!(
@@ -1736,10 +1736,10 @@ fn pre_recovery_inventory_preimages_have_exact_dual_parser_parity() {
     assert_eq!(
         measurements["categories"],
         json!([
-            {"canonicalPreimageBytes":"15217","category":"ImmutableBundles","itemCount":"8","maxCanonicalItemBytes":"1664"},
-            {"canonicalPreimageBytes":"15214","category":"IngressBodies","itemCount":"8","maxCanonicalItemBytes":"1664"},
-            {"canonicalPreimageBytes":"3771","category":"HandlerClosures","itemCount":"8","maxCanonicalItemBytes":"272"},
-            {"canonicalPreimageBytes":"3502","category":"EpisodeBoundaries","itemCount":"7","maxCanonicalItemBytes":"272"},
+            {"canonicalPreimageBytes":"15024","category":"ImmutableBundles","itemCount":"8","maxCanonicalItemBytes":"1664"},
+            {"canonicalPreimageBytes":"15021","category":"IngressBodies","itemCount":"8","maxCanonicalItemBytes":"1664"},
+            {"canonicalPreimageBytes":"3578","category":"HandlerClosures","itemCount":"8","maxCanonicalItemBytes":"272"},
+            {"canonicalPreimageBytes":"3309","category":"EpisodeBoundaries","itemCount":"7","maxCanonicalItemBytes":"272"},
         ])
     );
 
@@ -1770,8 +1770,6 @@ fn pre_recovery_inventory_preimages_have_exact_dual_parser_parity() {
         plan["preRecoveryAuditHead"].clone(),
     ];
     let scope = PreRecoveryInventoryScopeForParity {
-        new_receiver_enrollment_digest: plan["newReceiverEnrollmentDigest"].as_str().unwrap(),
-        new_process_activation_digest: plan["newProcessActivationDigest"].as_str().unwrap(),
         volume_generation: plan["volumeGeneration"].as_str().unwrap(),
         volume_enrollment_head_digest: plan["volumeEnrollmentHeadDigest"].as_str().unwrap(),
         pre_recovery_heads: &heads,
