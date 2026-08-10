@@ -72,9 +72,9 @@ test("environment-selected binaries are snapshotted to stable single-link paths"
     brocaSession: hardlinkedExecutable(root, "broca-session"),
     synapse: hardlinkedExecutable(root, "ck-synapse"),
     llama: hardlinkedExecutable(root, "ck-synapse-worker-llama"),
-    // Named for the crate's [[bin]], not the deployed binary: the module is
-    // callosum, the artifact cargo produces is still fed-module.
-    callosum: hardlinkedExecutable(root, "fed-module"),
+    // The cargo PACKAGE is still fed-module; its [[bin]] is ck-callosum, so the
+    // artifact carries the module's own name (callosum f25aa48).
+    callosum: hardlinkedExecutable(root, "ck-callosum"),
   };
   process.env.SUBC_CORE_BIN = sources.subc;
   process.env.CK_BIN = sources.ck;
@@ -96,7 +96,7 @@ test("environment-selected binaries are snapshotted to stable single-link paths"
     [broca.sessionBin, sources.brocaSession, "broca-session"],
     [synapseBin(), sources.synapse, "ck-synapse"],
     [synapseLlamaWorkerBin(), sources.llama, "ck-synapse-worker-llama"],
-    [callosumBin(), sources.callosum, "fed-module"],
+    [callosumBin(), sources.callosum, "ck-callosum"],
   ] as const;
 
   for (const [snapshot, source, expectedName] of resolved) {

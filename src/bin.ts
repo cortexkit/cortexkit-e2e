@@ -53,16 +53,18 @@ const BROCA_TARGET = join(homedir(), "Work/Projects/CortexKit/broca/target/debug
 const DEFAULT_BROCA_RUN = join(BROCA_TARGET, "broca-run");
 const DEFAULT_BROCA_MODULE = join(BROCA_TARGET, "ck-broca");
 const DEFAULT_BROCA_SESSION = join(BROCA_TARGET, "broca-session");
-// The federation module. Repository and module id are both callosum now; the
-// CRATE and its [[bin]] are still fed-module, so the built artifact carries the
-// old name. That is why this path ends in fed-module rather than ck-callosum.
+// The federation module. Repository, module id and BINARY are all callosum now, but
+// the CARGO PACKAGE is still fed-module -- so the build selects `-p fed-module`
+// while the artifact it produces is `ck-callosum` (callosum f25aa48 renamed the
+// [[bin]]). Package name and binary name are separate things here; do not assume
+// one from the other in either direction.
 const CALLOSUM_TARGET = join(homedir(), "Work/Projects/CortexKit/callosum/target/debug");
 const ENGRAM_TARGET = join(homedir(), "Work/Projects/CortexKit/engram/target/debug");
 const INSULA_TARGET = join(homedir(), "Work/Projects/CortexKit/insula/target/debug");
 const PREFRONTAL_TARGET = join(homedir(), "Work/Projects/CortexKit/prefrontal/target/debug");
 const THALAMUS_TARGET = join(homedir(), "Work/Projects/CortexKit/thalamus/target/debug");
 const CLAUSTRUM_TARGET = join(homedir(), "Work/Projects/CortexKit/claustrum/target/debug");
-const DEFAULT_CALLOSUM = join(CALLOSUM_TARGET, "fed-module");
+const DEFAULT_CALLOSUM = join(CALLOSUM_TARGET, "ck-callosum");
 const DEFAULT_ENGRAM = join(ENGRAM_TARGET, "ck-engram");
 const DEFAULT_INSULA = join(INSULA_TARGET, "ck-insula");
 const DEFAULT_THALAMUS = join(THALAMUS_TARGET, "ck-thalamus");
@@ -284,7 +286,7 @@ export function aftBin(): string {
 
 /** The callosum federation module path, selected by CALLOSUM_BIN when set and then pinned. */
 export function callosumBin(): string {
-  return pin(process.env.CALLOSUM_BIN ?? DEFAULT_CALLOSUM, "fed-module");
+  return pin(process.env.CALLOSUM_BIN ?? DEFAULT_CALLOSUM, "ck-callosum");
 }
 
 export interface BrocaContract {

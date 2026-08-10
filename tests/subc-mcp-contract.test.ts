@@ -50,7 +50,7 @@ const CONTROL_MODULE_ID = "callosum";
 const dependencies = [
   ["ck-subc-mcp", SUBC_MCP_BIN, binExists(SUBC_MCP_BIN)],
   ["ck-subc", SUBC_CORE_BIN, binExists(SUBC_CORE_BIN)],
-  ["fed-module", CALLOSUM_BIN, binExists(CALLOSUM_BIN)],
+  ["ck-callosum", CALLOSUM_BIN, binExists(CALLOSUM_BIN)],
 ] as const;
 const requireDependencies = !!process.env.CKE2E_REQUIRE_BINS || process.env.CI === "true" || process.env.CI === "1";
 const missing = dependencies.filter(([, , present]) => !present);

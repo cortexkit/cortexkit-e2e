@@ -150,9 +150,10 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
-      # The callosum module. The repository was renamed from subc-federation to
-      # match the module id; the CRATE and its [[bin]] are still fed-module, which
-      # is why the build step below and the harness still use that name.
+      # The callosum module. The repository and the [[bin]] were both renamed to
+      # match the module id; only the CARGO PACKAGE is still fed-module. So the
+      # build selects `-p fed-module` while the artifact is `ck-callosum` -- package
+      # name and binary name are separate here, in both directions.
       - name: Checkout callosum
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -330,9 +331,9 @@ jobs:
         working-directory: synapse
         run: cargo build --locked --release -p synapse-module -p synapse-worker-llama --bins
 
-      # The crate and its [[bin]] are still fed-module; the deployed binary is
-      # ck-callosum. The harness resolves the built artifact, so it wants the
-      # crate's name here.
+      # The cargo PACKAGE is fed-module and its [[bin]] is ck-callosum, so `-p` takes
+      # the package name while CALLOSUM_BIN below points at the artifact. The two
+      # stopped agreeing at callosum f25aa48 and this suite is what noticed.
       - name: Build callosum module
         id: build-callosum
         continue-on-error: true
@@ -493,7 +494,7 @@ jobs:
           MC_MODULE_BIN: ${{ github.workspace }}/magic-context/target/release/ck-mc
           SYNAPSE_BIN: ${{ github.workspace }}/synapse/target/release/ck-synapse
           SYNAPSE_LLAMA_WORKER_BIN: ${{ github.workspace }}/synapse/target/release/ck-synapse-worker-llama
-          CALLOSUM_BIN: ${{ github.workspace }}/callosum/target/debug/fed-module
+          CALLOSUM_BIN: ${{ github.workspace }}/callosum/target/debug/ck-callosum
           AFT_BIN: ${{ github.workspace }}/cortexkit-e2e/aft-bin
         run: bun run test
 

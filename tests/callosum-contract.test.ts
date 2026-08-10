@@ -30,15 +30,23 @@ const SUBC_CORE_BIN = subcCoreBin();
 const MODULE_ID = "callosum";
 const RESERVED_PREFIXES = ["fed:"] as const;
 // The id callosum registers under when SUBC_MODULE_ID does NOT reach it: a constant
-// in the callosum crate (crates/fed-module/src/main.rs), unrelated to this
-// repository's naming, which the repository rename to callosum did not change.
+// in the callosum crate (crates/fed-module/src/main.rs).
 //
-// This is the ONLY reason the catalog test below proves identity delivery rather
-// than mere admission -- the two ids differ, so a module that missed the variable
-// registers under a name the assertions reject. The sibling suites (engram, insula,
-// subc-mcp) cannot make that claim because their compiled defaults equal their
-// configured ids.
-const COMPILED_DEFAULT_MODULE_ID = "subc-federation";
+// THIS USED TO BE "subc-federation", AND THE DIFFERENCE WAS THE ONLY REASON THE
+// CATALOG TEST PROVED IDENTITY DELIVERY RATHER THAN MERE ADMISSION. Callosum
+// deliberately aligned it with the deployed id (f25aa48): the managed store path
+// derives from the id a module CLAIMS, so an unsupervised launch under the old
+// name opened a DIFFERENT store, silently, while reporting healthy. Their change
+// is right and it costs us the stronger assertion.
+//
+// So this suite is now ADMISSION ONLY, the engram/insula tier: a module that never
+// received SUBC_MODULE_ID falls back to exactly the string the catalog assertion
+// looks for. The not-equal guard below is retained deliberately -- it is what
+// detected this demotion instead of letting the suite keep its old claim -- but it
+// now asserts a property that is FALSE, so it is inverted: the ids are expected to
+// MATCH, and the day they diverge again this suite regains delivery strength and
+// the comment must be rewritten.
+const COMPILED_DEFAULT_MODULE_ID = "callosum";
 
 // How long to wait for a claiming process to exit before concluding it was
 // admitted. A refusal arrives in tens of milliseconds, so this window is only
@@ -48,7 +56,7 @@ const CLAIM_SETTLE_MS = 8_000;
 const CLAIM_TEST_TIMEOUT_MS = 30_000;
 
 const dependencies = [
-  ["fed-module", CALLOSUM_BIN, binExists(CALLOSUM_BIN)],
+  ["ck-callosum", CALLOSUM_BIN, binExists(CALLOSUM_BIN)],
   ["ck-subc", SUBC_CORE_BIN, binExists(SUBC_CORE_BIN)],
 ] as const;
 const requireDependencies = !!process.env.CKE2E_REQUIRE_BINS || process.env.CI === "true" || process.env.CI === "1";
@@ -176,29 +184,31 @@ gated(() => {
   });
 
   test("registers under the configured id and is reachable in the catalog", async () => {
-    // The discriminator, asserted rather than assumed. This suite is the only one in
-    // the repository that can prove SUBC_MODULE_ID delivery, and it can ONLY do so
-    // while these two ids differ: if callosum ever changes its compiled default to
-    // "callosum", both assertions below keep passing while proving nothing, because a
-    // module that never received the variable would register under exactly the name
-    // being looked for. That failure is silent by construction, so it gets a guard --
-    // updating the constant to match forces this line to fail rather than quietly
-    // hollowing out the test.
+    // THE GUARD FIRED, AND THIS IS THE STATE IT WARNED ABOUT. It used to assert the
+    // two ids DIFFER, which was what made this the only suite in the repository able
+    // to prove SUBC_MODULE_ID delivery. Callosum aligned its compiled default with the
+    // deployed id (f25aa48) for a good reason of their own -- the managed store path
+    // derives from the CLAIMED id, so an unsupervised launch under the old name opened
+    // a different store while reporting healthy.
+    //
+    // The assertion is inverted rather than deleted. Kept as an equality it still
+    // fails loudly the day the two diverge again, which is when this suite would
+    // silently REGAIN delivery strength and every comment here would become wrong in
+    // the opposite direction.
     expect(
       COMPILED_DEFAULT_MODULE_ID,
-      "callosum's compiled default now equals its configured id, so this suite no longer proves SUBC_MODULE_ID delivery",
-    ).not.toBe(MODULE_ID);
+      "callosum's compiled default no longer equals its configured id: this suite now proves SUBC_MODULE_ID delivery again and the admission-only comments above must be rewritten",
+    ).toBe(MODULE_ID);
 
     const client = await SubcClient.connect({ connectionFile: rig.connectionFile });
     try {
       const catalog = await client.catalogList();
       const entry = catalog.find((module) => module.module_id === MODULE_ID);
-      // The catalog reports the id the module CLAIMED in its HELLO, not the config
-      // key, so with the discriminator above holding, this proves SUBC_MODULE_ID
-      // reached the process: without it the module registers under its compiled
-      // default and this lookup finds nothing.
+      // The catalog reports the id the module CLAIMED in its HELLO, not the config key.
+      // With the compiled default now EQUAL to the configured id, this proves ADMISSION
+      // ONLY: a module that never received SUBC_MODULE_ID falls back to exactly the
+      // string looked for here, so a pass cannot distinguish delivery from fallback.
       expect(entry, `catalog: ${catalog.map((module) => module.module_id).join(", ")}`).toBeDefined();
-      expect(catalog.filter((module) => module.module_id === COMPILED_DEFAULT_MODULE_ID)).toEqual([]);
     } finally {
       client.close();
     }
