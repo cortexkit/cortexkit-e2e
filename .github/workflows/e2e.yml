@@ -65,6 +65,18 @@ jobs:
           printf '{"status":"WorkflowStarted","run_id":"%s","run_attempt":"%s"}\n' \
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$CHAOS_SPECIMEN_DIR/workflow-started.json"
 
+      # This cache is a substrate, not a diagnosis report. A last-green set preserves the
+      # inputs needed to rerun the suite while pinning one sibling back at a time; without it,
+      # floating branches make the previous state unrecoverable after a red run.
+      - name: Restore last-green sibling commit ledger
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/cortexkit-e2e-sibling-commit-ledger
+          key: e2e-sibling-commit-ledger-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            e2e-sibling-commit-ledger-${{ github.ref_name }}-
+
       # The harness builds binaries from sibling checkouts and acquires the reviewed AFT release.
       # subconscious, Broca, Synapse and callosum are private, so the default GITHUB_TOKEN
       # cannot read them. Mint a short-lived token from the org-installed cortexkit-ci GitHub App
@@ -189,25 +201,26 @@ jobs:
       # its own inputs, and "which commit broke this" becomes a manual archaeology
       # exercise across every sibling repository. Recording the resolved SHAs costs one
       # step and makes a failing run self-describing -- including in the job summary, so
-      # it is readable without downloading anything.
+      # it is readable without downloading anything. The recorder discovers every sibling
+      # checkout on disk, so this set cannot drift from the checkout steps by omission.
       #
       # MUST STAY AFTER EVERY CHECKOUT: it reads each working tree, so a checkout added
       # below it fails here with "cannot change to '<repo>': No such file or directory"
       # rather than anywhere near the change that caused it.
       - name: Record resolved sibling commits
+        # This record is diagnostic substrate, not a test verdict. A full disk or cache
+        # failure must be reported without preventing the suite from establishing its own result.
+        continue-on-error: true
+        working-directory: cortexkit-e2e
+        env:
+          SIBLING_LEDGER_CURRENT: ${{ runner.temp }}/cortexkit-e2e-sibling-commit-ledger/current.json
         run: |
           set -euo pipefail
-          {
-            echo "### Sibling commits under test"
-            echo
-            echo "| repository | commit | committed |"
-            echo "| --- | --- | --- |"
-            for repo in subconscious commons broca magic-context synapse callosum engram insula prefrontal thalamus; do
-              sha="$(git -C "$repo" rev-parse HEAD)"
-              when="$(git -C "$repo" show -s --format=%cI HEAD)"
-              echo "| $repo | \`${sha}\` | ${when} |"
-            done
-          } >> "$GITHUB_STEP_SUMMARY"
+          bun scripts/sibling-commit-ledger.ts record \
+            --root .. \
+            --exclude cortexkit-e2e \
+            --output "$SIBLING_LEDGER_CURRENT" \
+            --summary "$GITHUB_STEP_SUMMARY"
 
       - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # master; Rust 1.96.0
         with:
@@ -486,6 +499,29 @@ jobs:
           name: local-c03-chaos-specimens
           path: ${{ env.CHAOS_SPECIMEN_DIR }}
           if-no-files-found: error
+
+      - name: Compare sibling commits with last green run
+        id: sibling-commit-ledger
+        if: always()
+        working-directory: cortexkit-e2e
+        env:
+          RUN_OUTCOME: ${{ job.status }}
+          SIBLING_LEDGER_CURRENT: ${{ runner.temp }}/cortexkit-e2e-sibling-commit-ledger/current.json
+          SIBLING_LEDGER_BASELINE: ${{ runner.temp }}/cortexkit-e2e-sibling-commit-ledger/last-green.json
+        run: |
+          set -euo pipefail
+          bun scripts/sibling-commit-ledger.ts finalize \
+            --current "$SIBLING_LEDGER_CURRENT" \
+            --baseline "$SIBLING_LEDGER_BASELINE" \
+            --outcome "$RUN_OUTCOME"
+
+      - name: Save last-green sibling commit ledger
+        if: success() && steps.sibling-commit-ledger.outputs.baseline-updated == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/cortexkit-e2e-sibling-commit-ledger
+          key: e2e-sibling-commit-ledger-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   synapse-fixture-cache-hit:
     name: Synapse fixture cache-hit conformance

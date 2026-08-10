@@ -1,10 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 
 import { foundationExcludedTests, foundationTestInventory } from '../../scripts/chaos-foundation-test-inventory.js';
+import { finalizeSiblingCommitLedger, LAST_GREEN_SIBLING_COMMIT_SCHEMA, recordSiblingCommits, SIBLING_COMMIT_SNAPSHOT_SCHEMA } from '../../scripts/sibling-commit-ledger.js';
 
 const roots: string[] = [];
 // The `cargo test` half is deliberately `--workspace` and NOT `--all-targets`,
@@ -38,6 +39,171 @@ function privateSourceAccessAllowed(eventName: string, privileged: boolean): boo
 function git(root: string, ...args: string[]) {
   return Bun.spawnSync(["git", "-C", root, ...args]);
 }
+
+const ledgerShaA = "a".repeat(40);
+const ledgerShaB = "b".repeat(40);
+const ledgerCommitDate = "2026-08-01T00:00:00Z";
+
+function ledgerSnapshot(commits: Array<{ repository: string; sha: string }>): Record<string, unknown> {
+  return {
+    schemaVersion: SIBLING_COMMIT_SNAPSHOT_SCHEMA,
+    recordedAt: "2026-08-09T00:00:00Z",
+    commits: commits.map((commit) => ({ ...commit, committedAt: ledgerCommitDate })),
+  };
+}
+
+function ledgerBaseline(commits: Array<{ repository: string; sha: string }>): Record<string, unknown> {
+  return {
+    schemaVersion: LAST_GREEN_SIBLING_COMMIT_SCHEMA,
+    baselineRecordedAt: "2026-08-08T00:00:00Z",
+    commits: commits.map((commit) => ({ ...commit, committedAt: ledgerCommitDate })),
+  };
+}
+
+function writeLedgerFixture(root: string, current: Record<string, unknown>, baseline?: Record<string, unknown>): { currentPath: string; baselinePath: string; summaryPath: string } {
+  const currentPath = join(root, "current.json");
+  const baselinePath = join(root, "last-green.json");
+  const summaryPath = join(root, "summary.md");
+  writeFileSync(currentPath, `${JSON.stringify(current)}\n`);
+  if (baseline !== undefined) writeFileSync(baselinePath, `${JSON.stringify(baseline)}\n`);
+  return { currentPath, baselinePath, summaryPath };
+}
+
+test("sibling recorder derives its repository set from checked-out Git directories", () => {
+  const root = mkdtempSync(join(tmpdir(), "sibling-ledger-record-"));
+  roots.push(root);
+  for (const repository of ["engram", "insula", "cortexkit-e2e"]) {
+    const checkout = join(root, repository);
+    mkdirSync(checkout);
+    expect(git(checkout, "init", "--quiet").exitCode).toBe(0);
+    expect(git(checkout, "config", "user.name", "Fixture").exitCode).toBe(0);
+    expect(git(checkout, "config", "user.email", "fixture@example.invalid").exitCode).toBe(0);
+    writeFileSync(join(checkout, "input"), `${repository}\n`);
+    expect(git(checkout, "add", "input").exitCode).toBe(0);
+    expect(git(checkout, "commit", "--quiet", "-m", "fixture").exitCode).toBe(0);
+  }
+
+  const outputPath = join(root, "current.json");
+  const summaryPath = join(root, "summary.md");
+  const snapshot = recordSiblingCommits(root, outputPath, ["cortexkit-e2e"], summaryPath, new Date("2026-08-10T00:00:00Z"));
+  expect(snapshot.commits.map((commit) => commit.repository)).toEqual(["engram", "insula"]);
+  expect(JSON.parse(readFileSync(outputPath, "utf8"))).toMatchObject({ schemaVersion: SIBLING_COMMIT_SNAPSHOT_SCHEMA, recordedAt: "2026-08-10T00:00:00.000Z" });
+  expect(readFileSync(summaryPath, "utf8")).toContain("| engram |");
+});
+
+test("last-green sibling ledger reports no movement for identical sets", () => {
+  const root = mkdtempSync(join(tmpdir(), "sibling-ledger-identical-"));
+  roots.push(root);
+  const files = writeLedgerFixture(
+    root,
+    ledgerSnapshot([
+      { repository: "engram", sha: ledgerShaA },
+      { repository: "insula", sha: ledgerShaB },
+    ]),
+    ledgerBaseline([
+      { repository: "engram", sha: ledgerShaA },
+      { repository: "insula", sha: ledgerShaB },
+    ]),
+  );
+
+  const result = finalizeSiblingCommitLedger({ ...files, outcome: "failure", now: new Date("2026-08-10T00:00:00Z") });
+  const report = readFileSync(files.summaryPath, "utf8");
+  expect(result.baselineUpdated).toBe(false);
+  expect(report).toContain("No repositories moved since the last green run.");
+  expect(report).toContain("Last green: 2026-08-08T00:00:00Z (2 nights ago).");
+});
+
+test("last-green sibling ledger names a repository whose commit moved", () => {
+  const root = mkdtempSync(join(tmpdir(), "sibling-ledger-moved-"));
+  roots.push(root);
+  const files = writeLedgerFixture(
+    root,
+    ledgerSnapshot([
+      { repository: "engram", sha: ledgerShaB },
+      { repository: "insula", sha: ledgerShaA },
+    ]),
+    ledgerBaseline([
+      { repository: "engram", sha: ledgerShaA },
+      { repository: "insula", sha: ledgerShaA },
+    ]),
+  );
+
+  finalizeSiblingCommitLedger({ ...files, outcome: "failure", now: new Date("2026-08-10T00:00:00Z") });
+  const report = readFileSync(files.summaryPath, "utf8");
+  expect(report).toContain("**engram**");
+  expect(report).toContain(`\`${ledgerShaA}\` -> \`${ledgerShaB}\``);
+  expect(report).not.toContain("**insula**");
+});
+
+test("last-green sibling ledger refuses to compare disagreeing repository sets", () => {
+  const root = mkdtempSync(join(tmpdir(), "sibling-ledger-disagreement-"));
+  roots.push(root);
+  const files = writeLedgerFixture(
+    root,
+    ledgerSnapshot([{ repository: "engram", sha: ledgerShaA }]),
+    ledgerBaseline([{ repository: "insula", sha: ledgerShaA }]),
+  );
+
+  finalizeSiblingCommitLedger({ ...files, outcome: "failure", now: new Date("2026-08-10T00:00:00Z") });
+  const report = readFileSync(files.summaryPath, "utf8");
+  expect(report).toContain("BASELINE DISAGREEMENT:");
+  expect(report).not.toContain("Repositories moved since the last green run:");
+});
+
+test("last-green sibling ledger distinguishes an absent baseline from no movement", () => {
+  const root = mkdtempSync(join(tmpdir(), "sibling-ledger-no-baseline-"));
+  roots.push(root);
+  const files = writeLedgerFixture(root, ledgerSnapshot([{ repository: "engram", sha: ledgerShaA }]));
+
+  finalizeSiblingCommitLedger({ ...files, outcome: "failure", now: new Date("2026-08-10T00:00:00Z") });
+  const report = readFileSync(files.summaryPath, "utf8");
+  expect(report).toContain("NO BASELINE:");
+  expect(report).not.toContain("No repositories moved since the last green run.");
+});
+
+test("a failed baseline write reports its own error without changing the result", () => {
+  const root = mkdtempSync(join(tmpdir(), "sibling-ledger-write-error-"));
+  roots.push(root);
+  const files = writeLedgerFixture(root, ledgerSnapshot([{ repository: "engram", sha: ledgerShaA }]));
+  mkdirSync(files.baselinePath);
+
+  const result = finalizeSiblingCommitLedger({ ...files, outcome: "success", now: new Date("2026-08-10T00:00:00Z") });
+  const cli = Bun.spawnSync([
+    "bun",
+    "scripts/sibling-commit-ledger.ts",
+    "finalize",
+    "--current",
+    files.currentPath,
+    "--baseline",
+    files.baselinePath,
+    "--outcome",
+    "success",
+  ], { env: { ...process.env, GITHUB_STEP_SUMMARY: files.summaryPath } });
+  expect(cli.exitCode).toBe(0);
+  const report = readFileSync(files.summaryPath, "utf8");
+  expect(result.baselineUpdated).toBe(false);
+  expect(report).toContain("ERROR: could not update the last-green baseline");
+  expect(report).not.toContain("updated at");
+});
+
+test("only a green run updates the sibling baseline", () => {
+  const root = mkdtempSync(join(tmpdir(), "sibling-ledger-verdict-"));
+  roots.push(root);
+  const files = writeLedgerFixture(root, ledgerSnapshot([{ repository: "engram", sha: ledgerShaB }]));
+
+  const green = finalizeSiblingCommitLedger({ ...files, outcome: "success", now: new Date("2026-08-10T00:00:00Z") });
+  expect(green.baselineUpdated).toBe(true);
+  const afterGreen = readFileSync(files.baselinePath, "utf8");
+  expect(JSON.parse(afterGreen)).toMatchObject({
+    schemaVersion: LAST_GREEN_SIBLING_COMMIT_SCHEMA,
+    baselineRecordedAt: "2026-08-10T00:00:00.000Z",
+    commits: [{ repository: "engram", sha: ledgerShaB }],
+  });
+
+  const red = finalizeSiblingCommitLedger({ ...files, outcome: "failure", now: new Date("2026-08-11T00:00:00Z") });
+  expect(red.baselineUpdated).toBe(false);
+  expect(readFileSync(files.baselinePath, "utf8")).toBe(afterGreen);
+});
 
 // The package.json script is pinned above, but CI does not run it: the foundation
 // job spells the same commands out as its own steps. So the workflow needs its own
@@ -253,11 +419,18 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
 
   const recordStep = steps.find((step) => step.name === "Record resolved sibling commits");
   const recordRun = String(record(recordStep, "resolved sibling commit recorder").run);
-  // Derived from the checkout steps rather than a second hand-written list: the
-  // recorder's own loop is a hardcoded set, and it had already drifted -- six names
-  // against seven checkouts -- the moment a repository was added. A transcribed list
-  // agrees with its source only at the moment it is typed, and a recorder that omits
-  // a repository degrades silently, since its output is a summary nobody diffs.
+  const ledgerScript = readFileSync("scripts/sibling-commit-ledger.ts", "utf8");
+  // The recorder discovers the checked-out Git directories rather than repeating a repository
+  // list in the persistence code. That makes a newly added checkout part of both the summary
+  // and the rollback substrate without waiting for a second transcription to be updated.
+  expect(recordStep?.["continue-on-error"]).toBe(true);
+  expect(recordRun).toContain("bun scripts/sibling-commit-ledger.ts record");
+  expect(recordRun).toContain("--root ..");
+  expect(recordRun).toContain("--exclude cortexkit-e2e");
+  expect(recordRun).toContain("SIBLING_LEDGER_CURRENT");
+  expect(ledgerScript).toContain('rev-parse", "HEAD"');
+  expect(ledgerScript).toContain("GITHUB_STEP_SUMMARY");
+
   // The nightly alarm. Every clause here is load-bearing and each fails silently if
   // dropped, because this job runs ONLY when a scheduled run has already failed -- so
   // nobody watches it, and a defect surfaces as an absence of alarm rather than an error.
@@ -326,18 +499,37 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   expect(String(reportStep.run)).toContain(`expected=${siblingBuilds.length}`);
 
   const recordIndex = steps.findIndex((step) => step.name === "Record resolved sibling commits");
+  const restoreIndex = steps.findIndex((step) => step.name === "Restore last-green sibling commit ledger");
+  expect(restoreIndex).toBeGreaterThanOrEqual(0);
+  expect(restoreIndex).toBeLessThan(recordIndex);
+  const restoreStep = record(steps[restoreIndex], "last-green ledger restore step");
+  expect(restoreStep["continue-on-error"]).toBe(true);
+  expect(String(restoreStep.uses)).toContain("actions/cache/restore@");
+  expect(String(record(restoreStep.with, "last-green ledger restore inputs").path)).toContain("sibling-commit-ledger");
+  expect(String(record(restoreStep.with, "last-green ledger restore inputs")["restore-keys"])).toContain("e2e-sibling-commit-ledger-");
   for (const checkout of siblingCheckouts) {
     const path = String(record(checkout.with, `${String(checkout.name)} inputs`).path);
-    expect(recordRun, `${path} must appear in the resolved-commit record`).toContain(path);
     // ORDER, not just membership. The recorder reads each working tree, so a checkout
-    // placed after it fails at runtime with "cannot change to '<repo>'" -- which points
-    // at the recorder rather than at the misplaced step. Caught in CI exactly that way
-    // when engram's checkout landed below it; the membership assertion above passed,
-    // because the name was in the loop and the directory was not yet on disk.
+    // placed after it fails because the recorder enters a repository that is not on disk
+    // yet; the error appears at the recorder instead of naming the misplaced checkout.
     expect(steps.indexOf(checkout), `${path} checkout must precede the resolved-commit record`).toBeLessThan(recordIndex);
   }
-  expect(recordRun).toContain("rev-parse HEAD");
-  expect(recordRun).toContain("GITHUB_STEP_SUMMARY");
+
+  const compareIndex = steps.findIndex((step) => step.name === "Compare sibling commits with last green run");
+  expect(compareIndex).toBeGreaterThan(suiteIndex);
+  const compareStep = record(steps[compareIndex], "last-green ledger comparison step");
+  expect(String(compareStep.if)).toBe("always()");
+  expect(String(compareStep.run)).toContain("bun scripts/sibling-commit-ledger.ts finalize");
+  expect(String(compareStep.run)).toContain('--outcome "$RUN_OUTCOME"');
+  expect(String(record(compareStep.env, "last-green ledger comparison environment").RUN_OUTCOME)).toContain("job.status");
+
+  const saveIndex = steps.findIndex((step) => step.name === "Save last-green sibling commit ledger");
+  expect(saveIndex).toBeGreaterThan(compareIndex);
+  const saveStep = record(steps[saveIndex], "last-green ledger save step");
+  expect(saveStep["continue-on-error"]).toBe(true);
+  expect(String(saveStep.if)).toContain("success()");
+  expect(String(saveStep.if)).toContain("baseline-updated == 'true'");
+  expect(String(saveStep.uses)).toContain("actions/cache/save@");
 
   // The root tsconfig spans src, tests and scripts and needs @cortexkit/subc-client,
   // which the foundation job's isolated dependency set deliberately omits. So this is
