@@ -1721,9 +1721,9 @@ fn pre_recovery_inventory_preimages_have_exact_dual_parser_parity() {
     assert_eq!(scan_error.category_totals.ingress_bodies, 8_388_608);
 
     let measurements = normalized_fixed_value("pre-recovery-inventory-measurements");
-    assert_eq!(measurements["totalCanonicalPreimageBytes"], "39032");
+    assert_eq!(measurements["totalCanonicalPreimageBytes"], "37704");
     assert_eq!(measurements["selectedMaximumBytes"], "262144");
-    assert_eq!(measurements["selectedHeadroomBytes"], "223112");
+    assert_eq!(measurements["selectedHeadroomBytes"], "224440");
     assert_eq!(measurements["totalPhysicalContentBytes"], "1808");
     assert_eq!(measurements["selectedContentScanMaximumBytes"], "134217728");
     assert_eq!(
@@ -1736,10 +1736,10 @@ fn pre_recovery_inventory_preimages_have_exact_dual_parser_parity() {
     assert_eq!(
         measurements["categories"],
         json!([
-            {"canonicalPreimageBytes":"15549","category":"ImmutableBundles","itemCount":"8","maxCanonicalItemBytes":"1664"},
-            {"canonicalPreimageBytes":"15546","category":"IngressBodies","itemCount":"8","maxCanonicalItemBytes":"1664"},
-            {"canonicalPreimageBytes":"4103","category":"HandlerClosures","itemCount":"8","maxCanonicalItemBytes":"272"},
-            {"canonicalPreimageBytes":"3834","category":"EpisodeBoundaries","itemCount":"7","maxCanonicalItemBytes":"272"},
+            {"canonicalPreimageBytes":"15217","category":"ImmutableBundles","itemCount":"8","maxCanonicalItemBytes":"1664"},
+            {"canonicalPreimageBytes":"15214","category":"IngressBodies","itemCount":"8","maxCanonicalItemBytes":"1664"},
+            {"canonicalPreimageBytes":"3771","category":"HandlerClosures","itemCount":"8","maxCanonicalItemBytes":"272"},
+            {"canonicalPreimageBytes":"3502","category":"EpisodeBoundaries","itemCount":"7","maxCanonicalItemBytes":"272"},
         ])
     );
 
@@ -1764,8 +1764,7 @@ fn pre_recovery_inventory_preimages_have_exact_dual_parser_parity() {
     .collect::<BTreeSet<_>>();
     assert_eq!(roots.len(), 4, "category-specific roots differ");
 
-    let heads: [Value; 4] = [
-        plan["preRecoveryAuthorityHead"].clone(),
+    let heads: [Value; 3] = [
         plan["preRecoveryEpisodesHead"].clone(),
         plan["preRecoveryCommandsHead"].clone(),
         plan["preRecoveryAuditHead"].clone(),

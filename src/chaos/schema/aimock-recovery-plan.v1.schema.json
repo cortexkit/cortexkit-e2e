@@ -264,8 +264,8 @@
           "items": {
             "$ref": "#/$defs/JournalHeadBinding"
           },
-          "minItems": 4,
-          "maxItems": 4
+          "minItems": 3,
+          "maxItems": 3
         },
         "directoryIdentity": {
           "$ref": "#/$defs/ObservedDirectoryIdentity"
@@ -677,8 +677,8 @@
           "items": {
             "$ref": "#/$defs/JournalHeadBinding"
           },
-          "minItems": 4,
-          "maxItems": 4
+          "minItems": 3,
+          "maxItems": 3
         },
         "directoryIdentity": {
           "$ref": "#/$defs/ObservedDirectoryIdentity"
@@ -759,8 +759,8 @@
           "items": {
             "$ref": "#/$defs/JournalHeadBinding"
           },
-          "minItems": 4,
-          "maxItems": 4
+          "minItems": 3,
+          "maxItems": 3
         },
         "items": {
           "type": "array",
@@ -875,8 +875,8 @@
           "items": {
             "$ref": "#/$defs/JournalHeadBinding"
           },
-          "minItems": 4,
-          "maxItems": 4
+          "minItems": 3,
+          "maxItems": 3
         },
         "items": {
           "type": "array",

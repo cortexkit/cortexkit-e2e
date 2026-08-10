@@ -23,7 +23,6 @@ type JsonSchema = Record<string, unknown>;
 const NESTED_VERSION = "chaos.aimock-recovery-nested/v1";
 const AUDIT_JOURNAL = "aimock-audit.v3.jsonl";
 const PRE_RECOVERY_JOURNALS = [
-  "aimock-authority.v1.jsonl",
   "aimock-episodes.v3.jsonl",
   "aimock-commands.v3.jsonl",
   AUDIT_JOURNAL,
@@ -204,16 +203,18 @@ function head(receiptValue: JsonObject): JsonObject {
 }
 
 function repairRecoveryPlanSample(plan: JsonObject): void {
-  const heads = PRE_RECOVERY_JOURNALS.map((journalId, index) =>
-    head(receipt(index + 1, journalId, `pre-recovery:${journalId}`)),
+  const planHeads = ["aimock-authority.v1.jsonl", ...PRE_RECOVERY_JOURNALS].map(
+    (journalId, index) =>
+      head(receipt(index + 1, journalId, `pre-recovery:${journalId}`)),
   );
   for (const [field, value] of [
-    ["preRecoveryAuthorityHead", heads[0]],
-    ["preRecoveryEpisodesHead", heads[1]],
-    ["preRecoveryCommandsHead", heads[2]],
-    ["preRecoveryAuditHead", heads[3]],
+    ["preRecoveryAuthorityHead", planHeads[0]],
+    ["preRecoveryEpisodesHead", planHeads[1]],
+    ["preRecoveryCommandsHead", planHeads[2]],
+    ["preRecoveryAuditHead", planHeads[3]],
   ] as const)
     plan[field] = structuredClone(value);
+  const heads = planHeads.slice(1);
 
   for (const [preimageField, rootField] of [
     [

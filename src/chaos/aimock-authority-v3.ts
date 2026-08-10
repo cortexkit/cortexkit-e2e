@@ -787,7 +787,6 @@ export interface PreRecoveryInventoryScopeForParity {
     Readonly<Record<string, unknown>>,
     Readonly<Record<string, unknown>>,
     Readonly<Record<string, unknown>>,
-    Readonly<Record<string, unknown>>,
   ];
 }
 export interface PreRecoveryPhysicalInventoryObservationForParity {
@@ -906,7 +905,6 @@ export class PreRecoveryInventoryContentScanBudgetForParity {
   }
 }
 const PRE_RECOVERY_HEAD_JOURNALS = [
-  "aimock-authority.v1.jsonl",
   "aimock-episodes.v3.jsonl",
   "aimock-commands.v3.jsonl",
   "aimock-audit.v3.jsonl",
@@ -940,7 +938,6 @@ const PRE_RECOVERY_PLAN_BINDINGS = [
   ],
 ] as const;
 const PRE_RECOVERY_PLAN_HEAD_FIELDS = [
-  "preRecoveryAuthorityHead",
   "preRecoveryEpisodesHead",
   "preRecoveryCommandsHead",
   "preRecoveryAuditHead",
@@ -965,7 +962,7 @@ function clonePreRecoveryValue<T>(value: T): T {
 }
 function validatePreRecoveryHeads(heads: unknown): asserts heads is Array<Record<string, unknown>> {
   if (!Array.isArray(heads) || heads.length !== PRE_RECOVERY_HEAD_JOURNALS.length)
-    throw new Error("preRecoveryHeads must contain the exact four-journal vector");
+    throw new Error("preRecoveryHeads must contain the exact three-journal vector");
   heads.forEach((head, index) => {
     if (
       head === null ||

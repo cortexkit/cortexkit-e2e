@@ -3176,7 +3176,6 @@ fn build_representative_physical_inventory(
 
 fn bind_empty_pre_recovery_plan_inventories(value: &mut Value) {
     let heads = [
-        value["preRecoveryAuthorityHead"].clone(),
         value["preRecoveryEpisodesHead"].clone(),
         value["preRecoveryCommandsHead"].clone(),
         value["preRecoveryAuditHead"].clone(),
@@ -4036,7 +4035,6 @@ fn generate() -> Value {
             journal_head_from_receipt(priors.get(journal).expect("representative prior head"));
     }
     let representative_heads = [
-        representative_plan["preRecoveryAuthorityHead"].clone(),
         representative_plan["preRecoveryEpisodesHead"].clone(),
         representative_plan["preRecoveryCommandsHead"].clone(),
         representative_plan["preRecoveryAuditHead"].clone(),

@@ -5856,6 +5856,61 @@ mod tests {
         }
     }
 
+    fn bind_empty_pre_recovery_inventories(plan: &mut Value, heads: &[Value]) {
+        for (preimage_field, root_field, directory_role) in [
+            (
+                "preRecoveryImmutableBundlesInventory",
+                "preRecoveryImmutableBundleInventoryRoot",
+                Some("CommandBundleDirectory"),
+            ),
+            (
+                "preRecoveryIngressBodiesInventory",
+                "preRecoveryIngressBodyInventoryRoot",
+                Some("IngressBodyDirectory"),
+            ),
+            (
+                "preRecoveryHandlerClosuresInventory",
+                "preRecoveryHandlerClosureInventoryRoot",
+                None,
+            ),
+            (
+                "preRecoveryEpisodeBoundariesInventory",
+                "preRecoveryEpisodeBoundaryInventoryRoot",
+                None,
+            ),
+        ] {
+            for scope_field in [
+                "newReceiverEnrollmentDigest",
+                "newProcessActivationDigest",
+                "volumeGeneration",
+                "volumeEnrollmentHeadDigest",
+            ] {
+                plan[preimage_field][scope_field] = plan[scope_field].clone();
+            }
+            plan[preimage_field]["preRecoveryHeads"] = Value::Array(heads.to_vec());
+            plan[preimage_field]["items"] = Value::Array(Vec::new());
+            plan[preimage_field]["itemCount"] = Value::String("0".to_owned());
+            plan[preimage_field]["vectorDigest"] = Value::String(
+                domain_digest_u64(
+                    "cortexkit-chaos-aimock-pre-recovery-inventory-vector/v1",
+                    &Value::Array(Vec::new()),
+                )
+                .unwrap(),
+            );
+            if let Some(directory_role) = directory_role {
+                plan[preimage_field]["directoryIdentity"]["directoryRole"] =
+                    Value::String(directory_role.to_owned());
+            }
+            plan[root_field] = Value::String(
+                domain_digest_u64(
+                    "cortexkit-chaos-aimock-pre-recovery-inventory-root/v1",
+                    &plan[preimage_field],
+                )
+                .unwrap(),
+            );
+        }
+    }
+
     fn test_signing_key(byte: u8) -> SigningKey {
         SigningKey::from_bytes(&[byte; 32])
     }
@@ -8001,6 +8056,163 @@ mod tests {
     }
 
     #[test]
+    fn schema_valid_recovery_capstone_still_cannot_cross_replay_future_scope_fixed_point() {
+        let mut fixture = lifecycle_adapter_fixture("recovery-capstone-fixed-point");
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Empty);
+
+        let genesis_receipt = append_adapter_genesis(&mut fixture);
+        assert_eq!(
+            fixture.adapter.lifecycle.phase,
+            LifecyclePhase::GenesisProof
+        );
+        let enrollment = append_adapter_enrollment(&mut fixture, &genesis_receipt);
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Enrolled);
+
+        let repair_bytes = b"capstone fixed-point repair";
+        let temporary_name = format!(".cortexkit-tmp-{}", "1".repeat(64));
+        let bundle_name = format!("{}.json", digest(repair_bytes));
+        let temporary_path = fixture
+            .root
+            .join(COMMAND_BUNDLES_ENTRY)
+            .join(COMMAND_BUNDLE_SHA256_ENTRY)
+            .join(&temporary_name);
+        std::fs::write(&temporary_path, repair_bytes).unwrap();
+        std::fs::set_permissions(&temporary_path, Permissions::from_mode(0o640)).unwrap();
+        let (target, disposition, _) = orphan_publication_case(
+            &fixture.adapter.directories,
+            &temporary_name,
+            &bundle_name,
+            repair_bytes,
+        );
+
+        let mut plan_value = sample_artifact(V3Schema::RecoveryPlan, "capstone-plan");
+        plan_value["planId"] = Value::String("4".repeat(64));
+        plan_value["orderedIntents"] = Value::Array(vec![plan_element(
+            &"5".repeat(64),
+            "ReconcileOrphanTemporary",
+            &target,
+            &disposition,
+        )]);
+        plan_value["campaignId"] = Value::String(fixture.adapter.roots.campaign_id.clone());
+        plan_value["pvcUid"] = Value::String(fixture.adapter.roots.pvc_uid.clone());
+        plan_value["volumeHandle"] = Value::String(fixture.adapter.roots.volume_handle.clone());
+        plan_value["volumeGeneration"] =
+            Value::String(fixture.adapter.roots.volume_generation.to_string());
+        plan_value["volumeEnrollmentHeadDigest"] = Value::String(fixture.initial_volume.clone());
+        plan_value["newReceiverEnrollmentDigest"] = Value::String(digest(&enrollment.envelope));
+        plan_value["newProcessActivationDigest"] = Value::String("a".repeat(64));
+        for (field_name, journal_id) in [
+            ("preRecoveryAuthorityHead", AUTHORITY_JOURNAL_ID),
+            ("preRecoveryEpisodesHead", EPISODE_JOURNAL_ID),
+            ("preRecoveryCommandsHead", COMMAND_JOURNAL_ID),
+            ("preRecoveryAuditHead", AUDIT_JOURNAL_ID),
+        ] {
+            plan_value[field_name] = live_journal_head(&fixture.adapter.journals, journal_id);
+        }
+        let stable_heads = [
+            plan_value["preRecoveryEpisodesHead"].clone(),
+            plan_value["preRecoveryCommandsHead"].clone(),
+            plan_value["preRecoveryAuditHead"].clone(),
+        ];
+        bind_empty_pre_recovery_inventories(&mut plan_value, &stable_heads);
+
+        let root_bindings = [
+            (
+                "immutableBundleRoot",
+                "preRecoveryImmutableBundleInventoryRoot",
+            ),
+            ("ingressBodyRoot", "preRecoveryIngressBodyInventoryRoot"),
+            (
+                "handlerClosureRoot",
+                "preRecoveryHandlerClosureInventoryRoot",
+            ),
+            (
+                "episodeBoundaryRoot",
+                "preRecoveryEpisodeBoundaryInventoryRoot",
+            ),
+        ];
+        let committed_roots = root_bindings
+            .iter()
+            .map(|(_, plan_field)| plan_value[*plan_field].clone())
+            .collect::<Vec<_>>();
+        let mut replay = replay_payload(&fixture, &enrollment);
+        assert_eq!(
+            replay["authorityHead"],
+            live_journal_head(&fixture.adapter.journals, AUTHORITY_JOURNAL_ID)
+        );
+        for ((replay_field, _), root) in root_bindings.iter().zip(&committed_roots) {
+            replay[*replay_field] = root.clone();
+        }
+        fixture
+            .adapter
+            .append_sidecar_lifecycle_payload(
+                AuthorityRecordKind::StoreReplayHeadReceipt,
+                &canonical(&replay),
+            )
+            .unwrap();
+        assert_eq!(
+            fixture.adapter.lifecycle.phase,
+            LifecyclePhase::ReplayAttested
+        );
+
+        let (volume_envelope, volume_receipt) = append_adapter_volume(&mut fixture);
+        assert_eq!(
+            fixture.adapter.lifecycle.phase,
+            LifecyclePhase::VolumeAcknowledged
+        );
+        let (activation_envelope, activation_receipt) =
+            append_adapter_activation(&mut fixture, &enrollment, &volume_envelope, &volume_receipt);
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Activated);
+        append_adapter_freshness(
+            &mut fixture,
+            &enrollment,
+            &activation_envelope,
+            &activation_receipt,
+        );
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Fresh);
+
+        let actual_activation_digest = digest(&activation_envelope);
+        let actual_volume_head_digest = fixture.adapter.roots.volume_enrollment_head_digest.clone();
+        for (scope_field, actual_value) in [
+            ("newProcessActivationDigest", &actual_activation_digest),
+            ("volumeEnrollmentHeadDigest", &actual_volume_head_digest),
+        ] {
+            let mut one_future_value = plan_value.clone();
+            one_future_value[scope_field] = Value::String(actual_value.clone());
+            bind_empty_pre_recovery_inventories(&mut one_future_value, &stable_heads);
+            for ((_, plan_field), committed_root) in root_bindings.iter().zip(&committed_roots) {
+                assert_ne!(&one_future_value[*plan_field], committed_root);
+            }
+        }
+        plan_value["volumeEnrollmentHeadDigest"] = Value::String(actual_volume_head_digest);
+        plan_value["newProcessActivationDigest"] = Value::String(actual_activation_digest);
+        for (field_name, journal_id) in [
+            ("preRecoveryAuthorityHead", AUTHORITY_JOURNAL_ID),
+            ("preRecoveryEpisodesHead", EPISODE_JOURNAL_ID),
+            ("preRecoveryCommandsHead", COMMAND_JOURNAL_ID),
+            ("preRecoveryAuditHead", AUDIT_JOURNAL_ID),
+        ] {
+            plan_value[field_name] = live_journal_head(&fixture.adapter.journals, journal_id);
+        }
+        let stable_heads = [
+            plan_value["preRecoveryEpisodesHead"].clone(),
+            plan_value["preRecoveryCommandsHead"].clone(),
+            plan_value["preRecoveryAuditHead"].clone(),
+        ];
+        bind_empty_pre_recovery_inventories(&mut plan_value, &stable_heads);
+        for ((_, plan_field), committed_root) in root_bindings.iter().zip(&committed_roots) {
+            assert_ne!(&plan_value[*plan_field], committed_root);
+        }
+
+        let plan = RecoveryPlan::parse(&canonical(&plan_value)).unwrap();
+        assert_error_contains(
+            fixture.adapter.begin_recovery(plan),
+            "recovery plan pre-recovery root drift",
+        );
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Fresh);
+    }
+
+    #[test]
     fn two_kind_recovery_executes_once_and_completes_with_real_filesystem_state() {
         let mut fixture = lifecycle_adapter_fixture("two-kind-recovery");
         append_adapter_genesis(&mut fixture);
@@ -8051,75 +8263,22 @@ mod tests {
         let mut plan_value = sample_artifact(V3Schema::RecoveryPlan, "two-kind-plan");
         plan_value["planId"] = Value::String(plan_id.clone());
         plan_value["orderedIntents"] = Value::Array(elements.clone());
-        let inventory_heads = vec![
+        let plan_heads = [
             journal_head(AUTHORITY_JOURNAL_ID, None),
             journal_head(EPISODE_JOURNAL_ID, None),
             journal_head(COMMAND_JOURNAL_ID, None),
             journal_head(AUDIT_JOURNAL_ID, None),
         ];
-        for (index, field_name) in [
+        for (head, field_name) in plan_heads.iter().zip([
             "preRecoveryAuthorityHead",
             "preRecoveryEpisodesHead",
             "preRecoveryCommandsHead",
             "preRecoveryAuditHead",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            plan_value[field_name] = inventory_heads[index].clone();
+        ]) {
+            plan_value[field_name] = head.clone();
         }
-        for (preimage_field, root_field, directory_role) in [
-            (
-                "preRecoveryImmutableBundlesInventory",
-                "preRecoveryImmutableBundleInventoryRoot",
-                Some("CommandBundleDirectory"),
-            ),
-            (
-                "preRecoveryIngressBodiesInventory",
-                "preRecoveryIngressBodyInventoryRoot",
-                Some("IngressBodyDirectory"),
-            ),
-            (
-                "preRecoveryHandlerClosuresInventory",
-                "preRecoveryHandlerClosureInventoryRoot",
-                None,
-            ),
-            (
-                "preRecoveryEpisodeBoundariesInventory",
-                "preRecoveryEpisodeBoundaryInventoryRoot",
-                None,
-            ),
-        ] {
-            for scope_field in [
-                "newReceiverEnrollmentDigest",
-                "newProcessActivationDigest",
-                "volumeGeneration",
-                "volumeEnrollmentHeadDigest",
-            ] {
-                plan_value[preimage_field][scope_field] = plan_value[scope_field].clone();
-            }
-            plan_value[preimage_field]["preRecoveryHeads"] = Value::Array(inventory_heads.clone());
-            plan_value[preimage_field]["items"] = Value::Array(Vec::new());
-            plan_value[preimage_field]["itemCount"] = Value::String("0".to_owned());
-            plan_value[preimage_field]["vectorDigest"] = Value::String(
-                domain_digest_u64(
-                    "cortexkit-chaos-aimock-pre-recovery-inventory-vector/v1",
-                    &Value::Array(Vec::new()),
-                )
-                .unwrap(),
-            );
-            if let Some(directory_role) = directory_role {
-                plan_value[preimage_field]["directoryIdentity"]["directoryRole"] =
-                    Value::String(directory_role.to_owned());
-            }
-            plan_value[root_field] = Value::String(
-                domain_digest_u64(
-                    "cortexkit-chaos-aimock-pre-recovery-inventory-root/v1",
-                    &plan_value[preimage_field],
-                )
-                .unwrap(),
-            );
-        }
+        let inventory_heads = plan_heads[1..].to_vec();
+        bind_empty_pre_recovery_inventories(&mut plan_value, &inventory_heads);
         let plan = RecoveryPlan::parse(&canonical(&plan_value)).unwrap();
         let mut execution =
             RecoveryExecution::append_plan(plan, &mut fixture.adapter.journals).unwrap();

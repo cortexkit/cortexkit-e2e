@@ -667,7 +667,6 @@ fn positions_with_schema<'a>(entries: &'a [OwnedReplayEntry], schemas: &[&str]) 
 
 fn bind_pre_recovery_inventories(plan: &mut Value, store: &mut TestStore) {
     let heads = [
-        plan["preRecoveryAuthorityHead"].clone(),
         plan["preRecoveryEpisodesHead"].clone(),
         plan["preRecoveryCommandsHead"].clone(),
         plan["preRecoveryAuditHead"].clone(),
@@ -1373,12 +1372,7 @@ fn recovery_plan_inventory_roots_bind_real_replayed_files_and_canonical_heads() 
                 .iter()
                 .map(|head| head["journalId"].as_str().unwrap())
                 .collect::<Vec<_>>(),
-            vec![
-                AUTHORITY_JOURNAL_ID,
-                EPISODE_JOURNAL_ID,
-                COMMAND_JOURNAL_ID,
-                AUDIT_JOURNAL_ID,
-            ]
+            vec![EPISODE_JOURNAL_ID, COMMAND_JOURNAL_ID, AUDIT_JOURNAL_ID]
         );
     }
     assert_eq!(

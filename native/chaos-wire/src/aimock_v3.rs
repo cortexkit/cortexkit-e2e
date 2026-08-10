@@ -2273,7 +2273,7 @@ pub struct PreRecoveryInventoryScopeForParity<'a> {
     pub new_process_activation_digest: &'a str,
     pub volume_generation: &'a str,
     pub volume_enrollment_head_digest: &'a str,
-    pub pre_recovery_heads: &'a [Value; 4],
+    pub pre_recovery_heads: &'a [Value; 3],
 }
 #[derive(Clone, Copy, Debug)]
 pub struct PreRecoveryPhysicalInventoryObservationForParity<'a> {
@@ -2424,15 +2424,10 @@ fn validate_pre_recovery_heads(heads: &Value) -> Result<(), WireError> {
     let heads = heads
         .as_array()
         .ok_or_else(|| error("preRecoveryHeads must be an array"))?;
-    let journals = [
-        AUTHORITY_JOURNAL_ID,
-        EPISODE_JOURNAL_ID,
-        COMMAND_JOURNAL_ID,
-        AUDIT_JOURNAL_ID,
-    ];
+    let journals = [EPISODE_JOURNAL_ID, COMMAND_JOURNAL_ID, AUDIT_JOURNAL_ID];
     if heads.len() != journals.len() {
         return Err(error(
-            "preRecoveryHeads must contain the exact four-journal vector",
+            "preRecoveryHeads must contain the exact three-journal vector",
         ));
     }
     for (index, (head, journal)) in heads.iter().zip(journals).enumerate() {
@@ -2828,7 +2823,6 @@ fn validate_pre_recovery_plan_inventories(object: &Map<String, Value>) -> Result
         ),
     ];
     let head_fields = [
-        "preRecoveryAuthorityHead",
         "preRecoveryEpisodesHead",
         "preRecoveryCommandsHead",
         "preRecoveryAuditHead",
