@@ -7,16 +7,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::marker::PhantomData;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256 as Sha256Hasher};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::aimock_v3::{
@@ -75,7 +75,7 @@ fn decode(value: &Value, name: &str, maximum: usize) -> Result<Vec<u8>, WireErro
 }
 
 fn digest(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
+    hex::encode(Sha256Hasher::digest(bytes))
 }
 
 fn canonical(value: &Value) -> Vec<u8> {
@@ -122,104 +122,429 @@ struct TrustedBootstrapKey {
     raw_public_key: [u8; 32],
 }
 
-/// The fixed values this lifecycle machine compares every authority record against.
-///
-/// Named for its ROLE rather than its origin: these are the anchors, the narrow read-scope of the
-/// authority layer. They are a PROJECTION of the bootstrap epoch's verified carriage, which is a
-/// separate and much wider type -- holding fields this layer never reads would be surface without
-/// purpose, since every extra field is something a future reader can wrongly believe is checked here.
-///
-/// There is deliberately no constructor from supplied keys, parsed JSON, digests, corpus values,
-/// or transport proofs. The projection from the verified epoch is the only way to obtain one, and
-/// authority flows one way across it: epoch to anchors, never anchors assembled from parts.
-struct VerifiedAuthorityAnchors {
-    inner: Arc<VerifiedAuthorityAnchorValues>,
+trait CanonicalSchemaBinding {
+    const SCHEMA_ID: &'static str;
 }
 
-struct VerifiedAuthorityAnchorValues {
-    pre_lock_session_hello_bytes: Vec<u8>,
-    public_authority_inputs_bytes: Vec<u8>,
-    active_campaign_bytes: Vec<u8>,
-    host_witness_enrollment_bytes: Vec<u8>,
+trait CanonicalEncodingBinding {
+    const ENCODING: &'static str;
+}
+
+struct CanonicalJsonV2;
+struct NormativeManifestMemberEncoding;
+
+impl CanonicalEncodingBinding for CanonicalJsonV2 {
+    const ENCODING: &'static str = "CanonicalJson";
+}
+
+impl CanonicalEncodingBinding for NormativeManifestMemberEncoding {
+    const ENCODING: &'static str = "The encoding fixed by the member's closed manifest arm";
+}
+
+macro_rules! schema_binding {
+    ($name:ident, $schema_id:literal) => {
+        struct $name;
+
+        impl CanonicalSchemaBinding for $name {
+            const SCHEMA_ID: &'static str = $schema_id;
+        }
+    };
+}
+
+schema_binding!(
+    HostPromotionProvisioningAnchorV2,
+    "chaos.host-promotion-provisioning-anchor/v2"
+);
+schema_binding!(
+    PreMarkerAuthorityBundleFrameV2,
+    "chaos.pre-marker-authority-bundle/v2"
+);
+schema_binding!(
+    DeclaredCampaignLifecycleV1OneEntry,
+    "chaos.campaign-lifecycle/v1"
+);
+schema_binding!(
+    AdmittedCampaignLifecycleV1TwoEntries,
+    "chaos.campaign-lifecycle/v1"
+);
+schema_binding!(
+    CampaignManifestMemberV2,
+    "schema and encoding fixed by one of the 15 transmitted manifest arms"
+);
+schema_binding!(
+    BootstrapRosterCarrierV2,
+    "verified bootstrap roster carrier"
+);
+schema_binding!(
+    BootstrapStatusCarrierV2,
+    "verified bootstrap enrollment/status carrier"
+);
+schema_binding!(BootstrapEadFrameV2, "verified bootstrap EAD frame");
+schema_binding!(
+    VolumeEnrollmentHeadV1,
+    "chaos.aimock-volume-enrollment-head/v1"
+);
+schema_binding!(
+    RuntimeProcessObservationV2,
+    "chaos.runtime-process-observation/v2"
+);
+schema_binding!(PreLockSessionHelloV2, "chaos.pre-lock-session-hello/v2");
+schema_binding!(
+    HostBootstrapBranchWitnessV2,
+    "chaos.host-bootstrap-branch-witness/v2"
+);
+
+struct CanonicalBytesV2<Schema, Encoding, VerifiedProjection = ()> {
+    bytes: Vec<u8>,
+    verified_projection: VerifiedProjection,
+    binding: PhantomData<(Schema, Encoding)>,
+}
+
+struct ProvisioningAnchorDescriptorRole;
+
+struct DescriptorObservationV2<Role> {
+    bytes: Vec<u8>,
+    role: PhantomData<Role>,
+}
+
+struct Sha256([u8; 32]);
+
+impl Sha256 {
+    fn into_hex(self) -> String {
+        hex::encode(self.0)
+    }
+}
+
+struct RunnerCarrierRefV2 {
+    carrier_bytes: Vec<u8>,
     campaign_id: String,
+    connection_challenge: [u8; 32],
+}
+
+struct PreMarkerAuthorityBundleV2 {
+    active_marker_digest: Sha256,
+}
+
+struct VerifiedFence {
+    authority_bytes: Vec<u8>,
+}
+
+struct AdmissionRecordRefV2 {
+    record_bytes: Vec<u8>,
+}
+
+struct VerifiedBoundedVector<T, const MIN: usize, const MAX: usize> {
+    values: Vec<T>,
+}
+
+struct ManifestAuthorityScope {
     scenario_id: String,
     universe: u64,
-    active_marker_digest: String,
-    admission_head_digest: String,
+}
+
+struct ManifestMemberAuthorityProjection(Option<ManifestAuthorityScope>);
+
+enum RosterCarrierAuthorityProjection {
+    HostWitnessEnrollment,
+    Other,
+}
+
+struct StatusCarrierAuthorityProjection {
+    active_trusted_key: Option<TrustedBootstrapKey>,
+}
+
+struct CampaignLifecycleAuthorityProjection {
+    admission_head_digest: Sha256,
+}
+
+struct VolumeHeadAuthorityProjection {
     pvc_uid: String,
     volume_handle: String,
     volume_generation: u64,
-    volume_enrollment_head_digest: String,
-    signed_volume_head_envelope_bytes: Vec<u8>,
-    connection_challenge: [u8; 32],
-    trusted_keys: Vec<TrustedBootstrapKey>,
 }
 
-impl VerifiedAuthorityAnchors {
-    fn pre_lock_session_hello_bytes(&self) -> &[u8] {
-        &self.inner.pre_lock_session_hello_bytes
+/// The complete private output shape minted only after bootstrap-v2 verification succeeds.
+///
+/// It deliberately has no constructor or `Clone` implementation. The verifier slice that eventually
+/// mints this type must establish every schema, cardinality, signature, and cross-join before using a
+/// struct literal. This slice defines only the post-verification shape and its one-way projection.
+struct VerifiedBootstrapEpoch {
+    local_provisioning_anchor: CanonicalBytesV2<HostPromotionProvisioningAnchorV2, CanonicalJsonV2>,
+    local_provisioning_anchor_descriptor: DescriptorObservationV2<ProvisioningAnchorDescriptorRole>,
+    accepted: RunnerCarrierRefV2,
+    pre_marker_bundle_frame: CanonicalBytesV2<PreMarkerAuthorityBundleFrameV2, CanonicalJsonV2>,
+    pre_marker_bundle_frame_sha256: Sha256,
+    pre_marker_bundle: PreMarkerAuthorityBundleV2,
+    verified_fence: VerifiedFence,
+    campaign_declared: AdmissionRecordRefV2,
+    declared_lifecycle: CanonicalBytesV2<DeclaredCampaignLifecycleV1OneEntry, CanonicalJsonV2>,
+    final_epoch_manifest_sha256: Sha256,
+    manifest_members: [CanonicalBytesV2<
+        CampaignManifestMemberV2,
+        NormativeManifestMemberEncoding,
+        ManifestMemberAuthorityProjection,
+    >; 15],
+    manifest_member_digests: [Sha256; 16],
+    roster_carriers: VerifiedBoundedVector<
+        CanonicalBytesV2<
+            BootstrapRosterCarrierV2,
+            CanonicalJsonV2,
+            RosterCarrierAuthorityProjection,
+        >,
+        1,
+        4,
+    >,
+    roster_carrier_digests: VerifiedBoundedVector<Sha256, 1, 4>,
+    status_carriers: VerifiedBoundedVector<
+        CanonicalBytesV2<
+            BootstrapStatusCarrierV2,
+            CanonicalJsonV2,
+            StatusCarrierAuthorityProjection,
+        >,
+        6,
+        12,
+    >,
+    status_carrier_digests: VerifiedBoundedVector<Sha256, 6, 12>,
+    ead_frames: [CanonicalBytesV2<BootstrapEadFrameV2, CanonicalJsonV2>; 12],
+    ead_frame_digests: [Sha256; 12],
+    volume_heads: VerifiedBoundedVector<
+        CanonicalBytesV2<VolumeEnrollmentHeadV1, CanonicalJsonV2, VolumeHeadAuthorityProjection>,
+        1,
+        16,
+    >,
+    volume_head_digests: VerifiedBoundedVector<Sha256, 1, 16>,
+    durable_decision: AdmissionRecordRefV2,
+    campaign_admitted: AdmissionRecordRefV2,
+    campaign_lifecycle: CanonicalBytesV2<
+        AdmittedCampaignLifecycleV1TwoEntries,
+        CanonicalJsonV2,
+        CampaignLifecycleAuthorityProjection,
+    >,
+    runtime_observations: [CanonicalBytesV2<RuntimeProcessObservationV2, CanonicalJsonV2>; 2],
+    hello: CanonicalBytesV2<PreLockSessionHelloV2, CanonicalJsonV2>,
+    branch: CanonicalBytesV2<HostBootstrapBranchWitnessV2, CanonicalJsonV2>,
+}
+
+struct StrictExactJsonV2Attestation;
+struct ActiveCampaignMarkerV1SchemaAttestation;
+
+/// Exact local marker bytes after both `StrictExactJsonV2` and
+/// `chaos.active-campaign-marker/v1` schema verification.
+///
+/// There is no constructor from parsed JSON or bare bytes. The two attestation fields make the
+/// intended minting boundary explicit until the local descriptor-reading verifier lands.
+struct VerifiedLocalActiveCampaignMarker {
+    exact_fixed_bytes: Vec<u8>,
+    strict_exact_json: StrictExactJsonV2Attestation,
+    active_campaign_marker_v1_schema: ActiveCampaignMarkerV1SchemaAttestation,
+}
+
+/// Exact `chaos.aimock-public-authority-inputs/v1` bytes whose bootstrap-v2 source is unresolved.
+///
+/// This is an explicit omission carrier, not an attestation or placeholder. Its projection parameter
+/// must disappear when the dedicated source-verification slice resolves the omission.
+struct UnresolvedV2PublicAuthorityInputsOmission {
+    exact_bytes: Vec<u8>,
+}
+
+mod projected_authority_anchors {
+    use super::*;
+
+    /// The fixed values this lifecycle machine compares every authority record against.
+    ///
+    /// Named for its role rather than its origin: these are the anchors, the narrow read-scope of the
+    /// authority layer. The projection below is their sole constructor. Its three inputs preserve the
+    /// three distinct trust states: verified epoch, independently verified local marker, and the
+    /// explicit unresolved v2 public-input omission. The fields stay private to this submodule so
+    /// sibling code in the authority module cannot bypass the projection with a struct literal.
+    pub(super) struct VerifiedAuthorityAnchors {
+        pre_lock_session_hello_bytes: Vec<u8>,
+        public_authority_inputs_bytes: Vec<u8>,
+        active_campaign_bytes: Vec<u8>,
+        host_witness_enrollment_bytes: Vec<u8>,
+        campaign_id: String,
+        scenario_id: String,
+        universe: u64,
+        active_marker_digest: String,
+        admission_head_digest: String,
+        pvc_uid: String,
+        volume_handle: String,
+        volume_generation: u64,
+        volume_enrollment_head_digest: String,
+        signed_volume_head_envelope_bytes: Vec<u8>,
+        connection_challenge: [u8; 32],
+        trusted_keys: Vec<TrustedBootstrapKey>,
     }
 
-    fn public_authority_inputs_bytes(&self) -> &[u8] {
-        &self.inner.public_authority_inputs_bytes
+    /// Projects each attested source without letting one source stand in for another.
+    ///
+    /// `unresolved_v2_public_authority_inputs_omission` remains conspicuous because bootstrap v2 has
+    /// not assigned authority for those exact bytes. It must not be defaulted or inferred from another
+    /// field.
+    pub(super) fn project_verified_authority_anchors(
+        epoch: VerifiedBootstrapEpoch,
+        verified_local_marker: VerifiedLocalActiveCampaignMarker,
+        unresolved_v2_public_authority_inputs_omission: UnresolvedV2PublicAuthorityInputsOmission,
+    ) -> VerifiedAuthorityAnchors {
+        let VerifiedBootstrapEpoch {
+            local_provisioning_anchor: _local_provisioning_anchor,
+            local_provisioning_anchor_descriptor: _local_provisioning_anchor_descriptor,
+            accepted,
+            pre_marker_bundle_frame: _pre_marker_bundle_frame,
+            pre_marker_bundle_frame_sha256: _pre_marker_bundle_frame_sha256,
+            pre_marker_bundle,
+            verified_fence: _verified_fence,
+            campaign_declared: _campaign_declared,
+            declared_lifecycle: _declared_lifecycle,
+            final_epoch_manifest_sha256: _final_epoch_manifest_sha256,
+            manifest_members,
+            manifest_member_digests: _manifest_member_digests,
+            roster_carriers,
+            roster_carrier_digests: _roster_carrier_digests,
+            status_carriers,
+            status_carrier_digests: _status_carrier_digests,
+            ead_frames: _ead_frames,
+            ead_frame_digests: _ead_frame_digests,
+            volume_heads,
+            volume_head_digests,
+            durable_decision: _durable_decision,
+            campaign_admitted: _campaign_admitted,
+            campaign_lifecycle,
+            runtime_observations: _runtime_observations,
+            hello,
+            branch: _branch,
+        } = epoch;
+
+        let ManifestAuthorityScope {
+            scenario_id,
+            universe,
+        } = manifest_members
+            .into_iter()
+            .find_map(|member| member.verified_projection.0)
+            .expect("a verified manifest vector has one authority scenario scope");
+        let host_witness_enrollment_bytes = roster_carriers
+            .values
+            .into_iter()
+            .find_map(|carrier| match carrier.verified_projection {
+                RosterCarrierAuthorityProjection::HostWitnessEnrollment => Some(carrier.bytes),
+                RosterCarrierAuthorityProjection::Other => None,
+            })
+            .expect("a verified roster vector has one host-witness enrollment");
+        let trusted_keys = status_carriers
+            .values
+            .into_iter()
+            .filter_map(|carrier| carrier.verified_projection.active_trusted_key)
+            .collect();
+        let current_volume_head = volume_heads
+            .values
+            .into_iter()
+            .next_back()
+            .expect("a verified volume-head vector is nonempty");
+        let current_volume_head_digest = volume_head_digests
+            .values
+            .into_iter()
+            .next_back()
+            .expect("a verified volume-head digest vector is nonempty");
+        let VolumeHeadAuthorityProjection {
+            pvc_uid,
+            volume_handle,
+            volume_generation,
+        } = current_volume_head.verified_projection;
+
+        VerifiedAuthorityAnchors {
+            pre_lock_session_hello_bytes: hello.bytes,
+            public_authority_inputs_bytes: unresolved_v2_public_authority_inputs_omission
+                .exact_bytes,
+            active_campaign_bytes: verified_local_marker.exact_fixed_bytes,
+            host_witness_enrollment_bytes,
+            campaign_id: accepted.campaign_id,
+            scenario_id,
+            universe,
+            active_marker_digest: pre_marker_bundle.active_marker_digest.into_hex(),
+            admission_head_digest: campaign_lifecycle
+                .verified_projection
+                .admission_head_digest
+                .into_hex(),
+            pvc_uid,
+            volume_handle,
+            volume_generation,
+            volume_enrollment_head_digest: current_volume_head_digest.into_hex(),
+            signed_volume_head_envelope_bytes: current_volume_head.bytes,
+            connection_challenge: accepted.connection_challenge,
+            trusted_keys,
+        }
     }
 
-    fn active_campaign_bytes(&self) -> &[u8] {
-        &self.inner.active_campaign_bytes
-    }
+    impl VerifiedAuthorityAnchors {
+        pub(super) fn pre_lock_session_hello_bytes(&self) -> &[u8] {
+            &self.pre_lock_session_hello_bytes
+        }
 
-    fn host_witness_enrollment_bytes(&self) -> &[u8] {
-        &self.inner.host_witness_enrollment_bytes
-    }
+        pub(super) fn public_authority_inputs_bytes(&self) -> &[u8] {
+            &self.public_authority_inputs_bytes
+        }
 
-    fn campaign_id(&self) -> &str {
-        &self.inner.campaign_id
-    }
+        pub(super) fn active_campaign_bytes(&self) -> &[u8] {
+            &self.active_campaign_bytes
+        }
 
-    fn scenario_id(&self) -> &str {
-        &self.inner.scenario_id
-    }
+        pub(super) fn host_witness_enrollment_bytes(&self) -> &[u8] {
+            &self.host_witness_enrollment_bytes
+        }
 
-    fn universe(&self) -> u64 {
-        self.inner.universe
-    }
+        pub(super) fn campaign_id(&self) -> &str {
+            &self.campaign_id
+        }
 
-    fn active_marker_digest(&self) -> &str {
-        &self.inner.active_marker_digest
-    }
+        pub(super) fn scenario_id(&self) -> &str {
+            &self.scenario_id
+        }
 
-    fn admission_head_digest(&self) -> &str {
-        &self.inner.admission_head_digest
-    }
+        pub(super) fn universe(&self) -> u64 {
+            self.universe
+        }
 
-    fn pvc_uid(&self) -> &str {
-        &self.inner.pvc_uid
-    }
+        pub(super) fn active_marker_digest(&self) -> &str {
+            &self.active_marker_digest
+        }
 
-    fn volume_handle(&self) -> &str {
-        &self.inner.volume_handle
-    }
+        pub(super) fn admission_head_digest(&self) -> &str {
+            &self.admission_head_digest
+        }
 
-    fn volume_generation(&self) -> u64 {
-        self.inner.volume_generation
-    }
+        pub(super) fn pvc_uid(&self) -> &str {
+            &self.pvc_uid
+        }
 
-    fn volume_enrollment_head_digest(&self) -> &str {
-        &self.inner.volume_enrollment_head_digest
-    }
+        pub(super) fn volume_handle(&self) -> &str {
+            &self.volume_handle
+        }
 
-    fn signed_volume_head_envelope_bytes(&self) -> &[u8] {
-        &self.inner.signed_volume_head_envelope_bytes
-    }
+        pub(super) fn volume_generation(&self) -> u64 {
+            self.volume_generation
+        }
 
-    fn connection_challenge(&self) -> [u8; 32] {
-        self.inner.connection_challenge
-    }
+        pub(super) fn volume_enrollment_head_digest(&self) -> &str {
+            &self.volume_enrollment_head_digest
+        }
 
-    fn trusted_keys(&self) -> &[TrustedBootstrapKey] {
-        &self.inner.trusted_keys
+        pub(super) fn signed_volume_head_envelope_bytes(&self) -> &[u8] {
+            &self.signed_volume_head_envelope_bytes
+        }
+
+        pub(super) fn connection_challenge(&self) -> [u8; 32] {
+            self.connection_challenge
+        }
+
+        pub(super) fn trusted_keys(&self) -> &[TrustedBootstrapKey] {
+            &self.trusted_keys
+        }
     }
 }
+
+use projected_authority_anchors::VerifiedAuthorityAnchors;
+#[cfg(test)]
+use projected_authority_anchors::project_verified_authority_anchors;
 
 #[derive(Clone, Copy)]
 struct RequiredStoreOwner {
@@ -6361,27 +6686,592 @@ mod tests {
         }
     }
 
-    fn test_roots(keys: Vec<TrustedBootstrapKey>) -> VerifiedAuthorityAnchors {
-        VerifiedAuthorityAnchors {
-            inner: Arc::new(VerifiedAuthorityAnchorValues {
-                pre_lock_session_hello_bytes: Vec::new(),
-                public_authority_inputs_bytes: Vec::new(),
-                active_campaign_bytes: Vec::new(),
-                host_witness_enrollment_bytes: Vec::new(),
-                campaign_id: "campaign".to_owned(),
-                scenario_id: "scenario".to_owned(),
-                universe: 1,
-                active_marker_digest: "1".repeat(64),
-                admission_head_digest: "2".repeat(64),
-                pvc_uid: "pvc".to_owned(),
-                volume_handle: "volume".to_owned(),
-                volume_generation: 1,
-                volume_enrollment_head_digest: "3".repeat(64),
-                signed_volume_head_envelope_bytes: Vec::new(),
-                connection_challenge: [0_u8; 32],
-                trusted_keys: keys,
-            }),
+    struct TestAnchorSources {
+        pre_lock_session_hello_bytes: Vec<u8>,
+        unresolved_public_authority_inputs_bytes: Vec<u8>,
+        active_campaign_bytes: Vec<u8>,
+        host_witness_enrollment_bytes: Vec<u8>,
+        campaign_id: String,
+        scenario_id: String,
+        universe: u64,
+        active_marker_digest: String,
+        admission_head_digest: String,
+        pvc_uid: String,
+        volume_handle: String,
+        volume_generation: u64,
+        volume_enrollment_head_digest: String,
+        signed_volume_head_envelope_bytes: Vec<u8>,
+        connection_challenge: [u8; 32],
+        trusted_keys: Vec<TrustedBootstrapKey>,
+    }
+
+    fn test_canonical_bytes<Schema, Encoding, VerifiedProjection>(
+        bytes: Vec<u8>,
+        verified_projection: VerifiedProjection,
+    ) -> CanonicalBytesV2<Schema, Encoding, VerifiedProjection> {
+        CanonicalBytesV2 {
+            bytes,
+            verified_projection,
+            binding: PhantomData,
         }
+    }
+
+    fn test_sha256(value: &str) -> Sha256 {
+        let decoded = hex::decode(value).expect("test SHA-256 is hex");
+        Sha256(decoded.try_into().expect("test SHA-256 has 32 bytes"))
+    }
+
+    fn test_record_ref() -> AdmissionRecordRefV2 {
+        AdmissionRecordRefV2 {
+            record_bytes: Vec::new(),
+        }
+    }
+
+    fn test_epoch(
+        sources: TestAnchorSources,
+    ) -> (
+        VerifiedBootstrapEpoch,
+        VerifiedLocalActiveCampaignMarker,
+        UnresolvedV2PublicAuthorityInputsOmission,
+    ) {
+        let TestAnchorSources {
+            pre_lock_session_hello_bytes,
+            unresolved_public_authority_inputs_bytes,
+            active_campaign_bytes,
+            host_witness_enrollment_bytes,
+            campaign_id,
+            scenario_id,
+            universe,
+            active_marker_digest,
+            admission_head_digest,
+            pvc_uid,
+            volume_handle,
+            volume_generation,
+            volume_enrollment_head_digest,
+            signed_volume_head_envelope_bytes,
+            connection_challenge,
+            trusted_keys,
+        } = sources;
+
+        let mut manifest_scope = Some(ManifestAuthorityScope {
+            scenario_id,
+            universe,
+        });
+        let manifest_members = std::array::from_fn(|index| {
+            test_canonical_bytes(
+                Vec::new(),
+                ManifestMemberAuthorityProjection(if index == 0 {
+                    manifest_scope.take()
+                } else {
+                    None
+                }),
+            )
+        });
+        let roster_carriers = VerifiedBoundedVector {
+            values: vec![test_canonical_bytes(
+                host_witness_enrollment_bytes,
+                RosterCarrierAuthorityProjection::HostWitnessEnrollment,
+            )],
+        };
+        let mut status_values: Vec<_> = trusted_keys
+            .into_iter()
+            .map(|key| {
+                test_canonical_bytes(
+                    Vec::new(),
+                    StatusCarrierAuthorityProjection {
+                        active_trusted_key: Some(key),
+                    },
+                )
+            })
+            .collect();
+        while status_values.len() < 6 {
+            status_values.push(test_canonical_bytes(
+                Vec::new(),
+                StatusCarrierAuthorityProjection {
+                    active_trusted_key: None,
+                },
+            ));
+        }
+        let status_carriers = VerifiedBoundedVector {
+            values: status_values,
+        };
+        let volume_heads = VerifiedBoundedVector {
+            values: vec![test_canonical_bytes(
+                signed_volume_head_envelope_bytes,
+                VolumeHeadAuthorityProjection {
+                    pvc_uid,
+                    volume_handle,
+                    volume_generation,
+                },
+            )],
+        };
+        let volume_head_digests = VerifiedBoundedVector {
+            values: vec![test_sha256(&volume_enrollment_head_digest)],
+        };
+
+        let epoch = VerifiedBootstrapEpoch {
+            local_provisioning_anchor: test_canonical_bytes(Vec::new(), ()),
+            local_provisioning_anchor_descriptor: DescriptorObservationV2 {
+                bytes: Vec::new(),
+                role: PhantomData,
+            },
+            accepted: RunnerCarrierRefV2 {
+                carrier_bytes: Vec::new(),
+                campaign_id,
+                connection_challenge,
+            },
+            pre_marker_bundle_frame: test_canonical_bytes(Vec::new(), ()),
+            pre_marker_bundle_frame_sha256: Sha256([0; 32]),
+            pre_marker_bundle: PreMarkerAuthorityBundleV2 {
+                active_marker_digest: test_sha256(&active_marker_digest),
+            },
+            verified_fence: VerifiedFence {
+                authority_bytes: Vec::new(),
+            },
+            campaign_declared: test_record_ref(),
+            declared_lifecycle: test_canonical_bytes(Vec::new(), ()),
+            final_epoch_manifest_sha256: Sha256([0; 32]),
+            manifest_members,
+            manifest_member_digests: std::array::from_fn(|_| Sha256([0; 32])),
+            roster_carriers,
+            roster_carrier_digests: VerifiedBoundedVector {
+                values: vec![Sha256([0; 32])],
+            },
+            status_carriers,
+            status_carrier_digests: VerifiedBoundedVector {
+                values: (0..6).map(|_| Sha256([0; 32])).collect(),
+            },
+            ead_frames: std::array::from_fn(|_| test_canonical_bytes(Vec::new(), ())),
+            ead_frame_digests: std::array::from_fn(|_| Sha256([0; 32])),
+            volume_heads,
+            volume_head_digests,
+            durable_decision: test_record_ref(),
+            campaign_admitted: test_record_ref(),
+            campaign_lifecycle: test_canonical_bytes(
+                Vec::new(),
+                CampaignLifecycleAuthorityProjection {
+                    admission_head_digest: test_sha256(&admission_head_digest),
+                },
+            ),
+            runtime_observations: std::array::from_fn(|_| test_canonical_bytes(Vec::new(), ())),
+            hello: test_canonical_bytes(pre_lock_session_hello_bytes, ()),
+            branch: test_canonical_bytes(Vec::new(), ()),
+        };
+        let marker = VerifiedLocalActiveCampaignMarker {
+            exact_fixed_bytes: active_campaign_bytes,
+            strict_exact_json: StrictExactJsonV2Attestation,
+            active_campaign_marker_v1_schema: ActiveCampaignMarkerV1SchemaAttestation,
+        };
+        let unresolved = UnresolvedV2PublicAuthorityInputsOmission {
+            exact_bytes: unresolved_public_authority_inputs_bytes,
+        };
+        (epoch, marker, unresolved)
+    }
+
+    fn test_roots_from_sources(sources: TestAnchorSources) -> VerifiedAuthorityAnchors {
+        let (epoch, marker, unresolved) = test_epoch(sources);
+        project_verified_authority_anchors(epoch, marker, unresolved)
+    }
+
+    fn default_test_anchor_sources(keys: Vec<TrustedBootstrapKey>) -> TestAnchorSources {
+        TestAnchorSources {
+            pre_lock_session_hello_bytes: Vec::new(),
+            unresolved_public_authority_inputs_bytes: Vec::new(),
+            active_campaign_bytes: Vec::new(),
+            host_witness_enrollment_bytes: Vec::new(),
+            campaign_id: "campaign".to_owned(),
+            scenario_id: "scenario".to_owned(),
+            universe: 1,
+            active_marker_digest: "1".repeat(64),
+            admission_head_digest: "2".repeat(64),
+            pvc_uid: "pvc".to_owned(),
+            volume_handle: "volume".to_owned(),
+            volume_generation: 1,
+            volume_enrollment_head_digest: "3".repeat(64),
+            signed_volume_head_envelope_bytes: Vec::new(),
+            connection_challenge: [0_u8; 32],
+            trusted_keys: keys,
+        }
+    }
+
+    fn test_roots(keys: Vec<TrustedBootstrapKey>) -> VerifiedAuthorityAnchors {
+        test_roots_from_sources(default_test_anchor_sources(keys))
+    }
+
+    const VERIFIED_BOOTSTRAP_EPOCH_FIELD_INVENTORY: [&str; 26] = [
+        "local_provisioning_anchor",
+        "local_provisioning_anchor_descriptor",
+        "accepted",
+        "pre_marker_bundle_frame",
+        "pre_marker_bundle_frame_sha256",
+        "pre_marker_bundle",
+        "verified_fence",
+        "campaign_declared",
+        "declared_lifecycle",
+        "final_epoch_manifest_sha256",
+        "manifest_members",
+        "manifest_member_digests",
+        "roster_carriers",
+        "roster_carrier_digests",
+        "status_carriers",
+        "status_carrier_digests",
+        "ead_frames",
+        "ead_frame_digests",
+        "volume_heads",
+        "volume_head_digests",
+        "durable_decision",
+        "campaign_admitted",
+        "campaign_lifecycle",
+        "runtime_observations",
+        "hello",
+        "branch",
+    ];
+
+    const AUTHORITY_ANCHOR_SOURCE_TRACE: [(&str, &str); 16] = [
+        ("pre_lock_session_hello_bytes", "epoch.hello"),
+        (
+            "public_authority_inputs_bytes",
+            "unresolved v2 omission passed as the explicitly named third projection input",
+        ),
+        (
+            "active_campaign_bytes",
+            "verified local read of /var/lib/cortexkit-chaos/active-campaign.json",
+        ),
+        ("host_witness_enrollment_bytes", "epoch.roster_carriers"),
+        ("campaign_id", "epoch.accepted"),
+        ("scenario_id", "epoch.manifest_members"),
+        ("universe", "epoch.manifest_members"),
+        ("active_marker_digest", "epoch.pre_marker_bundle"),
+        ("admission_head_digest", "epoch.campaign_lifecycle"),
+        ("pvc_uid", "epoch.volume_heads"),
+        ("volume_handle", "epoch.volume_heads"),
+        ("volume_generation", "epoch.volume_heads"),
+        ("volume_enrollment_head_digest", "epoch.volume_head_digests"),
+        ("signed_volume_head_envelope_bytes", "epoch.volume_heads"),
+        ("connection_challenge", "epoch.accepted"),
+        ("trusted_keys", "epoch.status_carriers"),
+    ];
+
+    const EPOCH_FIELDS_DELIBERATELY_UNPROJECTED: [(&str, &str); 17] = [
+        (
+            "local_provisioning_anchor",
+            "retained for the later host-bootstrap compiler; the authority lifecycle does not read it",
+        ),
+        (
+            "local_provisioning_anchor_descriptor",
+            "descriptor provenance is retained for later host-bootstrap use",
+        ),
+        (
+            "pre_marker_bundle_frame",
+            "the authority layer needs the verified bundle projection, not its transport frame",
+        ),
+        (
+            "pre_marker_bundle_frame_sha256",
+            "the digest binds epoch transport and is not a lifecycle comparison anchor",
+        ),
+        (
+            "verified_fence",
+            "fence verification precedes projection and the lifecycle consumes no fence carrier",
+        ),
+        (
+            "campaign_declared",
+            "the final verified lifecycle supplies the authority admission-head anchor",
+        ),
+        (
+            "declared_lifecycle",
+            "the one-entry lifecycle is retained as bootstrap evidence, not an authority anchor",
+        ),
+        (
+            "final_epoch_manifest_sha256",
+            "the final transport digest is retained outside the authority read-scope",
+        ),
+        (
+            "manifest_member_digests",
+            "manifest bytes already carry the verified scenario scope used by the authority projection",
+        ),
+        (
+            "roster_carrier_digests",
+            "the projection consumes the verified host-witness carrier bytes, not a digest alias",
+        ),
+        (
+            "status_carrier_digests",
+            "the projection consumes keys from verified status carriers, not digest aliases",
+        ),
+        (
+            "ead_frames",
+            "EAD frames establish the epoch but are not direct lifecycle comparison anchors",
+        ),
+        (
+            "ead_frame_digests",
+            "EAD vector bindings establish the epoch and stay outside the authority read-scope",
+        ),
+        (
+            "durable_decision",
+            "the campaign lifecycle already carries the verified admission-head value used here",
+        ),
+        (
+            "campaign_admitted",
+            "the admitted record establishes the final lifecycle before this projection",
+        ),
+        (
+            "runtime_observations",
+            "runtime observations establish bootstrap acceptance but are not authority anchors",
+        ),
+        (
+            "branch",
+            "branch evidence selects the verified epoch and is not reread by the lifecycle",
+        ),
+    ];
+
+    const ANCHORS_SOURCED_ELSEWHERE_BY_DESIGN: [(&str, &str); 1] = [(
+        "active_campaign_bytes",
+        "the sidecar independently opens and verifies its fixed local marker so the runner cannot choose the sidecar's campaign identity",
+    )];
+
+    const ANCHORS_WITH_UNRESOLVED_V2_SOURCE: [(&str, &str); 1] = [(
+        "public_authority_inputs_bytes",
+        "bootstrap v2 omitted an attested source; the explicit third projection input remains until its gated slice resolves one",
+    )];
+
+    #[test]
+    fn verified_bootstrap_epoch_has_the_normative_twenty_six_fields() {
+        assert_eq!(
+            VERIFIED_BOOTSTRAP_EPOCH_FIELD_INVENTORY,
+            [
+                "local_provisioning_anchor",
+                "local_provisioning_anchor_descriptor",
+                "accepted",
+                "pre_marker_bundle_frame",
+                "pre_marker_bundle_frame_sha256",
+                "pre_marker_bundle",
+                "verified_fence",
+                "campaign_declared",
+                "declared_lifecycle",
+                "final_epoch_manifest_sha256",
+                "manifest_members",
+                "manifest_member_digests",
+                "roster_carriers",
+                "roster_carrier_digests",
+                "status_carriers",
+                "status_carrier_digests",
+                "ead_frames",
+                "ead_frame_digests",
+                "volume_heads",
+                "volume_head_digests",
+                "durable_decision",
+                "campaign_admitted",
+                "campaign_lifecycle",
+                "runtime_observations",
+                "hello",
+                "branch",
+            ]
+        );
+    }
+
+    #[test]
+    fn epoch_shape_binds_normative_schemas_encodings_and_cardinalities() {
+        fn assert_canonical_binding<Schema, Encoding, Projection>(
+            _value: &CanonicalBytesV2<Schema, Encoding, Projection>,
+            schema_id: &str,
+            encoding: &str,
+        ) where
+            Schema: CanonicalSchemaBinding,
+            Encoding: CanonicalEncodingBinding,
+        {
+            assert_eq!(Schema::SCHEMA_ID, schema_id);
+            assert_eq!(Encoding::ENCODING, encoding);
+        }
+
+        let (epoch, _marker, _unresolved) = test_epoch(default_test_anchor_sources(Vec::new()));
+        assert_canonical_binding(
+            &epoch.local_provisioning_anchor,
+            "chaos.host-promotion-provisioning-anchor/v2",
+            "CanonicalJson",
+        );
+        assert_canonical_binding(
+            &epoch.pre_marker_bundle_frame,
+            "chaos.pre-marker-authority-bundle/v2",
+            "CanonicalJson",
+        );
+        assert_canonical_binding(
+            &epoch.declared_lifecycle,
+            "chaos.campaign-lifecycle/v1",
+            "CanonicalJson",
+        );
+        assert_canonical_binding(
+            &epoch.campaign_lifecycle,
+            "chaos.campaign-lifecycle/v1",
+            "CanonicalJson",
+        );
+        fn requires_provisioning_anchor_descriptor(
+            _descriptor: &DescriptorObservationV2<ProvisioningAnchorDescriptorRole>,
+        ) {
+        }
+        requires_provisioning_anchor_descriptor(&epoch.local_provisioning_anchor_descriptor);
+        assert_eq!(epoch.manifest_members.len(), 15);
+        assert_eq!(epoch.manifest_member_digests.len(), 16);
+        assert!((1..=4).contains(&epoch.roster_carriers.values.len()));
+        assert!((1..=4).contains(&epoch.roster_carrier_digests.values.len()));
+        assert!((6..=12).contains(&epoch.status_carriers.values.len()));
+        assert!((6..=12).contains(&epoch.status_carrier_digests.values.len()));
+        assert_eq!(epoch.ead_frames.len(), 12);
+        assert_eq!(epoch.ead_frame_digests.len(), 12);
+        assert!((1..=16).contains(&epoch.volume_heads.values.len()));
+        assert!((1..=16).contains(&epoch.volume_head_digests.values.len()));
+        assert_eq!(epoch.runtime_observations.len(), 2);
+    }
+
+    #[test]
+    fn authority_projection_traces_every_anchor_to_its_named_source_field() {
+        assert_eq!(
+            AUTHORITY_ANCHOR_SOURCE_TRACE,
+            [
+                ("pre_lock_session_hello_bytes", "epoch.hello"),
+                (
+                    "public_authority_inputs_bytes",
+                    "unresolved v2 omission passed as the explicitly named third projection input",
+                ),
+                (
+                    "active_campaign_bytes",
+                    "verified local read of /var/lib/cortexkit-chaos/active-campaign.json",
+                ),
+                ("host_witness_enrollment_bytes", "epoch.roster_carriers",),
+                ("campaign_id", "epoch.accepted"),
+                ("scenario_id", "epoch.manifest_members"),
+                ("universe", "epoch.manifest_members"),
+                ("active_marker_digest", "epoch.pre_marker_bundle"),
+                ("admission_head_digest", "epoch.campaign_lifecycle"),
+                ("pvc_uid", "epoch.volume_heads"),
+                ("volume_handle", "epoch.volume_heads"),
+                ("volume_generation", "epoch.volume_heads"),
+                ("volume_enrollment_head_digest", "epoch.volume_head_digests",),
+                ("signed_volume_head_envelope_bytes", "epoch.volume_heads",),
+                ("connection_challenge", "epoch.accepted"),
+                ("trusted_keys", "epoch.status_carriers"),
+            ]
+        );
+        assert_eq!(
+            AUTHORITY_ANCHOR_SOURCE_TRACE
+                .iter()
+                .filter(|(_, source)| source.starts_with("epoch."))
+                .count(),
+            14
+        );
+    }
+
+    #[test]
+    fn authority_projection_derives_each_anchor_from_its_named_attested_source() {
+        let runner = trusted_key("runner", "runner-source-key", &test_signing_key(21));
+        let host = trusted_key("host-witness", "host-source-key", &test_signing_key(22));
+        let mut sources = default_test_anchor_sources(vec![runner, host]);
+        sources.pre_lock_session_hello_bytes = b"epoch hello bytes".to_vec();
+        sources.unresolved_public_authority_inputs_bytes =
+            b"explicit unresolved public inputs".to_vec();
+        sources.active_campaign_bytes = b"independently read marker bytes".to_vec();
+        sources.host_witness_enrollment_bytes = b"epoch host enrollment bytes".to_vec();
+        sources.campaign_id = "campaign-from-accepted".to_owned();
+        sources.scenario_id = "scenario-from-manifest-members".to_owned();
+        sources.universe = 73;
+        sources.active_marker_digest = "4".repeat(64);
+        sources.admission_head_digest = "5".repeat(64);
+        sources.pvc_uid = "pvc-from-volume-head".to_owned();
+        sources.volume_handle = "handle-from-volume-head".to_owned();
+        sources.volume_generation = 91;
+        sources.volume_enrollment_head_digest = "6".repeat(64);
+        sources.signed_volume_head_envelope_bytes = b"current signed volume head".to_vec();
+        sources.connection_challenge = [0x7a; 32];
+
+        let roots = test_roots_from_sources(sources);
+        assert_eq!(
+            roots.pre_lock_session_hello_bytes(),
+            b"epoch hello bytes",
+            "pre_lock_session_hello_bytes must derive from epoch.hello"
+        );
+        assert_eq!(
+            roots.public_authority_inputs_bytes(),
+            b"explicit unresolved public inputs",
+            "public_authority_inputs_bytes must preserve the explicit unresolved third input"
+        );
+        assert_eq!(
+            roots.active_campaign_bytes(),
+            b"independently read marker bytes",
+            "active_campaign_bytes must derive from the verified local marker read"
+        );
+        assert_eq!(
+            roots.host_witness_enrollment_bytes(),
+            b"epoch host enrollment bytes",
+            "host_witness_enrollment_bytes must derive from epoch.roster_carriers"
+        );
+        assert_eq!(roots.campaign_id(), "campaign-from-accepted");
+        assert_eq!(roots.scenario_id(), "scenario-from-manifest-members");
+        assert_eq!(roots.universe(), 73);
+        assert_eq!(roots.active_marker_digest(), "4".repeat(64));
+        assert_eq!(roots.admission_head_digest(), "5".repeat(64));
+        assert_eq!(roots.pvc_uid(), "pvc-from-volume-head");
+        assert_eq!(roots.volume_handle(), "handle-from-volume-head");
+        assert_eq!(roots.volume_generation(), 91);
+        assert_eq!(roots.volume_enrollment_head_digest(), "6".repeat(64));
+        assert_eq!(
+            roots.signed_volume_head_envelope_bytes(),
+            b"current signed volume head"
+        );
+        assert_eq!(roots.connection_challenge(), [0x7a; 32]);
+        assert_eq!(roots.trusted_keys().len(), 2);
+        assert_eq!(roots.trusted_keys()[0].key_id, "runner-source-key");
+        assert_eq!(roots.trusted_keys()[1].key_id, "host-source-key");
+    }
+
+    #[test]
+    fn reverse_sweep_keeps_unprojected_epoch_fields_separate_from_external_sources() {
+        assert_eq!(
+            EPOCH_FIELDS_DELIBERATELY_UNPROJECTED
+                .iter()
+                .map(|(field, _)| *field)
+                .collect::<Vec<_>>(),
+            vec![
+                "local_provisioning_anchor",
+                "local_provisioning_anchor_descriptor",
+                "pre_marker_bundle_frame",
+                "pre_marker_bundle_frame_sha256",
+                "verified_fence",
+                "campaign_declared",
+                "declared_lifecycle",
+                "final_epoch_manifest_sha256",
+                "manifest_member_digests",
+                "roster_carrier_digests",
+                "status_carrier_digests",
+                "ead_frames",
+                "ead_frame_digests",
+                "durable_decision",
+                "campaign_admitted",
+                "runtime_observations",
+                "branch",
+            ]
+        );
+        assert!(
+            EPOCH_FIELDS_DELIBERATELY_UNPROJECTED
+                .iter()
+                .all(|(_, reason)| !reason.is_empty())
+        );
+        assert_eq!(
+            ANCHORS_SOURCED_ELSEWHERE_BY_DESIGN,
+            [(
+                "active_campaign_bytes",
+                "the sidecar independently opens and verifies its fixed local marker so the runner cannot choose the sidecar's campaign identity",
+            )]
+        );
+        assert_eq!(
+            ANCHORS_WITH_UNRESOLVED_V2_SOURCE,
+            [(
+                "public_authority_inputs_bytes",
+                "bootstrap v2 omitted an attested source; the explicit third projection input remains until its gated slice resolves one",
+            )]
+        );
+        assert!(
+            EPOCH_FIELDS_DELIBERATELY_UNPROJECTED
+                .iter()
+                .all(|(field, _)| *field != "active_campaign_bytes")
+        );
     }
 
     fn public_key_record(key: &TrustedBootstrapKey) -> Value {
@@ -6554,26 +7444,24 @@ mod tests {
         public_inputs["publicKeyRecords"] =
             Value::Array(vec![public_key_record(&host), public_key_record(&runner)]);
 
-        let roots = VerifiedAuthorityAnchors {
-            inner: Arc::new(VerifiedAuthorityAnchorValues {
-                pre_lock_session_hello_bytes: canonical(&hello),
-                public_authority_inputs_bytes: canonical(&public_inputs),
-                active_campaign_bytes,
-                host_witness_enrollment_bytes: host_enrollment_bytes,
-                campaign_id: "campaign".to_owned(),
-                scenario_id: "scenario".to_owned(),
-                universe: 1,
-                active_marker_digest: "1".repeat(64),
-                admission_head_digest: admission.clone(),
-                pvc_uid: "pvc".to_owned(),
-                volume_handle: "volume".to_owned(),
-                volume_generation: 1,
-                volume_enrollment_head_digest: initial_volume.clone(),
-                signed_volume_head_envelope_bytes: Vec::new(),
-                connection_challenge: [0_u8; 32],
-                trusted_keys: vec![host.clone(), runner.clone()],
-            }),
-        };
+        let roots = test_roots_from_sources(TestAnchorSources {
+            pre_lock_session_hello_bytes: canonical(&hello),
+            unresolved_public_authority_inputs_bytes: canonical(&public_inputs),
+            active_campaign_bytes,
+            host_witness_enrollment_bytes: host_enrollment_bytes,
+            campaign_id: "campaign".to_owned(),
+            scenario_id: "scenario".to_owned(),
+            universe: 1,
+            active_marker_digest: "1".repeat(64),
+            admission_head_digest: admission.clone(),
+            pvc_uid: "pvc".to_owned(),
+            volume_handle: "volume".to_owned(),
+            volume_generation: 1,
+            volume_enrollment_head_digest: initial_volume.clone(),
+            signed_volume_head_envelope_bytes: Vec::new(),
+            connection_challenge: [0_u8; 32],
+            trusted_keys: vec![host.clone(), runner.clone()],
+        });
         let hardening = InheritedFdProcessHardeningProof {
             sidecar_process: sidecar_process.clone(),
             held_receiver_lock_evidence: no_prior["heldLockProof"].clone(),
@@ -10483,7 +11371,7 @@ mod tests {
         for ((frame, written), receipt) in
             snapshot.frames().iter().zip(payloads).zip(appended.iter())
         {
-            let independently_computed = hex::encode(Sha256::digest(written));
+            let independently_computed = hex::encode(Sha256Hasher::digest(written));
             assert_eq!(frame.payload(), written);
             assert_eq!(frame.receipt().payload_sha256(), independently_computed);
             assert_eq!(frame.receipt(), receipt);
