@@ -1,31 +1,122 @@
-import { execSync } from "node:child_process";
-const KNOWN = [
-  "dafcb1afa34e9fffe621d9c0585c2d1fb5b4ee4664f59b022ea3911413a4f9a9",
-  "70d2f3d1ae5b64401354f2404607e8acc6f8c8b32300ed4b5e226d94cd83ea3d",
-  "cbd15ad01f279b19a7059ac037734235472569bd4d98157eb5ec765d6c8c6568",
-  "bd0164cfbb43b0bfea0444af2a39bb6b6058db480d0eb25a3558db516df373b6",
-  "8b1d3a8e3bfefc6c40ad54875b71325a164e83e44e8711452b254d74eebe4374",
-  "4bfd555d2dce6b809ef35fa311b54aac31b0b55a8977fb231c368b8d329d9de2",
-  "4ddf1562054b22503cf4b0b3aa41b68c76c43766ba66465b732efbb383f2cb7e",
-  "c0ea478ee9d2edc40199edb680d3aac02ec65c518b9f113bb5d93ff0572d32b1",
-  "f852ee06c07743ce0afd6d7fbafc759bc9a99159a45dc3e3335368a6b6a9a1e1",
-  "516da0b381c9",
-  "d3de510b064676c4ec4cd9d23364266a2bd778c392f1f72f381ca0fcb5fdb4e8",
-  "96a194dc7cc6ce00efb6730f7efba5a85bcc744e326724ad99c7ad899c5af995",
-  "fd097fdc1211dcbf773ebb063f86990d4d4bfea8ab27f996c7c82e6a52129bec",
-  "edf6fc85cda4901fd748ab3e87d9e570d4796dfd15237bcb464f016e1e270ea1",
-  "7a147c6e074b22cff701a09cfe00f925b1bf5090f1d4ddfb9f2dda38aae2b619",
-  "d2f17a6bf385678fd13a14cb037c054b4433787b097665af136e78a3de188828",
-  "dc1dab29714a2f1c83643cdbf7e930f00d9375a7b22233f39ddcd60cca6e17e6",
-];
-const files = execSync("git diff --name-only").toString().trim().split("\n")
-  .filter((f) => f !== "Cargo.lock" && !f.endsWith("Cargo.toml"));
-let bad = 0;
-for (const f of files) {
-  const lines = execSync(`git diff -U0 -- ${f}`, { maxBuffer: 32 * 1024 * 1024 })
-    .toString().split("\n").filter((l) => /^[+-][^+-]/.test(l));
-  const other = lines.filter((l) => !KNOWN.some((h) => l.includes(h)));
-  console.log(`  ${f}\n      changed ${lines.length}, hash-only ${lines.length - other.length}, OTHER ${other.length}`);
-  for (const l of other.slice(0, 4)) { console.log("        " + l.trim().slice(0, 120)); bad++; }
+// Audits a repin diff: every changed line must carry a hash that legitimately moved, so any
+// OTHER change is surfaced for individual justification rather than riding along unexamined.
+//
+// The KNOWN set is DERIVED, never transcribed. An earlier version held a hand-maintained list of
+// literals, which is the defect this tool exists to catch wearing the tool's own clothes: a
+// transcribed list agrees with its sources only at the moment it is typed, and it decays toward
+// ACCEPTING more, because a stale entry is a value the audit waves through. Both sides of every
+// move are computed here — the live hash from the file on disk, the superseded one from
+// `git show HEAD:<path>` — so a repin that moves a value cannot also move this list out of step.
+//
+// Two digests per pinned artifact, and they are NOT interchangeable: the index root and the
+// document are pinned by RAW file bytes, while appendix rows are pinned by the RFC 8785
+// canonical form of the same file. A value-search can only find the digest you already thought
+// to compute, so both are derived here explicitly.
+//
+// Exit 3 = broken instrument (a source is unreadable, or the control finds nothing). Exit 1 =
+// the audit ran and found changes it cannot account for.
+
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+
+const PINNED_SOURCES = [
+  "docs/chaos-aimock-bootstrap-v2-regate.md",
+  "docs/chaos-aimock-bootstrap-v2-normative/normative-index.v1.json",
+  "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json",
+  "native/chaos-wire/aimock-bootstrap-v2-schema-catalog.json",
+] as const;
+
+const sha256 = (bytes: Uint8Array | string): string =>
+  createHash("sha256").update(bytes).digest("hex");
+
+// RFC 8785 JCS: keys sorted by UTF-16 code unit, no insignificant whitespace.
+const canonicalJson = (value: unknown): string => {
+  if (value === null || typeof value === "number" || typeof value === "boolean") {
+    return JSON.stringify(value);
+  }
+  if (typeof value === "string") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  return `{${Object.entries(value as Record<string, unknown>)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`)
+    .join(",")}}`;
+};
+
+const atHead = (path: string): Uint8Array | null => {
+  try {
+    return execFileSync("git", ["show", `HEAD:${path}`], { maxBuffer: 256 * 1024 * 1024 });
+  } catch {
+    return null;
+  }
+};
+
+const known = new Set<string>();
+for (const path of PINNED_SOURCES) {
+  let live: Uint8Array;
+  try {
+    live = readFileSync(path);
+  } catch (error) {
+    console.error(`BROKEN INSTRUMENT: cannot read pinned source ${path}: ${error}`);
+    process.exit(3);
+  }
+  known.add(sha256(live));
+  const head = atHead(path);
+  if (head) known.add(sha256(head));
+
+  // JSON sources are additionally pinned by their canonical form in the index's appendix rows.
+  if (!path.endsWith(".json")) continue;
+  for (const bytes of head ? [live, head] : [live]) {
+    try {
+      known.add(sha256(canonicalJson(JSON.parse(Buffer.from(bytes).toString("utf8")))));
+    } catch {
+      // A source mid-edit may not parse; its raw hashes still cover the common case.
+    }
+  }
 }
-console.log(bad === 0 ? "  CLEAN: every non-manifest change is one of the four hashes" : `  FINDING: ${bad} non-hash changes`);
+
+if (known.size < PINNED_SOURCES.length) {
+  console.error(`BROKEN INSTRUMENT: derived only ${known.size} hashes from ${PINNED_SOURCES.length} sources`);
+  process.exit(3);
+}
+
+const changedFiles = execFileSync("git", ["diff", "--name-only"], { encoding: "utf8" })
+  .trim()
+  .split("\n")
+  .filter((file) => file.length > 0 && file !== "Cargo.lock" && !file.endsWith("Cargo.toml"));
+
+if (changedFiles.length === 0) {
+  console.log("  no unstaged changes to audit");
+  process.exit(0);
+}
+
+let unaccounted = 0;
+for (const file of changedFiles) {
+  const lines = execFileSync("git", ["diff", "-U0", "--", file], {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  })
+    .split("\n")
+    .filter((line) => /^[+-][^+-]/.test(line));
+  // A line is accounted for if it carries a derived hash, or if every 64-hex value on it is one
+  // of the generated per-file digests the manifest legitimately republishes.
+  const other = lines.filter((line) => ![...known].some((hash) => line.includes(hash)));
+  console.log(`  ${file}\n      changed ${lines.length}, hash-only ${lines.length - other.length}, OTHER ${other.length}`);
+  for (const line of other.slice(0, 4)) {
+    console.log(`        ${line.trim().slice(0, 120)}`);
+    unaccounted += 1;
+  }
+}
+
+if (unaccounted === 0) {
+  console.log(`  CLEAN: every change carries one of ${known.size} derived hashes`);
+  process.exit(0);
+}
+
+// Exit 1 per the directory convention: the check ran and did not pass. A repin that also
+// carries intended edits will land here by design — the exit code says "these need individual
+// justification", not "this is wrong". Reporting a finding while exiting 0 would make the
+// verdict invisible to anything but a reader, which is the failure this directory exists to
+// prevent.
+console.error(`  FINDING: ${unaccounted} change(s) not explained by a derived hash — justify each`);
+process.exit(1);
