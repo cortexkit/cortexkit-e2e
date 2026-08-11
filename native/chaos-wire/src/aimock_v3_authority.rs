@@ -9,6 +9,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::marker::PhantomData;
 use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -27,8 +28,9 @@ use sha2::{Digest, Sha256 as Sha256Hasher};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::aimock_bootstrap_v2::{
-    BootstrapV2ArtifactResultForParity, BootstrapV2ParityErrorCode,
-    parse_bootstrap_v2_artifact_for_parity,
+    BootstrapV2ArtifactResultForParity, BootstrapV2CanonicalizationResultForParity,
+    BootstrapV2ParityErrorCode, BootstrapV2SourceFormatForParity,
+    canonicalize_bootstrap_v2_for_parity, parse_bootstrap_v2_artifact_for_parity,
 };
 use crate::aimock_v3::{
     AUDIT_JOURNAL_ID, AUTHORITY_JOURNAL_ID, COMMAND_JOURNAL_ID, DescriptorReplaySnapshot,
@@ -51,6 +53,22 @@ const MAX_LIFECYCLE_BYTES: usize = 1024 * 1024;
 const SPKI_PREFIX: &[u8] = &[
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
 ];
+const LOCAL_PROVISIONING_ANCHOR_PATH: &str =
+    "/var/lib/cortexkit-chaos/host-promotion-provisioning-anchor.json";
+const MAX_LOCAL_PROVISIONING_ANCHOR_BYTES: usize = 8 * 1024;
+const MAX_HOST_PROMOTION_AUTHORITY_BYTES: usize = 256 * 1024;
+const PROVISIONER_KEY_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-host-promotion-provisioner-key-digest/v2";
+const PROVISIONING_ANCHOR_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-host-promotion-provisioning-anchor-digest/v2";
+const HOST_PROMOTION_PROVISIONING_ANCHOR_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/host-promotion-provisioning-anchor.v2.schema.json"
+));
+const HOST_PROMOTION_AUTHORITY_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/host-promotion-authority.v2.schema.json"
+));
 
 fn failure(message: impl Into<String>) -> WireError {
     WireError(message.into())
@@ -213,10 +231,9 @@ struct CanonicalBytesV2<Schema, Encoding, VerifiedProjection = ()> {
 
 struct ProvisioningAnchorDescriptorRole;
 
-/// `stableIdentityEqual` is not a content guarantee: `StableFileIdentityV2` excludes size, and an
-/// in-place rewrite can preserve device, inode, and size while changing bytes. Content integrity must
-/// carry its digest forward and must never re-read through this descriptor. That holds here because
-/// the marker digest comes from the single descriptor read and is carried forward, never re-derived.
+/// Descriptor metadata cannot prove content identity: an in-place rewrite can preserve file
+/// identity and size while changing bytes. A local trust-root reader must retain the bytes it
+/// actually read instead of re-reading the path later.
 struct DescriptorObservationV2<Role> {
     bytes: Vec<u8>,
     role: PhantomData<Role>,
@@ -228,6 +245,636 @@ impl Sha256 {
     fn into_hex(self) -> String {
         hex::encode(self.0)
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum ProvisioningAnchorRejectionCode {
+    AlternatePath,
+    OpenFailed,
+    DescriptorNotReadOnly,
+    DescriptorNotCloseOnExec,
+    OwnerMismatch,
+    RegularFileRequired,
+    ModeMismatch,
+    SpecialBitsPresent,
+    LinkCountMismatch,
+    SizeLimitExceeded,
+    MetadataChanged,
+    BytesChanged,
+    InvalidJson,
+    DuplicateJsonKey,
+    LoneSurrogate,
+    CanonicalJsonMismatch,
+    SchemaViolation,
+    ProvisionerRoleMismatch,
+    ProvisionerAlgorithmMismatch,
+    ProvisionerKeyIdMissing,
+    MalformedProvisionerSpki,
+    ProvisionerSpkiDigestMismatch,
+    ProvisionerKeyDigestMismatch,
+    AnchorDigestMismatch,
+    CallerKeyringForbidden,
+    DigestOnlyAnchorForbidden,
+    SecondFullAnchorForbidden,
+    AuthoritySchemaViolation,
+    AuthorityAnchorWrapperMismatch,
+    AuthorityAnchorBytesMismatch,
+}
+
+#[derive(Debug)]
+struct ProvisioningAnchorRejection {
+    code: ProvisioningAnchorRejectionCode,
+    detail: String,
+}
+
+impl ProvisioningAnchorRejection {
+    fn new(code: ProvisioningAnchorRejectionCode, detail: impl Into<String>) -> Self {
+        Self {
+            code,
+            detail: detail.into(),
+        }
+    }
+}
+
+fn provisioning_anchor_rejection(
+    code: ProvisioningAnchorRejectionCode,
+    detail: impl Into<String>,
+) -> ProvisioningAnchorRejection {
+    ProvisioningAnchorRejection::new(code, detail)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ProvisioningAnchorMetadata {
+    device: u64,
+    inode: u64,
+    node_type: u32,
+    uid: u32,
+    gid: u32,
+    permissions: u32,
+    special_bits: u32,
+    nlink: u64,
+    size: u64,
+    modified_seconds: i64,
+    modified_nanoseconds: i64,
+    changed_seconds: i64,
+    changed_nanoseconds: i64,
+}
+
+impl ProvisioningAnchorMetadata {
+    fn from_file(file: &File) -> Result<Self, ProvisioningAnchorRejection> {
+        let metadata = file.metadata().map_err(|error| {
+            provisioning_anchor_rejection(
+                ProvisioningAnchorRejectionCode::OpenFailed,
+                format!("cannot inspect local provisioning-anchor descriptor: {error}"),
+            )
+        })?;
+        let mode = metadata.mode();
+        Ok(Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            node_type: mode & u32::from(libc::S_IFMT),
+            uid: metadata.uid(),
+            gid: metadata.gid(),
+            permissions: mode & 0o777,
+            special_bits: mode & 0o7000,
+            nlink: metadata.nlink(),
+            size: metadata.size(),
+            modified_seconds: metadata.mtime(),
+            modified_nanoseconds: metadata.mtime_nsec(),
+            changed_seconds: metadata.ctime(),
+            changed_nanoseconds: metadata.ctime_nsec(),
+        })
+    }
+}
+
+fn assert_provisioning_anchor_descriptor_flags(
+    file: &File,
+) -> Result<(), ProvisioningAnchorRejection> {
+    let status_flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if status_flags < 0 {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::OpenFailed,
+            format!(
+                "cannot inspect local provisioning-anchor status flags: {}",
+                std::io::Error::last_os_error()
+            ),
+        ));
+    }
+    if status_flags & libc::O_ACCMODE != libc::O_RDONLY {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::DescriptorNotReadOnly,
+            "local provisioning-anchor descriptor is not O_RDONLY",
+        ));
+    }
+    let descriptor_flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+    if descriptor_flags < 0 {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::OpenFailed,
+            format!(
+                "cannot inspect local provisioning-anchor descriptor flags: {}",
+                std::io::Error::last_os_error()
+            ),
+        ));
+    }
+    if descriptor_flags & libc::FD_CLOEXEC == 0 {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::DescriptorNotCloseOnExec,
+            "local provisioning-anchor descriptor is not O_CLOEXEC",
+        ));
+    }
+    Ok(())
+}
+
+fn assert_provisioning_anchor_metadata(
+    metadata: &ProvisioningAnchorMetadata,
+    required_owner: (u32, u32),
+) -> Result<(), ProvisioningAnchorRejection> {
+    if (metadata.uid, metadata.gid) != required_owner {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::OwnerMismatch,
+            "local provisioning anchor must be owned by root:root",
+        ));
+    }
+    if metadata.node_type != u32::from(libc::S_IFREG) {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::RegularFileRequired,
+            "local provisioning anchor must be a regular file",
+        ));
+    }
+    if metadata.permissions != 0o444 {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::ModeMismatch,
+            "local provisioning anchor permissions must be exactly 0444",
+        ));
+    }
+    if metadata.special_bits != 0 {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::SpecialBitsPresent,
+            "local provisioning anchor must not carry setuid, setgid, or sticky bits",
+        ));
+    }
+    if metadata.nlink != 1 {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::LinkCountMismatch,
+            "local provisioning anchor link count must be exactly one",
+        ));
+    }
+    if metadata.size > MAX_LOCAL_PROVISIONING_ANCHOR_BYTES as u64 {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::SizeLimitExceeded,
+            "local provisioning anchor exceeds 8 KiB",
+        ));
+    }
+    Ok(())
+}
+
+fn assert_provisioning_anchor_metadata_stable(
+    before: &ProvisioningAnchorMetadata,
+    after: &ProvisioningAnchorMetadata,
+) -> Result<(), ProvisioningAnchorRejection> {
+    if before != after {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::MetadataChanged,
+            "local provisioning-anchor metadata changed across descriptor reads",
+        ));
+    }
+    Ok(())
+}
+
+fn assert_provisioning_anchor_bytes_stable(
+    first_read: &[u8],
+    second_read: &[u8],
+) -> Result<(), ProvisioningAnchorRejection> {
+    if first_read != second_read {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::BytesChanged,
+            "local provisioning-anchor bytes changed across descriptor reads",
+        ));
+    }
+    Ok(())
+}
+
+fn read_provisioning_anchor_descriptor_bytes(
+    file: &mut File,
+) -> Result<Vec<u8>, ProvisioningAnchorRejection> {
+    file.seek(SeekFrom::Start(0)).map_err(|error| {
+        provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::OpenFailed,
+            format!("cannot seek local provisioning-anchor descriptor: {error}"),
+        )
+    })?;
+    let mut bytes = Vec::new();
+    file.take((MAX_LOCAL_PROVISIONING_ANCHOR_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            provisioning_anchor_rejection(
+                ProvisioningAnchorRejectionCode::OpenFailed,
+                format!("cannot read local provisioning-anchor descriptor: {error}"),
+            )
+        })?;
+    if bytes.len() > MAX_LOCAL_PROVISIONING_ANCHOR_BYTES {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::SizeLimitExceeded,
+            "local provisioning anchor exceeds 8 KiB",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn strict_canonical_provisioning_json(
+    bytes: &[u8],
+    maximum: usize,
+    size_code: ProvisioningAnchorRejectionCode,
+) -> Result<Value, ProvisioningAnchorRejection> {
+    if bytes.is_empty() || bytes.len() > maximum {
+        return Err(provisioning_anchor_rejection(
+            size_code,
+            "provisioning JSON exceeds its exact byte cap",
+        ));
+    }
+    match canonicalize_bootstrap_v2_for_parity(
+        bytes,
+        BootstrapV2SourceFormatForParity::CanonicalJson,
+    ) {
+        BootstrapV2CanonicalizationResultForParity::Canonicalized {
+            canonical_bytes, ..
+        } => {
+            if canonical_bytes != bytes {
+                return Err(provisioning_anchor_rejection(
+                    ProvisioningAnchorRejectionCode::CanonicalJsonMismatch,
+                    "provisioning JSON is not byte-equal to CanonicalJsonV2",
+                ));
+            }
+            serde_json::from_slice(bytes).map_err(|error| {
+                provisioning_anchor_rejection(
+                    ProvisioningAnchorRejectionCode::InvalidJson,
+                    format!("provisioning JSON cannot be parsed: {error}"),
+                )
+            })
+        }
+        BootstrapV2CanonicalizationResultForParity::Rejected { error, .. } => {
+            let code = match error.code {
+                BootstrapV2ParityErrorCode::DuplicateJsonKey => {
+                    ProvisioningAnchorRejectionCode::DuplicateJsonKey
+                }
+                BootstrapV2ParityErrorCode::JsonForbiddenLoneSurrogate => {
+                    ProvisioningAnchorRejectionCode::LoneSurrogate
+                }
+                _ => ProvisioningAnchorRejectionCode::InvalidJson,
+            };
+            Err(provisioning_anchor_rejection(
+                code,
+                format!("provisioning JSON parser rejected with {:?}", error.code),
+            ))
+        }
+    }
+}
+
+fn assert_closed_provisioning_schema(
+    value: &Value,
+    schema_source: &str,
+    code: ProvisioningAnchorRejectionCode,
+    label: &str,
+) -> Result<(), ProvisioningAnchorRejection> {
+    let schema: Value = serde_json::from_str(schema_source).map_err(|error| {
+        provisioning_anchor_rejection(code, format!("{label} schema cannot be parsed: {error}"))
+    })?;
+    let validator = jsonschema::draft7::new(&schema).map_err(|error| {
+        provisioning_anchor_rejection(code, format!("{label} schema cannot compile: {error}"))
+    })?;
+    let errors = validator
+        .iter_errors(value)
+        .map(|error| format!("{} {error}", error.instance_path()))
+        .collect::<Vec<_>>();
+    if !errors.is_empty() {
+        return Err(provisioning_anchor_rejection(
+            code,
+            format!("{label} violates its closed schema: {}", errors.join("; ")),
+        ));
+    }
+    Ok(())
+}
+
+fn provisioning_anchor_without_field(
+    value: &Value,
+    field_name: &str,
+) -> Result<Value, ProvisioningAnchorRejection> {
+    let mut fields = value.as_object().cloned().ok_or_else(|| {
+        provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::SchemaViolation,
+            "local provisioning anchor is not an object",
+        )
+    })?;
+    fields.remove(field_name);
+    Ok(Value::Object(fields))
+}
+
+fn verify_local_provisioning_anchor_value(
+    value: &Value,
+) -> Result<(TrustedBootstrapKey, String), ProvisioningAnchorRejection> {
+    let key = value
+        .get("provisionerKey")
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            provisioning_anchor_rejection(
+                ProvisioningAnchorRejectionCode::SchemaViolation,
+                "local provisioning anchor has no provisioner key object",
+            )
+        })?;
+    let role = key.get("role").and_then(Value::as_str).unwrap_or_default();
+    if role != "HostPromotionProvisioner" {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::ProvisionerRoleMismatch,
+            "local provisioning anchor key role is not HostPromotionProvisioner",
+        ));
+    }
+    let algorithm = key
+        .get("algorithm")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if algorithm != "Ed25519" {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::ProvisionerAlgorithmMismatch,
+            "local provisioning anchor key algorithm is not Ed25519",
+        ));
+    }
+    let key_id = key.get("keyId").and_then(Value::as_str).unwrap_or_default();
+    if key_id.is_empty() {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::ProvisionerKeyIdMissing,
+            "local provisioning anchor provisioner key ID is empty",
+        ));
+    }
+    let spki_der_base64 = key
+        .get("spkiDerBase64")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let spki_der = BASE64.decode(spki_der_base64).map_err(|_| {
+        provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::MalformedProvisionerSpki,
+            "local provisioning anchor SPKI is not base64",
+        )
+    })?;
+    if BASE64.encode(&spki_der) != spki_der_base64 {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::MalformedProvisionerSpki,
+            "local provisioning anchor SPKI is not canonical base64",
+        ));
+    }
+    let raw_public_key: [u8; 32] = spki_der
+        .strip_prefix(SPKI_PREFIX)
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| {
+            provisioning_anchor_rejection(
+                ProvisioningAnchorRejectionCode::MalformedProvisionerSpki,
+                "local provisioning anchor SPKI is not canonical Ed25519 DER",
+            )
+        })?;
+    let verifying_key = VerifyingKey::from_bytes(&raw_public_key).map_err(|_| {
+        provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::MalformedProvisionerSpki,
+            "local provisioning anchor SPKI does not contain an Ed25519 key",
+        )
+    })?;
+    if verifying_key.is_weak() {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::MalformedProvisionerSpki,
+            "local provisioning anchor SPKI contains a weak Ed25519 key",
+        ));
+    }
+    let spki_sha256 = key
+        .get("spkiSha256")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if digest(&spki_der) != spki_sha256 {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::ProvisionerSpkiDigestMismatch,
+            "local provisioning anchor SPKI digest does not match its canonical DER",
+        ));
+    }
+    let key_value = Value::Object(key.clone());
+    let expected_key_digest =
+        domain_digest(PROVISIONER_KEY_DIGEST_DOMAIN, &key_value).map_err(|error| {
+            provisioning_anchor_rejection(
+                ProvisioningAnchorRejectionCode::ProvisionerKeyDigestMismatch,
+                error.0,
+            )
+        })?;
+    if value.get("provisionerKeyDigest").and_then(Value::as_str)
+        != Some(expected_key_digest.as_str())
+    {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::ProvisionerKeyDigestMismatch,
+            "local provisioning anchor provisioner-key domain digest is incorrect",
+        ));
+    }
+    let anchor_preimage =
+        provisioning_anchor_without_field(value, "hostPromotionProvisioningAnchorSha256")?;
+    let expected_anchor_digest = domain_digest(PROVISIONING_ANCHOR_DIGEST_DOMAIN, &anchor_preimage)
+        .map_err(|error| {
+            provisioning_anchor_rejection(
+                ProvisioningAnchorRejectionCode::AnchorDigestMismatch,
+                error.0,
+            )
+        })?;
+    if value
+        .get("hostPromotionProvisioningAnchorSha256")
+        .and_then(Value::as_str)
+        != Some(expected_anchor_digest.as_str())
+    {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::AnchorDigestMismatch,
+            "local provisioning-anchor domain digest is incorrect",
+        ));
+    }
+    assert_closed_provisioning_schema(
+        value,
+        HOST_PROMOTION_PROVISIONING_ANCHOR_SCHEMA,
+        ProvisioningAnchorRejectionCode::SchemaViolation,
+        "local provisioning anchor",
+    )?;
+    Ok((
+        TrustedBootstrapKey {
+            role: role.to_owned(),
+            key_id: key_id.to_owned(),
+            spki_sha256: spki_sha256.to_owned(),
+            raw_public_key,
+        },
+        expected_anchor_digest,
+    ))
+}
+
+struct VerifiedLocalProvisioningAnchor {
+    canonical_bytes: CanonicalBytesV2<HostPromotionProvisioningAnchorV2, CanonicalJsonV2>,
+    descriptor: DescriptorObservationV2<ProvisioningAnchorDescriptorRole>,
+    provisioner_key: TrustedBootstrapKey,
+    anchor_digest: String,
+}
+
+fn verify_opened_local_provisioning_anchor(
+    mut file: File,
+    required_owner: (u32, u32),
+) -> Result<VerifiedLocalProvisioningAnchor, ProvisioningAnchorRejection> {
+    assert_provisioning_anchor_descriptor_flags(&file)?;
+    let before = ProvisioningAnchorMetadata::from_file(&file)?;
+    assert_provisioning_anchor_metadata(&before, required_owner)?;
+    let first_read = read_provisioning_anchor_descriptor_bytes(&mut file)?;
+    let second_read = read_provisioning_anchor_descriptor_bytes(&mut file)?;
+    let after = ProvisioningAnchorMetadata::from_file(&file)?;
+    assert_provisioning_anchor_metadata_stable(&before, &after)?;
+    assert_provisioning_anchor_bytes_stable(&first_read, &second_read)?;
+    let value = strict_canonical_provisioning_json(
+        &first_read,
+        MAX_LOCAL_PROVISIONING_ANCHOR_BYTES,
+        ProvisioningAnchorRejectionCode::SizeLimitExceeded,
+    )?;
+    let (provisioner_key, anchor_digest) = verify_local_provisioning_anchor_value(&value)?;
+    Ok(VerifiedLocalProvisioningAnchor {
+        canonical_bytes: CanonicalBytesV2 {
+            bytes: first_read.clone(),
+            verified_projection: (),
+            binding: PhantomData,
+        },
+        descriptor: DescriptorObservationV2 {
+            bytes: first_read,
+            role: PhantomData,
+        },
+        provisioner_key,
+        anchor_digest,
+    })
+}
+
+fn open_provisioning_anchor_descriptor(path: &Path) -> Result<File, ProvisioningAnchorRejection> {
+    let path_bytes = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+        provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::OpenFailed,
+            "local provisioning-anchor path contains NUL",
+        )
+    })?;
+    let descriptor = unsafe {
+        libc::open(
+            path_bytes.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if descriptor < 0 {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::OpenFailed,
+            format!(
+                "cannot open local provisioning anchor: {}",
+                std::io::Error::last_os_error()
+            ),
+        ));
+    }
+    Ok(unsafe { File::from_raw_fd(descriptor) })
+}
+
+fn read_local_provisioning_anchor_at_fixed_path(
+    path: &Path,
+) -> Result<VerifiedLocalProvisioningAnchor, ProvisioningAnchorRejection> {
+    if path != Path::new(LOCAL_PROVISIONING_ANCHOR_PATH) {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::AlternatePath,
+            "local provisioning anchor may only be read from its fixed path",
+        ));
+    }
+    let file = open_provisioning_anchor_descriptor(path)?;
+    verify_opened_local_provisioning_anchor(file, (0, 0))
+}
+
+/// Opens the fixed local trust root without accepting a path or promotion payload from its caller.
+fn read_local_provisioning_anchor_before_promotion()
+-> Result<VerifiedLocalProvisioningAnchor, ProvisioningAnchorRejection> {
+    read_local_provisioning_anchor_at_fixed_path(Path::new(LOCAL_PROVISIONING_ANCHOR_PATH))
+}
+
+struct VerifiedProvisioningAnchorRoot {
+    local_anchor: VerifiedLocalProvisioningAnchor,
+    authority_bytes: Vec<u8>,
+}
+
+fn verify_provisioning_anchor_convergence(
+    local_anchor: VerifiedLocalProvisioningAnchor,
+    authority_bytes: &[u8],
+) -> Result<VerifiedProvisioningAnchorRoot, ProvisioningAnchorRejection> {
+    let authority = strict_canonical_provisioning_json(
+        authority_bytes,
+        MAX_HOST_PROMOTION_AUTHORITY_BYTES,
+        ProvisioningAnchorRejectionCode::AuthoritySchemaViolation,
+    )?;
+    let authority_object = authority.as_object().ok_or_else(|| {
+        provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::AuthoritySchemaViolation,
+            "HostPromotionAuthority is not an object",
+        )
+    })?;
+    if authority_object.contains_key("callerKeyring") {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::CallerKeyringForbidden,
+            "HostPromotionAuthority cannot supply a provisioning keyring",
+        ));
+    }
+    if !authority_object
+        .get("provisioningAnchor")
+        .is_some_and(Value::is_object)
+    {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::DigestOnlyAnchorForbidden,
+            "HostPromotionAuthority must carry the one complete provisioning anchor",
+        ));
+    }
+    if authority_object.contains_key("secondProvisioningAnchor")
+        || authority_object.contains_key("provisioningAnchors")
+    {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::SecondFullAnchorForbidden,
+            "HostPromotionAuthority cannot carry a second provisioning anchor",
+        ));
+    }
+    assert_closed_provisioning_schema(
+        &authority,
+        HOST_PROMOTION_AUTHORITY_SCHEMA,
+        ProvisioningAnchorRejectionCode::AuthoritySchemaViolation,
+        "HostPromotionAuthority",
+    )?;
+    let wrapper = authority_object["provisioningAnchor"]
+        .as_object()
+        .expect("closed authority schema requires a provisioning-anchor object");
+    let encoded = wrapper["bytesBase64"]
+        .as_str()
+        .expect("closed CanonicalBytesV2 schema requires bytesBase64");
+    let transmitted_anchor = BASE64.decode(encoded).map_err(|_| {
+        provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::AuthorityAnchorWrapperMismatch,
+            "authority provisioning-anchor bytes are not base64",
+        )
+    })?;
+    let wrapper_length = wrapper["byteLength"]
+        .as_u64()
+        .expect("closed CanonicalBytesV2 schema requires byteLength");
+    let wrapper_sha256 = wrapper["sha256"]
+        .as_str()
+        .expect("closed CanonicalBytesV2 schema requires sha256");
+    if BASE64.encode(&transmitted_anchor) != encoded
+        || transmitted_anchor.len() > MAX_LOCAL_PROVISIONING_ANCHOR_BYTES
+        || u64::try_from(transmitted_anchor.len()).ok() != Some(wrapper_length)
+        || digest(&transmitted_anchor) != wrapper_sha256
+    {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::AuthorityAnchorWrapperMismatch,
+            "authority provisioning-anchor CanonicalBytesV2 wrapper is inconsistent",
+        ));
+    }
+    if transmitted_anchor != local_anchor.descriptor.bytes {
+        return Err(provisioning_anchor_rejection(
+            ProvisioningAnchorRejectionCode::AuthorityAnchorBytesMismatch,
+            "authority provisioning anchor is not byte-identical to the local descriptor read",
+        ));
+    }
+    Ok(VerifiedProvisioningAnchorRoot {
+        local_anchor,
+        authority_bytes: authority_bytes.to_vec(),
+    })
 }
 
 struct RunnerCarrierRefV2 {
@@ -14360,6 +15007,682 @@ mod tests {
                 new_admission_signer: SigningKey::from_bytes(&[34; 32]),
                 marker_ceremony: SigningKey::from_bytes(&[35; 32]),
             }
+        }
+    }
+
+    fn provisioning_anchor_test_spki(signing_key: &SigningKey) -> Vec<u8> {
+        let mut spki = SPKI_PREFIX.to_vec();
+        spki.extend_from_slice(signing_key.verifying_key().as_bytes());
+        spki
+    }
+
+    fn provisioning_anchor_test_ledger_binding(
+        kind: &str,
+        ledger_id: &str,
+        path: &str,
+        device: &str,
+    ) -> Value {
+        let file_identity = json!({
+            "device": device,
+            "inode": "11",
+            "nodeType": "Regular",
+            "uid": 0,
+            "gid": 0,
+            "mode": "0600",
+            "nlink": 1
+        });
+        json!({
+            "kind": kind,
+            "ledgerId": ledger_id,
+            "path": BASE64.encode(path.as_bytes()),
+            "fileIdentitySha256": domain_digest(
+                "cortexkit-chaos-host-promotion-ledger-file-identity-digest/v2",
+                &file_identity,
+            )
+            .expect("test ledger identity digest"),
+            "fileIdentity": file_identity
+        })
+    }
+
+    fn refresh_provisioning_anchor_test_digests(anchor: &mut Value) {
+        let key = anchor["provisionerKey"].clone();
+        anchor["provisionerKeyDigest"] = Value::String(
+            domain_digest(PROVISIONER_KEY_DIGEST_DOMAIN, &key).expect("test key digest"),
+        );
+        let preimage =
+            provisioning_anchor_without_field(anchor, "hostPromotionProvisioningAnchorSha256")
+                .expect("test anchor object");
+        anchor["hostPromotionProvisioningAnchorSha256"] = Value::String(
+            domain_digest(PROVISIONING_ANCHOR_DIGEST_DOMAIN, &preimage)
+                .expect("test anchor digest"),
+        );
+    }
+
+    fn provisioning_anchor_test_value(seed: u8) -> Value {
+        let signing_key = test_signing_key(seed);
+        let spki = provisioning_anchor_test_spki(&signing_key);
+        let mut anchor = json!({
+            "schemaVersion": "chaos.host-promotion-provisioning-anchor/v2",
+            "tag": "HostPromotionProvisioningAnchor",
+            "anchorId": format!("{seed:02x}").repeat(32),
+            "anchorGeneration": 1,
+            "machineIdSha256": "1".repeat(64),
+            "provisionerKey": {
+                "role": "HostPromotionProvisioner",
+                "keyId": format!("provisioner-{seed}"),
+                "spkiDerBase64": BASE64.encode(&spki),
+                "spkiSha256": digest(&spki),
+                "algorithm": "Ed25519"
+            },
+            "provisionerKeyDigest": ZERO_SHA256,
+            "ledgerBindings": [
+                provisioning_anchor_test_ledger_binding(
+                    "Machine",
+                    "host-promotion-machine-enrollment.v2.jsonl",
+                    "/var/lib/cortexkit-chaos/host-promotion-machine-enrollment.v2.jsonl",
+                    "101",
+                ),
+                provisioning_anchor_test_ledger_binding(
+                    "Runner",
+                    "host-promotion-runner-enrollment.v2.jsonl",
+                    "/var/lib/cortexkit-chaos/host-promotion-runner-enrollment.v2.jsonl",
+                    "102",
+                ),
+                provisioning_anchor_test_ledger_binding(
+                    "HostWitness",
+                    "host-promotion-host-witness-enrollment.v2.jsonl",
+                    "/var/lib/cortexkit-chaos/host-promotion-host-witness-enrollment.v2.jsonl",
+                    "103",
+                )
+            ],
+            "hostPromotionProvisioningAnchorSha256": ZERO_SHA256
+        });
+        refresh_provisioning_anchor_test_digests(&mut anchor);
+        anchor
+    }
+
+    fn provisioning_anchor_test_bytes(seed: u8) -> Vec<u8> {
+        canonical(&provisioning_anchor_test_value(seed))
+    }
+
+    fn provisioning_anchor_test_local(seed: u8) -> VerifiedLocalProvisioningAnchor {
+        let bytes = provisioning_anchor_test_bytes(seed);
+        let value: Value = serde_json::from_slice(&bytes).expect("test anchor JSON");
+        let (provisioner_key, anchor_digest) =
+            verify_local_provisioning_anchor_value(&value).expect("valid local test anchor");
+        VerifiedLocalProvisioningAnchor {
+            canonical_bytes: test_canonical_bytes(bytes.clone(), ()),
+            descriptor: DescriptorObservationV2 {
+                bytes,
+                role: PhantomData,
+            },
+            provisioner_key,
+            anchor_digest,
+        }
+    }
+
+    fn set_test_authority_anchor(authority: &mut Value, anchor_bytes: &[u8]) {
+        authority["provisioningAnchor"] = json!({
+            "schemaVersion": "chaos.canonical-bytes/v2",
+            "schemaId": "chaos.host-promotion-provisioning-anchor/v2",
+            "encoding": "CanonicalJson",
+            "bytesBase64": BASE64.encode(anchor_bytes),
+            "byteLength": anchor_bytes.len(),
+            "sha256": digest(anchor_bytes)
+        });
+        let anchor: Value = serde_json::from_slice(anchor_bytes).expect("test anchor JSON");
+        authority["provisioningAnchorSha256"] =
+            anchor["hostPromotionProvisioningAnchorSha256"].clone();
+    }
+
+    fn provisioning_anchor_test_authority(anchor_bytes: &[u8]) -> Value {
+        let mut authority: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/chaos-wire/bootstrap-v2-schema/host-promotion-authority.v2.valid.json"
+        )))
+        .expect("host-promotion authority sample");
+        set_test_authority_anchor(&mut authority, anchor_bytes);
+        authority
+    }
+
+    fn provisioning_anchor_test_authority_bytes(anchor_bytes: &[u8]) -> Vec<u8> {
+        canonical(&provisioning_anchor_test_authority(anchor_bytes))
+    }
+
+    fn provisioning_anchor_test_file(
+        label: &str,
+        bytes: &[u8],
+    ) -> (TempStore, PathBuf, (u32, u32)) {
+        let (temporary, root, owner) = prepared_store(label);
+        let path = root.join("host-promotion-provisioning-anchor.json");
+        std::fs::write(&path, bytes).expect("write test provisioning anchor");
+        std::fs::set_permissions(&path, Permissions::from_mode(0o444))
+            .expect("set test anchor mode");
+        (temporary, path, (owner.uid, owner.gid))
+    }
+
+    fn read_provisioning_anchor_test_file(
+        path: &Path,
+        owner: (u32, u32),
+    ) -> Result<VerifiedLocalProvisioningAnchor, ProvisioningAnchorRejection> {
+        let file = open_provisioning_anchor_descriptor(path)?;
+        verify_opened_local_provisioning_anchor(file, owner)
+    }
+
+    fn assert_provisioning_anchor_rejection<T>(
+        result: Result<T, ProvisioningAnchorRejection>,
+        expected: ProvisioningAnchorRejectionCode,
+    ) {
+        let error = result.err().expect("provisioning anchor must reject");
+        assert_eq!(error.code, expected, "{}", error.detail);
+    }
+
+    fn valid_provisioning_anchor_metadata() -> ProvisioningAnchorMetadata {
+        ProvisioningAnchorMetadata {
+            device: 1,
+            inode: 2,
+            node_type: u32::from(libc::S_IFREG),
+            uid: 71,
+            gid: 72,
+            permissions: 0o444,
+            special_bits: 0,
+            nlink: 1,
+            size: 512,
+            modified_seconds: 3,
+            modified_nanoseconds: 4,
+            changed_seconds: 5,
+            changed_nanoseconds: 6,
+        }
+    }
+
+    #[cfg(test)]
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum ProvisioningAnchorVerdict {
+        Accepted,
+        Rejected(ProvisioningAnchorRejectionCode),
+    }
+
+    #[cfg(test)]
+    fn provisioning_anchor_convergence_verdict(
+        local_anchor: VerifiedLocalProvisioningAnchor,
+        authority_bytes: &[u8],
+    ) -> ProvisioningAnchorVerdict {
+        match verify_provisioning_anchor_convergence(local_anchor, authority_bytes) {
+            Ok(_) => ProvisioningAnchorVerdict::Accepted,
+            Err(error) => ProvisioningAnchorVerdict::Rejected(error.code),
+        }
+    }
+
+    #[test]
+    fn provisioning_anchor_positive_vector_accepts_and_retains_exact_descriptor_bytes() {
+        let anchor_bytes = provisioning_anchor_test_bytes(41);
+        let (_temporary, path, owner) =
+            provisioning_anchor_test_file("anchor-positive", &anchor_bytes);
+        let local = read_provisioning_anchor_test_file(&path, owner).expect("valid local anchor");
+        assert_eq!(local.canonical_bytes.bytes, anchor_bytes);
+        assert_eq!(local.descriptor.bytes, anchor_bytes);
+        assert_eq!(local.provisioner_key.role, "HostPromotionProvisioner");
+        assert_eq!(local.provisioner_key.key_id, "provisioner-41");
+        assert_eq!(local.provisioner_key.raw_public_key.len(), 32);
+        assert_eq!(local.anchor_digest.len(), 64);
+        let authority_bytes = provisioning_anchor_test_authority_bytes(&anchor_bytes);
+        assert_eq!(
+            provisioning_anchor_convergence_verdict(
+                provisioning_anchor_test_local(41),
+                &authority_bytes,
+            ),
+            ProvisioningAnchorVerdict::Accepted
+        );
+        let verified = verify_provisioning_anchor_convergence(local, &authority_bytes)
+            .expect("local and transmitted anchors converge");
+        assert_eq!(verified.local_anchor.descriptor.bytes, anchor_bytes);
+        assert_eq!(verified.authority_bytes, authority_bytes);
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_root_reader_accepts_no_promotion_input() {
+        let source = include_str!("aimock_v3_authority.rs");
+        let signature = source
+            .split_once("fn read_local_provisioning_anchor_before_promotion")
+            .and_then(|(_, suffix)| suffix.split_once('{'))
+            .map(|(signature, _)| signature)
+            .expect("fixed local reader has a source-visible signature");
+        assert_eq!(
+            signature.split_whitespace().collect::<Vec<_>>().join(" "),
+            "() -> Result<VerifiedLocalProvisioningAnchor, ProvisioningAnchorRejection>"
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_alternate_path() {
+        assert_provisioning_anchor_rejection(
+            read_local_provisioning_anchor_at_fixed_path(Path::new("/tmp/alternate-anchor.json")),
+            ProvisioningAnchorRejectionCode::AlternatePath,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_symlink_without_following() {
+        let bytes = provisioning_anchor_test_bytes(42);
+        let (_temporary, path, owner) = provisioning_anchor_test_file("anchor-symlink", &bytes);
+        let symlink = path.with_file_name("alternate-anchor-link.json");
+        std::os::unix::fs::symlink(&path, &symlink).expect("create anchor symlink");
+        assert_provisioning_anchor_rejection(
+            read_provisioning_anchor_test_file(&symlink, owner),
+            ProvisioningAnchorRejectionCode::OpenFailed,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_descriptor_not_read_only() {
+        let bytes = provisioning_anchor_test_bytes(43);
+        let (_temporary, path, _owner) = provisioning_anchor_test_file("anchor-read-only", &bytes);
+        std::fs::set_permissions(&path, Permissions::from_mode(0o644))
+            .expect("make test anchor writable");
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("open test anchor read-write");
+        assert_provisioning_anchor_rejection(
+            assert_provisioning_anchor_descriptor_flags(&file),
+            ProvisioningAnchorRejectionCode::DescriptorNotReadOnly,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_descriptor_without_cloexec() {
+        let bytes = provisioning_anchor_test_bytes(44);
+        let (_temporary, path, _owner) = provisioning_anchor_test_file("anchor-cloexec", &bytes);
+        let file = open_provisioning_anchor_descriptor(&path).expect("open test anchor");
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+        assert!(flags >= 0);
+        assert_eq!(
+            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, flags & !libc::FD_CLOEXEC) },
+            0
+        );
+        assert_provisioning_anchor_rejection(
+            assert_provisioning_anchor_descriptor_flags(&file),
+            ProvisioningAnchorRejectionCode::DescriptorNotCloseOnExec,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_non_root_owner() {
+        let metadata = valid_provisioning_anchor_metadata();
+        assert_provisioning_anchor_rejection(
+            assert_provisioning_anchor_metadata(&metadata, (metadata.uid + 1, metadata.gid)),
+            ProvisioningAnchorRejectionCode::OwnerMismatch,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_non_regular_file() {
+        let mut metadata = valid_provisioning_anchor_metadata();
+        metadata.node_type = u32::from(libc::S_IFDIR);
+        assert_provisioning_anchor_rejection(
+            assert_provisioning_anchor_metadata(&metadata, (metadata.uid, metadata.gid)),
+            ProvisioningAnchorRejectionCode::RegularFileRequired,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_mode_other_than_0444() {
+        let mut metadata = valid_provisioning_anchor_metadata();
+        metadata.permissions = 0o440;
+        assert_provisioning_anchor_rejection(
+            assert_provisioning_anchor_metadata(&metadata, (metadata.uid, metadata.gid)),
+            ProvisioningAnchorRejectionCode::ModeMismatch,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_special_mode_bits() {
+        let mut metadata = valid_provisioning_anchor_metadata();
+        metadata.special_bits = 0o4000;
+        assert_provisioning_anchor_rejection(
+            assert_provisioning_anchor_metadata(&metadata, (metadata.uid, metadata.gid)),
+            ProvisioningAnchorRejectionCode::SpecialBitsPresent,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_link_count_other_than_one() {
+        let mut metadata = valid_provisioning_anchor_metadata();
+        metadata.nlink = 2;
+        assert_provisioning_anchor_rejection(
+            assert_provisioning_anchor_metadata(&metadata, (metadata.uid, metadata.gid)),
+            ProvisioningAnchorRejectionCode::LinkCountMismatch,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_more_than_eight_kibibytes() {
+        let mut metadata = valid_provisioning_anchor_metadata();
+        metadata.size = (MAX_LOCAL_PROVISIONING_ANCHOR_BYTES + 1) as u64;
+        assert_provisioning_anchor_rejection(
+            assert_provisioning_anchor_metadata(&metadata, (metadata.uid, metadata.gid)),
+            ProvisioningAnchorRejectionCode::SizeLimitExceeded,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_metadata_drift_across_read() {
+        let before = valid_provisioning_anchor_metadata();
+        let mut after = before.clone();
+        after.changed_nanoseconds += 1;
+        assert_provisioning_anchor_rejection(
+            assert_provisioning_anchor_metadata_stable(&before, &after),
+            ProvisioningAnchorRejectionCode::MetadataChanged,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_byte_drift_across_read() {
+        assert_provisioning_anchor_rejection(
+            assert_provisioning_anchor_bytes_stable(b"first bytes", b"other bytes"),
+            ProvisioningAnchorRejectionCode::BytesChanged,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_duplicate_json_keys() {
+        assert_provisioning_anchor_rejection(
+            strict_canonical_provisioning_json(
+                br#"{"schemaVersion":"one","schemaVersion":"two"}"#,
+                MAX_LOCAL_PROVISIONING_ANCHOR_BYTES,
+                ProvisioningAnchorRejectionCode::SizeLimitExceeded,
+            ),
+            ProvisioningAnchorRejectionCode::DuplicateJsonKey,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_lone_surrogate() {
+        assert_provisioning_anchor_rejection(
+            strict_canonical_provisioning_json(
+                br#"{"keyId":"\uD800"}"#,
+                MAX_LOCAL_PROVISIONING_ANCHOR_BYTES,
+                ProvisioningAnchorRejectionCode::SizeLimitExceeded,
+            ),
+            ProvisioningAnchorRejectionCode::LoneSurrogate,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_noncanonical_json_bytes() {
+        let value = provisioning_anchor_test_value(45);
+        let bytes = serde_json::to_vec_pretty(&value).expect("pretty test anchor");
+        assert_provisioning_anchor_rejection(
+            strict_canonical_provisioning_json(
+                &bytes,
+                MAX_LOCAL_PROVISIONING_ANCHOR_BYTES,
+                ProvisioningAnchorRejectionCode::SizeLimitExceeded,
+            ),
+            ProvisioningAnchorRejectionCode::CanonicalJsonMismatch,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_invalid_json() {
+        assert_provisioning_anchor_rejection(
+            strict_canonical_provisioning_json(
+                b"not-json",
+                MAX_LOCAL_PROVISIONING_ANCHOR_BYTES,
+                ProvisioningAnchorRejectionCode::SizeLimitExceeded,
+            ),
+            ProvisioningAnchorRejectionCode::InvalidJson,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_second_raw_public_key_encoding() {
+        let mut anchor = provisioning_anchor_test_value(46);
+        anchor["provisionerKey"]["rawPublicKeyBase64"] = Value::String(BASE64.encode([7_u8; 32]));
+        refresh_provisioning_anchor_test_digests(&mut anchor);
+        assert_provisioning_anchor_rejection(
+            verify_local_provisioning_anchor_value(&anchor),
+            ProvisioningAnchorRejectionCode::SchemaViolation,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_wrong_provisioner_role() {
+        let mut anchor = provisioning_anchor_test_value(47);
+        anchor["provisionerKey"]["role"] = Value::String("Runner".to_owned());
+        refresh_provisioning_anchor_test_digests(&mut anchor);
+        assert_provisioning_anchor_rejection(
+            verify_local_provisioning_anchor_value(&anchor),
+            ProvisioningAnchorRejectionCode::ProvisionerRoleMismatch,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_non_ed25519_algorithm() {
+        let mut anchor = provisioning_anchor_test_value(48);
+        anchor["provisionerKey"]["algorithm"] = Value::String("EcdsaP256Sha256LowS".to_owned());
+        refresh_provisioning_anchor_test_digests(&mut anchor);
+        assert_provisioning_anchor_rejection(
+            verify_local_provisioning_anchor_value(&anchor),
+            ProvisioningAnchorRejectionCode::ProvisionerAlgorithmMismatch,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_empty_provisioner_key_id() {
+        let mut anchor = provisioning_anchor_test_value(60);
+        anchor["provisionerKey"]["keyId"] = Value::String(String::new());
+        refresh_provisioning_anchor_test_digests(&mut anchor);
+        assert_provisioning_anchor_rejection(
+            verify_local_provisioning_anchor_value(&anchor),
+            ProvisioningAnchorRejectionCode::ProvisionerKeyIdMissing,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_noncanonical_ed25519_spki() {
+        let mut anchor = provisioning_anchor_test_value(49);
+        anchor["provisionerKey"]["spkiDerBase64"] = Value::String(BASE64.encode([9_u8; 32]));
+        anchor["provisionerKey"]["spkiSha256"] = Value::String(digest(&[9_u8; 32]));
+        refresh_provisioning_anchor_test_digests(&mut anchor);
+        assert_provisioning_anchor_rejection(
+            verify_local_provisioning_anchor_value(&anchor),
+            ProvisioningAnchorRejectionCode::MalformedProvisionerSpki,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_spki_digest_mismatch() {
+        let mut anchor = provisioning_anchor_test_value(50);
+        anchor["provisionerKey"]["spkiSha256"] = Value::String("a".repeat(64));
+        refresh_provisioning_anchor_test_digests(&mut anchor);
+        assert_provisioning_anchor_rejection(
+            verify_local_provisioning_anchor_value(&anchor),
+            ProvisioningAnchorRejectionCode::ProvisionerSpkiDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_provisioner_key_digest_mismatch() {
+        let mut anchor = provisioning_anchor_test_value(51);
+        anchor["provisionerKeyDigest"] = Value::String("b".repeat(64));
+        let preimage =
+            provisioning_anchor_without_field(&anchor, "hostPromotionProvisioningAnchorSha256")
+                .expect("test anchor");
+        anchor["hostPromotionProvisioningAnchorSha256"] = Value::String(
+            domain_digest(PROVISIONING_ANCHOR_DIGEST_DOMAIN, &preimage)
+                .expect("test anchor digest"),
+        );
+        assert_provisioning_anchor_rejection(
+            verify_local_provisioning_anchor_value(&anchor),
+            ProvisioningAnchorRejectionCode::ProvisionerKeyDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_anchor_domain_digest_mismatch() {
+        let mut anchor = provisioning_anchor_test_value(52);
+        anchor["hostPromotionProvisioningAnchorSha256"] = Value::String("c".repeat(64));
+        assert_provisioning_anchor_rejection(
+            verify_local_provisioning_anchor_value(&anchor),
+            ProvisioningAnchorRejectionCode::AnchorDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_caller_supplied_keyring() {
+        let anchor_bytes = provisioning_anchor_test_bytes(53);
+        let mut authority = provisioning_anchor_test_authority(&anchor_bytes);
+        authority["callerKeyring"] = json!([]);
+        assert_eq!(
+            provisioning_anchor_convergence_verdict(
+                provisioning_anchor_test_local(53),
+                &canonical(&authority),
+            ),
+            ProvisioningAnchorVerdict::Rejected(
+                ProvisioningAnchorRejectionCode::CallerKeyringForbidden
+            )
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_digest_only_anchor() {
+        let anchor_bytes = provisioning_anchor_test_bytes(54);
+        let mut authority = provisioning_anchor_test_authority(&anchor_bytes);
+        authority["provisioningAnchor"] = Value::String("d".repeat(64));
+        assert_eq!(
+            provisioning_anchor_convergence_verdict(
+                provisioning_anchor_test_local(54),
+                &canonical(&authority),
+            ),
+            ProvisioningAnchorVerdict::Rejected(
+                ProvisioningAnchorRejectionCode::DigestOnlyAnchorForbidden
+            )
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_second_full_anchor() {
+        let anchor_bytes = provisioning_anchor_test_bytes(55);
+        let mut authority = provisioning_anchor_test_authority(&anchor_bytes);
+        authority["secondProvisioningAnchor"] = authority["provisioningAnchor"].clone();
+        assert_eq!(
+            provisioning_anchor_convergence_verdict(
+                provisioning_anchor_test_local(55),
+                &canonical(&authority),
+            ),
+            ProvisioningAnchorVerdict::Rejected(
+                ProvisioningAnchorRejectionCode::SecondFullAnchorForbidden
+            )
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_unknown_authority_shape() {
+        let anchor_bytes = provisioning_anchor_test_bytes(59);
+        let mut authority = provisioning_anchor_test_authority(&anchor_bytes);
+        authority["alternateAuthorityField"] = Value::Bool(true);
+        assert_eq!(
+            provisioning_anchor_convergence_verdict(
+                provisioning_anchor_test_local(59),
+                &canonical(&authority),
+            ),
+            ProvisioningAnchorVerdict::Rejected(
+                ProvisioningAnchorRejectionCode::AuthoritySchemaViolation
+            )
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_authority_anchor_wrapper_drift() {
+        let anchor_bytes = provisioning_anchor_test_bytes(56);
+        let mut authority = provisioning_anchor_test_authority(&anchor_bytes);
+        authority["provisioningAnchor"]["byteLength"] = Value::from(anchor_bytes.len() as u64 + 1);
+        assert_eq!(
+            provisioning_anchor_convergence_verdict(
+                provisioning_anchor_test_local(56),
+                &canonical(&authority),
+            ),
+            ProvisioningAnchorVerdict::Rejected(
+                ProvisioningAnchorRejectionCode::AuthorityAnchorWrapperMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_falsification_rejects_alternate_spki_by_byte_identity() {
+        let local = provisioning_anchor_test_local(57);
+        let alternate_anchor_bytes = provisioning_anchor_test_bytes(58);
+        let authority_bytes = provisioning_anchor_test_authority_bytes(&alternate_anchor_bytes);
+        assert_eq!(
+            provisioning_anchor_convergence_verdict(local, &authority_bytes),
+            ProvisioningAnchorVerdict::Rejected(
+                ProvisioningAnchorRejectionCode::AuthorityAnchorBytesMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn provisioning_anchor_rejection_code_emitter_audit_reports_thirty_production_emitters() {
+        const ALL_CODES: [ProvisioningAnchorRejectionCode; 30] = [
+            ProvisioningAnchorRejectionCode::AlternatePath,
+            ProvisioningAnchorRejectionCode::OpenFailed,
+            ProvisioningAnchorRejectionCode::DescriptorNotReadOnly,
+            ProvisioningAnchorRejectionCode::DescriptorNotCloseOnExec,
+            ProvisioningAnchorRejectionCode::OwnerMismatch,
+            ProvisioningAnchorRejectionCode::RegularFileRequired,
+            ProvisioningAnchorRejectionCode::ModeMismatch,
+            ProvisioningAnchorRejectionCode::SpecialBitsPresent,
+            ProvisioningAnchorRejectionCode::LinkCountMismatch,
+            ProvisioningAnchorRejectionCode::SizeLimitExceeded,
+            ProvisioningAnchorRejectionCode::MetadataChanged,
+            ProvisioningAnchorRejectionCode::BytesChanged,
+            ProvisioningAnchorRejectionCode::InvalidJson,
+            ProvisioningAnchorRejectionCode::DuplicateJsonKey,
+            ProvisioningAnchorRejectionCode::LoneSurrogate,
+            ProvisioningAnchorRejectionCode::CanonicalJsonMismatch,
+            ProvisioningAnchorRejectionCode::SchemaViolation,
+            ProvisioningAnchorRejectionCode::ProvisionerRoleMismatch,
+            ProvisioningAnchorRejectionCode::ProvisionerAlgorithmMismatch,
+            ProvisioningAnchorRejectionCode::ProvisionerKeyIdMissing,
+            ProvisioningAnchorRejectionCode::MalformedProvisionerSpki,
+            ProvisioningAnchorRejectionCode::ProvisionerSpkiDigestMismatch,
+            ProvisioningAnchorRejectionCode::ProvisionerKeyDigestMismatch,
+            ProvisioningAnchorRejectionCode::AnchorDigestMismatch,
+            ProvisioningAnchorRejectionCode::CallerKeyringForbidden,
+            ProvisioningAnchorRejectionCode::DigestOnlyAnchorForbidden,
+            ProvisioningAnchorRejectionCode::SecondFullAnchorForbidden,
+            ProvisioningAnchorRejectionCode::AuthoritySchemaViolation,
+            ProvisioningAnchorRejectionCode::AuthorityAnchorWrapperMismatch,
+            ProvisioningAnchorRejectionCode::AuthorityAnchorBytesMismatch,
+        ];
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\n    #[derive(Clone, Copy, Debug, Eq, PartialEq)]\n    enum ProvisioningAnchorVerdict")
+            .expect("test verdict boundary follows production provisioning-anchor verifier")
+            .0;
+        let declaration = production_source
+            .split_once("enum ProvisioningAnchorRejectionCode {")
+            .and_then(|(_, remainder)| remainder.split_once("}\n\n#[derive(Debug)]"))
+            .expect("provisioning-anchor rejection declaration has a stable boundary")
+            .0;
+        let declared: BTreeSet<_> = declaration
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches(','))
+            .collect();
+        assert_eq!(declared.len(), 30, "declared rejection-code count drifted");
+        for code in ALL_CODES {
+            let code_name = format!("{code:?}");
+            assert!(
+                declared.contains(code_name.as_str()),
+                "emitter audit omits declared provisioning-anchor rejection {code:?}"
+            );
+            let emitter = format!("ProvisioningAnchorRejectionCode::{code:?}");
+            assert!(
+                production_source.contains(&emitter),
+                "declared provisioning-anchor rejection {code:?} has no production emitter"
+            );
         }
     }
 
