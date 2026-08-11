@@ -4200,6 +4200,20 @@ fn verify_runner_ledger(
         let carrier_sha256 = digest(&carrier_bytes);
         let retained_receipt = RunnerLedgerReceiptV2(receipt.clone());
         let retained_head = RunnerLedgerHeadV2(resulting_head.clone());
+        // The accumulation here is DOMINATED by the key geometry and no vector can observe it:
+        // the index is keyed by carrier_sha256, so two distinct carriers occupy two distinct
+        // keys and per-key replacement could not lose either. A Vec longer than one entry would
+        // require the same canonical bytes to recur, which cannot happen legitimately because a
+        // record binds its own ledger position -- SessionRunnerLedgerHeadV2 carries `sequence`
+        // and `endOffset`, and the receipt additionally chains `previousHeadSha256`, all inside
+        // the canonical content the digest covers. A carrier re-attested at a later position
+        // therefore has different bytes and a different key; identical bytes twice is a replay,
+        // which the resolver rejects as a duplicate alias.
+        //
+        // Those three field names are load-bearing rather than decorative: if a schema revision
+        // ever drops position binding from the embedded head, this domination stops holding and
+        // the Vec becomes the only thing preserving re-attested evidence. Named so the claim is
+        // checkable rather than an appeal to the design in general.
         retained_carriers_by_sha256
             .entry(carrier_sha256)
             .or_default()
