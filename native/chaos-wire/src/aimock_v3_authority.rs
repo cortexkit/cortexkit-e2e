@@ -56,6 +56,8 @@ const SPKI_PREFIX: &[u8] = &[
 const LOCAL_PROVISIONING_ANCHOR_PATH: &str =
     "/var/lib/cortexkit-chaos/host-promotion-provisioning-anchor.json";
 const MAX_LOCAL_PROVISIONING_ANCHOR_BYTES: usize = 8 * 1024;
+const LOCAL_ACTIVE_CAMPAIGN_MARKER_PATH: &str = "/var/lib/cortexkit-chaos/active-campaign.json";
+const MAX_LOCAL_ACTIVE_CAMPAIGN_MARKER_BYTES: usize = 1024 * 1024;
 const MAX_HOST_PROMOTION_AUTHORITY_BYTES: usize = 256 * 1024;
 const PROVISIONER_KEY_DIGEST_DOMAIN: &str =
     "cortexkit-chaos-host-promotion-provisioner-key-digest/v2";
@@ -68,6 +70,10 @@ const HOST_PROMOTION_PROVISIONING_ANCHOR_SCHEMA: &str = include_str!(concat!(
 const HOST_PROMOTION_AUTHORITY_SCHEMA: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../src/chaos/schema/aimock-bootstrap-v2/host-promotion-authority.v2.schema.json"
+));
+const ACTIVE_CAMPAIGN_MARKER_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/active-campaign-marker.v1.schema.json"
 ));
 
 fn failure(message: impl Into<String>) -> WireError {
@@ -1677,15 +1683,348 @@ struct VerifiedBootstrapEpoch {
 struct StrictExactJsonV2Attestation;
 struct ActiveCampaignMarkerV1SchemaAttestation;
 
-/// Exact local marker bytes after both `StrictExactJsonV2` and
-/// `chaos.active-campaign-marker/v1` schema verification.
+/// Exact local marker bytes and their SHA-256 after one fixed-path descriptor read.
 ///
-/// There is no constructor from parsed JSON or bare bytes. The two attestation fields make the
-/// intended minting boundary explicit until the local descriptor-reading verifier lands.
+/// Only the descriptor verifier below mints this type. Its attestations record strict JSON and
+/// `chaos.active-campaign-marker/v1` schema validation, while `active_marker_digest` retains the
+/// digest computed from the same bytes retained in `exact_fixed_bytes`.
 struct VerifiedLocalActiveCampaignMarker {
     exact_fixed_bytes: Vec<u8>,
+    active_marker_digest: String,
     strict_exact_json: StrictExactJsonV2Attestation,
     active_campaign_marker_v1_schema: ActiveCampaignMarkerV1SchemaAttestation,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum ActiveCampaignMarkerRejectionCode {
+    AlternatePath,
+    OpenFailed,
+    DescriptorNotReadOnly,
+    DescriptorNotCloseOnExec,
+    OwnerMismatch,
+    RegularFileRequired,
+    ModeMismatch,
+    SpecialBitsPresent,
+    LinkCountMismatch,
+    SizeLimitExceeded,
+    MetadataChanged,
+    InvalidJson,
+    DuplicateJsonKey,
+    LoneSurrogate,
+    SchemaViolation,
+}
+
+#[derive(Debug)]
+struct ActiveCampaignMarkerRejection {
+    code: ActiveCampaignMarkerRejectionCode,
+    detail: String,
+}
+
+fn active_campaign_marker_rejection(
+    code: ActiveCampaignMarkerRejectionCode,
+    detail: impl Into<String>,
+) -> ActiveCampaignMarkerRejection {
+    ActiveCampaignMarkerRejection {
+        code,
+        detail: detail.into(),
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ActiveCampaignMarkerMetadata {
+    device: u64,
+    inode: u64,
+    node_type: u32,
+    uid: u32,
+    gid: u32,
+    permissions: u32,
+    special_bits: u32,
+    nlink: u64,
+    size: u64,
+    modified_seconds: i64,
+    modified_nanoseconds: i64,
+    changed_seconds: i64,
+    changed_nanoseconds: i64,
+}
+
+impl ActiveCampaignMarkerMetadata {
+    fn from_file(file: &File) -> Result<Self, ActiveCampaignMarkerRejection> {
+        let metadata = file.metadata().map_err(|error| {
+            active_campaign_marker_rejection(
+                ActiveCampaignMarkerRejectionCode::OpenFailed,
+                format!("cannot inspect local active-campaign marker descriptor: {error}"),
+            )
+        })?;
+        let mode = metadata.mode();
+        Ok(Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            node_type: mode & FILE_TYPE_MASK,
+            uid: metadata.uid(),
+            gid: metadata.gid(),
+            permissions: mode & 0o777,
+            special_bits: mode & 0o7000,
+            nlink: metadata.nlink(),
+            size: metadata.size(),
+            modified_seconds: metadata.mtime(),
+            modified_nanoseconds: metadata.mtime_nsec(),
+            changed_seconds: metadata.ctime(),
+            changed_nanoseconds: metadata.ctime_nsec(),
+        })
+    }
+}
+
+fn assert_active_campaign_marker_descriptor_flags(
+    file: &File,
+) -> Result<(), ActiveCampaignMarkerRejection> {
+    let status_flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if status_flags < 0 {
+        return Err(active_campaign_marker_rejection(
+            ActiveCampaignMarkerRejectionCode::OpenFailed,
+            format!(
+                "cannot inspect local active-campaign marker status flags: {}",
+                std::io::Error::last_os_error()
+            ),
+        ));
+    }
+    if status_flags & libc::O_ACCMODE != libc::O_RDONLY {
+        return Err(active_campaign_marker_rejection(
+            ActiveCampaignMarkerRejectionCode::DescriptorNotReadOnly,
+            "local active-campaign marker descriptor is not O_RDONLY",
+        ));
+    }
+    let descriptor_flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+    if descriptor_flags < 0 {
+        return Err(active_campaign_marker_rejection(
+            ActiveCampaignMarkerRejectionCode::OpenFailed,
+            format!(
+                "cannot inspect local active-campaign marker descriptor flags: {}",
+                std::io::Error::last_os_error()
+            ),
+        ));
+    }
+    if descriptor_flags & libc::FD_CLOEXEC == 0 {
+        return Err(active_campaign_marker_rejection(
+            ActiveCampaignMarkerRejectionCode::DescriptorNotCloseOnExec,
+            "local active-campaign marker descriptor is not O_CLOEXEC",
+        ));
+    }
+    Ok(())
+}
+
+fn assert_active_campaign_marker_metadata(
+    metadata: &ActiveCampaignMarkerMetadata,
+    required_owner: (u32, u32),
+) -> Result<(), ActiveCampaignMarkerRejection> {
+    if (metadata.uid, metadata.gid) != required_owner {
+        return Err(active_campaign_marker_rejection(
+            ActiveCampaignMarkerRejectionCode::OwnerMismatch,
+            "local active-campaign marker must be owned by root:root",
+        ));
+    }
+    if metadata.node_type != REGULAR_FILE_TYPE {
+        return Err(active_campaign_marker_rejection(
+            ActiveCampaignMarkerRejectionCode::RegularFileRequired,
+            "local active-campaign marker must be a regular file",
+        ));
+    }
+    if metadata.permissions != 0o444 {
+        return Err(active_campaign_marker_rejection(
+            ActiveCampaignMarkerRejectionCode::ModeMismatch,
+            "local active-campaign marker permissions must be exactly 0444",
+        ));
+    }
+    if metadata.special_bits != 0 {
+        return Err(active_campaign_marker_rejection(
+            ActiveCampaignMarkerRejectionCode::SpecialBitsPresent,
+            "local active-campaign marker must not carry setuid, setgid, or sticky bits",
+        ));
+    }
+    if metadata.nlink != 1 {
+        return Err(active_campaign_marker_rejection(
+            ActiveCampaignMarkerRejectionCode::LinkCountMismatch,
+            "local active-campaign marker link count must be exactly one",
+        ));
+    }
+    if metadata.size > MAX_LOCAL_ACTIVE_CAMPAIGN_MARKER_BYTES as u64 {
+        return Err(active_campaign_marker_rejection(
+            ActiveCampaignMarkerRejectionCode::SizeLimitExceeded,
+            "local active-campaign marker exceeds 1 MiB",
+        ));
+    }
+    Ok(())
+}
+
+fn assert_active_campaign_marker_metadata_stable(
+    before: &ActiveCampaignMarkerMetadata,
+    after: &ActiveCampaignMarkerMetadata,
+) -> Result<(), ActiveCampaignMarkerRejection> {
+    if before != after {
+        return Err(active_campaign_marker_rejection(
+            ActiveCampaignMarkerRejectionCode::MetadataChanged,
+            "local active-campaign marker metadata changed across its descriptor read",
+        ));
+    }
+    Ok(())
+}
+
+fn read_active_campaign_marker_descriptor_bytes(
+    file: &mut File,
+) -> Result<Vec<u8>, ActiveCampaignMarkerRejection> {
+    let mut exact_fixed_bytes = Vec::new();
+    file.take((MAX_LOCAL_ACTIVE_CAMPAIGN_MARKER_BYTES + 1) as u64)
+        .read_to_end(&mut exact_fixed_bytes)
+        .map_err(|error| {
+            active_campaign_marker_rejection(
+                ActiveCampaignMarkerRejectionCode::OpenFailed,
+                format!("cannot read local active-campaign marker descriptor: {error}"),
+            )
+        })?;
+    if exact_fixed_bytes.len() > MAX_LOCAL_ACTIVE_CAMPAIGN_MARKER_BYTES {
+        return Err(active_campaign_marker_rejection(
+            ActiveCampaignMarkerRejectionCode::SizeLimitExceeded,
+            "local active-campaign marker exceeds 1 MiB",
+        ));
+    }
+    Ok(exact_fixed_bytes)
+}
+
+fn strict_active_campaign_marker_json(
+    exact_fixed_bytes: &[u8],
+) -> Result<Value, ActiveCampaignMarkerRejection> {
+    match canonicalize_bootstrap_v2_for_parity(
+        exact_fixed_bytes,
+        BootstrapV2SourceFormatForParity::ExactSourceJson,
+    ) {
+        BootstrapV2CanonicalizationResultForParity::Canonicalized { .. } => {
+            serde_json::from_slice(exact_fixed_bytes).map_err(|error| {
+                active_campaign_marker_rejection(
+                    ActiveCampaignMarkerRejectionCode::InvalidJson,
+                    format!("active-campaign marker JSON cannot be parsed: {error}"),
+                )
+            })
+        }
+        BootstrapV2CanonicalizationResultForParity::Rejected { error, .. } => {
+            let code = match error.code {
+                BootstrapV2ParityErrorCode::DuplicateJsonKey => {
+                    ActiveCampaignMarkerRejectionCode::DuplicateJsonKey
+                }
+                BootstrapV2ParityErrorCode::JsonForbiddenLoneSurrogate => {
+                    ActiveCampaignMarkerRejectionCode::LoneSurrogate
+                }
+                _ => ActiveCampaignMarkerRejectionCode::InvalidJson,
+            };
+            Err(active_campaign_marker_rejection(
+                code,
+                format!(
+                    "active-campaign marker JSON parser rejected with {:?}",
+                    error.code
+                ),
+            ))
+        }
+    }
+}
+
+fn assert_active_campaign_marker_schema(
+    value: &Value,
+) -> Result<(), ActiveCampaignMarkerRejection> {
+    let schema: Value = serde_json::from_str(ACTIVE_CAMPAIGN_MARKER_SCHEMA).map_err(|error| {
+        active_campaign_marker_rejection(
+            ActiveCampaignMarkerRejectionCode::SchemaViolation,
+            format!("active-campaign marker schema cannot be parsed: {error}"),
+        )
+    })?;
+    let validator = jsonschema::draft7::new(&schema).map_err(|error| {
+        active_campaign_marker_rejection(
+            ActiveCampaignMarkerRejectionCode::SchemaViolation,
+            format!("active-campaign marker schema cannot compile: {error}"),
+        )
+    })?;
+    let errors = validator
+        .iter_errors(value)
+        .map(|error| format!("{} {error}", error.instance_path()))
+        .collect::<Vec<_>>();
+    if !errors.is_empty() {
+        return Err(active_campaign_marker_rejection(
+            ActiveCampaignMarkerRejectionCode::SchemaViolation,
+            format!(
+                "active-campaign marker violates its closed schema: {}",
+                errors.join("; ")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+// This reader intentionally stays separate from the provisioning-anchor reader. The marker has a
+// 1 MiB ExactSourceJson cap and one content read whose bytes define its digest; the anchor has an
+// 8 KiB CanonicalJson cap and two content reads. A shared policy/configuration helper would hide
+// those security-relevant differences at both call sites.
+fn verify_opened_local_active_campaign_marker(
+    mut file: File,
+    required_owner: (u32, u32),
+) -> Result<VerifiedLocalActiveCampaignMarker, ActiveCampaignMarkerRejection> {
+    assert_active_campaign_marker_descriptor_flags(&file)?;
+    let before = ActiveCampaignMarkerMetadata::from_file(&file)?;
+    assert_active_campaign_marker_metadata(&before, required_owner)?;
+    let exact_fixed_bytes = read_active_campaign_marker_descriptor_bytes(&mut file)?;
+    let after = ActiveCampaignMarkerMetadata::from_file(&file)?;
+    assert_active_campaign_marker_metadata_stable(&before, &after)?;
+    let value = strict_active_campaign_marker_json(&exact_fixed_bytes)?;
+    assert_active_campaign_marker_schema(&value)?;
+    let active_marker_digest = digest(&exact_fixed_bytes);
+    Ok(VerifiedLocalActiveCampaignMarker {
+        exact_fixed_bytes,
+        active_marker_digest,
+        strict_exact_json: StrictExactJsonV2Attestation,
+        active_campaign_marker_v1_schema: ActiveCampaignMarkerV1SchemaAttestation,
+    })
+}
+
+fn open_active_campaign_marker_descriptor(
+    path: &Path,
+) -> Result<File, ActiveCampaignMarkerRejection> {
+    let path_bytes = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+        active_campaign_marker_rejection(
+            ActiveCampaignMarkerRejectionCode::OpenFailed,
+            "local active-campaign marker path contains NUL",
+        )
+    })?;
+    let descriptor = unsafe {
+        libc::open(
+            path_bytes.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if descriptor < 0 {
+        return Err(active_campaign_marker_rejection(
+            ActiveCampaignMarkerRejectionCode::OpenFailed,
+            format!(
+                "cannot open local active-campaign marker: {}",
+                std::io::Error::last_os_error()
+            ),
+        ));
+    }
+    Ok(unsafe { File::from_raw_fd(descriptor) })
+}
+
+fn read_local_active_campaign_marker_at_fixed_path(
+    path: &Path,
+) -> Result<VerifiedLocalActiveCampaignMarker, ActiveCampaignMarkerRejection> {
+    if path != Path::new(LOCAL_ACTIVE_CAMPAIGN_MARKER_PATH) {
+        return Err(active_campaign_marker_rejection(
+            ActiveCampaignMarkerRejectionCode::AlternatePath,
+            "local active-campaign marker may only be read from its fixed path",
+        ));
+    }
+    let file = open_active_campaign_marker_descriptor(path)?;
+    verify_opened_local_active_campaign_marker(file, (0, 0))
+}
+
+/// Opens the campaign-marker root at its built-in path without accepting caller-supplied marker content.
+fn read_local_active_campaign_marker_before_bootstrap()
+-> Result<VerifiedLocalActiveCampaignMarker, ActiveCampaignMarkerRejection> {
+    read_local_active_campaign_marker_at_fixed_path(Path::new(LOCAL_ACTIVE_CAMPAIGN_MARKER_PATH))
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -2780,7 +3119,7 @@ fn verify_bootstrap_trust_roster(
     accumulated: &AccumulatedBootstrapEpochFrames,
     local_anchors: BootstrapTrustRosterLocalAnchors<'_>,
 ) -> Result<VerifiedBootstrapTrustRoster, BootstrapTrustRosterRejection> {
-    let active_marker_digest = digest(&local_anchors.active_marker.exact_fixed_bytes);
+    let active_marker_digest = &local_anchors.active_marker.active_marker_digest;
     let roster_frames: Vec<_> = accumulated
         .prior_frames
         .iter()
@@ -2792,7 +3131,7 @@ fn verify_bootstrap_trust_roster(
             verify_bootstrap_trust_roster_genesis(
                 &frame.payload,
                 &frame.payload_sha256,
-                &active_marker_digest,
+                active_marker_digest,
             )?
         } else {
             verify_bootstrap_trust_roster_rotation(
@@ -2804,7 +3143,7 @@ fn verify_bootstrap_trust_roster(
                 })?,
                 &frame.payload,
                 &frame.payload_sha256,
-                &active_marker_digest,
+                active_marker_digest,
                 local_anchors.marker_ceremony_key,
             )?
         });
@@ -9165,6 +9504,98 @@ mod tests {
         }
     }
 
+    fn active_campaign_marker_test_position(sequence: u64) -> Value {
+        json!({
+            "sourceId": "runner-owned-source",
+            "fileId": "campaign-ledger",
+            "executorTerm": 1,
+            "sequence": sequence,
+            "offset": sequence * 100,
+            "recordSha256": format!("{sequence:x}").repeat(64),
+        })
+    }
+
+    fn active_campaign_marker_test_value(campaign_id: &str) -> Value {
+        json!({
+            "schemaVersion": "chaos.active-campaign-marker/v1",
+            "campaignId": campaign_id,
+            "hostLease": {
+                "leaseId": "exclusive-host-lease",
+                "hostIncarnation": "host-incarnation",
+                "rootGeneration": 1,
+                "exclusive": true,
+                "acquiredPosition": active_campaign_marker_test_position(1),
+            },
+            "campaignCaSpkiBase64": "AQ==",
+            "campaignCaSpkiSha256": "1".repeat(64),
+            "admissionSignerKeyId": "admission-signer-1",
+            "admissionSignerSpkiBase64": "Ag==",
+            "admissionSignerSpkiSha256": "2".repeat(64),
+            "releaseManifestSha256": "3".repeat(64),
+            "runtimeImagePolicySha256": "4".repeat(64),
+            "releaseIdentity": {
+                "repository": "cortexkit/chaos",
+                "runId": 1,
+                "runAttempt": 1,
+                "headSha": "5".repeat(40),
+                "headRef": "refs/heads/main",
+            },
+            "campaignCaCreatedPosition": active_campaign_marker_test_position(2),
+            "admissionSignerCreatedPosition": active_campaign_marker_test_position(3),
+            "capabilityEvaluationPosition": active_campaign_marker_test_position(4),
+            "networkCompilationPosition": active_campaign_marker_test_position(5),
+            "admissionPosition": active_campaign_marker_test_position(6),
+        })
+    }
+
+    fn active_campaign_marker_test_bytes(campaign_id: &str) -> Vec<u8> {
+        canonical(&active_campaign_marker_test_value(campaign_id))
+    }
+
+    fn active_campaign_marker_test_file(
+        label: &str,
+        bytes: &[u8],
+    ) -> (TempStore, PathBuf, (u32, u32)) {
+        let (temporary, root, owner) = prepared_store(label);
+        let path = root.join("active-campaign.json");
+        std::fs::write(&path, bytes).expect("write test active-campaign marker");
+        std::fs::set_permissions(&path, Permissions::from_mode(0o444))
+            .expect("set test active-campaign marker mode");
+        (temporary, path, (owner.uid, owner.gid))
+    }
+
+    fn read_active_campaign_marker_test_file(
+        path: &Path,
+        owner: (u32, u32),
+    ) -> Result<VerifiedLocalActiveCampaignMarker, ActiveCampaignMarkerRejection> {
+        let file = open_active_campaign_marker_descriptor(path)?;
+        verify_opened_local_active_campaign_marker(file, owner)
+    }
+
+    fn active_campaign_marker_test_local(bytes: &[u8]) -> VerifiedLocalActiveCampaignMarker {
+        let (_temporary, path, owner) = active_campaign_marker_test_file("verified-marker", bytes);
+        read_active_campaign_marker_test_file(&path, owner)
+            .expect("valid active-campaign marker passes the real descriptor verifier")
+    }
+
+    fn valid_active_campaign_marker_metadata() -> ActiveCampaignMarkerMetadata {
+        ActiveCampaignMarkerMetadata {
+            device: 1,
+            inode: 2,
+            node_type: REGULAR_FILE_TYPE,
+            uid: 71,
+            gid: 72,
+            permissions: 0o444,
+            special_bits: 0,
+            nlink: 1,
+            size: 1024,
+            modified_seconds: 3,
+            modified_nanoseconds: 4,
+            changed_seconds: 5,
+            changed_nanoseconds: 6,
+        }
+    }
+
     fn test_epoch(
         sources: TestAnchorSources,
     ) -> (VerifiedBootstrapEpoch, VerifiedLocalActiveCampaignMarker) {
@@ -9290,11 +9721,7 @@ mod tests {
             hello: test_canonical_bytes(pre_lock_session_hello_bytes, ()),
             branch: test_canonical_bytes(Vec::new(), ()),
         };
-        let marker = VerifiedLocalActiveCampaignMarker {
-            exact_fixed_bytes: active_campaign_bytes,
-            strict_exact_json: StrictExactJsonV2Attestation,
-            active_campaign_marker_v1_schema: ActiveCampaignMarkerV1SchemaAttestation,
-        };
+        let marker = active_campaign_marker_test_local(&active_campaign_bytes);
         (epoch, marker)
     }
 
@@ -9306,7 +9733,7 @@ mod tests {
     fn default_test_anchor_sources(keys: Vec<TrustedBootstrapKey>) -> TestAnchorSources {
         TestAnchorSources {
             pre_lock_session_hello_bytes: Vec::new(),
-            active_campaign_bytes: Vec::new(),
+            active_campaign_bytes: active_campaign_marker_test_bytes("campaign"),
             host_witness_enrollment_bytes: Vec::new(),
             campaign_id: "campaign".to_owned(),
             scenario_id: "scenario".to_owned(),
@@ -9583,7 +10010,8 @@ mod tests {
         let host = trusted_key("host-witness", "host-source-key", &test_signing_key(22));
         let mut sources = default_test_anchor_sources(vec![runner, host]);
         sources.pre_lock_session_hello_bytes = b"epoch hello bytes".to_vec();
-        sources.active_campaign_bytes = b"independently read marker bytes".to_vec();
+        let active_campaign_bytes = active_campaign_marker_test_bytes("campaign-from-local-marker");
+        sources.active_campaign_bytes = active_campaign_bytes.clone();
         sources.host_witness_enrollment_bytes = b"epoch host enrollment bytes".to_vec();
         sources.campaign_id = "campaign-from-accepted".to_owned();
         sources.scenario_id = "scenario-from-manifest-members".to_owned();
@@ -9605,7 +10033,7 @@ mod tests {
         );
         assert_eq!(
             roots.active_campaign_bytes(),
-            b"independently read marker bytes",
+            active_campaign_bytes,
             "active_campaign_bytes must derive from the verified local marker read"
         );
         assert_eq!(
@@ -10010,7 +10438,7 @@ mod tests {
         let host = trusted_key("host-witness", "host-key", &host_signing);
         let admission = "a".repeat(64);
         let initial_volume = "b".repeat(64);
-        let active_campaign_bytes = b"exact campaign bytes".to_vec();
+        let active_campaign_bytes = active_campaign_marker_test_bytes("adapter-campaign");
         let host_enrollment_bytes = b"exact host enrollment bytes".to_vec();
 
         let mut no_prior = sample_artifact(V3Schema::NoPriorEnrollment, "no-prior");
@@ -15686,6 +16114,371 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum ActiveCampaignMarkerVerdict {
+        Accepted,
+        Rejected(ActiveCampaignMarkerRejectionCode),
+    }
+
+    fn active_campaign_marker_read_verdict<T>(
+        result: &Result<T, ActiveCampaignMarkerRejection>,
+    ) -> ActiveCampaignMarkerVerdict {
+        match result {
+            Ok(_) => ActiveCampaignMarkerVerdict::Accepted,
+            Err(error) => ActiveCampaignMarkerVerdict::Rejected(error.code),
+        }
+    }
+
+    fn assert_active_campaign_marker_rejection<T>(
+        result: Result<T, ActiveCampaignMarkerRejection>,
+        expected: ActiveCampaignMarkerRejectionCode,
+    ) {
+        assert_eq!(
+            active_campaign_marker_read_verdict(&result),
+            ActiveCampaignMarkerVerdict::Rejected(expected)
+        );
+        let error = result.err().expect("active-campaign marker must reject");
+        assert_eq!(error.code, expected, "{}", error.detail);
+    }
+
+    #[test]
+    fn active_campaign_marker_positive_vector_accepts_exact_source_json_and_expected_digest() {
+        let mut marker_bytes = active_campaign_marker_test_bytes("positive-vector");
+        marker_bytes.push(b'\n');
+        let (_temporary, path, owner) =
+            active_campaign_marker_test_file("marker-positive", &marker_bytes);
+        let result = read_active_campaign_marker_test_file(&path, owner);
+        assert_eq!(
+            active_campaign_marker_read_verdict(&result),
+            ActiveCampaignMarkerVerdict::Accepted
+        );
+        let verified = result.expect("well-formed active-campaign marker");
+        assert_eq!(verified.exact_fixed_bytes, marker_bytes);
+        assert_eq!(
+            verified.active_marker_digest,
+            "56e7384afa0eafe77515fea8e9398f155d2933c7d565b7aadbf09acdda781776"
+        );
+    }
+
+    #[test]
+    fn active_campaign_marker_digest_binds_the_exact_bytes_read_on_exact_values() {
+        let mut first_bytes = active_campaign_marker_test_bytes("digest-vector-a");
+        first_bytes.push(b'\n');
+        let mut second_bytes = active_campaign_marker_test_bytes("digest-vector-b");
+        second_bytes.push(b'\n');
+        let first = active_campaign_marker_test_local(&first_bytes);
+        let second = active_campaign_marker_test_local(&second_bytes);
+        assert_eq!(
+            first.active_marker_digest,
+            "eed17a503eb89f7892388b71cf92e1f07c44b0c7a848f41d289ce4b38759cf03"
+        );
+        assert_eq!(
+            second.active_marker_digest,
+            "65573feb4866d810cb91042858fef1a0089eefe29750a22005a68891b2f2e1b4"
+        );
+        assert_eq!(first.exact_fixed_bytes, first_bytes);
+        assert_eq!(second.exact_fixed_bytes, second_bytes);
+    }
+
+    #[test]
+    fn active_campaign_marker_falsification_root_reader_accepts_no_input() {
+        let source = include_str!("aimock_v3_authority.rs");
+        let signature = source
+            .split_once("fn read_local_active_campaign_marker_before_bootstrap")
+            .and_then(|(_, suffix)| suffix.split_once('{'))
+            .map(|(signature, _)| signature)
+            .expect("active-campaign marker root-reader signature");
+        let parameters = signature
+            .split_once("->")
+            .map(|(parameters, _)| parameters.trim())
+            .expect("root reader has an explicit result type");
+        assert_eq!(parameters, "()");
+    }
+
+    #[test]
+    fn active_campaign_marker_falsification_binds_fixed_path_root_owner_and_one_mib_cap() {
+        assert_eq!(
+            LOCAL_ACTIVE_CAMPAIGN_MARKER_PATH,
+            "/var/lib/cortexkit-chaos/active-campaign.json"
+        );
+        assert_eq!(MAX_LOCAL_ACTIVE_CAMPAIGN_MARKER_BYTES, 1_048_576);
+        let source = include_str!("aimock_v3_authority.rs");
+        let fixed_path_reader = source
+            .split_once("fn read_local_active_campaign_marker_at_fixed_path")
+            .and_then(|(_, suffix)| {
+                suffix.split_once("fn read_local_active_campaign_marker_before_bootstrap")
+            })
+            .map(|(body, _)| body)
+            .expect("fixed-path active-campaign marker reader source");
+        assert!(
+            fixed_path_reader.contains("verify_opened_local_active_campaign_marker(file, (0, 0))")
+        );
+    }
+
+    #[test]
+    fn active_campaign_marker_falsification_opens_and_reads_one_descriptor_once() {
+        let source = include_str!("aimock_v3_authority.rs");
+        let opened_verifier = source
+            .split_once("fn verify_opened_local_active_campaign_marker")
+            .and_then(|(_, suffix)| suffix.split_once("fn open_active_campaign_marker_descriptor"))
+            .map(|(body, _)| body)
+            .expect("opened active-campaign marker verifier source");
+        assert_eq!(
+            opened_verifier
+                .matches("read_active_campaign_marker_descriptor_bytes(&mut file)?")
+                .count(),
+            1,
+            "the exact bytes and their digest must come from one descriptor read"
+        );
+        let fixed_path_reader = source
+            .split_once("fn read_local_active_campaign_marker_at_fixed_path")
+            .and_then(|(_, suffix)| {
+                suffix.split_once("fn read_local_active_campaign_marker_before_bootstrap")
+            })
+            .map(|(body, _)| body)
+            .expect("fixed-path active-campaign marker reader source");
+        assert_eq!(
+            fixed_path_reader
+                .matches("open_active_campaign_marker_descriptor(path)?")
+                .count(),
+            1,
+            "the fixed local root must be opened once"
+        );
+    }
+
+    #[test]
+    fn active_campaign_marker_falsification_rejects_alternate_path() {
+        assert_active_campaign_marker_rejection(
+            read_local_active_campaign_marker_at_fixed_path(Path::new(
+                "/tmp/alternate-active-campaign.json",
+            )),
+            ActiveCampaignMarkerRejectionCode::AlternatePath,
+        );
+    }
+
+    #[test]
+    fn active_campaign_marker_falsification_rejects_symlink_without_following() {
+        let bytes = active_campaign_marker_test_bytes("symlink-vector");
+        let (_temporary, path, owner) = active_campaign_marker_test_file("marker-symlink", &bytes);
+        let symlink = path.with_file_name("active-campaign-link.json");
+        std::os::unix::fs::symlink(&path, &symlink).expect("create active-campaign symlink");
+        assert_active_campaign_marker_rejection(
+            read_active_campaign_marker_test_file(&symlink, owner),
+            ActiveCampaignMarkerRejectionCode::OpenFailed,
+        );
+    }
+
+    #[test]
+    fn active_campaign_marker_falsification_rejects_descriptor_not_read_only() {
+        let bytes = active_campaign_marker_test_bytes("read-only-vector");
+        let (_temporary, path, _owner) =
+            active_campaign_marker_test_file("marker-read-only", &bytes);
+        std::fs::set_permissions(&path, Permissions::from_mode(0o644))
+            .expect("make test marker writable");
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .expect("open read-write test marker");
+        assert_active_campaign_marker_rejection(
+            assert_active_campaign_marker_descriptor_flags(&file),
+            ActiveCampaignMarkerRejectionCode::DescriptorNotReadOnly,
+        );
+    }
+
+    #[test]
+    fn active_campaign_marker_falsification_rejects_descriptor_without_cloexec() {
+        let bytes = active_campaign_marker_test_bytes("cloexec-vector");
+        let (_temporary, path, _owner) = active_campaign_marker_test_file("marker-cloexec", &bytes);
+        let file = open_active_campaign_marker_descriptor(&path).expect("open test marker");
+        let descriptor_flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+        assert!(descriptor_flags >= 0);
+        assert_eq!(
+            unsafe {
+                libc::fcntl(
+                    file.as_raw_fd(),
+                    libc::F_SETFD,
+                    descriptor_flags & !libc::FD_CLOEXEC,
+                )
+            },
+            0
+        );
+        assert_active_campaign_marker_rejection(
+            assert_active_campaign_marker_descriptor_flags(&file),
+            ActiveCampaignMarkerRejectionCode::DescriptorNotCloseOnExec,
+        );
+    }
+
+    #[test]
+    fn active_campaign_marker_falsification_rejects_non_root_owner() {
+        let metadata = valid_active_campaign_marker_metadata();
+        assert_active_campaign_marker_rejection(
+            assert_active_campaign_marker_metadata(&metadata, (metadata.uid + 1, metadata.gid)),
+            ActiveCampaignMarkerRejectionCode::OwnerMismatch,
+        );
+    }
+
+    #[test]
+    fn active_campaign_marker_falsification_rejects_non_regular_file() {
+        let mut metadata = valid_active_campaign_marker_metadata();
+        metadata.node_type = crate::aimock_v3::DIRECTORY_FILE_TYPE;
+        assert_active_campaign_marker_rejection(
+            assert_active_campaign_marker_metadata(&metadata, (metadata.uid, metadata.gid)),
+            ActiveCampaignMarkerRejectionCode::RegularFileRequired,
+        );
+    }
+
+    #[test]
+    fn active_campaign_marker_falsification_rejects_mode_other_than_0444() {
+        let mut metadata = valid_active_campaign_marker_metadata();
+        metadata.permissions = 0o440;
+        assert_active_campaign_marker_rejection(
+            assert_active_campaign_marker_metadata(&metadata, (metadata.uid, metadata.gid)),
+            ActiveCampaignMarkerRejectionCode::ModeMismatch,
+        );
+    }
+
+    #[test]
+    fn active_campaign_marker_falsification_rejects_special_mode_bits() {
+        let mut metadata = valid_active_campaign_marker_metadata();
+        metadata.special_bits = 0o4000;
+        assert_active_campaign_marker_rejection(
+            assert_active_campaign_marker_metadata(&metadata, (metadata.uid, metadata.gid)),
+            ActiveCampaignMarkerRejectionCode::SpecialBitsPresent,
+        );
+    }
+
+    #[test]
+    fn active_campaign_marker_falsification_rejects_link_count_other_than_one() {
+        let mut metadata = valid_active_campaign_marker_metadata();
+        metadata.nlink = 2;
+        assert_active_campaign_marker_rejection(
+            assert_active_campaign_marker_metadata(&metadata, (metadata.uid, metadata.gid)),
+            ActiveCampaignMarkerRejectionCode::LinkCountMismatch,
+        );
+    }
+
+    #[test]
+    fn active_campaign_marker_falsification_rejects_oversize_metadata() {
+        let mut metadata = valid_active_campaign_marker_metadata();
+        metadata.size = (MAX_LOCAL_ACTIVE_CAMPAIGN_MARKER_BYTES + 1) as u64;
+        assert_active_campaign_marker_rejection(
+            assert_active_campaign_marker_metadata(&metadata, (metadata.uid, metadata.gid)),
+            ActiveCampaignMarkerRejectionCode::SizeLimitExceeded,
+        );
+    }
+
+    #[test]
+    fn active_campaign_marker_falsification_rejects_oversize_descriptor_read() {
+        let bytes = vec![b' '; MAX_LOCAL_ACTIVE_CAMPAIGN_MARKER_BYTES + 1];
+        let (_temporary, path, _owner) =
+            active_campaign_marker_test_file("marker-read-cap", &bytes);
+        let mut file = open_active_campaign_marker_descriptor(&path).expect("open oversize marker");
+        assert_active_campaign_marker_rejection(
+            read_active_campaign_marker_descriptor_bytes(&mut file),
+            ActiveCampaignMarkerRejectionCode::SizeLimitExceeded,
+        );
+    }
+
+    #[test]
+    fn active_campaign_marker_falsification_rejects_metadata_drift_across_read() {
+        let before = valid_active_campaign_marker_metadata();
+        let mut after = before.clone();
+        after.changed_nanoseconds += 1;
+        assert_active_campaign_marker_rejection(
+            assert_active_campaign_marker_metadata_stable(&before, &after),
+            ActiveCampaignMarkerRejectionCode::MetadataChanged,
+        );
+    }
+
+    #[test]
+    fn active_campaign_marker_falsification_rejects_invalid_json() {
+        assert_active_campaign_marker_rejection(
+            strict_active_campaign_marker_json(br#"{"#),
+            ActiveCampaignMarkerRejectionCode::InvalidJson,
+        );
+    }
+
+    #[test]
+    fn active_campaign_marker_falsification_rejects_duplicate_json_keys() {
+        assert_active_campaign_marker_rejection(
+            strict_active_campaign_marker_json(br#"{"schemaVersion":1,"schemaVersion":2}"#),
+            ActiveCampaignMarkerRejectionCode::DuplicateJsonKey,
+        );
+    }
+
+    #[test]
+    fn active_campaign_marker_falsification_rejects_lone_surrogate() {
+        assert_active_campaign_marker_rejection(
+            strict_active_campaign_marker_json(br#"{"value":"\ud800"}"#),
+            ActiveCampaignMarkerRejectionCode::LoneSurrogate,
+        );
+    }
+
+    #[test]
+    fn active_campaign_marker_falsification_rejects_schema_violation() {
+        let mut value = active_campaign_marker_test_value("schema-vector");
+        value
+            .as_object_mut()
+            .expect("test marker object")
+            .remove("campaignId");
+        let bytes = canonical(&value);
+        let (_temporary, path, owner) = active_campaign_marker_test_file("marker-schema", &bytes);
+        assert_active_campaign_marker_rejection(
+            read_active_campaign_marker_test_file(&path, owner),
+            ActiveCampaignMarkerRejectionCode::SchemaViolation,
+        );
+    }
+
+    #[test]
+    fn active_campaign_marker_rejection_code_emitter_audit_reports_fifteen_production_emitters() {
+        const ALL_CODES: [ActiveCampaignMarkerRejectionCode; 15] = [
+            ActiveCampaignMarkerRejectionCode::AlternatePath,
+            ActiveCampaignMarkerRejectionCode::OpenFailed,
+            ActiveCampaignMarkerRejectionCode::DescriptorNotReadOnly,
+            ActiveCampaignMarkerRejectionCode::DescriptorNotCloseOnExec,
+            ActiveCampaignMarkerRejectionCode::OwnerMismatch,
+            ActiveCampaignMarkerRejectionCode::RegularFileRequired,
+            ActiveCampaignMarkerRejectionCode::ModeMismatch,
+            ActiveCampaignMarkerRejectionCode::SpecialBitsPresent,
+            ActiveCampaignMarkerRejectionCode::LinkCountMismatch,
+            ActiveCampaignMarkerRejectionCode::SizeLimitExceeded,
+            ActiveCampaignMarkerRejectionCode::MetadataChanged,
+            ActiveCampaignMarkerRejectionCode::InvalidJson,
+            ActiveCampaignMarkerRejectionCode::DuplicateJsonKey,
+            ActiveCampaignMarkerRejectionCode::LoneSurrogate,
+            ActiveCampaignMarkerRejectionCode::SchemaViolation,
+        ];
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("test module follows production active-campaign marker reader")
+            .0;
+        let declaration = production_source
+            .split_once("enum ActiveCampaignMarkerRejectionCode {")
+            .and_then(|(_, remainder)| remainder.split_once("}\n\n#[derive(Debug)]"))
+            .expect("active-campaign marker rejection declaration has a stable boundary")
+            .0;
+        let declared: BTreeSet<_> = declaration
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches(','))
+            .collect();
+        assert_eq!(declared.len(), 15, "declared rejection-code count drifted");
+        for code in ALL_CODES {
+            let code_name = format!("{code:?}");
+            assert!(
+                declared.contains(code_name.as_str()),
+                "emitter audit omits declared active-campaign marker rejection {code:?}"
+            );
+            let emitter = format!("ActiveCampaignMarkerRejectionCode::{code:?}");
+            assert!(
+                production_source.contains(&emitter),
+                "declared active-campaign marker rejection {code:?} has no production emitter"
+            );
+        }
+    }
+
     fn trust_roster_test_spki(signing_key: &SigningKey) -> Vec<u8> {
         let mut spki = SPKI_PREFIX.to_vec();
         spki.extend_from_slice(signing_key.verifying_key().as_bytes());
@@ -15748,11 +16541,8 @@ mod tests {
     }
 
     fn trust_roster_test_marker() -> VerifiedLocalActiveCampaignMarker {
-        VerifiedLocalActiveCampaignMarker {
-            exact_fixed_bytes: b"locally opened active campaign marker bytes".to_vec(),
-            strict_exact_json: StrictExactJsonV2Attestation,
-            active_campaign_marker_v1_schema: ActiveCampaignMarkerV1SchemaAttestation,
-        }
+        let bytes = active_campaign_marker_test_bytes("trust-roster-campaign");
+        active_campaign_marker_test_local(&bytes)
     }
 
     fn trust_roster_test_marker_key(keys: &TrustRosterTestKeys) -> TrustedBootstrapKey {
@@ -15976,7 +16766,7 @@ mod tests {
     fn trust_roster_test_fixture(with_rotation: bool) -> TrustRosterTestFixture {
         let keys = TrustRosterTestKeys::fixed();
         let active_marker = trust_roster_test_marker();
-        let active_marker_digest = bootstrap_epoch_test_hash(&active_marker.exact_fixed_bytes);
+        let active_marker_digest = active_marker.active_marker_digest.clone();
         let genesis_recipe = trust_roster_test_genesis_recipe(&keys, &active_marker_digest);
         let genesis_frame = trust_roster_test_frame("roster", &genesis_recipe);
         let mut prior = bootstrap_epoch_prior_frames();
@@ -16347,7 +17137,7 @@ mod tests {
     ) -> TrustRosterTestFixture {
         let keys = TrustRosterTestKeys::fixed();
         let active_marker = trust_roster_test_marker();
-        let active_marker_digest = bootstrap_epoch_test_hash(&active_marker.exact_fixed_bytes);
+        let active_marker_digest = active_marker.active_marker_digest.clone();
         let mut genesis_recipe = trust_roster_test_genesis_recipe(&keys, &active_marker_digest);
         trust_roster_test_install_campaign_root(
             &mut genesis_recipe,
