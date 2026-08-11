@@ -251,6 +251,10 @@ schema_binding!(
     "chaos.host-promotion-provisioning-anchor/v2"
 );
 schema_binding!(
+    HostPromotionAuthorityV2,
+    "chaos.host-promotion-authority/v2"
+);
+schema_binding!(
     PreMarkerAuthorityBundleFrameV2,
     "chaos.pre-marker-authority-bundle/v2"
 );
@@ -3492,16 +3496,1325 @@ struct RunnerCarrierRefV2 {
     connection_challenge: [u8; 32],
 }
 
-struct PreMarkerAuthorityBundleV2 {
-    active_marker_digest: Sha256,
+mod verified_pre_marker_authority {
+    use super::*;
+
+    const MAX_PRE_MARKER_AUTHORITY_BUNDLE_BYTES: usize = 1024 * 1024;
+    const MAX_ADMISSION_RECORD_BYTES: usize = 256 * 1024;
+    const MAX_ADMISSION_SIGNED_FRAME_BYTES: usize = 256 * 1024;
+    const MAX_ADMISSION_RECIPE_BYTES: usize = 256 * 1024;
+    const MAX_DECLARED_LIFECYCLE_BYTES: usize = 32 * 1024;
+    const PRE_MARKER_AUTHORITY_BUNDLE_DIGEST_DOMAIN: &str =
+        "cortexkit-chaos-bootstrap-pre-marker-authority-bundle-digest/v2";
+    const FENCE_ACQUISITION_RECIPE_DIGEST_DOMAIN: &str =
+        "cortexkit-chaos-admission-fence-acquisition-recipe-digest/v2";
+    const FENCE_ACQUISITION_RUNNER_SIGNATURE_DOMAIN: &str =
+        "cortexkit-chaos-admission-fence-acquisition-runner/v2";
+    const FENCE_ACQUISITION_HOST_WITNESS_SIGNATURE_DOMAIN: &str =
+        "cortexkit-chaos-admission-fence-acquisition-host-witness/v2";
+    const ADMISSION_AUTHORITY_FILE_IDENTITY_DIGEST_DOMAIN: &str =
+        "cortexkit-chaos-admission-authority-file-identity-digest/v2";
+    const ADMISSION_AUTHORITY_HEAD_DIGEST_DOMAIN: &str =
+        "cortexkit-chaos-admission-authority-head-digest/v2";
+    const ADMISSION_AUTHORITY_RECORD_DIGEST_DOMAIN: &str =
+        "cortexkit-chaos-admission-authority-record-digest/v2";
+    const PRE_MARKER_AUTHORITY_BUNDLE_SCHEMA: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/chaos/schema/aimock-bootstrap-v2/pre-marker-authority-bundle.v2.schema.json"
+    ));
+    const ADMISSION_AUTHORITY_RECORD_SCHEMA: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/chaos/schema/aimock-bootstrap-v2/admission-authority-record.v2.schema.json"
+    ));
+    const ADMISSION_AUTHORITY_SIGNED_FRAME_SCHEMA: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/chaos/schema/aimock-bootstrap-v2/admission-authority-signed-frame.v2.schema.json"
+    ));
+    const FENCE_ACQUISITION_RECIPE_SCHEMA: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/chaos/schema/aimock-bootstrap-v2/fence-acquisition-recipe.v2.schema.json"
+    ));
+    const CAMPAIGN_LIFECYCLE_SCHEMA: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/chaos/schema/campaign-lifecycle.v1.schema.json"
+    ));
+
+    #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+    pub(super) enum VerifiedFenceRejectionCode {
+        RecordReferenceMismatch,
+        RecordKindMismatch,
+        RecipeSchemaViolation,
+        RecipeDigestMismatch,
+        HolderRoleMismatch,
+        HolderKeyRoleMismatch,
+        AuthorityJoinMismatch,
+        ReceiptJoinMismatch,
+        ValidityMismatch,
+        SignatureSetMismatch,
+        SignatureKeyMismatch,
+        SignatureInvalid,
+    }
+
+    #[derive(Debug)]
+    pub(super) struct VerifiedFenceRejection {
+        pub(super) code: VerifiedFenceRejectionCode,
+        detail: String,
+    }
+
+    fn fence_rejection(
+        code: VerifiedFenceRejectionCode,
+        detail: impl Into<String>,
+    ) -> VerifiedFenceRejection {
+        VerifiedFenceRejection {
+            code,
+            detail: detail.into(),
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+    pub(super) enum PreMarkerAuthorityBundleRejectionCode {
+        FrameMissing,
+        FrameBindingMismatch,
+        SizeLimitExceeded,
+        InvalidJson,
+        DuplicateJsonKey,
+        LoneSurrogate,
+        CanonicalJsonMismatch,
+        SchemaVersionMismatch,
+        TagMismatch,
+        SchemaViolation,
+        CanonicalBytesMismatch,
+        ActiveMarkerDigestMismatch,
+        CampaignPromotionIntentMismatch,
+        RecordKindMismatch,
+        PositionVectorMismatch,
+        MarkerPositionMismatch,
+        AuthorityScopeMismatch,
+        PositionOrderMismatch,
+        DeclaredLifecycleMismatch,
+        BundleDigestMismatch,
+    }
+
+    #[derive(Debug)]
+    pub(super) struct PreMarkerAuthorityBundleRejection {
+        pub(super) code: PreMarkerAuthorityBundleRejectionCode,
+        detail: String,
+    }
+
+    fn bundle_rejection(
+        code: PreMarkerAuthorityBundleRejectionCode,
+        detail: impl Into<String>,
+    ) -> PreMarkerAuthorityBundleRejection {
+        PreMarkerAuthorityBundleRejection {
+            code,
+            detail: detail.into(),
+        }
+    }
+
+    #[derive(Debug)]
+    pub(super) enum PreMarkerAuthorityVerificationRejection {
+        Bundle(PreMarkerAuthorityBundleRejection),
+        Fence(VerifiedFenceRejection),
+        HostPromotionAuthority(HostPromotionAuthorityVerificationRejection),
+        ActiveCampaignMarker(ActiveCampaignMarkerRejection),
+    }
+
+    struct AdmissionAuthorityReceiptV2(Value);
+    struct AdmissionAuthorityHeadV2(Value);
+    struct SubjectIdentityV2(Value);
+    struct AuthorityKeyV2(Value);
+
+    struct ValidityWindowV2 {
+        not_before_boottime: u64,
+        expires_at_boottime: u64,
+    }
+
+    struct FenceRecordRefV2 {
+        authority: AdmissionRecordRefV2,
+        recipe_sha256: Sha256,
+        executor_term: u64,
+        holder: SubjectIdentityV2,
+        holder_key: AuthorityKeyV2,
+        validity: ValidityWindowV2,
+    }
+
+    /// A fence capability exists only after its record, receipt, authority joins, and signatures verify.
+    pub(super) struct VerifiedFence {
+        fence: FenceRecordRefV2,
+        receipt: AdmissionAuthorityReceiptV2,
+        head: AdmissionAuthorityHeadV2,
+        executor_term: u64,
+        holder: SubjectIdentityV2,
+        holder_key: AuthorityKeyV2,
+        validity: ValidityWindowV2,
+    }
+
+    #[derive(Debug)]
+    struct MarkerAuthorityPositionEntryV2(Value);
+
+    /// Stores the exact payload after its marker digest and host authority have been verified.
+    pub(super) struct PreMarkerAuthorityBundleV2 {
+        exact_bytes: Vec<u8>,
+        active_marker_digest: Sha256,
+        campaign_promotion_intent_sha256: Sha256,
+        host_promotion_authority: CanonicalBytesV2<
+            HostPromotionAuthorityV2,
+            CanonicalJsonV2,
+            VerifiedHostPromotionAuthoritySignatures,
+        >,
+        fence: AdmissionRecordRefV2,
+        host_lease_acquired: AdmissionRecordRefV2,
+        campaign_ca_created: AdmissionRecordRefV2,
+        admission_signer_created: AdmissionRecordRefV2,
+        capability_evaluated: AdmissionRecordRefV2,
+        network_compiled: AdmissionRecordRefV2,
+        campaign_declared: AdmissionRecordRefV2,
+        declared_lifecycle: CanonicalBytesV2<DeclaredCampaignLifecycleV1OneEntry, CanonicalJsonV2>,
+        position_vector: [MarkerAuthorityPositionEntryV2; 7],
+        pre_marker_authority_bundle_sha256: Sha256,
+    }
+
+    impl PreMarkerAuthorityBundleV2 {
+        pub(super) fn into_active_marker_digest(self) -> Sha256 {
+            self.active_marker_digest
+        }
+    }
+
+    struct DecodedCanonicalBytes {
+        bytes: Vec<u8>,
+        value: Value,
+    }
+
+    struct ParsedAdmissionRecordRef {
+        reference: AdmissionRecordRefV2,
+        signed_frame_bytes: Vec<u8>,
+        signed_frame: Value,
+        signed_recipe: Value,
+    }
+
+    fn sha256_value(
+        value: &Value,
+        field_name: &str,
+    ) -> Result<Sha256, PreMarkerAuthorityBundleRejection> {
+        let text = value
+            .get(field_name)
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+                    format!("{field_name} is not a SHA-256 string"),
+                )
+            })?;
+        let bytes = hex::decode(text).map_err(|_| {
+            bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+                format!("{field_name} is not lowercase hexadecimal"),
+            )
+        })?;
+        let bytes: [u8; 32] = bytes.try_into().map_err(|_| {
+            bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+                format!("{field_name} is not 32 bytes"),
+            )
+        })?;
+        Ok(Sha256(bytes))
+    }
+
+    fn strict_bundle_json(bytes: &[u8]) -> Result<Value, PreMarkerAuthorityBundleRejection> {
+        if bytes.is_empty() || bytes.len() > MAX_PRE_MARKER_AUTHORITY_BUNDLE_BYTES {
+            return Err(bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::SizeLimitExceeded,
+                "PreMarkerAuthorityBundle exceeds its 1 MiB decoded cap",
+            ));
+        }
+        match canonicalize_bootstrap_v2_for_parity(
+            bytes,
+            BootstrapV2SourceFormatForParity::CanonicalJson,
+        ) {
+            BootstrapV2CanonicalizationResultForParity::Canonicalized {
+                canonical_bytes, ..
+            } => {
+                if canonical_bytes != bytes {
+                    return Err(bundle_rejection(
+                        PreMarkerAuthorityBundleRejectionCode::CanonicalJsonMismatch,
+                        "PreMarkerAuthorityBundle is not byte-equal to CanonicalJsonV2",
+                    ));
+                }
+                serde_json::from_slice(bytes).map_err(|error| {
+                    bundle_rejection(
+                        PreMarkerAuthorityBundleRejectionCode::InvalidJson,
+                        format!("PreMarkerAuthorityBundle JSON cannot be parsed: {error}"),
+                    )
+                })
+            }
+            BootstrapV2CanonicalizationResultForParity::Rejected { error, .. } => {
+                let code = match error.code {
+                    BootstrapV2ParityErrorCode::DuplicateJsonKey => {
+                        PreMarkerAuthorityBundleRejectionCode::DuplicateJsonKey
+                    }
+                    BootstrapV2ParityErrorCode::JsonForbiddenLoneSurrogate => {
+                        PreMarkerAuthorityBundleRejectionCode::LoneSurrogate
+                    }
+                    _ => PreMarkerAuthorityBundleRejectionCode::InvalidJson,
+                };
+                Err(bundle_rejection(
+                    code,
+                    format!(
+                        "PreMarkerAuthorityBundle JSON parser rejected with {:?}",
+                        error.code
+                    ),
+                ))
+            }
+        }
+    }
+
+    fn assert_closed_schema(
+        value: &Value,
+        schema_source: &str,
+        code: PreMarkerAuthorityBundleRejectionCode,
+        label: &str,
+    ) -> Result<(), PreMarkerAuthorityBundleRejection> {
+        let schema: Value = serde_json::from_str(schema_source).map_err(|error| {
+            bundle_rejection(code, format!("{label} schema cannot be parsed: {error}"))
+        })?;
+        let validator = jsonschema::draft7::new(&schema).map_err(|error| {
+            bundle_rejection(code, format!("{label} schema cannot compile: {error}"))
+        })?;
+        let errors = validator
+            .iter_errors(value)
+            .map(|error| format!("{} {error}", error.instance_path()))
+            .collect::<Vec<_>>();
+        if !errors.is_empty() {
+            return Err(bundle_rejection(
+                code,
+                format!("{label} violates its closed schema: {}", errors.join("; ")),
+            ));
+        }
+        Ok(())
+    }
+
+    fn decode_canonical_bytes(
+        wrapper: &Value,
+        expected_schema_id: &str,
+        maximum: usize,
+        label: &str,
+    ) -> Result<DecodedCanonicalBytes, PreMarkerAuthorityBundleRejection> {
+        let mismatch = |detail: String| {
+            bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::CanonicalBytesMismatch,
+                format!("{label} {detail}"),
+            )
+        };
+        if wrapper.get("schemaVersion").and_then(Value::as_str) != Some("chaos.canonical-bytes/v2")
+            || wrapper.get("schemaId").and_then(Value::as_str) != Some(expected_schema_id)
+            || wrapper.get("encoding").and_then(Value::as_str) != Some("CanonicalJson")
+        {
+            return Err(mismatch(format!(
+                "does not bind {expected_schema_id} as CanonicalJson"
+            )));
+        }
+        let encoded = wrapper
+            .get("bytesBase64")
+            .and_then(Value::as_str)
+            .ok_or_else(|| mismatch("has no bytesBase64 string".to_owned()))?;
+        let bytes = BASE64
+            .decode(encoded)
+            .map_err(|_| mismatch("bytes are not base64".to_owned()))?;
+        if BASE64.encode(&bytes) != encoded {
+            return Err(mismatch("bytes are not canonical base64".to_owned()));
+        }
+        if bytes.is_empty() || bytes.len() > maximum {
+            return Err(mismatch(format!("decoded length exceeds {maximum} bytes")));
+        }
+        if wrapper.get("byteLength").and_then(Value::as_u64) != u64::try_from(bytes.len()).ok()
+            || wrapper.get("sha256").and_then(Value::as_str) != Some(digest(&bytes).as_str())
+        {
+            return Err(mismatch(
+                "byteLength or sha256 does not match the decoded bytes".to_owned(),
+            ));
+        }
+        let value = match canonicalize_bootstrap_v2_for_parity(
+            &bytes,
+            BootstrapV2SourceFormatForParity::CanonicalJson,
+        ) {
+            BootstrapV2CanonicalizationResultForParity::Canonicalized {
+                canonical_bytes, ..
+            } if canonical_bytes == bytes => serde_json::from_slice(&bytes)
+                .map_err(|error| mismatch(format!("JSON cannot be parsed: {error}")))?,
+            _ => return Err(mismatch("bytes are not CanonicalJsonV2".to_owned())),
+        };
+        Ok(DecodedCanonicalBytes { bytes, value })
+    }
+
+    fn value_without_fields(
+        value: &Value,
+        field_names: &[&str],
+        code: PreMarkerAuthorityBundleRejectionCode,
+        label: &str,
+    ) -> Result<Value, PreMarkerAuthorityBundleRejection> {
+        let mut fields = value.as_object().cloned().ok_or_else(|| {
+            bundle_rejection(code, format!("{label} digest preimage is not an object"))
+        })?;
+        for field_name in field_names {
+            fields.remove(*field_name);
+        }
+        Ok(Value::Object(fields))
+    }
+
+    fn parse_admission_record_ref(
+        value: &Value,
+        expected_kind: &str,
+        verify_fence_schemas: bool,
+    ) -> Result<ParsedAdmissionRecordRef, PreMarkerAuthorityBundleRejection> {
+        let record_wrapper = value.get("record").ok_or_else(|| {
+            bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+                format!("{expected_kind} reference omits record bytes"),
+            )
+        })?;
+        let record = decode_canonical_bytes(
+            record_wrapper,
+            "chaos.admission-authority-record/v2",
+            MAX_ADMISSION_RECORD_BYTES,
+            expected_kind,
+        )?;
+        assert_closed_schema(
+            &record.value,
+            ADMISSION_AUTHORITY_RECORD_SCHEMA,
+            PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+            "AdmissionAuthorityRecord",
+        )?;
+        if record.value.get("recordKind").and_then(Value::as_str) != Some(expected_kind) {
+            return Err(bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::RecordKindMismatch,
+                format!("{expected_kind} reference contains a different record kind"),
+            ));
+        }
+        let record_digest_preimage = value_without_fields(
+            &record.value,
+            &["recordSha256"],
+            PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+            "AdmissionAuthorityRecord",
+        )?;
+        let expected_record_digest = domain_digest(
+            ADMISSION_AUTHORITY_RECORD_DIGEST_DOMAIN,
+            &record_digest_preimage,
+        )
+        .map_err(|error| {
+            bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+                error.0,
+            )
+        })?;
+        if record.value.get("recordSha256").and_then(Value::as_str)
+            != Some(expected_record_digest.as_str())
+            || value.get("recordSha256").and_then(Value::as_str)
+                != Some(expected_record_digest.as_str())
+            || value.get("receipt") != record.value.get("receipt")
+            || value.get("head") != record.value.get("resultingHead")
+            || value.get("position")
+                != record
+                    .value
+                    .get("receipt")
+                    .and_then(|receipt| receipt.get("position"))
+        {
+            return Err(bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+                format!(
+                    "{expected_kind} reference does not reproduce record, receipt, head, and position"
+                ),
+            ));
+        }
+        let signed_frame_wrapper = record.value.get("signedFrame").ok_or_else(|| {
+            bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+                format!("{expected_kind} record omits signedFrame"),
+            )
+        })?;
+        let signed_frame = decode_canonical_bytes(
+            signed_frame_wrapper,
+            "chaos.admission-authority-signed-frame/v2",
+            MAX_ADMISSION_SIGNED_FRAME_BYTES,
+            "AdmissionAuthoritySignedFrame",
+        )?;
+        if signed_frame.value.get("recordKind").and_then(Value::as_str) != Some(expected_kind) {
+            return Err(bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::RecordKindMismatch,
+                format!("{expected_kind} signed frame contains a different record kind"),
+            ));
+        }
+        let _ = verify_fence_schemas;
+        let expected_recipe_schema = match expected_kind {
+            "FenceAcquisition" => "chaos.fence-acquisition-recipe/v2",
+            "HostLeaseAcquired" => "chaos.host-lease-acquired-recipe/v2",
+            "CampaignCaCreated" => "chaos.campaign-ca-created-recipe/v2",
+            "AdmissionSignerCreated" => "chaos.admission-signer-created-recipe/v2",
+            "CapabilityEvaluated" => "chaos.capability-evaluated-recipe/v2",
+            "NetworkCompiled" => "chaos.network-compiled-recipe/v2",
+            "CampaignDeclared" => "chaos.campaign-declared-recipe/v2",
+            _ => unreachable!("pre-marker record-kind list is closed"),
+        };
+        let signed_recipe = decode_canonical_bytes(
+            signed_frame.value.get("signedRecipe").ok_or_else(|| {
+                bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+                    format!("{expected_kind} signed frame omits its recipe"),
+                )
+            })?,
+            expected_recipe_schema,
+            MAX_ADMISSION_RECIPE_BYTES,
+            expected_kind,
+        )?;
+        let record_sha256 = sha256_value(value, "recordSha256")?;
+        Ok(ParsedAdmissionRecordRef {
+            reference: AdmissionRecordRefV2 {
+                record_bytes: record.bytes,
+                record_sha256,
+                receipt: value["receipt"].clone(),
+                head: value["head"].clone(),
+                position: value["position"].clone(),
+                record_kind: expected_kind.to_owned(),
+            },
+            signed_frame_bytes: signed_frame.bytes,
+            signed_frame: signed_frame.value,
+            signed_recipe: signed_recipe.value,
+        })
+    }
+
+    fn fence_signature_preimage(
+        domain: &str,
+        recipe: &Value,
+    ) -> Result<Vec<u8>, VerifiedFenceRejection> {
+        let bytes = canonical(recipe);
+        let length = u32::try_from(bytes.len()).map_err(|_| {
+            fence_rejection(
+                VerifiedFenceRejectionCode::SignatureInvalid,
+                "FenceAcquisition signature preimage exceeds u32",
+            )
+        })?;
+        let mut preimage = domain.as_bytes().to_vec();
+        preimage.push(0);
+        preimage.extend_from_slice(&length.to_be_bytes());
+        preimage.extend_from_slice(&bytes);
+        Ok(preimage)
+    }
+
+    fn verify_fence_receipt(
+        parsed: &ParsedAdmissionRecordRef,
+    ) -> Result<(), VerifiedFenceRejection> {
+        let receipt = &parsed.reference.receipt;
+        let head = &parsed.reference.head;
+        let position = &parsed.reference.position;
+        let file_identity = receipt.get("fileIdentity").ok_or_else(|| {
+            fence_rejection(
+                VerifiedFenceRejectionCode::ReceiptJoinMismatch,
+                "fence receipt omits fileIdentity",
+            )
+        })?;
+        let expected_file_id = domain_digest(
+            ADMISSION_AUTHORITY_FILE_IDENTITY_DIGEST_DOMAIN,
+            file_identity,
+        )
+        .map_err(|error| {
+            fence_rejection(VerifiedFenceRejectionCode::ReceiptJoinMismatch, error.0)
+        })?;
+        let payload_digest = digest(&parsed.signed_frame_bytes);
+        let mut framed = parsed.signed_frame_bytes.clone();
+        framed.push(b'\n');
+        let frame_digest = digest(&framed);
+        let start_offset = receipt.get("startOffset").and_then(Value::as_u64);
+        let end_offset = receipt.get("endOffset").and_then(Value::as_u64);
+        let framed_length = receipt.get("framedLength").and_then(Value::as_u64);
+        let before_size = receipt
+            .get("fileObservationBefore")
+            .and_then(|observation| observation.get("size"))
+            .and_then(Value::as_str)
+            .and_then(|value| canonical_decimal(value, "fence before size").ok());
+        let after_size = receipt
+            .get("fileObservationAfter")
+            .and_then(|observation| observation.get("size"))
+            .and_then(Value::as_str)
+            .and_then(|value| canonical_decimal(value, "fence after size").ok());
+        let stable_identity_join = receipt
+            .get("fileObservationBefore")
+            .and_then(|observation| observation.get("stableIdentity"))
+            == Some(file_identity)
+            && receipt
+                .get("fileObservationAfter")
+                .and_then(|observation| observation.get("stableIdentity"))
+                == Some(file_identity);
+        let exact_framed_length = u64::try_from(parsed.signed_frame_bytes.len())
+            .ok()
+            .and_then(|length| length.checked_add(1));
+        if receipt.get("fileId").and_then(Value::as_str) != Some(expected_file_id.as_str())
+            || receipt.get("payloadSha256").and_then(Value::as_str) != Some(payload_digest.as_str())
+            || receipt.get("frameSha256").and_then(Value::as_str) != Some(frame_digest.as_str())
+            || !stable_identity_join
+            || before_size != start_offset
+            || after_size != end_offset
+            || framed_length != exact_framed_length
+            || start_offset
+                .and_then(|start| framed_length.and_then(|length| start.checked_add(length)))
+                != end_offset
+        {
+            return Err(fence_rejection(
+                VerifiedFenceRejectionCode::ReceiptJoinMismatch,
+                "fence receipt does not reproduce its file identity, bytes, and offsets",
+            ));
+        }
+        let receipt_digest_preimage = value_without_fields(
+            receipt,
+            &["headSha256", "position"],
+            PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+            "fence receipt",
+        )
+        .map_err(|error| {
+            fence_rejection(
+                VerifiedFenceRejectionCode::ReceiptJoinMismatch,
+                error.detail,
+            )
+        })?;
+        let expected_head_digest = domain_digest(
+            ADMISSION_AUTHORITY_HEAD_DIGEST_DOMAIN,
+            &receipt_digest_preimage,
+        )
+        .map_err(|error| {
+            fence_rejection(VerifiedFenceRejectionCode::ReceiptJoinMismatch, error.0)
+        })?;
+        let source = receipt.get("sourceId");
+        let file_id = receipt.get("fileId");
+        let executor_term = receipt.get("executorTerm");
+        let sequence = receipt.get("sequence");
+        let receipt_position = receipt.get("position");
+        let expected_position = json!({
+            "sourceId": source.cloned().unwrap_or(Value::Null),
+            "fileId": file_id.cloned().unwrap_or(Value::Null),
+            "executorTerm": executor_term.cloned().unwrap_or(Value::Null),
+            "sequence": sequence.cloned().unwrap_or(Value::Null),
+            "offset": start_offset,
+            "recordSha256": expected_head_digest,
+        });
+        let expected_head = json!({
+            "sourceId": source.cloned().unwrap_or(Value::Null),
+            "fileId": file_id.cloned().unwrap_or(Value::Null),
+            "executorTerm": executor_term.cloned().unwrap_or(Value::Null),
+            "sequence": sequence.cloned().unwrap_or(Value::Null),
+            "endOffset": end_offset,
+            "headSha256": expected_head_digest,
+        });
+        if receipt.get("headSha256").and_then(Value::as_str) != expected_head["headSha256"].as_str()
+            || receipt_position != Some(&expected_position)
+            || position != &expected_position
+            || head != &expected_head
+        {
+            return Err(fence_rejection(
+                VerifiedFenceRejectionCode::ReceiptJoinMismatch,
+                "fence receipt, position, and resulting head do not reproduce one append",
+            ));
+        }
+        Ok(())
+    }
+
+    fn verify_fence_signatures(
+        parsed: &ParsedAdmissionRecordRef,
+        authority: &VerifiedHostPromotionAuthoritySignatures,
+    ) -> Result<(), VerifiedFenceRejection> {
+        let signatures = parsed
+            .signed_frame
+            .get("signatures")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                fence_rejection(
+                    VerifiedFenceRejectionCode::SignatureSetMismatch,
+                    "FenceAcquisition has no ordered signature set",
+                )
+            })?;
+        if signatures.len() != 2
+            || signatures[0].get("role").and_then(Value::as_str) != Some("Runner")
+            || signatures[1].get("role").and_then(Value::as_str) != Some("HostWitness")
+        {
+            return Err(fence_rejection(
+                VerifiedFenceRejectionCode::SignatureSetMismatch,
+                "FenceAcquisition requires ordered Runner and HostWitness signatures",
+            ));
+        }
+        let keys = [
+            &authority.ledger_chains.enrollment.runner_key,
+            &authority.ledger_chains.enrollment.host_witness_key,
+        ];
+        if signatures
+            .iter()
+            .zip(keys)
+            .any(|(signature, key)| !authority_signature_joins_enrolled_key(signature, key))
+        {
+            return Err(fence_rejection(
+                VerifiedFenceRejectionCode::SignatureKeyMismatch,
+                "FenceAcquisition signatures are not from the authority-derived enrolled keys",
+            ));
+        }
+        for ((signature, key), domain) in signatures.iter().zip(keys).zip([
+            FENCE_ACQUISITION_RUNNER_SIGNATURE_DOMAIN,
+            FENCE_ACQUISITION_HOST_WITNESS_SIGNATURE_DOMAIN,
+        ]) {
+            let preimage = fence_signature_preimage(domain, &parsed.signed_recipe)?;
+            verify_subject_signature_crypto(signature, key, &preimage).map_err(|error| {
+                fence_rejection(
+                    VerifiedFenceRejectionCode::SignatureInvalid,
+                    format!(
+                        "FenceAcquisition signature does not verify: {}",
+                        error.detail
+                    ),
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    fn verify_fence(
+        fence_value: &Value,
+        host_authority_value: &Value,
+        host_authority: &VerifiedHostPromotionAuthoritySignatures,
+        clock: &dyn TrustedMonotonicClock,
+    ) -> Result<VerifiedFence, VerifiedFenceRejection> {
+        let parsed =
+            parse_admission_record_ref(fence_value, "FenceAcquisition", true).map_err(|error| {
+                let code =
+                    if error.code == PreMarkerAuthorityBundleRejectionCode::RecordKindMismatch {
+                        VerifiedFenceRejectionCode::RecordKindMismatch
+                    } else if error.code == PreMarkerAuthorityBundleRejectionCode::SchemaViolation {
+                        VerifiedFenceRejectionCode::RecipeSchemaViolation
+                    } else {
+                        VerifiedFenceRejectionCode::RecordReferenceMismatch
+                    };
+                fence_rejection(code, error.detail)
+            })?;
+        let recipe = &parsed.signed_recipe;
+        let recipe_digest_preimage = value_without_fields(
+            recipe,
+            &["fenceAcquisitionRecipeSha256"],
+            PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+            "FenceAcquisition recipe",
+        )
+        .map_err(|error| {
+            fence_rejection(
+                VerifiedFenceRejectionCode::RecipeDigestMismatch,
+                error.detail,
+            )
+        })?;
+        let expected_recipe_digest = domain_digest(
+            FENCE_ACQUISITION_RECIPE_DIGEST_DOMAIN,
+            &recipe_digest_preimage,
+        )
+        .map_err(|error| {
+            fence_rejection(VerifiedFenceRejectionCode::RecipeDigestMismatch, error.0)
+        })?;
+        if recipe
+            .get("fenceAcquisitionRecipeSha256")
+            .and_then(Value::as_str)
+            != Some(expected_recipe_digest.as_str())
+        {
+            return Err(fence_rejection(
+                VerifiedFenceRejectionCode::RecipeDigestMismatch,
+                "fenceAcquisitionRecipeSha256 does not cover the exact recipe fields",
+            ));
+        }
+        let holder = recipe.get("holder").ok_or_else(|| {
+            fence_rejection(
+                VerifiedFenceRejectionCode::HolderRoleMismatch,
+                "FenceAcquisition omits holder",
+            )
+        })?;
+        if holder.get("role").and_then(Value::as_str) != Some("AdmissionAuthority") {
+            return Err(fence_rejection(
+                VerifiedFenceRejectionCode::HolderRoleMismatch,
+                "fence holder role is not AdmissionAuthority",
+            ));
+        }
+        let holder_key = recipe.get("holderKey").ok_or_else(|| {
+            fence_rejection(
+                VerifiedFenceRejectionCode::HolderKeyRoleMismatch,
+                "FenceAcquisition omits holderKey",
+            )
+        })?;
+        if holder_key.get("role").and_then(Value::as_str) != Some("AdmissionAuthority") {
+            return Err(fence_rejection(
+                VerifiedFenceRejectionCode::HolderKeyRoleMismatch,
+                "fence holder-key role is not AdmissionAuthority",
+            ));
+        }
+        if host_authority_value.get("admissionAuthority") != Some(holder)
+            || host_authority_value.get("admissionAuthorityKey") != Some(holder_key)
+            || recipe
+                .get("hostPromotionAuthoritySha256")
+                .and_then(Value::as_str)
+                != Some(host_authority.authority_digest.as_str())
+            || recipe.get("campaignPromotionIntentSha256")
+                != host_authority_value.get("campaignPromotionIntentSha256")
+        {
+            return Err(fence_rejection(
+                VerifiedFenceRejectionCode::AuthorityJoinMismatch,
+                "fence holder, key, authority digest, or campaign intent does not join HostPromotionAuthority",
+            ));
+        }
+        verify_fence_receipt(&parsed)?;
+        let executor_term = recipe
+            .get("requestedNextTerm")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| {
+                fence_rejection(
+                    VerifiedFenceRejectionCode::ReceiptJoinMismatch,
+                    "FenceAcquisition requestedNextTerm is not U53",
+                )
+            })?;
+        if parsed
+            .reference
+            .receipt
+            .get("executorTerm")
+            .and_then(Value::as_u64)
+            != Some(executor_term)
+        {
+            return Err(fence_rejection(
+                VerifiedFenceRejectionCode::ReceiptJoinMismatch,
+                "fence receipt executorTerm does not equal requestedNextTerm",
+            ));
+        }
+        let validity_value = recipe.get("validity").ok_or_else(|| {
+            fence_rejection(
+                VerifiedFenceRejectionCode::ValidityMismatch,
+                "FenceAcquisition omits validity",
+            )
+        })?;
+        let not_before_boottime = validity_value
+            .get("notBeforeBoottime")
+            .and_then(Value::as_str)
+            .and_then(|value| canonical_decimal(value, "fence notBeforeBoottime").ok())
+            .ok_or_else(|| {
+                fence_rejection(
+                    VerifiedFenceRejectionCode::ValidityMismatch,
+                    "fence validity not-before is not canonical boottime",
+                )
+            })?;
+        let expires_at_boottime = validity_value
+            .get("expiresAtBoottime")
+            .and_then(Value::as_str)
+            .and_then(|value| canonical_decimal(value, "fence expiresAtBoottime").ok())
+            .ok_or_else(|| {
+                fence_rejection(
+                    VerifiedFenceRejectionCode::ValidityMismatch,
+                    "fence validity expiry is not canonical boottime",
+                )
+            })?;
+        let now = clock.now_boottime().map_err(|error| {
+            fence_rejection(VerifiedFenceRejectionCode::ValidityMismatch, error.0)
+        })?;
+        if not_before_boottime >= expires_at_boottime
+            || now < not_before_boottime
+            || now >= expires_at_boottime
+            || parsed.reference.receipt.get("executorTerm")
+                != parsed.reference.head.get("executorTerm")
+        {
+            return Err(fence_rejection(
+                VerifiedFenceRejectionCode::ValidityMismatch,
+                "fence validity is not live or its receipt/head term diverges",
+            ));
+        }
+        verify_fence_signatures(&parsed, host_authority)?;
+        assert_closed_schema(
+            recipe,
+            FENCE_ACQUISITION_RECIPE_SCHEMA,
+            PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+            "FenceAcquisition recipe",
+        )
+        .map_err(|error| {
+            fence_rejection(
+                VerifiedFenceRejectionCode::RecipeSchemaViolation,
+                error.detail,
+            )
+        })?;
+        assert_closed_schema(
+            &parsed.signed_frame,
+            ADMISSION_AUTHORITY_SIGNED_FRAME_SCHEMA,
+            PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+            "FenceAcquisition signed frame",
+        )
+        .map_err(|error| {
+            fence_rejection(
+                VerifiedFenceRejectionCode::RecipeSchemaViolation,
+                error.detail,
+            )
+        })?;
+        let recipe_sha256 = Sha256(
+            hex::decode(expected_recipe_digest)
+                .expect("verified recipe digest is hexadecimal")
+                .try_into()
+                .expect("verified recipe digest is 32 bytes"),
+        );
+        let receipt_value = parsed.reference.receipt.clone();
+        let head_value = parsed.reference.head.clone();
+        let holder_value = holder.clone();
+        let holder_key_value = holder_key.clone();
+        let validity = ValidityWindowV2 {
+            not_before_boottime,
+            expires_at_boottime,
+        };
+        Ok(VerifiedFence {
+            fence: FenceRecordRefV2 {
+                authority: parsed.reference,
+                recipe_sha256,
+                executor_term,
+                holder: SubjectIdentityV2(holder_value.clone()),
+                holder_key: AuthorityKeyV2(holder_key_value.clone()),
+                validity: ValidityWindowV2 {
+                    not_before_boottime,
+                    expires_at_boottime,
+                },
+            },
+            receipt: AdmissionAuthorityReceiptV2(receipt_value),
+            head: AdmissionAuthorityHeadV2(head_value),
+            executor_term,
+            holder: SubjectIdentityV2(holder_value),
+            holder_key: AuthorityKeyV2(holder_key_value),
+            validity,
+        })
+    }
+
+    fn exact_marker_positions(marker: &Value) -> Option<[Value; 6]> {
+        Some([
+            marker.get("hostLease")?.get("acquiredPosition")?.clone(),
+            marker.get("campaignCaCreatedPosition")?.clone(),
+            marker.get("admissionSignerCreatedPosition")?.clone(),
+            marker.get("capabilityEvaluationPosition")?.clone(),
+            marker.get("networkCompilationPosition")?.clone(),
+            marker.get("admissionPosition")?.clone(),
+        ])
+    }
+
+    fn position_scope(position: &Value) -> Option<(&str, &str, u64, u64, u64)> {
+        Some((
+            position.get("sourceId")?.as_str()?,
+            position.get("fileId")?.as_str()?,
+            position.get("executorTerm")?.as_u64()?,
+            position.get("sequence")?.as_u64()?,
+            position.get("offset")?.as_u64()?,
+        ))
+    }
+
+    fn verify_pre_marker_authority_bundle_frame(
+        frame: &AccumulatedBootstrapFrame,
+        local_marker: &VerifiedLocalActiveCampaignMarker,
+        local_anchor: VerifiedLocalProvisioningAnchor,
+        replays: &[HostPromotionLedgerReplay; 3],
+        clock: &dyn TrustedMonotonicClock,
+    ) -> Result<(PreMarkerAuthorityBundleV2, VerifiedFence), PreMarkerAuthorityVerificationRejection>
+    {
+        if frame.frame_kind != "PreMarkerAuthorityBundle"
+            || frame.registration_id != "schema.pre-marker-authority-bundle"
+            || frame.schema_id != "chaos.pre-marker-authority-bundle/v2"
+            || frame.encoding != "CanonicalJson"
+        {
+            return Err(PreMarkerAuthorityVerificationRejection::Bundle(
+                bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::FrameBindingMismatch,
+                    "epoch frame does not have the exact PreMarkerAuthorityBundle dispatch binding",
+                ),
+            ));
+        }
+        if frame.payload_sha256 != digest(&frame.payload_bytes)
+            || frame.payload != serde_json::from_slice(&frame.payload_bytes).unwrap_or(Value::Null)
+        {
+            return Err(PreMarkerAuthorityVerificationRejection::Bundle(
+                bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::FrameBindingMismatch,
+                    "accumulated frame payload bytes, digest, and parsed value diverge",
+                ),
+            ));
+        }
+        let bundle = strict_bundle_json(&frame.payload_bytes)
+            .map_err(PreMarkerAuthorityVerificationRejection::Bundle)?;
+        if bundle.get("schemaVersion").and_then(Value::as_str)
+            != Some("chaos.pre-marker-authority-bundle/v2")
+        {
+            return Err(PreMarkerAuthorityVerificationRejection::Bundle(
+                bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::SchemaVersionMismatch,
+                    "PreMarkerAuthorityBundle schemaVersion is not exact",
+                ),
+            ));
+        }
+        if bundle.get("tag").and_then(Value::as_str) != Some("PreMarkerAuthorityBundle") {
+            return Err(PreMarkerAuthorityVerificationRejection::Bundle(
+                bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::TagMismatch,
+                    "PreMarkerAuthorityBundle tag is not exact",
+                ),
+            ));
+        }
+        assert_closed_schema(
+            &bundle,
+            PRE_MARKER_AUTHORITY_BUNDLE_SCHEMA,
+            PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+            "PreMarkerAuthorityBundle",
+        )
+        .map_err(PreMarkerAuthorityVerificationRejection::Bundle)?;
+        if bundle.get("activeMarkerDigest").and_then(Value::as_str)
+            != Some(local_marker.active_marker_digest.as_str())
+        {
+            return Err(PreMarkerAuthorityVerificationRejection::Bundle(
+                bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::ActiveMarkerDigestMismatch,
+                    "bundle activeMarkerDigest does not equal the sidecar's exact local-marker digest",
+                ),
+            ));
+        }
+        let host_authority_wrapper = bundle.get("hostPromotionAuthority").ok_or_else(|| {
+            PreMarkerAuthorityVerificationRejection::Bundle(bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::CanonicalBytesMismatch,
+                "bundle omits hostPromotionAuthority",
+            ))
+        })?;
+        let host_authority_bytes = decode_canonical_bytes(
+            host_authority_wrapper,
+            "chaos.host-promotion-authority/v2",
+            MAX_HOST_PROMOTION_AUTHORITY_BYTES,
+            "hostPromotionAuthority",
+        )
+        .map_err(PreMarkerAuthorityVerificationRejection::Bundle)?;
+        let host_authority = verify_host_promotion_authority(
+            local_anchor,
+            &host_authority_bytes.bytes,
+            replays,
+            clock,
+        )
+        .map_err(PreMarkerAuthorityVerificationRejection::HostPromotionAuthority)?;
+        if bundle
+            .get("campaignPromotionIntentSha256")
+            .and_then(Value::as_str)
+            != host_authority_bytes
+                .value
+                .get("campaignPromotionIntentSha256")
+                .and_then(Value::as_str)
+        {
+            return Err(PreMarkerAuthorityVerificationRejection::Bundle(
+                bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::CampaignPromotionIntentMismatch,
+                    "bundle campaignPromotionIntentSha256 does not equal verified HostPromotionAuthority",
+                ),
+            ));
+        }
+        let record_fields = [
+            ("fence", "FenceAcquisition"),
+            ("hostLeaseAcquired", "HostLeaseAcquired"),
+            ("campaignCaCreated", "CampaignCaCreated"),
+            ("admissionSignerCreated", "AdmissionSignerCreated"),
+            ("capabilityEvaluated", "CapabilityEvaluated"),
+            ("networkCompiled", "NetworkCompiled"),
+            ("campaignDeclared", "CampaignDeclared"),
+        ];
+        let mut parsed_records = Vec::with_capacity(record_fields.len());
+        for (field_name, record_kind) in record_fields {
+            let parsed = parse_admission_record_ref(
+                bundle.get(field_name).ok_or_else(|| {
+                    PreMarkerAuthorityVerificationRejection::Bundle(bundle_rejection(
+                        PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+                        format!("bundle omits {field_name}"),
+                    ))
+                })?,
+                record_kind,
+                record_kind == "FenceAcquisition",
+            )
+            .map_err(PreMarkerAuthorityVerificationRejection::Bundle)?;
+            if parsed
+                .signed_recipe
+                .get("campaignPromotionIntentSha256")
+                .and_then(Value::as_str)
+                != bundle
+                    .get("campaignPromotionIntentSha256")
+                    .and_then(Value::as_str)
+            {
+                return Err(PreMarkerAuthorityVerificationRejection::Bundle(
+                    bundle_rejection(
+                        PreMarkerAuthorityBundleRejectionCode::CampaignPromotionIntentMismatch,
+                        format!("{record_kind} recipe does not carry the bundle campaign intent"),
+                    ),
+                ));
+            }
+            parsed_records.push(parsed);
+        }
+        let position_vector = bundle
+            .get("positionVector")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                PreMarkerAuthorityVerificationRejection::Bundle(bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::PositionVectorMismatch,
+                    "bundle positionVector is not an array",
+                ))
+            })?;
+        if position_vector.len() != parsed_records.len()
+            || position_vector
+                .iter()
+                .zip(&parsed_records)
+                .any(|(entry, record)| entry.get("position") != Some(&record.reference.position))
+        {
+            return Err(PreMarkerAuthorityVerificationRejection::Bundle(
+                bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::PositionVectorMismatch,
+                    "positionVector does not reproduce the seven full record positions",
+                ),
+            ));
+        }
+        let marker_value: Value =
+            serde_json::from_slice(&local_marker.exact_fixed_bytes).map_err(|error| {
+                PreMarkerAuthorityVerificationRejection::Bundle(bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::MarkerPositionMismatch,
+                    format!("verified local marker no longer parses: {error}"),
+                ))
+            })?;
+        let marker_positions = exact_marker_positions(&marker_value).ok_or_else(|| {
+            PreMarkerAuthorityVerificationRejection::Bundle(bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::MarkerPositionMismatch,
+                "verified local marker omits a pre-marker authority position",
+            ))
+        })?;
+        if parsed_records[1..]
+            .iter()
+            .map(|record| &record.reference.position)
+            .ne(marker_positions.iter())
+        {
+            return Err(PreMarkerAuthorityVerificationRejection::Bundle(
+                bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::MarkerPositionMismatch,
+                    "six bundle record positions do not equal the sidecar's local marker",
+                ),
+            ));
+        }
+        let scopes = parsed_records
+            .iter()
+            .map(|record| position_scope(&record.reference.position))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| {
+                PreMarkerAuthorityVerificationRejection::Bundle(bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::AuthorityScopeMismatch,
+                    "pre-marker record position has no source/file/term/order scope",
+                ))
+            })?;
+        let first_scope = scopes[0];
+        if first_scope.0 != "chaos-admission-authority"
+            || scopes.iter().any(|scope| {
+                scope.0 != first_scope.0 || scope.1 != first_scope.1 || scope.2 != first_scope.2
+            })
+        {
+            return Err(PreMarkerAuthorityVerificationRejection::Bundle(
+                bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::AuthorityScopeMismatch,
+                    "seven pre-marker records do not share the admission source, file, and executor term",
+                ),
+            ));
+        }
+        if scopes
+            .windows(2)
+            .any(|pair| pair[0].3 >= pair[1].3 || pair[0].4 >= pair[1].4)
+        {
+            return Err(PreMarkerAuthorityVerificationRejection::Bundle(
+                bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::PositionOrderMismatch,
+                    "pre-marker record sequences and offsets are not strictly increasing",
+                ),
+            ));
+        }
+        let lifecycle_wrapper = bundle.get("declaredLifecycle").ok_or_else(|| {
+            PreMarkerAuthorityVerificationRejection::Bundle(bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::DeclaredLifecycleMismatch,
+                "bundle omits declaredLifecycle",
+            ))
+        })?;
+        let lifecycle = decode_canonical_bytes(
+            lifecycle_wrapper,
+            "chaos.campaign-lifecycle/v1",
+            MAX_DECLARED_LIFECYCLE_BYTES,
+            "declaredLifecycle",
+        )
+        .map_err(PreMarkerAuthorityVerificationRejection::Bundle)?;
+        assert_closed_schema(
+            &lifecycle.value,
+            CAMPAIGN_LIFECYCLE_SCHEMA,
+            PreMarkerAuthorityBundleRejectionCode::DeclaredLifecycleMismatch,
+            "declaredLifecycle",
+        )
+        .map_err(PreMarkerAuthorityVerificationRejection::Bundle)?;
+        let entries = lifecycle.value.get("entries").and_then(Value::as_array);
+        let campaign_declared = &parsed_records[6].reference;
+        if entries.is_none_or(|entries| {
+            entries.len() != 1
+                || entries[0].get("state").and_then(Value::as_str) != Some("Declared")
+                || entries[0].get("eadEvidenceSha256") != Some(&Value::Null)
+                || entries[0].get("position") != Some(&campaign_declared.position)
+        }) || lifecycle.value.get("admissionHeadSha256")
+            != campaign_declared.head.get("headSha256")
+            || marker_value
+                .get("admissionPosition")
+                .and_then(|position| position.get("recordSha256"))
+                != campaign_declared.head.get("headSha256")
+        {
+            return Err(PreMarkerAuthorityVerificationRejection::Bundle(
+                bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::DeclaredLifecycleMismatch,
+                    "declaredLifecycle does not reproduce CampaignDeclared and marker admission head",
+                ),
+            ));
+        }
+        let bundle_digest_preimage = value_without_fields(
+            &bundle,
+            &["preMarkerAuthorityBundleSha256"],
+            PreMarkerAuthorityBundleRejectionCode::BundleDigestMismatch,
+            "PreMarkerAuthorityBundle",
+        )
+        .map_err(PreMarkerAuthorityVerificationRejection::Bundle)?;
+        let expected_bundle_digest = domain_digest(
+            PRE_MARKER_AUTHORITY_BUNDLE_DIGEST_DOMAIN,
+            &bundle_digest_preimage,
+        )
+        .map_err(|error| {
+            PreMarkerAuthorityVerificationRejection::Bundle(bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::BundleDigestMismatch,
+                error.0,
+            ))
+        })?;
+        if bundle
+            .get("preMarkerAuthorityBundleSha256")
+            .and_then(Value::as_str)
+            != Some(expected_bundle_digest.as_str())
+        {
+            return Err(PreMarkerAuthorityVerificationRejection::Bundle(
+                bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::BundleDigestMismatch,
+                    "preMarkerAuthorityBundleSha256 does not cover the exact bundle fields",
+                ),
+            ));
+        }
+        let verified_fence = verify_fence(
+            bundle.get("fence").expect("closed bundle has fence"),
+            &host_authority_bytes.value,
+            &host_authority,
+            clock,
+        )
+        .map_err(PreMarkerAuthorityVerificationRejection::Fence)?;
+        let mut records = parsed_records.into_iter().map(|record| record.reference);
+        let position_vector: [MarkerAuthorityPositionEntryV2; 7] = position_vector
+            .iter()
+            .cloned()
+            .map(MarkerAuthorityPositionEntryV2)
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("closed bundle has seven positions");
+        let active_marker_digest = sha256_value(&bundle, "activeMarkerDigest")
+            .map_err(PreMarkerAuthorityVerificationRejection::Bundle)?;
+        let campaign_promotion_intent_sha256 =
+            sha256_value(&bundle, "campaignPromotionIntentSha256")
+                .map_err(PreMarkerAuthorityVerificationRejection::Bundle)?;
+        let pre_marker_authority_bundle_sha256 =
+            sha256_value(&bundle, "preMarkerAuthorityBundleSha256")
+                .map_err(PreMarkerAuthorityVerificationRejection::Bundle)?;
+        let verified_bundle = PreMarkerAuthorityBundleV2 {
+            exact_bytes: frame.payload_bytes.clone(),
+            active_marker_digest,
+            campaign_promotion_intent_sha256,
+            host_promotion_authority: CanonicalBytesV2 {
+                bytes: host_authority_bytes.bytes,
+                verified_projection: host_authority,
+                binding: PhantomData,
+            },
+            fence: records.next().expect("closed bundle has fence"),
+            host_lease_acquired: records.next().expect("closed bundle has host lease"),
+            campaign_ca_created: records.next().expect("closed bundle has campaign CA"),
+            admission_signer_created: records.next().expect("closed bundle has admission signer"),
+            capability_evaluated: records.next().expect("closed bundle has capability"),
+            network_compiled: records.next().expect("closed bundle has network"),
+            campaign_declared: records.next().expect("closed bundle has declaration"),
+            declared_lifecycle: CanonicalBytesV2 {
+                bytes: lifecycle.bytes,
+                verified_projection: (),
+                binding: PhantomData,
+            },
+            position_vector,
+            pre_marker_authority_bundle_sha256,
+        };
+        Ok((verified_bundle, verified_fence))
+    }
+
+    fn verify_pre_marker_authority_bundle_with_marker(
+        accumulated: &AccumulatedBootstrapEpochFrames,
+        local_marker: &VerifiedLocalActiveCampaignMarker,
+        local_anchor: VerifiedLocalProvisioningAnchor,
+        replays: &[HostPromotionLedgerReplay; 3],
+        clock: &dyn TrustedMonotonicClock,
+    ) -> Result<(PreMarkerAuthorityBundleV2, VerifiedFence), PreMarkerAuthorityVerificationRejection>
+    {
+        let mut frames = accumulated
+            .prior_frames
+            .iter()
+            .filter(|frame| frame.frame_kind == "PreMarkerAuthorityBundle");
+        let frame = frames.next().ok_or_else(|| {
+            PreMarkerAuthorityVerificationRejection::Bundle(bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::FrameMissing,
+                "accumulated epoch has no PreMarkerAuthorityBundle frame",
+            ))
+        })?;
+        if frames.next().is_some() {
+            return Err(PreMarkerAuthorityVerificationRejection::Bundle(
+                bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::FrameBindingMismatch,
+                    "accumulated epoch has more than one PreMarkerAuthorityBundle frame",
+                ),
+            ));
+        }
+        verify_pre_marker_authority_bundle_frame(frame, local_marker, local_anchor, replays, clock)
+    }
+
+    pub(super) fn verify_pre_marker_authority_bundle(
+        accumulated: &AccumulatedBootstrapEpochFrames,
+        local_anchor: VerifiedLocalProvisioningAnchor,
+        replays: &[HostPromotionLedgerReplay; 3],
+        clock: &dyn TrustedMonotonicClock,
+    ) -> Result<(PreMarkerAuthorityBundleV2, VerifiedFence), PreMarkerAuthorityVerificationRejection>
+    {
+        let local_marker = read_local_active_campaign_marker_before_bootstrap()
+            .map_err(PreMarkerAuthorityVerificationRejection::ActiveCampaignMarker)?;
+        verify_pre_marker_authority_bundle_with_marker(
+            accumulated,
+            &local_marker,
+            local_anchor,
+            replays,
+            clock,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn verify_pre_marker_authority_test_frame(
+        frame: &AccumulatedBootstrapFrame,
+        local_marker: &VerifiedLocalActiveCampaignMarker,
+        local_anchor: VerifiedLocalProvisioningAnchor,
+        replays: &[HostPromotionLedgerReplay; 3],
+        clock: &dyn TrustedMonotonicClock,
+    ) -> Result<(PreMarkerAuthorityBundleV2, VerifiedFence), PreMarkerAuthorityVerificationRejection>
+    {
+        verify_pre_marker_authority_bundle_frame(frame, local_marker, local_anchor, replays, clock)
+    }
 }
 
-struct VerifiedFence {
-    authority_bytes: Vec<u8>,
-}
+#[cfg(test)]
+use verified_pre_marker_authority::{
+    PreMarkerAuthorityBundleRejectionCode, PreMarkerAuthorityVerificationRejection,
+    VerifiedFenceRejectionCode, verify_pre_marker_authority_test_frame,
+};
+use verified_pre_marker_authority::{PreMarkerAuthorityBundleV2, VerifiedFence};
 
 struct AdmissionRecordRefV2 {
     record_bytes: Vec<u8>,
+    record_sha256: Sha256,
+    receipt: Value,
+    head: Value,
+    position: Value,
+    record_kind: String,
 }
 
 struct VerifiedBoundedVector<T, const MIN: usize, const MAX: usize> {
@@ -5881,7 +7194,7 @@ mod projected_authority_anchors {
             campaign_id: accepted.campaign_id,
             scenario_id,
             universe,
-            active_marker_digest: pre_marker_bundle.active_marker_digest.into_hex(),
+            active_marker_digest: pre_marker_bundle.into_active_marker_digest().into_hex(),
             admission_head_digest: campaign_lifecycle
                 .verified_projection
                 .admission_head_digest
@@ -12074,7 +13387,6 @@ mod tests {
         campaign_id: String,
         scenario_id: String,
         universe: u64,
-        active_marker_digest: String,
         admission_head_digest: String,
         pvc_uid: String,
         volume_handle: String,
@@ -12104,17 +13416,42 @@ mod tests {
     fn test_record_ref() -> AdmissionRecordRefV2 {
         AdmissionRecordRefV2 {
             record_bytes: Vec::new(),
+            record_sha256: Sha256([0; 32]),
+            receipt: Value::Null,
+            head: Value::Null,
+            position: Value::Null,
+            record_kind: String::new(),
         }
+    }
+
+    fn pre_marker_test_file_identity() -> Value {
+        json!({
+            "device": "71",
+            "inode": "72",
+            "nodeType": "Regular",
+            "uid": 0,
+            "gid": 0,
+            "mode": "0600",
+            "nlink": 1,
+        })
+    }
+
+    fn pre_marker_test_file_id() -> String {
+        domain_digest(
+            "cortexkit-chaos-admission-authority-file-identity-digest/v2",
+            &pre_marker_test_file_identity(),
+        )
+        .expect("test admission file identity digest")
     }
 
     fn active_campaign_marker_test_position(sequence: u64) -> Value {
         json!({
-            "sourceId": "runner-owned-source",
-            "fileId": "campaign-ledger",
+            "sourceId": "chaos-admission-authority",
+            "fileId": pre_marker_test_file_id(),
             "executorTerm": 1,
             "sequence": sequence,
-            "offset": sequence * 100,
-            "recordSha256": format!("{sequence:x}").repeat(64),
+            "offset": sequence * 1_000,
+            "recordSha256": format!("{:x}", sequence % 16).repeat(64),
         })
     }
 
@@ -12127,7 +13464,7 @@ mod tests {
                 "hostIncarnation": "host-incarnation",
                 "rootGeneration": 1,
                 "exclusive": true,
-                "acquiredPosition": active_campaign_marker_test_position(1),
+                "acquiredPosition": active_campaign_marker_test_position(2),
             },
             "campaignCaSpkiBase64": "AQ==",
             "campaignCaSpkiSha256": "1".repeat(64),
@@ -12143,11 +13480,11 @@ mod tests {
                 "headSha": "5".repeat(40),
                 "headRef": "refs/heads/main",
             },
-            "campaignCaCreatedPosition": active_campaign_marker_test_position(2),
-            "admissionSignerCreatedPosition": active_campaign_marker_test_position(3),
-            "capabilityEvaluationPosition": active_campaign_marker_test_position(4),
-            "networkCompilationPosition": active_campaign_marker_test_position(5),
-            "admissionPosition": active_campaign_marker_test_position(6),
+            "campaignCaCreatedPosition": active_campaign_marker_test_position(3),
+            "admissionSignerCreatedPosition": active_campaign_marker_test_position(4),
+            "capabilityEvaluationPosition": active_campaign_marker_test_position(5),
+            "networkCompilationPosition": active_campaign_marker_test_position(6),
+            "admissionPosition": active_campaign_marker_test_position(7),
         })
     }
 
@@ -12209,7 +13546,6 @@ mod tests {
             campaign_id,
             scenario_id,
             universe,
-            active_marker_digest,
             admission_head_digest,
             pvc_uid,
             volume_handle,
@@ -12219,6 +13555,10 @@ mod tests {
             connection_challenge,
             trusted_keys,
         } = sources;
+
+        let marker = active_campaign_marker_test_local(&active_campaign_bytes);
+        let (verified_pre_marker_bundle, verified_fence) =
+            verified_pre_marker_test_artifacts(&marker);
 
         let mut manifest_scope = Some(ManifestAuthorityScope {
             scenario_id,
@@ -12289,12 +13629,8 @@ mod tests {
             },
             pre_marker_bundle_frame: test_canonical_bytes(Vec::new(), ()),
             pre_marker_bundle_frame_sha256: Sha256([0; 32]),
-            pre_marker_bundle: PreMarkerAuthorityBundleV2 {
-                active_marker_digest: test_sha256(&active_marker_digest),
-            },
-            verified_fence: VerifiedFence {
-                authority_bytes: Vec::new(),
-            },
+            pre_marker_bundle: verified_pre_marker_bundle,
+            verified_fence,
             campaign_declared: test_record_ref(),
             declared_lifecycle: test_canonical_bytes(Vec::new(), ()),
             final_epoch_manifest_sha256: Sha256([0; 32]),
@@ -12324,7 +13660,6 @@ mod tests {
             hello: test_canonical_bytes(pre_lock_session_hello_bytes, ()),
             branch: test_canonical_bytes(Vec::new(), ()),
         };
-        let marker = active_campaign_marker_test_local(&active_campaign_bytes);
         (epoch, marker)
     }
 
@@ -12341,7 +13676,6 @@ mod tests {
             campaign_id: "campaign".to_owned(),
             scenario_id: "scenario".to_owned(),
             universe: 1,
-            active_marker_digest: "1".repeat(64),
             admission_head_digest: "2".repeat(64),
             pvc_uid: "pvc".to_owned(),
             volume_handle: "volume".to_owned(),
@@ -12619,7 +13953,6 @@ mod tests {
         sources.campaign_id = "campaign-from-accepted".to_owned();
         sources.scenario_id = "scenario-from-manifest-members".to_owned();
         sources.universe = 73;
-        sources.active_marker_digest = "4".repeat(64);
         sources.admission_head_digest = "5".repeat(64);
         sources.pvc_uid = "pvc-from-volume-head".to_owned();
         sources.volume_handle = "handle-from-volume-head".to_owned();
@@ -12647,7 +13980,7 @@ mod tests {
         assert_eq!(roots.campaign_id(), "campaign-from-accepted");
         assert_eq!(roots.scenario_id(), "scenario-from-manifest-members");
         assert_eq!(roots.universe(), 73);
-        assert_eq!(roots.active_marker_digest(), "4".repeat(64));
+        assert_eq!(roots.active_marker_digest(), digest(&active_campaign_bytes));
         assert_eq!(roots.admission_head_digest(), "5".repeat(64));
         assert_eq!(roots.pvc_uid(), "pvc-from-volume-head");
         assert_eq!(roots.volume_handle(), "handle-from-volume-head");
@@ -12722,7 +14055,7 @@ mod tests {
         patch_lifecycle_scope(&mut hello, &sources.admission_head_digest);
         patch_lifecycle_volume(&mut hello, &sources.volume_enrollment_head_digest);
         patch_lifecycle_validity(&mut hello);
-        hello["activeMarkerDigest"] = Value::String(sources.active_marker_digest.clone());
+        hello["activeMarkerDigest"] = Value::String(digest(&sources.active_campaign_bytes));
         hello["connectionChallengeBase64"] =
             Value::String(BASE64.encode(sources.connection_challenge));
 
@@ -13016,6 +14349,7 @@ mod tests {
         host: TrustedBootstrapKey,
         admission: String,
         initial_volume: String,
+        active_marker_digest: String,
         no_prior: Value,
         ead_admission: Value,
         sidecar_process: Value,
@@ -13042,13 +14376,14 @@ mod tests {
         let admission = "a".repeat(64);
         let initial_volume = "b".repeat(64);
         let active_campaign_bytes = active_campaign_marker_test_bytes("adapter-campaign");
+        let active_marker_digest = digest(&active_campaign_bytes);
         let host_enrollment_bytes = b"exact host enrollment bytes".to_vec();
 
         let mut no_prior = sample_artifact(V3Schema::NoPriorEnrollment, "no-prior");
         patch_lifecycle_scope(&mut no_prior, &admission);
         patch_lifecycle_volume(&mut no_prior, &initial_volume);
         patch_lifecycle_validity(&mut no_prior);
-        no_prior["activeMarkerDigest"] = Value::String("1".repeat(64));
+        no_prior["activeMarkerDigest"] = Value::String(active_marker_digest.clone());
         let sidecar_process = no_prior["newSidecarProcess"].clone();
         let lock_metadata = std::fs::metadata(&lock_path).unwrap();
         no_prior["heldLockProof"]["lockDevice"] = Value::String(lock_metadata.dev().to_string());
@@ -13073,7 +14408,7 @@ mod tests {
         patch_lifecycle_scope(&mut hello, &admission);
         patch_lifecycle_volume(&mut hello, &initial_volume);
         patch_lifecycle_validity(&mut hello);
-        hello["activeMarkerDigest"] = Value::String("1".repeat(64));
+        hello["activeMarkerDigest"] = Value::String(active_marker_digest.clone());
         hello["newSidecarProcess"] = sidecar_process.clone();
         hello["connectionChallengeBase64"] = Value::String(BASE64.encode([0_u8; 32]));
 
@@ -13084,7 +14419,6 @@ mod tests {
             campaign_id: "campaign".to_owned(),
             scenario_id: "scenario".to_owned(),
             universe: 1,
-            active_marker_digest: "1".repeat(64),
             admission_head_digest: admission.clone(),
             pvc_uid: "pvc".to_owned(),
             volume_handle: "volume".to_owned(),
@@ -13119,6 +14453,7 @@ mod tests {
             host,
             admission,
             initial_volume,
+            active_marker_digest,
             no_prior,
             ead_admission,
             sidecar_process,
@@ -13152,7 +14487,7 @@ mod tests {
         patch_lifecycle_scope(&mut payload, &fixture.admission);
         patch_lifecycle_volume(&mut payload, &fixture.initial_volume);
         patch_lifecycle_validity(&mut payload);
-        payload["activeMarkerDigest"] = Value::String("1".repeat(64));
+        payload["activeMarkerDigest"] = Value::String(fixture.active_marker_digest.clone());
         payload["receiverRole"] = Value::String("authority-sidecar".to_owned());
         payload["receiverId"] = Value::String("receiver".to_owned());
         payload["receiverIncarnation"] = Value::String("2".repeat(64));
@@ -13189,7 +14524,7 @@ mod tests {
         patch_lifecycle_volume(&mut replay, &fixture.initial_volume);
         patch_lifecycle_validity(&mut replay);
         copy_receiver_identity(&mut replay, &enrollment.payload);
-        replay["activeMarkerDigest"] = Value::String("1".repeat(64));
+        replay["activeMarkerDigest"] = Value::String(fixture.active_marker_digest.clone());
         replay["receiverEnrollmentDigest"] = Value::String(digest(&enrollment.envelope));
         replay["receiverEnrollmentReceipt"] = enrollment.receipt.to_embedded_value();
         replay["heldLockProof"] = fixture.no_prior["heldLockProof"].clone();
@@ -13216,7 +14551,7 @@ mod tests {
         let mut volume = sample_artifact(V3Schema::VolumeEnrollmentHead, "volume");
         patch_lifecycle_scope(&mut volume, &fixture.admission);
         patch_lifecycle_volume(&mut volume, &fixture.initial_volume);
-        volume["activeMarkerDigest"] = Value::String("1".repeat(64));
+        volume["activeMarkerDigest"] = Value::String(fixture.active_marker_digest.clone());
         volume["everEnrolled"] = Value::Bool(true);
         set_lifecycle_head_vector(&mut volume, &fixture.adapter.journals);
         let envelope = single_envelope(
@@ -13262,7 +14597,8 @@ mod tests {
         patch_lifecycle_scope(&mut replay_attestation, &fixture.admission);
         patch_lifecycle_volume(&mut replay_attestation, &current_volume);
         patch_lifecycle_validity(&mut replay_attestation);
-        replay_attestation["activeMarkerDigest"] = Value::String("1".repeat(64));
+        replay_attestation["activeMarkerDigest"] =
+            Value::String(fixture.active_marker_digest.clone());
         set_canonical_test_bytes(
             &mut replay_attestation["storeReplayHeadReceiptEnvelopeBytes"],
             &replay_envelope,
@@ -13287,7 +14623,7 @@ mod tests {
         patch_lifecycle_volume(&mut activation, &current_volume);
         patch_lifecycle_validity(&mut activation);
         copy_receiver_identity(&mut activation, &enrollment.payload);
-        activation["activeMarkerDigest"] = Value::String("1".repeat(64));
+        activation["activeMarkerDigest"] = Value::String(fixture.active_marker_digest.clone());
         activation["receiverEnrollmentDigest"] = Value::String(digest(&enrollment.envelope));
         activation["receiverEnrollmentReceipt"] = enrollment.receipt.to_embedded_value();
         activation["challengeBase64"] = Value::String(BASE64.encode([0_u8; 32]));
@@ -13343,7 +14679,7 @@ mod tests {
         patch_lifecycle_volume(&mut freshness, &current_volume);
         patch_lifecycle_validity(&mut freshness);
         copy_receiver_identity(&mut freshness, &enrollment.payload);
-        freshness["activeMarkerDigest"] = Value::String("1".repeat(64));
+        freshness["activeMarkerDigest"] = Value::String(fixture.active_marker_digest.clone());
         freshness["receiverEnrollmentDigest"] = Value::String(digest(&enrollment.envelope));
         freshness["processActivationDigest"] = Value::String(digest(activation_envelope));
         freshness["processActivationReceipt"] = activation_receipt.to_embedded_value();
@@ -13909,7 +15245,7 @@ mod tests {
         );
         patch_lifecycle_validity(&mut readiness);
         copy_receiver_identity(&mut readiness, &fresh.enrollment.payload);
-        readiness["activeMarkerDigest"] = Value::String("1".repeat(64));
+        readiness["activeMarkerDigest"] = Value::String(fresh.fixture.active_marker_digest.clone());
         readiness["receiverEnrollmentDigest"] = Value::String(digest(&fresh.enrollment.envelope));
         readiness["receiverEnrollmentReceipt"] = fresh.enrollment.receipt.to_embedded_value();
         readiness["processActivationDigest"] = Value::String(digest(&fresh.activation_envelope));
@@ -15744,7 +17080,7 @@ mod tests {
         patch_lifecycle_scope(&mut enrollment, &fixture.admission);
         patch_lifecycle_volume(&mut enrollment, &fixture.initial_volume);
         patch_lifecycle_validity(&mut enrollment);
-        enrollment["activeMarkerDigest"] = Value::String("1".repeat(64));
+        enrollment["activeMarkerDigest"] = Value::String(fixture.active_marker_digest.clone());
         enrollment["receiverRole"] = Value::String("authority-sidecar".to_owned());
         enrollment["receiverKeyId"] = Value::String(receiver_key_id);
         enrollment["receiverSpkiSha256"] = Value::String(receiver_spki_sha256);
@@ -15788,7 +17124,7 @@ mod tests {
         patch_lifecycle_scope(&mut enrollment, &fixture.admission);
         patch_lifecycle_volume(&mut enrollment, &fixture.initial_volume);
         patch_lifecycle_validity(&mut enrollment);
-        enrollment["activeMarkerDigest"] = Value::String("1".repeat(64));
+        enrollment["activeMarkerDigest"] = Value::String(fixture.active_marker_digest.clone());
         enrollment["receiverRole"] = Value::String("authority-sidecar".to_owned());
         enrollment["receiverKeyId"] = Value::String(receiver_key_id);
         enrollment["receiverSpkiSha256"] = Value::String(receiver_spki_sha256);
@@ -20551,6 +21887,1100 @@ mod tests {
         }
     }
 
+    fn pre_marker_test_canonical_wrapper(schema_id: &str, bytes: &[u8]) -> Value {
+        json!({
+            "schemaVersion": "chaos.canonical-bytes/v2",
+            "schemaId": schema_id,
+            "encoding": "CanonicalJson",
+            "bytesBase64": BASE64.encode(bytes),
+            "byteLength": bytes.len(),
+            "sha256": digest(bytes),
+        })
+    }
+
+    fn pre_marker_test_receipt_and_head(
+        signed_frame_bytes: &[u8],
+        position: &Value,
+        verify_exact_receipt: bool,
+    ) -> (Value, Value, Value) {
+        let file_identity = pre_marker_test_file_identity();
+        let start_offset = position["offset"].as_u64().expect("test position offset");
+        let framed_length =
+            u64::try_from(signed_frame_bytes.len() + 1).expect("test signed frame length");
+        let end_offset = start_offset + framed_length;
+        let mut frame_bytes = signed_frame_bytes.to_vec();
+        frame_bytes.push(b'\n');
+        let mut receipt = json!({
+            "schemaVersion": "chaos.admission-authority-receipt/v2",
+            "sourceId": position["sourceId"],
+            "fileIdentity": file_identity,
+            "fileObservationBefore": {
+                "stableIdentity": pre_marker_test_file_identity(),
+                "size": start_offset.to_string(),
+            },
+            "fileObservationAfter": {
+                "stableIdentity": pre_marker_test_file_identity(),
+                "size": end_offset.to_string(),
+            },
+            "fileId": position["fileId"],
+            "executorTerm": position["executorTerm"],
+            "sequence": position["sequence"],
+            "startOffset": start_offset,
+            "endOffset": end_offset,
+            "framedLength": framed_length,
+            "previousHeadSha256": ZERO_SHA256,
+            "payloadSha256": digest(signed_frame_bytes),
+            "frameSha256": digest(&frame_bytes),
+        });
+        let head_sha256 = if verify_exact_receipt {
+            domain_digest(
+                "cortexkit-chaos-admission-authority-head-digest/v2",
+                &receipt,
+            )
+            .expect("test admission receipt head digest")
+        } else {
+            position["recordSha256"]
+                .as_str()
+                .expect("test position digest")
+                .to_owned()
+        };
+        let actual_position = json!({
+            "sourceId": position["sourceId"],
+            "fileId": position["fileId"],
+            "executorTerm": position["executorTerm"],
+            "sequence": position["sequence"],
+            "offset": start_offset,
+            "recordSha256": head_sha256,
+        });
+        receipt["headSha256"] = Value::String(head_sha256.clone());
+        receipt["position"] = actual_position.clone();
+        let head = json!({
+            "sourceId": position["sourceId"],
+            "fileId": position["fileId"],
+            "executorTerm": position["executorTerm"],
+            "sequence": position["sequence"],
+            "endOffset": end_offset,
+            "headSha256": head_sha256,
+        });
+        (receipt, head, actual_position)
+    }
+
+    fn pre_marker_test_record_ref(
+        record_kind: &str,
+        recipe_schema_id: &str,
+        recipe: &Value,
+        signatures: Vec<Value>,
+        position: &Value,
+        verify_exact_receipt: bool,
+    ) -> Value {
+        let recipe_bytes = canonical(recipe);
+        let signed_frame = json!({
+            "schemaVersion": "chaos.admission-authority-signed-frame/v2",
+            "recordKind": record_kind,
+            "signedRecipe": pre_marker_test_canonical_wrapper(recipe_schema_id, &recipe_bytes),
+            "signatures": signatures,
+        });
+        let signed_frame_bytes = canonical(&signed_frame);
+        let (receipt, head, actual_position) =
+            pre_marker_test_receipt_and_head(&signed_frame_bytes, position, verify_exact_receipt);
+        let mut record = json!({
+            "schemaVersion": "chaos.admission-authority-record/v2",
+            "recordKind": record_kind,
+            "signedFrame": pre_marker_test_canonical_wrapper(
+                "chaos.admission-authority-signed-frame/v2",
+                &signed_frame_bytes,
+            ),
+            "receipt": receipt,
+            "resultingHead": head,
+        });
+        let record_sha256 = domain_digest(
+            "cortexkit-chaos-admission-authority-record-digest/v2",
+            &record,
+        )
+        .expect("test admission record digest");
+        record["recordSha256"] = Value::String(record_sha256.clone());
+        let record_bytes = canonical(&record);
+        json!({
+            "record": pre_marker_test_canonical_wrapper(
+                "chaos.admission-authority-record/v2",
+                &record_bytes,
+            ),
+            "recordSha256": record_sha256,
+            "receipt": record["receipt"],
+            "head": record["resultingHead"],
+            "position": actual_position,
+        })
+    }
+
+    fn pre_marker_test_fence_ref(host: &HostPromotionAuthorityTestFixture) -> Value {
+        let authority = &host.ledger.authority;
+        let mut recipe = json!({
+            "schemaVersion": "chaos.fence-acquisition-recipe/v2",
+            "tag": "FenceAcquisitionRecipe",
+            "arm": "Genesis",
+            "requestedNextTerm": 1,
+            "fenceLeaseId": "ab".repeat(32),
+            "holder": authority["admissionAuthority"],
+            "holderKey": authority["admissionAuthorityKey"],
+            "hostPromotionAuthoritySha256": authority["hostPromotionAuthoritySha256"],
+            "campaignPromotionIntentSha256": authority["campaignPromotionIntentSha256"],
+            "validity": authority["validity"],
+            "priorHead": {
+                "sourceId": "chaos-admission-authority",
+                "fileId": pre_marker_test_file_id(),
+                "executorTerm": 0,
+                "sequence": 0,
+                "endOffset": 0,
+                "headSha256": ZERO_SHA256,
+            },
+            "priorFence": null,
+            "priorHolderDeathProof": null,
+            "supersessionAuthorization": null,
+        });
+        let recipe_digest = domain_digest(
+            "cortexkit-chaos-admission-fence-acquisition-recipe-digest/v2",
+            &recipe,
+        )
+        .expect("test fence recipe digest");
+        recipe["fenceAcquisitionRecipeSha256"] = Value::String(recipe_digest);
+        let sign = |key: &EnrollmentRecipeTestSubjectKey, role: &str, domain: &str| {
+            let bytes = canonical(&recipe);
+            let mut preimage = domain.as_bytes().to_vec();
+            preimage.push(0);
+            preimage.extend_from_slice(
+                &u32::try_from(bytes.len())
+                    .expect("test fence preimage length")
+                    .to_be_bytes(),
+            );
+            preimage.extend_from_slice(&bytes);
+            key.signature_value(role, &preimage, 0)
+        };
+        let position = json!({
+            "sourceId": "chaos-admission-authority",
+            "fileId": pre_marker_test_file_id(),
+            "executorTerm": 1,
+            "sequence": 1,
+            "offset": 0,
+            "recordSha256": ZERO_SHA256,
+        });
+        pre_marker_test_record_ref(
+            "FenceAcquisition",
+            "chaos.fence-acquisition-recipe/v2",
+            &recipe,
+            vec![
+                sign(
+                    &host.ledger.runner_key,
+                    "Runner",
+                    "cortexkit-chaos-admission-fence-acquisition-runner/v2",
+                ),
+                sign(
+                    &host.ledger.host_witness_key,
+                    "HostWitness",
+                    "cortexkit-chaos-admission-fence-acquisition-host-witness/v2",
+                ),
+            ],
+            &position,
+            true,
+        )
+    }
+
+    fn pre_marker_test_bundle_value(
+        host: &HostPromotionAuthorityTestFixture,
+        marker_bytes: &[u8],
+    ) -> Value {
+        let marker: Value = serde_json::from_slice(marker_bytes).expect("test marker JSON");
+        let authority_bytes = canonical(&host.ledger.authority);
+        let intent = host.ledger.authority["campaignPromotionIntentSha256"].clone();
+        let record_specs = [
+            (
+                "hostLeaseAcquired",
+                "HostLeaseAcquired",
+                "chaos.host-lease-acquired-recipe/v2",
+                marker["hostLease"]["acquiredPosition"].clone(),
+            ),
+            (
+                "campaignCaCreated",
+                "CampaignCaCreated",
+                "chaos.campaign-ca-created-recipe/v2",
+                marker["campaignCaCreatedPosition"].clone(),
+            ),
+            (
+                "admissionSignerCreated",
+                "AdmissionSignerCreated",
+                "chaos.admission-signer-created-recipe/v2",
+                marker["admissionSignerCreatedPosition"].clone(),
+            ),
+            (
+                "capabilityEvaluated",
+                "CapabilityEvaluated",
+                "chaos.capability-evaluated-recipe/v2",
+                marker["capabilityEvaluationPosition"].clone(),
+            ),
+            (
+                "networkCompiled",
+                "NetworkCompiled",
+                "chaos.network-compiled-recipe/v2",
+                marker["networkCompilationPosition"].clone(),
+            ),
+            (
+                "campaignDeclared",
+                "CampaignDeclared",
+                "chaos.campaign-declared-recipe/v2",
+                marker["admissionPosition"].clone(),
+            ),
+        ];
+        let mut records = Map::new();
+        for (field_name, record_kind, recipe_schema, position) in &record_specs {
+            let recipe = json!({ "campaignPromotionIntentSha256": intent.clone() });
+            records.insert(
+                (*field_name).to_owned(),
+                pre_marker_test_record_ref(
+                    record_kind,
+                    recipe_schema,
+                    &recipe,
+                    Vec::new(),
+                    position,
+                    false,
+                ),
+            );
+        }
+        let fence = pre_marker_test_fence_ref(host);
+        let campaign_declared = &records["campaignDeclared"];
+        let lifecycle = json!({
+            "schemaVersion": "chaos.campaign-lifecycle/v1",
+            "campaignId": marker["campaignId"],
+            "admissionHeadSha256": campaign_declared["head"]["headSha256"],
+            "entries": [{
+                "state": "Declared",
+                "position": campaign_declared["position"],
+                "eadEvidenceSha256": null,
+            }],
+        });
+        let fence_position = fence["position"].clone();
+        let mut bundle = json!({
+            "schemaVersion": "chaos.pre-marker-authority-bundle/v2",
+            "tag": "PreMarkerAuthorityBundle",
+            "activeMarkerDigest": digest(marker_bytes),
+            "campaignPromotionIntentSha256": intent.clone(),
+            "hostPromotionAuthority": pre_marker_test_canonical_wrapper(
+                "chaos.host-promotion-authority/v2",
+                &authority_bytes,
+            ),
+            "fence": fence,
+            "hostLeaseAcquired": records.remove("hostLeaseAcquired").expect("test host lease"),
+            "campaignCaCreated": records.remove("campaignCaCreated").expect("test campaign CA"),
+            "admissionSignerCreated": records.remove("admissionSignerCreated").expect("test signer"),
+            "capabilityEvaluated": records.remove("capabilityEvaluated").expect("test capability"),
+            "networkCompiled": records.remove("networkCompiled").expect("test network"),
+            "campaignDeclared": records.remove("campaignDeclared").expect("test declaration"),
+            "declaredLifecycle": pre_marker_test_canonical_wrapper(
+                "chaos.campaign-lifecycle/v1",
+                &canonical(&lifecycle),
+            ),
+            "positionVector": [
+                { "index": 0, "recordKind": "FenceAcquisition", "markerField": null, "position": fence_position },
+                { "index": 1, "recordKind": "HostLeaseAcquired", "markerField": "hostLease.acquiredPosition", "position": marker["hostLease"]["acquiredPosition"] },
+                { "index": 2, "recordKind": "CampaignCaCreated", "markerField": "campaignCaCreatedPosition", "position": marker["campaignCaCreatedPosition"] },
+                { "index": 3, "recordKind": "AdmissionSignerCreated", "markerField": "admissionSignerCreatedPosition", "position": marker["admissionSignerCreatedPosition"] },
+                { "index": 4, "recordKind": "CapabilityEvaluated", "markerField": "capabilityEvaluationPosition", "position": marker["capabilityEvaluationPosition"] },
+                { "index": 5, "recordKind": "NetworkCompiled", "markerField": "networkCompilationPosition", "position": marker["networkCompilationPosition"] },
+                { "index": 6, "recordKind": "CampaignDeclared", "markerField": "admissionPosition", "position": marker["admissionPosition"] },
+            ],
+        });
+        let bundle_digest = domain_digest(
+            "cortexkit-chaos-bootstrap-pre-marker-authority-bundle-digest/v2",
+            &bundle,
+        )
+        .expect("test pre-marker bundle digest");
+        bundle["preMarkerAuthorityBundleSha256"] = Value::String(bundle_digest);
+        bundle
+    }
+
+    #[derive(Clone)]
+    struct PreMarkerAuthorityTestFixture {
+        host: HostPromotionAuthorityTestFixture,
+        marker_bytes: Vec<u8>,
+        bundle: Value,
+    }
+
+    impl PreMarkerAuthorityTestFixture {
+        fn new() -> Self {
+            Self::new_with_subject_keys(
+                EnrollmentRecipeTestSubjectKey::ed25519(72),
+                EnrollmentRecipeTestSubjectKey::ed25519(73),
+            )
+        }
+
+        fn new_with_subject_keys(
+            runner_key: EnrollmentRecipeTestSubjectKey,
+            host_witness_key: EnrollmentRecipeTestSubjectKey,
+        ) -> Self {
+            let host = HostPromotionAuthorityTestFixture::new_with_subject_keys(
+                runner_key,
+                host_witness_key,
+            );
+            let marker_bytes = active_campaign_marker_test_bytes("campaign");
+            let bundle = pre_marker_test_bundle_value(&host, &marker_bytes);
+            Self {
+                host,
+                marker_bytes,
+                bundle,
+            }
+        }
+
+        fn resign_bundle(&mut self) {
+            let mut preimage = self.bundle.as_object().expect("test bundle object").clone();
+            preimage.remove("preMarkerAuthorityBundleSha256");
+            self.bundle["preMarkerAuthorityBundleSha256"] = Value::String(
+                domain_digest(
+                    "cortexkit-chaos-bootstrap-pre-marker-authority-bundle-digest/v2",
+                    &Value::Object(preimage),
+                )
+                .expect("test bundle digest"),
+            );
+        }
+
+        fn sync_host_authority_wrapper(&mut self) {
+            let authority_bytes = canonical(&self.host.ledger.authority);
+            self.bundle["hostPromotionAuthority"] = pre_marker_test_canonical_wrapper(
+                "chaos.host-promotion-authority/v2",
+                &authority_bytes,
+            );
+            self.resign_bundle();
+        }
+
+        fn mutate_fence_recipe(
+            &mut self,
+            mutation: impl FnOnce(&mut Value),
+            resign_signatures: bool,
+        ) {
+            let record_bytes = BASE64
+                .decode(
+                    self.bundle["fence"]["record"]["bytesBase64"]
+                        .as_str()
+                        .unwrap(),
+                )
+                .unwrap();
+            let record: Value = serde_json::from_slice(&record_bytes).unwrap();
+            let signed_frame_bytes = BASE64
+                .decode(record["signedFrame"]["bytesBase64"].as_str().unwrap())
+                .unwrap();
+            let signed_frame: Value = serde_json::from_slice(&signed_frame_bytes).unwrap();
+            let recipe_bytes = BASE64
+                .decode(
+                    signed_frame["signedRecipe"]["bytesBase64"]
+                        .as_str()
+                        .unwrap(),
+                )
+                .unwrap();
+            let mut recipe: Value = serde_json::from_slice(&recipe_bytes).unwrap();
+            mutation(&mut recipe);
+            let signatures = if resign_signatures {
+                let signature = |key: &EnrollmentRecipeTestSubjectKey, role: &str, domain: &str| {
+                    let bytes = canonical(&recipe);
+                    let mut preimage = domain.as_bytes().to_vec();
+                    preimage.push(0);
+                    preimage.extend_from_slice(&u32::try_from(bytes.len()).unwrap().to_be_bytes());
+                    preimage.extend_from_slice(&bytes);
+                    key.signature_value(role, &preimage, 0)
+                };
+                vec![
+                    signature(
+                        &self.host.ledger.runner_key,
+                        "Runner",
+                        "cortexkit-chaos-admission-fence-acquisition-runner/v2",
+                    ),
+                    signature(
+                        &self.host.ledger.host_witness_key,
+                        "HostWitness",
+                        "cortexkit-chaos-admission-fence-acquisition-host-witness/v2",
+                    ),
+                ]
+            } else {
+                signed_frame["signatures"].as_array().unwrap().clone()
+            };
+            let position = self.bundle["fence"]["position"].clone();
+            let fence = pre_marker_test_record_ref(
+                "FenceAcquisition",
+                "chaos.fence-acquisition-recipe/v2",
+                &recipe,
+                signatures,
+                &position,
+                true,
+            );
+            self.bundle["positionVector"][0]["position"] = fence["position"].clone();
+            self.bundle["fence"] = fence;
+            self.resign_bundle();
+        }
+
+        fn mutate_fence_signatures(&mut self, mutation: impl FnOnce(&mut Vec<Value>)) {
+            let record_bytes = BASE64
+                .decode(
+                    self.bundle["fence"]["record"]["bytesBase64"]
+                        .as_str()
+                        .unwrap(),
+                )
+                .unwrap();
+            let record: Value = serde_json::from_slice(&record_bytes).unwrap();
+            let signed_frame_bytes = BASE64
+                .decode(record["signedFrame"]["bytesBase64"].as_str().unwrap())
+                .unwrap();
+            let signed_frame: Value = serde_json::from_slice(&signed_frame_bytes).unwrap();
+            let recipe_bytes = BASE64
+                .decode(
+                    signed_frame["signedRecipe"]["bytesBase64"]
+                        .as_str()
+                        .unwrap(),
+                )
+                .unwrap();
+            let recipe: Value = serde_json::from_slice(&recipe_bytes).unwrap();
+            let mut signatures = signed_frame["signatures"].as_array().unwrap().clone();
+            mutation(&mut signatures);
+            let position = self.bundle["fence"]["position"].clone();
+            let fence = pre_marker_test_record_ref(
+                "FenceAcquisition",
+                "chaos.fence-acquisition-recipe/v2",
+                &recipe,
+                signatures,
+                &position,
+                true,
+            );
+            self.bundle["positionVector"][0]["position"] = fence["position"].clone();
+            self.bundle["fence"] = fence;
+            self.resign_bundle();
+        }
+
+        fn replace_generic_record(
+            &mut self,
+            field_name: &str,
+            record_kind: &str,
+            recipe_schema: &str,
+            position: Value,
+        ) {
+            let intent = self.bundle["campaignPromotionIntentSha256"].clone();
+            let record = pre_marker_test_record_ref(
+                record_kind,
+                recipe_schema,
+                &json!({ "campaignPromotionIntentSha256": intent }),
+                Vec::new(),
+                &position,
+                false,
+            );
+            let vector_index = [
+                "fence",
+                "hostLeaseAcquired",
+                "campaignCaCreated",
+                "admissionSignerCreated",
+                "capabilityEvaluated",
+                "networkCompiled",
+                "campaignDeclared",
+            ]
+            .iter()
+            .position(|name| *name == field_name)
+            .unwrap();
+            self.bundle["positionVector"][vector_index]["position"] = record["position"].clone();
+            self.bundle[field_name] = record;
+            self.resign_bundle();
+        }
+
+        fn replace_declared_lifecycle(&mut self, lifecycle: &Value) {
+            self.bundle["declaredLifecycle"] = pre_marker_test_canonical_wrapper(
+                "chaos.campaign-lifecycle/v1",
+                &canonical(lifecycle),
+            );
+            self.resign_bundle();
+        }
+
+        fn frame(&self) -> AccumulatedBootstrapFrame {
+            let payload_bytes = canonical(&self.bundle);
+            AccumulatedBootstrapFrame {
+                frame_kind: "PreMarkerAuthorityBundle".to_owned(),
+                registration_id: "schema.pre-marker-authority-bundle".to_owned(),
+                schema_id: "chaos.pre-marker-authority-bundle/v2".to_owned(),
+                encoding: "CanonicalJson".to_owned(),
+                frame_bytes: Vec::new(),
+                payload_sha256: digest(&payload_bytes),
+                payload_bytes,
+                payload: self.bundle.clone(),
+            }
+        }
+
+        fn verify_frame(
+            &self,
+            frame: &AccumulatedBootstrapFrame,
+        ) -> Result<
+            (PreMarkerAuthorityBundleV2, VerifiedFence),
+            PreMarkerAuthorityVerificationRejection,
+        > {
+            let marker = active_campaign_marker_test_local(&self.marker_bytes);
+            verify_pre_marker_authority_test_frame(
+                frame,
+                &marker,
+                provisioning_anchor_test_local(self.host.ledger.anchor_seed),
+                &self.host.ledger.replays,
+                &HostPromotionAuthorityTestClock {
+                    now_boottime: self.host.now_boottime,
+                },
+            )
+        }
+
+        fn verify(
+            &self,
+        ) -> Result<
+            (PreMarkerAuthorityBundleV2, VerifiedFence),
+            PreMarkerAuthorityVerificationRejection,
+        > {
+            self.verify_frame(&self.frame())
+        }
+
+        fn verdict(&self) -> PreMarkerAuthorityTestVerdict {
+            match self.verify() {
+                Ok(_) => PreMarkerAuthorityTestVerdict::Accepted,
+                Err(PreMarkerAuthorityVerificationRejection::Bundle(error)) => {
+                    PreMarkerAuthorityTestVerdict::BundleRejected(error.code)
+                }
+                Err(PreMarkerAuthorityVerificationRejection::Fence(error)) => {
+                    PreMarkerAuthorityTestVerdict::FenceRejected(error.code)
+                }
+                Err(PreMarkerAuthorityVerificationRejection::HostPromotionAuthority(_)) => {
+                    PreMarkerAuthorityTestVerdict::HostAuthorityRejected
+                }
+                Err(PreMarkerAuthorityVerificationRejection::ActiveCampaignMarker(_)) => {
+                    PreMarkerAuthorityTestVerdict::MarkerRejected
+                }
+            }
+        }
+    }
+
+    fn verified_pre_marker_test_artifacts(
+        marker: &VerifiedLocalActiveCampaignMarker,
+    ) -> (PreMarkerAuthorityBundleV2, VerifiedFence) {
+        let host = HostPromotionAuthorityTestFixture::new();
+        let bundle = pre_marker_test_bundle_value(&host, &marker.exact_fixed_bytes);
+        let payload_bytes = canonical(&bundle);
+        let frame = AccumulatedBootstrapFrame {
+            frame_kind: "PreMarkerAuthorityBundle".to_owned(),
+            registration_id: "schema.pre-marker-authority-bundle".to_owned(),
+            schema_id: "chaos.pre-marker-authority-bundle/v2".to_owned(),
+            encoding: "CanonicalJson".to_owned(),
+            frame_bytes: Vec::new(),
+            payload_sha256: digest(&payload_bytes),
+            payload_bytes,
+            payload: bundle,
+        };
+        verify_pre_marker_authority_test_frame(
+            &frame,
+            marker,
+            provisioning_anchor_test_local(host.ledger.anchor_seed),
+            &host.ledger.replays,
+            &HostPromotionAuthorityTestClock {
+                now_boottime: host.now_boottime,
+            },
+        )
+        .expect("projection fixture passes the production PreMarker verifier")
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum PreMarkerAuthorityTestVerdict {
+        Accepted,
+        BundleRejected(PreMarkerAuthorityBundleRejectionCode),
+        FenceRejected(VerifiedFenceRejectionCode),
+        HostAuthorityRejected,
+        MarkerRejected,
+    }
+
+    fn assert_pre_marker_bundle_rejection(
+        fixture: &PreMarkerAuthorityTestFixture,
+        expected: PreMarkerAuthorityBundleRejectionCode,
+    ) {
+        assert_eq!(
+            fixture.verdict(),
+            PreMarkerAuthorityTestVerdict::BundleRejected(expected)
+        );
+    }
+
+    fn assert_verified_fence_rejection(
+        fixture: &PreMarkerAuthorityTestFixture,
+        expected: VerifiedFenceRejectionCode,
+    ) {
+        assert_eq!(
+            fixture.verdict(),
+            PreMarkerAuthorityTestVerdict::FenceRejected(expected)
+        );
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_positive_control_accepts_real_ed25519_signatures() {
+        assert_eq!(
+            PreMarkerAuthorityTestFixture::new().verdict(),
+            PreMarkerAuthorityTestVerdict::Accepted
+        );
+    }
+
+    #[test]
+    fn pre_marker_authority_positive_vectors_accept_real_p256_and_rsa_signatures() {
+        assert_eq!(
+            PreMarkerAuthorityTestFixture::new_with_subject_keys(
+                EnrollmentRecipeTestSubjectKey::p256(74),
+                EnrollmentRecipeTestSubjectKey::rsa(),
+            )
+            .verdict(),
+            PreMarkerAuthorityTestVerdict::Accepted
+        );
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_wrong_frame_binding() {
+        let fixture = PreMarkerAuthorityTestFixture::new();
+        let mut frame = fixture.frame();
+        frame.encoding = "ExactSourceJson".to_owned();
+        let rejection = fixture
+            .verify_frame(&frame)
+            .err()
+            .expect("wrong frame binding rejects");
+        assert!(matches!(
+            rejection,
+            PreMarkerAuthorityVerificationRejection::Bundle(error)
+                if error.code == PreMarkerAuthorityBundleRejectionCode::FrameBindingMismatch
+        ));
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_decoded_payload_over_one_mibibyte() {
+        let fixture = PreMarkerAuthorityTestFixture::new();
+        let mut frame = fixture.frame();
+        frame.payload_bytes = vec![b' '; 1024 * 1024 + 1];
+        frame.payload_sha256 = digest(&frame.payload_bytes);
+        frame.payload = Value::Null;
+        let rejection = fixture
+            .verify_frame(&frame)
+            .err()
+            .expect("oversized bundle rejects");
+        assert!(matches!(
+            rejection,
+            PreMarkerAuthorityVerificationRejection::Bundle(error)
+                if error.code == PreMarkerAuthorityBundleRejectionCode::SizeLimitExceeded
+        ));
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_noncanonical_bundle_json() {
+        let fixture = PreMarkerAuthorityTestFixture::new();
+        let mut frame = fixture.frame();
+        frame.payload_bytes = serde_json::to_vec_pretty(&fixture.bundle).unwrap();
+        frame.payload_sha256 = digest(&frame.payload_bytes);
+        frame.payload = fixture.bundle.clone();
+        let rejection = fixture
+            .verify_frame(&frame)
+            .err()
+            .expect("noncanonical bundle rejects");
+        assert!(matches!(
+            rejection,
+            PreMarkerAuthorityVerificationRejection::Bundle(error)
+                if error.code == PreMarkerAuthorityBundleRejectionCode::CanonicalJsonMismatch
+        ));
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_open_bundle_schema() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        fixture.bundle["undeclaredField"] = Value::Bool(true);
+        fixture.resign_bundle();
+        assert_pre_marker_bundle_rejection(
+            &fixture,
+            PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+        );
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_wrong_schema_version() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        fixture.bundle["schemaVersion"] =
+            Value::String("chaos.pre-marker-authority-bundle/v1".to_owned());
+        fixture.resign_bundle();
+        assert_pre_marker_bundle_rejection(
+            &fixture,
+            PreMarkerAuthorityBundleRejectionCode::SchemaVersionMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_wrong_tag() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        fixture.bundle["tag"] = Value::String("PreMarkerAuthorityPointer".to_owned());
+        fixture.resign_bundle();
+        assert_pre_marker_bundle_rejection(
+            &fixture,
+            PreMarkerAuthorityBundleRejectionCode::TagMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_local_marker_digest_mismatch() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        fixture.bundle["activeMarkerDigest"] = Value::String("f".repeat(64));
+        fixture.resign_bundle();
+        assert_pre_marker_bundle_rejection(
+            &fixture,
+            PreMarkerAuthorityBundleRejectionCode::ActiveMarkerDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_host_authority_wrapper_drift() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        fixture.bundle["hostPromotionAuthority"]["byteLength"] = json!(1);
+        fixture.resign_bundle();
+        assert_pre_marker_bundle_rejection(
+            &fixture,
+            PreMarkerAuthorityBundleRejectionCode::CanonicalBytesMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_reuses_host_promotion_authority_verifier() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        fixture.host.ledger.authority["runnerSignature"]["signatureBase64"] =
+            Value::String(BASE64.encode([0_u8; 64]));
+        fixture.sync_host_authority_wrapper();
+        assert_eq!(
+            fixture.verdict(),
+            PreMarkerAuthorityTestVerdict::HostAuthorityRejected
+        );
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_campaign_intent_mismatch() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        fixture.bundle["campaignPromotionIntentSha256"] = Value::String("e".repeat(64));
+        fixture.resign_bundle();
+        assert_pre_marker_bundle_rejection(
+            &fixture,
+            PreMarkerAuthorityBundleRejectionCode::CampaignPromotionIntentMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_record_kind_substitution() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        let position = fixture.bundle["hostLeaseAcquired"]["position"].clone();
+        fixture.replace_generic_record(
+            "hostLeaseAcquired",
+            "CampaignCaCreated",
+            "chaos.campaign-ca-created-recipe/v2",
+            position,
+        );
+        assert_pre_marker_bundle_rejection(
+            &fixture,
+            PreMarkerAuthorityBundleRejectionCode::RecordKindMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_position_vector_drift() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        fixture.bundle["positionVector"][0]["position"]["recordSha256"] =
+            Value::String("d".repeat(64));
+        fixture.resign_bundle();
+        assert_pre_marker_bundle_rejection(
+            &fixture,
+            PreMarkerAuthorityBundleRejectionCode::PositionVectorMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_marker_position_mismatch() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        let mut marker: Value = serde_json::from_slice(&fixture.marker_bytes).unwrap();
+        marker["hostLease"]["acquiredPosition"]["recordSha256"] = Value::String("c".repeat(64));
+        fixture.marker_bytes = canonical(&marker);
+        fixture.bundle["activeMarkerDigest"] = Value::String(digest(&fixture.marker_bytes));
+        fixture.resign_bundle();
+        assert_pre_marker_bundle_rejection(
+            &fixture,
+            PreMarkerAuthorityBundleRejectionCode::MarkerPositionMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_authority_scope_drift() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        let mut marker: Value = serde_json::from_slice(&fixture.marker_bytes).unwrap();
+        marker["hostLease"]["acquiredPosition"]["fileId"] = Value::String("b".repeat(64));
+        let position = marker["hostLease"]["acquiredPosition"].clone();
+        fixture.replace_generic_record(
+            "hostLeaseAcquired",
+            "HostLeaseAcquired",
+            "chaos.host-lease-acquired-recipe/v2",
+            position,
+        );
+        fixture.marker_bytes = canonical(&marker);
+        fixture.bundle["activeMarkerDigest"] = Value::String(digest(&fixture.marker_bytes));
+        fixture.resign_bundle();
+        assert_pre_marker_bundle_rejection(
+            &fixture,
+            PreMarkerAuthorityBundleRejectionCode::AuthorityScopeMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_record_position_reordering() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        let mut marker: Value = serde_json::from_slice(&fixture.marker_bytes).unwrap();
+        marker["hostLease"]["acquiredPosition"]["sequence"] = json!(8);
+        marker["hostLease"]["acquiredPosition"]["offset"] = json!(8_000);
+        let position = marker["hostLease"]["acquiredPosition"].clone();
+        fixture.replace_generic_record(
+            "hostLeaseAcquired",
+            "HostLeaseAcquired",
+            "chaos.host-lease-acquired-recipe/v2",
+            position,
+        );
+        fixture.marker_bytes = canonical(&marker);
+        fixture.bundle["activeMarkerDigest"] = Value::String(digest(&fixture.marker_bytes));
+        fixture.resign_bundle();
+        assert_pre_marker_bundle_rejection(
+            &fixture,
+            PreMarkerAuthorityBundleRejectionCode::PositionOrderMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_declared_lifecycle_drift() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        let lifecycle_bytes = BASE64
+            .decode(
+                fixture.bundle["declaredLifecycle"]["bytesBase64"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
+        let mut lifecycle: Value = serde_json::from_slice(&lifecycle_bytes).unwrap();
+        lifecycle["admissionHeadSha256"] = Value::String("b".repeat(64));
+        fixture.replace_declared_lifecycle(&lifecycle);
+        assert_pre_marker_bundle_rejection(
+            &fixture,
+            PreMarkerAuthorityBundleRejectionCode::DeclaredLifecycleMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_bundle_digest_drift() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        fixture.bundle["preMarkerAuthorityBundleSha256"] = Value::String("a".repeat(64));
+        assert_pre_marker_bundle_rejection(
+            &fixture,
+            PreMarkerAuthorityBundleRejectionCode::BundleDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_fence_recipe_digest_drift() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        fixture.mutate_fence_recipe(
+            |recipe| {
+                recipe["fenceAcquisitionRecipeSha256"] = Value::String("9".repeat(64));
+            },
+            true,
+        );
+        assert_verified_fence_rejection(&fixture, VerifiedFenceRejectionCode::RecipeDigestMismatch);
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_fence_holder_role_substitution() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        fixture.mutate_fence_recipe(
+            |recipe| {
+                recipe["holder"]["role"] = Value::String("AdmissionSigner".to_owned());
+                let mut preimage = recipe.as_object().unwrap().clone();
+                preimage.remove("fenceAcquisitionRecipeSha256");
+                recipe["fenceAcquisitionRecipeSha256"] = Value::String(
+                    domain_digest(
+                        "cortexkit-chaos-admission-fence-acquisition-recipe-digest/v2",
+                        &Value::Object(preimage),
+                    )
+                    .unwrap(),
+                );
+            },
+            true,
+        );
+        assert_verified_fence_rejection(&fixture, VerifiedFenceRejectionCode::HolderRoleMismatch);
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_fence_holder_key_role_substitution() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        fixture.mutate_fence_recipe(
+            |recipe| {
+                recipe["holderKey"]["role"] = Value::String("AdmissionSigner".to_owned());
+                let mut preimage = recipe.as_object().unwrap().clone();
+                preimage.remove("fenceAcquisitionRecipeSha256");
+                recipe["fenceAcquisitionRecipeSha256"] = Value::String(
+                    domain_digest(
+                        "cortexkit-chaos-admission-fence-acquisition-recipe-digest/v2",
+                        &Value::Object(preimage),
+                    )
+                    .unwrap(),
+                );
+            },
+            true,
+        );
+        assert_verified_fence_rejection(
+            &fixture,
+            VerifiedFenceRejectionCode::HolderKeyRoleMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_fence_authority_join_drift() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        fixture.mutate_fence_recipe(
+            |recipe| {
+                recipe["hostPromotionAuthoritySha256"] = Value::String("8".repeat(64));
+                let mut preimage = recipe.as_object().unwrap().clone();
+                preimage.remove("fenceAcquisitionRecipeSha256");
+                recipe["fenceAcquisitionRecipeSha256"] = Value::String(
+                    domain_digest(
+                        "cortexkit-chaos-admission-fence-acquisition-recipe-digest/v2",
+                        &Value::Object(preimage),
+                    )
+                    .unwrap(),
+                );
+            },
+            true,
+        );
+        assert_verified_fence_rejection(
+            &fixture,
+            VerifiedFenceRejectionCode::AuthorityJoinMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_expired_fence_validity() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        fixture.mutate_fence_recipe(
+            |recipe| {
+                recipe["validity"] = json!({
+                    "notBeforeBoottime": "10",
+                    "expiresAtBoottime": "15",
+                });
+                let mut preimage = recipe.as_object().unwrap().clone();
+                preimage.remove("fenceAcquisitionRecipeSha256");
+                recipe["fenceAcquisitionRecipeSha256"] = Value::String(
+                    domain_digest(
+                        "cortexkit-chaos-admission-fence-acquisition-recipe-digest/v2",
+                        &Value::Object(preimage),
+                    )
+                    .unwrap(),
+                );
+            },
+            true,
+        );
+        assert_verified_fence_rejection(&fixture, VerifiedFenceRejectionCode::ValidityMismatch);
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_fence_signature_set_drift() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        fixture.mutate_fence_signatures(|signatures| {
+            signatures.pop();
+        });
+        assert_verified_fence_rejection(&fixture, VerifiedFenceRejectionCode::SignatureSetMismatch);
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_unenrolled_fence_signature_key() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        fixture.mutate_fence_signatures(|signatures| {
+            signatures[0]["keyId"] = Value::String("not-enrolled".to_owned());
+        });
+        assert_verified_fence_rejection(&fixture, VerifiedFenceRejectionCode::SignatureKeyMismatch);
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_rejects_invalid_fence_signature() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        fixture.mutate_fence_signatures(|signatures| {
+            signatures[1]["signatureBase64"] = Value::String(BASE64.encode([0_u8; 64]));
+        });
+        assert_verified_fence_rejection(&fixture, VerifiedFenceRejectionCode::SignatureInvalid);
+    }
+
+    #[test]
+    fn pre_marker_authority_rejection_code_emitter_audit_reports_thirty_two_emitters() {
+        const BUNDLE_CODES: [PreMarkerAuthorityBundleRejectionCode; 20] = [
+            PreMarkerAuthorityBundleRejectionCode::FrameMissing,
+            PreMarkerAuthorityBundleRejectionCode::FrameBindingMismatch,
+            PreMarkerAuthorityBundleRejectionCode::SizeLimitExceeded,
+            PreMarkerAuthorityBundleRejectionCode::InvalidJson,
+            PreMarkerAuthorityBundleRejectionCode::DuplicateJsonKey,
+            PreMarkerAuthorityBundleRejectionCode::LoneSurrogate,
+            PreMarkerAuthorityBundleRejectionCode::CanonicalJsonMismatch,
+            PreMarkerAuthorityBundleRejectionCode::SchemaVersionMismatch,
+            PreMarkerAuthorityBundleRejectionCode::TagMismatch,
+            PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+            PreMarkerAuthorityBundleRejectionCode::CanonicalBytesMismatch,
+            PreMarkerAuthorityBundleRejectionCode::ActiveMarkerDigestMismatch,
+            PreMarkerAuthorityBundleRejectionCode::CampaignPromotionIntentMismatch,
+            PreMarkerAuthorityBundleRejectionCode::RecordKindMismatch,
+            PreMarkerAuthorityBundleRejectionCode::PositionVectorMismatch,
+            PreMarkerAuthorityBundleRejectionCode::MarkerPositionMismatch,
+            PreMarkerAuthorityBundleRejectionCode::AuthorityScopeMismatch,
+            PreMarkerAuthorityBundleRejectionCode::PositionOrderMismatch,
+            PreMarkerAuthorityBundleRejectionCode::DeclaredLifecycleMismatch,
+            PreMarkerAuthorityBundleRejectionCode::BundleDigestMismatch,
+        ];
+        const FENCE_CODES: [VerifiedFenceRejectionCode; 12] = [
+            VerifiedFenceRejectionCode::RecordReferenceMismatch,
+            VerifiedFenceRejectionCode::RecordKindMismatch,
+            VerifiedFenceRejectionCode::RecipeSchemaViolation,
+            VerifiedFenceRejectionCode::RecipeDigestMismatch,
+            VerifiedFenceRejectionCode::HolderRoleMismatch,
+            VerifiedFenceRejectionCode::HolderKeyRoleMismatch,
+            VerifiedFenceRejectionCode::AuthorityJoinMismatch,
+            VerifiedFenceRejectionCode::ReceiptJoinMismatch,
+            VerifiedFenceRejectionCode::ValidityMismatch,
+            VerifiedFenceRejectionCode::SignatureSetMismatch,
+            VerifiedFenceRejectionCode::SignatureKeyMismatch,
+            VerifiedFenceRejectionCode::SignatureInvalid,
+        ];
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests")
+            .expect("production authority source precedes tests")
+            .0;
+        for code in BUNDLE_CODES {
+            assert!(
+                production_source
+                    .contains(&format!("PreMarkerAuthorityBundleRejectionCode::{code:?}")),
+                "bundle rejection {code:?} has no production emitter"
+            );
+        }
+        for code in FENCE_CODES {
+            assert!(
+                production_source.contains(&format!("VerifiedFenceRejectionCode::{code:?}")),
+                "fence rejection {code:?} has no production emitter"
+            );
+        }
+        assert_eq!(BUNDLE_CODES.len() + FENCE_CODES.len(), 32);
+        assert_eq!(
+            production_source
+                .matches("let verified_bundle = PreMarkerAuthorityBundleV2 {")
+                .count(),
+            1,
+            "bundle type must have one production construction"
+        );
+        assert_eq!(
+            production_source.matches("Ok(VerifiedFence {").count(),
+            1,
+            "fence type must have one production construction"
+        );
+        assert!(
+            production_source.contains(
+                "let local_marker = read_local_active_campaign_marker_before_bootstrap()"
+            )
+        );
+    }
+
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     enum HostPromotionAuthorityTestVerdict {
         Accepted,
@@ -21542,7 +23972,7 @@ mod tests {
         assert_eq!(verified.exact_fixed_bytes, marker_bytes);
         assert_eq!(
             verified.active_marker_digest,
-            "56e7384afa0eafe77515fea8e9398f155d2933c7d565b7aadbf09acdda781776"
+            "39e3ebee89669cbbbcd779eee218592523975fa5ee589e740bc35f3dd1d7d2e5"
         );
     }
 
@@ -21556,11 +23986,11 @@ mod tests {
         let second = active_campaign_marker_test_local(&second_bytes);
         assert_eq!(
             first.active_marker_digest,
-            "eed17a503eb89f7892388b71cf92e1f07c44b0c7a848f41d289ce4b38759cf03"
+            "e7fcdf0cf9271b45af594e22b8442b80c7536ebd1ef9e7a9bfea1d401d5c6543"
         );
         assert_eq!(
             second.active_marker_digest,
-            "65573feb4866d810cb91042858fef1a0089eefe29750a22005a68891b2f2e1b4"
+            "a3a8ad40042a4b97f66d7e71efcddb7f2daa6e8c4aa85db7ba5542a4e26461ac"
         );
         assert_eq!(first.exact_fixed_bytes, first_bytes);
         assert_eq!(second.exact_fixed_bytes, second_bytes);

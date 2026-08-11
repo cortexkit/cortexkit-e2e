@@ -16,6 +16,7 @@
     "scripts/probes/verify-host-promotion-ledger-mutations.ts",
     "scripts/probes/verify-host-promotion-authority-mutations.ts",
     "scripts/probes/verify-long-lived-enrollment-recipe-mutations.ts",
+    "scripts/probes/verify-pre-marker-authority-mutations.ts",
     "scripts/probes/repin-diff-audit.ts",
     "scripts/probes/verify-provisioning-anchor-mutations.ts",
     "scripts/probes/verify-trust-roster-crypto-mutations.ts",
