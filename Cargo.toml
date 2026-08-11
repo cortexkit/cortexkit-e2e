@@ -15,6 +15,13 @@ getrandom = "=0.3.4"
 hex = "=0.4.3"
 jsonschema = { version = "=0.47.0", default-features = false }
 libc = "=0.2.186"
+# Campaign-CA control roots permit three signature algorithms (design L245): Ed25519,
+# P-256 low-S strict-DER ECDSA/SHA-256, and RSA-PSS/SHA-256 salt32 with modulus >= 3072.
+# ed25519-dalek covers the first; these two cover the rest. rsa is pinned to the newest
+# STABLE release: 0.10.0 exists only as a release candidate, and an RC does not belong on
+# a signature-verification path.
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "pkcs8"] }
+rsa = { version = "=0.9.10", default-features = false, features = ["sha2"] }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.145"
 sha2 = "=0.10.9"

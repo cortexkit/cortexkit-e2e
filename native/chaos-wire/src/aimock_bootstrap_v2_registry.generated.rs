@@ -32,7 +32,7 @@ pub struct BootstrapV2ExistingV1BindingIndexRow {
 pub const CHAOS_AIMOCK_BOOTSTRAP_V2_CATALOG_JSON: &str =
     include_str!("../aimock-bootstrap-v2-schema-catalog.json");
 pub const CHAOS_AIMOCK_BOOTSTRAP_V2_CATALOG_SHA256: &str =
-    "4e3cc458a1fb987276a2a426af53213fcdb6abaa7eb0937913198f9d9c5daf9c";
+    "f852ee06c07743ce0afd6d7fbafc759bc9a99159a45dc3e3335368a6b6a9a1e1";
 pub const CHAOS_AIMOCK_BOOTSTRAP_V2_CATALOG_BYTE_LENGTH: usize = 1685557;
 pub const CHAOS_AIMOCK_BOOTSTRAP_V2_GENERATED_SCHEMAS: &[BootstrapV2GeneratedSchemaIndexRow] = &[
     BootstrapV2GeneratedSchemaIndexRow { registration_id: "schema.admission-authority-receipt", schema_id: "chaos.admission-authority-receipt/v2", path: "src/chaos/schema/aimock-bootstrap-v2/admission-authority-receipt.v2.schema.json", sha256: "d9b99d117553cde347159d282398cc1b7e0b6751599be94ab51e2b5b09e816ee", direct_semantic_validator_ids: &["artifact.digest.admission-authority-file-identity", "artifact.digest.admission-authority-head", "artifact.scalar.decimal-u64", "authority.admission-ledger.receipt-position-head"] },
