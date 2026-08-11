@@ -295,6 +295,7 @@ schema_binding!(
     HostBootstrapBranchWitnessV2,
     "chaos.host-bootstrap-branch-witness/v2"
 );
+schema_binding!(RunnerDurableRecordV2, "chaos.runner-durable-record/v2");
 
 struct CanonicalBytesV2<Schema, Encoding, VerifiedProjection = ()> {
     bytes: Vec<u8>,
@@ -3677,12 +3678,34 @@ impl RunnerLedgerMetadata {
 struct FirstAcceptedRunnerChallenge {
     bootstrap_epoch_id: String,
     carrier_bytes: Vec<u8>,
+    receipt: RunnerLedgerReceiptV2,
+    head: RunnerLedgerHeadV2,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct RunnerLedgerReceiptV2(Value);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct RunnerLedgerHeadV2(Value);
+
+#[derive(Clone, Debug)]
+struct RetainedRunnerCarrier {
+    carrier_bytes: Vec<u8>,
+    receipt: RunnerLedgerReceiptV2,
+    head: RunnerLedgerHeadV2,
+}
+
+struct RunnerCarrierPointerV2 {
+    carrier_sha256: Sha256,
+    receipt: RunnerLedgerReceiptV2,
+    head: RunnerLedgerHeadV2,
 }
 
 #[derive(Clone, Debug)]
 struct VerifiedRunnerLedgerReplay {
     current_head: Value,
     first_accepted_challenges: BTreeMap<String, FirstAcceptedRunnerChallenge>,
+    retained_carriers_by_sha256: BTreeMap<String, Vec<RetainedRunnerCarrier>>,
 }
 
 fn open_runner_ledger_descriptor(path: &Path) -> Result<File, RunnerLedgerRejection> {
@@ -3946,6 +3969,8 @@ fn verify_runner_ledger(
     let mut previous_head = runner_ledger_genesis_head(ledger_id, &actual_identity_digest);
     let mut previous_receipt: Option<Value> = None;
     let mut first_accepted_challenges = BTreeMap::new();
+    let mut retained_carriers_by_sha256: BTreeMap<String, Vec<RetainedRunnerCarrier>> =
+        BTreeMap::new();
 
     for record in durable_records {
         if !runner_ledger_exact_fields(record, RECORD_FIELDS)
@@ -4171,14 +4196,31 @@ fn verify_runner_ledger(
             ));
         }
 
+        let carrier_bytes = canonical(record);
+        let carrier_sha256 = digest(&carrier_bytes);
+        let retained_receipt = RunnerLedgerReceiptV2(receipt.clone());
+        let retained_head = RunnerLedgerHeadV2(resulting_head.clone());
+        retained_carriers_by_sha256
+            .entry(carrier_sha256)
+            .or_default()
+            .push(RetainedRunnerCarrier {
+                carrier_bytes: carrier_bytes.clone(),
+                receipt: retained_receipt.clone(),
+                head: retained_head.clone(),
+            });
+
         if record_kind == RunnerRecordKind::ChallengeAccepted {
             let key = runner_ledger_text(&recipe, "challengeUniquenessKey")?.to_owned();
             let bootstrap_epoch_id = runner_ledger_text(&recipe, "bootstrapEpochId")?.to_owned();
+            // Capture the receipt and head already verified for this record before the replay cursor
+            // advances. Re-reading them from a later pointer would make the pointer its own witness.
             first_accepted_challenges
                 .entry(key)
                 .or_insert_with(|| FirstAcceptedRunnerChallenge {
                     bootstrap_epoch_id,
-                    carrier_bytes: canonical(record),
+                    carrier_bytes,
+                    receipt: retained_receipt,
+                    head: retained_head,
                 });
         }
         previous_head = resulting_head.clone();
@@ -4194,10 +4236,138 @@ fn verify_runner_ledger(
     Ok(VerifiedRunnerLedgerReplay {
         current_head: previous_head,
         first_accepted_challenges,
+        retained_carriers_by_sha256,
     })
 }
 
-struct RunnerCarrierRefV2 {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RunnerCarrierResolutionRejectionCode {
+    MissingWitness,
+    DuplicateDigestAlias,
+    CarrierDigestMismatch,
+    ReceiptMismatch,
+    HeadMismatch,
+}
+
+#[derive(Debug)]
+struct RunnerCarrierResolutionRejection {
+    code: RunnerCarrierResolutionRejectionCode,
+    detail: String,
+}
+
+fn runner_carrier_resolution_rejection(
+    code: RunnerCarrierResolutionRejectionCode,
+    detail: impl Into<String>,
+) -> RunnerCarrierResolutionRejection {
+    RunnerCarrierResolutionRejection {
+        code,
+        detail: detail.into(),
+    }
+}
+
+mod verified_runner_carrier_ref {
+    use super::*;
+
+    /// A full runner-ledger carrier witness minted only from a verified replay.
+    ///
+    /// The fields remain private to this resolver submodule. Authority flows from the verified
+    /// replay into this ref; neither pointer fields nor adjacent digest claims can mint one.
+    pub(super) struct RunnerCarrierRefV2 {
+        carrier: CanonicalBytesV2<RunnerDurableRecordV2, CanonicalJsonV2>,
+        carrier_sha256: Sha256,
+        receipt: RunnerLedgerReceiptV2,
+        head: RunnerLedgerHeadV2,
+    }
+
+    /// Resolves the pointer's wire digest against all retained ledger evidence.
+    ///
+    /// The digest is recomputed from the located record's exact bytes before any pointer-carried
+    /// receipt or head is trusted. The index retains every historical carrier; current-authority
+    /// selection belongs to a later projection and must not compact this evidence.
+    pub(super) fn resolve_runner_carrier(
+        pointer: &RunnerCarrierPointerV2,
+        replay: &VerifiedRunnerLedgerReplay,
+    ) -> Result<RunnerCarrierRefV2, RunnerCarrierResolutionRejection> {
+        let lookup_key = hex::encode(pointer.carrier_sha256.0);
+        let candidates = replay
+            .retained_carriers_by_sha256
+            .get(&lookup_key)
+            .ok_or_else(|| {
+                runner_carrier_resolution_rejection(
+                    RunnerCarrierResolutionRejectionCode::MissingWitness,
+                    "runner-carrier pointer has no retained full witness",
+                )
+            })?;
+        let candidate = candidates
+            .first()
+            .expect("verified runner replay retains nonempty digest buckets");
+        if candidates.len() > 1 {
+            return Err(runner_carrier_resolution_rejection(
+                RunnerCarrierResolutionRejectionCode::DuplicateDigestAlias,
+                "runner-carrier digest resolves to more than one retained witness",
+            ));
+        }
+
+        let recomputed_sha256: [u8; 32] = Sha256Hasher::digest(&candidate.carrier_bytes).into();
+        if recomputed_sha256 != pointer.carrier_sha256.0 {
+            return Err(runner_carrier_resolution_rejection(
+                RunnerCarrierResolutionRejectionCode::CarrierDigestMismatch,
+                "runner-carrier digest is not the SHA-256 of the located exact bytes",
+            ));
+        }
+        if candidate.receipt != pointer.receipt {
+            return Err(runner_carrier_resolution_rejection(
+                RunnerCarrierResolutionRejectionCode::ReceiptMismatch,
+                "runner-carrier pointer receipt differs from its retained witness",
+            ));
+        }
+        if candidate.head != pointer.head {
+            return Err(runner_carrier_resolution_rejection(
+                RunnerCarrierResolutionRejectionCode::HeadMismatch,
+                "runner-carrier pointer head differs from its retained witness",
+            ));
+        }
+
+        Ok(RunnerCarrierRefV2 {
+            carrier: CanonicalBytesV2 {
+                bytes: candidate.carrier_bytes.clone(),
+                verified_projection: (),
+                binding: PhantomData,
+            },
+            carrier_sha256: Sha256(recomputed_sha256),
+            receipt: candidate.receipt.clone(),
+            head: candidate.head.clone(),
+        })
+    }
+
+    #[cfg(test)]
+    impl RunnerCarrierRefV2 {
+        pub(super) fn carrier_bytes(&self) -> &[u8] {
+            &self.carrier.bytes
+        }
+
+        pub(super) fn carrier_sha256(&self) -> &Sha256 {
+            &self.carrier_sha256
+        }
+
+        pub(super) fn receipt(&self) -> &RunnerLedgerReceiptV2 {
+            &self.receipt
+        }
+
+        pub(super) fn head(&self) -> &RunnerLedgerHeadV2 {
+            &self.head
+        }
+    }
+}
+
+#[cfg(test)]
+use verified_runner_carrier_ref::{RunnerCarrierRefV2, resolve_runner_carrier};
+
+/// The acceptance-layer fields projected into a verified bootstrap epoch.
+///
+/// Authority flows from verified acceptance evidence through the epoch into downstream authority
+/// anchors. This deliberately narrow projection is not a full runner-carrier ledger witness.
+struct AcceptedCarrierEpochProjectionV2 {
     carrier_bytes: Vec<u8>,
     campaign_id: String,
     connection_challenge: [u8; 32],
@@ -6249,7 +6419,7 @@ fn bootstrap_epoch_accumulator_verdict(frames: &[Vec<u8>]) -> BootstrapEpochAccu
 struct VerifiedBootstrapEpoch {
     local_provisioning_anchor: CanonicalBytesV2<HostPromotionProvisioningAnchorV2, CanonicalJsonV2>,
     local_provisioning_anchor_descriptor: DescriptorObservationV2<ProvisioningAnchorDescriptorRole>,
-    accepted: RunnerCarrierRefV2,
+    accepted: AcceptedCarrierEpochProjectionV2,
     pre_marker_bundle_frame: CanonicalBytesV2<PreMarkerAuthorityBundleFrameV2, CanonicalJsonV2>,
     pre_marker_bundle_frame_sha256: Sha256,
     pre_marker_bundle: PreMarkerAuthorityBundleV2,
@@ -7205,29 +7375,9 @@ mod verified_acceptance_artifacts {
             .map_err(|error| rejection(code, error.detail))
     }
 
-    fn expected_prior_accepted(
-        first: &FirstAcceptedRunnerChallenge,
-    ) -> Result<Value, AcceptanceArtifactsRejection> {
-        let carrier: Value = serde_json::from_slice(&first.carrier_bytes).map_err(|error| {
-            rejection(
-                AcceptanceArtifactsRejectionCode::PriorAcceptedCitationMismatch,
-                format!("verified first-accepted carrier no longer parses: {error}"),
-            )
-        })?;
-        let receipt = carrier.get("receipt").cloned().ok_or_else(|| {
-            rejection(
-                AcceptanceArtifactsRejectionCode::PriorAcceptedCitationMismatch,
-                "verified first-accepted carrier has no receipt",
-            )
-        })?;
-        let head = carrier.get("resultingHead").cloned().ok_or_else(|| {
-            rejection(
-                AcceptanceArtifactsRejectionCode::PriorAcceptedCitationMismatch,
-                "verified first-accepted carrier has no resulting head",
-            )
-        })?;
+    fn expected_prior_accepted(first: &FirstAcceptedRunnerChallenge) -> Value {
         let carrier_sha256 = digest(&first.carrier_bytes);
-        Ok(json!({
+        json!({
             "carrier": {
                 "schemaVersion": "chaos.canonical-bytes/v2",
                 "schemaId": "chaos.runner-durable-record/v2",
@@ -7237,9 +7387,9 @@ mod verified_acceptance_artifacts {
                 "sha256": carrier_sha256,
             },
             "carrierSha256": carrier_sha256,
-            "receipt": receipt,
-            "head": head,
-        }))
+            "receipt": first.receipt.0.clone(),
+            "head": first.head.0.clone(),
+        })
     }
 
     /// Verifies an exact acceptance or duplicate-refusal recipe against independently earned roots.
@@ -7384,7 +7534,7 @@ mod verified_acceptance_artifacts {
                         "duplicate refusal does not cite the first accepted bootstrapEpochId",
                     ));
                 }
-                if recipe.get("priorAccepted") != Some(&expected_prior_accepted(first)?) {
+                if recipe.get("priorAccepted") != Some(&expected_prior_accepted(first)) {
                     return Err(rejection(
                         AcceptanceArtifactsRejectionCode::PriorAcceptedCitationMismatch,
                         "duplicate refusal does not cite the exact first accepted full carrier",
@@ -15115,7 +15265,7 @@ mod tests {
                 bytes: Vec::new(),
                 role: PhantomData,
             },
-            accepted: RunnerCarrierRefV2 {
+            accepted: AcceptedCarrierEpochProjectionV2 {
                 carrier_bytes: Vec::new(),
                 campaign_id,
                 connection_challenge,
@@ -22279,8 +22429,8 @@ mod tests {
             LongLivedRecipeRejectionCode::WitnessRoleMismatch,
         ];
         let production_source = include_str!("aimock_v3_authority.rs")
-            .split_once("struct RunnerCarrierRefV2 {")
-            .expect("recipe verifier precedes the existing runner carrier")
+            .split_once("struct AcceptedCarrierEpochProjectionV2 {")
+            .expect("recipe verifier precedes the accepted-carrier epoch projection")
             .0;
         let declaration = production_source
             .split_once("enum LongLivedRecipeRejectionCode {")
@@ -23232,8 +23382,8 @@ mod tests {
             HostPromotionLedgerRejectionCode::RunnerLedgerDomainSubstitution,
         ];
         let production_source = include_str!("aimock_v3_authority.rs")
-            .split_once("struct RunnerCarrierRefV2 {")
-            .expect("ledger verifier precedes the existing runner carrier")
+            .split_once("struct AcceptedCarrierEpochProjectionV2 {")
+            .expect("ledger verifier precedes the accepted-carrier epoch projection")
             .0;
         let declaration = production_source
             .split_once("enum HostPromotionLedgerRejectionCode {")
@@ -23492,6 +23642,42 @@ mod tests {
         );
     }
 
+    fn runner_carrier_pointer(record: &Value) -> RunnerCarrierPointerV2 {
+        let carrier_bytes = canonical(record);
+        RunnerCarrierPointerV2 {
+            carrier_sha256: test_sha256(&digest(&carrier_bytes)),
+            receipt: RunnerLedgerReceiptV2(record["receipt"].clone()),
+            head: RunnerLedgerHeadV2(record["resultingHead"].clone()),
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum RunnerCarrierResolverTestVerdict {
+        Resolved,
+        Rejected(RunnerCarrierResolutionRejectionCode),
+    }
+
+    fn runner_carrier_resolver_test_verdict(
+        pointer: &RunnerCarrierPointerV2,
+        replay: &VerifiedRunnerLedgerReplay,
+    ) -> RunnerCarrierResolverTestVerdict {
+        match resolve_runner_carrier(pointer, replay) {
+            Ok(_) => RunnerCarrierResolverTestVerdict::Resolved,
+            Err(error) => RunnerCarrierResolverTestVerdict::Rejected(error.code),
+        }
+    }
+
+    fn assert_runner_carrier_resolution_rejection(
+        pointer: &RunnerCarrierPointerV2,
+        replay: &VerifiedRunnerLedgerReplay,
+        expected: RunnerCarrierResolutionRejectionCode,
+    ) {
+        assert_eq!(
+            runner_carrier_resolver_test_verdict(pointer, replay),
+            RunnerCarrierResolverTestVerdict::Rejected(expected)
+        );
+    }
+
     #[test]
     fn runner_session_ledger_positive_genesis_replays_to_the_opened_file_head() {
         let fixture = runner_ledger_test_fixture(
@@ -23556,6 +23742,8 @@ mod tests {
             .expect("first acceptance");
         assert_eq!(first.bootstrap_epoch_id, records[0].bootstrap_epoch_id);
         assert_eq!(first.carrier_bytes, canonical(&fixture.records[0]));
+        assert_eq!(first.receipt.0, fixture.records[0]["receipt"]);
+        assert_eq!(first.head.0, fixture.records[0]["resultingHead"]);
     }
 
     #[test]
@@ -23596,6 +23784,285 @@ mod tests {
         assert_eq!(accepted.bootstrap_epoch_id, records[0].bootstrap_epoch_id);
         assert_ne!(accepted.bootstrap_epoch_id, records[1].bootstrap_epoch_id);
         assert_eq!(accepted.carrier_bytes, canonical(&fixture.records[0]));
+        assert_ne!(accepted.carrier_bytes, canonical(&fixture.records[1]));
+        assert_eq!(accepted.receipt.0, fixture.records[0]["receipt"]);
+        assert_ne!(accepted.receipt.0, fixture.records[1]["receipt"]);
+        assert_eq!(accepted.head.0, fixture.records[0]["resultingHead"]);
+        assert_ne!(accepted.head.0, fixture.records[1]["resultingHead"]);
+    }
+
+    #[test]
+    fn runner_carrier_resolver_positive_vector_recomputes_real_carrier_bytes() {
+        let records = [runner_ledger_test_record(
+            "ChallengeAccepted",
+            RunnerRecordKind::ChallengeAccepted,
+            1,
+            0x73,
+            0x83,
+        )];
+        let fixture = runner_ledger_test_fixture(
+            "runner-carrier-resolver-positive",
+            RunnerLedgerId::Session,
+            &records,
+            false,
+        );
+        let replay = verify_runner_ledger(
+            &fixture.path,
+            fixture.ledger_id,
+            &fixture.records,
+            &fixture.observed_head,
+        )
+        .expect("verified runner replay");
+        let pointer = runner_carrier_pointer(&fixture.records[0]);
+        assert_eq!(
+            runner_carrier_resolver_test_verdict(&pointer, &replay),
+            RunnerCarrierResolverTestVerdict::Resolved
+        );
+
+        let resolved: RunnerCarrierRefV2 =
+            resolve_runner_carrier(&pointer, &replay).expect("resolved carrier ref");
+        let exact_bytes = canonical(&fixture.records[0]);
+        assert_eq!(resolved.carrier_bytes(), exact_bytes);
+        assert_eq!(
+            hex::encode(resolved.carrier_sha256().0),
+            digest(&exact_bytes)
+        );
+        assert_eq!(resolved.receipt(), &pointer.receipt);
+        assert_eq!(resolved.head(), &pointer.head);
+        assert_eq!(
+            <RunnerDurableRecordV2 as CanonicalSchemaBinding>::SCHEMA_ID,
+            "chaos.runner-durable-record/v2"
+        );
+        assert_eq!(
+            <CanonicalJsonV2 as CanonicalEncodingBinding>::ENCODING,
+            "CanonicalJson"
+        );
+    }
+
+    #[test]
+    fn runner_carrier_resolver_falsification_rejects_pointer_without_witness() {
+        let records = [runner_ledger_test_record(
+            "ChallengeAccepted",
+            RunnerRecordKind::ChallengeAccepted,
+            1,
+            0x74,
+            0x84,
+        )];
+        let fixture = runner_ledger_test_fixture(
+            "runner-carrier-resolver-missing",
+            RunnerLedgerId::Session,
+            &records,
+            false,
+        );
+        let replay = verify_runner_ledger(
+            &fixture.path,
+            fixture.ledger_id,
+            &fixture.records,
+            &fixture.observed_head,
+        )
+        .expect("verified runner replay");
+        let mut pointer = runner_carrier_pointer(&fixture.records[0]);
+        pointer.carrier_sha256 = Sha256([0xf4; 32]);
+        assert_runner_carrier_resolution_rejection(
+            &pointer,
+            &replay,
+            RunnerCarrierResolutionRejectionCode::MissingWitness,
+        );
+    }
+
+    #[test]
+    fn runner_carrier_resolver_falsification_rejects_duplicate_digest_only_alias() {
+        let records = [runner_ledger_test_record(
+            "ChallengeAccepted",
+            RunnerRecordKind::ChallengeAccepted,
+            1,
+            0x75,
+            0x85,
+        )];
+        let fixture = runner_ledger_test_fixture(
+            "runner-carrier-resolver-alias",
+            RunnerLedgerId::Session,
+            &records,
+            false,
+        );
+        let mut replay = verify_runner_ledger(
+            &fixture.path,
+            fixture.ledger_id,
+            &fixture.records,
+            &fixture.observed_head,
+        )
+        .expect("verified runner replay");
+        let pointer = runner_carrier_pointer(&fixture.records[0]);
+        let lookup_key = hex::encode(pointer.carrier_sha256.0);
+        let duplicate = replay.retained_carriers_by_sha256[&lookup_key][0].clone();
+        replay
+            .retained_carriers_by_sha256
+            .get_mut(&lookup_key)
+            .expect("retained digest")
+            .push(duplicate);
+        assert_runner_carrier_resolution_rejection(
+            &pointer,
+            &replay,
+            RunnerCarrierResolutionRejectionCode::DuplicateDigestAlias,
+        );
+    }
+
+    #[test]
+    fn runner_carrier_resolver_falsification_hashes_object_after_pointer_is_written() {
+        let records = [runner_ledger_test_record(
+            "ChallengeAccepted",
+            RunnerRecordKind::ChallengeAccepted,
+            1,
+            0x76,
+            0x86,
+        )];
+        let fixture = runner_ledger_test_fixture(
+            "runner-carrier-resolver-tampered-object",
+            RunnerLedgerId::Session,
+            &records,
+            false,
+        );
+        let mut replay = verify_runner_ledger(
+            &fixture.path,
+            fixture.ledger_id,
+            &fixture.records,
+            &fixture.observed_head,
+        )
+        .expect("verified runner replay");
+        let pointer = runner_carrier_pointer(&fixture.records[0]);
+        let lookup_key = hex::encode(pointer.carrier_sha256.0);
+        replay
+            .retained_carriers_by_sha256
+            .get_mut(&lookup_key)
+            .expect("retained digest")[0]
+            .carrier_bytes
+            .push(b' ');
+        assert_runner_carrier_resolution_rejection(
+            &pointer,
+            &replay,
+            RunnerCarrierResolutionRejectionCode::CarrierDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn runner_carrier_resolver_falsification_rejects_pointer_receipt_substitution() {
+        let records = [runner_ledger_test_record(
+            "ChallengeAccepted",
+            RunnerRecordKind::ChallengeAccepted,
+            1,
+            0x77,
+            0x87,
+        )];
+        let fixture = runner_ledger_test_fixture(
+            "runner-carrier-resolver-receipt",
+            RunnerLedgerId::Session,
+            &records,
+            false,
+        );
+        let replay = verify_runner_ledger(
+            &fixture.path,
+            fixture.ledger_id,
+            &fixture.records,
+            &fixture.observed_head,
+        )
+        .expect("verified runner replay");
+        let mut pointer = runner_carrier_pointer(&fixture.records[0]);
+        pointer.receipt = RunnerLedgerReceiptV2(json!({ "substituted": true }));
+        assert_runner_carrier_resolution_rejection(
+            &pointer,
+            &replay,
+            RunnerCarrierResolutionRejectionCode::ReceiptMismatch,
+        );
+    }
+
+    #[test]
+    fn runner_carrier_resolver_falsification_rejects_pointer_head_substitution() {
+        let records = [runner_ledger_test_record(
+            "ChallengeAccepted",
+            RunnerRecordKind::ChallengeAccepted,
+            1,
+            0x78,
+            0x88,
+        )];
+        let fixture = runner_ledger_test_fixture(
+            "runner-carrier-resolver-head",
+            RunnerLedgerId::Session,
+            &records,
+            false,
+        );
+        let replay = verify_runner_ledger(
+            &fixture.path,
+            fixture.ledger_id,
+            &fixture.records,
+            &fixture.observed_head,
+        )
+        .expect("verified runner replay");
+        let mut pointer = runner_carrier_pointer(&fixture.records[0]);
+        pointer.head = RunnerLedgerHeadV2(json!({ "substituted": true }));
+        assert_runner_carrier_resolution_rejection(
+            &pointer,
+            &replay,
+            RunnerCarrierResolutionRejectionCode::HeadMismatch,
+        );
+    }
+
+    #[test]
+    fn runner_carrier_resolver_evidence_retention_keeps_both_same_subject_carriers() {
+        let records = [
+            runner_ledger_test_record(
+                "ChallengeAccepted",
+                RunnerRecordKind::ChallengeAccepted,
+                1,
+                0x79,
+                0x89,
+            ),
+            runner_ledger_test_record(
+                "ChallengeAccepted",
+                RunnerRecordKind::ChallengeAccepted,
+                2,
+                0x79,
+                0x8a,
+            ),
+        ];
+        let fixture = runner_ledger_test_fixture(
+            "runner-carrier-resolver-retention",
+            RunnerLedgerId::Session,
+            &records,
+            false,
+        );
+        let replay = verify_runner_ledger(
+            &fixture.path,
+            fixture.ledger_id,
+            &fixture.records,
+            &fixture.observed_head,
+        )
+        .expect("same-subject history replays");
+        let first_pointer = runner_carrier_pointer(&fixture.records[0]);
+        let second_pointer = runner_carrier_pointer(&fixture.records[1]);
+        assert_ne!(
+            first_pointer.carrier_sha256.0,
+            second_pointer.carrier_sha256.0
+        );
+        assert_eq!(
+            runner_carrier_resolver_test_verdict(&first_pointer, &replay),
+            RunnerCarrierResolverTestVerdict::Resolved
+        );
+        assert_eq!(
+            runner_carrier_resolver_test_verdict(&second_pointer, &replay),
+            RunnerCarrierResolverTestVerdict::Resolved
+        );
+        assert_eq!(
+            resolve_runner_carrier(&first_pointer, &replay)
+                .expect("first historical carrier")
+                .carrier_bytes(),
+            canonical(&fixture.records[0])
+        );
+        assert_eq!(
+            resolve_runner_carrier(&second_pointer, &replay)
+                .expect("second historical carrier")
+                .carrier_bytes(),
+            canonical(&fixture.records[1])
+        );
     }
 
     #[test]
@@ -23878,8 +24345,8 @@ mod tests {
             RunnerLedgerRejectionCode::UnknownRecordKind,
         ];
         let production_source = include_str!("aimock_v3_authority.rs")
-            .split_once("struct RunnerCarrierRefV2 {")
-            .expect("runner-ledger verifier precedes the existing carrier")
+            .split_once("struct AcceptedCarrierEpochProjectionV2 {")
+            .expect("runner-ledger verifier precedes the accepted-carrier epoch projection")
             .0;
         let declaration = production_source
             .split_once("enum RunnerLedgerRejectionCode {")
@@ -23905,6 +24372,164 @@ mod tests {
                 "declared runner-ledger rejection {code:?} has no production emitter"
             );
         }
+    }
+
+    #[test]
+    fn runner_carrier_resolution_rejection_code_emitter_audit_reports_five_emitters() {
+        const ALL_CODES: [RunnerCarrierResolutionRejectionCode; 5] = [
+            RunnerCarrierResolutionRejectionCode::MissingWitness,
+            RunnerCarrierResolutionRejectionCode::DuplicateDigestAlias,
+            RunnerCarrierResolutionRejectionCode::CarrierDigestMismatch,
+            RunnerCarrierResolutionRejectionCode::ReceiptMismatch,
+            RunnerCarrierResolutionRejectionCode::HeadMismatch,
+        ];
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("production source precedes tests")
+            .0;
+        let declaration = production_source
+            .split_once("enum RunnerCarrierResolutionRejectionCode {")
+            .and_then(|(_, remainder)| remainder.split_once("}\n\n#[derive(Debug)]"))
+            .expect("runner-carrier resolution rejection declaration has a stable boundary")
+            .0;
+        let declared = declaration
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches(','))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            declared.len(),
+            5,
+            "runner-carrier resolution rejection count drifted"
+        );
+        for code in ALL_CODES {
+            let code_name = format!("{code:?}");
+            assert!(
+                declared.contains(code_name.as_str()),
+                "emitter audit omits {code:?}"
+            );
+            let emitter = format!("RunnerCarrierResolutionRejectionCode::{code:?}");
+            assert!(
+                production_source.contains(&emitter),
+                "declared runner-carrier resolution rejection {code:?} has no production emitter"
+            );
+        }
+    }
+
+    #[test]
+    fn runner_carrier_ref_has_one_constructor_and_zero_production_callers() {
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("production source precedes tests")
+            .0;
+        let resolver_module = production_source
+            .split_once("mod verified_runner_carrier_ref {")
+            .and_then(|(_, remainder)| {
+                remainder.split_once("/// The acceptance-layer fields projected")
+            })
+            .expect("runner-carrier resolver module has a stable boundary")
+            .0;
+        assert_eq!(
+            resolver_module
+                .matches("pub(super) struct RunnerCarrierRefV2 {")
+                .count(),
+            1,
+            "RunnerCarrierRefV2 must have one declaration"
+        );
+        assert_eq!(
+            resolver_module
+                .matches("        Ok(RunnerCarrierRefV2 {")
+                .count(),
+            1,
+            "RunnerCarrierRefV2 must have one struct-literal constructor"
+        );
+        assert_eq!(
+            resolver_module
+                .matches("pub(super) fn resolve_runner_carrier(")
+                .count(),
+            1,
+            "resolve_runner_carrier must remain the sole constructor entry point"
+        );
+        assert_eq!(
+            production_source.matches("resolve_runner_carrier(").count(),
+            1,
+            "resolve_runner_carrier must have zero production callers in this slice"
+        );
+        assert!(
+            !resolver_module.contains("impl From<")
+                && !resolver_module.contains("fn new(")
+                && !resolver_module.contains("from_parts"),
+            "RunnerCarrierRefV2 must not gain a constructor from unverified parts"
+        );
+    }
+
+    #[test]
+    fn runner_carrier_ref_private_submodule_literal_fails_inside_authority_module() {
+        let source = r#"
+mod authority {
+    struct CanonicalBytesV2;
+    struct Sha256;
+    struct RunnerLedgerReceiptV2;
+    struct RunnerLedgerHeadV2;
+
+    mod verified_runner_carrier_ref {
+        use super::*;
+        pub(super) struct RunnerCarrierRefV2 {
+            carrier: CanonicalBytesV2,
+            carrier_sha256: Sha256,
+            receipt: RunnerLedgerReceiptV2,
+            head: RunnerLedgerHeadV2,
+        }
+        pub(super) fn resolve_runner_carrier() -> RunnerCarrierRefV2 {
+            RunnerCarrierRefV2 {
+                carrier: CanonicalBytesV2,
+                carrier_sha256: Sha256,
+                receipt: RunnerLedgerReceiptV2,
+                head: RunnerLedgerHeadV2,
+            }
+        }
+    }
+
+    mod in_module_consumer {
+        use super::verified_runner_carrier_ref::RunnerCarrierRefV2;
+        use super::*;
+        fn forge() -> RunnerCarrierRefV2 {
+            RunnerCarrierRefV2 {
+                carrier: CanonicalBytesV2,
+                carrier_sha256: Sha256,
+                receipt: RunnerLedgerReceiptV2,
+                head: RunnerLedgerHeadV2,
+            }
+        }
+    }
+}
+"#;
+        let (_guard, root, _) = prepared_store("runner-carrier-ref-private-compile-probe");
+        let source_path = root.join("runner_carrier_ref_private_probe.rs");
+        let output_path = root.join("runner_carrier_ref_private_probe.rlib");
+        std::fs::write(&source_path, source).expect("write compile probe");
+        let output =
+            std::process::Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+                .arg("--crate-type=lib")
+                .arg("--edition=2024")
+                .arg("--out-dir")
+                .arg(&root)
+                .arg("-o")
+                .arg(&output_path)
+                .arg(&source_path)
+                .output()
+                .expect("run rustc compile probe");
+        assert!(
+            !output.status.success(),
+            "in-module runner-carrier-ref forgery unexpectedly compiled"
+        );
+        let stderr = String::from_utf8(output.stderr).expect("rustc stderr");
+        let expected = "error[E0451]: fields `carrier`, `carrier_sha256`, `receipt` and `head` of struct `RunnerCarrierRefV2` are private";
+        assert!(
+            stderr.contains(expected),
+            "expected exact private-field rustc error {expected:?}, got:\n{stderr}"
+        );
     }
 
     struct HostPromotionAuthorityTestClock {
@@ -25523,8 +26148,8 @@ mod tests {
             HostPromotionAuthorityRejectionCode::HostWitnessSignatureInvalid,
         ];
         let production_source = include_str!("aimock_v3_authority.rs")
-            .split_once("struct RunnerCarrierRefV2 {")
-            .expect("authority verifier precedes the existing runner carrier")
+            .split_once("struct AcceptedCarrierEpochProjectionV2 {")
+            .expect("authority verifier precedes the accepted-carrier epoch projection")
             .0;
         let declaration = production_source
             .split_once("enum HostPromotionAuthorityRejectionCode {")

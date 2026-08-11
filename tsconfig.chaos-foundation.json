@@ -21,6 +21,7 @@
     "scripts/probes/repin-diff-audit.ts",
     "scripts/probes/verify-provisioning-anchor-mutations.ts",
     "scripts/probes/verify-runner-session-ledger-mutations.ts",
+    "scripts/probes/verify-runner-carrier-resolver-mutations.ts",
     "scripts/probes/verify-trust-roster-crypto-mutations.ts",
     "scripts/record-checkout-provenance.ts",
     "scripts/verify-chaos-manifest.ts",
