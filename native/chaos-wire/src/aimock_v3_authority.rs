@@ -15,6 +15,13 @@ use std::path::Path;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use p256::ecdsa::signature::Verifier as _;
+use p256::ecdsa::{Signature as P256Signature, VerifyingKey as P256VerifyingKey};
+use p256::pkcs8::DecodePublicKey as _;
+use rsa::pkcs8::DecodePublicKey as _;
+use rsa::pss::{Signature as RsaPssSignature, VerifyingKey as RsaPssVerifyingKey};
+use rsa::traits::PublicKeyParts;
+use rsa::{BigUint, RsaPublicKey};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256 as Sha256Hasher};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -1051,7 +1058,10 @@ enum BootstrapTrustRosterRejectionCode {
     OldRosterOrMarkerMismatch,
     NewMarkerCeremonyMismatch,
     ControlRootAlgorithmMismatch,
-    PolicyPermittedControlRootAlgorithmUnsupportedByThisVerifier,
+    P256SignatureNotStrictDer,
+    P256SignatureHighS,
+    RsaPssSaltLengthMismatch,
+    RsaModulusBelow3072Bits,
     RosterDigestMismatch,
     RecipeDigestMismatch,
     SignatureVerificationFailed,
@@ -1080,7 +1090,7 @@ struct VerifiedBootstrapControlRoot {
     spki_der_base64: String,
     spki_sha256: String,
     algorithm: String,
-    raw_public_key: [u8; 32],
+    spki_der: Vec<u8>,
 }
 
 struct VerifiedBootstrapTrustRoster {
@@ -1220,15 +1230,7 @@ fn parse_bootstrap_control_root(
         BootstrapTrustRosterRejectionCode::ControlRootAlgorithmMismatch,
     )?;
     match (expected_role, algorithm) {
-        (_, "Ed25519") => {}
-        ("CampaignCa", "EcdsaP256Sha256LowS" | "RsaPssSha256Salt32") => {
-            return Err(trust_roster_rejection(
-                BootstrapTrustRosterRejectionCode::PolicyPermittedControlRootAlgorithmUnsupportedByThisVerifier,
-                format!(
-                    "{algorithm} is permitted policy input, but this verifier cannot check it yet; no policy verdict was reached"
-                ),
-            ));
-        }
+        (_, "Ed25519") | ("CampaignCa", "EcdsaP256Sha256LowS" | "RsaPssSha256Salt32") => {}
         _ => {
             return Err(trust_roster_rejection(
                 BootstrapTrustRosterRejectionCode::ControlRootAlgorithmMismatch,
@@ -1258,28 +1260,58 @@ fn parse_bootstrap_control_root(
             format!("{expected_role} SPKI is not base64"),
         )
     })?;
-    if BASE64.encode(&spki_der) != spki_der_base64
-        || spki_der.len() != SPKI_PREFIX.len() + 32
-        || !spki_der.starts_with(SPKI_PREFIX)
-        || digest(&spki_der) != spki_sha256
-    {
+    if BASE64.encode(&spki_der) != spki_der_base64 || digest(&spki_der) != spki_sha256 {
         return Err(trust_roster_rejection(
             BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
-            format!("{expected_role} SPKI is not canonical Ed25519 DER with its exact digest"),
+            format!("{expected_role} SPKI is not canonical base64 with its exact digest"),
         ));
     }
-    let raw_public_key: [u8; 32] = spki_der[SPKI_PREFIX.len()..].try_into().map_err(|_| {
-        trust_roster_rejection(
-            BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
-            format!("{expected_role} SPKI has the wrong public-key length"),
-        )
-    })?;
-    VerifyingKey::from_bytes(&raw_public_key).map_err(|_| {
-        trust_roster_rejection(
-            BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
-            format!("{expected_role} SPKI does not contain an Ed25519 verifying key"),
-        )
-    })?;
+
+    match algorithm {
+        "Ed25519" => {
+            let raw_public_key: [u8; 32] = spki_der
+                .strip_prefix(SPKI_PREFIX)
+                .and_then(|bytes| bytes.try_into().ok())
+                .ok_or_else(|| {
+                    trust_roster_rejection(
+                        BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+                        format!("{expected_role} SPKI is not canonical Ed25519 DER"),
+                    )
+                })?;
+            VerifyingKey::from_bytes(&raw_public_key).map_err(|_| {
+                trust_roster_rejection(
+                    BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+                    format!("{expected_role} SPKI does not contain an Ed25519 verifying key"),
+                )
+            })?;
+        }
+        "EcdsaP256Sha256LowS" => {
+            P256VerifyingKey::from_public_key_der(&spki_der).map_err(|_| {
+                trust_roster_rejection(
+                    BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+                    "CampaignCa SPKI does not contain a P-256 verifying key",
+                )
+            })?;
+        }
+        "RsaPssSha256Salt32" => {
+            let key = RsaPublicKey::from_public_key_der(&spki_der).map_err(|_| {
+                trust_roster_rejection(
+                    BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+                    "CampaignCa SPKI does not contain an RSA verifying key",
+                )
+            })?;
+            if key.n().bits() < 3072 {
+                return Err(trust_roster_rejection(
+                    BootstrapTrustRosterRejectionCode::RsaModulusBelow3072Bits,
+                    format!(
+                        "CampaignCa RSA modulus has {} bits; at least 3072 are required",
+                        key.n().bits()
+                    ),
+                ));
+            }
+        }
+        _ => unreachable!("control-root algorithm policy was checked above"),
+    }
 
     Ok(VerifiedBootstrapControlRoot {
         role: role.to_owned(),
@@ -1287,7 +1319,7 @@ fn parse_bootstrap_control_root(
         spki_der_base64: spki_der_base64.to_owned(),
         spki_sha256: spki_sha256.to_owned(),
         algorithm: algorithm.to_owned(),
-        raw_public_key,
+        spki_der,
     })
 }
 
@@ -1295,7 +1327,7 @@ fn bootstrap_control_roots_are_duplicate(
     campaign_ca: &VerifiedBootstrapControlRoot,
     admission_signer: &VerifiedBootstrapControlRoot,
 ) -> bool {
-    campaign_ca.raw_public_key == admission_signer.raw_public_key
+    campaign_ca.spki_der == admission_signer.spki_der
         || campaign_ca.spki_sha256 == admission_signer.spki_sha256
 }
 
@@ -1339,6 +1371,126 @@ fn required_trust_roster_signature<'a>(
         ));
     }
     Ok(signature)
+}
+
+fn permissive_der_length(bytes: &[u8], offset: &mut usize) -> Option<usize> {
+    let first = *bytes.get(*offset)?;
+    *offset += 1;
+    if first & 0x80 == 0 {
+        return Some(usize::from(first));
+    }
+    let octets = usize::from(first & 0x7f);
+    if octets == 0 || octets > std::mem::size_of::<usize>() {
+        return None;
+    }
+    let mut length = 0usize;
+    for _ in 0..octets {
+        length = length.checked_mul(256)?;
+        length = length.checked_add(usize::from(*bytes.get(*offset)?))?;
+        *offset += 1;
+    }
+    Some(length)
+}
+
+fn permissive_der_integer(bytes: &[u8], offset: &mut usize) -> Option<[u8; 32]> {
+    if *bytes.get(*offset)? != 0x02 {
+        return None;
+    }
+    *offset += 1;
+    let length = permissive_der_length(bytes, offset)?;
+    let end = offset.checked_add(length)?;
+    let encoded = bytes.get(*offset..end)?;
+    *offset = end;
+    if encoded.is_empty() || (encoded[0] & 0x80 != 0) {
+        return None;
+    }
+    let value = encoded
+        .iter()
+        .position(|byte| *byte != 0)
+        .map(|first_nonzero| &encoded[first_nonzero..])?;
+    if value.len() > 32 {
+        return None;
+    }
+    let mut scalar = [0u8; 32];
+    scalar[32 - value.len()..].copy_from_slice(value);
+    Some(scalar)
+}
+
+fn parse_permissive_p256_der(signature_bytes: &[u8]) -> Option<P256Signature> {
+    let mut offset = 0usize;
+    if *signature_bytes.get(offset)? != 0x30 {
+        return None;
+    }
+    offset += 1;
+    let sequence_length = permissive_der_length(signature_bytes, &mut offset)?;
+    if offset.checked_add(sequence_length)? != signature_bytes.len() {
+        return None;
+    }
+    let r = permissive_der_integer(signature_bytes, &mut offset)?;
+    let s = permissive_der_integer(signature_bytes, &mut offset)?;
+    if offset != signature_bytes.len() {
+        return None;
+    }
+    P256Signature::from_scalars(r, s).ok()
+}
+
+fn mgf1_sha256(seed: &[u8], output_length: usize) -> Vec<u8> {
+    let mut output = Vec::with_capacity(output_length);
+    for counter in 0u32.. {
+        let mut hasher = Sha256Hasher::new();
+        hasher.update(seed);
+        hasher.update(counter.to_be_bytes());
+        output.extend_from_slice(&hasher.finalize());
+        if output.len() >= output_length {
+            output.truncate(output_length);
+            return output;
+        }
+    }
+    unreachable!("MGF1 output length fits usize")
+}
+
+fn rsa_pss_sha256_salt_length(key: &RsaPublicKey, signature_bytes: &[u8]) -> Option<usize> {
+    if signature_bytes.len() != key.size() {
+        return None;
+    }
+    let signature = BigUint::from_bytes_be(signature_bytes);
+    if &signature >= key.n() {
+        return None;
+    }
+    let modulus_bits = key.n().bits();
+    let encoded_bits = modulus_bits.checked_sub(1)?;
+    let encoded_length = encoded_bits.div_ceil(8);
+    let encoded_value = signature.modpow(key.e(), key.n()).to_bytes_be();
+    if encoded_value.len() > encoded_length {
+        return None;
+    }
+    let mut encoded = vec![0u8; encoded_length];
+    encoded[encoded_length - encoded_value.len()..].copy_from_slice(&encoded_value);
+
+    const HASH_LENGTH: usize = 32;
+    let database_length = encoded_length.checked_sub(HASH_LENGTH + 1)?;
+    if *encoded.last()? != 0xbc {
+        return None;
+    }
+    let (masked_database, hash_and_trailer) = encoded.split_at(database_length);
+    let hash = hash_and_trailer.get(..HASH_LENGTH)?;
+    let unused_bits = encoded_length.checked_mul(8)?.checked_sub(encoded_bits)?;
+    let first_byte_mask = 0xffu8.checked_shr(u32::try_from(unused_bits).ok()?)?;
+    if masked_database.first()? & !first_byte_mask != 0 {
+        return None;
+    }
+    let mask = mgf1_sha256(hash, database_length);
+    let mut database: Vec<u8> = masked_database
+        .iter()
+        .zip(mask)
+        .map(|(masked, mask)| masked ^ mask)
+        .collect();
+    database[0] &= first_byte_mask;
+    let separator = database.iter().position(|byte| *byte != 0)?;
+    if database[separator] != 1 {
+        return None;
+    }
+    Some(database_length - separator - 1)
 }
 
 fn verify_control_root_signature(
@@ -1404,24 +1556,111 @@ fn verify_control_root_signature(
                 "control-root signature is not base64",
             )
         })?;
-    let signature = Signature::from_slice(&signature_bytes).map_err(|_| {
-        trust_roster_rejection(
-            BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
-            "control-root signature is not 64-byte Ed25519",
-        )
-    })?;
-    let key = VerifyingKey::from_bytes(&root.raw_public_key).map_err(|_| {
-        trust_roster_rejection(
-            BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
-            "verified control root no longer decodes",
-        )
-    })?;
-    key.verify(preimage, &signature).map_err(|_| {
-        trust_roster_rejection(
-            BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
-            "control-root Ed25519 signature does not verify",
-        )
-    })
+
+    match root.algorithm.as_str() {
+        "Ed25519" => {
+            let signature = Signature::from_slice(&signature_bytes).map_err(|_| {
+                trust_roster_rejection(
+                    BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
+                    "control-root signature is not 64-byte Ed25519",
+                )
+            })?;
+            let raw_public_key: [u8; 32] = root
+                .spki_der
+                .strip_prefix(SPKI_PREFIX)
+                .and_then(|bytes| bytes.try_into().ok())
+                .ok_or_else(|| {
+                    trust_roster_rejection(
+                        BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+                        "verified Ed25519 control root no longer decodes",
+                    )
+                })?;
+            let key = VerifyingKey::from_bytes(&raw_public_key).map_err(|_| {
+                trust_roster_rejection(
+                    BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+                    "verified Ed25519 control root no longer decodes",
+                )
+            })?;
+            key.verify(preimage, &signature).map_err(|_| {
+                trust_roster_rejection(
+                    BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
+                    "control-root Ed25519 signature does not verify",
+                )
+            })
+        }
+        "EcdsaP256Sha256LowS" => {
+            let signature = parse_permissive_p256_der(&signature_bytes).ok_or_else(|| {
+                trust_roster_rejection(
+                    BootstrapTrustRosterRejectionCode::P256SignatureNotStrictDer,
+                    "control-root P-256 signature is not a DER encoding of two scalars",
+                )
+            })?;
+            if signature.to_der().as_bytes() != signature_bytes {
+                return Err(trust_roster_rejection(
+                    BootstrapTrustRosterRejectionCode::P256SignatureNotStrictDer,
+                    "control-root P-256 signature is not strict DER",
+                ));
+            }
+            if signature.normalize_s() != signature {
+                return Err(trust_roster_rejection(
+                    BootstrapTrustRosterRejectionCode::P256SignatureHighS,
+                    "control-root P-256 signature has a malleable high-S scalar",
+                ));
+            }
+            let key = P256VerifyingKey::from_public_key_der(&root.spki_der).map_err(|_| {
+                trust_roster_rejection(
+                    BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+                    "verified P-256 control root no longer decodes",
+                )
+            })?;
+            key.verify(preimage, &signature).map_err(|_| {
+                trust_roster_rejection(
+                    BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
+                    "control-root P-256 signature does not verify",
+                )
+            })
+        }
+        "RsaPssSha256Salt32" => {
+            let key = RsaPublicKey::from_public_key_der(&root.spki_der).map_err(|_| {
+                trust_roster_rejection(
+                    BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+                    "verified RSA control root no longer decodes",
+                )
+            })?;
+            let salt_length =
+                rsa_pss_sha256_salt_length(&key, &signature_bytes).ok_or_else(|| {
+                    trust_roster_rejection(
+                        BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
+                        "control-root RSA-PSS signature encoding is malformed",
+                    )
+                })?;
+            let signature =
+                RsaPssSignature::try_from(signature_bytes.as_slice()).map_err(|_| {
+                    trust_roster_rejection(
+                        BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
+                        "control-root RSA-PSS signature has the wrong width",
+                    )
+                })?;
+            RsaPssVerifyingKey::<Sha256Hasher>::new_with_salt_len(key, salt_length)
+                .verify(preimage, &signature)
+                .map_err(|_| {
+                    trust_roster_rejection(
+                        BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
+                        "control-root RSA-PSS/SHA-256 signature does not verify",
+                    )
+                })?;
+            if salt_length != 32 {
+                return Err(trust_roster_rejection(
+                    BootstrapTrustRosterRejectionCode::RsaPssSaltLengthMismatch,
+                    format!(
+                        "control-root RSA-PSS signature has salt length {salt_length}; 32 is required"
+                    ),
+                ));
+            }
+            Ok(())
+        }
+        _ => unreachable!("verified control-root algorithm is closed"),
+    }
 }
 
 fn verify_marker_ceremony_signature(
@@ -7512,6 +7751,7 @@ fn verify_bootstrap_exactness(
 #[cfg(test)]
 mod tests {
     use std::fs::Permissions;
+    use std::num::NonZeroU32;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -7521,6 +7761,12 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use ed25519_dalek::{Signer, SigningKey};
+    use p256::ecdsa::SigningKey as P256SigningKey;
+    use p256::ecdsa::signature::Signer as _;
+    use rsa::RsaPrivateKey;
+    use rsa::pkcs8::EncodePublicKey as _;
+    use rsa::rand_core::{CryptoRng, Error as RsaRngError, RngCore};
+    use rsa::traits::PrivateKeyParts;
     use serde_json::json;
 
     use super::*;
@@ -14097,9 +14343,6 @@ mod tests {
         );
     }
 
-    const TRUST_ROSTER_P256_SPKI_BASE64: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEW0EfnQnjqD6Lj/EumTNhevqK0GjRJCYZDYVjm4nQMvGqM+HWmSN8D5NHHqKYaUJG/vAMG7/wiBfFOuWSUR+eBg==";
-    const TRUST_ROSTER_RSA_3072_SPKI_BASE64: &str = "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAu4wYDB6+XHmR+ifaHpo4Axosan0RbSTtcuGQCT6J87cSghvbJQxjzDcMz+b9z7RMQI04QRPVH09lErlHuTSGy3Hnsrxg3I0IuaH8sZMvEOnJG72I9Ik/lzN+7yaO+gie0PKIG+v5ZzDX3mA6dsYpF+oCKf1VyYbPBoffB+U1+nJzb9j4Tu6UDp6wpFX+TjrBAkvurhYyTTPPciA6vzXiX3h+Pt5N1oQDJr+P19O13bxrzfKpMravb5hNGIq+yl2NeyRdG6W8Jvb0JTR+ccQ3Ikr6UE43yygT4led2nyyF+21USxR3e+TFDUUD3vFDkTNfeh3MJbBJe3ICHuj+LWfK19Er52rhlEL/Y7y/zNVhpJH3CHqeYUg+FIhvJqEWDPbHp1VaWuRwcklYQ3n5oFrSZJDrTLsMe5AppkITqvslYedW1o2GClmhn6lLJGt/9CoEeRzafDrBRUhPc432qt+PrtIGjd4IKyEqAsXwyso7vsYJU01b1FAZS36a/cDEOoZAgMBAAE=";
-
     struct TrustRosterTestKeys {
         old_campaign_ca: SigningKey,
         old_admission_signer: SigningKey,
@@ -14510,63 +14753,255 @@ mod tests {
         }
     }
 
-    fn trust_roster_test_set_unsupported_campaign_root(
-        recipe: &mut Map<String, Value>,
-        algorithm: &str,
-        spki_base64: &str,
-    ) {
-        let spki = BASE64.decode(spki_base64).expect("embedded SPKI vector");
-        let spki_sha256 = bootstrap_epoch_test_hash(&spki);
-        let campaign = trust_roster_test_nested_object_mut(recipe, "campaignCa");
-        campaign.insert("algorithm".to_owned(), algorithm.into());
-        campaign.insert("spkiDerBase64".to_owned(), spki_base64.into());
-        campaign.insert("spkiSha256".to_owned(), spki_sha256.clone().into());
-        let signature = trust_roster_test_nested_object_mut(recipe, "campaignCaSignature");
-        signature.insert("algorithm".to_owned(), algorithm.into());
-        signature.insert("spkiDerBase64".to_owned(), spki_base64.into());
-        signature.insert("spkiSha256".to_owned(), spki_sha256.into());
-
-        let campaign = recipe.get("campaignCa").expect("unsupported campaign root");
-        let admission = recipe
-            .get("admissionSigner")
-            .expect("unsupported-vector admission root");
-        let roster_sha256 =
-            trust_roster_test_roster_digest(campaign, admission, CONTROL_ROOT_POLICY);
-        recipe.insert("rosterSha256".to_owned(), roster_sha256.into());
-        let mut digest_fields = recipe.clone();
-        for field in [
-            "rosterGenesisRecipeSha256",
-            "campaignCaSignature",
-            "admissionSignerSignature",
-        ] {
-            digest_fields.remove(field);
-        }
-        recipe.insert(
-            "rosterGenesisRecipeSha256".to_owned(),
-            trust_roster_test_digest(
-                ROSTER_GENESIS_RECIPE_DIGEST_DOMAIN,
-                &Value::Object(digest_fields),
-            )
-            .into(),
-        );
+    fn trust_roster_test_control_root_for_spki(algorithm: &str, spki: &[u8]) -> Value {
+        json!({
+            "role": "CampaignCa",
+            "keyId": "campaign-ca-1",
+            "spkiDerBase64": BASE64.encode(spki),
+            "spkiSha256": bootstrap_epoch_test_hash(spki),
+            "algorithm": algorithm,
+        })
     }
 
-    fn trust_roster_test_unsupported_fixture(
-        algorithm: &str,
-        spki_base64: &str,
-    ) -> TrustRosterTestFixture {
-        let keys = TrustRosterTestKeys::fixed();
-        let active_marker = trust_roster_test_marker();
-        let active_marker_digest = bootstrap_epoch_test_hash(&active_marker.exact_fixed_bytes);
-        let mut genesis_recipe = trust_roster_test_genesis_recipe(&keys, &active_marker_digest);
-        trust_roster_test_set_unsupported_campaign_root(
-            genesis_recipe
-                .as_object_mut()
-                .expect("unsupported genesis recipe object"),
-            algorithm,
-            spki_base64,
+    fn trust_roster_test_signature_from_bytes(root: &Value, signature: &[u8]) -> Value {
+        json!({
+            "keyId": root.get("keyId").expect("test root keyId"),
+            "role": root.get("role").expect("test root role"),
+            "spkiDerBase64": root.get("spkiDerBase64").expect("test root SPKI"),
+            "spkiSha256": root.get("spkiSha256").expect("test root digest"),
+            "algorithm": root.get("algorithm").expect("test root algorithm"),
+            "signatureBase64": BASE64.encode(signature),
+        })
+    }
+
+    fn trust_roster_test_install_campaign_root(
+        recipe: &mut Value,
+        campaign_root: Value,
+        admission_signer: &SigningKey,
+        campaign_signer: impl FnOnce(&[u8]) -> Vec<u8>,
+    ) {
+        let object = recipe.as_object_mut().expect("genesis recipe object");
+        object.remove("campaignCaSignature");
+        object.remove("admissionSignerSignature");
+        object.insert("campaignCa".to_owned(), campaign_root);
+
+        let campaign = object.get("campaignCa").expect("campaign root");
+        let admission = object.get("admissionSigner").expect("admission root");
+        let roster_sha256 =
+            trust_roster_test_roster_digest(campaign, admission, CONTROL_ROOT_POLICY);
+        object.insert("rosterSha256".to_owned(), roster_sha256.into());
+        let mut digest_fields = object.clone();
+        digest_fields.remove("rosterGenesisRecipeSha256");
+        let recipe_digest = trust_roster_test_digest(
+            ROSTER_GENESIS_RECIPE_DIGEST_DOMAIN,
+            &Value::Object(digest_fields),
         );
-        let genesis_frame = trust_roster_test_frame("roster", &genesis_recipe);
+        object.insert("rosterGenesisRecipeSha256".to_owned(), recipe_digest.into());
+
+        let signed_recipe = Value::Object(object.clone());
+        let campaign_preimage = trust_roster_signature_preimage(
+            ROSTER_GENESIS_CAMPAIGN_CA_SIGNATURE_DOMAIN,
+            &signed_recipe,
+        )
+        .expect("campaign signature preimage");
+        let campaign_signature = trust_roster_test_signature_from_bytes(
+            signed_recipe.get("campaignCa").expect("campaign root"),
+            &campaign_signer(&campaign_preimage),
+        );
+        let admission_signature = trust_roster_test_signature(
+            admission_signer,
+            signed_recipe
+                .get("admissionSigner")
+                .expect("admission root"),
+            ROSTER_GENESIS_ADMISSION_SIGNER_SIGNATURE_DOMAIN,
+            &signed_recipe,
+        );
+        object.insert("campaignCaSignature".to_owned(), campaign_signature);
+        object.insert("admissionSignerSignature".to_owned(), admission_signature);
+    }
+
+    fn trust_roster_test_p256_signing_key() -> P256SigningKey {
+        P256SigningKey::from_slice(&[41; 32]).expect("fixed P-256 test scalar")
+    }
+
+    fn trust_roster_test_p256_spki(signing_key: &P256SigningKey) -> Vec<u8> {
+        const P256_SPKI_PREFIX: &[u8] = &[
+            0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
+            0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+        ];
+        let mut spki = P256_SPKI_PREFIX.to_vec();
+        spki.extend_from_slice(signing_key.verifying_key().to_sec1_point(false).as_bytes());
+        spki
+    }
+
+    fn trust_roster_test_p256_signature(
+        signing_key: &P256SigningKey,
+        preimage: &[u8],
+    ) -> P256Signature {
+        let signature: P256Signature = signing_key.sign(preimage);
+        signature.normalize_s()
+    }
+
+    fn trust_roster_test_high_s_signature(signature: &P256Signature) -> P256Signature {
+        const P256_ORDER: [u8; 32] = [
+            0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2,
+            0xfc, 0x63, 0x25, 0x51,
+        ];
+        let scalars = signature.to_bytes();
+        let mut r = [0u8; 32];
+        r.copy_from_slice(&scalars[..32]);
+        let mut high_s = [0u8; 32];
+        let mut borrow = 0u16;
+        for index in (0..32).rev() {
+            let minuend = u16::from(P256_ORDER[index]);
+            let subtrahend = u16::from(scalars[32 + index]) + borrow;
+            if minuend >= subtrahend {
+                high_s[index] = u8::try_from(minuend - subtrahend).expect("P-256 byte");
+                borrow = 0;
+            } else {
+                high_s[index] = u8::try_from(minuend + 256 - subtrahend).expect("P-256 byte");
+                borrow = 1;
+            }
+        }
+        assert_eq!(borrow, 0, "P-256 order exceeds low S");
+        P256Signature::from_scalars(r, high_s).expect("high-S P-256 signature")
+    }
+
+    fn trust_roster_test_permissive_der(signature: &P256Signature) -> Vec<u8> {
+        fn integer(value: &[u8], redundant_zero: bool) -> Vec<u8> {
+            let first_nonzero = value
+                .iter()
+                .position(|byte| *byte != 0)
+                .expect("ECDSA scalar is non-zero");
+            let value = &value[first_nonzero..];
+            let mut encoded = vec![0x02];
+            let required_zero = value[0] & 0x80 != 0;
+            encoded.push(
+                u8::try_from(
+                    value.len() + usize::from(required_zero) + usize::from(redundant_zero),
+                )
+                .expect("P-256 DER integer length"),
+            );
+            if redundant_zero {
+                encoded.push(0);
+            }
+            if required_zero {
+                encoded.push(0);
+            }
+            encoded.extend_from_slice(value);
+            encoded
+        }
+
+        let scalars = signature.to_bytes();
+        let r = integer(&scalars[..32], true);
+        let s = integer(&scalars[32..], false);
+        let mut encoded = vec![
+            0x30,
+            u8::try_from(r.len() + s.len()).expect("P-256 DER sequence length"),
+        ];
+        encoded.extend_from_slice(&r);
+        encoded.extend_from_slice(&s);
+        encoded
+    }
+
+    struct TrustRosterTestRng;
+
+    impl RngCore for TrustRosterTestRng {
+        fn next_u32(&mut self) -> u32 {
+            let mut bytes = [0u8; 4];
+            self.fill_bytes(&mut bytes);
+            u32::from_le_bytes(bytes)
+        }
+
+        fn next_u64(&mut self) -> u64 {
+            let mut bytes = [0u8; 8];
+            self.fill_bytes(&mut bytes);
+            u64::from_le_bytes(bytes)
+        }
+
+        fn fill_bytes(&mut self, destination: &mut [u8]) {
+            getrandom::fill(destination).expect("operating-system randomness for RSA test key");
+        }
+
+        fn try_fill_bytes(&mut self, destination: &mut [u8]) -> Result<(), RsaRngError> {
+            getrandom::fill(destination).map_err(|_| {
+                RsaRngError::from(NonZeroU32::new(1).expect("non-zero RNG error code"))
+            })
+        }
+    }
+
+    impl CryptoRng for TrustRosterTestRng {}
+
+    fn trust_roster_test_rsa_private_key() -> RsaPrivateKey {
+        static KEY: OnceLock<RsaPrivateKey> = OnceLock::new();
+        KEY.get_or_init(|| {
+            RsaPrivateKey::new(&mut TrustRosterTestRng, 3072)
+                .expect("generate 3072-bit RSA test key")
+        })
+        .clone()
+    }
+
+    fn trust_roster_test_rsa_2048_private_key() -> RsaPrivateKey {
+        static KEY: OnceLock<RsaPrivateKey> = OnceLock::new();
+        KEY.get_or_init(|| {
+            RsaPrivateKey::new(&mut TrustRosterTestRng, 2048)
+                .expect("generate 2048-bit RSA test key")
+        })
+        .clone()
+    }
+
+    fn trust_roster_test_rsa_spki(private_key: &RsaPrivateKey) -> Vec<u8> {
+        RsaPublicKey::from(private_key)
+            .to_public_key_der()
+            .expect("RSA test SPKI")
+            .as_bytes()
+            .to_vec()
+    }
+
+    fn trust_roster_test_rsa_pss_signature(
+        private_key: &RsaPrivateKey,
+        preimage: &[u8],
+        salt_length: usize,
+    ) -> Vec<u8> {
+        let public_key = RsaPublicKey::from(private_key);
+        let modulus_bits = public_key.n().bits();
+        let encoded_bits = modulus_bits - 1;
+        let encoded_length = encoded_bits.div_ceil(8);
+        let message_hash = Sha256Hasher::digest(preimage);
+        let salt = vec![0xa5; salt_length];
+        let mut hash_preimage = vec![0u8; 8];
+        hash_preimage.extend_from_slice(&message_hash);
+        hash_preimage.extend_from_slice(&salt);
+        let hash = Sha256Hasher::digest(&hash_preimage);
+        let padding_length = encoded_length
+            .checked_sub(salt_length + hash.len() + 2)
+            .expect("RSA-PSS salt fits modulus");
+        let mut database = vec![0u8; padding_length];
+        database.push(1);
+        database.extend_from_slice(&salt);
+        let mask = mgf1_sha256(&hash, database.len());
+        for (byte, mask) in database.iter_mut().zip(mask) {
+            *byte ^= mask;
+        }
+        let unused_bits = encoded_length * 8 - encoded_bits;
+        database[0] &= 0xff >> unused_bits;
+        let mut encoded = database;
+        encoded.extend_from_slice(&hash);
+        encoded.push(0xbc);
+        let signature = BigUint::from_bytes_be(&encoded).modpow(private_key.d(), private_key.n());
+        let signature = signature.to_bytes_be();
+        let mut padded = vec![0u8; public_key.size()];
+        padded[public_key.size() - signature.len()..].copy_from_slice(&signature);
+        padded
+    }
+
+    fn trust_roster_test_fixture_from_genesis_recipe(
+        keys: &TrustRosterTestKeys,
+        active_marker: VerifiedLocalActiveCampaignMarker,
+        genesis_recipe: &Value,
+    ) -> TrustRosterTestFixture {
+        let genesis_frame = trust_roster_test_frame("roster", genesis_recipe);
         let mut prior = bootstrap_epoch_prior_frames();
         let genesis_index = prior
             .iter()
@@ -14575,12 +15010,29 @@ mod tests {
         prior[genesis_index] = genesis_frame;
         let frames = bootstrap_epoch_with_prior(prior, |_| {});
         let accumulated = accumulate_bootstrap_epoch_frames(&frames)
-            .expect("unsupported policy-permitted roster reaches semantic verification");
+            .expect("policy-permitted roster reaches semantic verification");
         TrustRosterTestFixture {
             accumulated,
             active_marker,
-            marker_ceremony_key: trust_roster_test_marker_key(&keys),
+            marker_ceremony_key: trust_roster_test_marker_key(keys),
         }
+    }
+
+    fn trust_roster_test_campaign_algorithm_fixture(
+        campaign_root: Value,
+        campaign_signer: impl FnOnce(&[u8]) -> Vec<u8>,
+    ) -> TrustRosterTestFixture {
+        let keys = TrustRosterTestKeys::fixed();
+        let active_marker = trust_roster_test_marker();
+        let active_marker_digest = bootstrap_epoch_test_hash(&active_marker.exact_fixed_bytes);
+        let mut genesis_recipe = trust_roster_test_genesis_recipe(&keys, &active_marker_digest);
+        trust_roster_test_install_campaign_root(
+            &mut genesis_recipe,
+            campaign_root,
+            &keys.old_admission_signer,
+            campaign_signer,
+        );
+        trust_roster_test_fixture_from_genesis_recipe(&keys, active_marker, &genesis_recipe)
     }
 
     macro_rules! trust_roster_mutation_test {
@@ -14612,8 +15064,8 @@ mod tests {
         assert_eq!(verified.campaign_ca.role, "CampaignCa");
         assert_eq!(verified.admission_signer.role, "AdmissionSigner");
         assert_ne!(
-            verified.campaign_ca.raw_public_key,
-            verified.admission_signer.raw_public_key
+            verified.campaign_ca.spki_der,
+            verified.admission_signer.spki_der
         );
     }
 
@@ -14926,40 +15378,119 @@ mod tests {
         }
     );
 
-    // These tests cover policy-allowed algorithms that this verifier does not implement yet. When
-    // P-256 or RSA-PSS verification is added, make each vector an acceptance case and add invalid-
-    // signature cases; do not replace the unsupported result with another rejection code.
     #[test]
-    fn trust_roster_crypto_debt_add_p256_low_s_strict_der_verification() {
-        let fixture = trust_roster_test_unsupported_fixture(
+    fn trust_roster_genesis_accepts_p256_low_s_strict_der_signature() {
+        let signing_key = trust_roster_test_p256_signing_key();
+        let root = trust_roster_test_control_root_for_spki(
             "EcdsaP256Sha256LowS",
-            TRUST_ROSTER_P256_SPKI_BASE64,
+            &trust_roster_test_p256_spki(&signing_key),
         );
-        assert_eq!(
-            fixture.verdict(),
-            BootstrapTrustRosterVerdict::Rejected(
-                BootstrapTrustRosterRejectionCode::PolicyPermittedControlRootAlgorithmUnsupportedByThisVerifier
-            )
-        );
+        let fixture = trust_roster_test_campaign_algorithm_fixture(root, |preimage| {
+            trust_roster_test_p256_signature(&signing_key, preimage)
+                .to_der()
+                .as_bytes()
+                .to_vec()
+        });
+        assert_eq!(fixture.verdict(), BootstrapTrustRosterVerdict::Accepted);
     }
 
     #[test]
-    fn trust_roster_crypto_debt_add_rsa_pss_sha256_salt32_modulus_3072_verification() {
-        let fixture = trust_roster_test_unsupported_fixture(
+    fn trust_roster_genesis_accepts_rsa_pss_sha256_salt32_modulus_3072_signature() {
+        let private_key = trust_roster_test_rsa_private_key();
+        let root = trust_roster_test_control_root_for_spki(
             "RsaPssSha256Salt32",
-            TRUST_ROSTER_RSA_3072_SPKI_BASE64,
+            &trust_roster_test_rsa_spki(&private_key),
         );
+        let fixture = trust_roster_test_campaign_algorithm_fixture(root, |preimage| {
+            trust_roster_test_rsa_pss_signature(&private_key, preimage, 32)
+        });
+        assert_eq!(fixture.verdict(), BootstrapTrustRosterVerdict::Accepted);
+    }
+
+    #[test]
+    fn trust_roster_p256_rejects_high_s_signature() {
+        let signing_key = trust_roster_test_p256_signing_key();
+        let root = trust_roster_test_control_root_for_spki(
+            "EcdsaP256Sha256LowS",
+            &trust_roster_test_p256_spki(&signing_key),
+        );
+        let fixture = trust_roster_test_campaign_algorithm_fixture(root, |preimage| {
+            trust_roster_test_high_s_signature(&trust_roster_test_p256_signature(
+                &signing_key,
+                preimage,
+            ))
+            .to_der()
+            .as_bytes()
+            .to_vec()
+        });
         assert_eq!(
             fixture.verdict(),
             BootstrapTrustRosterVerdict::Rejected(
-                BootstrapTrustRosterRejectionCode::PolicyPermittedControlRootAlgorithmUnsupportedByThisVerifier
+                BootstrapTrustRosterRejectionCode::P256SignatureHighS
             )
         );
     }
 
     #[test]
-    fn trust_roster_rejection_code_emitter_audit_reports_twenty_production_emitters() {
-        const ALL_CODES: [BootstrapTrustRosterRejectionCode; 20] = [
+    fn trust_roster_p256_rejects_permissive_der_signature() {
+        let signing_key = trust_roster_test_p256_signing_key();
+        let root = trust_roster_test_control_root_for_spki(
+            "EcdsaP256Sha256LowS",
+            &trust_roster_test_p256_spki(&signing_key),
+        );
+        let fixture = trust_roster_test_campaign_algorithm_fixture(root, |preimage| {
+            trust_roster_test_permissive_der(&trust_roster_test_p256_signature(
+                &signing_key,
+                preimage,
+            ))
+        });
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapTrustRosterVerdict::Rejected(
+                BootstrapTrustRosterRejectionCode::P256SignatureNotStrictDer
+            )
+        );
+    }
+
+    #[test]
+    fn trust_roster_rsa_pss_rejects_wrong_salt_length() {
+        let private_key = trust_roster_test_rsa_private_key();
+        let root = trust_roster_test_control_root_for_spki(
+            "RsaPssSha256Salt32",
+            &trust_roster_test_rsa_spki(&private_key),
+        );
+        let fixture = trust_roster_test_campaign_algorithm_fixture(root, |preimage| {
+            trust_roster_test_rsa_pss_signature(&private_key, preimage, 20)
+        });
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapTrustRosterVerdict::Rejected(
+                BootstrapTrustRosterRejectionCode::RsaPssSaltLengthMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn trust_roster_rsa_pss_rejects_modulus_below_3072_bits() {
+        let private_key = trust_roster_test_rsa_2048_private_key();
+        let root = trust_roster_test_control_root_for_spki(
+            "RsaPssSha256Salt32",
+            &trust_roster_test_rsa_spki(&private_key),
+        );
+        let fixture = trust_roster_test_campaign_algorithm_fixture(root, |preimage| {
+            trust_roster_test_rsa_pss_signature(&private_key, preimage, 32)
+        });
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapTrustRosterVerdict::Rejected(
+                BootstrapTrustRosterRejectionCode::RsaModulusBelow3072Bits
+            )
+        );
+    }
+
+    #[test]
+    fn trust_roster_rejection_code_emitter_audit_reports_twenty_three_production_emitters() {
+        const ALL_CODES: [BootstrapTrustRosterRejectionCode; 23] = [
             BootstrapTrustRosterRejectionCode::GenesisMarkerMismatch,
             BootstrapTrustRosterRejectionCode::GenesisRosterVersionMismatch,
             BootstrapTrustRosterRejectionCode::RosterPolicyMismatch,
@@ -14975,13 +15506,16 @@ mod tests {
             BootstrapTrustRosterRejectionCode::OldRosterOrMarkerMismatch,
             BootstrapTrustRosterRejectionCode::NewMarkerCeremonyMismatch,
             BootstrapTrustRosterRejectionCode::ControlRootAlgorithmMismatch,
-            BootstrapTrustRosterRejectionCode::PolicyPermittedControlRootAlgorithmUnsupportedByThisVerifier,
+            BootstrapTrustRosterRejectionCode::P256SignatureNotStrictDer,
+            BootstrapTrustRosterRejectionCode::P256SignatureHighS,
+            BootstrapTrustRosterRejectionCode::RsaPssSaltLengthMismatch,
+            BootstrapTrustRosterRejectionCode::RsaModulusBelow3072Bits,
             BootstrapTrustRosterRejectionCode::RosterDigestMismatch,
             BootstrapTrustRosterRejectionCode::RecipeDigestMismatch,
             BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
             BootstrapTrustRosterRejectionCode::ForbiddenRosterPolicyEscape,
         ];
-        assert_eq!(ALL_CODES.len(), 20);
+        assert_eq!(ALL_CODES.len(), 23);
         let production_source = include_str!("aimock_v3_authority.rs")
             .split_once("#[cfg(test)]\n#[derive(Clone, Copy, Debug, Eq, PartialEq)]\nenum BootstrapTrustRosterVerdict")
             .expect("test verdict boundary follows production roster verifier")
@@ -14997,7 +15531,7 @@ mod tests {
             .filter(|line| !line.is_empty())
             .map(|line| line.trim_end_matches(','))
             .collect();
-        assert_eq!(declared.len(), 20, "declared rejection-code count drifted");
+        assert_eq!(declared.len(), 23, "declared rejection-code count drifted");
         for code in ALL_CODES {
             let code_name = format!("{code:?}");
             assert!(
