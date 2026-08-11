@@ -68,7 +68,10 @@ const HOST_PROMOTION_LEDGER_HEAD_DIGEST_DOMAIN: &str =
     "cortexkit-chaos-host-promotion-ledger-head-digest/v2";
 const HOST_PROMOTION_ENROLLMENT_RECORD_DIGEST_DOMAIN: &str =
     "cortexkit-chaos-host-promotion-enrollment-record-digest/v2";
+const RUNNER_LEDGER_FILE_IDENTITY_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-runner-ledger-file-identity-digest/v2";
 const RUNNER_LEDGER_HEAD_DIGEST_DOMAIN: &str = "cortexkit-chaos-runner-ledger-head-digest/v2";
+const RUNNER_DURABLE_RECORD_DIGEST_DOMAIN: &str = "cortexkit-chaos-runner-durable-record-digest/v2";
 const LONG_LIVED_MACHINE_RECIPE_DIGEST_DOMAIN: &str =
     "cortexkit-chaos-host-promotion-long-lived-machine-enrollment-recipe-digest/v2";
 const LONG_LIVED_RUNNER_SUBJECT_POP_DIGEST_DOMAIN: &str =
@@ -3488,6 +3491,704 @@ fn verify_host_promotion_authority(
         .map_err(HostPromotionAuthorityVerificationRejection::TrustedClock)?;
     verify_host_promotion_authority_signatures(ledger_chains, &authority, now_boottime)
         .map_err(HostPromotionAuthorityVerificationRejection::Authority)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RunnerLedgerId {
+    Roster,
+    Status,
+    Session,
+    ExportAudit,
+}
+
+impl RunnerLedgerId {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Roster => "bootstrap-roster.v2.jsonl",
+            Self::Status => "bootstrap-status.v2.jsonl",
+            Self::Session => "bootstrap-session.v2.jsonl",
+            Self::ExportAudit => "bootstrap-export-audit.v2.jsonl",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RunnerRecordKind {
+    ChallengeAccepted,
+    ChallengeRefused,
+    RosterGenesis,
+    RosterRotation,
+    RunnerEnrollment,
+    HostWitnessEnrollment,
+    VerifierEnrollment,
+    TrustStatus,
+    ExportAudit,
+}
+
+impl RunnerRecordKind {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "ChallengeAccepted" => Some(Self::ChallengeAccepted),
+            "ChallengeRefused" => Some(Self::ChallengeRefused),
+            "RosterGenesis" => Some(Self::RosterGenesis),
+            "RosterRotation" => Some(Self::RosterRotation),
+            "RunnerEnrollment" => Some(Self::RunnerEnrollment),
+            "HostWitnessEnrollment" => Some(Self::HostWitnessEnrollment),
+            "VerifierEnrollment" => Some(Self::VerifierEnrollment),
+            "TrustStatus" => Some(Self::TrustStatus),
+            "ExportAudit" => Some(Self::ExportAudit),
+            _ => None,
+        }
+    }
+
+    fn ledger_id(self) -> RunnerLedgerId {
+        match self {
+            Self::ChallengeAccepted | Self::ChallengeRefused => RunnerLedgerId::Session,
+            Self::RosterGenesis | Self::RosterRotation => RunnerLedgerId::Roster,
+            Self::RunnerEnrollment
+            | Self::HostWitnessEnrollment
+            | Self::VerifierEnrollment
+            | Self::TrustStatus => RunnerLedgerId::Status,
+            Self::ExportAudit => RunnerLedgerId::ExportAudit,
+        }
+    }
+
+    fn recipe_schema(self) -> &'static str {
+        match self {
+            Self::ChallengeAccepted => "chaos.bootstrap-challenge-acceptance-recipe/v2",
+            Self::ChallengeRefused => "chaos.bootstrap-challenge-refusal-recipe/v2",
+            Self::RosterGenesis => "chaos.bootstrap-trust-roster-genesis-recipe/v2",
+            Self::RosterRotation => "chaos.bootstrap-trust-roster-rotation-recipe/v2",
+            Self::RunnerEnrollment => "chaos.bootstrap-runner-enrollment-recipe/v2",
+            Self::HostWitnessEnrollment => "chaos.bootstrap-host-witness-enrollment-recipe/v2",
+            Self::VerifierEnrollment => {
+                "chaos.bootstrap-executor-admission-verifier-enrollment-recipe/v2"
+            }
+            Self::TrustStatus => "chaos.bootstrap-trust-status-recipe/v2",
+            Self::ExportAudit => "chaos.runner-export-audit-recipe/v2",
+        }
+    }
+
+    fn prior_fields(self) -> Option<(&'static str, &'static str)> {
+        match self.ledger_id() {
+            RunnerLedgerId::Roster => {
+                Some(("observedPriorRosterReceipt", "observedPriorRosterHead"))
+            }
+            RunnerLedgerId::Status => {
+                Some(("observedPriorStatusReceipt", "observedPriorStatusHead"))
+            }
+            RunnerLedgerId::Session => {
+                Some(("observedPriorSessionReceipt", "observedPriorSessionHead"))
+            }
+            RunnerLedgerId::ExportAudit => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum RunnerLedgerRejectionCode {
+    OpenFailed,
+    DescriptorInvalid,
+    RegularFileRequired,
+    MetadataChanged,
+    PhysicalEndOffsetMismatch,
+    MalformedRecord,
+    FileIdentityMismatch,
+    FileIdentityDigestMismatch,
+    HeadDigestMismatch,
+    SequenceGap,
+    SequenceDuplicate,
+    SequenceRegression,
+    LedgerIdMismatch,
+    UnknownRecordKind,
+}
+
+#[derive(Debug)]
+struct RunnerLedgerRejection {
+    code: RunnerLedgerRejectionCode,
+    detail: String,
+}
+
+fn runner_ledger_rejection(
+    code: RunnerLedgerRejectionCode,
+    detail: impl Into<String>,
+) -> RunnerLedgerRejection {
+    RunnerLedgerRejection {
+        code,
+        detail: detail.into(),
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct RunnerLedgerMetadata {
+    device: u64,
+    inode: u64,
+    node_type: u32,
+    uid: u32,
+    gid: u32,
+    mode: u32,
+    nlink: u64,
+    size: u64,
+    modified_seconds: i64,
+    modified_nanoseconds: i64,
+    changed_seconds: i64,
+    changed_nanoseconds: i64,
+}
+
+impl RunnerLedgerMetadata {
+    fn from_file(file: &File) -> Result<Self, RunnerLedgerRejection> {
+        let metadata = file.metadata().map_err(|error| {
+            runner_ledger_rejection(
+                RunnerLedgerRejectionCode::OpenFailed,
+                format!("cannot inspect runner-ledger descriptor: {error}"),
+            )
+        })?;
+        let mode = metadata.mode();
+        Ok(Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            node_type: mode & FILE_TYPE_MASK,
+            uid: metadata.uid(),
+            gid: metadata.gid(),
+            mode: mode & 0o7777,
+            nlink: metadata.nlink(),
+            size: metadata.size(),
+            modified_seconds: metadata.mtime(),
+            modified_nanoseconds: metadata.mtime_nsec(),
+            changed_seconds: metadata.ctime(),
+            changed_nanoseconds: metadata.ctime_nsec(),
+        })
+    }
+
+    fn stable_identity(&self) -> Value {
+        json!({
+            "device": self.device.to_string(),
+            "inode": self.inode.to_string(),
+            "nodeType": "Regular",
+            "uid": self.uid,
+            "gid": self.gid,
+            "mode": format!("{:04o}", self.mode),
+            "nlink": self.nlink,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+struct FirstAcceptedRunnerChallenge {
+    bootstrap_epoch_id: String,
+    carrier_bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
+struct VerifiedRunnerLedgerReplay {
+    current_head: Value,
+    first_accepted_challenges: BTreeMap<String, FirstAcceptedRunnerChallenge>,
+}
+
+fn open_runner_ledger_descriptor(path: &Path) -> Result<File, RunnerLedgerRejection> {
+    let path_bytes = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+        runner_ledger_rejection(
+            RunnerLedgerRejectionCode::OpenFailed,
+            "runner-ledger path contains NUL",
+        )
+    })?;
+    let descriptor = unsafe {
+        libc::open(
+            path_bytes.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if descriptor < 0 {
+        return Err(runner_ledger_rejection(
+            RunnerLedgerRejectionCode::OpenFailed,
+            format!(
+                "cannot open runner ledger: {}",
+                std::io::Error::last_os_error()
+            ),
+        ));
+    }
+    Ok(unsafe { File::from_raw_fd(descriptor) })
+}
+
+fn assert_runner_ledger_descriptor(file: &File) -> Result<(), RunnerLedgerRejection> {
+    let status_flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    let descriptor_flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+    if status_flags < 0
+        || descriptor_flags < 0
+        || status_flags & libc::O_ACCMODE != libc::O_RDONLY
+        || descriptor_flags & libc::FD_CLOEXEC == 0
+    {
+        return Err(runner_ledger_rejection(
+            RunnerLedgerRejectionCode::DescriptorInvalid,
+            "runner-ledger descriptor must remain O_RDONLY and O_CLOEXEC",
+        ));
+    }
+    Ok(())
+}
+
+fn read_runner_ledger_once(path: &Path) -> Result<(Vec<u8>, Value, u64), RunnerLedgerRejection> {
+    let mut file = open_runner_ledger_descriptor(path)?;
+    assert_runner_ledger_descriptor(&file)?;
+    let before = RunnerLedgerMetadata::from_file(&file)?;
+    if before.node_type != REGULAR_FILE_TYPE {
+        return Err(runner_ledger_rejection(
+            RunnerLedgerRejectionCode::RegularFileRequired,
+            "runner ledger must be a regular file",
+        ));
+    }
+
+    // The retained descriptor is read once, and every replay hash below uses this one buffer.
+    // A second read would reopen the race between content validation and head validation.
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(before.size.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            runner_ledger_rejection(
+                RunnerLedgerRejectionCode::OpenFailed,
+                format!("cannot read runner-ledger descriptor: {error}"),
+            )
+        })?;
+    let descriptor_end = file.seek(SeekFrom::End(0)).map_err(|error| {
+        runner_ledger_rejection(
+            RunnerLedgerRejectionCode::OpenFailed,
+            format!("cannot observe runner-ledger descriptor EOF: {error}"),
+        )
+    })?;
+    let after = RunnerLedgerMetadata::from_file(&file)?;
+    if before != after
+        || u64::try_from(bytes.len()).ok() != Some(descriptor_end)
+        || descriptor_end != before.size
+    {
+        return Err(runner_ledger_rejection(
+            RunnerLedgerRejectionCode::MetadataChanged,
+            "runner-ledger metadata or descriptor EOF changed across its single read",
+        ));
+    }
+    let identity = before.stable_identity();
+    Ok((bytes, identity, descriptor_end))
+}
+
+fn runner_ledger_exact_fields(value: &Value, fields: &[&str]) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    object.keys().map(String::as_str).collect::<BTreeSet<_>>()
+        == fields.iter().copied().collect::<BTreeSet<_>>()
+}
+
+fn runner_ledger_u64(value: &Value, name: &str) -> Result<u64, RunnerLedgerRejection> {
+    value.get(name).and_then(Value::as_u64).ok_or_else(|| {
+        runner_ledger_rejection(
+            RunnerLedgerRejectionCode::MalformedRecord,
+            format!("runner-ledger {name} is not a u64"),
+        )
+    })
+}
+
+fn runner_ledger_text<'a>(value: &'a Value, name: &str) -> Result<&'a str, RunnerLedgerRejection> {
+    value.get(name).and_then(Value::as_str).ok_or_else(|| {
+        runner_ledger_rejection(
+            RunnerLedgerRejectionCode::MalformedRecord,
+            format!("runner-ledger {name} is not a string"),
+        )
+    })
+}
+
+fn runner_ledger_recipe_bytes(
+    wrapper: &Value,
+    kind: RunnerRecordKind,
+) -> Result<(Vec<u8>, Value), RunnerLedgerRejection> {
+    const FIELDS: &[&str] = &[
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256",
+    ];
+    if !runner_ledger_exact_fields(wrapper, FIELDS)
+        || runner_ledger_text(wrapper, "schemaVersion")? != "chaos.canonical-bytes/v2"
+        || runner_ledger_text(wrapper, "schemaId")? != kind.recipe_schema()
+        || runner_ledger_text(wrapper, "encoding")? != "CanonicalJson"
+    {
+        return Err(runner_ledger_rejection(
+            RunnerLedgerRejectionCode::MalformedRecord,
+            "runner durable record carries the wrong signed-recipe wrapper",
+        ));
+    }
+    let encoded = runner_ledger_text(wrapper, "bytesBase64")?;
+    let bytes = BASE64.decode(encoded).map_err(|_| {
+        runner_ledger_rejection(
+            RunnerLedgerRejectionCode::MalformedRecord,
+            "runner signed-recipe wrapper contains invalid base64",
+        )
+    })?;
+    if BASE64.encode(&bytes) != encoded
+        || runner_ledger_u64(wrapper, "byteLength")?
+            != u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+        || runner_ledger_text(wrapper, "sha256")? != digest(&bytes)
+    {
+        return Err(runner_ledger_rejection(
+            RunnerLedgerRejectionCode::MalformedRecord,
+            "runner signed-recipe byte wrapper is inconsistent",
+        ));
+    }
+    let recipe = match canonicalize_bootstrap_v2_for_parity(
+        &bytes,
+        BootstrapV2SourceFormatForParity::CanonicalJson,
+    ) {
+        BootstrapV2CanonicalizationResultForParity::Canonicalized {
+            canonical_bytes, ..
+        } if canonical_bytes == bytes => serde_json::from_slice::<Value>(&bytes).ok(),
+        BootstrapV2CanonicalizationResultForParity::Canonicalized { .. }
+        | BootstrapV2CanonicalizationResultForParity::Rejected { .. } => None,
+    }
+    .filter(|recipe| {
+        recipe.get("schemaVersion").and_then(Value::as_str) == Some(kind.recipe_schema())
+    })
+    .ok_or_else(|| {
+        runner_ledger_rejection(
+            RunnerLedgerRejectionCode::MalformedRecord,
+            "runner signed recipe is not its claimed canonical recipe type",
+        )
+    })?;
+    Ok((bytes, recipe))
+}
+
+fn runner_ledger_genesis_head(ledger_id: RunnerLedgerId, file_identity_sha256: &str) -> Value {
+    json!({
+        "ledgerId": ledger_id.as_str(),
+        "fileIdentitySha256": file_identity_sha256,
+        "sequence": 0,
+        "endOffset": 0,
+        "headSha256": ZERO_SHA256,
+    })
+}
+
+/// Replays one descriptor snapshot without assuming that a writer is quiesced.
+///
+/// Content, descriptor EOF, and both metadata observations come from one retained descriptor;
+/// no path metadata is consulted after open. An append overlapping those observations rejects as
+/// an unstable snapshot instead of mixing file cuts.
+fn verify_runner_ledger(
+    path: &Path,
+    ledger_id: RunnerLedgerId,
+    durable_records: &[Value],
+    observed_head: &Value,
+) -> Result<VerifiedRunnerLedgerReplay, RunnerLedgerRejection> {
+    const RECORD_FIELDS: &[&str] = &[
+        "schemaVersion",
+        "recordKind",
+        "signedRecipe",
+        "receipt",
+        "resultingHead",
+        "recordSha256",
+    ];
+    const RECEIPT_FIELDS: &[&str] = &[
+        "schemaVersion",
+        "ledgerId",
+        "fileIdentity",
+        "fileObservationBefore",
+        "fileObservationAfter",
+        "sequence",
+        "startOffset",
+        "endOffset",
+        "framedLength",
+        "previousHeadSha256",
+        "payloadSha256",
+        "frameSha256",
+        "headSha256",
+    ];
+    const HEAD_FIELDS: &[&str] = &[
+        "ledgerId",
+        "fileIdentitySha256",
+        "sequence",
+        "endOffset",
+        "headSha256",
+    ];
+
+    let (file_bytes, actual_file_identity, physical_end_offset) = read_runner_ledger_once(path)?;
+    let claimed_end_offset = runner_ledger_u64(observed_head, "endOffset")?;
+    if claimed_end_offset != physical_end_offset {
+        return Err(runner_ledger_rejection(
+            RunnerLedgerRejectionCode::PhysicalEndOffsetMismatch,
+            format!(
+                "runner-ledger head ends at {claimed_end_offset}, physical EOF is {physical_end_offset}"
+            ),
+        ));
+    }
+    if !runner_ledger_exact_fields(observed_head, HEAD_FIELDS)
+        || runner_ledger_text(observed_head, "ledgerId")? != ledger_id.as_str()
+    {
+        return Err(runner_ledger_rejection(
+            RunnerLedgerRejectionCode::LedgerIdMismatch,
+            "observed runner-ledger head selects another ledger",
+        ));
+    }
+
+    let actual_identity_digest = domain_digest(
+        RUNNER_LEDGER_FILE_IDENTITY_DIGEST_DOMAIN,
+        &actual_file_identity,
+    )
+    .map_err(|error| {
+        runner_ledger_rejection(
+            RunnerLedgerRejectionCode::MalformedRecord,
+            format!("cannot hash actual runner-ledger file identity: {error}"),
+        )
+    })?;
+    let mut previous_head = runner_ledger_genesis_head(ledger_id, &actual_identity_digest);
+    let mut previous_receipt: Option<Value> = None;
+    let mut first_accepted_challenges = BTreeMap::new();
+
+    for record in durable_records {
+        if !runner_ledger_exact_fields(record, RECORD_FIELDS)
+            || runner_ledger_text(record, "schemaVersion")? != "chaos.runner-durable-record/v2"
+        {
+            return Err(runner_ledger_rejection(
+                RunnerLedgerRejectionCode::MalformedRecord,
+                "runner durable record has the wrong closed field set",
+            ));
+        }
+        let record_kind_name = runner_ledger_text(record, "recordKind")?;
+        let parsed_record_kind = RunnerRecordKind::from_name(record_kind_name);
+        if parsed_record_kind.is_none() {
+            return Err(runner_ledger_rejection(
+                RunnerLedgerRejectionCode::UnknownRecordKind,
+                format!("runner durable record kind {record_kind_name:?} is not closed"),
+            ));
+        }
+        let record_kind = parsed_record_kind.unwrap_or(RunnerRecordKind::ChallengeAccepted);
+        let receipt = record.get("receipt").ok_or_else(|| {
+            runner_ledger_rejection(
+                RunnerLedgerRejectionCode::MalformedRecord,
+                "runner durable record has no receipt",
+            )
+        })?;
+        let resulting_head = record.get("resultingHead").ok_or_else(|| {
+            runner_ledger_rejection(
+                RunnerLedgerRejectionCode::MalformedRecord,
+                "runner durable record has no resulting head",
+            )
+        })?;
+        if record_kind.ledger_id() != ledger_id
+            || runner_ledger_text(receipt, "ledgerId")? != ledger_id.as_str()
+            || runner_ledger_text(resulting_head, "ledgerId")? != ledger_id.as_str()
+        {
+            return Err(runner_ledger_rejection(
+                RunnerLedgerRejectionCode::LedgerIdMismatch,
+                format!("{record_kind_name} was replayed in the wrong runner ledger"),
+            ));
+        }
+        if !runner_ledger_exact_fields(receipt, RECEIPT_FIELDS)
+            || !runner_ledger_exact_fields(resulting_head, HEAD_FIELDS)
+            || runner_ledger_text(receipt, "schemaVersion")? != "chaos.runner-ledger-receipt/v2"
+        {
+            return Err(runner_ledger_rejection(
+                RunnerLedgerRejectionCode::MalformedRecord,
+                "runner receipt or resulting head has the wrong closed field set",
+            ));
+        }
+
+        let sequence = runner_ledger_u64(receipt, "sequence")?;
+        let previous_sequence = runner_ledger_u64(&previous_head, "sequence")?;
+        let next_sequence = previous_sequence.checked_add(1).ok_or_else(|| {
+            runner_ledger_rejection(
+                RunnerLedgerRejectionCode::MalformedRecord,
+                "runner-ledger sequence exceeds u64",
+            )
+        })?;
+        if sequence > next_sequence {
+            return Err(runner_ledger_rejection(
+                RunnerLedgerRejectionCode::SequenceGap,
+                "runner-ledger receipt sequence leaves a gap",
+            ));
+        }
+        if sequence == previous_sequence {
+            return Err(runner_ledger_rejection(
+                RunnerLedgerRejectionCode::SequenceDuplicate,
+                "runner-ledger receipt sequence duplicates its predecessor",
+            ));
+        }
+        if sequence < previous_sequence {
+            return Err(runner_ledger_rejection(
+                RunnerLedgerRejectionCode::SequenceRegression,
+                "runner-ledger receipt sequence regresses",
+            ));
+        }
+
+        let receipt_identity = receipt.get("fileIdentity").ok_or_else(|| {
+            runner_ledger_rejection(
+                RunnerLedgerRejectionCode::MalformedRecord,
+                "runner-ledger receipt omits fileIdentity",
+            )
+        })?;
+        if receipt_identity != &actual_file_identity
+            || receipt.pointer("/fileObservationBefore/stableIdentity")
+                != Some(&actual_file_identity)
+            || receipt.pointer("/fileObservationAfter/stableIdentity")
+                != Some(&actual_file_identity)
+        {
+            return Err(runner_ledger_rejection(
+                RunnerLedgerRejectionCode::FileIdentityMismatch,
+                "runner-ledger receipt identity differs from the opened file",
+            ));
+        }
+        let receipt_identity_digest =
+            domain_digest(RUNNER_LEDGER_FILE_IDENTITY_DIGEST_DOMAIN, receipt_identity).map_err(
+                |error| {
+                    runner_ledger_rejection(
+                        RunnerLedgerRejectionCode::MalformedRecord,
+                        format!("cannot hash runner-ledger receipt file identity: {error}"),
+                    )
+                },
+            )?;
+        if runner_ledger_text(resulting_head, "fileIdentitySha256")? != receipt_identity_digest {
+            return Err(runner_ledger_rejection(
+                RunnerLedgerRejectionCode::FileIdentityDigestMismatch,
+                "runner-ledger head file-identity digest is not recomputed from its receipt",
+            ));
+        }
+
+        let (recipe_bytes, recipe) = runner_ledger_recipe_bytes(
+            record.get("signedRecipe").unwrap_or(&Value::Null),
+            record_kind,
+        )?;
+        let start_offset = runner_ledger_u64(receipt, "startOffset")?;
+        let end_offset = runner_ledger_u64(receipt, "endOffset")?;
+        let framed_length = runner_ledger_u64(receipt, "framedLength")?;
+        let expected_start = runner_ledger_u64(&previous_head, "endOffset")?;
+        let expected_framed_length = u64::try_from(recipe_bytes.len())
+            .ok()
+            .and_then(|length| length.checked_add(1))
+            .ok_or_else(|| {
+                runner_ledger_rejection(
+                    RunnerLedgerRejectionCode::MalformedRecord,
+                    "runner signed-recipe frame length exceeds u64",
+                )
+            })?;
+        let expected_end = expected_start
+            .checked_add(expected_framed_length)
+            .ok_or_else(|| {
+                runner_ledger_rejection(
+                    RunnerLedgerRejectionCode::MalformedRecord,
+                    "runner-ledger end offset exceeds u64",
+                )
+            })?;
+        let before_size = receipt
+            .pointer("/fileObservationBefore/size")
+            .and_then(Value::as_str)
+            .and_then(|size| canonical_decimal(size, "runner before size").ok());
+        let after_size = receipt
+            .pointer("/fileObservationAfter/size")
+            .and_then(Value::as_str)
+            .and_then(|size| canonical_decimal(size, "runner after size").ok());
+        let mut framed_bytes = recipe_bytes.clone();
+        framed_bytes.push(b'\n');
+        let start_index = usize::try_from(start_offset).ok();
+        let end_index = usize::try_from(end_offset).ok();
+        let physical_frame_matches = start_index
+            .zip(end_index)
+            .and_then(|(start, end)| file_bytes.get(start..end))
+            == Some(framed_bytes.as_slice());
+        if start_offset != expected_start
+            || framed_length != expected_framed_length
+            || end_offset != expected_end
+            || before_size != Some(start_offset)
+            || after_size != Some(end_offset)
+            || !physical_frame_matches
+            || runner_ledger_text(receipt, "previousHeadSha256")?
+                != runner_ledger_text(&previous_head, "headSha256")?
+            || runner_ledger_text(receipt, "payloadSha256")? != digest(&recipe_bytes)
+            || runner_ledger_text(receipt, "frameSha256")? != digest(&framed_bytes)
+        {
+            return Err(runner_ledger_rejection(
+                RunnerLedgerRejectionCode::MalformedRecord,
+                "runner receipt does not describe the replayed physical frame",
+            ));
+        }
+
+        if let Some((prior_receipt_field, prior_head_field)) = record_kind.prior_fields()
+            && (recipe.get(prior_head_field) != Some(&previous_head)
+                || recipe.get(prior_receipt_field) != previous_receipt.as_ref())
+        {
+            let genesis_null = previous_receipt.is_none()
+                && recipe.get(prior_receipt_field).is_some_and(Value::is_null)
+                && recipe.get(prior_head_field) == Some(&previous_head);
+            if !genesis_null {
+                return Err(runner_ledger_rejection(
+                    RunnerLedgerRejectionCode::MalformedRecord,
+                    "runner signed recipe does not name its exact replay predecessor",
+                ));
+            }
+        }
+
+        let receipt_object = receipt
+            .as_object()
+            .expect("exact receipt fields require object");
+        let mut receipt_preimage = receipt_object.clone();
+        let claimed_head_sha256 = receipt_preimage
+            .remove("headSha256")
+            .and_then(|value| value.as_str().map(ToOwned::to_owned));
+        let expected_head_sha256 = domain_digest(
+            RUNNER_LEDGER_HEAD_DIGEST_DOMAIN,
+            &Value::Object(receipt_preimage),
+        )
+        .ok();
+        if claimed_head_sha256 != expected_head_sha256
+            || resulting_head.get("sequence") != receipt.get("sequence")
+            || resulting_head.get("endOffset") != receipt.get("endOffset")
+            || resulting_head.get("headSha256") != receipt.get("headSha256")
+        {
+            return Err(runner_ledger_rejection(
+                RunnerLedgerRejectionCode::HeadDigestMismatch,
+                "runner-ledger head does not recompute over the replayed receipt and content",
+            ));
+        }
+
+        let record_object = record
+            .as_object()
+            .expect("exact record fields require object");
+        let mut record_preimage = record_object.clone();
+        let claimed_record_digest = record_preimage
+            .remove("recordSha256")
+            .and_then(|value| value.as_str().map(ToOwned::to_owned));
+        let expected_record_digest = domain_digest(
+            RUNNER_DURABLE_RECORD_DIGEST_DOMAIN,
+            &Value::Object(record_preimage),
+        )
+        .ok();
+        if claimed_record_digest != expected_record_digest {
+            return Err(runner_ledger_rejection(
+                RunnerLedgerRejectionCode::MalformedRecord,
+                "runner durable-record digest is forged",
+            ));
+        }
+
+        if record_kind == RunnerRecordKind::ChallengeAccepted {
+            let key = runner_ledger_text(&recipe, "challengeUniquenessKey")?.to_owned();
+            let bootstrap_epoch_id = runner_ledger_text(&recipe, "bootstrapEpochId")?.to_owned();
+            first_accepted_challenges
+                .entry(key)
+                .or_insert_with(|| FirstAcceptedRunnerChallenge {
+                    bootstrap_epoch_id,
+                    carrier_bytes: canonical(record),
+                });
+        }
+        previous_head = resulting_head.clone();
+        previous_receipt = Some(receipt.clone());
+    }
+
+    if &previous_head != observed_head {
+        return Err(runner_ledger_rejection(
+            RunnerLedgerRejectionCode::HeadDigestMismatch,
+            "observed runner-ledger head differs from complete physical replay",
+        ));
+    }
+    Ok(VerifiedRunnerLedgerReplay {
+        current_head: previous_head,
+        first_accepted_challenges,
+    })
 }
 
 struct RunnerCarrierRefV2 {
@@ -21768,6 +22469,648 @@ mod tests {
             assert!(
                 production_source.contains(&emitter),
                 "declared ledger rejection {code:?} has no production emitter",
+            );
+        }
+    }
+
+    #[derive(Clone)]
+    struct RunnerLedgerTestRecord {
+        outer_kind: &'static str,
+        recipe_kind: RunnerRecordKind,
+        sequence: u64,
+        uniqueness_key: String,
+        bootstrap_epoch_id: String,
+    }
+
+    struct RunnerLedgerTestFixture {
+        _root: TempStore,
+        path: PathBuf,
+        ledger_id: RunnerLedgerId,
+        records: Vec<Value>,
+        observed_head: Value,
+    }
+
+    fn runner_ledger_test_record(
+        outer_kind: &'static str,
+        recipe_kind: RunnerRecordKind,
+        sequence: u64,
+        uniqueness_seed: u8,
+        epoch_seed: u8,
+    ) -> RunnerLedgerTestRecord {
+        RunnerLedgerTestRecord {
+            outer_kind,
+            recipe_kind,
+            sequence,
+            uniqueness_key: format!("{uniqueness_seed:02x}").repeat(32),
+            bootstrap_epoch_id: format!("{epoch_seed:02x}").repeat(32),
+        }
+    }
+
+    fn runner_ledger_test_signed_recipe(
+        configured: &RunnerLedgerTestRecord,
+        previous_receipt: Option<&Value>,
+        previous_head: &Value,
+    ) -> Value {
+        let tag = match configured.recipe_kind {
+            RunnerRecordKind::ChallengeAccepted => "BootstrapChallengeAcceptanceRecipe",
+            RunnerRecordKind::ChallengeRefused => "BootstrapChallengeRefusalRecipe",
+            _ => "RunnerLedgerTestRecipe",
+        };
+        let mut recipe = json!({
+            "schemaVersion": configured.recipe_kind.recipe_schema(),
+            "tag": tag,
+        });
+        if matches!(
+            configured.recipe_kind,
+            RunnerRecordKind::ChallengeAccepted | RunnerRecordKind::ChallengeRefused
+        ) {
+            recipe["challengeUniquenessKey"] = Value::String(configured.uniqueness_key.clone());
+        }
+        if configured.recipe_kind == RunnerRecordKind::ChallengeAccepted {
+            recipe["bootstrapEpochId"] = Value::String(configured.bootstrap_epoch_id.clone());
+        }
+        if configured.recipe_kind == RunnerRecordKind::ChallengeRefused {
+            recipe["duplicateOfBootstrapEpochId"] =
+                Value::String(configured.bootstrap_epoch_id.clone());
+        }
+        if let Some((receipt_field, head_field)) = configured.recipe_kind.prior_fields() {
+            recipe[receipt_field] = previous_receipt.cloned().unwrap_or(Value::Null);
+            recipe[head_field] = previous_head.clone();
+        }
+        recipe
+    }
+
+    fn runner_ledger_test_wrapper(schema_id: &str, bytes: &[u8]) -> Value {
+        json!({
+            "schemaVersion": "chaos.canonical-bytes/v2",
+            "schemaId": schema_id,
+            "encoding": "CanonicalJson",
+            "bytesBase64": BASE64.encode(bytes),
+            "byteLength": bytes.len(),
+            "sha256": digest(bytes),
+        })
+    }
+
+    fn refresh_runner_ledger_test_record_digest(record: &mut Value) {
+        let mut preimage = record.as_object().expect("runner record").clone();
+        preimage.remove("recordSha256");
+        record["recordSha256"] = Value::String(
+            domain_digest(
+                RUNNER_DURABLE_RECORD_DIGEST_DOMAIN,
+                &Value::Object(preimage),
+            )
+            .expect("runner record digest"),
+        );
+    }
+
+    fn runner_ledger_test_fixture(
+        label: &str,
+        ledger_id: RunnerLedgerId,
+        configured_records: &[RunnerLedgerTestRecord],
+        substitute_file_identity: bool,
+    ) -> RunnerLedgerTestFixture {
+        let (root_guard, root, _) = prepared_store(label);
+        let path = root.join(ledger_id.as_str());
+        File::create(&path).expect("create runner ledger");
+        let file = File::open(&path).expect("open runner ledger for identity");
+        let actual_identity = RunnerLedgerMetadata::from_file(&file)
+            .expect("runner ledger metadata")
+            .stable_identity();
+        let mut receipt_identity = actual_identity.clone();
+        if substitute_file_identity {
+            let inode = receipt_identity["inode"]
+                .as_str()
+                .expect("inode")
+                .parse::<u64>()
+                .expect("u64 inode")
+                .wrapping_add(1);
+            receipt_identity["inode"] = Value::String(inode.to_string());
+        }
+        let identity_digest =
+            domain_digest(RUNNER_LEDGER_FILE_IDENTITY_DIGEST_DOMAIN, &receipt_identity)
+                .expect("identity digest");
+        let mut previous_head = runner_ledger_genesis_head(ledger_id, &identity_digest);
+        let mut previous_receipt: Option<Value> = None;
+        let mut physical_bytes = Vec::new();
+        let mut records = Vec::new();
+
+        for configured in configured_records {
+            let recipe = runner_ledger_test_signed_recipe(
+                configured,
+                previous_receipt.as_ref(),
+                &previous_head,
+            );
+            let recipe_bytes = canonical(&recipe);
+            let start_offset = previous_head["endOffset"].as_u64().expect("start offset");
+            let framed_length = u64::try_from(recipe_bytes.len() + 1).expect("framed length");
+            let end_offset = start_offset + framed_length;
+            let mut framed_bytes = recipe_bytes.clone();
+            framed_bytes.push(b'\n');
+            let mut receipt = json!({
+                "schemaVersion": "chaos.runner-ledger-receipt/v2",
+                "ledgerId": ledger_id.as_str(),
+                "fileIdentity": receipt_identity,
+                "fileObservationBefore": {
+                    "stableIdentity": receipt_identity,
+                    "size": start_offset.to_string(),
+                },
+                "fileObservationAfter": {
+                    "stableIdentity": receipt_identity,
+                    "size": end_offset.to_string(),
+                },
+                "sequence": configured.sequence,
+                "startOffset": start_offset,
+                "endOffset": end_offset,
+                "framedLength": framed_length,
+                "previousHeadSha256": previous_head["headSha256"],
+                "payloadSha256": digest(&recipe_bytes),
+                "frameSha256": digest(&framed_bytes),
+                "headSha256": ZERO_SHA256,
+            });
+            let mut receipt_preimage = receipt.as_object().expect("receipt").clone();
+            receipt_preimage.remove("headSha256");
+            receipt["headSha256"] = Value::String(
+                domain_digest(
+                    RUNNER_LEDGER_HEAD_DIGEST_DOMAIN,
+                    &Value::Object(receipt_preimage),
+                )
+                .expect("receipt head digest"),
+            );
+            let resulting_head = json!({
+                "ledgerId": ledger_id.as_str(),
+                "fileIdentitySha256": identity_digest,
+                "sequence": configured.sequence,
+                "endOffset": end_offset,
+                "headSha256": receipt["headSha256"],
+            });
+            let mut record = json!({
+                "schemaVersion": "chaos.runner-durable-record/v2",
+                "recordKind": configured.outer_kind,
+                "signedRecipe": runner_ledger_test_wrapper(
+                    configured.recipe_kind.recipe_schema(),
+                    &recipe_bytes,
+                ),
+                "receipt": receipt,
+                "resultingHead": resulting_head,
+                "recordSha256": ZERO_SHA256,
+            });
+            refresh_runner_ledger_test_record_digest(&mut record);
+            physical_bytes.extend_from_slice(&framed_bytes);
+            previous_receipt = Some(record["receipt"].clone());
+            previous_head = record["resultingHead"].clone();
+            records.push(record);
+        }
+        std::fs::write(&path, physical_bytes).expect("write runner ledger frames");
+        RunnerLedgerTestFixture {
+            _root: root_guard,
+            path,
+            ledger_id,
+            records,
+            observed_head: previous_head,
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum RunnerSessionLedgerTestVerdict {
+        Accepted,
+        Rejected(RunnerLedgerRejectionCode),
+    }
+
+    fn runner_session_ledger_test_verdict(
+        fixture: &RunnerLedgerTestFixture,
+    ) -> RunnerSessionLedgerTestVerdict {
+        match verify_runner_ledger(
+            &fixture.path,
+            fixture.ledger_id,
+            &fixture.records,
+            &fixture.observed_head,
+        ) {
+            Ok(_) => RunnerSessionLedgerTestVerdict::Accepted,
+            Err(error) => RunnerSessionLedgerTestVerdict::Rejected(error.code),
+        }
+    }
+
+    fn assert_runner_session_ledger_rejection(
+        fixture: &RunnerLedgerTestFixture,
+        expected: RunnerLedgerRejectionCode,
+    ) {
+        assert_eq!(
+            runner_session_ledger_test_verdict(fixture),
+            RunnerSessionLedgerTestVerdict::Rejected(expected)
+        );
+    }
+
+    #[test]
+    fn runner_session_ledger_positive_genesis_replays_to_the_opened_file_head() {
+        let fixture = runner_ledger_test_fixture(
+            "runner-ledger-genesis",
+            RunnerLedgerId::Session,
+            &[],
+            false,
+        );
+        assert_eq!(
+            runner_session_ledger_test_verdict(&fixture),
+            RunnerSessionLedgerTestVerdict::Accepted
+        );
+        let replay = verify_runner_ledger(
+            &fixture.path,
+            fixture.ledger_id,
+            &fixture.records,
+            &fixture.observed_head,
+        )
+        .expect("genesis replay");
+        assert_eq!(replay.current_head, fixture.observed_head);
+        assert!(replay.first_accepted_challenges.is_empty());
+    }
+
+    #[test]
+    fn runner_session_ledger_positive_multi_record_accepted_refused_pair_replays() {
+        let records = [
+            runner_ledger_test_record(
+                "ChallengeAccepted",
+                RunnerRecordKind::ChallengeAccepted,
+                1,
+                0x41,
+                0x51,
+            ),
+            runner_ledger_test_record(
+                "ChallengeRefused",
+                RunnerRecordKind::ChallengeRefused,
+                2,
+                0x41,
+                0x51,
+            ),
+        ];
+        let fixture = runner_ledger_test_fixture(
+            "runner-ledger-accepted-refused",
+            RunnerLedgerId::Session,
+            &records,
+            false,
+        );
+        assert_eq!(
+            runner_session_ledger_test_verdict(&fixture),
+            RunnerSessionLedgerTestVerdict::Accepted
+        );
+        let replay = verify_runner_ledger(
+            &fixture.path,
+            fixture.ledger_id,
+            &fixture.records,
+            &fixture.observed_head,
+        )
+        .expect("multi-record replay");
+        let first = replay
+            .first_accepted_challenges
+            .get(&records[0].uniqueness_key)
+            .expect("first acceptance");
+        assert_eq!(first.bootstrap_epoch_id, records[0].bootstrap_epoch_id);
+        assert_eq!(first.carrier_bytes, canonical(&fixture.records[0]));
+    }
+
+    #[test]
+    fn runner_session_ledger_first_accepted_epoch_wins_over_latest_for_same_key() {
+        let records = [
+            runner_ledger_test_record(
+                "ChallengeAccepted",
+                RunnerRecordKind::ChallengeAccepted,
+                1,
+                0x62,
+                0x71,
+            ),
+            runner_ledger_test_record(
+                "ChallengeAccepted",
+                RunnerRecordKind::ChallengeAccepted,
+                2,
+                0x62,
+                0x72,
+            ),
+        ];
+        let fixture = runner_ledger_test_fixture(
+            "runner-ledger-first-acceptance",
+            RunnerLedgerId::Session,
+            &records,
+            false,
+        );
+        let replay = verify_runner_ledger(
+            &fixture.path,
+            fixture.ledger_id,
+            &fixture.records,
+            &fixture.observed_head,
+        )
+        .expect("duplicate-key history replays");
+        let accepted = replay
+            .first_accepted_challenges
+            .get(&records[0].uniqueness_key)
+            .expect("accepted key");
+        assert_eq!(accepted.bootstrap_epoch_id, records[0].bootstrap_epoch_id);
+        assert_ne!(accepted.bootstrap_epoch_id, records[1].bootstrap_epoch_id);
+        assert_eq!(accepted.carrier_bytes, canonical(&fixture.records[0]));
+    }
+
+    #[test]
+    fn runner_session_ledger_falsification_rejects_physical_eof_mismatch() {
+        let short_claim = runner_ledger_test_fixture(
+            "runner-ledger-short-claim",
+            RunnerLedgerId::Session,
+            &[],
+            false,
+        );
+        std::fs::write(&short_claim.path, b"\n").expect("append unclaimed physical byte");
+        assert_runner_session_ledger_rejection(
+            &short_claim,
+            RunnerLedgerRejectionCode::PhysicalEndOffsetMismatch,
+        );
+
+        let mut past_claim = runner_ledger_test_fixture(
+            "runner-ledger-past-claim",
+            RunnerLedgerId::Session,
+            &[],
+            false,
+        );
+        past_claim.observed_head["endOffset"] = Value::from(1);
+        assert_runner_session_ledger_rejection(
+            &past_claim,
+            RunnerLedgerRejectionCode::PhysicalEndOffsetMismatch,
+        );
+    }
+
+    #[test]
+    fn runner_session_ledger_falsification_rejects_file_identity_digest_not_from_receipt() {
+        let records = [runner_ledger_test_record(
+            "ChallengeAccepted",
+            RunnerRecordKind::ChallengeAccepted,
+            1,
+            0x10,
+            0x20,
+        )];
+        let mut fixture = runner_ledger_test_fixture(
+            "runner-ledger-identity-digest",
+            RunnerLedgerId::Session,
+            &records,
+            false,
+        );
+        fixture.records[0]["resultingHead"]["fileIdentitySha256"] = Value::String("f0".repeat(32));
+        refresh_runner_ledger_test_record_digest(&mut fixture.records[0]);
+        fixture.observed_head = fixture.records[0]["resultingHead"].clone();
+        assert_runner_session_ledger_rejection(
+            &fixture,
+            RunnerLedgerRejectionCode::FileIdentityDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn runner_session_ledger_falsification_rejects_head_digest_not_from_replay() {
+        let records = [runner_ledger_test_record(
+            "ChallengeAccepted",
+            RunnerRecordKind::ChallengeAccepted,
+            1,
+            0x11,
+            0x21,
+        )];
+        let mut fixture = runner_ledger_test_fixture(
+            "runner-ledger-head-digest",
+            RunnerLedgerId::Session,
+            &records,
+            false,
+        );
+        let substituted = Value::String("e0".repeat(32));
+        fixture.records[0]["receipt"]["headSha256"] = substituted.clone();
+        fixture.records[0]["resultingHead"]["headSha256"] = substituted;
+        refresh_runner_ledger_test_record_digest(&mut fixture.records[0]);
+        fixture.observed_head = fixture.records[0]["resultingHead"].clone();
+        assert_runner_session_ledger_rejection(
+            &fixture,
+            RunnerLedgerRejectionCode::HeadDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn runner_session_ledger_falsification_rejects_sequence_gap() {
+        let records = [runner_ledger_test_record(
+            "ChallengeAccepted",
+            RunnerRecordKind::ChallengeAccepted,
+            2,
+            0x12,
+            0x22,
+        )];
+        let fixture = runner_ledger_test_fixture(
+            "runner-ledger-sequence-gap",
+            RunnerLedgerId::Session,
+            &records,
+            false,
+        );
+        assert_runner_session_ledger_rejection(&fixture, RunnerLedgerRejectionCode::SequenceGap);
+    }
+
+    #[test]
+    fn runner_session_ledger_falsification_rejects_sequence_duplicate() {
+        let records = [
+            runner_ledger_test_record(
+                "ChallengeAccepted",
+                RunnerRecordKind::ChallengeAccepted,
+                1,
+                0x13,
+                0x23,
+            ),
+            runner_ledger_test_record(
+                "ChallengeRefused",
+                RunnerRecordKind::ChallengeRefused,
+                1,
+                0x13,
+                0x23,
+            ),
+        ];
+        let fixture = runner_ledger_test_fixture(
+            "runner-ledger-sequence-duplicate",
+            RunnerLedgerId::Session,
+            &records,
+            false,
+        );
+        assert_runner_session_ledger_rejection(
+            &fixture,
+            RunnerLedgerRejectionCode::SequenceDuplicate,
+        );
+    }
+
+    #[test]
+    fn runner_session_ledger_falsification_rejects_sequence_regression() {
+        let records = [
+            runner_ledger_test_record(
+                "ChallengeAccepted",
+                RunnerRecordKind::ChallengeAccepted,
+                1,
+                0x14,
+                0x24,
+            ),
+            runner_ledger_test_record(
+                "ChallengeRefused",
+                RunnerRecordKind::ChallengeRefused,
+                2,
+                0x14,
+                0x24,
+            ),
+            runner_ledger_test_record(
+                "ChallengeRefused",
+                RunnerRecordKind::ChallengeRefused,
+                1,
+                0x14,
+                0x24,
+            ),
+        ];
+        let fixture = runner_ledger_test_fixture(
+            "runner-ledger-sequence-regression",
+            RunnerLedgerId::Session,
+            &records,
+            false,
+        );
+        assert_runner_session_ledger_rejection(
+            &fixture,
+            RunnerLedgerRejectionCode::SequenceRegression,
+        );
+    }
+
+    #[test]
+    fn runner_session_ledger_falsification_rejects_wrong_ledger_for_record_kind() {
+        let records = [runner_ledger_test_record(
+            "ChallengeAccepted",
+            RunnerRecordKind::ChallengeAccepted,
+            1,
+            0x15,
+            0x25,
+        )];
+        let fixture = runner_ledger_test_fixture(
+            "runner-ledger-cross-ledger",
+            RunnerLedgerId::Roster,
+            &records,
+            false,
+        );
+        assert_runner_session_ledger_rejection(
+            &fixture,
+            RunnerLedgerRejectionCode::LedgerIdMismatch,
+        );
+    }
+
+    #[test]
+    fn runner_session_ledger_falsification_rejects_opened_file_identity_mismatch() {
+        let records = [runner_ledger_test_record(
+            "ChallengeAccepted",
+            RunnerRecordKind::ChallengeAccepted,
+            1,
+            0x16,
+            0x26,
+        )];
+        let mut fixture = runner_ledger_test_fixture(
+            "runner-ledger-file-identity",
+            RunnerLedgerId::Session,
+            &records,
+            false,
+        );
+        let mut substituted_identity = fixture.records[0]["receipt"]["fileIdentity"].clone();
+        let inode = substituted_identity["inode"]
+            .as_str()
+            .expect("inode")
+            .parse::<u64>()
+            .expect("u64 inode")
+            .wrapping_add(1);
+        substituted_identity["inode"] = Value::String(inode.to_string());
+        fixture.records[0]["receipt"]["fileIdentity"] = substituted_identity.clone();
+        fixture.records[0]["receipt"]["fileObservationBefore"]["stableIdentity"] =
+            substituted_identity.clone();
+        fixture.records[0]["receipt"]["fileObservationAfter"]["stableIdentity"] =
+            substituted_identity.clone();
+        fixture.records[0]["resultingHead"]["fileIdentitySha256"] = Value::String(
+            domain_digest(
+                RUNNER_LEDGER_FILE_IDENTITY_DIGEST_DOMAIN,
+                &substituted_identity,
+            )
+            .expect("substituted identity digest"),
+        );
+        let mut receipt_preimage = fixture.records[0]["receipt"]
+            .as_object()
+            .expect("receipt")
+            .clone();
+        receipt_preimage.remove("headSha256");
+        let refreshed_head = Value::String(
+            domain_digest(
+                RUNNER_LEDGER_HEAD_DIGEST_DOMAIN,
+                &Value::Object(receipt_preimage),
+            )
+            .expect("refreshed receipt head"),
+        );
+        fixture.records[0]["receipt"]["headSha256"] = refreshed_head.clone();
+        fixture.records[0]["resultingHead"]["headSha256"] = refreshed_head;
+        refresh_runner_ledger_test_record_digest(&mut fixture.records[0]);
+        fixture.observed_head = fixture.records[0]["resultingHead"].clone();
+        assert_runner_session_ledger_rejection(
+            &fixture,
+            RunnerLedgerRejectionCode::FileIdentityMismatch,
+        );
+    }
+
+    #[test]
+    fn runner_session_ledger_falsification_rejects_unknown_record_kind() {
+        let records = [runner_ledger_test_record(
+            "UnknownRunnerRecord",
+            RunnerRecordKind::ChallengeAccepted,
+            1,
+            0x17,
+            0x27,
+        )];
+        let fixture = runner_ledger_test_fixture(
+            "runner-ledger-unknown-kind",
+            RunnerLedgerId::Session,
+            &records,
+            false,
+        );
+        assert_runner_session_ledger_rejection(
+            &fixture,
+            RunnerLedgerRejectionCode::UnknownRecordKind,
+        );
+    }
+
+    #[test]
+    fn runner_session_ledger_rejection_code_emitter_audit_reports_fourteen_emitters() {
+        const ALL_CODES: [RunnerLedgerRejectionCode; 14] = [
+            RunnerLedgerRejectionCode::OpenFailed,
+            RunnerLedgerRejectionCode::DescriptorInvalid,
+            RunnerLedgerRejectionCode::RegularFileRequired,
+            RunnerLedgerRejectionCode::MetadataChanged,
+            RunnerLedgerRejectionCode::PhysicalEndOffsetMismatch,
+            RunnerLedgerRejectionCode::MalformedRecord,
+            RunnerLedgerRejectionCode::FileIdentityMismatch,
+            RunnerLedgerRejectionCode::FileIdentityDigestMismatch,
+            RunnerLedgerRejectionCode::HeadDigestMismatch,
+            RunnerLedgerRejectionCode::SequenceGap,
+            RunnerLedgerRejectionCode::SequenceDuplicate,
+            RunnerLedgerRejectionCode::SequenceRegression,
+            RunnerLedgerRejectionCode::LedgerIdMismatch,
+            RunnerLedgerRejectionCode::UnknownRecordKind,
+        ];
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("struct RunnerCarrierRefV2 {")
+            .expect("runner-ledger verifier precedes the existing carrier")
+            .0;
+        let declaration = production_source
+            .split_once("enum RunnerLedgerRejectionCode {")
+            .and_then(|(_, remainder)| remainder.split_once("}\n\n#[derive(Debug)]"))
+            .expect("runner-ledger rejection declaration has a stable boundary")
+            .0;
+        let declared = declaration
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches(','))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(declared.len(), 14, "runner-ledger rejection count drifted");
+        for code in ALL_CODES {
+            let code_name = format!("{code:?}");
+            assert!(
+                declared.contains(code_name.as_str()),
+                "emitter audit omits {code:?}"
+            );
+            let emitter = format!("RunnerLedgerRejectionCode::{code:?}");
+            assert!(
+                production_source.contains(&emitter),
+                "declared runner-ledger rejection {code:?} has no production emitter"
             );
         }
     }
