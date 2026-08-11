@@ -307,11 +307,11 @@ struct FileIdentity {
 
 // POSIX mode bits are stable, but libc exposes their constants with target-specific integer types.
 #[cfg(unix)]
-const FILE_TYPE_MASK: u32 = 0o170000;
+pub(crate) const FILE_TYPE_MASK: u32 = 0o170000;
 #[cfg(unix)]
-const DIRECTORY_FILE_TYPE: u32 = 0o040000;
+pub(crate) const DIRECTORY_FILE_TYPE: u32 = 0o040000;
 #[cfg(unix)]
-const REGULAR_FILE_TYPE: u32 = 0o100000;
+pub(crate) const REGULAR_FILE_TYPE: u32 = 0o100000;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]

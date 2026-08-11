@@ -34,8 +34,8 @@ use crate::aimock_bootstrap_v2::{
 };
 use crate::aimock_v3::{
     AUDIT_JOURNAL_ID, AUTHORITY_JOURNAL_ID, COMMAND_JOURNAL_ID, DescriptorReplaySnapshot,
-    EPISODE_JOURNAL_ID, NativeStoreJournal, StoreAppendReceipt, SuppliedPublicKey,
-    SuppliedPublicKeyVector, V3Schema, VerifiedStoreDirectory, ZERO_SHA256,
+    EPISODE_JOURNAL_ID, FILE_TYPE_MASK, NativeStoreJournal, REGULAR_FILE_TYPE, StoreAppendReceipt,
+    SuppliedPublicKey, SuppliedPublicKeyVector, V3Schema, VerifiedStoreDirectory, ZERO_SHA256,
     parse_v3_artifact_for_parity, verify_dual_signer_envelope_against_supplied_keys,
     verify_single_signer_envelope_against_supplied_keys,
 };
@@ -332,7 +332,7 @@ impl ProvisioningAnchorMetadata {
         Ok(Self {
             device: metadata.dev(),
             inode: metadata.ino(),
-            node_type: mode & u32::from(libc::S_IFMT),
+            node_type: mode & FILE_TYPE_MASK,
             uid: metadata.uid(),
             gid: metadata.gid(),
             permissions: mode & 0o777,
@@ -395,7 +395,7 @@ fn assert_provisioning_anchor_metadata(
             "local provisioning anchor must be owned by root:root",
         ));
     }
-    if metadata.node_type != u32::from(libc::S_IFREG) {
+    if metadata.node_type != REGULAR_FILE_TYPE {
         return Err(provisioning_anchor_rejection(
             ProvisioningAnchorRejectionCode::RegularFileRequired,
             "local provisioning anchor must be a regular file",
@@ -15181,7 +15181,7 @@ mod tests {
         ProvisioningAnchorMetadata {
             device: 1,
             inode: 2,
-            node_type: u32::from(libc::S_IFREG),
+            node_type: REGULAR_FILE_TYPE,
             uid: 71,
             gid: 72,
             permissions: 0o444,
@@ -15319,7 +15319,7 @@ mod tests {
     #[test]
     fn provisioning_anchor_falsification_rejects_non_regular_file() {
         let mut metadata = valid_provisioning_anchor_metadata();
-        metadata.node_type = u32::from(libc::S_IFDIR);
+        metadata.node_type = crate::aimock_v3::DIRECTORY_FILE_TYPE;
         assert_provisioning_anchor_rejection(
             assert_provisioning_anchor_metadata(&metadata, (metadata.uid, metadata.gid)),
             ProvisioningAnchorRejectionCode::RegularFileRequired,
