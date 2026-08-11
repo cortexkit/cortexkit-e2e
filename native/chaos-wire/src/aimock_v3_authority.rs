@@ -59,6 +59,27 @@ const MAX_LOCAL_PROVISIONING_ANCHOR_BYTES: usize = 8 * 1024;
 const LOCAL_ACTIVE_CAMPAIGN_MARKER_PATH: &str = "/var/lib/cortexkit-chaos/active-campaign.json";
 const MAX_LOCAL_ACTIVE_CAMPAIGN_MARKER_BYTES: usize = 1024 * 1024;
 const MAX_HOST_PROMOTION_AUTHORITY_BYTES: usize = 256 * 1024;
+const MAX_LONG_LIVED_ENROLLMENT_RECIPE_BYTES: usize = 64 * 1024;
+const LONG_LIVED_MACHINE_RECIPE_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-host-promotion-long-lived-machine-enrollment-recipe-digest/v2";
+const LONG_LIVED_RUNNER_SUBJECT_POP_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-host-promotion-long-lived-runner-enrollment-subject-pop-digest/v2";
+const LONG_LIVED_RUNNER_SUBJECT_POP_DOMAIN: &str =
+    "cortexkit-chaos-host-promotion-long-lived-runner-enrollment-subject-pop/v2";
+const LONG_LIVED_RUNNER_RECIPE_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-host-promotion-long-lived-runner-enrollment-recipe-digest/v2";
+const LONG_LIVED_RUNNER_PROVISIONER_DOMAIN: &str =
+    "cortexkit-chaos-host-promotion-long-lived-runner-enrollment-provisioner/v2";
+const LONG_LIVED_HOST_WITNESS_SUBJECT_POP_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-host-promotion-long-lived-host-witness-enrollment-subject-pop-digest/v2";
+const LONG_LIVED_HOST_WITNESS_SUBJECT_POP_DOMAIN: &str =
+    "cortexkit-chaos-host-promotion-long-lived-host-witness-enrollment-subject-pop/v2";
+const LONG_LIVED_HOST_WITNESS_RECIPE_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-host-promotion-long-lived-host-witness-enrollment-recipe-digest/v2";
+const LONG_LIVED_HOST_WITNESS_PROVISIONER_DOMAIN: &str =
+    "cortexkit-chaos-host-promotion-long-lived-host-witness-enrollment-provisioner/v2";
+const LONG_LIVED_MACHINE_PROVISIONER_DOMAIN: &str =
+    "cortexkit-chaos-host-promotion-long-lived-machine-enrollment-provisioner/v2";
 const PROVISIONER_KEY_DIGEST_DOMAIN: &str =
     "cortexkit-chaos-host-promotion-provisioner-key-digest/v2";
 const PROVISIONING_ANCHOR_DIGEST_DOMAIN: &str =
@@ -70,6 +91,18 @@ const HOST_PROMOTION_PROVISIONING_ANCHOR_SCHEMA: &str = include_str!(concat!(
 const HOST_PROMOTION_AUTHORITY_SCHEMA: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../src/chaos/schema/aimock-bootstrap-v2/host-promotion-authority.v2.schema.json"
+));
+const LONG_LIVED_MACHINE_ENROLLMENT_RECIPE_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/long-lived-machine-enrollment-recipe.v2.schema.json"
+));
+const LONG_LIVED_RUNNER_ENROLLMENT_RECIPE_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/long-lived-runner-enrollment-recipe.v2.schema.json"
+));
+const LONG_LIVED_HOST_WITNESS_ENROLLMENT_RECIPE_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/long-lived-host-witness-enrollment-recipe.v2.schema.json"
 ));
 const ACTIVE_CAMPAIGN_MARKER_SCHEMA: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -880,6 +913,1220 @@ fn verify_provisioning_anchor_convergence(
     Ok(VerifiedProvisioningAnchorRoot {
         local_anchor,
         authority_bytes: authority_bytes.to_vec(),
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum LongLivedRecipeRejectionCode {
+    AuthorityAnchorDigestMismatch,
+    CanonicalBytesWrapperMismatch,
+    CarrierInvalidJson,
+    RecipeMissing,
+    UnsignedSignedRecipe,
+    RecipeInvalidJson,
+    SchemaVersionMismatch,
+    TagMismatch,
+    KindMismatch,
+    FieldClosureMismatch,
+    RecipeSchemaViolation,
+    MachinePopForbidden,
+    ProvisionerSignatureMissing,
+    ProvisionerRoleMismatch,
+    ProvisionerKeyMismatch,
+    ProvisionerSpkiMismatch,
+    ProvisionerAlgorithmMismatch,
+    ProvisionerSignatureInvalid,
+    AnchorIdMismatch,
+    AnchorGenerationMismatch,
+    AnchorKeyDigestMismatch,
+    AnchorMachineMismatch,
+    SubjectIdentityMismatch,
+    SubjectKeyRoleMismatch,
+    SubjectKeyMalformedSpki,
+    SubjectKeySpkiDigestMismatch,
+    SubjectSignatureMissing,
+    SubjectSignatureRoleMismatch,
+    SubjectSignatureKeyMismatch,
+    SubjectSignatureSpkiMismatch,
+    SubjectSignatureAlgorithmMismatch,
+    SubjectPopChallengeLength,
+    SubjectPopChallengeAllZero,
+    SubjectPopChallengeDigestMismatch,
+    SubjectPopChallengeReused,
+    SubjectPopDigestMismatch,
+    SubjectPopSignatureInvalid,
+    ValidSubjectSignatureSubstitution,
+    SubjectSignatureAfterProvisionerSigning,
+    LegacyRecipeDigestOrdering,
+    RecipeDigestExcludesSubjectSignatureBytes,
+    RecipeDigestMismatch,
+    WitnessRoleMismatch,
+}
+
+#[derive(Debug)]
+struct LongLivedRecipeRejection {
+    code: LongLivedRecipeRejectionCode,
+    detail: String,
+}
+
+fn long_lived_recipe_rejection(
+    code: LongLivedRecipeRejectionCode,
+    detail: impl Into<String>,
+) -> LongLivedRecipeRejection {
+    LongLivedRecipeRejection {
+        code,
+        detail: detail.into(),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum LongLivedRecipeKind {
+    Machine,
+    Runner,
+    HostWitness,
+}
+
+impl LongLivedRecipeKind {
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Machine => "Machine",
+            Self::Runner => "Runner",
+            Self::HostWitness => "HostWitness",
+        }
+    }
+
+    fn schema_version(self) -> &'static str {
+        match self {
+            Self::Machine => "chaos.long-lived-machine-enrollment-recipe/v2",
+            Self::Runner => "chaos.long-lived-runner-enrollment-recipe/v2",
+            Self::HostWitness => "chaos.long-lived-host-witness-enrollment-recipe/v2",
+        }
+    }
+
+    fn carrier_schema_version(self) -> &'static str {
+        match self {
+            Self::Machine => "chaos.long-lived-machine-enrollment/v2",
+            Self::Runner => "chaos.long-lived-runner-enrollment/v2",
+            Self::HostWitness => "chaos.long-lived-host-witness-enrollment/v2",
+        }
+    }
+
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Machine => "LongLivedMachineEnrollmentRecipe",
+            Self::Runner => "LongLivedRunnerEnrollmentRecipe",
+            Self::HostWitness => "LongLivedHostWitnessEnrollmentRecipe",
+        }
+    }
+
+    fn schema_source(self) -> &'static str {
+        match self {
+            Self::Machine => LONG_LIVED_MACHINE_ENROLLMENT_RECIPE_SCHEMA,
+            Self::Runner => LONG_LIVED_RUNNER_ENROLLMENT_RECIPE_SCHEMA,
+            Self::HostWitness => LONG_LIVED_HOST_WITNESS_ENROLLMENT_RECIPE_SCHEMA,
+        }
+    }
+
+    fn recipe_digest_field(self) -> &'static str {
+        match self {
+            Self::Machine => "longLivedMachineEnrollmentRecipeSha256",
+            Self::Runner => "longLivedRunnerEnrollmentRecipeSha256",
+            Self::HostWitness => "longLivedHostWitnessEnrollmentRecipeSha256",
+        }
+    }
+
+    fn recipe_digest_domain(self) -> &'static str {
+        match self {
+            Self::Machine => LONG_LIVED_MACHINE_RECIPE_DIGEST_DOMAIN,
+            Self::Runner => LONG_LIVED_RUNNER_RECIPE_DIGEST_DOMAIN,
+            Self::HostWitness => LONG_LIVED_HOST_WITNESS_RECIPE_DIGEST_DOMAIN,
+        }
+    }
+
+    fn provisioner_domain(self) -> &'static str {
+        match self {
+            Self::Machine => LONG_LIVED_MACHINE_PROVISIONER_DOMAIN,
+            Self::Runner => LONG_LIVED_RUNNER_PROVISIONER_DOMAIN,
+            Self::HostWitness => LONG_LIVED_HOST_WITNESS_PROVISIONER_DOMAIN,
+        }
+    }
+
+    fn subject_pop_digest_domain(self) -> Option<&'static str> {
+        match self {
+            Self::Machine => None,
+            Self::Runner => Some(LONG_LIVED_RUNNER_SUBJECT_POP_DIGEST_DOMAIN),
+            Self::HostWitness => Some(LONG_LIVED_HOST_WITNESS_SUBJECT_POP_DIGEST_DOMAIN),
+        }
+    }
+
+    fn subject_pop_domain(self) -> Option<&'static str> {
+        match self {
+            Self::Machine => None,
+            Self::Runner => Some(LONG_LIVED_RUNNER_SUBJECT_POP_DOMAIN),
+            Self::HostWitness => Some(LONG_LIVED_HOST_WITNESS_SUBJECT_POP_DOMAIN),
+        }
+    }
+
+    fn fields(self) -> &'static [&'static str] {
+        const MACHINE: &[&str] = &[
+            "schemaVersion",
+            "tag",
+            "kind",
+            "provisioningAnchorId",
+            "provisioningAnchorGeneration",
+            "provisioningAnchorSha256",
+            "provisionerKeyDigest",
+            "machineIdSha256",
+            "bootId",
+            "nodeUid",
+            "hostIncarnation",
+            "enrollmentId",
+            "enrollmentEpoch",
+            "validity",
+            "observedPriorLedgerReceipt",
+            "observedPriorLedgerHead",
+            "longLivedMachineEnrollmentRecipeSha256",
+            "provisionerSignature",
+        ];
+        const SUBJECT: &[&str] = &[
+            "schemaVersion",
+            "tag",
+            "kind",
+            "provisioningAnchorId",
+            "provisioningAnchorGeneration",
+            "provisioningAnchorSha256",
+            "provisionerKeyDigest",
+            "machineIdSha256",
+            "bootId",
+            "nodeUid",
+            "hostIncarnation",
+            "enrollmentId",
+            "enrollmentEpoch",
+            "subject",
+            "subjectKey",
+            "subjectPopChallengeBase64",
+            "subjectPopChallengeSha256",
+            "validity",
+            "observedPriorLedgerReceipt",
+            "observedPriorLedgerHead",
+            "subjectPopSha256",
+            "subjectPopSignature",
+            "longLivedRunnerEnrollmentRecipeSha256",
+            "provisionerSignature",
+        ];
+        const HOST_WITNESS: &[&str] = &[
+            "schemaVersion",
+            "tag",
+            "kind",
+            "provisioningAnchorId",
+            "provisioningAnchorGeneration",
+            "provisioningAnchorSha256",
+            "provisionerKeyDigest",
+            "machineIdSha256",
+            "bootId",
+            "nodeUid",
+            "hostIncarnation",
+            "enrollmentId",
+            "enrollmentEpoch",
+            "subject",
+            "subjectKey",
+            "subjectPopChallengeBase64",
+            "subjectPopChallengeSha256",
+            "validity",
+            "observedPriorLedgerReceipt",
+            "observedPriorLedgerHead",
+            "subjectPopSha256",
+            "subjectPopSignature",
+            "longLivedHostWitnessEnrollmentRecipeSha256",
+            "provisionerSignature",
+        ];
+        match self {
+            Self::Machine => MACHINE,
+            Self::Runner => SUBJECT,
+            Self::HostWitness => HOST_WITNESS,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct VerifiedEnrollmentSubjectKey {
+    role: String,
+    key_id: String,
+    spki_der_base64: String,
+    spki_der: Vec<u8>,
+    spki_sha256: String,
+    algorithm: String,
+}
+
+struct VerifiedLongLivedEnrollmentRecipes {
+    root: VerifiedProvisioningAnchorRoot,
+    machine_recipe: Value,
+    runner_recipe: Value,
+    host_witness_recipe: Value,
+    runner_key: VerifiedEnrollmentSubjectKey,
+    host_witness_key: VerifiedEnrollmentSubjectKey,
+}
+
+fn recipe_value_text<'a>(
+    value: &'a Value,
+    field_name: &str,
+    code: LongLivedRecipeRejectionCode,
+) -> Result<&'a str, LongLivedRecipeRejection> {
+    value
+        .get(field_name)
+        .and_then(Value::as_str)
+        .ok_or_else(|| long_lived_recipe_rejection(code, format!("{field_name} must be text")))
+}
+
+fn strict_canonical_recipe_json(
+    bytes: &[u8],
+    maximum: usize,
+    code: LongLivedRecipeRejectionCode,
+) -> Result<Value, LongLivedRecipeRejection> {
+    if bytes.is_empty() || bytes.len() > maximum {
+        return Err(long_lived_recipe_rejection(
+            code,
+            "long-lived enrollment JSON exceeds its exact byte cap",
+        ));
+    }
+    match canonicalize_bootstrap_v2_for_parity(
+        bytes,
+        BootstrapV2SourceFormatForParity::CanonicalJson,
+    ) {
+        BootstrapV2CanonicalizationResultForParity::Canonicalized {
+            canonical_bytes, ..
+        } if canonical_bytes == bytes => serde_json::from_slice(bytes).map_err(|error| {
+            long_lived_recipe_rejection(code, format!("enrollment JSON cannot be parsed: {error}"))
+        }),
+        BootstrapV2CanonicalizationResultForParity::Canonicalized { .. }
+        | BootstrapV2CanonicalizationResultForParity::Rejected { .. } => Err(
+            long_lived_recipe_rejection(code, "enrollment JSON is not exact CanonicalJsonV2"),
+        ),
+    }
+}
+
+fn canonical_recipe_wrapper_bytes(
+    wrapper: &Value,
+    expected_schema: &str,
+    maximum: usize,
+) -> Result<Vec<u8>, LongLivedRecipeRejection> {
+    const FIELDS: &[&str] = &[
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256",
+    ];
+    let object = wrapper.as_object().ok_or_else(|| {
+        long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::CanonicalBytesWrapperMismatch,
+            "long-lived enrollment CanonicalBytesV2 wrapper is not an object",
+        )
+    })?;
+    let actual = object.keys().map(String::as_str).collect::<BTreeSet<_>>();
+    let expected = FIELDS.iter().copied().collect::<BTreeSet<_>>();
+    if actual != expected
+        || object.get("schemaVersion").and_then(Value::as_str) != Some("chaos.canonical-bytes/v2")
+        || object.get("schemaId").and_then(Value::as_str) != Some(expected_schema)
+        || object.get("encoding").and_then(Value::as_str) != Some("CanonicalJson")
+    {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::CanonicalBytesWrapperMismatch,
+            "long-lived enrollment CanonicalBytesV2 metadata is not exact",
+        ));
+    }
+    let encoded = object
+        .get("bytesBase64")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let bytes = BASE64.decode(encoded).map_err(|_| {
+        long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::CanonicalBytesWrapperMismatch,
+            "long-lived enrollment wrapper bytes are not base64",
+        )
+    })?;
+    if BASE64.encode(&bytes) != encoded
+        || bytes.len() > maximum
+        || object.get("byteLength").and_then(Value::as_u64) != u64::try_from(bytes.len()).ok()
+        || object.get("sha256").and_then(Value::as_str) != Some(digest(&bytes).as_str())
+    {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::CanonicalBytesWrapperMismatch,
+            "long-lived enrollment CanonicalBytesV2 bytes, length, or digest drifted",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn recipe_from_enrollment_carrier(
+    carrier_wrapper: &Value,
+    kind: LongLivedRecipeKind,
+) -> Result<Value, LongLivedRecipeRejection> {
+    let carrier_bytes = canonical_recipe_wrapper_bytes(
+        carrier_wrapper,
+        kind.carrier_schema_version(),
+        MAX_LONG_LIVED_ENROLLMENT_RECIPE_BYTES,
+    )?;
+    let carrier = strict_canonical_recipe_json(
+        &carrier_bytes,
+        MAX_LONG_LIVED_ENROLLMENT_RECIPE_BYTES,
+        LongLivedRecipeRejectionCode::CarrierInvalidJson,
+    )?;
+    let carrier = carrier.as_object().ok_or_else(|| {
+        long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::CarrierInvalidJson,
+            "long-lived enrollment carrier is not an object",
+        )
+    })?;
+    if carrier.contains_key("signedRecipe") {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::UnsignedSignedRecipe,
+            "signedRecipe is not a signed enrollment carrier field",
+        ));
+    }
+    let recipe_wrapper = carrier.get("recipe").ok_or_else(|| {
+        long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::RecipeMissing,
+            "long-lived enrollment carrier has no complete recipe",
+        )
+    })?;
+    let recipe_bytes = canonical_recipe_wrapper_bytes(
+        recipe_wrapper,
+        kind.schema_version(),
+        MAX_LONG_LIVED_ENROLLMENT_RECIPE_BYTES,
+    )?;
+    strict_canonical_recipe_json(
+        &recipe_bytes,
+        MAX_LONG_LIVED_ENROLLMENT_RECIPE_BYTES,
+        LongLivedRecipeRejectionCode::RecipeInvalidJson,
+    )
+}
+
+fn witness_recipe_from_authority(
+    authority: &Value,
+    authority_field: &str,
+    kind: LongLivedRecipeKind,
+) -> Result<Value, LongLivedRecipeRejection> {
+    let witness_bytes = canonical_recipe_wrapper_bytes(
+        authority.get(authority_field).unwrap_or(&Value::Null),
+        "chaos.host-promotion-witness/v2",
+        MAX_HOST_PROMOTION_AUTHORITY_BYTES,
+    )?;
+    let witness = strict_canonical_recipe_json(
+        &witness_bytes,
+        MAX_HOST_PROMOTION_AUTHORITY_BYTES,
+        LongLivedRecipeRejectionCode::CarrierInvalidJson,
+    )?;
+    if witness.get("witnessRole").and_then(Value::as_str) != Some(kind.kind()) {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::WitnessRoleMismatch,
+            format!(
+                "{authority_field} does not carry the {} witness arm",
+                kind.kind()
+            ),
+        ));
+    }
+    recipe_from_enrollment_carrier(
+        witness.get("longLivedEnrollment").unwrap_or(&Value::Null),
+        kind,
+    )
+}
+
+fn assert_recipe_top_level_shape(
+    recipe: &Value,
+    kind: LongLivedRecipeKind,
+) -> Result<(), LongLivedRecipeRejection> {
+    let object = recipe.as_object().ok_or_else(|| {
+        long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::RecipeSchemaViolation,
+            "long-lived enrollment recipe is not an object",
+        )
+    })?;
+    if object.get("schemaVersion").and_then(Value::as_str) != Some(kind.schema_version()) {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::SchemaVersionMismatch,
+            format!("{} recipe schemaVersion is not exact", kind.kind()),
+        ));
+    }
+    if object.get("tag").and_then(Value::as_str) != Some(kind.tag()) {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::TagMismatch,
+            format!("{} recipe tag is not exact", kind.kind()),
+        ));
+    }
+    if object.get("kind").and_then(Value::as_str) != Some(kind.kind()) {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::KindMismatch,
+            format!("{} recipe kind is not exact", kind.kind()),
+        ));
+    }
+    if !object.contains_key("provisionerSignature") {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::ProvisionerSignatureMissing,
+            format!("{} recipe has no provisioner signature", kind.kind()),
+        ));
+    }
+    if !matches!(kind, LongLivedRecipeKind::Machine) && !object.contains_key("subjectPopSignature")
+    {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::SubjectSignatureMissing,
+            format!("{} recipe has no subject POP signature", kind.kind()),
+        ));
+    }
+    if matches!(kind, LongLivedRecipeKind::Machine)
+        && [
+            "subject",
+            "subjectKey",
+            "subjectPopChallengeBase64",
+            "subjectPopChallengeSha256",
+            "subjectPopSha256",
+            "subjectPopSignature",
+        ]
+        .iter()
+        .any(|field_name| object.contains_key(*field_name))
+    {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::MachinePopForbidden,
+            "Machine enrollment cannot invent a subject POP arm",
+        ));
+    }
+    let actual = object.keys().map(String::as_str).collect::<BTreeSet<_>>();
+    let expected = kind.fields().iter().copied().collect::<BTreeSet<_>>();
+    if actual != expected {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::FieldClosureMismatch,
+            format!("{} recipe field closure is not exact", kind.kind()),
+        ));
+    }
+    Ok(())
+}
+
+fn assert_recipe_schema(
+    recipe: &Value,
+    kind: LongLivedRecipeKind,
+) -> Result<(), LongLivedRecipeRejection> {
+    let schema: Value = serde_json::from_str(kind.schema_source()).map_err(|error| {
+        long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::RecipeSchemaViolation,
+            format!("{} recipe schema cannot be parsed: {error}", kind.kind()),
+        )
+    })?;
+    let validator = jsonschema::draft7::new(&schema).map_err(|error| {
+        long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::RecipeSchemaViolation,
+            format!("{} recipe schema cannot compile: {error}", kind.kind()),
+        )
+    })?;
+    let errors = validator
+        .iter_errors(recipe)
+        .map(|error| format!("{} {error}", error.instance_path()))
+        .collect::<Vec<_>>();
+    if !errors.is_empty() {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::RecipeSchemaViolation,
+            format!(
+                "{} recipe schema rejected: {}",
+                kind.kind(),
+                errors.join("; ")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn assert_recipe_anchor_joins(
+    recipe: &Value,
+    anchor: &Value,
+    anchor_digest: &str,
+) -> Result<(), LongLivedRecipeRejection> {
+    if recipe.get("provisioningAnchorId") != anchor.get("anchorId") {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::AnchorIdMismatch,
+            "recipe provisioning-anchor identity differs from the fixed local anchor",
+        ));
+    }
+    if recipe.get("provisioningAnchorGeneration") != anchor.get("anchorGeneration") {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::AnchorGenerationMismatch,
+            "recipe provisioning-anchor generation differs from the fixed local anchor",
+        ));
+    }
+    if recipe
+        .get("provisioningAnchorSha256")
+        .and_then(Value::as_str)
+        != Some(anchor_digest)
+    {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::AuthorityAnchorDigestMismatch,
+            "recipe provisioning-anchor digest differs from the fixed local anchor",
+        ));
+    }
+    if recipe.get("provisionerKeyDigest") != anchor.get("provisionerKeyDigest") {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::AnchorKeyDigestMismatch,
+            "recipe provisioner-key digest differs from the fixed local anchor",
+        ));
+    }
+    if recipe.get("machineIdSha256") != anchor.get("machineIdSha256") {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::AnchorMachineMismatch,
+            "recipe machine digest differs from the fixed local anchor",
+        ));
+    }
+    Ok(())
+}
+
+fn assert_provisioner_signature_metadata(
+    signature: &Value,
+    provisioner_key: &TrustedBootstrapKey,
+) -> Result<(), LongLivedRecipeRejection> {
+    if signature.get("role").and_then(Value::as_str) != Some("HostPromotionProvisioner") {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::ProvisionerRoleMismatch,
+            "recipe signature role is not HostPromotionProvisioner",
+        ));
+    }
+    if signature.get("keyId").and_then(Value::as_str) != Some(&provisioner_key.key_id) {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::ProvisionerKeyMismatch,
+            "recipe provisioner signature key ID differs from the local anchor key",
+        ));
+    }
+    let mut expected_spki = SPKI_PREFIX.to_vec();
+    expected_spki.extend_from_slice(&provisioner_key.raw_public_key);
+    if signature.get("spkiDerBase64").and_then(Value::as_str)
+        != Some(BASE64.encode(&expected_spki).as_str())
+        || signature.get("spkiSha256").and_then(Value::as_str) != Some(&provisioner_key.spki_sha256)
+    {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::ProvisionerSpkiMismatch,
+            "recipe provisioner signature SPKI differs from the local anchor key",
+        ));
+    }
+    if signature.get("algorithm").and_then(Value::as_str) != Some("Ed25519") {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::ProvisionerAlgorithmMismatch,
+            "recipe provisioner signature algorithm is not Ed25519",
+        ));
+    }
+    Ok(())
+}
+
+fn recipe_signature_preimage(
+    domain: &str,
+    value: &Value,
+) -> Result<Vec<u8>, LongLivedRecipeRejection> {
+    let bytes = canonical(value);
+    let length = u32::try_from(bytes.len()).map_err(|_| {
+        long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::RecipeSchemaViolation,
+            "long-lived recipe signature preimage exceeds u32",
+        )
+    })?;
+    let mut preimage = domain.as_bytes().to_vec();
+    preimage.push(0);
+    preimage.extend_from_slice(&length.to_be_bytes());
+    preimage.extend_from_slice(&bytes);
+    Ok(preimage)
+}
+
+fn verify_provisioner_signature(
+    recipe: &Value,
+    kind: LongLivedRecipeKind,
+    provisioner_key: &TrustedBootstrapKey,
+) -> Result<(), LongLivedRecipeRejection> {
+    let signature = recipe.get("provisionerSignature").unwrap_or(&Value::Null);
+    assert_provisioner_signature_metadata(signature, provisioner_key)?;
+    let signature_bytes = BASE64
+        .decode(recipe_value_text(
+            signature,
+            "signatureBase64",
+            LongLivedRecipeRejectionCode::ProvisionerSignatureInvalid,
+        )?)
+        .map_err(|_| {
+            long_lived_recipe_rejection(
+                LongLivedRecipeRejectionCode::ProvisionerSignatureInvalid,
+                "provisioner signature is not base64",
+            )
+        })?;
+    let signature = Signature::from_slice(&signature_bytes).map_err(|_| {
+        long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::ProvisionerSignatureInvalid,
+            "provisioner signature is not 64-byte Ed25519",
+        )
+    })?;
+    let key = VerifyingKey::from_bytes(&provisioner_key.raw_public_key).map_err(|_| {
+        long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::ProvisionerSignatureInvalid,
+            "retained provisioner key no longer decodes",
+        )
+    })?;
+    let mut preimage = recipe.clone();
+    preimage
+        .as_object_mut()
+        .expect("closed recipe is an object")
+        .remove("provisionerSignature");
+    key.verify(
+        &recipe_signature_preimage(kind.provisioner_domain(), &preimage)?,
+        &signature,
+    )
+    .map_err(|_| {
+        long_lived_recipe_rejection(
+            if matches!(kind, LongLivedRecipeKind::Machine) {
+                LongLivedRecipeRejectionCode::ProvisionerSignatureInvalid
+            } else {
+                LongLivedRecipeRejectionCode::SubjectSignatureAfterProvisionerSigning
+            },
+            "provisioner signature does not cover the exact complete recipe preimage",
+        )
+    })
+}
+
+fn parse_subject_key(
+    recipe: &Value,
+    kind: LongLivedRecipeKind,
+) -> Result<VerifiedEnrollmentSubjectKey, LongLivedRecipeRejection> {
+    let key = recipe.get("subjectKey").unwrap_or(&Value::Null);
+    if key.get("role").and_then(Value::as_str) != Some(kind.kind()) {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::SubjectKeyRoleMismatch,
+            "subject-key role does not equal the recipe role",
+        ));
+    }
+    let key_id = recipe_value_text(
+        key,
+        "keyId",
+        LongLivedRecipeRejectionCode::SubjectKeyMalformedSpki,
+    )?;
+    let spki_der_base64 = recipe_value_text(
+        key,
+        "spkiDerBase64",
+        LongLivedRecipeRejectionCode::SubjectKeyMalformedSpki,
+    )?;
+    let spki_der = BASE64.decode(spki_der_base64).map_err(|_| {
+        long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::SubjectKeyMalformedSpki,
+            "subject-key SPKI is not base64",
+        )
+    })?;
+    if BASE64.encode(&spki_der) != spki_der_base64 {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::SubjectKeyMalformedSpki,
+            "subject-key SPKI is not canonical base64",
+        ));
+    }
+    let spki_sha256 = recipe_value_text(
+        key,
+        "spkiSha256",
+        LongLivedRecipeRejectionCode::SubjectKeySpkiDigestMismatch,
+    )?;
+    if digest(&spki_der) != spki_sha256 {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::SubjectKeySpkiDigestMismatch,
+            "subject-key SPKI digest is incorrect",
+        ));
+    }
+    let algorithm = recipe_value_text(
+        key,
+        "algorithm",
+        LongLivedRecipeRejectionCode::SubjectKeyMalformedSpki,
+    )?;
+    match algorithm {
+        "Ed25519" => {
+            let raw: [u8; 32] = spki_der
+                .strip_prefix(SPKI_PREFIX)
+                .and_then(|bytes| bytes.try_into().ok())
+                .ok_or_else(|| {
+                    long_lived_recipe_rejection(
+                        LongLivedRecipeRejectionCode::SubjectKeyMalformedSpki,
+                        "subject key is not canonical Ed25519 SPKI DER",
+                    )
+                })?;
+            let key = VerifyingKey::from_bytes(&raw).map_err(|_| {
+                long_lived_recipe_rejection(
+                    LongLivedRecipeRejectionCode::SubjectKeyMalformedSpki,
+                    "subject Ed25519 key does not decode",
+                )
+            })?;
+            if key.is_weak() {
+                return Err(long_lived_recipe_rejection(
+                    LongLivedRecipeRejectionCode::SubjectKeyMalformedSpki,
+                    "subject Ed25519 key is weak",
+                ));
+            }
+        }
+        "EcdsaP256Sha256LowS" => {
+            P256VerifyingKey::from_public_key_der(&spki_der).map_err(|_| {
+                long_lived_recipe_rejection(
+                    LongLivedRecipeRejectionCode::SubjectKeyMalformedSpki,
+                    "subject key is not P-256 SPKI DER",
+                )
+            })?;
+        }
+        "RsaPssSha256Salt32" => {
+            let key = RsaPublicKey::from_public_key_der(&spki_der).map_err(|_| {
+                long_lived_recipe_rejection(
+                    LongLivedRecipeRejectionCode::SubjectKeyMalformedSpki,
+                    "subject key is not RSA SPKI DER",
+                )
+            })?;
+            if key.n().bits() < 3072 {
+                return Err(long_lived_recipe_rejection(
+                    LongLivedRecipeRejectionCode::SubjectKeyMalformedSpki,
+                    "subject RSA modulus is below 3072 bits",
+                ));
+            }
+        }
+        _ => {
+            return Err(long_lived_recipe_rejection(
+                LongLivedRecipeRejectionCode::SubjectKeyMalformedSpki,
+                "subject-key algorithm is outside the closed signature policy",
+            ));
+        }
+    }
+    Ok(VerifiedEnrollmentSubjectKey {
+        role: kind.kind().to_owned(),
+        key_id: key_id.to_owned(),
+        spki_der_base64: spki_der_base64.to_owned(),
+        spki_der,
+        spki_sha256: spki_sha256.to_owned(),
+        algorithm: algorithm.to_owned(),
+    })
+}
+
+fn assert_subject_signature_metadata(
+    signature: &Value,
+    key: &VerifiedEnrollmentSubjectKey,
+) -> Result<(), LongLivedRecipeRejection> {
+    if signature.get("role").and_then(Value::as_str) != Some(&key.role) {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::SubjectSignatureRoleMismatch,
+            "subject POP signature role does not equal the recipe role",
+        ));
+    }
+    if signature.get("keyId").and_then(Value::as_str) != Some(&key.key_id) {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::SubjectSignatureKeyMismatch,
+            "subject POP signature key ID does not equal subjectKey",
+        ));
+    }
+    if signature.get("spkiDerBase64").and_then(Value::as_str) != Some(&key.spki_der_base64)
+        || signature.get("spkiSha256").and_then(Value::as_str) != Some(&key.spki_sha256)
+    {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::SubjectSignatureSpkiMismatch,
+            "subject POP signature SPKI does not equal subjectKey",
+        ));
+    }
+    if signature.get("algorithm").and_then(Value::as_str) != Some(&key.algorithm) {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::SubjectSignatureAlgorithmMismatch,
+            "subject POP signature algorithm does not equal subjectKey",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_subject_signature_crypto(
+    signature: &Value,
+    key: &VerifiedEnrollmentSubjectKey,
+    preimage: &[u8],
+) -> Result<(), LongLivedRecipeRejection> {
+    let encoded = recipe_value_text(
+        signature,
+        "signatureBase64",
+        LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
+    )?;
+    let signature_bytes = BASE64.decode(encoded).map_err(|_| {
+        long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
+            "subject POP signature is not base64",
+        )
+    })?;
+    if BASE64.encode(&signature_bytes) != encoded {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
+            "subject POP signature is not canonical base64",
+        ));
+    }
+    match key.algorithm.as_str() {
+        "Ed25519" => {
+            let raw: [u8; 32] = key.spki_der[SPKI_PREFIX.len()..]
+                .try_into()
+                .expect("verified Ed25519 SPKI width");
+            let verifying_key = VerifyingKey::from_bytes(&raw).map_err(|_| {
+                long_lived_recipe_rejection(
+                    LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
+                    "verified subject Ed25519 key no longer decodes",
+                )
+            })?;
+            let signature = Signature::from_slice(&signature_bytes).map_err(|_| {
+                long_lived_recipe_rejection(
+                    LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
+                    "subject POP signature is not 64-byte Ed25519",
+                )
+            })?;
+            verifying_key.verify(preimage, &signature).map_err(|_| {
+                long_lived_recipe_rejection(
+                    LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
+                    "subject Ed25519 POP signature does not verify",
+                )
+            })
+        }
+        "EcdsaP256Sha256LowS" => {
+            let signature = parse_permissive_p256_der(&signature_bytes).ok_or_else(|| {
+                long_lived_recipe_rejection(
+                    LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
+                    "subject P-256 POP signature is not DER",
+                )
+            })?;
+            if signature.to_der().as_bytes() != signature_bytes
+                || signature.normalize_s() != signature
+            {
+                return Err(long_lived_recipe_rejection(
+                    LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
+                    "subject P-256 POP signature is not strict-DER low-S",
+                ));
+            }
+            P256VerifyingKey::from_public_key_der(&key.spki_der)
+                .expect("verified P-256 SPKI")
+                .verify(preimage, &signature)
+                .map_err(|_| {
+                    long_lived_recipe_rejection(
+                        LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
+                        "subject P-256 POP signature does not verify",
+                    )
+                })
+        }
+        "RsaPssSha256Salt32" => {
+            let public_key = RsaPublicKey::from_public_key_der(&key.spki_der)
+                .expect("verified RSA subject SPKI");
+            let salt_length = rsa_pss_sha256_salt_length(&public_key, &signature_bytes)
+                .ok_or_else(|| {
+                    long_lived_recipe_rejection(
+                        LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
+                        "subject RSA-PSS POP signature is malformed",
+                    )
+                })?;
+            if salt_length != 32 {
+                return Err(long_lived_recipe_rejection(
+                    LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
+                    "subject RSA-PSS POP signature does not use salt32",
+                ));
+            }
+            let signature =
+                RsaPssSignature::try_from(signature_bytes.as_slice()).map_err(|_| {
+                    long_lived_recipe_rejection(
+                        LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
+                        "subject RSA-PSS POP signature has the wrong width",
+                    )
+                })?;
+            RsaPssVerifyingKey::<Sha256Hasher>::new_with_salt_len(public_key, 32)
+                .verify(preimage, &signature)
+                .map_err(|_| {
+                    long_lived_recipe_rejection(
+                        LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
+                        "subject RSA-PSS/SHA-256 POP signature does not verify",
+                    )
+                })
+        }
+        _ => unreachable!("verified subject algorithm is closed"),
+    }
+}
+
+fn subject_pop_digest_preimage(recipe: &Value) -> Value {
+    let mut fields = Map::new();
+    for field_name in [
+        "kind",
+        "provisioningAnchorId",
+        "provisioningAnchorGeneration",
+        "provisioningAnchorSha256",
+        "provisionerKeyDigest",
+        "machineIdSha256",
+        "bootId",
+        "nodeUid",
+        "hostIncarnation",
+        "enrollmentId",
+        "enrollmentEpoch",
+        "subject",
+        "subjectKey",
+        "subjectPopChallengeBase64",
+        "subjectPopChallengeSha256",
+        "validity",
+        "observedPriorLedgerReceipt",
+        "observedPriorLedgerHead",
+    ] {
+        fields.insert(field_name.to_owned(), recipe[field_name].clone());
+    }
+    Value::Object(fields)
+}
+
+fn subject_pop_signature_preimage(recipe: &Value) -> Value {
+    json!({
+        "subjectPopSha256": recipe["subjectPopSha256"],
+        "subjectPopChallengeBase64": recipe["subjectPopChallengeBase64"],
+        "subjectPopChallengeSha256": recipe["subjectPopChallengeSha256"],
+        "subject": recipe["subject"],
+        "subjectKey": recipe["subjectKey"],
+    })
+}
+
+fn recipe_digest_preimage(recipe: &Value, kind: LongLivedRecipeKind) -> Value {
+    let mut preimage = recipe.clone();
+    let object = preimage
+        .as_object_mut()
+        .expect("closed long-lived recipe is an object");
+    object.remove(kind.recipe_digest_field());
+    object.remove("provisionerSignature");
+    preimage
+}
+
+fn assert_subject_recipe_digest(
+    recipe: &Value,
+    kind: LongLivedRecipeKind,
+) -> Result<(), LongLivedRecipeRejection> {
+    let supplied = recipe_value_text(
+        recipe,
+        kind.recipe_digest_field(),
+        LongLivedRecipeRejectionCode::RecipeDigestMismatch,
+    )?;
+    let full_preimage = recipe_digest_preimage(recipe, kind);
+    let expected = domain_digest(kind.recipe_digest_domain(), &full_preimage).map_err(|error| {
+        long_lived_recipe_rejection(LongLivedRecipeRejectionCode::RecipeDigestMismatch, error.0)
+    })?;
+    if supplied == expected {
+        return Ok(());
+    }
+
+    let mut legacy_preimage = full_preimage.clone();
+    legacy_preimage
+        .as_object_mut()
+        .expect("recipe digest preimage is an object")
+        .remove("subjectPopSignature");
+    let legacy = domain_digest(kind.recipe_digest_domain(), &legacy_preimage).map_err(|error| {
+        long_lived_recipe_rejection(LongLivedRecipeRejectionCode::RecipeDigestMismatch, error.0)
+    })?;
+    let old_domain = domain_digest(kind.provisioner_domain(), &full_preimage).map_err(|error| {
+        long_lived_recipe_rejection(LongLivedRecipeRejectionCode::RecipeDigestMismatch, error.0)
+    })?;
+    if supplied == legacy || supplied == old_domain {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::LegacyRecipeDigestOrdering,
+            "role recipe digest uses the old pre-signature ordering or domain",
+        ));
+    }
+
+    let mut signature_bytes_excluded = full_preimage;
+    signature_bytes_excluded["subjectPopSignature"]
+        .as_object_mut()
+        .expect("closed subject signature is an object")
+        .remove("signatureBase64");
+    let excluded =
+        domain_digest(kind.recipe_digest_domain(), &signature_bytes_excluded).map_err(|error| {
+            long_lived_recipe_rejection(LongLivedRecipeRejectionCode::RecipeDigestMismatch, error.0)
+        })?;
+    if supplied == excluded {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::RecipeDigestExcludesSubjectSignatureBytes,
+            "role recipe digest excludes the exact subject-signature bytes",
+        ));
+    }
+    Err(long_lived_recipe_rejection(
+        LongLivedRecipeRejectionCode::ValidSubjectSignatureSubstitution,
+        "a valid subject signature was substituted without its exact recipe digest",
+    ))
+}
+
+fn verify_machine_recipe(
+    recipe: &Value,
+    anchor: &Value,
+    local_anchor: &VerifiedLocalProvisioningAnchor,
+) -> Result<(), LongLivedRecipeRejection> {
+    let kind = LongLivedRecipeKind::Machine;
+    assert_recipe_top_level_shape(recipe, kind)?;
+    assert_provisioner_signature_metadata(
+        &recipe["provisionerSignature"],
+        &local_anchor.provisioner_key,
+    )?;
+    assert_recipe_schema(recipe, kind)?;
+    assert_recipe_anchor_joins(recipe, anchor, &local_anchor.anchor_digest)?;
+    let supplied = recipe_value_text(
+        recipe,
+        kind.recipe_digest_field(),
+        LongLivedRecipeRejectionCode::RecipeDigestMismatch,
+    )?;
+    let expected = domain_digest(
+        kind.recipe_digest_domain(),
+        &recipe_digest_preimage(recipe, kind),
+    )
+    .map_err(|error| {
+        long_lived_recipe_rejection(LongLivedRecipeRejectionCode::RecipeDigestMismatch, error.0)
+    })?;
+    if supplied != expected {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::RecipeDigestMismatch,
+            "Machine recipe digest does not cover its exact preimage",
+        ));
+    }
+    verify_provisioner_signature(recipe, kind, &local_anchor.provisioner_key)
+}
+
+fn verify_subject_recipe(
+    recipe: &Value,
+    kind: LongLivedRecipeKind,
+    anchor: &Value,
+    local_anchor: &VerifiedLocalProvisioningAnchor,
+) -> Result<(VerifiedEnrollmentSubjectKey, [u8; 32]), LongLivedRecipeRejection> {
+    assert_recipe_top_level_shape(recipe, kind)?;
+    assert_provisioner_signature_metadata(
+        &recipe["provisionerSignature"],
+        &local_anchor.provisioner_key,
+    )?;
+    let subject_key = parse_subject_key(recipe, kind)?;
+    let subject_signature = &recipe["subjectPopSignature"];
+    assert_subject_signature_metadata(subject_signature, &subject_key)?;
+    assert_recipe_anchor_joins(recipe, anchor, &local_anchor.anchor_digest)?;
+    let subject = &recipe["subject"];
+    if subject.get("role").and_then(Value::as_str) != Some(kind.kind())
+        || ["machineIdSha256", "bootId", "nodeUid", "hostIncarnation"]
+            .iter()
+            .any(|field_name| subject.get(*field_name) != recipe.get(*field_name))
+    {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::SubjectIdentityMismatch,
+            "subject identity does not join the role recipe host identity",
+        ));
+    }
+    let challenge = BASE64
+        .decode(recipe_value_text(
+            recipe,
+            "subjectPopChallengeBase64",
+            LongLivedRecipeRejectionCode::SubjectPopChallengeLength,
+        )?)
+        .map_err(|_| {
+            long_lived_recipe_rejection(
+                LongLivedRecipeRejectionCode::SubjectPopChallengeLength,
+                "subject POP challenge is not base64",
+            )
+        })?;
+    let challenge: [u8; 32] = challenge.try_into().map_err(|_| {
+        long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::SubjectPopChallengeLength,
+            "subject POP challenge is not exactly 32 bytes",
+        )
+    })?;
+    if challenge.iter().all(|byte| *byte == 0) {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::SubjectPopChallengeAllZero,
+            "subject POP challenge is all zero",
+        ));
+    }
+    if recipe
+        .get("subjectPopChallengeSha256")
+        .and_then(Value::as_str)
+        != Some(digest(&challenge).as_str())
+    {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::SubjectPopChallengeDigestMismatch,
+            "subject POP challenge digest does not hash the exact challenge bytes",
+        ));
+    }
+    assert_recipe_schema(recipe, kind)?;
+    let pop_digest_domain = kind
+        .subject_pop_digest_domain()
+        .expect("subject-bearing recipe has POP digest domain");
+    let expected_pop_digest =
+        domain_digest(pop_digest_domain, &subject_pop_digest_preimage(recipe)).map_err(
+            |error| {
+                long_lived_recipe_rejection(
+                    LongLivedRecipeRejectionCode::SubjectPopDigestMismatch,
+                    error.0,
+                )
+            },
+        )?;
+    if recipe.get("subjectPopSha256").and_then(Value::as_str) != Some(expected_pop_digest.as_str())
+    {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::SubjectPopDigestMismatch,
+            "subject POP digest does not cover the exact role-selected fields",
+        ));
+    }
+    let pop_signature_preimage = subject_pop_signature_preimage(recipe);
+    verify_subject_signature_crypto(
+        subject_signature,
+        &subject_key,
+        &recipe_signature_preimage(
+            kind.subject_pop_domain()
+                .expect("subject-bearing recipe has POP signature domain"),
+            &pop_signature_preimage,
+        )?,
+    )?;
+    assert_subject_recipe_digest(recipe, kind)?;
+    verify_provisioner_signature(recipe, kind, &local_anchor.provisioner_key)?;
+    Ok((subject_key, challenge))
+}
+
+fn verify_long_lived_enrollment_recipes(
+    root: VerifiedProvisioningAnchorRoot,
+) -> Result<VerifiedLongLivedEnrollmentRecipes, LongLivedRecipeRejection> {
+    let authority: Value = serde_json::from_slice(&root.authority_bytes).map_err(|error| {
+        long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::CarrierInvalidJson,
+            format!("verified HostPromotionAuthority no longer parses: {error}"),
+        )
+    })?;
+    if authority
+        .get("provisioningAnchorSha256")
+        .and_then(Value::as_str)
+        != Some(&root.local_anchor.anchor_digest)
+    {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::AuthorityAnchorDigestMismatch,
+            "HostPromotionAuthority anchor digest alias differs from the local anchor",
+        ));
+    }
+    let anchor: Value =
+        serde_json::from_slice(&root.local_anchor.canonical_bytes.bytes).map_err(|error| {
+            long_lived_recipe_rejection(
+                LongLivedRecipeRejectionCode::CarrierInvalidJson,
+                format!("verified local anchor no longer parses: {error}"),
+            )
+        })?;
+    let machine_recipe = recipe_from_enrollment_carrier(
+        authority.get("machineEnrollment").unwrap_or(&Value::Null),
+        LongLivedRecipeKind::Machine,
+    )?;
+    let runner_recipe =
+        witness_recipe_from_authority(&authority, "runnerWitness", LongLivedRecipeKind::Runner)?;
+    let host_witness_recipe =
+        witness_recipe_from_authority(&authority, "hostWitness", LongLivedRecipeKind::HostWitness)?;
+    verify_machine_recipe(&machine_recipe, &anchor, &root.local_anchor)?;
+    let (runner_key, runner_challenge) = verify_subject_recipe(
+        &runner_recipe,
+        LongLivedRecipeKind::Runner,
+        &anchor,
+        &root.local_anchor,
+    )?;
+    let (host_witness_key, host_witness_challenge) = verify_subject_recipe(
+        &host_witness_recipe,
+        LongLivedRecipeKind::HostWitness,
+        &anchor,
+        &root.local_anchor,
+    )?;
+    if runner_challenge == host_witness_challenge {
+        return Err(long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::SubjectPopChallengeReused,
+            "Runner and HostWitness POP challenges are reused",
+        ));
+    }
+    Ok(VerifiedLongLivedEnrollmentRecipes {
+        root,
+        machine_recipe,
+        runner_recipe,
+        host_witness_recipe,
+        runner_key,
+        host_witness_key,
     })
 }
 
@@ -15603,6 +16850,1281 @@ mod tests {
     ) {
         let error = result.err().expect("provisioning anchor must reject");
         assert_eq!(error.code, expected, "{}", error.detail);
+    }
+
+    #[derive(Clone)]
+    enum EnrollmentRecipeTestSubjectKey {
+        Ed25519(SigningKey),
+        P256(P256SigningKey),
+        Rsa(RsaPrivateKey),
+    }
+
+    struct EnrollmentRecipeP256Rng(u64);
+
+    impl p256::elliptic_curve::rand_core::TryRng for EnrollmentRecipeP256Rng {
+        type Error = p256::elliptic_curve::rand_core::Infallible;
+
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            Ok(self.try_next_u64()? as u32)
+        }
+
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            Ok(self.0)
+        }
+
+        fn try_fill_bytes(&mut self, destination: &mut [u8]) -> Result<(), Self::Error> {
+            for chunk in destination.chunks_mut(8) {
+                let bytes = self.try_next_u64()?.to_le_bytes();
+                chunk.copy_from_slice(&bytes[..chunk.len()]);
+            }
+            Ok(())
+        }
+    }
+
+    impl p256::elliptic_curve::rand_core::TryCryptoRng for EnrollmentRecipeP256Rng {}
+
+    impl EnrollmentRecipeTestSubjectKey {
+        fn ed25519(seed: u8) -> Self {
+            Self::Ed25519(test_signing_key(seed))
+        }
+
+        fn p256(seed: u8) -> Self {
+            Self::P256(P256SigningKey::from_slice(&[seed; 32]).expect("P-256 test scalar"))
+        }
+
+        fn rsa() -> Self {
+            Self::Rsa(trust_roster_test_rsa_private_key())
+        }
+
+        fn algorithm(&self) -> &'static str {
+            match self {
+                Self::Ed25519(_) => "Ed25519",
+                Self::P256(_) => "EcdsaP256Sha256LowS",
+                Self::Rsa(_) => "RsaPssSha256Salt32",
+            }
+        }
+
+        fn spki(&self) -> Vec<u8> {
+            match self {
+                Self::Ed25519(key) => provisioning_anchor_test_spki(key),
+                Self::P256(key) => trust_roster_test_p256_spki(key),
+                Self::Rsa(key) => trust_roster_test_rsa_spki(key),
+            }
+        }
+
+        fn key_value(&self, role: &str) -> Value {
+            let spki = self.spki();
+            json!({
+                "role": role,
+                "keyId": format!("{}-subject-key", role.to_ascii_lowercase()),
+                "spkiDerBase64": BASE64.encode(&spki),
+                "spkiSha256": digest(&spki),
+                "algorithm": self.algorithm(),
+            })
+        }
+
+        fn signature_value(&self, role: &str, preimage: &[u8], variant: u8) -> Value {
+            let key = self.key_value(role);
+            let signature = match self {
+                Self::Ed25519(signing_key) => signing_key.sign(preimage).to_bytes().to_vec(),
+                Self::P256(signing_key) if variant == 0 => {
+                    let signature: P256Signature = signing_key.sign(preimage);
+                    signature.normalize_s().to_der().as_bytes().to_vec()
+                }
+                Self::P256(signing_key) => {
+                    use p256::ecdsa::signature::RandomizedSigner as _;
+
+                    let mut rng = EnrollmentRecipeP256Rng(u64::from(variant) + 1);
+                    let signature: P256Signature = signing_key.sign_with_rng(&mut rng, preimage);
+                    signature.normalize_s().to_der().as_bytes().to_vec()
+                }
+                Self::Rsa(private_key) => enrollment_recipe_test_rsa_signature(
+                    private_key,
+                    preimage,
+                    0xa5_u8.wrapping_add(variant),
+                ),
+            };
+            json!({
+                "keyId": key["keyId"],
+                "role": role,
+                "spkiDerBase64": key["spkiDerBase64"],
+                "spkiSha256": key["spkiSha256"],
+                "algorithm": key["algorithm"],
+                "signatureBase64": BASE64.encode(signature),
+            })
+        }
+    }
+
+    fn enrollment_recipe_test_rsa_signature(
+        private_key: &RsaPrivateKey,
+        preimage: &[u8],
+        salt_byte: u8,
+    ) -> Vec<u8> {
+        let public_key = RsaPublicKey::from(private_key);
+        let encoded_bits = public_key.n().bits() - 1;
+        let encoded_length = encoded_bits.div_ceil(8);
+        let message_hash = Sha256Hasher::digest(preimage);
+        let salt = vec![salt_byte; 32];
+        let mut hash_preimage = vec![0u8; 8];
+        hash_preimage.extend_from_slice(&message_hash);
+        hash_preimage.extend_from_slice(&salt);
+        let hash = Sha256Hasher::digest(&hash_preimage);
+        let mut database = vec![0u8; encoded_length - salt.len() - hash.len() - 2];
+        database.push(1);
+        database.extend_from_slice(&salt);
+        let mask = mgf1_sha256(&hash, database.len());
+        for (byte, mask) in database.iter_mut().zip(mask) {
+            *byte ^= mask;
+        }
+        database[0] &= 0xff >> (encoded_length * 8 - encoded_bits);
+        let mut encoded = database;
+        encoded.extend_from_slice(&hash);
+        encoded.push(0xbc);
+        let signature = BigUint::from_bytes_be(&encoded).modpow(private_key.d(), private_key.n());
+        let signature = signature.to_bytes_be();
+        let mut padded = vec![0u8; public_key.size()];
+        padded[public_key.size() - signature.len()..].copy_from_slice(&signature);
+        padded
+    }
+
+    struct EnrollmentRecipeTestFixture {
+        anchor_seed: u8,
+        provisioner: SigningKey,
+        machine_recipe: Value,
+        runner_recipe: Value,
+        host_witness_recipe: Value,
+        runner_key: EnrollmentRecipeTestSubjectKey,
+        host_witness_key: EnrollmentRecipeTestSubjectKey,
+    }
+
+    impl EnrollmentRecipeTestFixture {
+        fn new(
+            runner_key: EnrollmentRecipeTestSubjectKey,
+            host_witness_key: EnrollmentRecipeTestSubjectKey,
+        ) -> Self {
+            let anchor_seed = 71;
+            let provisioner = test_signing_key(anchor_seed);
+            let anchor = provisioning_anchor_test_value(anchor_seed);
+            let mut fixture = Self {
+                anchor_seed,
+                provisioner,
+                machine_recipe: enrollment_recipe_test_machine(&anchor),
+                runner_recipe: enrollment_recipe_test_subject_recipe(
+                    &anchor,
+                    LongLivedRecipeKind::Runner,
+                    &runner_key,
+                    0x31,
+                ),
+                host_witness_recipe: enrollment_recipe_test_subject_recipe(
+                    &anchor,
+                    LongLivedRecipeKind::HostWitness,
+                    &host_witness_key,
+                    0x42,
+                ),
+                runner_key,
+                host_witness_key,
+            };
+            fixture.resign_all();
+            fixture
+        }
+
+        fn ed25519() -> Self {
+            Self::new(
+                EnrollmentRecipeTestSubjectKey::ed25519(72),
+                EnrollmentRecipeTestSubjectKey::ed25519(73),
+            )
+        }
+
+        fn resign_all(&mut self) {
+            enrollment_recipe_test_sign_machine(&mut self.machine_recipe, &self.provisioner);
+            enrollment_recipe_test_sign_subject(
+                &mut self.runner_recipe,
+                LongLivedRecipeKind::Runner,
+                &self.runner_key,
+                &self.provisioner,
+                0,
+                true,
+            );
+            enrollment_recipe_test_sign_subject(
+                &mut self.host_witness_recipe,
+                LongLivedRecipeKind::HostWitness,
+                &self.host_witness_key,
+                &self.provisioner,
+                0,
+                true,
+            );
+        }
+
+        fn authority_value(&self) -> Value {
+            self.authority_value_with_machine_carrier_field("recipe")
+        }
+
+        fn authority_value_with_machine_carrier_field(&self, field_name: &str) -> Value {
+            let anchor_bytes = provisioning_anchor_test_bytes(self.anchor_seed);
+            let mut authority = provisioning_anchor_test_authority(&anchor_bytes);
+            authority["machineEnrollment"] = enrollment_recipe_test_carrier(
+                &self.machine_recipe,
+                LongLivedRecipeKind::Machine,
+                field_name,
+            );
+            authority["runnerWitness"] =
+                enrollment_recipe_test_witness(&self.runner_recipe, LongLivedRecipeKind::Runner);
+            authority["hostWitness"] = enrollment_recipe_test_witness(
+                &self.host_witness_recipe,
+                LongLivedRecipeKind::HostWitness,
+            );
+            authority
+        }
+
+        fn verdict(&self) -> LongLivedRecipeVerdict {
+            long_lived_enrollment_recipe_verdict(
+                provisioning_anchor_test_local(self.anchor_seed),
+                &canonical(&self.authority_value()),
+            )
+        }
+
+        fn verify(self) -> Result<VerifiedLongLivedEnrollmentRecipes, LongLivedRecipeRejection> {
+            let authority_bytes = canonical(&self.authority_value());
+            let root = verify_provisioning_anchor_convergence(
+                provisioning_anchor_test_local(self.anchor_seed),
+                &authority_bytes,
+            )
+            .expect("test anchor converges");
+            verify_long_lived_enrollment_recipes(root)
+        }
+    }
+
+    fn enrollment_recipe_test_machine(anchor: &Value) -> Value {
+        let mut recipe: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/chaos-wire/bootstrap-v2-schema/long-lived-machine-enrollment-recipe.v2.valid.json"
+        )))
+        .expect("Machine recipe sample");
+        enrollment_recipe_test_common_fields(&mut recipe, anchor, LongLivedRecipeKind::Machine);
+        recipe
+    }
+
+    fn enrollment_recipe_test_subject_recipe(
+        anchor: &Value,
+        kind: LongLivedRecipeKind,
+        key: &EnrollmentRecipeTestSubjectKey,
+        challenge_byte: u8,
+    ) -> Value {
+        let source = match kind {
+            LongLivedRecipeKind::Runner => include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/chaos-wire/bootstrap-v2-schema/long-lived-runner-enrollment-recipe.v2.valid.json"
+            )),
+            LongLivedRecipeKind::HostWitness => include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/chaos-wire/bootstrap-v2-schema/long-lived-host-witness-enrollment-recipe.v2.valid.json"
+            )),
+            LongLivedRecipeKind::Machine => unreachable!("Machine has no subject recipe"),
+        };
+        let mut recipe: Value = serde_json::from_str(source).expect("subject recipe sample");
+        enrollment_recipe_test_common_fields(&mut recipe, anchor, kind);
+        recipe["subjectKey"] = key.key_value(kind.kind());
+        recipe["subject"]["role"] = Value::String(kind.kind().to_owned());
+        for field_name in ["machineIdSha256", "bootId", "nodeUid", "hostIncarnation"] {
+            recipe["subject"][field_name] = recipe[field_name].clone();
+        }
+        let challenge = [challenge_byte; 32];
+        recipe["subjectPopChallengeBase64"] = Value::String(BASE64.encode(challenge));
+        recipe["subjectPopChallengeSha256"] = Value::String(digest(&challenge));
+        recipe
+    }
+
+    fn enrollment_recipe_test_common_fields(
+        recipe: &mut Value,
+        anchor: &Value,
+        kind: LongLivedRecipeKind,
+    ) {
+        recipe["provisioningAnchorId"] = anchor["anchorId"].clone();
+        recipe["provisioningAnchorGeneration"] = anchor["anchorGeneration"].clone();
+        recipe["provisioningAnchorSha256"] =
+            anchor["hostPromotionProvisioningAnchorSha256"].clone();
+        recipe["provisionerKeyDigest"] = anchor["provisionerKeyDigest"].clone();
+        recipe["machineIdSha256"] = anchor["machineIdSha256"].clone();
+        recipe["bootId"] = Value::String("boot-71".to_owned());
+        recipe["nodeUid"] = Value::String("node-71".to_owned());
+        recipe["hostIncarnation"] = Value::String("host-71".to_owned());
+        recipe["enrollmentId"] = Value::String(
+            match kind {
+                LongLivedRecipeKind::Machine => "a",
+                LongLivedRecipeKind::Runner => "b",
+                LongLivedRecipeKind::HostWitness => "c",
+            }
+            .repeat(64),
+        );
+        recipe["enrollmentEpoch"] = Value::from(1);
+        recipe["validity"] = json!({
+            "notBeforeBoottime": "1",
+            "expiresAtBoottime": "2",
+        });
+        recipe["observedPriorLedgerReceipt"] = Value::Null;
+        recipe["observedPriorLedgerHead"] = json!({
+            "ledgerId": match kind {
+                LongLivedRecipeKind::Machine => "host-promotion-machine-enrollment.v2.jsonl",
+                LongLivedRecipeKind::Runner => "host-promotion-runner-enrollment.v2.jsonl",
+                LongLivedRecipeKind::HostWitness => "host-promotion-host-witness-enrollment.v2.jsonl",
+            },
+            "fileIdentitySha256": "d".repeat(64),
+            "sequence": 0,
+            "endOffset": 0,
+            "headSha256": ZERO_SHA256,
+        });
+    }
+
+    fn enrollment_recipe_test_provisioner_signature(
+        recipe: &Value,
+        provisioner: &SigningKey,
+        domain: &str,
+    ) -> Value {
+        let spki = provisioning_anchor_test_spki(provisioner);
+        let preimage =
+            recipe_signature_preimage(domain, recipe).expect("test provisioner preimage");
+        json!({
+            "keyId": format!("provisioner-{}", 71),
+            "role": "HostPromotionProvisioner",
+            "spkiDerBase64": BASE64.encode(&spki),
+            "spkiSha256": digest(&spki),
+            "algorithm": "Ed25519",
+            "signatureBase64": BASE64.encode(provisioner.sign(&preimage).to_bytes()),
+        })
+    }
+
+    fn enrollment_recipe_test_sign_machine(recipe: &mut Value, provisioner: &SigningKey) {
+        let kind = LongLivedRecipeKind::Machine;
+        recipe[kind.recipe_digest_field()] = Value::String(
+            domain_digest(
+                kind.recipe_digest_domain(),
+                &recipe_digest_preimage(recipe, kind),
+            )
+            .expect("Machine test digest"),
+        );
+        let mut preimage = recipe.clone();
+        preimage
+            .as_object_mut()
+            .expect("Machine recipe")
+            .remove("provisionerSignature");
+        recipe["provisionerSignature"] = enrollment_recipe_test_provisioner_signature(
+            &preimage,
+            provisioner,
+            kind.provisioner_domain(),
+        );
+    }
+
+    fn enrollment_recipe_test_sign_subject(
+        recipe: &mut Value,
+        kind: LongLivedRecipeKind,
+        subject_key: &EnrollmentRecipeTestSubjectKey,
+        provisioner: &SigningKey,
+        signature_variant: u8,
+        sign_provisioner: bool,
+    ) {
+        recipe["subjectPopChallengeSha256"] = Value::String(digest(
+            &BASE64
+                .decode(
+                    recipe["subjectPopChallengeBase64"]
+                        .as_str()
+                        .expect("challenge"),
+                )
+                .expect("challenge base64"),
+        ));
+        recipe["subjectPopSha256"] = Value::String(
+            domain_digest(
+                kind.subject_pop_digest_domain()
+                    .expect("subject POP digest"),
+                &subject_pop_digest_preimage(recipe),
+            )
+            .expect("subject POP digest"),
+        );
+        let signature_preimage = recipe_signature_preimage(
+            kind.subject_pop_domain().expect("subject POP domain"),
+            &subject_pop_signature_preimage(recipe),
+        )
+        .expect("subject POP signature preimage");
+        recipe["subjectPopSignature"] =
+            subject_key.signature_value(kind.kind(), &signature_preimage, signature_variant);
+        recipe[kind.recipe_digest_field()] = Value::String(
+            domain_digest(
+                kind.recipe_digest_domain(),
+                &recipe_digest_preimage(recipe, kind),
+            )
+            .expect("subject recipe digest"),
+        );
+        if sign_provisioner {
+            let mut preimage = recipe.clone();
+            preimage
+                .as_object_mut()
+                .expect("subject recipe")
+                .remove("provisionerSignature");
+            recipe["provisionerSignature"] = enrollment_recipe_test_provisioner_signature(
+                &preimage,
+                provisioner,
+                kind.provisioner_domain(),
+            );
+        }
+    }
+
+    fn enrollment_recipe_test_wrapper(schema_id: &str, bytes: &[u8]) -> Value {
+        json!({
+            "schemaVersion": "chaos.canonical-bytes/v2",
+            "schemaId": schema_id,
+            "encoding": "CanonicalJson",
+            "bytesBase64": BASE64.encode(bytes),
+            "byteLength": bytes.len(),
+            "sha256": digest(bytes),
+        })
+    }
+
+    fn enrollment_recipe_test_carrier(
+        recipe: &Value,
+        kind: LongLivedRecipeKind,
+        field_name: &str,
+    ) -> Value {
+        let recipe_bytes = canonical(recipe);
+        let carrier = Value::Object(Map::from_iter([(
+            field_name.to_owned(),
+            enrollment_recipe_test_wrapper(kind.schema_version(), &recipe_bytes),
+        )]));
+        enrollment_recipe_test_wrapper(kind.carrier_schema_version(), &canonical(&carrier))
+    }
+
+    fn enrollment_recipe_test_witness(recipe: &Value, kind: LongLivedRecipeKind) -> Value {
+        let witness = json!({
+            "witnessRole": kind.kind(),
+            "longLivedEnrollment": enrollment_recipe_test_carrier(recipe, kind, "recipe"),
+        });
+        enrollment_recipe_test_wrapper("chaos.host-promotion-witness/v2", &canonical(&witness))
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum LongLivedRecipeVerdict {
+        Accepted,
+        Rejected(LongLivedRecipeRejectionCode),
+    }
+
+    fn long_lived_enrollment_recipe_verdict(
+        local_anchor: VerifiedLocalProvisioningAnchor,
+        authority_bytes: &[u8],
+    ) -> LongLivedRecipeVerdict {
+        let root = match verify_provisioning_anchor_convergence(local_anchor, authority_bytes) {
+            Ok(root) => root,
+            Err(_) => {
+                return LongLivedRecipeVerdict::Rejected(
+                    LongLivedRecipeRejectionCode::CarrierInvalidJson,
+                );
+            }
+        };
+        match verify_long_lived_enrollment_recipes(root) {
+            Ok(_) => LongLivedRecipeVerdict::Accepted,
+            Err(error) => LongLivedRecipeVerdict::Rejected(error.code),
+        }
+    }
+
+    fn assert_enrollment_recipe_rejection(
+        fixture: &EnrollmentRecipeTestFixture,
+        expected: LongLivedRecipeRejectionCode,
+    ) {
+        assert_eq!(
+            fixture.verdict(),
+            LongLivedRecipeVerdict::Rejected(expected)
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_machine_positive_vector_accepts_real_signature() {
+        let verified = EnrollmentRecipeTestFixture::ed25519()
+            .verify()
+            .expect("three signed recipes verify");
+        assert_eq!(verified.machine_recipe["kind"], "Machine");
+        assert_eq!(
+            verified.root.local_anchor.provisioner_key.key_id,
+            "provisioner-71"
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_runner_positive_vector_accepts_real_signature() {
+        let verified = EnrollmentRecipeTestFixture::ed25519()
+            .verify()
+            .expect("three signed recipes verify");
+        assert_eq!(verified.runner_recipe["kind"], "Runner");
+        assert_eq!(verified.runner_key.role, "Runner");
+    }
+
+    #[test]
+    fn enrollment_recipe_host_witness_positive_vector_accepts_real_signature() {
+        let verified = EnrollmentRecipeTestFixture::ed25519()
+            .verify()
+            .expect("three signed recipes verify");
+        assert_eq!(verified.host_witness_recipe["kind"], "HostWitness");
+        assert_eq!(verified.host_witness_key.role, "HostWitness");
+    }
+
+    #[test]
+    fn enrollment_recipe_p256_and_rsa_positive_vectors_accept_real_signatures() {
+        assert_eq!(
+            EnrollmentRecipeTestFixture::new(
+                EnrollmentRecipeTestSubjectKey::p256(74),
+                EnrollmentRecipeTestSubjectKey::rsa(),
+            )
+            .verdict(),
+            LongLivedRecipeVerdict::Accepted,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_wrong_schema_version() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.machine_recipe["schemaVersion"] = Value::String("chaos.unsigned-recipe/v2".into());
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::SchemaVersionMismatch,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_wrong_tag() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.runner_recipe["tag"] = Value::String("SignedRecipe".into());
+        assert_enrollment_recipe_rejection(&fixture, LongLivedRecipeRejectionCode::TagMismatch);
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_wrong_kind() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.host_witness_recipe["kind"] = Value::String("Runner".into());
+        assert_enrollment_recipe_rejection(&fixture, LongLivedRecipeRejectionCode::KindMismatch);
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_open_field_set() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.runner_recipe["unsignedAlias"] = Value::Bool(true);
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::FieldClosureMismatch,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_nested_schema_drift() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.host_witness_recipe["validity"]["unknown"] = Value::Bool(true);
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::RecipeSchemaViolation,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_inconsistent_recipe_wrapper() {
+        let fixture = EnrollmentRecipeTestFixture::ed25519();
+        let mut authority = fixture.authority_value();
+        authority["machineEnrollment"]["byteLength"] = Value::from(1);
+        assert_eq!(
+            long_lived_enrollment_recipe_verdict(
+                provisioning_anchor_test_local(fixture.anchor_seed),
+                &canonical(&authority),
+            ),
+            LongLivedRecipeVerdict::Rejected(
+                LongLivedRecipeRejectionCode::CanonicalBytesWrapperMismatch,
+            ),
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_missing_complete_recipe() {
+        let fixture = EnrollmentRecipeTestFixture::ed25519();
+        let anchor_bytes = provisioning_anchor_test_bytes(fixture.anchor_seed);
+        let mut authority = provisioning_anchor_test_authority(&anchor_bytes);
+        authority["machineEnrollment"] = enrollment_recipe_test_wrapper(
+            LongLivedRecipeKind::Machine.carrier_schema_version(),
+            &canonical(&json!({})),
+        );
+        authority["runnerWitness"] =
+            enrollment_recipe_test_witness(&fixture.runner_recipe, LongLivedRecipeKind::Runner);
+        authority["hostWitness"] = enrollment_recipe_test_witness(
+            &fixture.host_witness_recipe,
+            LongLivedRecipeKind::HostWitness,
+        );
+        assert_eq!(
+            long_lived_enrollment_recipe_verdict(
+                provisioning_anchor_test_local(fixture.anchor_seed),
+                &canonical(&authority),
+            ),
+            LongLivedRecipeVerdict::Rejected(LongLivedRecipeRejectionCode::RecipeMissing),
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_unsigned_signed_recipe_alias() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture
+            .machine_recipe
+            .as_object_mut()
+            .expect("Machine recipe")
+            .remove("provisionerSignature");
+        let authority = fixture.authority_value_with_machine_carrier_field("signedRecipe");
+        assert_eq!(
+            long_lived_enrollment_recipe_verdict(
+                provisioning_anchor_test_local(fixture.anchor_seed),
+                &canonical(&authority),
+            ),
+            LongLivedRecipeVerdict::Rejected(LongLivedRecipeRejectionCode::UnsignedSignedRecipe,),
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_machine_fake_pop() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.machine_recipe["subjectPopSignature"] =
+            fixture.runner_recipe["subjectPopSignature"].clone();
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::MachinePopForbidden,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_missing_provisioner_signature() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture
+            .machine_recipe
+            .as_object_mut()
+            .expect("Machine recipe")
+            .remove("provisionerSignature");
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::ProvisionerSignatureMissing,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_wrong_provisioner_role() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.machine_recipe["provisionerSignature"]["role"] = Value::String("Runner".into());
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::ProvisionerRoleMismatch,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_wrong_provisioner_key() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.machine_recipe["provisionerSignature"]["keyId"] = Value::String("other-key".into());
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::ProvisionerKeyMismatch,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_wrong_provisioner_spki() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.machine_recipe["provisionerSignature"]["spkiSha256"] =
+            Value::String("e".repeat(64));
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::ProvisionerSpkiMismatch,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_wrong_provisioner_algorithm() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.machine_recipe["provisionerSignature"]["algorithm"] =
+            Value::String("EcdsaP256Sha256LowS".into());
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::ProvisionerAlgorithmMismatch,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_wrong_provisioner_signature_key() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        let mut preimage = fixture.machine_recipe.clone();
+        preimage
+            .as_object_mut()
+            .expect("Machine recipe")
+            .remove("provisionerSignature");
+        let signature_preimage =
+            recipe_signature_preimage(LONG_LIVED_MACHINE_PROVISIONER_DOMAIN, &preimage)
+                .expect("provisioner preimage");
+        fixture.machine_recipe["provisionerSignature"]["signatureBase64"] =
+            Value::String(BASE64.encode(test_signing_key(99).sign(&signature_preimage).to_bytes()));
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::ProvisionerSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_wrong_provisioner_domain() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        let mut preimage = fixture.machine_recipe.clone();
+        preimage
+            .as_object_mut()
+            .expect("Machine recipe")
+            .remove("provisionerSignature");
+        fixture.machine_recipe["provisionerSignature"] =
+            enrollment_recipe_test_provisioner_signature(
+                &preimage,
+                &fixture.provisioner,
+                "cortexkit-chaos-bootstrap-runner-enrollment/v2",
+            );
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::ProvisionerSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_wrong_anchor_identity() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.runner_recipe["provisioningAnchorId"] = Value::String("f".repeat(64));
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::AnchorIdMismatch,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_wrong_anchor_generation() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.runner_recipe["provisioningAnchorGeneration"] = Value::from(2);
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::AnchorGenerationMismatch,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_wrong_anchor_key_digest() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.runner_recipe["provisionerKeyDigest"] = Value::String("f".repeat(64));
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::AnchorKeyDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_wrong_anchor_machine() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.runner_recipe["machineIdSha256"] = Value::String("f".repeat(64));
+        fixture.runner_recipe["subject"]["machineIdSha256"] = Value::String("f".repeat(64));
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::AnchorMachineMismatch,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_wrong_authority_anchor_digest_alias() {
+        let fixture = EnrollmentRecipeTestFixture::ed25519();
+        let mut authority = fixture.authority_value();
+        authority["provisioningAnchorSha256"] = Value::String("f".repeat(64));
+        assert_eq!(
+            long_lived_enrollment_recipe_verdict(
+                provisioning_anchor_test_local(fixture.anchor_seed),
+                &canonical(&authority),
+            ),
+            LongLivedRecipeVerdict::Rejected(
+                LongLivedRecipeRejectionCode::AuthorityAnchorDigestMismatch,
+            ),
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_subject_identity_drift() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.runner_recipe["subject"]["bootId"] = Value::String("other-boot".into());
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::SubjectIdentityMismatch,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_subject_key_role_drift() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.runner_recipe["subjectKey"]["role"] = Value::String("HostWitness".into());
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::SubjectKeyRoleMismatch,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_malformed_subject_key_spki() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.runner_recipe["subjectKey"]["spkiDerBase64"] =
+            Value::String(BASE64.encode([1; 32]));
+        fixture.runner_recipe["subjectKey"]["spkiSha256"] = Value::String(digest(&[1; 32]));
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::SubjectKeyMalformedSpki,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_subject_key_spki_digest_drift() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.runner_recipe["subjectKey"]["spkiSha256"] = Value::String("f".repeat(64));
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::SubjectKeySpkiDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_wrong_witness_role() {
+        let fixture = EnrollmentRecipeTestFixture::ed25519();
+        let anchor_bytes = provisioning_anchor_test_bytes(fixture.anchor_seed);
+        let mut authority = fixture.authority_value();
+        let wrong_witness = json!({
+            "witnessRole": "HostWitness",
+            "longLivedEnrollment": enrollment_recipe_test_carrier(
+                &fixture.runner_recipe,
+                LongLivedRecipeKind::Runner,
+                "recipe",
+            ),
+        });
+        authority["runnerWitness"] = enrollment_recipe_test_wrapper(
+            "chaos.host-promotion-witness/v2",
+            &canonical(&wrong_witness),
+        );
+        set_test_authority_anchor(&mut authority, &anchor_bytes);
+        assert_eq!(
+            long_lived_enrollment_recipe_verdict(
+                provisioning_anchor_test_local(fixture.anchor_seed),
+                &canonical(&authority),
+            ),
+            LongLivedRecipeVerdict::Rejected(LongLivedRecipeRejectionCode::WitnessRoleMismatch),
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_short_subject_challenge() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.runner_recipe["subjectPopChallengeBase64"] = Value::String(BASE64.encode([1; 31]));
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::SubjectPopChallengeLength,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_all_zero_subject_challenge() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.runner_recipe["subjectPopChallengeBase64"] = Value::String(BASE64.encode([0; 32]));
+        enrollment_recipe_test_sign_subject(
+            &mut fixture.runner_recipe,
+            LongLivedRecipeKind::Runner,
+            &fixture.runner_key,
+            &fixture.provisioner,
+            0,
+            true,
+        );
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::SubjectPopChallengeAllZero,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_subject_challenge_digest_drift() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.runner_recipe["subjectPopChallengeSha256"] = Value::String("f".repeat(64));
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::SubjectPopChallengeDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_reused_subject_challenge() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.host_witness_recipe["subjectPopChallengeBase64"] =
+            fixture.runner_recipe["subjectPopChallengeBase64"].clone();
+        enrollment_recipe_test_sign_subject(
+            &mut fixture.host_witness_recipe,
+            LongLivedRecipeKind::HostWitness,
+            &fixture.host_witness_key,
+            &fixture.provisioner,
+            0,
+            true,
+        );
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::SubjectPopChallengeReused,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_missing_subject_signature() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture
+            .runner_recipe
+            .as_object_mut()
+            .expect("Runner recipe")
+            .remove("subjectPopSignature");
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::SubjectSignatureMissing,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_wrong_subject_signature_role() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.runner_recipe["subjectPopSignature"]["role"] = Value::String("HostWitness".into());
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::SubjectSignatureRoleMismatch,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_wrong_subject_signature_key() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.runner_recipe["subjectPopSignature"]["keyId"] = Value::String("other-key".into());
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::SubjectSignatureKeyMismatch,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_wrong_subject_signature_spki() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.runner_recipe["subjectPopSignature"]["spkiSha256"] = Value::String("f".repeat(64));
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::SubjectSignatureSpkiMismatch,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_wrong_subject_signature_algorithm() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.runner_recipe["subjectPopSignature"]["algorithm"] =
+            Value::String("EcdsaP256Sha256LowS".into());
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::SubjectSignatureAlgorithmMismatch,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_subject_pop_digest_drift() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.runner_recipe["subjectPopSha256"] = Value::String("f".repeat(64));
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::SubjectPopDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_wrong_subject_preimage() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.runner_recipe["subjectPopSignature"] = fixture.runner_key.signature_value(
+            "Runner",
+            &recipe_signature_preimage(
+                LONG_LIVED_RUNNER_SUBJECT_POP_DOMAIN,
+                &json!({"wrong": "preimage"}),
+            )
+            .expect("wrong POP preimage"),
+            0,
+        );
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_wrong_subject_domain() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        fixture.runner_recipe["subjectPopSignature"] = fixture.runner_key.signature_value(
+            "Runner",
+            &recipe_signature_preimage(
+                "cortexkit-chaos-bootstrap-runner-enrollment-pop/v2",
+                &subject_pop_signature_preimage(&fixture.runner_recipe),
+            )
+            .expect("wrong POP domain"),
+            0,
+        );
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_cryptographic_wrong_subject_key() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        let preimage = recipe_signature_preimage(
+            LONG_LIVED_RUNNER_SUBJECT_POP_DOMAIN,
+            &subject_pop_signature_preimage(&fixture.runner_recipe),
+        )
+        .expect("subject POP preimage");
+        fixture.runner_recipe["subjectPopSignature"]["signatureBase64"] =
+            Value::String(BASE64.encode(test_signing_key(98).sign(&preimage).to_bytes()));
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_valid_p256_signature_substitution() {
+        let mut fixture = EnrollmentRecipeTestFixture::new(
+            EnrollmentRecipeTestSubjectKey::p256(75),
+            EnrollmentRecipeTestSubjectKey::ed25519(76),
+        );
+        let original = fixture.runner_recipe["subjectPopSignature"]["signatureBase64"].clone();
+        let preimage = recipe_signature_preimage(
+            LONG_LIVED_RUNNER_SUBJECT_POP_DOMAIN,
+            &subject_pop_signature_preimage(&fixture.runner_recipe),
+        )
+        .expect("subject POP preimage");
+        fixture.runner_recipe["subjectPopSignature"] =
+            fixture.runner_key.signature_value("Runner", &preimage, 1);
+        assert_ne!(
+            fixture.runner_recipe["subjectPopSignature"]["signatureBase64"],
+            original
+        );
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::ValidSubjectSignatureSubstitution,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_valid_rsa_signature_substitution() {
+        let mut fixture = EnrollmentRecipeTestFixture::new(
+            EnrollmentRecipeTestSubjectKey::rsa(),
+            EnrollmentRecipeTestSubjectKey::ed25519(77),
+        );
+        let original = fixture.runner_recipe["subjectPopSignature"]["signatureBase64"].clone();
+        let preimage = recipe_signature_preimage(
+            LONG_LIVED_RUNNER_SUBJECT_POP_DOMAIN,
+            &subject_pop_signature_preimage(&fixture.runner_recipe),
+        )
+        .expect("subject POP preimage");
+        fixture.runner_recipe["subjectPopSignature"] =
+            fixture.runner_key.signature_value("Runner", &preimage, 1);
+        assert_ne!(
+            fixture.runner_recipe["subjectPopSignature"]["signatureBase64"],
+            original
+        );
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::ValidSubjectSignatureSubstitution,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_subject_bytes_changed_after_provisioner_signing() {
+        let mut fixture = EnrollmentRecipeTestFixture::new(
+            EnrollmentRecipeTestSubjectKey::rsa(),
+            EnrollmentRecipeTestSubjectKey::ed25519(78),
+        );
+        let preimage = recipe_signature_preimage(
+            LONG_LIVED_RUNNER_SUBJECT_POP_DOMAIN,
+            &subject_pop_signature_preimage(&fixture.runner_recipe),
+        )
+        .expect("subject POP preimage");
+        fixture.runner_recipe["subjectPopSignature"] =
+            fixture.runner_key.signature_value("Runner", &preimage, 2);
+        fixture.runner_recipe[LongLivedRecipeKind::Runner.recipe_digest_field()] = Value::String(
+            domain_digest(
+                LONG_LIVED_RUNNER_RECIPE_DIGEST_DOMAIN,
+                &recipe_digest_preimage(&fixture.runner_recipe, LongLivedRecipeKind::Runner),
+            )
+            .expect("replacement recipe digest"),
+        );
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::SubjectSignatureAfterProvisionerSigning,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_legacy_digest_before_subject_signature() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        let kind = LongLivedRecipeKind::Runner;
+        let mut legacy = recipe_digest_preimage(&fixture.runner_recipe, kind);
+        legacy
+            .as_object_mut()
+            .expect("recipe preimage")
+            .remove("subjectPopSignature");
+        fixture.runner_recipe[kind.recipe_digest_field()] = Value::String(
+            domain_digest(kind.recipe_digest_domain(), &legacy).expect("legacy digest"),
+        );
+        let mut provisioner_preimage = fixture.runner_recipe.clone();
+        provisioner_preimage
+            .as_object_mut()
+            .expect("Runner recipe")
+            .remove("provisionerSignature");
+        fixture.runner_recipe["provisionerSignature"] =
+            enrollment_recipe_test_provisioner_signature(
+                &provisioner_preimage,
+                &fixture.provisioner,
+                kind.provisioner_domain(),
+            );
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::LegacyRecipeDigestOrdering,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_old_recipe_digest_domain() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        let kind = LongLivedRecipeKind::Runner;
+        fixture.runner_recipe[kind.recipe_digest_field()] = Value::String(
+            domain_digest(
+                kind.provisioner_domain(),
+                &recipe_digest_preimage(&fixture.runner_recipe, kind),
+            )
+            .expect("old-domain digest"),
+        );
+        let mut provisioner_preimage = fixture.runner_recipe.clone();
+        provisioner_preimage
+            .as_object_mut()
+            .expect("Runner recipe")
+            .remove("provisionerSignature");
+        fixture.runner_recipe["provisionerSignature"] =
+            enrollment_recipe_test_provisioner_signature(
+                &provisioner_preimage,
+                &fixture.provisioner,
+                kind.provisioner_domain(),
+            );
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::LegacyRecipeDigestOrdering,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_falsification_rejects_digest_excluding_signature_bytes() {
+        let mut fixture = EnrollmentRecipeTestFixture::ed25519();
+        let kind = LongLivedRecipeKind::Runner;
+        let mut excluded = recipe_digest_preimage(&fixture.runner_recipe, kind);
+        excluded["subjectPopSignature"]
+            .as_object_mut()
+            .expect("subject signature")
+            .remove("signatureBase64");
+        fixture.runner_recipe[kind.recipe_digest_field()] = Value::String(
+            domain_digest(kind.recipe_digest_domain(), &excluded).expect("signatureless digest"),
+        );
+        let mut provisioner_preimage = fixture.runner_recipe.clone();
+        provisioner_preimage
+            .as_object_mut()
+            .expect("Runner recipe")
+            .remove("provisionerSignature");
+        fixture.runner_recipe["provisionerSignature"] =
+            enrollment_recipe_test_provisioner_signature(
+                &provisioner_preimage,
+                &fixture.provisioner,
+                kind.provisioner_domain(),
+            );
+        assert_enrollment_recipe_rejection(
+            &fixture,
+            LongLivedRecipeRejectionCode::RecipeDigestExcludesSubjectSignatureBytes,
+        );
+    }
+
+    #[test]
+    fn enrollment_recipe_rejection_code_emitter_audit_reports_forty_three_production_emitters() {
+        const ALL_CODES: [LongLivedRecipeRejectionCode; 43] = [
+            LongLivedRecipeRejectionCode::AuthorityAnchorDigestMismatch,
+            LongLivedRecipeRejectionCode::CanonicalBytesWrapperMismatch,
+            LongLivedRecipeRejectionCode::CarrierInvalidJson,
+            LongLivedRecipeRejectionCode::RecipeMissing,
+            LongLivedRecipeRejectionCode::UnsignedSignedRecipe,
+            LongLivedRecipeRejectionCode::RecipeInvalidJson,
+            LongLivedRecipeRejectionCode::SchemaVersionMismatch,
+            LongLivedRecipeRejectionCode::TagMismatch,
+            LongLivedRecipeRejectionCode::KindMismatch,
+            LongLivedRecipeRejectionCode::FieldClosureMismatch,
+            LongLivedRecipeRejectionCode::RecipeSchemaViolation,
+            LongLivedRecipeRejectionCode::MachinePopForbidden,
+            LongLivedRecipeRejectionCode::ProvisionerSignatureMissing,
+            LongLivedRecipeRejectionCode::ProvisionerRoleMismatch,
+            LongLivedRecipeRejectionCode::ProvisionerKeyMismatch,
+            LongLivedRecipeRejectionCode::ProvisionerSpkiMismatch,
+            LongLivedRecipeRejectionCode::ProvisionerAlgorithmMismatch,
+            LongLivedRecipeRejectionCode::ProvisionerSignatureInvalid,
+            LongLivedRecipeRejectionCode::AnchorIdMismatch,
+            LongLivedRecipeRejectionCode::AnchorGenerationMismatch,
+            LongLivedRecipeRejectionCode::AnchorKeyDigestMismatch,
+            LongLivedRecipeRejectionCode::AnchorMachineMismatch,
+            LongLivedRecipeRejectionCode::SubjectIdentityMismatch,
+            LongLivedRecipeRejectionCode::SubjectKeyRoleMismatch,
+            LongLivedRecipeRejectionCode::SubjectKeyMalformedSpki,
+            LongLivedRecipeRejectionCode::SubjectKeySpkiDigestMismatch,
+            LongLivedRecipeRejectionCode::SubjectSignatureMissing,
+            LongLivedRecipeRejectionCode::SubjectSignatureRoleMismatch,
+            LongLivedRecipeRejectionCode::SubjectSignatureKeyMismatch,
+            LongLivedRecipeRejectionCode::SubjectSignatureSpkiMismatch,
+            LongLivedRecipeRejectionCode::SubjectSignatureAlgorithmMismatch,
+            LongLivedRecipeRejectionCode::SubjectPopChallengeLength,
+            LongLivedRecipeRejectionCode::SubjectPopChallengeAllZero,
+            LongLivedRecipeRejectionCode::SubjectPopChallengeDigestMismatch,
+            LongLivedRecipeRejectionCode::SubjectPopChallengeReused,
+            LongLivedRecipeRejectionCode::SubjectPopDigestMismatch,
+            LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
+            LongLivedRecipeRejectionCode::ValidSubjectSignatureSubstitution,
+            LongLivedRecipeRejectionCode::SubjectSignatureAfterProvisionerSigning,
+            LongLivedRecipeRejectionCode::LegacyRecipeDigestOrdering,
+            LongLivedRecipeRejectionCode::RecipeDigestExcludesSubjectSignatureBytes,
+            LongLivedRecipeRejectionCode::RecipeDigestMismatch,
+            LongLivedRecipeRejectionCode::WitnessRoleMismatch,
+        ];
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("struct RunnerCarrierRefV2 {")
+            .expect("recipe verifier precedes the existing runner carrier")
+            .0;
+        let declaration = production_source
+            .split_once("enum LongLivedRecipeRejectionCode {")
+            .and_then(|(_, remainder)| remainder.split_once("}\n\n#[derive(Debug)]"))
+            .expect("recipe rejection declaration has a stable boundary")
+            .0;
+        let declared: BTreeSet<_> = declaration
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches(','))
+            .collect();
+        assert_eq!(
+            declared.len(),
+            43,
+            "declared recipe rejection-code count drifted"
+        );
+        for code in ALL_CODES {
+            let code_name = format!("{code:?}");
+            assert!(
+                declared.contains(code_name.as_str()),
+                "emitter audit omits {code:?}"
+            );
+            let emitter = format!("LongLivedRecipeRejectionCode::{code:?}");
+            assert!(
+                production_source.contains(&emitter),
+                "declared recipe rejection {code:?} has no production emitter",
+            );
+        }
     }
 
     fn valid_provisioning_anchor_metadata() -> ProvisioningAnchorMetadata {
