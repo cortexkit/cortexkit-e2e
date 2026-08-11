@@ -6650,6 +6650,792 @@ fn read_local_active_campaign_marker_before_bootstrap()
     read_local_active_campaign_marker_at_fixed_path(Path::new(LOCAL_ACTIVE_CAMPAIGN_MARKER_PATH))
 }
 
+mod verified_acceptance_artifacts {
+    use super::*;
+
+    const SIDECAR_OBSERVATION_DIGEST_DOMAIN: &str =
+        "cortexkit-chaos-aimock-sidecar-local-observation-digest/v2";
+    const RUNNER_OBSERVATION_DIGEST_DOMAIN: &str =
+        "cortexkit-chaos-bootstrap-runner-connection-observation-digest/v2";
+    const RUNNER_STABLE_BINDING_DIGEST_DOMAIN: &str =
+        "cortexkit-chaos-bootstrap-runner-stable-subject-key-binding-digest/v2";
+    const CHALLENGE_UNIQUENESS_DIGEST_DOMAIN: &str =
+        "cortexkit-chaos-bootstrap-challenge-uniqueness-key/v2";
+    const BOOTSTRAP_EPOCH_ID_DOMAIN: &str = "cortexkit-chaos-bootstrap-epoch-id/v2";
+    const ACCEPTANCE_RECIPE_DIGEST_DOMAIN: &str =
+        "cortexkit-chaos-bootstrap-challenge-acceptance-recipe-digest/v2";
+    const REFUSAL_RECIPE_DIGEST_DOMAIN: &str =
+        "cortexkit-chaos-bootstrap-challenge-refusal-recipe-digest/v2";
+    const ACCEPTANCE_RUNNER_SIGNATURE_DOMAIN: &str =
+        "cortexkit-chaos-bootstrap-challenge-acceptance-runner/v2";
+    const ACCEPTANCE_HOST_SIGNATURE_DOMAIN: &str =
+        "cortexkit-chaos-bootstrap-challenge-acceptance-host-witness/v2";
+    const REFUSAL_RUNNER_SIGNATURE_DOMAIN: &str =
+        "cortexkit-chaos-bootstrap-challenge-refusal-runner/v2";
+    const REFUSAL_HOST_SIGNATURE_DOMAIN: &str =
+        "cortexkit-chaos-bootstrap-challenge-refusal-host-witness/v2";
+    const MAX_OBSERVATION_BYTES: usize = 16 * 1024;
+
+    #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+    pub(super) enum AcceptanceArtifactsRejectionCode {
+        InvalidCanonicalRecipe,
+        RecipeSchemaViolation,
+        SidecarObservationWrapperDigestMismatch,
+        SidecarObservationDigestMismatch,
+        SidecarObservationOuterDigestMismatch,
+        RunnerObservationWrapperDigestMismatch,
+        RunnerObservationDigestMismatch,
+        RunnerObservationOuterDigestMismatch,
+        ActiveMarkerDigestMismatch,
+        ObservationBindingMismatch,
+        ChallengeDigestMismatch,
+        ObservedPriorSessionHeadMismatch,
+        ChallengeUniquenessKeyMismatch,
+        BootstrapEpochIdMismatch,
+        AcceptanceRecipeDigestMismatch,
+        RefusalRecipeDigestMismatch,
+        RunnerAuthorityKeyInvalid,
+        HostAuthorityKeyInvalid,
+        RunnerSignatureInvalid,
+        HostWitnessSignatureInvalid,
+        DuplicateAcceptanceForbidden,
+        RefusalWithoutDuplicate,
+        DuplicateEpochCitationMismatch,
+        PriorAcceptedCitationMismatch,
+    }
+
+    #[derive(Debug)]
+    pub(super) struct AcceptanceArtifactsRejection {
+        pub(super) code: AcceptanceArtifactsRejectionCode,
+        pub(super) detail: String,
+    }
+
+    fn rejection(
+        code: AcceptanceArtifactsRejectionCode,
+        detail: impl Into<String>,
+    ) -> AcceptanceArtifactsRejection {
+        AcceptanceArtifactsRejection {
+            code,
+            detail: detail.into(),
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum VerifiedAcceptanceDisposition {
+        Accepted,
+        Refused,
+    }
+
+    /// Read-only evidence that one acceptance-phase response earned semantic verification.
+    ///
+    /// The fields and constructor remain private to this verifier submodule, and there is no byte
+    /// decoder or mutable accessor that can mint or alter the evidence. Although this is evidence
+    /// rather than a one-shot capability, it deliberately does not implement `Clone`: the two
+    /// downstream resolvers should borrow it instead of duplicating a refusal that may retain a
+    /// 512 KiB first-accepted carrier.
+    pub(super) struct VerifiedAcceptanceArtifacts {
+        recipe_bytes: Vec<u8>,
+        recipe: Value,
+        disposition: VerifiedAcceptanceDisposition,
+        challenge_uniqueness_key: String,
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum RecipeArm {
+        Acceptance,
+        Refusal,
+    }
+
+    impl RecipeArm {
+        fn schema(self) -> &'static str {
+            match self {
+                Self::Acceptance => "chaos.bootstrap-challenge-acceptance-recipe/v2",
+                Self::Refusal => "chaos.bootstrap-challenge-refusal-recipe/v2",
+            }
+        }
+
+        fn tag(self) -> &'static str {
+            match self {
+                Self::Acceptance => "BootstrapChallengeAcceptanceRecipe",
+                Self::Refusal => "BootstrapChallengeRefusalRecipe",
+            }
+        }
+
+        fn frame_kind(self) -> &'static str {
+            match self {
+                Self::Acceptance => "ChallengeAccepted",
+                Self::Refusal => "ChallengeRefused",
+            }
+        }
+
+        fn registration(self) -> &'static str {
+            match self {
+                Self::Acceptance => "schema.bootstrap-challenge-acceptance-recipe",
+                Self::Refusal => "schema.bootstrap-challenge-refusal-recipe",
+            }
+        }
+
+        fn recipe_digest_field(self) -> &'static str {
+            match self {
+                Self::Acceptance => "acceptanceRecipeSha256",
+                Self::Refusal => "refusalRecipeSha256",
+            }
+        }
+
+        fn recipe_digest_domain(self) -> &'static str {
+            match self {
+                Self::Acceptance => ACCEPTANCE_RECIPE_DIGEST_DOMAIN,
+                Self::Refusal => REFUSAL_RECIPE_DIGEST_DOMAIN,
+            }
+        }
+
+        fn recipe_digest_code(self) -> AcceptanceArtifactsRejectionCode {
+            match self {
+                Self::Acceptance => {
+                    AcceptanceArtifactsRejectionCode::AcceptanceRecipeDigestMismatch
+                }
+                Self::Refusal => AcceptanceArtifactsRejectionCode::RefusalRecipeDigestMismatch,
+            }
+        }
+
+        fn runner_signature_domain(self) -> &'static str {
+            match self {
+                Self::Acceptance => ACCEPTANCE_RUNNER_SIGNATURE_DOMAIN,
+                Self::Refusal => REFUSAL_RUNNER_SIGNATURE_DOMAIN,
+            }
+        }
+
+        fn host_signature_domain(self) -> &'static str {
+            match self {
+                Self::Acceptance => ACCEPTANCE_HOST_SIGNATURE_DOMAIN,
+                Self::Refusal => REFUSAL_HOST_SIGNATURE_DOMAIN,
+            }
+        }
+    }
+
+    fn strict_recipe(bytes: &[u8]) -> Result<(Value, RecipeArm), AcceptanceArtifactsRejection> {
+        let canonical_bytes = match canonicalize_bootstrap_v2_for_parity(
+            bytes,
+            BootstrapV2SourceFormatForParity::CanonicalJson,
+        ) {
+            BootstrapV2CanonicalizationResultForParity::Canonicalized {
+                canonical_bytes, ..
+            } if canonical_bytes == bytes => canonical_bytes,
+            BootstrapV2CanonicalizationResultForParity::Canonicalized { .. }
+            | BootstrapV2CanonicalizationResultForParity::Rejected { .. } => {
+                return Err(rejection(
+                    AcceptanceArtifactsRejectionCode::InvalidCanonicalRecipe,
+                    "acceptance response is not exact CanonicalJsonV2",
+                ));
+            }
+        };
+        let recipe: Value = serde_json::from_slice(&canonical_bytes).map_err(|error| {
+            rejection(
+                AcceptanceArtifactsRejectionCode::InvalidCanonicalRecipe,
+                format!("acceptance response JSON cannot be parsed: {error}"),
+            )
+        })?;
+        let arm = match (
+            recipe.get("schemaVersion").and_then(Value::as_str),
+            recipe.get("tag").and_then(Value::as_str),
+        ) {
+            (
+                Some("chaos.bootstrap-challenge-acceptance-recipe/v2"),
+                Some("BootstrapChallengeAcceptanceRecipe"),
+            ) => RecipeArm::Acceptance,
+            (
+                Some("chaos.bootstrap-challenge-refusal-recipe/v2"),
+                Some("BootstrapChallengeRefusalRecipe"),
+            ) => RecipeArm::Refusal,
+            _ => {
+                return Err(rejection(
+                    AcceptanceArtifactsRejectionCode::RecipeSchemaViolation,
+                    "acceptance response does not select exactly one closed response arm",
+                ));
+            }
+        };
+        Ok((recipe, arm))
+    }
+
+    struct ObservationSpec {
+        wrapper_field: &'static str,
+        outer_digest_field: &'static str,
+        expected_schema: &'static str,
+        nested_digest_field: &'static str,
+        nested_digest_domain: &'static str,
+        wrapper_code: AcceptanceArtifactsRejectionCode,
+        nested_code: AcceptanceArtifactsRejectionCode,
+        outer_code: AcceptanceArtifactsRejectionCode,
+    }
+
+    fn observation_value(
+        recipe: &Value,
+        spec: ObservationSpec,
+    ) -> Result<Value, AcceptanceArtifactsRejection> {
+        const WRAPPER_FIELDS: [&str; 6] = [
+            "schemaVersion",
+            "schemaId",
+            "encoding",
+            "bytesBase64",
+            "byteLength",
+            "sha256",
+        ];
+        let ObservationSpec {
+            wrapper_field,
+            outer_digest_field,
+            expected_schema,
+            nested_digest_field,
+            nested_digest_domain,
+            wrapper_code,
+            nested_code,
+            outer_code,
+        } = spec;
+        let wrapper = recipe
+            .get(wrapper_field)
+            .and_then(Value::as_object)
+            .ok_or_else(|| rejection(wrapper_code, format!("{wrapper_field} is not an object")))?;
+        let actual_fields = wrapper.keys().map(String::as_str).collect::<BTreeSet<_>>();
+        let expected_fields = WRAPPER_FIELDS.into_iter().collect::<BTreeSet<_>>();
+        if actual_fields != expected_fields
+            || wrapper.get("schemaVersion").and_then(Value::as_str)
+                != Some("chaos.canonical-bytes/v2")
+            || wrapper.get("schemaId").and_then(Value::as_str) != Some(expected_schema)
+            || wrapper.get("encoding").and_then(Value::as_str) != Some("CanonicalJson")
+        {
+            return Err(rejection(
+                wrapper_code,
+                format!("{wrapper_field} CanonicalBytesV2 metadata is not exact"),
+            ));
+        }
+        let encoded = wrapper
+            .get("bytesBase64")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let bytes = BASE64.decode(encoded).map_err(|_| {
+            rejection(
+                wrapper_code,
+                format!("{wrapper_field} bytes are not base64"),
+            )
+        })?;
+        // `STANDARD` decoding rejects non-canonical padding and trailing bits before this point, so
+        // the re-encode comparison is a dominated defensive invariant rather than a caller-reachable
+        // arm. Length, declared length, and digest remain independently reachable.
+        if BASE64.encode(&bytes) != encoded
+            || bytes.len() > MAX_OBSERVATION_BYTES
+            || wrapper.get("byteLength").and_then(Value::as_u64) != u64::try_from(bytes.len()).ok()
+            || wrapper.get("sha256").and_then(Value::as_str) != Some(digest(&bytes).as_str())
+        {
+            return Err(rejection(
+                wrapper_code,
+                format!("{wrapper_field} bytes, length, cap, or raw digest drifted"),
+            ));
+        }
+        let canonical_observation = match canonicalize_bootstrap_v2_for_parity(
+            &bytes,
+            BootstrapV2SourceFormatForParity::CanonicalJson,
+        ) {
+            BootstrapV2CanonicalizationResultForParity::Canonicalized {
+                canonical_bytes, ..
+            } if canonical_bytes == bytes => canonical_bytes,
+            BootstrapV2CanonicalizationResultForParity::Canonicalized { .. }
+            | BootstrapV2CanonicalizationResultForParity::Rejected { .. } => {
+                return Err(rejection(
+                    nested_code,
+                    format!("{wrapper_field} does not contain exact CanonicalJsonV2"),
+                ));
+            }
+        };
+        let observation: Value =
+            serde_json::from_slice(&canonical_observation).map_err(|error| {
+                rejection(
+                    nested_code,
+                    format!("{wrapper_field} observation cannot be parsed: {error}"),
+                )
+            })?;
+        let mut preimage = observation.as_object().cloned().ok_or_else(|| {
+            rejection(
+                nested_code,
+                format!("{wrapper_field} observation is not an object"),
+            )
+        })?;
+        let claimed_nested_digest = preimage
+            .remove(nested_digest_field)
+            .and_then(|value| value.as_str().map(ToOwned::to_owned));
+        let expected_nested_digest = domain_digest(nested_digest_domain, &Value::Object(preimage))
+            .map_err(|error| rejection(nested_code, error.0))?;
+        if claimed_nested_digest.as_deref() != Some(expected_nested_digest.as_str()) {
+            return Err(rejection(
+                nested_code,
+                format!("{nested_digest_field} is not recomputed from the nested observation"),
+            ));
+        }
+        if recipe.get(outer_digest_field).and_then(Value::as_str)
+            != claimed_nested_digest.as_deref()
+        {
+            return Err(rejection(
+                outer_code,
+                format!("{outer_digest_field} does not equal the nested trailing digest"),
+            ));
+        }
+        Ok(observation)
+    }
+
+    fn assert_recipe_schema(
+        recipe_bytes: &[u8],
+        arm: RecipeArm,
+    ) -> Result<(), AcceptanceArtifactsRejection> {
+        let frame = json!({
+            "schemaVersion": "chaos.bootstrap-frame/v2",
+            "tag": "BootstrapFrame",
+            "frameKind": arm.frame_kind(),
+            "schemaId": arm.schema(),
+            "encoding": "CanonicalJson",
+            "payloadBase64": BASE64.encode(recipe_bytes),
+            "decodedLength": recipe_bytes.len(),
+            "payloadSha256": digest(recipe_bytes),
+        });
+        match parse_bootstrap_v2_artifact_for_parity(&canonical(&frame)) {
+            BootstrapV2ArtifactResultForParity::Parsed { artifact, .. }
+                if artifact.resolved_registration_id() == arm.registration()
+                    && artifact.exact_payload_bytes() == recipe_bytes =>
+            {
+                Ok(())
+            }
+            BootstrapV2ArtifactResultForParity::Parsed { .. } => Err(rejection(
+                AcceptanceArtifactsRejectionCode::RecipeSchemaViolation,
+                "acceptance response schema dispatch drifted",
+            )),
+            BootstrapV2ArtifactResultForParity::Rejected { error, .. } => Err(rejection(
+                AcceptanceArtifactsRejectionCode::RecipeSchemaViolation,
+                format!("acceptance response schema rejected with {:?}", error.code),
+            )),
+        }
+    }
+
+    fn challenge_digest(recipe: &Value) -> Result<String, AcceptanceArtifactsRejection> {
+        let encoded = recipe
+            .get("challengeBase64")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let challenge = BASE64.decode(encoded).map_err(|_| {
+            rejection(
+                AcceptanceArtifactsRejectionCode::ChallengeDigestMismatch,
+                "challengeBase64 is not base64",
+            )
+        })?;
+        let expected = digest(&challenge);
+        // The decoder rejects non-canonical padding and trailing bits, so the re-encode arm is
+        // dominated by decoding. Challenge width and raw digest are independently reachable.
+        if challenge.len() != 32
+            || BASE64.encode(&challenge) != encoded
+            || recipe.get("challengeSha256").and_then(Value::as_str) != Some(expected.as_str())
+        {
+            return Err(rejection(
+                AcceptanceArtifactsRejectionCode::ChallengeDigestMismatch,
+                "challengeSha256 is not the raw digest of the exact 32-byte challenge",
+            ));
+        }
+        Ok(expected)
+    }
+
+    fn runner_stable_binding(recipe: &Value) -> Result<String, AcceptanceArtifactsRejection> {
+        let subject = recipe.pointer("/runnerAuthority/subject").ok_or_else(|| {
+            rejection(
+                AcceptanceArtifactsRejectionCode::RecipeSchemaViolation,
+                "runnerAuthority subject is missing",
+            )
+        })?;
+        let subject_key = recipe
+            .pointer("/runnerAuthority/subjectKey")
+            .ok_or_else(|| {
+                rejection(
+                    AcceptanceArtifactsRejectionCode::RecipeSchemaViolation,
+                    "runnerAuthority subjectKey is missing",
+                )
+            })?;
+        let preimage = json!({
+            "role": "Runner",
+            "machineIdSha256": subject.get("machineIdSha256").cloned().unwrap_or(Value::Null),
+            "bootId": subject.get("bootId").cloned().unwrap_or(Value::Null),
+            "nodeUid": subject.get("nodeUid").cloned().unwrap_or(Value::Null),
+            "hostIncarnation": subject.get("hostIncarnation").cloned().unwrap_or(Value::Null),
+            "subjectKey": subject_key,
+        });
+        // The recipe deliberately has no caller-supplied stable-binding field. Its recomputation is
+        // therefore consumed directly by the uniqueness preimage; a separate mismatch check would
+        // be dominated by that comparison rather than observing an independent supplied value.
+        domain_digest(RUNNER_STABLE_BINDING_DIGEST_DOMAIN, &preimage).map_err(|error| {
+            rejection(
+                AcceptanceArtifactsRejectionCode::ChallengeUniquenessKeyMismatch,
+                error.0,
+            )
+        })
+    }
+
+    fn expected_uniqueness_key(
+        active_marker_digest: &str,
+        stable_binding: &str,
+        challenge_sha256: &str,
+    ) -> Result<String, AcceptanceArtifactsRejection> {
+        domain_digest(
+            CHALLENGE_UNIQUENESS_DIGEST_DOMAIN,
+            &json!({
+                "activeMarkerDigest": active_marker_digest,
+                "runnerStableSubjectKeyBindingSha256": stable_binding,
+                "challengeSha256": challenge_sha256,
+            }),
+        )
+        .map_err(|error| {
+            rejection(
+                AcceptanceArtifactsRejectionCode::ChallengeUniquenessKeyMismatch,
+                error.0,
+            )
+        })
+    }
+
+    fn expected_epoch_id(
+        recipe: &Value,
+        uniqueness_key: &str,
+        challenge_sha256: &str,
+    ) -> Result<String, AcceptanceArtifactsRejection> {
+        domain_digest(
+            BOOTSTRAP_EPOCH_ID_DOMAIN,
+            &json!({
+                "connectionAttemptId": recipe.get("connectionAttemptId").cloned().unwrap_or(Value::Null),
+                "challengeUniquenessKey": uniqueness_key,
+                "challengeSha256": challenge_sha256,
+                "observedPriorSessionHead": recipe.get("observedPriorSessionHead").cloned().unwrap_or(Value::Null),
+            }),
+        )
+        .map_err(|error| {
+            rejection(
+                AcceptanceArtifactsRejectionCode::BootstrapEpochIdMismatch,
+                error.0,
+            )
+        })
+    }
+
+    fn assert_recipe_digest(
+        recipe: &Value,
+        arm: RecipeArm,
+    ) -> Result<(), AcceptanceArtifactsRejection> {
+        let mut preimage = recipe.as_object().cloned().ok_or_else(|| {
+            rejection(
+                AcceptanceArtifactsRejectionCode::RecipeSchemaViolation,
+                "acceptance response is not an object",
+            )
+        })?;
+        let claimed = preimage
+            .remove(arm.recipe_digest_field())
+            .and_then(|value| value.as_str().map(ToOwned::to_owned));
+        preimage.remove("runnerSignature");
+        preimage.remove("hostWitnessSignature");
+        let expected = domain_digest(arm.recipe_digest_domain(), &Value::Object(preimage))
+            .map_err(|error| rejection(arm.recipe_digest_code(), error.0))?;
+        if claimed.as_deref() != Some(expected.as_str()) {
+            return Err(rejection(
+                arm.recipe_digest_code(),
+                format!(
+                    "{} is not recomputed over the exact fields before it",
+                    arm.recipe_digest_field()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn authority_key(
+        recipe: &Value,
+        authority_field: &str,
+        kind: LongLivedRecipeKind,
+        code: AcceptanceArtifactsRejectionCode,
+    ) -> Result<VerifiedEnrollmentSubjectKey, AcceptanceArtifactsRejection> {
+        let key = recipe
+            .get(authority_field)
+            .and_then(|authority| authority.get("subjectKey"))
+            .cloned()
+            .ok_or_else(|| rejection(code, format!("{authority_field} subjectKey is missing")))?;
+        // Only the shared AuthorityKeyV2/SPKI parser is reused here. None of the long-lived
+        // enrollment subject-POP challenge checks participate in connection acceptance.
+        parse_subject_key(&json!({ "subjectKey": key }), kind)
+            .map_err(|error| rejection(code, error.detail))
+    }
+
+    fn signature_preimage(
+        recipe: &Value,
+        domain: &str,
+        code: AcceptanceArtifactsRejectionCode,
+    ) -> Result<Vec<u8>, AcceptanceArtifactsRejection> {
+        let mut fields = recipe.as_object().cloned().ok_or_else(|| {
+            rejection(
+                code,
+                "acceptance response signature preimage is not an object",
+            )
+        })?;
+        fields.remove("runnerSignature");
+        fields.remove("hostWitnessSignature");
+        recipe_signature_preimage(domain, &Value::Object(fields))
+            .map_err(|error| rejection(code, error.detail))
+    }
+
+    fn verify_signature(
+        recipe: &Value,
+        signature_field: &str,
+        expected_role: &str,
+        key: &VerifiedEnrollmentSubjectKey,
+        domain: &str,
+        code: AcceptanceArtifactsRejectionCode,
+    ) -> Result<(), AcceptanceArtifactsRejection> {
+        let signature = recipe
+            .get(signature_field)
+            .ok_or_else(|| rejection(code, format!("{signature_field} is missing")))?;
+        // Each response schema fixes the role of each signature field before this helper runs, so
+        // the role arm is dominated by schema validation. The key-join arm remains independently
+        // reachable because schema validation cannot compare signature metadata to subjectKey.
+        if signature.get("role").and_then(Value::as_str) != Some(expected_role)
+            || !authority_signature_joins_enrolled_key(signature, key)
+        {
+            return Err(rejection(
+                code,
+                format!("{signature_field} metadata does not equal {expected_role} authority"),
+            ));
+        }
+        let preimage = signature_preimage(recipe, domain, code)?;
+        verify_subject_signature_crypto(signature, key, &preimage)
+            .map_err(|error| rejection(code, error.detail))
+    }
+
+    fn expected_prior_accepted(
+        first: &FirstAcceptedRunnerChallenge,
+    ) -> Result<Value, AcceptanceArtifactsRejection> {
+        let carrier: Value = serde_json::from_slice(&first.carrier_bytes).map_err(|error| {
+            rejection(
+                AcceptanceArtifactsRejectionCode::PriorAcceptedCitationMismatch,
+                format!("verified first-accepted carrier no longer parses: {error}"),
+            )
+        })?;
+        let receipt = carrier.get("receipt").cloned().ok_or_else(|| {
+            rejection(
+                AcceptanceArtifactsRejectionCode::PriorAcceptedCitationMismatch,
+                "verified first-accepted carrier has no receipt",
+            )
+        })?;
+        let head = carrier.get("resultingHead").cloned().ok_or_else(|| {
+            rejection(
+                AcceptanceArtifactsRejectionCode::PriorAcceptedCitationMismatch,
+                "verified first-accepted carrier has no resulting head",
+            )
+        })?;
+        let carrier_sha256 = digest(&first.carrier_bytes);
+        Ok(json!({
+            "carrier": {
+                "schemaVersion": "chaos.canonical-bytes/v2",
+                "schemaId": "chaos.runner-durable-record/v2",
+                "encoding": "CanonicalJson",
+                "bytesBase64": BASE64.encode(&first.carrier_bytes),
+                "byteLength": first.carrier_bytes.len(),
+                "sha256": carrier_sha256,
+            },
+            "carrierSha256": carrier_sha256,
+            "receipt": receipt,
+            "head": head,
+        }))
+    }
+
+    /// Verifies an exact acceptance or duplicate-refusal recipe against independently earned roots.
+    ///
+    /// The replay is consumed as evidence: this function neither reopens the ledger nor reconstructs
+    /// its first-accepted map. The local marker digest is likewise taken only from the descriptor-
+    /// backed marker witness, so the campaign marker comparison is a cross-origin check rather than
+    /// self-consistency between two runner-supplied values.
+    pub(super) fn verify_acceptance_artifacts(
+        recipe_bytes: &[u8],
+        replay: &VerifiedRunnerLedgerReplay,
+        local_marker: &VerifiedLocalActiveCampaignMarker,
+    ) -> Result<VerifiedAcceptanceArtifacts, AcceptanceArtifactsRejection> {
+        let (recipe, arm) = strict_recipe(recipe_bytes)?;
+        let sidecar_observation = observation_value(
+            &recipe,
+            ObservationSpec {
+                wrapper_field: "sidecarLocalObservation",
+                outer_digest_field: "sidecarLocalObservationSha256",
+                expected_schema: "chaos.sidecar-local-observation/v2",
+                nested_digest_field: "sidecarLocalObservationSha256",
+                nested_digest_domain: SIDECAR_OBSERVATION_DIGEST_DOMAIN,
+                wrapper_code:
+                    AcceptanceArtifactsRejectionCode::SidecarObservationWrapperDigestMismatch,
+                nested_code: AcceptanceArtifactsRejectionCode::SidecarObservationDigestMismatch,
+                outer_code: AcceptanceArtifactsRejectionCode::SidecarObservationOuterDigestMismatch,
+            },
+        )?;
+        let runner_observation = observation_value(
+            &recipe,
+            ObservationSpec {
+                wrapper_field: "runnerConnectionObservation",
+                outer_digest_field: "runnerConnectionObservationSha256",
+                expected_schema: "chaos.runner-connection-observation/v2",
+                nested_digest_field: "runnerConnectionObservationSha256",
+                nested_digest_domain: RUNNER_OBSERVATION_DIGEST_DOMAIN,
+                wrapper_code:
+                    AcceptanceArtifactsRejectionCode::RunnerObservationWrapperDigestMismatch,
+                nested_code: AcceptanceArtifactsRejectionCode::RunnerObservationDigestMismatch,
+                outer_code: AcceptanceArtifactsRejectionCode::RunnerObservationOuterDigestMismatch,
+            },
+        )?;
+
+        let local_marker_digest = local_marker.active_marker_digest.as_str();
+        if recipe
+            .pointer("/campaign/activeMarkerDigest")
+            .and_then(Value::as_str)
+            != Some(local_marker_digest)
+            || sidecar_observation
+                .get("activeMarkerDigest")
+                .and_then(Value::as_str)
+                != Some(local_marker_digest)
+            || runner_observation
+                .get("activeMarkerDigest")
+                .and_then(Value::as_str)
+                != Some(local_marker_digest)
+        {
+            return Err(rejection(
+                AcceptanceArtifactsRejectionCode::ActiveMarkerDigestMismatch,
+                "campaign and both observations do not equal the independently read local marker digest",
+            ));
+        }
+
+        let connection_attempt_id = recipe.get("connectionAttemptId").and_then(Value::as_str);
+        if sidecar_observation
+            .get("connectionAttemptId")
+            .and_then(Value::as_str)
+            != connection_attempt_id
+            || runner_observation
+                .get("connectionAttemptId")
+                .and_then(Value::as_str)
+                != connection_attempt_id
+        {
+            return Err(rejection(
+                AcceptanceArtifactsRejectionCode::ObservationBindingMismatch,
+                "both observations must name the response connectionAttemptId",
+            ));
+        }
+
+        let challenge_sha256 = challenge_digest(&recipe)?;
+        if runner_observation
+            .get("challengeSha256")
+            .and_then(Value::as_str)
+            != Some(challenge_sha256.as_str())
+        {
+            return Err(rejection(
+                AcceptanceArtifactsRejectionCode::ObservationBindingMismatch,
+                "runner observation does not name the exact challenge digest",
+            ));
+        }
+        if recipe.get("observedPriorSessionHead") != Some(&replay.current_head) {
+            return Err(rejection(
+                AcceptanceArtifactsRejectionCode::ObservedPriorSessionHeadMismatch,
+                "observedPriorSessionHead does not equal the verified replay current head",
+            ));
+        }
+
+        let stable_binding = runner_stable_binding(&recipe)?;
+        let uniqueness_key =
+            expected_uniqueness_key(local_marker_digest, &stable_binding, &challenge_sha256)?;
+        if recipe.get("challengeUniquenessKey").and_then(Value::as_str)
+            != Some(uniqueness_key.as_str())
+        {
+            return Err(rejection(
+                AcceptanceArtifactsRejectionCode::ChallengeUniquenessKeyMismatch,
+                "challengeUniquenessKey is not recomputed from marker, stable Runner binding, and challenge",
+            ));
+        }
+
+        let first_accepted = replay.first_accepted_challenges.get(&uniqueness_key);
+        match arm {
+            RecipeArm::Acceptance => {
+                let epoch_id = expected_epoch_id(&recipe, &uniqueness_key, &challenge_sha256)?;
+                if recipe.get("bootstrapEpochId").and_then(Value::as_str) != Some(epoch_id.as_str())
+                {
+                    return Err(rejection(
+                        AcceptanceArtifactsRejectionCode::BootstrapEpochIdMismatch,
+                        "bootstrapEpochId is not recomputed from the exact replay head and challenge binding",
+                    ));
+                }
+                if first_accepted.is_some() {
+                    return Err(rejection(
+                        AcceptanceArtifactsRejectionCode::DuplicateAcceptanceForbidden,
+                        "a replayed first acceptance forbids another acceptance for the uniqueness key",
+                    ));
+                }
+            }
+            RecipeArm::Refusal => {
+                let first = first_accepted.ok_or_else(|| {
+                    rejection(
+                        AcceptanceArtifactsRejectionCode::RefusalWithoutDuplicate,
+                        "duplicate refusal has no first accepted carrier in verified replay",
+                    )
+                })?;
+                if recipe
+                    .get("duplicateOfBootstrapEpochId")
+                    .and_then(Value::as_str)
+                    != Some(first.bootstrap_epoch_id.as_str())
+                {
+                    return Err(rejection(
+                        AcceptanceArtifactsRejectionCode::DuplicateEpochCitationMismatch,
+                        "duplicate refusal does not cite the first accepted bootstrapEpochId",
+                    ));
+                }
+                if recipe.get("priorAccepted") != Some(&expected_prior_accepted(first)?) {
+                    return Err(rejection(
+                        AcceptanceArtifactsRejectionCode::PriorAcceptedCitationMismatch,
+                        "duplicate refusal does not cite the exact first accepted full carrier",
+                    ));
+                }
+            }
+        }
+
+        assert_recipe_schema(recipe_bytes, arm)?;
+        assert_recipe_digest(&recipe, arm)?;
+        let runner_key = authority_key(
+            &recipe,
+            "runnerAuthority",
+            LongLivedRecipeKind::Runner,
+            AcceptanceArtifactsRejectionCode::RunnerAuthorityKeyInvalid,
+        )?;
+        let host_key = authority_key(
+            &recipe,
+            "hostAuthority",
+            LongLivedRecipeKind::HostWitness,
+            AcceptanceArtifactsRejectionCode::HostAuthorityKeyInvalid,
+        )?;
+        verify_signature(
+            &recipe,
+            "runnerSignature",
+            "Runner",
+            &runner_key,
+            arm.runner_signature_domain(),
+            AcceptanceArtifactsRejectionCode::RunnerSignatureInvalid,
+        )?;
+        verify_signature(
+            &recipe,
+            "hostWitnessSignature",
+            "HostWitness",
+            &host_key,
+            arm.host_signature_domain(),
+            AcceptanceArtifactsRejectionCode::HostWitnessSignatureInvalid,
+        )?;
+
+        Ok(VerifiedAcceptanceArtifacts {
+            recipe_bytes: recipe_bytes.to_vec(),
+            recipe,
+            disposition: match arm {
+                RecipeArm::Acceptance => VerifiedAcceptanceDisposition::Accepted,
+                RecipeArm::Refusal => VerifiedAcceptanceDisposition::Refused,
+            },
+            challenge_uniqueness_key: uniqueness_key,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum BootstrapTrustRosterRejectionCode {
     GenesisMarkerMismatch,
@@ -27165,6 +27951,1508 @@ mod tests {
         assert_bootstrap_epoch_rejection(
             &bootstrap_epoch_prior_frames(),
             BootstrapEpochRejectionCode::TerminalManifestMissing,
+        );
+    }
+
+    struct AcceptanceArtifactsTestFixture {
+        recipe: Value,
+        runner_signing_key: SigningKey,
+        host_signing_key: SigningKey,
+        marker: VerifiedLocalActiveCampaignMarker,
+        replay: VerifiedRunnerLedgerReplay,
+        _ledger: RunnerLedgerTestFixture,
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum AcceptanceArtifactsTestVerdict {
+        Accepted,
+        Rejected(verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode),
+    }
+
+    fn acceptance_test_authority_key(role: &str, signing_key: &SigningKey) -> Value {
+        let mut spki = SPKI_PREFIX.to_vec();
+        spki.extend_from_slice(signing_key.verifying_key().as_bytes());
+        json!({
+            "role": role,
+            "keyId": format!("{}-acceptance-key", role.to_ascii_lowercase()),
+            "spkiDerBase64": BASE64.encode(&spki),
+            "spkiSha256": digest(&spki),
+            "algorithm": "Ed25519",
+        })
+    }
+
+    fn acceptance_test_signature_metadata(authority_key: &Value, role: &str) -> Value {
+        json!({
+            "keyId": authority_key["keyId"],
+            "role": role,
+            "spkiDerBase64": authority_key["spkiDerBase64"],
+            "spkiSha256": authority_key["spkiSha256"],
+            "algorithm": authority_key["algorithm"],
+            "signatureBase64": "",
+        })
+    }
+
+    fn acceptance_test_refresh_observation_digest(
+        observation: &mut Value,
+        digest_field: &str,
+        domain: &str,
+    ) {
+        let mut preimage = observation.as_object().expect("observation object").clone();
+        preimage.remove(digest_field);
+        observation[digest_field] = Value::String(
+            domain_digest(domain, &Value::Object(preimage)).expect("observation digest"),
+        );
+    }
+
+    fn acceptance_test_install_observation(
+        recipe: &mut Value,
+        wrapper_field: &str,
+        outer_digest_field: &str,
+        schema_id: &str,
+        digest_field: &str,
+        observation: &Value,
+    ) {
+        let bytes = canonical(observation);
+        recipe[wrapper_field] = json!({
+            "schemaVersion": "chaos.canonical-bytes/v2",
+            "schemaId": schema_id,
+            "encoding": "CanonicalJson",
+            "bytesBase64": BASE64.encode(&bytes),
+            "byteLength": bytes.len(),
+            "sha256": digest(&bytes),
+        });
+        recipe[outer_digest_field] = observation[digest_field].clone();
+    }
+
+    fn acceptance_test_observation(recipe: &Value, wrapper_field: &str) -> Value {
+        let encoded = recipe[wrapper_field]["bytesBase64"]
+            .as_str()
+            .expect("observation bytes");
+        serde_json::from_slice(&BASE64.decode(encoded).expect("observation base64"))
+            .expect("observation JSON")
+    }
+
+    fn acceptance_test_stable_binding(recipe: &Value) -> String {
+        let subject = &recipe["runnerAuthority"]["subject"];
+        domain_digest(
+            "cortexkit-chaos-bootstrap-runner-stable-subject-key-binding-digest/v2",
+            &json!({
+                "role": "Runner",
+                "machineIdSha256": subject["machineIdSha256"],
+                "bootId": subject["bootId"],
+                "nodeUid": subject["nodeUid"],
+                "hostIncarnation": subject["hostIncarnation"],
+                "subjectKey": recipe["runnerAuthority"]["subjectKey"],
+            }),
+        )
+        .expect("stable Runner binding")
+    }
+
+    fn acceptance_test_refresh_uniqueness(recipe: &mut Value) {
+        let challenge = BASE64
+            .decode(
+                recipe["challengeBase64"]
+                    .as_str()
+                    .expect("challenge base64"),
+            )
+            .expect("challenge");
+        recipe["challengeSha256"] = Value::String(digest(&challenge));
+        let stable_binding = acceptance_test_stable_binding(recipe);
+        recipe["challengeUniquenessKey"] = Value::String(
+            domain_digest(
+                "cortexkit-chaos-bootstrap-challenge-uniqueness-key/v2",
+                &json!({
+                    "activeMarkerDigest": recipe["campaign"]["activeMarkerDigest"],
+                    "runnerStableSubjectKeyBindingSha256": stable_binding,
+                    "challengeSha256": recipe["challengeSha256"],
+                }),
+            )
+            .expect("challenge uniqueness key"),
+        );
+    }
+
+    fn acceptance_test_refresh_epoch(recipe: &mut Value) {
+        recipe["bootstrapEpochId"] = Value::String(
+            domain_digest(
+                "cortexkit-chaos-bootstrap-epoch-id/v2",
+                &json!({
+                    "connectionAttemptId": recipe["connectionAttemptId"],
+                    "challengeUniquenessKey": recipe["challengeUniquenessKey"],
+                    "challengeSha256": recipe["challengeSha256"],
+                    "observedPriorSessionHead": recipe["observedPriorSessionHead"],
+                }),
+            )
+            .expect("bootstrap epoch id"),
+        );
+    }
+
+    fn acceptance_test_sign_only(
+        recipe: &mut Value,
+        runner_signing_key: &SigningKey,
+        host_signing_key: &SigningKey,
+    ) {
+        let acceptance =
+            recipe["schemaVersion"] == "chaos.bootstrap-challenge-acceptance-recipe/v2";
+        let runner_domain = if acceptance {
+            "cortexkit-chaos-bootstrap-challenge-acceptance-runner/v2"
+        } else {
+            "cortexkit-chaos-bootstrap-challenge-refusal-runner/v2"
+        };
+        let host_domain = if acceptance {
+            "cortexkit-chaos-bootstrap-challenge-acceptance-host-witness/v2"
+        } else {
+            "cortexkit-chaos-bootstrap-challenge-refusal-host-witness/v2"
+        };
+        let runner_key = recipe["runnerAuthority"]["subjectKey"].clone();
+        let host_key = recipe["hostAuthority"]["subjectKey"].clone();
+        recipe["runnerSignature"] = acceptance_test_signature_metadata(&runner_key, "Runner");
+        recipe["hostWitnessSignature"] =
+            acceptance_test_signature_metadata(&host_key, "HostWitness");
+        let mut fields = recipe.as_object().expect("recipe object").clone();
+        fields.remove("runnerSignature");
+        fields.remove("hostWitnessSignature");
+        let signature_value = Value::Object(fields);
+        let runner_preimage =
+            recipe_signature_preimage(runner_domain, &signature_value).expect("Runner preimage");
+        let host_preimage =
+            recipe_signature_preimage(host_domain, &signature_value).expect("host preimage");
+        recipe["runnerSignature"]["signatureBase64"] =
+            Value::String(BASE64.encode(runner_signing_key.sign(&runner_preimage).to_bytes()));
+        recipe["hostWitnessSignature"]["signatureBase64"] =
+            Value::String(BASE64.encode(host_signing_key.sign(&host_preimage).to_bytes()));
+    }
+
+    fn acceptance_test_refresh_recipe(
+        recipe: &mut Value,
+        runner_signing_key: &SigningKey,
+        host_signing_key: &SigningKey,
+    ) {
+        let (digest_field, digest_domain) =
+            if recipe["schemaVersion"] == "chaos.bootstrap-challenge-acceptance-recipe/v2" {
+                (
+                    "acceptanceRecipeSha256",
+                    "cortexkit-chaos-bootstrap-challenge-acceptance-recipe-digest/v2",
+                )
+            } else {
+                (
+                    "refusalRecipeSha256",
+                    "cortexkit-chaos-bootstrap-challenge-refusal-recipe-digest/v2",
+                )
+            };
+        let mut preimage = recipe.as_object().expect("recipe object").clone();
+        preimage.remove(digest_field);
+        preimage.remove("runnerSignature");
+        preimage.remove("hostWitnessSignature");
+        recipe[digest_field] = Value::String(
+            domain_digest(digest_domain, &Value::Object(preimage)).expect("recipe digest"),
+        );
+        acceptance_test_sign_only(recipe, runner_signing_key, host_signing_key);
+    }
+
+    fn acceptance_test_first_carrier(record: &Value) -> Value {
+        let bytes = canonical(record);
+        let carrier_sha256 = digest(&bytes);
+        json!({
+            "carrier": {
+                "schemaVersion": "chaos.canonical-bytes/v2",
+                "schemaId": "chaos.runner-durable-record/v2",
+                "encoding": "CanonicalJson",
+                "bytesBase64": BASE64.encode(&bytes),
+                "byteLength": bytes.len(),
+                "sha256": carrier_sha256,
+            },
+            "carrierSha256": carrier_sha256,
+            "receipt": record["receipt"],
+            "head": record["resultingHead"],
+        })
+    }
+
+    fn acceptance_test_ledger_with_first_recipe(
+        recipe: &mut Value,
+        runner_signing_key: &SigningKey,
+        host_signing_key: &SigningKey,
+    ) -> RunnerLedgerTestFixture {
+        let (root_guard, root, _) = prepared_store("acceptance-first-carrier");
+        let path = root.join(RunnerLedgerId::Session.as_str());
+        File::create(&path).expect("create acceptance ledger");
+        let file = File::open(&path).expect("open acceptance ledger for identity");
+        let identity = RunnerLedgerMetadata::from_file(&file)
+            .expect("acceptance ledger metadata")
+            .stable_identity();
+        let identity_digest = domain_digest(RUNNER_LEDGER_FILE_IDENTITY_DIGEST_DOMAIN, &identity)
+            .expect("acceptance ledger identity digest");
+        let previous_head = runner_ledger_genesis_head(RunnerLedgerId::Session, &identity_digest);
+        recipe["observedPriorSessionReceipt"] = Value::Null;
+        recipe["observedPriorSessionHead"] = previous_head.clone();
+        acceptance_test_refresh_epoch(recipe);
+        acceptance_test_refresh_recipe(recipe, runner_signing_key, host_signing_key);
+        let recipe_bytes = canonical(recipe);
+        let mut framed_bytes = recipe_bytes.clone();
+        framed_bytes.push(b'\n');
+        let end_offset = u64::try_from(framed_bytes.len()).expect("acceptance framed length");
+        let mut receipt = json!({
+            "schemaVersion": "chaos.runner-ledger-receipt/v2",
+            "ledgerId": RunnerLedgerId::Session.as_str(),
+            "fileIdentity": identity,
+            "fileObservationBefore": {
+                "stableIdentity": identity,
+                "size": "0",
+            },
+            "fileObservationAfter": {
+                "stableIdentity": identity,
+                "size": end_offset.to_string(),
+            },
+            "sequence": 1,
+            "startOffset": 0,
+            "endOffset": end_offset,
+            "framedLength": end_offset,
+            "previousHeadSha256": previous_head["headSha256"],
+            "payloadSha256": digest(&recipe_bytes),
+            "frameSha256": digest(&framed_bytes),
+            "headSha256": ZERO_SHA256,
+        });
+        let mut receipt_preimage = receipt.as_object().expect("acceptance receipt").clone();
+        receipt_preimage.remove("headSha256");
+        receipt["headSha256"] = Value::String(
+            domain_digest(
+                RUNNER_LEDGER_HEAD_DIGEST_DOMAIN,
+                &Value::Object(receipt_preimage),
+            )
+            .expect("acceptance receipt head"),
+        );
+        let resulting_head = json!({
+            "ledgerId": RunnerLedgerId::Session.as_str(),
+            "fileIdentitySha256": identity_digest,
+            "sequence": 1,
+            "endOffset": end_offset,
+            "headSha256": receipt["headSha256"],
+        });
+        let mut record = json!({
+            "schemaVersion": "chaos.runner-durable-record/v2",
+            "recordKind": "ChallengeAccepted",
+            "signedRecipe": runner_ledger_test_wrapper(
+                RunnerRecordKind::ChallengeAccepted.recipe_schema(),
+                &recipe_bytes,
+            ),
+            "receipt": receipt,
+            "resultingHead": resulting_head,
+            "recordSha256": ZERO_SHA256,
+        });
+        refresh_runner_ledger_test_record_digest(&mut record);
+        std::fs::write(&path, framed_bytes).expect("write acceptance ledger");
+        RunnerLedgerTestFixture {
+            _root: root_guard,
+            path,
+            ledger_id: RunnerLedgerId::Session,
+            records: vec![record],
+            observed_head: resulting_head,
+        }
+    }
+
+    fn acceptance_artifacts_test_acceptance_fixture(label: &str) -> AcceptanceArtifactsTestFixture {
+        let runner_signing_key = test_signing_key(0x81);
+        let host_signing_key = test_signing_key(0x82);
+        let marker_bytes = active_campaign_marker_test_bytes("acceptance-campaign");
+        let marker = active_campaign_marker_test_local(&marker_bytes);
+        let ledger = runner_ledger_test_fixture(label, RunnerLedgerId::Session, &[], false);
+        let replay = verify_runner_ledger(
+            &ledger.path,
+            ledger.ledger_id,
+            &ledger.records,
+            &ledger.observed_head,
+        )
+        .expect("verified genesis replay");
+        let mut recipe: Value = serde_json::from_str(include_str!(
+            "../../../fixtures/chaos-wire/bootstrap-v2-schema/bootstrap-challenge-acceptance-recipe.v2.valid.json"
+        ))
+        .expect("acceptance fixture");
+        recipe["campaign"]["campaignId"] = Value::String("acceptance-campaign".to_owned());
+        recipe["campaign"]["activeMarkerDigest"] =
+            Value::String(marker.active_marker_digest.clone());
+        recipe["runnerAuthority"]["subjectKey"] =
+            acceptance_test_authority_key("Runner", &runner_signing_key);
+        recipe["hostAuthority"]["subjectKey"] =
+            acceptance_test_authority_key("HostWitness", &host_signing_key);
+        recipe["connectionAttemptId"] = Value::String("21".repeat(32));
+        recipe["challengeBase64"] = Value::String(BASE64.encode([0x31; 32]));
+        recipe["observedPriorSessionReceipt"] = Value::Null;
+        recipe["observedPriorSessionHead"] = replay.current_head.clone();
+        recipe["acceptedAtBoottime"] = Value::String("10".to_owned());
+        recipe["expiresAtBoottime"] = Value::String("20".to_owned());
+
+        let mut sidecar_observation: Value = serde_json::from_str(include_str!(
+            "../../../fixtures/chaos-wire/bootstrap-v2-schema/sidecar-local-observation.v2.valid.json"
+        ))
+        .expect("sidecar observation fixture");
+        sidecar_observation["activeMarkerDigest"] =
+            Value::String(marker.active_marker_digest.clone());
+        sidecar_observation["connectionAttemptId"] = recipe["connectionAttemptId"].clone();
+        acceptance_test_refresh_observation_digest(
+            &mut sidecar_observation,
+            "sidecarLocalObservationSha256",
+            "cortexkit-chaos-aimock-sidecar-local-observation-digest/v2",
+        );
+        acceptance_test_install_observation(
+            &mut recipe,
+            "sidecarLocalObservation",
+            "sidecarLocalObservationSha256",
+            "chaos.sidecar-local-observation/v2",
+            "sidecarLocalObservationSha256",
+            &sidecar_observation,
+        );
+
+        let mut runner_observation: Value = serde_json::from_str(include_str!(
+            "../../../fixtures/chaos-wire/bootstrap-v2-schema/runner-connection-observation.v2.valid.json"
+        ))
+        .expect("Runner observation fixture");
+        runner_observation["activeMarkerDigest"] =
+            Value::String(marker.active_marker_digest.clone());
+        runner_observation["connectionAttemptId"] = recipe["connectionAttemptId"].clone();
+        runner_observation["challengeSha256"] = Value::String(digest(&[0x31; 32]));
+        acceptance_test_refresh_observation_digest(
+            &mut runner_observation,
+            "runnerConnectionObservationSha256",
+            "cortexkit-chaos-bootstrap-runner-connection-observation-digest/v2",
+        );
+        acceptance_test_install_observation(
+            &mut recipe,
+            "runnerConnectionObservation",
+            "runnerConnectionObservationSha256",
+            "chaos.runner-connection-observation/v2",
+            "runnerConnectionObservationSha256",
+            &runner_observation,
+        );
+        acceptance_test_refresh_uniqueness(&mut recipe);
+        acceptance_test_refresh_epoch(&mut recipe);
+        acceptance_test_refresh_recipe(&mut recipe, &runner_signing_key, &host_signing_key);
+        AcceptanceArtifactsTestFixture {
+            recipe,
+            runner_signing_key,
+            host_signing_key,
+            marker,
+            replay,
+            _ledger: ledger,
+        }
+    }
+
+    fn acceptance_artifacts_test_refusal_fixture() -> (AcceptanceArtifactsTestFixture, Value) {
+        let first = acceptance_artifacts_test_acceptance_fixture("acceptance-first-genesis");
+        let first_recipe = first.recipe.clone();
+        let uniqueness_key = first_recipe["challengeUniquenessKey"]
+            .as_str()
+            .expect("uniqueness key")
+            .to_owned();
+        let bootstrap_epoch_id = first_recipe["bootstrapEpochId"]
+            .as_str()
+            .expect("epoch id")
+            .to_owned();
+        assert_eq!(
+            first_recipe["challengeUniquenessKey"],
+            Value::String(uniqueness_key),
+        );
+        assert_eq!(
+            first_recipe["bootstrapEpochId"],
+            Value::String(bootstrap_epoch_id),
+        );
+        let mut first_recipe = first_recipe;
+        let ledger = acceptance_test_ledger_with_first_recipe(
+            &mut first_recipe,
+            &first.runner_signing_key,
+            &first.host_signing_key,
+        );
+        let replay = verify_runner_ledger(
+            &ledger.path,
+            ledger.ledger_id,
+            &ledger.records,
+            &ledger.observed_head,
+        )
+        .expect("verified replay with first acceptance");
+
+        let mut refusal = first_recipe.clone();
+        refusal["schemaVersion"] =
+            Value::String("chaos.bootstrap-challenge-refusal-recipe/v2".to_owned());
+        refusal["tag"] = Value::String("BootstrapChallengeRefusalRecipe".to_owned());
+        let object = refusal.as_object_mut().expect("refusal object");
+        object.remove("bootstrapEpochId");
+        object.remove("acceptedAtBoottime");
+        object.remove("expiresAtBoottime");
+        object.remove("acceptanceRecipeSha256");
+        object.insert(
+            "duplicateOfBootstrapEpochId".to_owned(),
+            Value::String(
+                first_recipe["bootstrapEpochId"]
+                    .as_str()
+                    .expect("first epoch")
+                    .to_owned(),
+            ),
+        );
+        object.insert(
+            "observedPriorSessionReceipt".to_owned(),
+            ledger.records[0]["receipt"].clone(),
+        );
+        object.insert(
+            "observedPriorSessionHead".to_owned(),
+            replay.current_head.clone(),
+        );
+        object.insert(
+            "refusalReason".to_owned(),
+            Value::String("DuplicateChallenge".to_owned()),
+        );
+        object.insert(
+            "priorAccepted".to_owned(),
+            acceptance_test_first_carrier(&ledger.records[0]),
+        );
+        object.insert(
+            "refusedAtBoottime".to_owned(),
+            Value::String("30".to_owned()),
+        );
+        object.insert(
+            "refusalRecipeSha256".to_owned(),
+            Value::String(ZERO_SHA256.to_owned()),
+        );
+        acceptance_test_refresh_recipe(
+            &mut refusal,
+            &first.runner_signing_key,
+            &first.host_signing_key,
+        );
+        (
+            AcceptanceArtifactsTestFixture {
+                recipe: refusal,
+                runner_signing_key: first.runner_signing_key,
+                host_signing_key: first.host_signing_key,
+                marker: first.marker,
+                replay,
+                _ledger: ledger,
+            },
+            first_recipe,
+        )
+    }
+
+    fn acceptance_artifacts_test_verdict(
+        fixture: &AcceptanceArtifactsTestFixture,
+    ) -> AcceptanceArtifactsTestVerdict {
+        match verified_acceptance_artifacts::verify_acceptance_artifacts(
+            &canonical(&fixture.recipe),
+            &fixture.replay,
+            &fixture.marker,
+        ) {
+            Ok(_) => AcceptanceArtifactsTestVerdict::Accepted,
+            Err(error) => AcceptanceArtifactsTestVerdict::Rejected(error.code),
+        }
+    }
+
+    fn assert_acceptance_artifacts_rejection(
+        fixture: &AcceptanceArtifactsTestFixture,
+        expected: verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode,
+    ) {
+        assert_eq!(
+            acceptance_artifacts_test_verdict(fixture),
+            AcceptanceArtifactsTestVerdict::Rejected(expected)
+        );
+    }
+
+    fn acceptance_test_reinstall_sidecar(
+        fixture: &mut AcceptanceArtifactsTestFixture,
+        observation: &Value,
+    ) {
+        acceptance_test_install_observation(
+            &mut fixture.recipe,
+            "sidecarLocalObservation",
+            "sidecarLocalObservationSha256",
+            "chaos.sidecar-local-observation/v2",
+            "sidecarLocalObservationSha256",
+            observation,
+        );
+    }
+
+    fn acceptance_test_reinstall_runner(
+        fixture: &mut AcceptanceArtifactsTestFixture,
+        observation: &Value,
+    ) {
+        acceptance_test_install_observation(
+            &mut fixture.recipe,
+            "runnerConnectionObservation",
+            "runnerConnectionObservationSha256",
+            "chaos.runner-connection-observation/v2",
+            "runnerConnectionObservationSha256",
+            observation,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_positive_acceptance_arm_verifies_real_dual_signatures() {
+        let fixture = acceptance_artifacts_test_acceptance_fixture("acceptance-positive");
+        assert_eq!(
+            acceptance_artifacts_test_verdict(&fixture),
+            AcceptanceArtifactsTestVerdict::Accepted
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_positive_refusal_arm_cites_exact_first_acceptance() {
+        let (fixture, first_recipe) = acceptance_artifacts_test_refusal_fixture();
+        assert_eq!(
+            fixture.recipe["duplicateOfBootstrapEpochId"], first_recipe["bootstrapEpochId"],
+            "duplicate refusal must cite the first accepted epoch, not merely refuse"
+        );
+        assert_eq!(
+            acceptance_artifacts_test_verdict(&fixture),
+            AcceptanceArtifactsTestVerdict::Accepted
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_positive_runner_process_is_excluded_from_stable_binding() {
+        let mut fixture =
+            acceptance_artifacts_test_acceptance_fixture("acceptance-process-exclusion");
+        fixture.recipe["runnerAuthority"]["subject"]["process"]["hostPid"] = json!(4242);
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_eq!(
+            acceptance_artifacts_test_verdict(&fixture),
+            AcceptanceArtifactsTestVerdict::Accepted
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_sidecar_wrapper_digest() {
+        let mut fixture =
+            acceptance_artifacts_test_acceptance_fixture("acceptance-sidecar-wrapper");
+        fixture.recipe["sidecarLocalObservation"]["sha256"] = Value::String("91".repeat(32));
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::SidecarObservationWrapperDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_observation_wrapper_field_set_arm() {
+        let mut fixture =
+            acceptance_artifacts_test_acceptance_fixture("acceptance-wrapper-field-set");
+        fixture.recipe["sidecarLocalObservation"]
+            .as_object_mut()
+            .expect("sidecar wrapper")
+            .insert("unexpected".to_owned(), Value::Bool(true));
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::SidecarObservationWrapperDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_observation_wrapper_schema_version_arm() {
+        let mut fixture =
+            acceptance_artifacts_test_acceptance_fixture("acceptance-wrapper-version");
+        fixture.recipe["sidecarLocalObservation"]["schemaVersion"] =
+            Value::String("chaos.canonical-bytes/v1".to_owned());
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::SidecarObservationWrapperDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_observation_wrapper_schema_id_arm() {
+        let mut fixture =
+            acceptance_artifacts_test_acceptance_fixture("acceptance-wrapper-schema-id");
+        fixture.recipe["sidecarLocalObservation"]["schemaId"] =
+            Value::String("chaos.runner-connection-observation/v2".to_owned());
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::SidecarObservationWrapperDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_observation_wrapper_encoding_arm() {
+        let mut fixture =
+            acceptance_artifacts_test_acceptance_fixture("acceptance-wrapper-encoding");
+        fixture.recipe["sidecarLocalObservation"]["encoding"] =
+            Value::String("OpaqueBinary".to_owned());
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::SidecarObservationWrapperDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_observation_wrapper_cap_arm() {
+        let mut fixture = acceptance_artifacts_test_acceptance_fixture("acceptance-wrapper-cap");
+        let mut observation =
+            acceptance_test_observation(&fixture.recipe, "sidecarLocalObservation");
+        observation["markerDescriptor"]["path"] =
+            Value::String(BASE64.encode(vec![0_u8; 13 * 1024]));
+        acceptance_test_refresh_observation_digest(
+            &mut observation,
+            "sidecarLocalObservationSha256",
+            "cortexkit-chaos-aimock-sidecar-local-observation-digest/v2",
+        );
+        acceptance_test_reinstall_sidecar(&mut fixture, &observation);
+        assert!(
+            fixture.recipe["sidecarLocalObservation"]["byteLength"]
+                .as_u64()
+                .expect("sidecar byte length")
+                > 16 * 1024
+        );
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::SidecarObservationWrapperDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_observation_wrapper_byte_length_arm() {
+        let mut fixture =
+            acceptance_artifacts_test_acceptance_fixture("acceptance-wrapper-byte-length");
+        let length = fixture.recipe["sidecarLocalObservation"]["byteLength"]
+            .as_u64()
+            .expect("sidecar byte length");
+        fixture.recipe["sidecarLocalObservation"]["byteLength"] = json!(length + 1);
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::SidecarObservationWrapperDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_sidecar_nested_digest() {
+        let mut fixture = acceptance_artifacts_test_acceptance_fixture("acceptance-sidecar-nested");
+        let mut observation =
+            acceptance_test_observation(&fixture.recipe, "sidecarLocalObservation");
+        observation["sidecarLocalObservationSha256"] = Value::String("92".repeat(32));
+        acceptance_test_reinstall_sidecar(&mut fixture, &observation);
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::SidecarObservationDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_sidecar_outer_digest() {
+        let mut fixture = acceptance_artifacts_test_acceptance_fixture("acceptance-sidecar-outer");
+        fixture.recipe["sidecarLocalObservationSha256"] = Value::String("93".repeat(32));
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::SidecarObservationOuterDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_runner_wrapper_digest() {
+        let mut fixture = acceptance_artifacts_test_acceptance_fixture("acceptance-runner-wrapper");
+        fixture.recipe["runnerConnectionObservation"]["sha256"] = Value::String("94".repeat(32));
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::RunnerObservationWrapperDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_runner_nested_digest() {
+        let mut fixture = acceptance_artifacts_test_acceptance_fixture("acceptance-runner-nested");
+        let mut observation =
+            acceptance_test_observation(&fixture.recipe, "runnerConnectionObservation");
+        observation["runnerConnectionObservationSha256"] = Value::String("95".repeat(32));
+        acceptance_test_reinstall_runner(&mut fixture, &observation);
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::RunnerObservationDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_runner_outer_digest() {
+        let mut fixture = acceptance_artifacts_test_acceptance_fixture("acceptance-runner-outer");
+        fixture.recipe["runnerConnectionObservationSha256"] = Value::String("96".repeat(32));
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::RunnerObservationOuterDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_local_active_marker_mismatch() {
+        let mut fixture =
+            acceptance_artifacts_test_acceptance_fixture("acceptance-marker-mismatch");
+        fixture.recipe["campaign"]["activeMarkerDigest"] = Value::String("97".repeat(32));
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::ActiveMarkerDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_sidecar_active_marker_mismatch() {
+        let mut fixture =
+            acceptance_artifacts_test_acceptance_fixture("acceptance-sidecar-marker-mismatch");
+        let mut observation =
+            acceptance_test_observation(&fixture.recipe, "sidecarLocalObservation");
+        observation["activeMarkerDigest"] = Value::String("a4".repeat(32));
+        acceptance_test_refresh_observation_digest(
+            &mut observation,
+            "sidecarLocalObservationSha256",
+            "cortexkit-chaos-aimock-sidecar-local-observation-digest/v2",
+        );
+        acceptance_test_reinstall_sidecar(&mut fixture, &observation);
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::ActiveMarkerDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_runner_active_marker_mismatch() {
+        let mut fixture =
+            acceptance_artifacts_test_acceptance_fixture("acceptance-runner-marker-mismatch");
+        let mut observation =
+            acceptance_test_observation(&fixture.recipe, "runnerConnectionObservation");
+        observation["activeMarkerDigest"] = Value::String("a5".repeat(32));
+        acceptance_test_refresh_observation_digest(
+            &mut observation,
+            "runnerConnectionObservationSha256",
+            "cortexkit-chaos-bootstrap-runner-connection-observation-digest/v2",
+        );
+        acceptance_test_reinstall_runner(&mut fixture, &observation);
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::ActiveMarkerDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_observation_binding_mismatch() {
+        let mut fixture =
+            acceptance_artifacts_test_acceptance_fixture("acceptance-observation-binding");
+        let mut observation =
+            acceptance_test_observation(&fixture.recipe, "sidecarLocalObservation");
+        observation["connectionAttemptId"] = Value::String("98".repeat(32));
+        acceptance_test_refresh_observation_digest(
+            &mut observation,
+            "sidecarLocalObservationSha256",
+            "cortexkit-chaos-aimock-sidecar-local-observation-digest/v2",
+        );
+        acceptance_test_reinstall_sidecar(&mut fixture, &observation);
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::ObservationBindingMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_runner_observation_binding_mismatch() {
+        let mut fixture =
+            acceptance_artifacts_test_acceptance_fixture("acceptance-runner-observation-binding");
+        let mut observation =
+            acceptance_test_observation(&fixture.recipe, "runnerConnectionObservation");
+        observation["connectionAttemptId"] = Value::String("a6".repeat(32));
+        acceptance_test_refresh_observation_digest(
+            &mut observation,
+            "runnerConnectionObservationSha256",
+            "cortexkit-chaos-bootstrap-runner-connection-observation-digest/v2",
+        );
+        acceptance_test_reinstall_runner(&mut fixture, &observation);
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::ObservationBindingMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_challenge_digest() {
+        let mut fixture =
+            acceptance_artifacts_test_acceptance_fixture("acceptance-challenge-digest");
+        fixture.recipe["challengeSha256"] = Value::String("99".repeat(32));
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::ChallengeDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_challenge_length_arm() {
+        let mut fixture =
+            acceptance_artifacts_test_acceptance_fixture("acceptance-challenge-length");
+        let challenge = [0x31_u8; 31];
+        let challenge_sha256 = digest(&challenge);
+        fixture.recipe["challengeBase64"] = Value::String(BASE64.encode(challenge));
+        fixture.recipe["challengeSha256"] = Value::String(challenge_sha256.clone());
+        let mut observation =
+            acceptance_test_observation(&fixture.recipe, "runnerConnectionObservation");
+        observation["challengeSha256"] = Value::String(challenge_sha256);
+        acceptance_test_refresh_observation_digest(
+            &mut observation,
+            "runnerConnectionObservationSha256",
+            "cortexkit-chaos-bootstrap-runner-connection-observation-digest/v2",
+        );
+        acceptance_test_reinstall_runner(&mut fixture, &observation);
+        acceptance_test_refresh_uniqueness(&mut fixture.recipe);
+        acceptance_test_refresh_epoch(&mut fixture.recipe);
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::ChallengeDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_observed_replay_head() {
+        let mut fixture = acceptance_artifacts_test_acceptance_fixture("acceptance-replay-head");
+        fixture.recipe["observedPriorSessionHead"]["headSha256"] = Value::String("9a".repeat(32));
+        acceptance_test_refresh_epoch(&mut fixture.recipe);
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::ObservedPriorSessionHeadMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_stable_subject_change_without_new_key() {
+        let mut fixture = acceptance_artifacts_test_acceptance_fixture("acceptance-stable-binding");
+        fixture.recipe["runnerAuthority"]["subject"]["bootId"] =
+            Value::String("different-boot".to_owned());
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::ChallengeUniquenessKeyMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_challenge_uniqueness_key() {
+        let mut fixture = acceptance_artifacts_test_acceptance_fixture("acceptance-uniqueness-key");
+        fixture.recipe["challengeUniquenessKey"] = Value::String("9b".repeat(32));
+        acceptance_test_refresh_epoch(&mut fixture.recipe);
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::ChallengeUniquenessKeyMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_bootstrap_epoch_id() {
+        let mut fixture = acceptance_artifacts_test_acceptance_fixture("acceptance-epoch-id");
+        fixture.recipe["bootstrapEpochId"] = Value::String("9c".repeat(32));
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::BootstrapEpochIdMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_acceptance_recipe_digest() {
+        let mut fixture = acceptance_artifacts_test_acceptance_fixture("acceptance-recipe-digest");
+        fixture.recipe["acceptanceRecipeSha256"] = Value::String("9d".repeat(32));
+        acceptance_test_sign_only(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::AcceptanceRecipeDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_refusal_recipe_digest() {
+        let (mut fixture, _) = acceptance_artifacts_test_refusal_fixture();
+        fixture.recipe["refusalRecipeSha256"] = Value::String("9e".repeat(32));
+        acceptance_test_sign_only(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::RefusalRecipeDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_signature_key_join_arm() {
+        let mut fixture =
+            acceptance_artifacts_test_acceptance_fixture("acceptance-signature-key-join");
+        fixture.recipe["runnerSignature"]["keyId"] = Value::String("wrong-runner-key".to_owned());
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::RunnerSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_invalid_runner_signature() {
+        let mut fixture =
+            acceptance_artifacts_test_acceptance_fixture("acceptance-runner-signature");
+        fixture.recipe["runnerSignature"]["signatureBase64"] =
+            Value::String(BASE64.encode([0x9f; 64]));
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::RunnerSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_invalid_host_signature() {
+        let mut fixture = acceptance_artifacts_test_acceptance_fixture("acceptance-host-signature");
+        fixture.recipe["hostWitnessSignature"]["signatureBase64"] =
+            Value::String(BASE64.encode([0xa0; 64]));
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::HostWitnessSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_forbids_duplicate_acceptance() {
+        let (mut fixture, mut first_recipe) = acceptance_artifacts_test_refusal_fixture();
+        first_recipe["observedPriorSessionReceipt"] = fixture._ledger.records[0]["receipt"].clone();
+        first_recipe["observedPriorSessionHead"] = fixture.replay.current_head.clone();
+        acceptance_test_refresh_epoch(&mut first_recipe);
+        acceptance_test_refresh_recipe(
+            &mut first_recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        fixture.recipe = first_recipe;
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::DuplicateAcceptanceForbidden,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_refuses_without_duplicate() {
+        let acceptance = acceptance_artifacts_test_acceptance_fixture("refusal-without-duplicate");
+        let mut refusal = acceptance.recipe.clone();
+        refusal["schemaVersion"] =
+            Value::String("chaos.bootstrap-challenge-refusal-recipe/v2".to_owned());
+        refusal["tag"] = Value::String("BootstrapChallengeRefusalRecipe".to_owned());
+        let object = refusal.as_object_mut().expect("refusal object");
+        object.remove("bootstrapEpochId");
+        object.remove("acceptedAtBoottime");
+        object.remove("expiresAtBoottime");
+        object.remove("acceptanceRecipeSha256");
+        object.insert(
+            "duplicateOfBootstrapEpochId".to_owned(),
+            Value::String("a1".repeat(32)),
+        );
+        object.insert(
+            "refusalReason".to_owned(),
+            Value::String("DuplicateChallenge".to_owned()),
+        );
+        object.insert("priorAccepted".to_owned(), json!({}));
+        object.insert(
+            "refusedAtBoottime".to_owned(),
+            Value::String("30".to_owned()),
+        );
+        object.insert(
+            "refusalRecipeSha256".to_owned(),
+            Value::String(ZERO_SHA256.to_owned()),
+        );
+        acceptance_test_refresh_recipe(
+            &mut refusal,
+            &acceptance.runner_signing_key,
+            &acceptance.host_signing_key,
+        );
+        let fixture = AcceptanceArtifactsTestFixture {
+            recipe: refusal,
+            runner_signing_key: acceptance.runner_signing_key,
+            host_signing_key: acceptance.host_signing_key,
+            marker: acceptance.marker,
+            replay: acceptance.replay,
+            _ledger: acceptance._ledger,
+        };
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::RefusalWithoutDuplicate,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_wrong_first_epoch_citation() {
+        let (mut fixture, _) = acceptance_artifacts_test_refusal_fixture();
+        fixture.recipe["duplicateOfBootstrapEpochId"] = Value::String("a2".repeat(32));
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::DuplicateEpochCitationMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_rejects_wrong_first_carrier_citation() {
+        let (mut fixture, _) = acceptance_artifacts_test_refusal_fixture();
+        fixture.recipe["priorAccepted"]["carrierSha256"] = Value::String("a3".repeat(32));
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::PriorAcceptedCitationMismatch,
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_falsification_matrix_reports_both_directions_as_a_table() {
+        const MATRIX: [(&str, &str, &str); 15] = [
+            (
+                "sidecar wrapper sha256",
+                "acceptance_artifacts_falsification_rejects_sidecar_wrapper_digest",
+                "acceptance_artifacts_positive_acceptance_arm_verifies_real_dual_signatures",
+            ),
+            (
+                "sidecar trailing digest",
+                "acceptance_artifacts_falsification_rejects_sidecar_nested_digest",
+                "acceptance_artifacts_positive_acceptance_arm_verifies_real_dual_signatures",
+            ),
+            (
+                "sidecar outer digest",
+                "acceptance_artifacts_falsification_rejects_sidecar_outer_digest",
+                "acceptance_artifacts_positive_acceptance_arm_verifies_real_dual_signatures",
+            ),
+            (
+                "runner wrapper sha256",
+                "acceptance_artifacts_falsification_rejects_runner_wrapper_digest",
+                "acceptance_artifacts_positive_acceptance_arm_verifies_real_dual_signatures",
+            ),
+            (
+                "runner trailing digest",
+                "acceptance_artifacts_falsification_rejects_runner_nested_digest",
+                "acceptance_artifacts_positive_acceptance_arm_verifies_real_dual_signatures",
+            ),
+            (
+                "runner outer digest",
+                "acceptance_artifacts_falsification_rejects_runner_outer_digest",
+                "acceptance_artifacts_positive_acceptance_arm_verifies_real_dual_signatures",
+            ),
+            (
+                "campaign activeMarkerDigest",
+                "acceptance_artifacts_falsification_rejects_local_active_marker_mismatch",
+                "acceptance_artifacts_positive_acceptance_arm_verifies_real_dual_signatures",
+            ),
+            (
+                "sidecar observation activeMarkerDigest",
+                "acceptance_artifacts_falsification_rejects_sidecar_active_marker_mismatch",
+                "acceptance_artifacts_positive_acceptance_arm_verifies_real_dual_signatures",
+            ),
+            (
+                "runner observation activeMarkerDigest",
+                "acceptance_artifacts_falsification_rejects_runner_active_marker_mismatch",
+                "acceptance_artifacts_positive_acceptance_arm_verifies_real_dual_signatures",
+            ),
+            (
+                "challengeSha256",
+                "acceptance_artifacts_falsification_rejects_challenge_digest",
+                "acceptance_artifacts_positive_acceptance_arm_verifies_real_dual_signatures",
+            ),
+            (
+                "runner stable binding (derived only)",
+                "acceptance_artifacts_falsification_rejects_stable_subject_change_without_new_key",
+                "acceptance_artifacts_positive_runner_process_is_excluded_from_stable_binding",
+            ),
+            (
+                "challengeUniquenessKey",
+                "acceptance_artifacts_falsification_rejects_challenge_uniqueness_key",
+                "acceptance_artifacts_positive_acceptance_arm_verifies_real_dual_signatures",
+            ),
+            (
+                "bootstrapEpochId",
+                "acceptance_artifacts_falsification_rejects_bootstrap_epoch_id",
+                "acceptance_artifacts_positive_acceptance_arm_verifies_real_dual_signatures",
+            ),
+            (
+                "acceptanceRecipeSha256",
+                "acceptance_artifacts_falsification_rejects_acceptance_recipe_digest",
+                "acceptance_artifacts_positive_acceptance_arm_verifies_real_dual_signatures",
+            ),
+            (
+                "refusalRecipeSha256",
+                "acceptance_artifacts_falsification_rejects_refusal_recipe_digest",
+                "acceptance_artifacts_positive_refusal_arm_cites_exact_first_acceptance",
+            ),
+        ];
+        let source = include_str!("aimock_v3_authority.rs");
+        println!(
+            "| Recomputed field | Wrong supplied value rejects | Correct supplied value survives |"
+        );
+        println!("| --- | --- | --- |");
+        for (field, rejects, survives) in MATRIX {
+            assert!(source.contains(&format!("fn {rejects}()")));
+            assert!(source.contains(&format!("fn {survives}()")));
+            println!("| {field} | {rejects} | {survives} |");
+        }
+    }
+
+    #[test]
+    fn acceptance_artifacts_multi_arm_audit_reports_six_conditions_and_eighteen_arms() {
+        const CONDITIONS: [(&str, usize, usize, usize); 6] = [
+            ("observation wrapper metadata", 4, 4, 0),
+            ("observation wrapper bytes", 4, 3, 1),
+            ("challenge bytes", 3, 2, 1),
+            ("signature metadata", 2, 1, 1),
+            ("active marker cross-check", 3, 3, 0),
+            ("observation connection binding", 2, 2, 0),
+        ];
+        const OBSERVED_ARMS: [(&str, &str); 15] = [
+            (
+                "wrapper field set",
+                "acceptance_artifacts_falsification_rejects_observation_wrapper_field_set_arm",
+            ),
+            (
+                "wrapper schema version",
+                "acceptance_artifacts_falsification_rejects_observation_wrapper_schema_version_arm",
+            ),
+            (
+                "wrapper schema id",
+                "acceptance_artifacts_falsification_rejects_observation_wrapper_schema_id_arm",
+            ),
+            (
+                "wrapper encoding",
+                "acceptance_artifacts_falsification_rejects_observation_wrapper_encoding_arm",
+            ),
+            (
+                "wrapper cap",
+                "acceptance_artifacts_falsification_rejects_observation_wrapper_cap_arm",
+            ),
+            (
+                "wrapper byte length",
+                "acceptance_artifacts_falsification_rejects_observation_wrapper_byte_length_arm",
+            ),
+            (
+                "wrapper digest",
+                "acceptance_artifacts_falsification_rejects_sidecar_wrapper_digest",
+            ),
+            (
+                "challenge length",
+                "acceptance_artifacts_falsification_rejects_challenge_length_arm",
+            ),
+            (
+                "challenge digest",
+                "acceptance_artifacts_falsification_rejects_challenge_digest",
+            ),
+            (
+                "signature key join",
+                "acceptance_artifacts_falsification_rejects_signature_key_join_arm",
+            ),
+            (
+                "campaign marker",
+                "acceptance_artifacts_falsification_rejects_local_active_marker_mismatch",
+            ),
+            (
+                "sidecar marker",
+                "acceptance_artifacts_falsification_rejects_sidecar_active_marker_mismatch",
+            ),
+            (
+                "runner marker",
+                "acceptance_artifacts_falsification_rejects_runner_active_marker_mismatch",
+            ),
+            (
+                "sidecar attempt",
+                "acceptance_artifacts_falsification_rejects_observation_binding_mismatch",
+            ),
+            (
+                "runner attempt",
+                "acceptance_artifacts_falsification_rejects_runner_observation_binding_mismatch",
+            ),
+        ];
+        let source = include_str!("aimock_v3_authority.rs");
+        assert_eq!(
+            CONDITIONS
+                .iter()
+                .map(|condition| condition.1)
+                .sum::<usize>(),
+            18
+        );
+        assert_eq!(
+            CONDITIONS
+                .iter()
+                .map(|condition| condition.2)
+                .sum::<usize>(),
+            15
+        );
+        assert_eq!(
+            CONDITIONS
+                .iter()
+                .map(|condition| condition.3)
+                .sum::<usize>(),
+            3
+        );
+        println!("| Multi-arm condition | Total arms | Observed | Dominated |");
+        println!("| --- | ---: | ---: | ---: |");
+        for (condition, total, observed, dominated) in CONDITIONS {
+            println!("| {condition} | {total} | {observed} | {dominated} |");
+        }
+        for (arm, vector) in OBSERVED_ARMS {
+            assert!(
+                source.contains(&format!("fn {vector}()")),
+                "reachable multi-arm branch {arm} has no isolated vector"
+            );
+        }
+        assert!(source.contains("re-encode comparison is a dominated defensive invariant"));
+        assert!(source.contains("re-encode arm is dominated by decoding"));
+        assert!(source.contains("role arm is dominated by schema validation"));
+    }
+
+    #[test]
+    fn acceptance_artifacts_rejection_emitter_audit_reports_twenty_four_production_emitters() {
+        use verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode as Code;
+        const ALL_CODES: [Code; 24] = [
+            Code::InvalidCanonicalRecipe,
+            Code::RecipeSchemaViolation,
+            Code::SidecarObservationWrapperDigestMismatch,
+            Code::SidecarObservationDigestMismatch,
+            Code::SidecarObservationOuterDigestMismatch,
+            Code::RunnerObservationWrapperDigestMismatch,
+            Code::RunnerObservationDigestMismatch,
+            Code::RunnerObservationOuterDigestMismatch,
+            Code::ActiveMarkerDigestMismatch,
+            Code::ObservationBindingMismatch,
+            Code::ChallengeDigestMismatch,
+            Code::ObservedPriorSessionHeadMismatch,
+            Code::ChallengeUniquenessKeyMismatch,
+            Code::BootstrapEpochIdMismatch,
+            Code::AcceptanceRecipeDigestMismatch,
+            Code::RefusalRecipeDigestMismatch,
+            Code::RunnerAuthorityKeyInvalid,
+            Code::HostAuthorityKeyInvalid,
+            Code::RunnerSignatureInvalid,
+            Code::HostWitnessSignatureInvalid,
+            Code::DuplicateAcceptanceForbidden,
+            Code::RefusalWithoutDuplicate,
+            Code::DuplicateEpochCitationMismatch,
+            Code::PriorAcceptedCitationMismatch,
+        ];
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("test module follows production acceptance verifier")
+            .0;
+        let declaration = production_source
+            .split_once("pub(super) enum AcceptanceArtifactsRejectionCode {")
+            .and_then(|(_, remainder)| remainder.split_once("}\n\n    #[derive(Debug)]"))
+            .expect("acceptance rejection declaration has a stable boundary")
+            .0;
+        let declared = declaration
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches(','))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(declared.len(), 24, "declared rejection-code count drifted");
+        for code in ALL_CODES {
+            let code_name = format!("{code:?}");
+            assert!(
+                declared.contains(code_name.as_str()),
+                "emitter audit omits {code:?}"
+            );
+            let emitter = format!("AcceptanceArtifactsRejectionCode::{code:?}");
+            assert!(
+                production_source.contains(&emitter),
+                "declared acceptance rejection {code:?} has no production emitter"
+            );
+        }
+    }
+
+    #[test]
+    fn acceptance_artifacts_zero_caller_tripwire_enforces_sole_production_constructor() {
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("test module follows production acceptance verifier")
+            .0;
+        assert_eq!(
+            production_source
+                .matches("verify_acceptance_artifacts(")
+                .count(),
+            1,
+            "VerifiedAcceptanceArtifacts must have zero production callers outside its verifier module"
+        );
+        assert_eq!(
+            production_source
+                .matches("struct VerifiedAcceptanceArtifacts {")
+                .count(),
+            1,
+            "VerifiedAcceptanceArtifacts declaration must remain unique"
+        );
+        assert_eq!(
+            production_source
+                .matches("Ok(VerifiedAcceptanceArtifacts {")
+                .count(),
+            1,
+            "VerifiedAcceptanceArtifacts must have exactly one production constructor inside its verifier module"
+        );
+        assert_eq!(
+            production_source
+                .matches("VerifiedAcceptanceArtifacts {")
+                .count(),
+            2,
+            "VerifiedAcceptanceArtifacts must not gain a struct-literal constructor outside its verifier"
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_private_submodule_literal_fails_inside_authority_module() {
+        let source = r#"
+mod authority {
+    mod verifier {
+        pub(super) struct VerifiedAcceptanceArtifacts { recipe: () }
+        pub(super) fn verify() -> VerifiedAcceptanceArtifacts {
+            VerifiedAcceptanceArtifacts { recipe: () }
+        }
+    }
+    mod in_module_resolver {
+        use super::verifier::VerifiedAcceptanceArtifacts;
+        fn forge() -> VerifiedAcceptanceArtifacts {
+            VerifiedAcceptanceArtifacts { recipe: () }
+        }
+    }
+}
+"#;
+        let (_guard, root, _) = prepared_store("acceptance-private-compile-probe");
+        let source_path = root.join("acceptance_private_probe.rs");
+        let output_path = root.join("acceptance_private_probe.rlib");
+        std::fs::write(&source_path, source).expect("write compile probe");
+        let output =
+            std::process::Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+                .arg("--crate-type=lib")
+                .arg("--edition=2024")
+                .arg("--out-dir")
+                .arg(&root)
+                .arg("-o")
+                .arg(&output_path)
+                .arg(&source_path)
+                .output()
+                .expect("run rustc compile probe");
+        assert!(
+            !output.status.success(),
+            "in-module forgery unexpectedly compiled"
+        );
+        let stderr = String::from_utf8(output.stderr).expect("rustc stderr");
+        let expected =
+            "error[E0451]: field `recipe` of struct `VerifiedAcceptanceArtifacts` is private";
+        assert!(
+            stderr.contains(expected),
+            "expected exact private-field rustc error {expected:?}, got:\n{stderr}"
         );
     }
 }
