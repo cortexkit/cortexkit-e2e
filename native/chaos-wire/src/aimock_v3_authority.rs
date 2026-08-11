@@ -89,6 +89,12 @@ const LONG_LIVED_HOST_WITNESS_PROVISIONER_DOMAIN: &str =
     "cortexkit-chaos-host-promotion-long-lived-host-witness-enrollment-provisioner/v2";
 const LONG_LIVED_MACHINE_PROVISIONER_DOMAIN: &str =
     "cortexkit-chaos-host-promotion-long-lived-machine-enrollment-provisioner/v2";
+const HOST_PROMOTION_AUTHORITY_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-host-promotion-authority-digest/v2";
+const HOST_PROMOTION_AUTHORITY_RUNNER_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-host-promotion-authority-runner/v2";
+const HOST_PROMOTION_AUTHORITY_HOST_WITNESS_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-host-promotion-authority-host-witness/v2";
 const PROVISIONER_KEY_DIGEST_DOMAIN: &str =
     "cortexkit-chaos-host-promotion-provisioner-key-digest/v2";
 const PROVISIONING_ANCHOR_DIGEST_DOMAIN: &str =
@@ -3137,6 +3143,347 @@ fn verify_host_promotion_enrollment_ledgers(
         )?;
     }
     Ok(VerifiedHostPromotionLedgerChains { enrollment })
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum HostPromotionAuthorityRejectionCode {
+    RunnerSignatureMissing,
+    HostWitnessSignatureMissing,
+    RunnerKeyNotEnrolled,
+    HostWitnessKeyNotEnrolled,
+    SignatureRoleSubstitution,
+    AdmissionAuthorityRoleMismatch,
+    AdmissionAuthorityKeyRoleMismatch,
+    AdmissionAuthorityKeyProofRoleMismatch,
+    ProvisioningAnchorDomainDigestMismatch,
+    ValidityWindowInverted,
+    ValidityNotYetValid,
+    ValidityExpired,
+    AuthorityDigestMismatch,
+    RunnerSignatureInvalid,
+    HostWitnessSignatureInvalid,
+}
+
+#[derive(Debug)]
+struct HostPromotionAuthorityRejection {
+    code: HostPromotionAuthorityRejectionCode,
+    detail: String,
+}
+
+fn host_promotion_authority_rejection(
+    code: HostPromotionAuthorityRejectionCode,
+    detail: impl Into<String>,
+) -> HostPromotionAuthorityRejection {
+    HostPromotionAuthorityRejection {
+        code,
+        detail: detail.into(),
+    }
+}
+
+struct VerifiedHostPromotionAuthoritySignatures {
+    ledger_chains: VerifiedHostPromotionLedgerChains,
+    authority_digest: String,
+}
+
+#[derive(Debug)]
+enum HostPromotionAuthorityVerificationRejection {
+    ProvisioningAnchor(ProvisioningAnchorRejection),
+    EnrollmentLedger(HostPromotionLedgerRejection),
+    Authority(HostPromotionAuthorityRejection),
+    TrustedClock(WireError),
+}
+
+fn assert_host_promotion_authority_roles_and_signatures(
+    authority: &Value,
+) -> Result<(), HostPromotionAuthorityRejection> {
+    let Some(authority) = authority.as_object() else {
+        return Ok(());
+    };
+    if !authority.contains_key("runnerSignature") {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::RunnerSignatureMissing,
+            "HostPromotionAuthority has no Runner signature",
+        ));
+    }
+    if !authority.contains_key("hostWitnessSignature") {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::HostWitnessSignatureMissing,
+            "HostPromotionAuthority has no HostWitness signature",
+        ));
+    }
+    if authority
+        .get("runnerSignature")
+        .and_then(|signature| signature.get("role"))
+        .and_then(Value::as_str)
+        != Some("Runner")
+        || authority
+            .get("hostWitnessSignature")
+            .and_then(|signature| signature.get("role"))
+            .and_then(Value::as_str)
+            != Some("HostWitness")
+    {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::SignatureRoleSubstitution,
+            "Runner and HostWitness authority signature roles are not interchangeable",
+        ));
+    }
+    if authority
+        .get("admissionAuthority")
+        .and_then(|subject| subject.get("role"))
+        .and_then(Value::as_str)
+        != Some("AdmissionAuthority")
+    {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::AdmissionAuthorityRoleMismatch,
+            "admissionAuthority role is not AdmissionAuthority",
+        ));
+    }
+    if authority
+        .get("admissionAuthorityKey")
+        .and_then(|key| key.get("role"))
+        .and_then(Value::as_str)
+        != Some("AdmissionAuthority")
+    {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::AdmissionAuthorityKeyRoleMismatch,
+            "admissionAuthorityKey role is not AdmissionAuthority",
+        ));
+    }
+    if authority
+        .get("admissionAuthorityKeyProof")
+        .and_then(|signature| signature.get("role"))
+        .and_then(Value::as_str)
+        != Some("AdmissionAuthority")
+    {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::AdmissionAuthorityKeyProofRoleMismatch,
+            "admissionAuthorityKeyProof role is not AdmissionAuthority",
+        ));
+    }
+    Ok(())
+}
+
+fn assert_host_promotion_authority_anchor_digest(
+    authority: &Value,
+    local_anchor: &VerifiedLocalProvisioningAnchor,
+) -> Result<(), HostPromotionAuthorityRejection> {
+    if authority
+        .get("provisioningAnchorSha256")
+        .and_then(Value::as_str)
+        != Some(local_anchor.anchor_digest.as_str())
+    {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::ProvisioningAnchorDomainDigestMismatch,
+            "provisioningAnchorSha256 is not the decoded local anchor's domain digest",
+        ));
+    }
+    Ok(())
+}
+
+fn host_promotion_authority_digest_preimage(
+    authority: &Value,
+) -> Result<Value, HostPromotionAuthorityRejection> {
+    let mut fields = authority.as_object().cloned().ok_or_else(|| {
+        host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::AuthorityDigestMismatch,
+            "HostPromotionAuthority digest preimage is not an object",
+        )
+    })?;
+    fields.remove("hostPromotionAuthoritySha256");
+    fields.remove("runnerSignature");
+    fields.remove("hostWitnessSignature");
+    Ok(Value::Object(fields))
+}
+
+fn host_promotion_authority_signature_preimage(
+    authority: &Value,
+    domain: &str,
+    code: HostPromotionAuthorityRejectionCode,
+) -> Result<Vec<u8>, HostPromotionAuthorityRejection> {
+    let mut fields = authority.as_object().cloned().ok_or_else(|| {
+        host_promotion_authority_rejection(code, "authority signature preimage is not an object")
+    })?;
+    fields.remove("runnerSignature");
+    fields.remove("hostWitnessSignature");
+    let bytes = canonical(&Value::Object(fields));
+    let length = u32::try_from(bytes.len()).map_err(|_| {
+        host_promotion_authority_rejection(code, "authority signature preimage exceeds u32")
+    })?;
+    let mut preimage = domain.as_bytes().to_vec();
+    preimage.push(0);
+    preimage.extend_from_slice(&length.to_be_bytes());
+    preimage.extend_from_slice(&bytes);
+    Ok(preimage)
+}
+
+fn authority_signature_joins_enrolled_key(
+    signature: &Value,
+    key: &VerifiedEnrollmentSubjectKey,
+) -> bool {
+    signature.get("keyId").and_then(Value::as_str) == Some(key.key_id.as_str())
+        && signature.get("spkiDerBase64").and_then(Value::as_str)
+            == Some(key.spki_der_base64.as_str())
+        && signature.get("spkiSha256").and_then(Value::as_str) == Some(key.spki_sha256.as_str())
+        && signature.get("algorithm").and_then(Value::as_str) == Some(key.algorithm.as_str())
+}
+
+fn verify_runner_host_promotion_authority_signature(
+    authority: &Value,
+    key: &VerifiedEnrollmentSubjectKey,
+) -> Result<(), HostPromotionAuthorityRejection> {
+    let signature = &authority["runnerSignature"];
+    if !authority_signature_joins_enrolled_key(signature, key) {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::RunnerKeyNotEnrolled,
+            "Runner authority signature key was not derived from the verified Runner recipe",
+        ));
+    }
+    let preimage = host_promotion_authority_signature_preimage(
+        authority,
+        HOST_PROMOTION_AUTHORITY_RUNNER_SIGNATURE_DOMAIN,
+        HostPromotionAuthorityRejectionCode::RunnerSignatureInvalid,
+    )?;
+    verify_subject_signature_crypto(signature, key, &preimage).map_err(|error| {
+        host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::RunnerSignatureInvalid,
+            format!(
+                "Runner authority signature does not verify: {}",
+                error.detail
+            ),
+        )
+    })
+}
+
+fn verify_host_witness_host_promotion_authority_signature(
+    authority: &Value,
+    key: &VerifiedEnrollmentSubjectKey,
+) -> Result<(), HostPromotionAuthorityRejection> {
+    let signature = &authority["hostWitnessSignature"];
+    if !authority_signature_joins_enrolled_key(signature, key) {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::HostWitnessKeyNotEnrolled,
+            "HostWitness authority signature key was not derived from the verified HostWitness recipe",
+        ));
+    }
+    let preimage = host_promotion_authority_signature_preimage(
+        authority,
+        HOST_PROMOTION_AUTHORITY_HOST_WITNESS_SIGNATURE_DOMAIN,
+        HostPromotionAuthorityRejectionCode::HostWitnessSignatureInvalid,
+    )?;
+    verify_subject_signature_crypto(signature, key, &preimage).map_err(|error| {
+        host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::HostWitnessSignatureInvalid,
+            format!(
+                "HostWitness authority signature does not verify: {}",
+                error.detail
+            ),
+        )
+    })
+}
+
+fn verify_host_promotion_authority_signatures(
+    ledger_chains: VerifiedHostPromotionLedgerChains,
+    authority: &Value,
+    now_boottime: u64,
+) -> Result<VerifiedHostPromotionAuthoritySignatures, HostPromotionAuthorityRejection> {
+    let validity = &authority["validity"];
+    let not_before = validity
+        .get("notBeforeBoottime")
+        .and_then(Value::as_str)
+        .and_then(|value| canonical_decimal(value, "notBeforeBoottime").ok())
+        .ok_or_else(|| {
+            host_promotion_authority_rejection(
+                HostPromotionAuthorityRejectionCode::ValidityWindowInverted,
+                "authority validity not-before is not canonical boottime",
+            )
+        })?;
+    let expires_at = validity
+        .get("expiresAtBoottime")
+        .and_then(Value::as_str)
+        .and_then(|value| canonical_decimal(value, "expiresAtBoottime").ok())
+        .ok_or_else(|| {
+            host_promotion_authority_rejection(
+                HostPromotionAuthorityRejectionCode::ValidityWindowInverted,
+                "authority validity expiry is not canonical boottime",
+            )
+        })?;
+    if not_before >= expires_at {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::ValidityWindowInverted,
+            "authority validity window is not strictly increasing",
+        ));
+    }
+    if now_boottime < not_before {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::ValidityNotYetValid,
+            "authority validity window has not started",
+        ));
+    }
+    if now_boottime >= expires_at {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::ValidityExpired,
+            "authority validity window has expired",
+        ));
+    }
+
+    let digest_preimage = host_promotion_authority_digest_preimage(authority)?;
+    let expected_digest = domain_digest(HOST_PROMOTION_AUTHORITY_DIGEST_DOMAIN, &digest_preimage)
+        .map_err(|error| {
+        host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::AuthorityDigestMismatch,
+            error.0,
+        )
+    })?;
+    if authority
+        .get("hostPromotionAuthoritySha256")
+        .and_then(Value::as_str)
+        != Some(expected_digest.as_str())
+    {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::AuthorityDigestMismatch,
+            "hostPromotionAuthoritySha256 does not cover the exact authority fields before the digest",
+        ));
+    }
+
+    verify_runner_host_promotion_authority_signature(
+        authority,
+        &ledger_chains.enrollment.runner_key,
+    )?;
+    verify_host_witness_host_promotion_authority_signature(
+        authority,
+        &ledger_chains.enrollment.host_witness_key,
+    )?;
+    Ok(VerifiedHostPromotionAuthoritySignatures {
+        ledger_chains,
+        authority_digest: expected_digest,
+    })
+}
+
+fn verify_host_promotion_authority(
+    local_anchor: VerifiedLocalProvisioningAnchor,
+    authority_bytes: &[u8],
+    replays: &[HostPromotionLedgerReplay; 3],
+    clock: &dyn TrustedMonotonicClock,
+) -> Result<VerifiedHostPromotionAuthoritySignatures, HostPromotionAuthorityVerificationRejection> {
+    let authority = strict_canonical_provisioning_json(
+        authority_bytes,
+        MAX_HOST_PROMOTION_AUTHORITY_BYTES,
+        ProvisioningAnchorRejectionCode::AuthoritySchemaViolation,
+    )
+    .map_err(HostPromotionAuthorityVerificationRejection::ProvisioningAnchor)?;
+    assert_host_promotion_authority_roles_and_signatures(&authority)
+        .map_err(HostPromotionAuthorityVerificationRejection::Authority)?;
+    assert_host_promotion_authority_anchor_digest(&authority, &local_anchor)
+        .map_err(HostPromotionAuthorityVerificationRejection::Authority)?;
+    let root = verify_provisioning_anchor_convergence(local_anchor, authority_bytes)
+        .map_err(HostPromotionAuthorityVerificationRejection::ProvisioningAnchor)?;
+    let ledger_chains = verify_host_promotion_enrollment_ledgers(root, replays)
+        .map_err(HostPromotionAuthorityVerificationRejection::EnrollmentLedger)?;
+    let now_boottime = clock
+        .now_boottime()
+        .map_err(HostPromotionAuthorityVerificationRejection::TrustedClock)?;
+    verify_host_promotion_authority_signatures(ledger_chains, &authority, now_boottime)
+        .map_err(HostPromotionAuthorityVerificationRejection::Authority)
 }
 
 struct RunnerCarrierRefV2 {
@@ -19141,6 +19488,8 @@ mod tests {
         anchor_seed: u8,
         authority: Value,
         replays: [HostPromotionLedgerReplay; 3],
+        runner_key: EnrollmentRecipeTestSubjectKey,
+        host_witness_key: EnrollmentRecipeTestSubjectKey,
     }
 
     fn host_promotion_ledger_test_recipe(
@@ -19345,7 +19694,20 @@ mod tests {
 
     impl HostPromotionLedgerTestFixture {
         fn new(record_count: usize) -> Self {
-            let recipe_fixture = EnrollmentRecipeTestFixture::ed25519();
+            Self::new_with_subject_keys(
+                record_count,
+                EnrollmentRecipeTestSubjectKey::ed25519(72),
+                EnrollmentRecipeTestSubjectKey::ed25519(73),
+            )
+        }
+
+        fn new_with_subject_keys(
+            record_count: usize,
+            runner_key: EnrollmentRecipeTestSubjectKey,
+            host_witness_key: EnrollmentRecipeTestSubjectKey,
+        ) -> Self {
+            let recipe_fixture =
+                EnrollmentRecipeTestFixture::new(runner_key.clone(), host_witness_key.clone());
             let anchor_seed = recipe_fixture.anchor_seed;
             let anchor = provisioning_anchor_test_value(anchor_seed);
             let mut chain_values = Vec::with_capacity(3);
@@ -19405,6 +19767,10 @@ mod tests {
                 &current_records[0],
                 &roots[0],
             );
+            authority["validity"] = json!({
+                "notBeforeBoottime": "10",
+                "expiresAtBoottime": "20",
+            });
             let replays = [
                 HostPromotionLedgerReplay {
                     kind: LongLivedRecipeKind::Machine,
@@ -19426,6 +19792,8 @@ mod tests {
                 anchor_seed,
                 authority,
                 replays,
+                runner_key,
+                host_witness_key,
             }
         }
 
@@ -20064,6 +20432,561 @@ mod tests {
             assert!(
                 production_source.contains(&emitter),
                 "declared ledger rejection {code:?} has no production emitter",
+            );
+        }
+    }
+
+    struct HostPromotionAuthorityTestClock {
+        now_boottime: u64,
+    }
+
+    impl TrustedMonotonicClock for HostPromotionAuthorityTestClock {
+        fn boot_id(&self) -> Result<String, WireError> {
+            Ok("boot-71".to_owned())
+        }
+
+        fn now_boottime(&self) -> Result<u64, WireError> {
+            Ok(self.now_boottime)
+        }
+    }
+
+    #[derive(Clone)]
+    struct HostPromotionAuthorityTestFixture {
+        ledger: HostPromotionLedgerTestFixture,
+        now_boottime: u64,
+    }
+
+    impl HostPromotionAuthorityTestFixture {
+        fn new() -> Self {
+            Self::new_with_subject_keys(
+                EnrollmentRecipeTestSubjectKey::ed25519(72),
+                EnrollmentRecipeTestSubjectKey::ed25519(73),
+            )
+        }
+
+        fn new_with_subject_keys(
+            runner_key: EnrollmentRecipeTestSubjectKey,
+            host_witness_key: EnrollmentRecipeTestSubjectKey,
+        ) -> Self {
+            let mut fixture = Self {
+                ledger: HostPromotionLedgerTestFixture::new_with_subject_keys(
+                    1,
+                    runner_key,
+                    host_witness_key,
+                ),
+                now_boottime: 15,
+            };
+            fixture.resign();
+            fixture
+        }
+
+        fn resign(&mut self) {
+            let digest_preimage = host_promotion_authority_digest_preimage(&self.ledger.authority)
+                .expect("test authority digest preimage");
+            self.ledger.authority["hostPromotionAuthoritySha256"] = Value::String(
+                domain_digest(HOST_PROMOTION_AUTHORITY_DIGEST_DOMAIN, &digest_preimage)
+                    .expect("test authority digest"),
+            );
+            self.sign_current_digest();
+        }
+
+        fn sign_current_digest(&mut self) {
+            let runner_preimage = host_promotion_authority_signature_preimage(
+                &self.ledger.authority,
+                HOST_PROMOTION_AUTHORITY_RUNNER_SIGNATURE_DOMAIN,
+                HostPromotionAuthorityRejectionCode::RunnerSignatureInvalid,
+            )
+            .expect("Runner authority signature preimage");
+            let host_witness_preimage = host_promotion_authority_signature_preimage(
+                &self.ledger.authority,
+                HOST_PROMOTION_AUTHORITY_HOST_WITNESS_SIGNATURE_DOMAIN,
+                HostPromotionAuthorityRejectionCode::HostWitnessSignatureInvalid,
+            )
+            .expect("HostWitness authority signature preimage");
+            let runner_signature =
+                self.ledger
+                    .runner_key
+                    .signature_value("Runner", &runner_preimage, 0);
+            let host_witness_signature = self.ledger.host_witness_key.signature_value(
+                "HostWitness",
+                &host_witness_preimage,
+                0,
+            );
+            self.ledger.authority["runnerSignature"] = runner_signature;
+            self.ledger.authority["hostWitnessSignature"] = host_witness_signature;
+        }
+
+        fn verify(
+            &self,
+        ) -> Result<
+            VerifiedHostPromotionAuthoritySignatures,
+            HostPromotionAuthorityVerificationRejection,
+        > {
+            verify_host_promotion_authority(
+                provisioning_anchor_test_local(self.ledger.anchor_seed),
+                &canonical(&self.ledger.authority),
+                &self.ledger.replays,
+                &HostPromotionAuthorityTestClock {
+                    now_boottime: self.now_boottime,
+                },
+            )
+        }
+
+        fn verdict(&self) -> HostPromotionAuthorityTestVerdict {
+            match self.verify() {
+                Ok(_) => HostPromotionAuthorityTestVerdict::Accepted,
+                Err(HostPromotionAuthorityVerificationRejection::Authority(error)) => {
+                    HostPromotionAuthorityTestVerdict::AuthorityRejected(error.code)
+                }
+                Err(HostPromotionAuthorityVerificationRejection::ProvisioningAnchor(error)) => {
+                    HostPromotionAuthorityTestVerdict::ProvisioningRejected(error.code)
+                }
+                Err(HostPromotionAuthorityVerificationRejection::EnrollmentLedger(error)) => {
+                    HostPromotionAuthorityTestVerdict::LedgerRejected(error.code)
+                }
+                Err(HostPromotionAuthorityVerificationRejection::TrustedClock(_)) => {
+                    HostPromotionAuthorityTestVerdict::ClockRejected
+                }
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum HostPromotionAuthorityTestVerdict {
+        Accepted,
+        AuthorityRejected(HostPromotionAuthorityRejectionCode),
+        ProvisioningRejected(ProvisioningAnchorRejectionCode),
+        LedgerRejected(HostPromotionLedgerRejectionCode),
+        ClockRejected,
+    }
+
+    fn assert_host_promotion_authority_rejection(
+        fixture: &HostPromotionAuthorityTestFixture,
+        expected: HostPromotionAuthorityRejectionCode,
+    ) {
+        assert_eq!(
+            fixture.verdict(),
+            HostPromotionAuthorityTestVerdict::AuthorityRejected(expected)
+        );
+    }
+
+    fn parsed_test_subject_key(
+        key: &EnrollmentRecipeTestSubjectKey,
+        kind: LongLivedRecipeKind,
+    ) -> VerifiedEnrollmentSubjectKey {
+        parse_subject_key(&json!({ "subjectKey": key.key_value(kind.kind()) }), kind)
+            .expect("test subject key parses")
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_matrix_positive_control_accepts_real_derived_ed25519_signatures()
+     {
+        let fixture = HostPromotionAuthorityTestFixture::new();
+        let verified = fixture.verify().expect("authority must verify");
+        assert_eq!(
+            verified.authority_digest,
+            fixture.ledger.authority["hostPromotionAuthoritySha256"]
+        );
+        assert_eq!(
+            verified.ledger_chains.enrollment.runner_key.spki_sha256,
+            fixture.ledger.authority["runnerSignature"]["spkiSha256"]
+        );
+        assert_eq!(
+            verified
+                .ledger_chains
+                .enrollment
+                .host_witness_key
+                .spki_sha256,
+            fixture.ledger.authority["hostWitnessSignature"]["spkiSha256"]
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_positive_vectors_accept_derived_p256_and_rsa_signatures() {
+        assert_eq!(
+            HostPromotionAuthorityTestFixture::new_with_subject_keys(
+                EnrollmentRecipeTestSubjectKey::p256(74),
+                EnrollmentRecipeTestSubjectKey::rsa(),
+            )
+            .verdict(),
+            HostPromotionAuthorityTestVerdict::Accepted
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_missing_runner_signature() {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        fixture
+            .ledger
+            .authority
+            .as_object_mut()
+            .expect("authority")
+            .remove("runnerSignature");
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::RunnerSignatureMissing,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_missing_host_witness_signature() {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        fixture
+            .ledger
+            .authority
+            .as_object_mut()
+            .expect("authority")
+            .remove("hostWitnessSignature");
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::HostWitnessSignatureMissing,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_perfect_runner_signature_from_unenrolled_key()
+    {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        let unenrolled = EnrollmentRecipeTestSubjectKey::ed25519(91);
+        let preimage = host_promotion_authority_signature_preimage(
+            &fixture.ledger.authority,
+            HOST_PROMOTION_AUTHORITY_RUNNER_SIGNATURE_DOMAIN,
+            HostPromotionAuthorityRejectionCode::RunnerSignatureInvalid,
+        )
+        .expect("Runner authority preimage");
+        fixture.ledger.authority["runnerSignature"] =
+            unenrolled.signature_value("Runner", &preimage, 0);
+        verify_subject_signature_crypto(
+            &fixture.ledger.authority["runnerSignature"],
+            &parsed_test_subject_key(&unenrolled, LongLivedRecipeKind::Runner),
+            &preimage,
+        )
+        .expect("the unenrolled Runner signature is cryptographically perfect");
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::RunnerKeyNotEnrolled,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_perfect_host_witness_signature_from_unenrolled_key()
+     {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        let unenrolled = EnrollmentRecipeTestSubjectKey::ed25519(92);
+        let preimage = host_promotion_authority_signature_preimage(
+            &fixture.ledger.authority,
+            HOST_PROMOTION_AUTHORITY_HOST_WITNESS_SIGNATURE_DOMAIN,
+            HostPromotionAuthorityRejectionCode::HostWitnessSignatureInvalid,
+        )
+        .expect("HostWitness authority preimage");
+        fixture.ledger.authority["hostWitnessSignature"] =
+            unenrolled.signature_value("HostWitness", &preimage, 0);
+        verify_subject_signature_crypto(
+            &fixture.ledger.authority["hostWitnessSignature"],
+            &parsed_test_subject_key(&unenrolled, LongLivedRecipeKind::HostWitness),
+            &preimage,
+        )
+        .expect("the unenrolled HostWitness signature is cryptographically perfect");
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::HostWitnessKeyNotEnrolled,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_caller_keyring_even_with_a_perfect_signature()
+    {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        let carried_key = EnrollmentRecipeTestSubjectKey::ed25519(93);
+        let preimage = host_promotion_authority_signature_preimage(
+            &fixture.ledger.authority,
+            HOST_PROMOTION_AUTHORITY_RUNNER_SIGNATURE_DOMAIN,
+            HostPromotionAuthorityRejectionCode::RunnerSignatureInvalid,
+        )
+        .expect("Runner authority preimage");
+        fixture.ledger.authority["runnerSignature"] =
+            carried_key.signature_value("Runner", &preimage, 0);
+        fixture.ledger.authority["callerKeyring"] = json!({
+            "Runner": carried_key.key_value("Runner"),
+        });
+        assert_eq!(
+            fixture.verdict(),
+            HostPromotionAuthorityTestVerdict::ProvisioningRejected(
+                ProvisioningAnchorRejectionCode::CallerKeyringForbidden
+            )
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_authority_carried_signing_key_field() {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        let carried_key = EnrollmentRecipeTestSubjectKey::ed25519(94);
+        let preimage = host_promotion_authority_signature_preimage(
+            &fixture.ledger.authority,
+            HOST_PROMOTION_AUTHORITY_RUNNER_SIGNATURE_DOMAIN,
+            HostPromotionAuthorityRejectionCode::RunnerSignatureInvalid,
+        )
+        .expect("Runner authority preimage");
+        fixture.ledger.authority["runnerSignature"] =
+            carried_key.signature_value("Runner", &preimage, 0);
+        fixture.ledger.authority["authoritySigningKey"] = carried_key.key_value("Runner");
+        assert_eq!(
+            fixture.verdict(),
+            HostPromotionAuthorityTestVerdict::ProvisioningRejected(
+                ProvisioningAnchorRejectionCode::AuthoritySchemaViolation
+            )
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_runner_host_witness_role_substitution() {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        let runner = fixture.ledger.authority["runnerSignature"].clone();
+        fixture.ledger.authority["runnerSignature"] =
+            fixture.ledger.authority["hostWitnessSignature"].clone();
+        fixture.ledger.authority["hostWitnessSignature"] = runner;
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::SignatureRoleSubstitution,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_admission_authority_role_substitution() {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        fixture.ledger.authority["admissionAuthority"]["role"] = Value::String("Runner".to_owned());
+        fixture.resign();
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::AdmissionAuthorityRoleMismatch,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_admission_authority_key_role_substitution() {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        fixture.ledger.authority["admissionAuthorityKey"]["role"] =
+            Value::String("Runner".to_owned());
+        fixture.resign();
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::AdmissionAuthorityKeyRoleMismatch,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_admission_authority_key_proof_role_substitution()
+     {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        fixture.ledger.authority["admissionAuthorityKeyProof"]["role"] =
+            Value::String("Runner".to_owned());
+        fixture.resign();
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::AdmissionAuthorityKeyProofRoleMismatch,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_plain_hash_anchor_digest_alias() {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        let plain_hash = fixture.ledger.authority["provisioningAnchor"]["sha256"].clone();
+        fixture.ledger.authority["provisioningAnchorSha256"] = plain_hash;
+        fixture.resign();
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::ProvisioningAnchorDomainDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_reuses_anchor_byte_identity_check() {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        let alternate_anchor = provisioning_anchor_test_bytes(95);
+        fixture.ledger.authority["provisioningAnchor"] = json!({
+            "schemaVersion": "chaos.canonical-bytes/v2",
+            "schemaId": "chaos.host-promotion-provisioning-anchor/v2",
+            "encoding": "CanonicalJson",
+            "bytesBase64": BASE64.encode(&alternate_anchor),
+            "byteLength": alternate_anchor.len(),
+            "sha256": digest(&alternate_anchor),
+        });
+        fixture.resign();
+        assert_eq!(
+            fixture.verdict(),
+            HostPromotionAuthorityTestVerdict::ProvisioningRejected(
+                ProvisioningAnchorRejectionCode::AuthorityAnchorBytesMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_inverted_validity_window() {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        fixture.ledger.authority["validity"] = json!({
+            "notBeforeBoottime": "20",
+            "expiresAtBoottime": "20",
+        });
+        fixture.resign();
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::ValidityWindowInverted,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_not_yet_valid_window() {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        fixture.ledger.authority["validity"] = json!({
+            "notBeforeBoottime": "16",
+            "expiresAtBoottime": "20",
+        });
+        fixture.resign();
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::ValidityNotYetValid,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_expired_window_at_equality() {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        fixture.ledger.authority["validity"] = json!({
+            "notBeforeBoottime": "10",
+            "expiresAtBoottime": "15",
+        });
+        fixture.resign();
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::ValidityExpired,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_digest_over_wrong_field_set() {
+        let fixture = HostPromotionAuthorityTestFixture::new();
+        let complete = host_promotion_authority_digest_preimage(&fixture.ledger.authority)
+            .expect("complete authority digest preimage");
+        let mut omitted = complete.clone();
+        omitted
+            .as_object_mut()
+            .expect("authority digest object")
+            .remove("campaignPromotionIntent");
+        let mut added = complete.clone();
+        added["undeclaredAuthorityField"] = Value::Bool(true);
+        let mut substituted = complete;
+        substituted["campaignPromotionIntentSha256"] = Value::String("e".repeat(64));
+        for wrong_preimage in [omitted, added, substituted] {
+            let mut mutated = fixture.clone();
+            mutated.ledger.authority["hostPromotionAuthoritySha256"] = Value::String(
+                domain_digest(HOST_PROMOTION_AUTHORITY_DIGEST_DOMAIN, &wrong_preimage)
+                    .expect("wrong-field-set digest"),
+            );
+            mutated.sign_current_digest();
+            assert_host_promotion_authority_rejection(
+                &mutated,
+                HostPromotionAuthorityRejectionCode::AuthorityDigestMismatch,
+            );
+        }
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_runner_signature_over_different_digest() {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        let mut different_authority = fixture.ledger.authority.clone();
+        different_authority["hostPromotionAuthoritySha256"] = Value::String("f".repeat(64));
+        let different_preimage = host_promotion_authority_signature_preimage(
+            &different_authority,
+            HOST_PROMOTION_AUTHORITY_RUNNER_SIGNATURE_DOMAIN,
+            HostPromotionAuthorityRejectionCode::RunnerSignatureInvalid,
+        )
+        .expect("different Runner authority preimage");
+        fixture.ledger.authority["runnerSignature"] =
+            fixture
+                .ledger
+                .runner_key
+                .signature_value("Runner", &different_preimage, 0);
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::RunnerSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_invalid_host_witness_signature() {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        fixture.ledger.authority["hostWitnessSignature"]["signatureBase64"] =
+            Value::String(BASE64.encode([0_u8; 64]));
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::HostWitnessSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_wrong_schema_or_tag() {
+        for field_name in ["schemaVersion", "tag"] {
+            let mut fixture = HostPromotionAuthorityTestFixture::new();
+            fixture.ledger.authority[field_name] = Value::String("wrong".to_owned());
+            fixture.resign();
+            assert_eq!(
+                fixture.verdict(),
+                HostPromotionAuthorityTestVerdict::ProvisioningRejected(
+                    ProvisioningAnchorRejectionCode::AuthoritySchemaViolation
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn host_promotion_authority_rejection_code_emitter_audit_reports_fifteen_emitters() {
+        const ALL_CODES: [HostPromotionAuthorityRejectionCode; 15] = [
+            HostPromotionAuthorityRejectionCode::RunnerSignatureMissing,
+            HostPromotionAuthorityRejectionCode::HostWitnessSignatureMissing,
+            HostPromotionAuthorityRejectionCode::RunnerKeyNotEnrolled,
+            HostPromotionAuthorityRejectionCode::HostWitnessKeyNotEnrolled,
+            HostPromotionAuthorityRejectionCode::SignatureRoleSubstitution,
+            HostPromotionAuthorityRejectionCode::AdmissionAuthorityRoleMismatch,
+            HostPromotionAuthorityRejectionCode::AdmissionAuthorityKeyRoleMismatch,
+            HostPromotionAuthorityRejectionCode::AdmissionAuthorityKeyProofRoleMismatch,
+            HostPromotionAuthorityRejectionCode::ProvisioningAnchorDomainDigestMismatch,
+            HostPromotionAuthorityRejectionCode::ValidityWindowInverted,
+            HostPromotionAuthorityRejectionCode::ValidityNotYetValid,
+            HostPromotionAuthorityRejectionCode::ValidityExpired,
+            HostPromotionAuthorityRejectionCode::AuthorityDigestMismatch,
+            HostPromotionAuthorityRejectionCode::RunnerSignatureInvalid,
+            HostPromotionAuthorityRejectionCode::HostWitnessSignatureInvalid,
+        ];
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("struct RunnerCarrierRefV2 {")
+            .expect("authority verifier precedes the existing runner carrier")
+            .0;
+        let declaration = production_source
+            .split_once("enum HostPromotionAuthorityRejectionCode {")
+            .and_then(|(_, remainder)| remainder.split_once("}\n\n#[derive(Debug)]"))
+            .expect("authority rejection declaration has a stable boundary")
+            .0;
+        let declared = declaration
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches(','))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            declared.len(),
+            15,
+            "declared authority rejection-code count drifted"
+        );
+        for code in ALL_CODES {
+            let code_name = format!("{code:?}");
+            assert!(
+                declared.contains(code_name.as_str()),
+                "emitter audit omits {code:?}"
+            );
+            let emitter = format!("HostPromotionAuthorityRejectionCode::{code:?}");
+            assert!(
+                production_source.contains(&emitter),
+                "declared authority rejection {code:?} has no production emitter",
             );
         }
     }
