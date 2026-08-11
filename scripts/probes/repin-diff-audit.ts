@@ -20,6 +20,12 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
+// Imported, never reimplemented. A local RFC 8785 canonicaliser would agree with the shipped one
+// only until either drifts, and a derived-but-wrong-function hash is the stale list's failure
+// with better provenance: same wrong answer, more convincing. Two derivations agreeing today is
+// not evidence they agree in general — they are only independent in the hands, not in the rule.
+import { canonicalJson } from "../aimock-bootstrap-v2-schema-catalog.js";
+
 const PINNED_SOURCES = [
   "docs/chaos-aimock-bootstrap-v2-regate.md",
   "docs/chaos-aimock-bootstrap-v2-normative/normative-index.v1.json",
@@ -30,18 +36,6 @@ const PINNED_SOURCES = [
 const sha256 = (bytes: Uint8Array | string): string =>
   createHash("sha256").update(bytes).digest("hex");
 
-// RFC 8785 JCS: keys sorted by UTF-16 code unit, no insignificant whitespace.
-const canonicalJson = (value: unknown): string => {
-  if (value === null || typeof value === "number" || typeof value === "boolean") {
-    return JSON.stringify(value);
-  }
-  if (typeof value === "string") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  return `{${Object.entries(value as Record<string, unknown>)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`)
-    .join(",")}}`;
-};
 
 const atHead = (path: string): Uint8Array | null => {
   try {
