@@ -399,17 +399,17 @@
     {
       "path": "native/chaos-wire/aimock-bootstrap-v2-schema-catalog.json",
       "class": "native-catalog",
-      "sha256": "f852ee06c07743ce0afd6d7fbafc759bc9a99159a45dc3e3335368a6b6a9a1e1"
+      "sha256": "8b1d3a8e3bfefc6c40ad54875b71325a164e83e44e8711452b254d74eebe4374"
     },
     {
       "path": "native/chaos-wire/src/aimock_bootstrap_v2_registry.generated.rs",
       "class": "registry",
-      "sha256": "11f2c5e84f201288d56b4757f10f9b34cd7b490ec2c6d7296b3f8faf8c0e1524"
+      "sha256": "2b6f1170846eee009bc3c8f0b4bd654b7649a5e1ee530cf1a26a840cc69ee6fd"
     },
     {
       "path": "src/chaos/aimock-bootstrap-v2-schema-registry.generated.ts",
       "class": "registry",
-      "sha256": "15acb07fa47393a66e89f3d15cd8858d95b2333247e8ab46a863d5d856bbe8f7"
+      "sha256": "72232ec5f0e10e64c91a8b15211069afff2f38e82e85fb7e609313908dd2e8ae"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/admission-authority-receipt.v2.schema.json",
@@ -841,7 +841,7 @@
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/normative-index.v1.json",
-      "sha256": "4ddf1562054b22503cf4b0b3aa41b68c76c43766ba66465b732efbb383f2cb7e"
+      "sha256": "dafcb1afa34e9fffe621d9c0585c2d1fb5b4ee4664f59b022ea3911413a4f9a9"
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json",
@@ -849,7 +849,7 @@
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json",
-      "sha256": "c0ea478ee9d2edc40199edb680d3aac02ec65c518b9f113bb5d93ff0572d32b1"
+      "sha256": "cbd15ad01f279b19a7059ac037734235472569bd4d98157eb5ec765d6c8c6568"
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json",
@@ -857,7 +857,7 @@
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-regate.md",
-      "sha256": "4bfd555d2dce6b809ef35fa311b54aac31b0b55a8977fb231c368b8d329d9de2"
+      "sha256": "70d2f3d1ae5b64401354f2404607e8acc6f8c8b32300ed4b5e226d94cd83ea3d"
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md",
@@ -877,11 +877,11 @@
     },
     {
       "path": "scripts/generate-chaos-aimock-bootstrap-v2-schemas.ts",
-      "sha256": "a612e4f405aef659f083fec3f6cb6102d3736b38ea1ba6ef5482d79829e0ade7"
+      "sha256": "0af94219e19095548a42772f82f14f6609d687d549277efb2a26b1ebc77fe8fb"
     },
     {
       "path": "scripts/verify-chaos-aimock-bootstrap-v2-normative-inputs.ts",
-      "sha256": "19b55f5d17cc63b4e21471d541d40c07ba49076f536b362192df7f91e02ba531"
+      "sha256": "ac863533ca9d0950fb0b080068e24e1ca78ce4ee74db07e5c5716f67f567c2bb"
     },
     {
       "path": "src/chaos/schema/active-campaign-marker.v1.schema.json",
@@ -956,5 +956,5 @@
       "sha256": "add6f4e5bfec6c48edb15be76c15a0b71fc80c06fe2a3cdac735fb5064afc42f"
     }
   ],
-  "generatorInputSetSha256": "1f5a8666d1dc0b8ec3d3c056f479080806f1cbfbd05212095363959935bfc6f0"
+  "generatorInputSetSha256": "cceba33cf06cce41bf6f5dc494a01e4d1f26a25f494dac1d250fe3e782303db0"
 }
