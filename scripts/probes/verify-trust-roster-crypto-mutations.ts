@@ -120,7 +120,7 @@ function testName(fullName: string): string {
 
 function resultNames(output: string, result: "ok" | "FAILED"): string[] {
   const expression = new RegExp(`^test (.+) \\.\\.\\. ${result}$`, "gm");
-  return [...output.matchAll(expression)].map((match) => testName(match[1]));
+  return [...output.matchAll(expression)].map((match) => testName(match[1] ?? ""));
 }
 
 function runRosterTests(): {

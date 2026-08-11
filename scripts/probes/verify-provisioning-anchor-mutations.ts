@@ -371,7 +371,7 @@ function shortTestName(name: string): string {
 function resultNames(output: string, result: "ok" | "FAILED"): string[] {
   const expression = new RegExp(`^test (.+) \\.\\.\\. ${result}$`, "gm");
   return [...output.matchAll(expression)].map((match) =>
-    shortTestName(match[1]),
+    shortTestName(match[1] ?? ""),
   );
 }
 

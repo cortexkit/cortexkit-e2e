@@ -710,6 +710,29 @@ test("canonical foundation gate has the exact secret-free inventory and required
   expect(injectionGuardTest).toContain('describe.if(process.platform === "linux")');
 });
 
+// The foundation tsconfig is an explicit file list, and the root tsconfig that covers
+// scripts/ wholesale only runs in the cross-module job -- which needs ten sibling checkouts
+// and is not dispatched for foundation-only work. So a probe absent from this list is
+// typechecked by NOTHING that a foundation merge runs, and two shipped with type errors
+// before anyone noticed. Deriving the expectation from the directory rather than restating
+// the list means a new probe cannot land unchecked: a transcribed list agrees with its
+// source only at the moment it was typed.
+test("every probe is covered by the foundation typecheck config", () => {
+  const onDisk = readdirSync("scripts/probes")
+    .filter((entry) => entry.endsWith(".ts"))
+    .map((entry) => `scripts/probes/${entry}`)
+    .sort();
+  expect(onDisk.length).toBeGreaterThan(0);
+
+  const config = JSON.parse(
+    readFileSync("tsconfig.chaos-foundation.json", "utf8").replace(/^\s*\/\/.*$/gm, ""),
+  ) as { include?: string[] };
+  const included = new Set(config.include ?? []);
+  const missing = onDisk.filter((probe) => !included.has(probe));
+
+  expect(missing).toEqual([]);
+});
+
 test("the privileged job compiles the reviewed pins rather than only hashing them", () => {
   const foundation = workflow(".github/workflows/chaos-foundation.yml");
   const job = record(record(foundation.jobs, "foundation jobs")["private-source-access"], "private-source-access job");
