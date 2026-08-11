@@ -14,7 +14,7 @@ use std::path::Path;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256 as Sha256Hasher};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -277,6 +277,22 @@ const STATUS_VECTOR_DOMAIN: &str = "cortexkit-chaos-bootstrap-status-vector/v2";
 const EAD_VECTOR_DOMAIN: &str = "cortexkit-chaos-aimock-ead-vector/v2";
 const VOLUME_HEAD_VECTOR_DOMAIN: &str = "cortexkit-chaos-aimock-volume-head-vector/v2";
 const BOOTSTRAP_FRAME_VECTOR_DOMAIN: &str = "cortexkit-chaos-aimock-bootstrap-frame-vector/v2";
+const ROSTER_DIGEST_DOMAIN: &str = "cortexkit-chaos-bootstrap-roster-digest/v2";
+const ROSTER_GENESIS_RECIPE_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-bootstrap-roster-genesis-recipe-digest/v2";
+const ROSTER_ROTATION_RECIPE_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-bootstrap-roster-rotation-recipe-digest/v2";
+const ROSTER_GENESIS_CAMPAIGN_CA_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-bootstrap-roster-genesis-campaign-ca/v2";
+const ROSTER_GENESIS_ADMISSION_SIGNER_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-bootstrap-roster-genesis-admission-signer/v2";
+const ROSTER_ROTATION_OLD_CAMPAIGN_CA_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-bootstrap-roster-rotation-old-campaign-ca/v2";
+const ROSTER_ROTATION_OLD_ADMISSION_SIGNER_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-bootstrap-roster-rotation-old-admission-signer/v2";
+const ROSTER_ROTATION_NEW_MARKER_CEREMONY_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-bootstrap-roster-rotation-new-marker-ceremony/v2";
+const CONTROL_ROOT_POLICY: &str = "CampaignControlRootsTwoOfTwoPlusNewMarkerCeremony/v2";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum BootstrapEpochRejectionCode {
@@ -1016,6 +1032,921 @@ struct VerifiedLocalActiveCampaignMarker {
     exact_fixed_bytes: Vec<u8>,
     strict_exact_json: StrictExactJsonV2Attestation,
     active_campaign_marker_v1_schema: ActiveCampaignMarkerV1SchemaAttestation,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum BootstrapTrustRosterRejectionCode {
+    GenesisMarkerMismatch,
+    GenesisRosterVersionMismatch,
+    RosterPolicyMismatch,
+    MissingCampaignCaSignature,
+    MissingAdmissionSignerSignature,
+    MissingOldCampaignCaSignature,
+    MissingOldAdmissionSignerSignature,
+    MissingNewMarkerCeremonySignature,
+    DuplicateControlRootKey,
+    ControlRootRoleSubstitution,
+    MalformedControlRootSpki,
+    ControlRootSpkiRoleMismatch,
+    OldRosterOrMarkerMismatch,
+    NewMarkerCeremonyMismatch,
+    ControlRootAlgorithmMismatch,
+    PolicyPermittedControlRootAlgorithmUnsupportedByThisVerifier,
+    RosterDigestMismatch,
+    RecipeDigestMismatch,
+    SignatureVerificationFailed,
+    ForbiddenRosterPolicyEscape,
+}
+
+#[derive(Debug)]
+struct BootstrapTrustRosterRejection {
+    code: BootstrapTrustRosterRejectionCode,
+    detail: String,
+}
+
+impl BootstrapTrustRosterRejection {
+    fn new(code: BootstrapTrustRosterRejectionCode, detail: impl Into<String>) -> Self {
+        Self {
+            code,
+            detail: detail.into(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct VerifiedBootstrapControlRoot {
+    role: String,
+    key_id: String,
+    spki_der_base64: String,
+    spki_sha256: String,
+    algorithm: String,
+    raw_public_key: [u8; 32],
+}
+
+struct VerifiedBootstrapTrustRoster {
+    roster_version: u64,
+    active_marker_digest: String,
+    roster_sha256: String,
+    campaign_ca: VerifiedBootstrapControlRoot,
+    admission_signer: VerifiedBootstrapControlRoot,
+    carrier_sha256: String,
+}
+
+struct BootstrapTrustRosterLocalAnchors<'a> {
+    active_marker: &'a VerifiedLocalActiveCampaignMarker,
+    marker_ceremony_key: &'a TrustedBootstrapKey,
+}
+
+fn trust_roster_rejection(
+    code: BootstrapTrustRosterRejectionCode,
+    detail: impl Into<String>,
+) -> BootstrapTrustRosterRejection {
+    BootstrapTrustRosterRejection::new(code, detail)
+}
+
+fn trust_roster_object<'a>(
+    value: &'a Value,
+    code: BootstrapTrustRosterRejectionCode,
+    label: &str,
+) -> Result<&'a Map<String, Value>, BootstrapTrustRosterRejection> {
+    value
+        .as_object()
+        .ok_or_else(|| trust_roster_rejection(code, format!("{label} is not an object")))
+}
+
+fn trust_roster_text<'a>(
+    value: &'a Value,
+    name: &str,
+    code: BootstrapTrustRosterRejectionCode,
+) -> Result<&'a str, BootstrapTrustRosterRejection> {
+    value
+        .get(name)
+        .and_then(Value::as_str)
+        .ok_or_else(|| trust_roster_rejection(code, format!("trust roster {name} is not a string")))
+}
+
+fn trust_roster_u64(
+    value: &Value,
+    name: &str,
+    code: BootstrapTrustRosterRejectionCode,
+) -> Result<u64, BootstrapTrustRosterRejection> {
+    value
+        .get(name)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| trust_roster_rejection(code, format!("trust roster {name} is not a u53")))
+}
+
+fn trust_roster_has_only_fields(
+    recipe: &Value,
+    allowed: &[&str],
+) -> Result<(), BootstrapTrustRosterRejection> {
+    let object = trust_roster_object(
+        recipe,
+        BootstrapTrustRosterRejectionCode::ForbiddenRosterPolicyEscape,
+        "trust roster recipe",
+    )?;
+    if let Some(field) = object
+        .keys()
+        .find(|field| !allowed.contains(&field.as_str()))
+    {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::ForbiddenRosterPolicyEscape,
+            format!("trust roster recipe contains forbidden field {field}"),
+        ));
+    }
+    Ok(())
+}
+
+fn trust_roster_without_fields(
+    recipe: &Value,
+    excluded: &[&str],
+) -> Result<Value, BootstrapTrustRosterRejection> {
+    let mut object = trust_roster_object(
+        recipe,
+        BootstrapTrustRosterRejectionCode::RecipeDigestMismatch,
+        "trust roster recipe",
+    )?
+    .clone();
+    for field in excluded {
+        object.remove(*field);
+    }
+    Ok(Value::Object(object))
+}
+
+fn trust_roster_domain_digest(
+    domain: &str,
+    value: &Value,
+    code: BootstrapTrustRosterRejectionCode,
+) -> Result<String, BootstrapTrustRosterRejection> {
+    domain_digest(domain, value).map_err(|error| trust_roster_rejection(code, error.0))
+}
+
+fn trust_roster_signature_preimage(
+    domain: &str,
+    value: &Value,
+) -> Result<Vec<u8>, BootstrapTrustRosterRejection> {
+    let bytes = canonical(value);
+    let length = u32::try_from(bytes.len()).map_err(|_| {
+        trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
+            "trust roster signature preimage exceeds u32",
+        )
+    })?;
+    let mut preimage = domain.as_bytes().to_vec();
+    preimage.push(0);
+    preimage.extend_from_slice(&length.to_be_bytes());
+    preimage.extend_from_slice(&bytes);
+    Ok(preimage)
+}
+
+fn parse_bootstrap_control_root(
+    value: &Value,
+    expected_role: &str,
+) -> Result<VerifiedBootstrapControlRoot, BootstrapTrustRosterRejection> {
+    let role = trust_roster_text(
+        value,
+        "role",
+        BootstrapTrustRosterRejectionCode::ControlRootRoleSubstitution,
+    )?;
+    if role != expected_role {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::ControlRootRoleSubstitution,
+            format!("{role} cannot substitute for {expected_role}"),
+        ));
+    }
+    let algorithm = trust_roster_text(
+        value,
+        "algorithm",
+        BootstrapTrustRosterRejectionCode::ControlRootAlgorithmMismatch,
+    )?;
+    match (expected_role, algorithm) {
+        (_, "Ed25519") => {}
+        ("CampaignCa", "EcdsaP256Sha256LowS" | "RsaPssSha256Salt32") => {
+            return Err(trust_roster_rejection(
+                BootstrapTrustRosterRejectionCode::PolicyPermittedControlRootAlgorithmUnsupportedByThisVerifier,
+                format!(
+                    "{algorithm} is permitted policy input, but this verifier cannot check it yet; no policy verdict was reached"
+                ),
+            ));
+        }
+        _ => {
+            return Err(trust_roster_rejection(
+                BootstrapTrustRosterRejectionCode::ControlRootAlgorithmMismatch,
+                format!("{algorithm} is not permitted for {expected_role}"),
+            ));
+        }
+    }
+
+    let key_id = trust_roster_text(
+        value,
+        "keyId",
+        BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+    )?;
+    let spki_der_base64 = trust_roster_text(
+        value,
+        "spkiDerBase64",
+        BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+    )?;
+    let spki_sha256 = trust_roster_text(
+        value,
+        "spkiSha256",
+        BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+    )?;
+    let spki_der = BASE64.decode(spki_der_base64).map_err(|_| {
+        trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+            format!("{expected_role} SPKI is not base64"),
+        )
+    })?;
+    if BASE64.encode(&spki_der) != spki_der_base64
+        || spki_der.len() != SPKI_PREFIX.len() + 32
+        || !spki_der.starts_with(SPKI_PREFIX)
+        || digest(&spki_der) != spki_sha256
+    {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+            format!("{expected_role} SPKI is not canonical Ed25519 DER with its exact digest"),
+        ));
+    }
+    let raw_public_key: [u8; 32] = spki_der[SPKI_PREFIX.len()..].try_into().map_err(|_| {
+        trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+            format!("{expected_role} SPKI has the wrong public-key length"),
+        )
+    })?;
+    VerifyingKey::from_bytes(&raw_public_key).map_err(|_| {
+        trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+            format!("{expected_role} SPKI does not contain an Ed25519 verifying key"),
+        )
+    })?;
+
+    Ok(VerifiedBootstrapControlRoot {
+        role: role.to_owned(),
+        key_id: key_id.to_owned(),
+        spki_der_base64: spki_der_base64.to_owned(),
+        spki_sha256: spki_sha256.to_owned(),
+        algorithm: algorithm.to_owned(),
+        raw_public_key,
+    })
+}
+
+fn bootstrap_control_roots_are_duplicate(
+    campaign_ca: &VerifiedBootstrapControlRoot,
+    admission_signer: &VerifiedBootstrapControlRoot,
+) -> bool {
+    campaign_ca.raw_public_key == admission_signer.raw_public_key
+        || campaign_ca.spki_sha256 == admission_signer.spki_sha256
+}
+
+fn expected_roster_digest(
+    campaign_ca: &Value,
+    admission_signer: &Value,
+    policy: &str,
+) -> Result<String, BootstrapTrustRosterRejection> {
+    trust_roster_domain_digest(
+        ROSTER_DIGEST_DOMAIN,
+        &json!({
+            "campaignCa": campaign_ca,
+            "admissionSigner": admission_signer,
+            "policy": policy,
+        }),
+        BootstrapTrustRosterRejectionCode::RosterDigestMismatch,
+    )
+}
+
+fn required_trust_roster_signature<'a>(
+    recipe: &'a Value,
+    field_name: &str,
+    missing_code: BootstrapTrustRosterRejectionCode,
+) -> Result<&'a Value, BootstrapTrustRosterRejection> {
+    let Some(signature) = recipe.get(field_name) else {
+        return Err(trust_roster_rejection(
+            missing_code,
+            format!("trust roster omits {field_name}"),
+        ));
+    };
+    let Some(signature_base64) = signature.get("signatureBase64").and_then(Value::as_str) else {
+        return Err(trust_roster_rejection(
+            missing_code,
+            format!("trust roster {field_name} omits signature bytes"),
+        ));
+    };
+    if signature_base64.is_empty() {
+        return Err(trust_roster_rejection(
+            missing_code,
+            format!("trust roster {field_name} has no signature bytes"),
+        ));
+    }
+    Ok(signature)
+}
+
+fn verify_control_root_signature(
+    signature: &Value,
+    root: &VerifiedBootstrapControlRoot,
+    preimage: &[u8],
+) -> Result<(), BootstrapTrustRosterRejection> {
+    let signature_role = trust_roster_text(
+        signature,
+        "role",
+        BootstrapTrustRosterRejectionCode::ControlRootRoleSubstitution,
+    )?;
+    if signature_role != root.role {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::ControlRootRoleSubstitution,
+            format!(
+                "{signature_role} signature cannot substitute for {}",
+                root.role
+            ),
+        ));
+    }
+    let signature_algorithm = trust_roster_text(
+        signature,
+        "algorithm",
+        BootstrapTrustRosterRejectionCode::ControlRootAlgorithmMismatch,
+    )?;
+    if signature_algorithm != root.algorithm {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::ControlRootAlgorithmMismatch,
+            "control-root signature algorithm does not equal its root algorithm",
+        ));
+    }
+    let joined = trust_roster_text(
+        signature,
+        "keyId",
+        BootstrapTrustRosterRejectionCode::ControlRootSpkiRoleMismatch,
+    )? == root.key_id
+        && trust_roster_text(
+            signature,
+            "spkiDerBase64",
+            BootstrapTrustRosterRejectionCode::ControlRootSpkiRoleMismatch,
+        )? == root.spki_der_base64
+        && trust_roster_text(
+            signature,
+            "spkiSha256",
+            BootstrapTrustRosterRejectionCode::ControlRootSpkiRoleMismatch,
+        )? == root.spki_sha256;
+    if !joined {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::ControlRootSpkiRoleMismatch,
+            "control-root signature metadata does not exactly join its role-selected root",
+        ));
+    }
+    let signature_bytes = BASE64
+        .decode(trust_roster_text(
+            signature,
+            "signatureBase64",
+            BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
+        )?)
+        .map_err(|_| {
+            trust_roster_rejection(
+                BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
+                "control-root signature is not base64",
+            )
+        })?;
+    let signature = Signature::from_slice(&signature_bytes).map_err(|_| {
+        trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
+            "control-root signature is not 64-byte Ed25519",
+        )
+    })?;
+    let key = VerifyingKey::from_bytes(&root.raw_public_key).map_err(|_| {
+        trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+            "verified control root no longer decodes",
+        )
+    })?;
+    key.verify(preimage, &signature).map_err(|_| {
+        trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
+            "control-root Ed25519 signature does not verify",
+        )
+    })
+}
+
+fn verify_marker_ceremony_signature(
+    signature: &Value,
+    marker_ceremony_key: &TrustedBootstrapKey,
+    preimage: &[u8],
+) -> Result<(), BootstrapTrustRosterRejection> {
+    let mut spki_der = SPKI_PREFIX.to_vec();
+    spki_der.extend_from_slice(&marker_ceremony_key.raw_public_key);
+    let joined = trust_roster_text(
+        signature,
+        "role",
+        BootstrapTrustRosterRejectionCode::NewMarkerCeremonyMismatch,
+    )? == marker_ceremony_key.role
+        && trust_roster_text(
+            signature,
+            "keyId",
+            BootstrapTrustRosterRejectionCode::NewMarkerCeremonyMismatch,
+        )? == marker_ceremony_key.key_id
+        && trust_roster_text(
+            signature,
+            "spkiDerBase64",
+            BootstrapTrustRosterRejectionCode::NewMarkerCeremonyMismatch,
+        )? == BASE64.encode(&spki_der)
+        && trust_roster_text(
+            signature,
+            "spkiSha256",
+            BootstrapTrustRosterRejectionCode::NewMarkerCeremonyMismatch,
+        )? == marker_ceremony_key.spki_sha256
+        && trust_roster_text(
+            signature,
+            "algorithm",
+            BootstrapTrustRosterRejectionCode::NewMarkerCeremonyMismatch,
+        )? == "Ed25519"
+        && marker_ceremony_key.role == "HostPromotionProvisioner"
+        && digest(&spki_der) == marker_ceremony_key.spki_sha256;
+    if !joined {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::NewMarkerCeremonyMismatch,
+            "new-marker ceremony signature does not join the local provisioner anchor",
+        ));
+    }
+    let signature_bytes = BASE64
+        .decode(trust_roster_text(
+            signature,
+            "signatureBase64",
+            BootstrapTrustRosterRejectionCode::NewMarkerCeremonyMismatch,
+        )?)
+        .map_err(|_| {
+            trust_roster_rejection(
+                BootstrapTrustRosterRejectionCode::NewMarkerCeremonyMismatch,
+                "new-marker ceremony signature is not base64",
+            )
+        })?;
+    let signature = Signature::from_slice(&signature_bytes).map_err(|_| {
+        trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::NewMarkerCeremonyMismatch,
+            "new-marker ceremony signature is not 64-byte Ed25519",
+        )
+    })?;
+    VerifyingKey::from_bytes(&marker_ceremony_key.raw_public_key)
+        .and_then(|key| key.verify(preimage, &signature))
+        .map_err(|_| {
+            trust_roster_rejection(
+                BootstrapTrustRosterRejectionCode::NewMarkerCeremonyMismatch,
+                "new-marker ceremony Ed25519 signature does not verify",
+            )
+        })
+}
+
+fn verify_bootstrap_trust_roster_genesis(
+    recipe: &Value,
+    carrier_sha256: &str,
+    active_marker_digest: &str,
+) -> Result<VerifiedBootstrapTrustRoster, BootstrapTrustRosterRejection> {
+    const FIELDS: &[&str] = &[
+        "schemaVersion",
+        "tag",
+        "activeMarkerDigest",
+        "rosterVersion",
+        "campaignCa",
+        "admissionSigner",
+        "policy",
+        "observedPriorRosterReceipt",
+        "observedPriorRosterHead",
+        "rosterSha256",
+        "rosterGenesisRecipeSha256",
+        "campaignCaSignature",
+        "admissionSignerSignature",
+    ];
+    trust_roster_has_only_fields(recipe, FIELDS)?;
+    if trust_roster_text(
+        recipe,
+        "schemaVersion",
+        BootstrapTrustRosterRejectionCode::OldRosterOrMarkerMismatch,
+    )? != "chaos.bootstrap-trust-roster-genesis-recipe/v2"
+        || trust_roster_text(
+            recipe,
+            "tag",
+            BootstrapTrustRosterRejectionCode::OldRosterOrMarkerMismatch,
+        )? != "BootstrapTrustRosterGenesisRecipe"
+    {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::OldRosterOrMarkerMismatch,
+            "first roster record is not the genesis recipe",
+        ));
+    }
+    if trust_roster_text(
+        recipe,
+        "activeMarkerDigest",
+        BootstrapTrustRosterRejectionCode::GenesisMarkerMismatch,
+    )? != active_marker_digest
+    {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::GenesisMarkerMismatch,
+            "genesis activeMarkerDigest does not equal the independently read local marker",
+        ));
+    }
+    if trust_roster_u64(
+        recipe,
+        "rosterVersion",
+        BootstrapTrustRosterRejectionCode::GenesisRosterVersionMismatch,
+    )? != 1
+    {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::GenesisRosterVersionMismatch,
+            "genesis rosterVersion must equal one",
+        ));
+    }
+    let policy = trust_roster_text(
+        recipe,
+        "policy",
+        BootstrapTrustRosterRejectionCode::RosterPolicyMismatch,
+    )?;
+    if policy != CONTROL_ROOT_POLICY {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::RosterPolicyMismatch,
+            "genesis policy is not the fixed two-of-two plus marker-ceremony policy",
+        ));
+    }
+    let campaign_ca_value = recipe.get("campaignCa").ok_or_else(|| {
+        trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+            "genesis omits campaignCa",
+        )
+    })?;
+    let admission_signer_value = recipe.get("admissionSigner").ok_or_else(|| {
+        trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+            "genesis omits admissionSigner",
+        )
+    })?;
+    let campaign_ca = parse_bootstrap_control_root(campaign_ca_value, "CampaignCa")?;
+    let admission_signer = parse_bootstrap_control_root(admission_signer_value, "AdmissionSigner")?;
+    if bootstrap_control_roots_are_duplicate(&campaign_ca, &admission_signer) {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::DuplicateControlRootKey,
+            "campaign CA and admission signer must be distinct public keys",
+        ));
+    }
+    let roster_sha256 = expected_roster_digest(campaign_ca_value, admission_signer_value, policy)?;
+    if trust_roster_text(
+        recipe,
+        "rosterSha256",
+        BootstrapTrustRosterRejectionCode::RosterDigestMismatch,
+    )? != roster_sha256
+    {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::RosterDigestMismatch,
+            "genesis rosterSha256 does not cover the exact roots and policy",
+        ));
+    }
+    let recipe_without_digest_and_signatures = trust_roster_without_fields(
+        recipe,
+        &[
+            "rosterGenesisRecipeSha256",
+            "campaignCaSignature",
+            "admissionSignerSignature",
+        ],
+    )?;
+    let expected_recipe_digest = trust_roster_domain_digest(
+        ROSTER_GENESIS_RECIPE_DIGEST_DOMAIN,
+        &recipe_without_digest_and_signatures,
+        BootstrapTrustRosterRejectionCode::RecipeDigestMismatch,
+    )?;
+    if trust_roster_text(
+        recipe,
+        "rosterGenesisRecipeSha256",
+        BootstrapTrustRosterRejectionCode::RecipeDigestMismatch,
+    )? != expected_recipe_digest
+    {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::RecipeDigestMismatch,
+            "genesis recipe digest does not cover every field before the digest",
+        ));
+    }
+    let campaign_ca_signature = required_trust_roster_signature(
+        recipe,
+        "campaignCaSignature",
+        BootstrapTrustRosterRejectionCode::MissingCampaignCaSignature,
+    )?;
+    let admission_signer_signature = required_trust_roster_signature(
+        recipe,
+        "admissionSignerSignature",
+        BootstrapTrustRosterRejectionCode::MissingAdmissionSignerSignature,
+    )?;
+    let signed_recipe =
+        trust_roster_without_fields(recipe, &["campaignCaSignature", "admissionSignerSignature"])?;
+    verify_control_root_signature(
+        campaign_ca_signature,
+        &campaign_ca,
+        &trust_roster_signature_preimage(
+            ROSTER_GENESIS_CAMPAIGN_CA_SIGNATURE_DOMAIN,
+            &signed_recipe,
+        )?,
+    )?;
+    verify_control_root_signature(
+        admission_signer_signature,
+        &admission_signer,
+        &trust_roster_signature_preimage(
+            ROSTER_GENESIS_ADMISSION_SIGNER_SIGNATURE_DOMAIN,
+            &signed_recipe,
+        )?,
+    )?;
+
+    Ok(VerifiedBootstrapTrustRoster {
+        roster_version: 1,
+        active_marker_digest: active_marker_digest.to_owned(),
+        roster_sha256,
+        campaign_ca,
+        admission_signer,
+        carrier_sha256: carrier_sha256.to_owned(),
+    })
+}
+
+fn verify_bootstrap_trust_roster_rotation(
+    prior: VerifiedBootstrapTrustRoster,
+    recipe: &Value,
+    carrier_sha256: &str,
+    active_marker_digest: &str,
+    marker_ceremony_key: &TrustedBootstrapKey,
+) -> Result<VerifiedBootstrapTrustRoster, BootstrapTrustRosterRejection> {
+    const FIELDS: &[&str] = &[
+        "schemaVersion",
+        "tag",
+        "oldRosterVersion",
+        "oldRosterSha256",
+        "oldRoster",
+        "newRosterVersion",
+        "newActiveMarkerDigest",
+        "newCampaignCa",
+        "newAdmissionSigner",
+        "newPolicy",
+        "newRosterSha256",
+        "observedPriorRosterReceipt",
+        "observedPriorRosterHead",
+        "rosterRotationRecipeSha256",
+        "oldCampaignCaSignature",
+        "oldAdmissionSignerSignature",
+        "newMarkerCeremonySignature",
+    ];
+    trust_roster_has_only_fields(recipe, FIELDS)?;
+    if trust_roster_text(
+        recipe,
+        "schemaVersion",
+        BootstrapTrustRosterRejectionCode::OldRosterOrMarkerMismatch,
+    )? != "chaos.bootstrap-trust-roster-rotation-recipe/v2"
+        || trust_roster_text(
+            recipe,
+            "tag",
+            BootstrapTrustRosterRejectionCode::OldRosterOrMarkerMismatch,
+        )? != "BootstrapTrustRosterRotationRecipe"
+    {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::OldRosterOrMarkerMismatch,
+            "non-initial roster record is not a rotation recipe",
+        ));
+    }
+    let old_campaign_ca_signature = required_trust_roster_signature(
+        recipe,
+        "oldCampaignCaSignature",
+        BootstrapTrustRosterRejectionCode::MissingOldCampaignCaSignature,
+    )?;
+    let old_admission_signer_signature = required_trust_roster_signature(
+        recipe,
+        "oldAdmissionSignerSignature",
+        BootstrapTrustRosterRejectionCode::MissingOldAdmissionSignerSignature,
+    )?;
+    let new_marker_ceremony_signature = required_trust_roster_signature(
+        recipe,
+        "newMarkerCeremonySignature",
+        BootstrapTrustRosterRejectionCode::MissingNewMarkerCeremonySignature,
+    )?;
+
+    let old_roster = recipe.get("oldRoster").ok_or_else(|| {
+        trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::OldRosterOrMarkerMismatch,
+            "rotation omits oldRoster",
+        )
+    })?;
+    let old_roster_object = trust_roster_object(
+        old_roster,
+        BootstrapTrustRosterRejectionCode::OldRosterOrMarkerMismatch,
+        "rotation oldRoster",
+    )?;
+    let old_roster_matches = trust_roster_u64(
+        recipe,
+        "oldRosterVersion",
+        BootstrapTrustRosterRejectionCode::OldRosterOrMarkerMismatch,
+    )? == prior.roster_version
+        && trust_roster_text(
+            recipe,
+            "oldRosterSha256",
+            BootstrapTrustRosterRejectionCode::OldRosterOrMarkerMismatch,
+        )? == prior.roster_sha256
+        && trust_roster_text(
+            old_roster,
+            "carrierSha256",
+            BootstrapTrustRosterRejectionCode::OldRosterOrMarkerMismatch,
+        )? == prior.carrier_sha256
+        && recipe.get("observedPriorRosterReceipt") == old_roster_object.get("receipt")
+        && recipe.get("observedPriorRosterHead") == old_roster_object.get("head");
+    if !old_roster_matches {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::OldRosterOrMarkerMismatch,
+            "rotation does not bind the exact old roster carrier, receipt, and head",
+        ));
+    }
+    let expected_version = prior.roster_version.checked_add(1).ok_or_else(|| {
+        trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::OldRosterOrMarkerMismatch,
+            "old roster version cannot be incremented",
+        )
+    })?;
+    if trust_roster_u64(
+        recipe,
+        "newRosterVersion",
+        BootstrapTrustRosterRejectionCode::OldRosterOrMarkerMismatch,
+    )? != expected_version
+    {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::OldRosterOrMarkerMismatch,
+            "newRosterVersion does not equal oldRosterVersion plus one",
+        ));
+    }
+    if trust_roster_text(
+        recipe,
+        "newActiveMarkerDigest",
+        BootstrapTrustRosterRejectionCode::NewMarkerCeremonyMismatch,
+    )? != active_marker_digest
+        || prior.active_marker_digest != active_marker_digest
+    {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::NewMarkerCeremonyMismatch,
+            "rotation marker does not equal the independently read local marker",
+        ));
+    }
+    let policy = trust_roster_text(
+        recipe,
+        "newPolicy",
+        BootstrapTrustRosterRejectionCode::RosterPolicyMismatch,
+    )?;
+    if policy != CONTROL_ROOT_POLICY {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::RosterPolicyMismatch,
+            "rotation policy is not the fixed two-of-two plus marker-ceremony policy",
+        ));
+    }
+    let campaign_ca_value = recipe.get("newCampaignCa").ok_or_else(|| {
+        trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+            "rotation omits newCampaignCa",
+        )
+    })?;
+    let admission_signer_value = recipe.get("newAdmissionSigner").ok_or_else(|| {
+        trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+            "rotation omits newAdmissionSigner",
+        )
+    })?;
+    let campaign_ca = parse_bootstrap_control_root(campaign_ca_value, "CampaignCa")?;
+    let admission_signer = parse_bootstrap_control_root(admission_signer_value, "AdmissionSigner")?;
+    if bootstrap_control_roots_are_duplicate(&campaign_ca, &admission_signer) {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::DuplicateControlRootKey,
+            "new campaign CA and admission signer must be distinct public keys",
+        ));
+    }
+    let roster_sha256 = expected_roster_digest(campaign_ca_value, admission_signer_value, policy)?;
+    if trust_roster_text(
+        recipe,
+        "newRosterSha256",
+        BootstrapTrustRosterRejectionCode::RosterDigestMismatch,
+    )? != roster_sha256
+    {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::RosterDigestMismatch,
+            "newRosterSha256 does not cover the exact new roots and policy",
+        ));
+    }
+    let recipe_without_digest_and_signatures = trust_roster_without_fields(
+        recipe,
+        &[
+            "rosterRotationRecipeSha256",
+            "oldCampaignCaSignature",
+            "oldAdmissionSignerSignature",
+            "newMarkerCeremonySignature",
+        ],
+    )?;
+    let expected_recipe_digest = trust_roster_domain_digest(
+        ROSTER_ROTATION_RECIPE_DIGEST_DOMAIN,
+        &recipe_without_digest_and_signatures,
+        BootstrapTrustRosterRejectionCode::RecipeDigestMismatch,
+    )?;
+    if trust_roster_text(
+        recipe,
+        "rosterRotationRecipeSha256",
+        BootstrapTrustRosterRejectionCode::RecipeDigestMismatch,
+    )? != expected_recipe_digest
+    {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::RecipeDigestMismatch,
+            "rotation recipe digest does not cover every field before the digest",
+        ));
+    }
+    let signed_recipe = trust_roster_without_fields(
+        recipe,
+        &[
+            "oldCampaignCaSignature",
+            "oldAdmissionSignerSignature",
+            "newMarkerCeremonySignature",
+        ],
+    )?;
+    verify_control_root_signature(
+        old_campaign_ca_signature,
+        &prior.campaign_ca,
+        &trust_roster_signature_preimage(
+            ROSTER_ROTATION_OLD_CAMPAIGN_CA_SIGNATURE_DOMAIN,
+            &signed_recipe,
+        )?,
+    )?;
+    verify_control_root_signature(
+        old_admission_signer_signature,
+        &prior.admission_signer,
+        &trust_roster_signature_preimage(
+            ROSTER_ROTATION_OLD_ADMISSION_SIGNER_SIGNATURE_DOMAIN,
+            &signed_recipe,
+        )?,
+    )?;
+    verify_marker_ceremony_signature(
+        new_marker_ceremony_signature,
+        marker_ceremony_key,
+        &trust_roster_signature_preimage(
+            ROSTER_ROTATION_NEW_MARKER_CEREMONY_SIGNATURE_DOMAIN,
+            &signed_recipe,
+        )?,
+    )?;
+
+    Ok(VerifiedBootstrapTrustRoster {
+        roster_version: expected_version,
+        active_marker_digest: active_marker_digest.to_owned(),
+        roster_sha256,
+        campaign_ca,
+        admission_signer,
+        carrier_sha256: carrier_sha256.to_owned(),
+    })
+}
+
+fn verify_bootstrap_trust_roster(
+    accumulated: &AccumulatedBootstrapEpochFrames,
+    local_anchors: BootstrapTrustRosterLocalAnchors<'_>,
+) -> Result<VerifiedBootstrapTrustRoster, BootstrapTrustRosterRejection> {
+    let active_marker_digest = digest(&local_anchors.active_marker.exact_fixed_bytes);
+    let roster_frames: Vec<_> = accumulated
+        .prior_frames
+        .iter()
+        .filter(|frame| frame.frame_kind == "RosterRecord")
+        .collect();
+    let mut verified = None;
+    for (index, frame) in roster_frames.into_iter().enumerate() {
+        verified = Some(if index == 0 {
+            verify_bootstrap_trust_roster_genesis(
+                &frame.payload,
+                &frame.payload_sha256,
+                &active_marker_digest,
+            )?
+        } else {
+            verify_bootstrap_trust_roster_rotation(
+                verified.take().ok_or_else(|| {
+                    trust_roster_rejection(
+                        BootstrapTrustRosterRejectionCode::OldRosterOrMarkerMismatch,
+                        "rotation has no verified predecessor roster",
+                    )
+                })?,
+                &frame.payload,
+                &frame.payload_sha256,
+                &active_marker_digest,
+                local_anchors.marker_ceremony_key,
+            )?
+        });
+    }
+    verified.ok_or_else(|| {
+        trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::OldRosterOrMarkerMismatch,
+            "accumulated epoch contains no trust roster record",
+        )
+    })
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BootstrapTrustRosterVerdict {
+    Accepted,
+    Rejected(BootstrapTrustRosterRejectionCode),
+}
+
+#[cfg(test)]
+fn bootstrap_trust_roster_verdict(
+    accumulated: &AccumulatedBootstrapEpochFrames,
+    local_anchors: BootstrapTrustRosterLocalAnchors<'_>,
+) -> BootstrapTrustRosterVerdict {
+    match verify_bootstrap_trust_roster(accumulated, local_anchors) {
+        Ok(_) => BootstrapTrustRosterVerdict::Accepted,
+        Err(error) => BootstrapTrustRosterVerdict::Rejected(error.code),
+    }
 }
 
 mod projected_authority_anchors {
@@ -12737,6 +13668,10 @@ mod tests {
                 "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.bootstrap-trust-roster-genesis-recipe.frame.json"
             )
             .to_vec(),
+            "roster-rotation" => include_bytes!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.bootstrap-trust-roster-rotation-recipe.frame.json"
+            )
+            .to_vec(),
             "status" => include_bytes!(
                 "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.bootstrap-trust-status-recipe.frame.json"
             )
@@ -13160,6 +14095,921 @@ mod tests {
             bootstrap_epoch_accumulator_verdict(frames),
             BootstrapEpochAccumulatorVerdict::Rejected(expected)
         );
+    }
+
+    const TRUST_ROSTER_P256_SPKI_BASE64: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEW0EfnQnjqD6Lj/EumTNhevqK0GjRJCYZDYVjm4nQMvGqM+HWmSN8D5NHHqKYaUJG/vAMG7/wiBfFOuWSUR+eBg==";
+    const TRUST_ROSTER_RSA_3072_SPKI_BASE64: &str = "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAu4wYDB6+XHmR+ifaHpo4Axosan0RbSTtcuGQCT6J87cSghvbJQxjzDcMz+b9z7RMQI04QRPVH09lErlHuTSGy3Hnsrxg3I0IuaH8sZMvEOnJG72I9Ik/lzN+7yaO+gie0PKIG+v5ZzDX3mA6dsYpF+oCKf1VyYbPBoffB+U1+nJzb9j4Tu6UDp6wpFX+TjrBAkvurhYyTTPPciA6vzXiX3h+Pt5N1oQDJr+P19O13bxrzfKpMravb5hNGIq+yl2NeyRdG6W8Jvb0JTR+ccQ3Ikr6UE43yygT4led2nyyF+21USxR3e+TFDUUD3vFDkTNfeh3MJbBJe3ICHuj+LWfK19Er52rhlEL/Y7y/zNVhpJH3CHqeYUg+FIhvJqEWDPbHp1VaWuRwcklYQ3n5oFrSZJDrTLsMe5AppkITqvslYedW1o2GClmhn6lLJGt/9CoEeRzafDrBRUhPc432qt+PrtIGjd4IKyEqAsXwyso7vsYJU01b1FAZS36a/cDEOoZAgMBAAE=";
+
+    struct TrustRosterTestKeys {
+        old_campaign_ca: SigningKey,
+        old_admission_signer: SigningKey,
+        new_campaign_ca: SigningKey,
+        new_admission_signer: SigningKey,
+        marker_ceremony: SigningKey,
+    }
+
+    impl TrustRosterTestKeys {
+        fn fixed() -> Self {
+            Self {
+                old_campaign_ca: SigningKey::from_bytes(&[31; 32]),
+                old_admission_signer: SigningKey::from_bytes(&[32; 32]),
+                new_campaign_ca: SigningKey::from_bytes(&[33; 32]),
+                new_admission_signer: SigningKey::from_bytes(&[34; 32]),
+                marker_ceremony: SigningKey::from_bytes(&[35; 32]),
+            }
+        }
+    }
+
+    fn trust_roster_test_spki(signing_key: &SigningKey) -> Vec<u8> {
+        let mut spki = SPKI_PREFIX.to_vec();
+        spki.extend_from_slice(signing_key.verifying_key().as_bytes());
+        spki
+    }
+
+    fn trust_roster_test_control_root(signing_key: &SigningKey, role: &str, key_id: &str) -> Value {
+        let spki = trust_roster_test_spki(signing_key);
+        json!({
+            "role": role,
+            "keyId": key_id,
+            "spkiDerBase64": BASE64.encode(&spki),
+            "spkiSha256": bootstrap_epoch_test_hash(&spki),
+            "algorithm": "Ed25519",
+        })
+    }
+
+    fn trust_roster_test_signature(
+        signing_key: &SigningKey,
+        root: &Value,
+        domain: &str,
+        signed_recipe: &Value,
+    ) -> Value {
+        let bytes = canonical_value(signed_recipe).into_bytes();
+        let mut preimage = domain.as_bytes().to_vec();
+        preimage.push(0);
+        preimage.extend_from_slice(
+            &u32::try_from(bytes.len())
+                .expect("trust roster test preimage fits u32")
+                .to_be_bytes(),
+        );
+        preimage.extend_from_slice(&bytes);
+        json!({
+            "keyId": root.get("keyId").expect("test root keyId"),
+            "role": root.get("role").expect("test root role"),
+            "spkiDerBase64": root.get("spkiDerBase64").expect("test root SPKI"),
+            "spkiSha256": root.get("spkiSha256").expect("test root digest"),
+            "algorithm": root.get("algorithm").expect("test root algorithm"),
+            "signatureBase64": BASE64.encode(signing_key.sign(&preimage).to_bytes()),
+        })
+    }
+
+    fn trust_roster_test_digest(domain: &str, value: &Value) -> String {
+        bootstrap_epoch_test_domain_digest(domain, value)
+    }
+
+    fn trust_roster_test_roster_digest(
+        campaign_ca: &Value,
+        admission_signer: &Value,
+        policy: &str,
+    ) -> String {
+        trust_roster_test_digest(
+            ROSTER_DIGEST_DOMAIN,
+            &json!({
+                "campaignCa": campaign_ca,
+                "admissionSigner": admission_signer,
+                "policy": policy,
+            }),
+        )
+    }
+
+    fn trust_roster_test_marker() -> VerifiedLocalActiveCampaignMarker {
+        VerifiedLocalActiveCampaignMarker {
+            exact_fixed_bytes: b"locally opened active campaign marker bytes".to_vec(),
+            strict_exact_json: StrictExactJsonV2Attestation,
+            active_campaign_marker_v1_schema: ActiveCampaignMarkerV1SchemaAttestation,
+        }
+    }
+
+    fn trust_roster_test_marker_key(keys: &TrustRosterTestKeys) -> TrustedBootstrapKey {
+        let spki = trust_roster_test_spki(&keys.marker_ceremony);
+        TrustedBootstrapKey {
+            role: "HostPromotionProvisioner".to_owned(),
+            key_id: "marker-ceremony".to_owned(),
+            spki_sha256: bootstrap_epoch_test_hash(&spki),
+            raw_public_key: keys.marker_ceremony.verifying_key().to_bytes(),
+        }
+    }
+
+    fn trust_roster_test_genesis_recipe(
+        keys: &TrustRosterTestKeys,
+        active_marker_digest: &str,
+    ) -> Value {
+        let campaign_ca =
+            trust_roster_test_control_root(&keys.old_campaign_ca, "CampaignCa", "campaign-ca-1");
+        let admission_signer = trust_roster_test_control_root(
+            &keys.old_admission_signer,
+            "AdmissionSigner",
+            "admission-signer-1",
+        );
+        let roster_sha256 =
+            trust_roster_test_roster_digest(&campaign_ca, &admission_signer, CONTROL_ROOT_POLICY);
+        let mut recipe = json!({
+            "schemaVersion": "chaos.bootstrap-trust-roster-genesis-recipe/v2",
+            "tag": "BootstrapTrustRosterGenesisRecipe",
+            "activeMarkerDigest": active_marker_digest,
+            "rosterVersion": 1,
+            "campaignCa": campaign_ca,
+            "admissionSigner": admission_signer,
+            "policy": CONTROL_ROOT_POLICY,
+            "observedPriorRosterReceipt": null,
+            "observedPriorRosterHead": {
+                "ledgerId": "bootstrap-roster.v2.jsonl",
+                "fileIdentitySha256": "00".repeat(32),
+                "sequence": 0,
+                "endOffset": 0,
+                "headSha256": "00".repeat(32),
+            },
+            "rosterSha256": roster_sha256,
+        });
+        let recipe_digest = trust_roster_test_digest(ROSTER_GENESIS_RECIPE_DIGEST_DOMAIN, &recipe);
+        recipe
+            .as_object_mut()
+            .expect("genesis recipe object")
+            .insert("rosterGenesisRecipeSha256".to_owned(), recipe_digest.into());
+        let signed_recipe = recipe.clone();
+        let campaign_signature = trust_roster_test_signature(
+            &keys.old_campaign_ca,
+            recipe.get("campaignCa").expect("campaign root"),
+            ROSTER_GENESIS_CAMPAIGN_CA_SIGNATURE_DOMAIN,
+            &signed_recipe,
+        );
+        let admission_signature = trust_roster_test_signature(
+            &keys.old_admission_signer,
+            recipe.get("admissionSigner").expect("admission root"),
+            ROSTER_GENESIS_ADMISSION_SIGNER_SIGNATURE_DOMAIN,
+            &signed_recipe,
+        );
+        let object = recipe.as_object_mut().expect("genesis recipe object");
+        object.insert("campaignCaSignature".to_owned(), campaign_signature);
+        object.insert("admissionSignerSignature".to_owned(), admission_signature);
+        recipe
+    }
+
+    fn trust_roster_test_frame(fixture: &str, recipe: &Value) -> Vec<u8> {
+        let mut wrapper = bootstrap_epoch_test_wrapper(&bootstrap_epoch_fixture(fixture));
+        let payload_bytes = canonical_value(recipe).into_bytes();
+        let object = wrapper.as_object_mut().expect("roster wrapper object");
+        object.insert(
+            "payloadBase64".to_owned(),
+            BASE64.encode(&payload_bytes).into(),
+        );
+        object.insert(
+            "decodedLength".to_owned(),
+            u64::try_from(payload_bytes.len())
+                .expect("trust roster payload length fits u64")
+                .into(),
+        );
+        object.insert(
+            "payloadSha256".to_owned(),
+            bootstrap_epoch_test_hash(&payload_bytes).into(),
+        );
+        canonical_value(&wrapper).into_bytes()
+    }
+
+    fn trust_roster_test_rotation_recipe(
+        keys: &TrustRosterTestKeys,
+        active_marker_digest: &str,
+        genesis_recipe: &Value,
+        genesis_frame: &[u8],
+    ) -> Value {
+        let fixture_wrapper =
+            bootstrap_epoch_test_wrapper(&bootstrap_epoch_fixture("roster-rotation"));
+        let fixture_recipe = bootstrap_epoch_test_payload(&fixture_wrapper);
+        let old_roster_receipt = fixture_recipe
+            .pointer("/oldRoster/receipt")
+            .expect("rotation fixture receipt")
+            .clone();
+        let old_roster_head = fixture_recipe
+            .pointer("/oldRoster/head")
+            .expect("rotation fixture head")
+            .clone();
+        let new_campaign_ca =
+            trust_roster_test_control_root(&keys.new_campaign_ca, "CampaignCa", "campaign-ca-2");
+        let new_admission_signer = trust_roster_test_control_root(
+            &keys.new_admission_signer,
+            "AdmissionSigner",
+            "admission-signer-2",
+        );
+        let new_roster_sha256 = trust_roster_test_roster_digest(
+            &new_campaign_ca,
+            &new_admission_signer,
+            CONTROL_ROOT_POLICY,
+        );
+        let old_roster_sha256 = genesis_recipe
+            .get("rosterSha256")
+            .expect("genesis roster digest")
+            .clone();
+        let mut recipe = json!({
+            "schemaVersion": "chaos.bootstrap-trust-roster-rotation-recipe/v2",
+            "tag": "BootstrapTrustRosterRotationRecipe",
+            "oldRosterVersion": 1,
+            "oldRosterSha256": old_roster_sha256,
+            "oldRoster": {
+                "carrierSha256": bootstrap_epoch_test_wrapper(genesis_frame)
+                    .get("payloadSha256")
+                    .expect("genesis frame payload digest"),
+                "receipt": old_roster_receipt,
+                "head": old_roster_head,
+            },
+            "newRosterVersion": 2,
+            "newActiveMarkerDigest": active_marker_digest,
+            "newCampaignCa": new_campaign_ca,
+            "newAdmissionSigner": new_admission_signer,
+            "newPolicy": CONTROL_ROOT_POLICY,
+            "newRosterSha256": new_roster_sha256,
+            "observedPriorRosterReceipt": fixture_recipe
+                .pointer("/oldRoster/receipt")
+                .expect("rotation fixture receipt"),
+            "observedPriorRosterHead": fixture_recipe
+                .pointer("/oldRoster/head")
+                .expect("rotation fixture head"),
+        });
+        let recipe_digest = trust_roster_test_digest(ROSTER_ROTATION_RECIPE_DIGEST_DOMAIN, &recipe);
+        recipe
+            .as_object_mut()
+            .expect("rotation recipe object")
+            .insert(
+                "rosterRotationRecipeSha256".to_owned(),
+                recipe_digest.into(),
+            );
+        let signed_recipe = recipe.clone();
+        let old_campaign_ca = genesis_recipe.get("campaignCa").expect("old campaign root");
+        let old_admission_signer = genesis_recipe
+            .get("admissionSigner")
+            .expect("old admission root");
+        let marker_root = trust_roster_test_control_root(
+            &keys.marker_ceremony,
+            "HostPromotionProvisioner",
+            "marker-ceremony",
+        );
+        let old_campaign_signature = trust_roster_test_signature(
+            &keys.old_campaign_ca,
+            old_campaign_ca,
+            ROSTER_ROTATION_OLD_CAMPAIGN_CA_SIGNATURE_DOMAIN,
+            &signed_recipe,
+        );
+        let old_admission_signature = trust_roster_test_signature(
+            &keys.old_admission_signer,
+            old_admission_signer,
+            ROSTER_ROTATION_OLD_ADMISSION_SIGNER_SIGNATURE_DOMAIN,
+            &signed_recipe,
+        );
+        let marker_signature = trust_roster_test_signature(
+            &keys.marker_ceremony,
+            &marker_root,
+            ROSTER_ROTATION_NEW_MARKER_CEREMONY_SIGNATURE_DOMAIN,
+            &signed_recipe,
+        );
+        let object = recipe.as_object_mut().expect("rotation recipe object");
+        object.insert("oldCampaignCaSignature".to_owned(), old_campaign_signature);
+        object.insert(
+            "oldAdmissionSignerSignature".to_owned(),
+            old_admission_signature,
+        );
+        object.insert("newMarkerCeremonySignature".to_owned(), marker_signature);
+        recipe
+    }
+
+    struct TrustRosterTestFixture {
+        accumulated: AccumulatedBootstrapEpochFrames,
+        active_marker: VerifiedLocalActiveCampaignMarker,
+        marker_ceremony_key: TrustedBootstrapKey,
+    }
+
+    impl TrustRosterTestFixture {
+        fn verdict(&self) -> BootstrapTrustRosterVerdict {
+            bootstrap_trust_roster_verdict(
+                &self.accumulated,
+                BootstrapTrustRosterLocalAnchors {
+                    active_marker: &self.active_marker,
+                    marker_ceremony_key: &self.marker_ceremony_key,
+                },
+            )
+        }
+
+        fn verify(&self) -> Result<VerifiedBootstrapTrustRoster, BootstrapTrustRosterRejection> {
+            verify_bootstrap_trust_roster(
+                &self.accumulated,
+                BootstrapTrustRosterLocalAnchors {
+                    active_marker: &self.active_marker,
+                    marker_ceremony_key: &self.marker_ceremony_key,
+                },
+            )
+        }
+    }
+
+    fn trust_roster_test_fixture(with_rotation: bool) -> TrustRosterTestFixture {
+        let keys = TrustRosterTestKeys::fixed();
+        let active_marker = trust_roster_test_marker();
+        let active_marker_digest = bootstrap_epoch_test_hash(&active_marker.exact_fixed_bytes);
+        let genesis_recipe = trust_roster_test_genesis_recipe(&keys, &active_marker_digest);
+        let genesis_frame = trust_roster_test_frame("roster", &genesis_recipe);
+        let mut prior = bootstrap_epoch_prior_frames();
+        let genesis_index = prior
+            .iter()
+            .position(|frame| bootstrap_epoch_test_frame_kind(frame) == "RosterRecord")
+            .expect("genesis roster position");
+        prior[genesis_index] = genesis_frame.clone();
+        if with_rotation {
+            let rotation_recipe = trust_roster_test_rotation_recipe(
+                &keys,
+                &active_marker_digest,
+                &genesis_recipe,
+                &genesis_frame,
+            );
+            prior.insert(
+                genesis_index + 1,
+                trust_roster_test_frame("roster-rotation", &rotation_recipe),
+            );
+        }
+        let frames = bootstrap_epoch_with_prior(prior, |_| {});
+        let accumulated = accumulate_bootstrap_epoch_frames(&frames)
+            .expect("trust roster test epoch accumulates before semantic verification");
+        TrustRosterTestFixture {
+            accumulated,
+            active_marker,
+            marker_ceremony_key: trust_roster_test_marker_key(&keys),
+        }
+    }
+
+    fn trust_roster_test_recipe_mut(
+        accumulated: &mut AccumulatedBootstrapEpochFrames,
+        roster_index: usize,
+    ) -> &mut Map<String, Value> {
+        accumulated
+            .prior_frames
+            .iter_mut()
+            .filter(|frame| frame.frame_kind == "RosterRecord")
+            .nth(roster_index)
+            .expect("roster frame to mutate")
+            .payload
+            .as_object_mut()
+            .expect("roster payload object")
+    }
+
+    fn trust_roster_test_nested_object_mut<'a>(
+        recipe: &'a mut Map<String, Value>,
+        field_name: &str,
+    ) -> &'a mut Map<String, Value> {
+        recipe
+            .get_mut(field_name)
+            .and_then(Value::as_object_mut)
+            .expect("nested trust roster object")
+    }
+
+    fn assert_trust_roster_mutation(
+        with_rotation: bool,
+        roster_index: usize,
+        expected: BootstrapTrustRosterRejectionCode,
+        mutate: impl FnOnce(&mut Map<String, Value>),
+    ) {
+        let mut fixture = trust_roster_test_fixture(with_rotation);
+        assert_eq!(fixture.verdict(), BootstrapTrustRosterVerdict::Accepted);
+        mutate(trust_roster_test_recipe_mut(
+            &mut fixture.accumulated,
+            roster_index,
+        ));
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapTrustRosterVerdict::Rejected(expected)
+        );
+    }
+
+    fn trust_roster_test_invalidate_signature(recipe: &mut Map<String, Value>, field_name: &str) {
+        trust_roster_test_nested_object_mut(recipe, field_name).insert(
+            "signatureBase64".to_owned(),
+            BASE64.encode([0_u8; 64]).into(),
+        );
+    }
+
+    fn trust_roster_test_duplicate_control_root(
+        recipe: &mut Map<String, Value>,
+        campaign_field: &str,
+        admission_field: &str,
+    ) {
+        let admission = recipe
+            .get(admission_field)
+            .and_then(Value::as_object)
+            .expect("admission root")
+            .clone();
+        let campaign = trust_roster_test_nested_object_mut(recipe, campaign_field);
+        for field in ["keyId", "spkiDerBase64", "spkiSha256"] {
+            campaign.insert(
+                field.to_owned(),
+                admission.get(field).expect("admission key field").clone(),
+            );
+        }
+    }
+
+    fn trust_roster_test_set_unsupported_campaign_root(
+        recipe: &mut Map<String, Value>,
+        algorithm: &str,
+        spki_base64: &str,
+    ) {
+        let spki = BASE64.decode(spki_base64).expect("embedded SPKI vector");
+        let spki_sha256 = bootstrap_epoch_test_hash(&spki);
+        let campaign = trust_roster_test_nested_object_mut(recipe, "campaignCa");
+        campaign.insert("algorithm".to_owned(), algorithm.into());
+        campaign.insert("spkiDerBase64".to_owned(), spki_base64.into());
+        campaign.insert("spkiSha256".to_owned(), spki_sha256.clone().into());
+        let signature = trust_roster_test_nested_object_mut(recipe, "campaignCaSignature");
+        signature.insert("algorithm".to_owned(), algorithm.into());
+        signature.insert("spkiDerBase64".to_owned(), spki_base64.into());
+        signature.insert("spkiSha256".to_owned(), spki_sha256.into());
+
+        let campaign = recipe.get("campaignCa").expect("unsupported campaign root");
+        let admission = recipe
+            .get("admissionSigner")
+            .expect("unsupported-vector admission root");
+        let roster_sha256 =
+            trust_roster_test_roster_digest(campaign, admission, CONTROL_ROOT_POLICY);
+        recipe.insert("rosterSha256".to_owned(), roster_sha256.into());
+        let mut digest_fields = recipe.clone();
+        for field in [
+            "rosterGenesisRecipeSha256",
+            "campaignCaSignature",
+            "admissionSignerSignature",
+        ] {
+            digest_fields.remove(field);
+        }
+        recipe.insert(
+            "rosterGenesisRecipeSha256".to_owned(),
+            trust_roster_test_digest(
+                ROSTER_GENESIS_RECIPE_DIGEST_DOMAIN,
+                &Value::Object(digest_fields),
+            )
+            .into(),
+        );
+    }
+
+    fn trust_roster_test_unsupported_fixture(
+        algorithm: &str,
+        spki_base64: &str,
+    ) -> TrustRosterTestFixture {
+        let keys = TrustRosterTestKeys::fixed();
+        let active_marker = trust_roster_test_marker();
+        let active_marker_digest = bootstrap_epoch_test_hash(&active_marker.exact_fixed_bytes);
+        let mut genesis_recipe = trust_roster_test_genesis_recipe(&keys, &active_marker_digest);
+        trust_roster_test_set_unsupported_campaign_root(
+            genesis_recipe
+                .as_object_mut()
+                .expect("unsupported genesis recipe object"),
+            algorithm,
+            spki_base64,
+        );
+        let genesis_frame = trust_roster_test_frame("roster", &genesis_recipe);
+        let mut prior = bootstrap_epoch_prior_frames();
+        let genesis_index = prior
+            .iter()
+            .position(|frame| bootstrap_epoch_test_frame_kind(frame) == "RosterRecord")
+            .expect("genesis roster position");
+        prior[genesis_index] = genesis_frame;
+        let frames = bootstrap_epoch_with_prior(prior, |_| {});
+        let accumulated = accumulate_bootstrap_epoch_frames(&frames)
+            .expect("unsupported policy-permitted roster reaches semantic verification");
+        TrustRosterTestFixture {
+            accumulated,
+            active_marker,
+            marker_ceremony_key: trust_roster_test_marker_key(&keys),
+        }
+    }
+
+    macro_rules! trust_roster_mutation_test {
+        (
+            $name:ident,
+            rotation = $rotation:expr,
+            roster = $roster_index:expr,
+            rejects = $code:ident,
+            |$recipe:ident| $body:block
+        ) => {
+            #[test]
+            fn $name() {
+                assert_trust_roster_mutation(
+                    $rotation,
+                    $roster_index,
+                    BootstrapTrustRosterRejectionCode::$code,
+                    |$recipe| $body,
+                );
+            }
+        };
+    }
+
+    #[test]
+    fn trust_roster_genesis_accepts_marker_anchored_ed25519_two_of_two() {
+        let fixture = trust_roster_test_fixture(false);
+        assert_eq!(fixture.verdict(), BootstrapTrustRosterVerdict::Accepted);
+        let verified = fixture.verify().expect("valid genesis roster verifies");
+        assert_eq!(verified.roster_version, 1);
+        assert_eq!(verified.campaign_ca.role, "CampaignCa");
+        assert_eq!(verified.admission_signer.role, "AdmissionSigner");
+        assert_ne!(
+            verified.campaign_ca.raw_public_key,
+            verified.admission_signer.raw_public_key
+        );
+    }
+
+    #[test]
+    fn trust_roster_rotation_accepts_increment_and_all_three_ed25519_signatures() {
+        let fixture = trust_roster_test_fixture(true);
+        assert_eq!(fixture.verdict(), BootstrapTrustRosterVerdict::Accepted);
+        let verified = fixture.verify().expect("valid rotation verifies");
+        assert_eq!(verified.roster_version, 2);
+        assert_eq!(verified.campaign_ca.key_id, "campaign-ca-2");
+        assert_eq!(verified.admission_signer.key_id, "admission-signer-2");
+    }
+
+    trust_roster_mutation_test!(
+        trust_roster_genesis_rejects_local_marker_mismatch,
+        rotation = false,
+        roster = 0,
+        rejects = GenesisMarkerMismatch,
+        |recipe| {
+            recipe.insert("activeMarkerDigest".to_owned(), "11".repeat(32).into());
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_genesis_rejects_version_other_than_one,
+        rotation = false,
+        roster = 0,
+        rejects = GenesisRosterVersionMismatch,
+        |recipe| {
+            recipe.insert("rosterVersion".to_owned(), 2_u64.into());
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_genesis_rejects_policy_substitution,
+        rotation = false,
+        roster = 0,
+        rejects = RosterPolicyMismatch,
+        |recipe| {
+            recipe.insert("policy".to_owned(), "OneOfTwo".into());
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_genesis_rejects_missing_campaign_ca_signature,
+        rotation = false,
+        roster = 0,
+        rejects = MissingCampaignCaSignature,
+        |recipe| {
+            recipe.remove("campaignCaSignature");
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_genesis_rejects_missing_admission_signer_signature,
+        rotation = false,
+        roster = 0,
+        rejects = MissingAdmissionSignerSignature,
+        |recipe| {
+            recipe.remove("admissionSignerSignature");
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_genesis_rejects_duplicate_control_root_key,
+        rotation = false,
+        roster = 0,
+        rejects = DuplicateControlRootKey,
+        |recipe| {
+            trust_roster_test_duplicate_control_root(recipe, "campaignCa", "admissionSigner");
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_genesis_rejects_roster_digest_mismatch,
+        rotation = false,
+        roster = 0,
+        rejects = RosterDigestMismatch,
+        |recipe| {
+            recipe.insert("rosterSha256".to_owned(), "11".repeat(32).into());
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_genesis_rejects_recipe_digest_mismatch,
+        rotation = false,
+        roster = 0,
+        rejects = RecipeDigestMismatch,
+        |recipe| {
+            recipe.insert(
+                "rosterGenesisRecipeSha256".to_owned(),
+                "11".repeat(32).into(),
+            );
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_genesis_rejects_invalid_campaign_ca_signature,
+        rotation = false,
+        roster = 0,
+        rejects = SignatureVerificationFailed,
+        |recipe| {
+            trust_roster_test_invalidate_signature(recipe, "campaignCaSignature");
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_genesis_rejects_invalid_admission_signer_signature,
+        rotation = false,
+        roster = 0,
+        rejects = SignatureVerificationFailed,
+        |recipe| {
+            trust_roster_test_invalidate_signature(recipe, "admissionSignerSignature");
+        }
+    );
+
+    trust_roster_mutation_test!(
+        trust_roster_rotation_names_missing_old_campaign_ca_signature,
+        rotation = true,
+        roster = 1,
+        rejects = MissingOldCampaignCaSignature,
+        |recipe| {
+            recipe.remove("oldCampaignCaSignature");
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_rotation_names_missing_old_admission_signer_signature,
+        rotation = true,
+        roster = 1,
+        rejects = MissingOldAdmissionSignerSignature,
+        |recipe| {
+            recipe.remove("oldAdmissionSignerSignature");
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_rotation_names_missing_new_marker_ceremony_signature,
+        rotation = true,
+        roster = 1,
+        rejects = MissingNewMarkerCeremonySignature,
+        |recipe| {
+            recipe.remove("newMarkerCeremonySignature");
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_rotation_names_duplicate_control_root_key,
+        rotation = true,
+        roster = 1,
+        rejects = DuplicateControlRootKey,
+        |recipe| {
+            trust_roster_test_duplicate_control_root(recipe, "newCampaignCa", "newAdmissionSigner");
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_rotation_names_control_root_role_substitution,
+        rotation = true,
+        roster = 1,
+        rejects = ControlRootRoleSubstitution,
+        |recipe| {
+            trust_roster_test_nested_object_mut(recipe, "newCampaignCa")
+                .insert("role".to_owned(), "AdmissionSigner".into());
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_rotation_names_malformed_control_root_spki,
+        rotation = true,
+        roster = 1,
+        rejects = MalformedControlRootSpki,
+        |recipe| {
+            trust_roster_test_nested_object_mut(recipe, "newCampaignCa").insert(
+                "spkiDerBase64".to_owned(),
+                BASE64.encode(b"not an SPKI").into(),
+            );
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_rotation_names_control_root_spki_role_mismatch,
+        rotation = true,
+        roster = 1,
+        rejects = ControlRootSpkiRoleMismatch,
+        |recipe| {
+            trust_roster_test_nested_object_mut(recipe, "oldCampaignCaSignature")
+                .insert("keyId".to_owned(), "other-campaign-ca".into());
+        }
+    );
+    #[test]
+    fn trust_roster_rotation_names_every_old_roster_binding_or_version_mismatch() {
+        for mutation in 0..6 {
+            assert_trust_roster_mutation(
+                true,
+                1,
+                BootstrapTrustRosterRejectionCode::OldRosterOrMarkerMismatch,
+                |recipe| match mutation {
+                    0 => {
+                        recipe.insert("oldRosterVersion".to_owned(), 2_u64.into());
+                    }
+                    1 => {
+                        recipe.insert("oldRosterSha256".to_owned(), "11".repeat(32).into());
+                    }
+                    2 => {
+                        trust_roster_test_nested_object_mut(recipe, "oldRoster")
+                            .insert("carrierSha256".to_owned(), "11".repeat(32).into());
+                    }
+                    3 => {
+                        recipe.insert("observedPriorRosterReceipt".to_owned(), Value::Null);
+                    }
+                    4 => {
+                        recipe.insert("observedPriorRosterHead".to_owned(), Value::Null);
+                    }
+                    5 => {
+                        recipe.insert("newRosterVersion".to_owned(), 3_u64.into());
+                    }
+                    _ => unreachable!("closed old-roster mutation matrix"),
+                },
+            );
+        }
+    }
+    trust_roster_mutation_test!(
+        trust_roster_rotation_names_new_marker_ceremony_mismatch,
+        rotation = true,
+        roster = 1,
+        rejects = NewMarkerCeremonyMismatch,
+        |recipe| {
+            recipe.insert("newActiveMarkerDigest".to_owned(), "11".repeat(32).into());
+        }
+    );
+    #[test]
+    fn trust_roster_rotation_names_every_control_root_algorithm_policy_mismatch() {
+        for mutation in 0..2 {
+            assert_trust_roster_mutation(
+                true,
+                1,
+                BootstrapTrustRosterRejectionCode::ControlRootAlgorithmMismatch,
+                |recipe| match mutation {
+                    0 => {
+                        trust_roster_test_nested_object_mut(recipe, "newAdmissionSigner")
+                            .insert("algorithm".to_owned(), "EcdsaP256Sha256LowS".into());
+                    }
+                    1 => {
+                        trust_roster_test_nested_object_mut(recipe, "newCampaignCa")
+                            .insert("algorithm".to_owned(), "UnregisteredAlgorithm".into());
+                    }
+                    _ => unreachable!("closed algorithm mutation matrix"),
+                },
+            );
+        }
+    }
+    trust_roster_mutation_test!(
+        trust_roster_rotation_rejects_policy_substitution,
+        rotation = true,
+        roster = 1,
+        rejects = RosterPolicyMismatch,
+        |recipe| {
+            recipe.insert("newPolicy".to_owned(), "OneOfTwo".into());
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_rotation_rejects_new_roster_digest_mismatch,
+        rotation = true,
+        roster = 1,
+        rejects = RosterDigestMismatch,
+        |recipe| {
+            recipe.insert("newRosterSha256".to_owned(), "11".repeat(32).into());
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_rotation_rejects_recipe_digest_mismatch,
+        rotation = true,
+        roster = 1,
+        rejects = RecipeDigestMismatch,
+        |recipe| {
+            recipe.insert(
+                "rosterRotationRecipeSha256".to_owned(),
+                "11".repeat(32).into(),
+            );
+        }
+    );
+    #[test]
+    fn trust_roster_rotation_rejects_forbidden_threshold_fallback_and_emergency_key_fields() {
+        for (field, value) in [
+            ("threshold", json!(2)),
+            ("fallback", json!(true)),
+            ("emergencyKey", json!({"keyId": "escape"})),
+        ] {
+            assert_trust_roster_mutation(
+                true,
+                1,
+                BootstrapTrustRosterRejectionCode::ForbiddenRosterPolicyEscape,
+                |recipe| {
+                    recipe.insert(field.to_owned(), value);
+                },
+            );
+        }
+    }
+    trust_roster_mutation_test!(
+        trust_roster_rotation_rejects_invalid_old_campaign_ca_signature,
+        rotation = true,
+        roster = 1,
+        rejects = SignatureVerificationFailed,
+        |recipe| {
+            trust_roster_test_invalidate_signature(recipe, "oldCampaignCaSignature");
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_rotation_rejects_invalid_old_admission_signer_signature,
+        rotation = true,
+        roster = 1,
+        rejects = SignatureVerificationFailed,
+        |recipe| {
+            trust_roster_test_invalidate_signature(recipe, "oldAdmissionSignerSignature");
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_rotation_rejects_invalid_new_marker_ceremony_signature,
+        rotation = true,
+        roster = 1,
+        rejects = NewMarkerCeremonyMismatch,
+        |recipe| {
+            trust_roster_test_invalidate_signature(recipe, "newMarkerCeremonySignature");
+        }
+    );
+
+    // These tests cover policy-allowed algorithms that this verifier does not implement yet. When
+    // P-256 or RSA-PSS verification is added, make each vector an acceptance case and add invalid-
+    // signature cases; do not replace the unsupported result with another rejection code.
+    #[test]
+    fn trust_roster_crypto_debt_add_p256_low_s_strict_der_verification() {
+        let fixture = trust_roster_test_unsupported_fixture(
+            "EcdsaP256Sha256LowS",
+            TRUST_ROSTER_P256_SPKI_BASE64,
+        );
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapTrustRosterVerdict::Rejected(
+                BootstrapTrustRosterRejectionCode::PolicyPermittedControlRootAlgorithmUnsupportedByThisVerifier
+            )
+        );
+    }
+
+    #[test]
+    fn trust_roster_crypto_debt_add_rsa_pss_sha256_salt32_modulus_3072_verification() {
+        let fixture = trust_roster_test_unsupported_fixture(
+            "RsaPssSha256Salt32",
+            TRUST_ROSTER_RSA_3072_SPKI_BASE64,
+        );
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapTrustRosterVerdict::Rejected(
+                BootstrapTrustRosterRejectionCode::PolicyPermittedControlRootAlgorithmUnsupportedByThisVerifier
+            )
+        );
+    }
+
+    #[test]
+    fn trust_roster_rejection_code_emitter_audit_reports_twenty_production_emitters() {
+        const ALL_CODES: [BootstrapTrustRosterRejectionCode; 20] = [
+            BootstrapTrustRosterRejectionCode::GenesisMarkerMismatch,
+            BootstrapTrustRosterRejectionCode::GenesisRosterVersionMismatch,
+            BootstrapTrustRosterRejectionCode::RosterPolicyMismatch,
+            BootstrapTrustRosterRejectionCode::MissingCampaignCaSignature,
+            BootstrapTrustRosterRejectionCode::MissingAdmissionSignerSignature,
+            BootstrapTrustRosterRejectionCode::MissingOldCampaignCaSignature,
+            BootstrapTrustRosterRejectionCode::MissingOldAdmissionSignerSignature,
+            BootstrapTrustRosterRejectionCode::MissingNewMarkerCeremonySignature,
+            BootstrapTrustRosterRejectionCode::DuplicateControlRootKey,
+            BootstrapTrustRosterRejectionCode::ControlRootRoleSubstitution,
+            BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+            BootstrapTrustRosterRejectionCode::ControlRootSpkiRoleMismatch,
+            BootstrapTrustRosterRejectionCode::OldRosterOrMarkerMismatch,
+            BootstrapTrustRosterRejectionCode::NewMarkerCeremonyMismatch,
+            BootstrapTrustRosterRejectionCode::ControlRootAlgorithmMismatch,
+            BootstrapTrustRosterRejectionCode::PolicyPermittedControlRootAlgorithmUnsupportedByThisVerifier,
+            BootstrapTrustRosterRejectionCode::RosterDigestMismatch,
+            BootstrapTrustRosterRejectionCode::RecipeDigestMismatch,
+            BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
+            BootstrapTrustRosterRejectionCode::ForbiddenRosterPolicyEscape,
+        ];
+        assert_eq!(ALL_CODES.len(), 20);
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\n#[derive(Clone, Copy, Debug, Eq, PartialEq)]\nenum BootstrapTrustRosterVerdict")
+            .expect("test verdict boundary follows production roster verifier")
+            .0;
+        let declaration = production_source
+            .split_once("enum BootstrapTrustRosterRejectionCode {")
+            .and_then(|(_, remainder)| remainder.split_once("}\n\n#[derive(Debug)]"))
+            .expect("trust-roster rejection declaration has a stable production boundary")
+            .0;
+        let declared: BTreeSet<_> = declaration
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches(','))
+            .collect();
+        assert_eq!(declared.len(), 20, "declared rejection-code count drifted");
+        for code in ALL_CODES {
+            let code_name = format!("{code:?}");
+            assert!(
+                declared.contains(code_name.as_str()),
+                "emitter audit omits declared trust-roster rejection {code:?}"
+            );
+            let emitter = format!("BootstrapTrustRosterRejectionCode::{code:?}");
+            assert!(
+                production_source.contains(&emitter),
+                "declared trust-roster rejection {code:?} has no production emitter"
+            );
+        }
     }
 
     #[test]
