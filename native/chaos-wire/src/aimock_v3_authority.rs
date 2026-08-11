@@ -3756,6 +3756,12 @@ fn read_runner_ledger_once(path: &Path) -> Result<(Vec<u8>, Value, u64), RunnerL
         )
     })?;
     let after = RunnerLedgerMetadata::from_file(&file)?;
+    // The third arm is DOMINATED and retained deliberately: RunnerLedgerMetadata compares size,
+    // so any growth or truncation that moves the descriptor's EOF away from the recorded size
+    // also moves `after`, and `before != after` fires first. No vector can isolate it, which is
+    // why no test names it -- that is domination, not a coverage gap. It stays because it is the
+    // only arm that survives a kernel or filesystem whose stat and seek disagree, and this is a
+    // trust boundary where a lying size is exactly the input worth refusing.
     if before != after
         || u64::try_from(bytes.len()).ok() != Some(descriptor_end)
         || descriptor_end != before.size
