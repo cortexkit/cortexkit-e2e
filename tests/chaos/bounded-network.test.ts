@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { AbsoluteDeadline, fetchWithDeadline } from "../../src/chaos/bounded-network.ts";
+import { AbsoluteDeadline, fetchWithDeadline } from "../../src/chaos/bounded-network.js";
 
 // fetchWithDeadline retries connection-level failures, because a CDN closing the socket
 // mid-handshake reddens a gate before any code under test runs. These tests exist to prove the
