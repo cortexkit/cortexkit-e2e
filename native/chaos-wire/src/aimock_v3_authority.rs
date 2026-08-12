@@ -7020,14 +7020,28 @@ struct ManifestAuthorityScope {
 
 struct ManifestMemberAuthorityProjection(Option<ManifestAuthorityScope>);
 
-enum RosterCarrierAuthorityProjection {
-    HostWitnessEnrollment,
-    Other,
-}
+/// Roster records carry roster-policy authority only. Subject enrollments belong to the separate
+/// enrollment/status family, so this projection deliberately has no enrollment arm.
+struct RosterCarrierAuthorityProjection;
 
+/// Enrollment/status records expose independent authority facets: an active trusted key and the
+/// identity of the carrier whose full bytes enroll the host-witness subject.
 struct StatusCarrierAuthorityProjection {
     active_trusted_key: Option<TrustedBootstrapKey>,
+    host_witness_enrollment: bool,
 }
+
+impl StatusCarrierAuthorityProjection {
+    const fn carries_host_witness_enrollment(&self) -> bool {
+        self.host_witness_enrollment
+    }
+}
+
+// A disposable `cfg(all())` mutation must fail: the roster family cannot represent subject
+// enrollment authority.
+#[cfg(any())]
+const ROSTER_HOST_WITNESS_ENROLLMENT_COMPILE_PROBE: RosterCarrierAuthorityProjection =
+    RosterCarrierAuthorityProjection::HostWitnessEnrollment;
 
 struct CampaignLifecycleAuthorityProjection {
     admission_head_digest: Sha256,
@@ -10624,7 +10638,7 @@ mod projected_authority_anchors {
             final_epoch_manifest_sha256: _final_epoch_manifest_sha256,
             manifest_members,
             manifest_member_digests: _manifest_member_digests,
-            roster_carriers,
+            roster_carriers: _roster_carriers,
             roster_carrier_digests: _roster_carrier_digests,
             status_carriers,
             status_carrier_digests: _status_carrier_digests,
@@ -10647,19 +10661,21 @@ mod projected_authority_anchors {
             .into_iter()
             .find_map(|member| member.verified_projection.0)
             .expect("a verified manifest vector has one authority scenario scope");
-        let host_witness_enrollment_bytes = roster_carriers
-            .values
-            .into_iter()
-            .find_map(|carrier| match carrier.verified_projection {
-                RosterCarrierAuthorityProjection::HostWitnessEnrollment => Some(carrier.bytes),
-                RosterCarrierAuthorityProjection::Other => None,
-            })
-            .expect("a verified roster vector has one host-witness enrollment");
-        let trusted_keys = status_carriers
-            .values
-            .into_iter()
-            .filter_map(|carrier| carrier.verified_projection.active_trusted_key)
-            .collect();
+        let mut host_witness_enrollment_bytes = None;
+        let mut trusted_keys = Vec::new();
+        for carrier in status_carriers.values {
+            let carries_host_witness_enrollment = carrier
+                .verified_projection
+                .carries_host_witness_enrollment();
+            if let Some(key) = carrier.verified_projection.active_trusted_key {
+                trusted_keys.push(key);
+            }
+            if carries_host_witness_enrollment && host_witness_enrollment_bytes.is_none() {
+                host_witness_enrollment_bytes = Some(carrier.bytes);
+            }
+        }
+        let host_witness_enrollment_bytes = host_witness_enrollment_bytes
+            .expect("a verified enrollment/status vector has one host-witness enrollment");
         let current_volume_head = volume_heads
             .values
             .into_iter()
@@ -10764,6 +10780,30 @@ mod projected_authority_anchors {
 use projected_authority_anchors::VerifiedAuthorityAnchors;
 #[cfg(test)]
 use projected_authority_anchors::project_verified_authority_anchors;
+
+// This disabled compile probe deliberately uses a direct struct literal. A disposable `cfg(all())`
+// mutation must fail with E0451 because the fields are private, proving that code in this module
+// must use the projection function instead.
+#[cfg(any())]
+fn verified_authority_anchors_private_fields_compile_probe() -> VerifiedAuthorityAnchors {
+    VerifiedAuthorityAnchors {
+        pre_lock_session_hello_bytes: Vec::new(),
+        active_campaign_bytes: Vec::new(),
+        host_witness_enrollment_bytes: Vec::new(),
+        campaign_id: String::new(),
+        scenario_id: String::new(),
+        universe: 0,
+        active_marker_digest: String::new(),
+        admission_head_digest: String::new(),
+        pvc_uid: String::new(),
+        volume_handle: String::new(),
+        volume_generation: 0,
+        volume_enrollment_head_digest: String::new(),
+        signed_volume_head_envelope_bytes: Vec::new(),
+        connection_challenge: [0; 32],
+        trusted_keys: Vec::new(),
+    }
+}
 
 #[derive(Clone, Copy)]
 struct RequiredStoreOwner {
@@ -17065,8 +17105,8 @@ mod tests {
         });
         let roster_carriers = VerifiedBoundedVector {
             values: vec![test_canonical_bytes(
-                host_witness_enrollment_bytes,
-                RosterCarrierAuthorityProjection::HostWitnessEnrollment,
+                b"roster policy carrier bytes".to_vec(),
+                RosterCarrierAuthorityProjection,
             )],
         };
         let mut status_values: Vec<_> = trusted_keys
@@ -17076,15 +17116,24 @@ mod tests {
                     Vec::new(),
                     StatusCarrierAuthorityProjection {
                         active_trusted_key: Some(key),
+                        host_witness_enrollment: false,
                     },
                 )
             })
             .collect();
+        status_values.push(test_canonical_bytes(
+            host_witness_enrollment_bytes,
+            StatusCarrierAuthorityProjection {
+                active_trusted_key: None,
+                host_witness_enrollment: true,
+            },
+        ));
         while status_values.len() < 6 {
             status_values.push(test_canonical_bytes(
                 Vec::new(),
                 StatusCarrierAuthorityProjection {
                     active_trusted_key: None,
+                    host_witness_enrollment: false,
                 },
             ));
         }
@@ -17215,7 +17264,7 @@ mod tests {
             "active_campaign_bytes",
             "verified local read of /var/lib/cortexkit-chaos/active-campaign.json",
         ),
-        ("host_witness_enrollment_bytes", "epoch.roster_carriers"),
+        ("host_witness_enrollment_bytes", "epoch.status_carriers"),
         ("campaign_id", "epoch.accepted"),
         ("scenario_id", "epoch.manifest_members"),
         ("universe", "epoch.manifest_members"),
@@ -17230,7 +17279,7 @@ mod tests {
         ("trusted_keys", "epoch.status_carriers"),
     ];
 
-    const EPOCH_FIELDS_DELIBERATELY_UNPROJECTED: [(&str, &str); 17] = [
+    const EPOCH_FIELDS_DELIBERATELY_UNPROJECTED: [(&str, &str); 18] = [
         (
             "local_provisioning_anchor",
             "retained for the later host-bootstrap compiler; the authority lifecycle does not read it",
@@ -17268,12 +17317,16 @@ mod tests {
             "manifest bytes already carry the verified scenario scope used by the authority projection",
         ),
         (
+            "roster_carriers",
+            "roster carriers retain roster-policy authority; subject enrollment anchors come only from the enrollment/status family",
+        ),
+        (
             "roster_carrier_digests",
-            "the projection consumes the verified host-witness carrier bytes, not a digest alias",
+            "roster digests bind roster-policy history and cannot stand in for subject enrollment bytes",
         ),
         (
             "status_carrier_digests",
-            "the projection consumes keys from verified status carriers, not digest aliases",
+            "the projection consumes keys and host-witness enrollment bytes from verified status carriers, not digest aliases",
         ),
         (
             "ead_frames",
@@ -17406,7 +17459,7 @@ mod tests {
                     "active_campaign_bytes",
                     "verified local read of /var/lib/cortexkit-chaos/active-campaign.json",
                 ),
-                ("host_witness_enrollment_bytes", "epoch.roster_carriers",),
+                ("host_witness_enrollment_bytes", "epoch.status_carriers",),
                 ("campaign_id", "epoch.accepted"),
                 ("scenario_id", "epoch.manifest_members"),
                 ("universe", "epoch.manifest_members"),
@@ -17427,6 +17480,38 @@ mod tests {
                 .filter(|(_, source)| source.starts_with("epoch."))
                 .count(),
             14
+        );
+    }
+
+    #[test]
+    fn host_witness_enrollment_bytes_come_only_from_the_enrollment_status_family() {
+        let status_key = trusted_key("runner", "status-family-sentinel", &test_signing_key(20));
+        let mut sources = default_test_anchor_sources(vec![status_key]);
+        sources.host_witness_enrollment_bytes = b"enrollment/status host witness bytes".to_vec();
+        let (epoch, marker) = test_epoch(sources);
+
+        assert_eq!(
+            epoch.roster_carriers.values[0].bytes,
+            b"roster policy carrier bytes"
+        );
+        assert!(
+            epoch.status_carriers.values.iter().any(|carrier| {
+                carrier
+                    .verified_projection
+                    .carries_host_witness_enrollment()
+                    && carrier.bytes == b"enrollment/status host witness bytes"
+            }),
+            "the host-witness carrier must be represented in the enrollment/status family"
+        );
+
+        let roots = project_verified_authority_anchors(epoch, marker);
+        assert_eq!(
+            roots.host_witness_enrollment_bytes(),
+            b"enrollment/status host witness bytes"
+        );
+        assert_ne!(
+            roots.host_witness_enrollment_bytes(),
+            b"roster policy carrier bytes"
         );
     }
 
@@ -17464,7 +17549,7 @@ mod tests {
         assert_eq!(
             roots.host_witness_enrollment_bytes(),
             b"epoch host enrollment bytes",
-            "host_witness_enrollment_bytes must derive from epoch.roster_carriers"
+            "host_witness_enrollment_bytes must derive from epoch.status_carriers"
         );
         assert_eq!(roots.campaign_id(), "campaign-from-accepted");
         assert_eq!(roots.scenario_id(), "scenario-from-manifest-members");
@@ -17502,6 +17587,7 @@ mod tests {
                 "declared_lifecycle",
                 "final_epoch_manifest_sha256",
                 "manifest_member_digests",
+                "roster_carriers",
                 "roster_carrier_digests",
                 "status_carrier_digests",
                 "ead_frames",
