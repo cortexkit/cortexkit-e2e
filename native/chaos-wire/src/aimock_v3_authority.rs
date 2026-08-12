@@ -203,6 +203,59 @@ const ADMISSION_AUTHORITY_RECORD_SCHEMA: &str = include_str!(concat!(
     "/../../src/chaos/schema/aimock-bootstrap-v2/admission-authority-record.v2.schema.json"
 ));
 
+const BOOTSTRAP_TRUST_STATUS_RECIPE_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/bootstrap-trust-status-recipe.v2.schema.json"
+));
+const BOOTSTRAP_RUNNER_ENROLLMENT_RECIPE_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/bootstrap-runner-enrollment-recipe.v2.schema.json"
+));
+const BOOTSTRAP_HOST_WITNESS_ENROLLMENT_RECIPE_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/bootstrap-host-witness-enrollment-recipe.v2.schema.json"
+));
+const BOOTSTRAP_VERIFIER_ENROLLMENT_RECIPE_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/bootstrap-executor-admission-verifier-enrollment-recipe.v2.schema.json"
+));
+const ENROLLMENT_ROLE_POP_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/enrollment-role-proof-of-possession.v2.schema.json"
+));
+const ADMISSION_AUTHORITY_SIGNED_FRAME_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/admission-authority-signed-frame.v2.schema.json"
+));
+const ADMISSION_CONTROL_ACTION_RECIPE_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/admission-control-action-recipe.v2.schema.json"
+));
+const MAX_BOOTSTRAP_STATUS_CARRIER_BYTES: usize = 262_144;
+const STATUS_RECIPE_DIGEST_DOMAIN: &str = "cortexkit-chaos-bootstrap-trust-status-recipe-digest/v2";
+const STATUS_SIGNATURE_DOMAIN: &str = "cortexkit-chaos-bootstrap-trust-status/v2";
+const RUNNER_ENROLLMENT_RECIPE_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-bootstrap-runner-enrollment-recipe-digest/v2";
+const RUNNER_ENROLLMENT_SIGNATURE_DOMAIN: &str = "cortexkit-chaos-bootstrap-runner-enrollment/v2";
+const RUNNER_ENROLLMENT_POP_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-bootstrap-runner-enrollment-pop/v2";
+const HOST_WITNESS_ENROLLMENT_RECIPE_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-bootstrap-host-witness-enrollment-recipe-digest/v2";
+const HOST_WITNESS_ENROLLMENT_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-bootstrap-host-witness-enrollment/v2";
+const HOST_WITNESS_ENROLLMENT_POP_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-bootstrap-host-witness-enrollment-pop/v2";
+const VERIFIER_ENROLLMENT_RECIPE_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-bootstrap-executor-admission-verifier-enrollment-recipe-digest/v2";
+const VERIFIER_ENROLLMENT_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-bootstrap-executor-admission-verifier-enrollment/v2";
+const VERIFIER_ENROLLMENT_POP_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-bootstrap-executor-admission-verifier-enrollment-pop/v2";
+const ENROLLMENT_ROLE_POP_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-bootstrap-enrollment-role-pop-digest/v2";
+const ADMISSION_CONTROL_ACTION_RECIPE_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-admission-control-action-recipe-digest/v2";
+
 fn failure(message: impl Into<String>) -> WireError {
     WireError(message.into())
 }
@@ -5791,6 +5844,12 @@ mod verified_pre_marker_authority {
         validity: ValidityWindowV2,
     }
 
+    impl VerifiedFence {
+        pub(super) fn authority_record_sha256_hex(&self) -> String {
+            hex::encode(self.fence.authority.record_sha256.0)
+        }
+    }
+
     #[derive(Debug)]
     struct MarkerAuthorityPositionEntryV2(Value);
 
@@ -9516,6 +9575,7 @@ struct VerifiedBootstrapTrustRoster {
     roster_sha256: String,
     campaign_ca: VerifiedBootstrapControlRoot,
     admission_signer: VerifiedBootstrapControlRoot,
+    admission_roots: Vec<VerifiedBootstrapControlRoot>,
     carrier_sha256: String,
 }
 
@@ -9538,20 +9598,21 @@ struct BootstrapEpochSemanticVectorDeferral {
     blocking_surface: &'static str,
 }
 
-// Only the roster semantic-vector family is verified here. Status, EAD, and volume-head families
-// remain deferred with their separate blocking surfaces below.
+// Roster and enrollment/status records are checked here using their complete epoch vectors.
+// EAD and volume-head records remain deferred for the independent reasons recorded below.
 const VERIFIED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES:
-    [BootstrapEpochSemanticVectorVerification; 1] = [BootstrapEpochSemanticVectorVerification {
-    family: BootstrapEpochSemanticVectorFamily::Roster,
-    epoch_field: "roster_carriers",
-}];
-
-const DEFERRED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES: [BootstrapEpochSemanticVectorDeferral; 3] = [
-    BootstrapEpochSemanticVectorDeferral {
+    [BootstrapEpochSemanticVectorVerification; 2] = [
+    BootstrapEpochSemanticVectorVerification {
+        family: BootstrapEpochSemanticVectorFamily::Roster,
+        epoch_field: "roster_carriers",
+    },
+    BootstrapEpochSemanticVectorVerification {
         family: BootstrapEpochSemanticVectorFamily::Status,
         epoch_field: "status_carriers",
-        blocking_surface: "AccumulatedBootstrapEpochFrames has semantic_authority false; verified status inputs have not been identified",
     },
+];
+
+const DEFERRED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES: [BootstrapEpochSemanticVectorDeferral; 2] = [
     BootstrapEpochSemanticVectorDeferral {
         family: BootstrapEpochSemanticVectorFamily::Ead,
         epoch_field: "ead_frames",
@@ -10289,6 +10350,7 @@ fn verify_bootstrap_trust_roster_genesis(
         active_marker_digest: active_marker_digest.to_owned(),
         roster_sha256,
         campaign_ca,
+        admission_roots: vec![admission_signer.clone()],
         admission_signer,
         carrier_sha256: carrier_sha256.to_owned(),
     })
@@ -10517,12 +10579,15 @@ fn verify_bootstrap_trust_roster_rotation(
         )?,
     )?;
 
+    let mut admission_roots = prior.admission_roots;
+    admission_roots.push(admission_signer.clone());
     Ok(VerifiedBootstrapTrustRoster {
         roster_version: expected_version,
         active_marker_digest: active_marker_digest.to_owned(),
         roster_sha256,
         campaign_ca,
         admission_signer,
+        admission_roots,
         carrier_sha256: carrier_sha256.to_owned(),
     })
 }
@@ -10724,6 +10789,1000 @@ fn verify_bootstrap_trust_roster(
 ) -> Result<VerifiedBootstrapTrustRoster, BootstrapTrustRosterRejection> {
     let selected = selected_bootstrap_roster_carrier_vectors(accumulated);
     verify_bootstrap_trust_roster_sequence(&selected.carriers, local_anchors)
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum BootstrapStatusCarrierVectorRejectionCode {
+    CardinalityBelowMinimum,
+    CardinalityAboveMaximum,
+    VectorLengthMismatch,
+    ElementDigestMismatch,
+    FrameClassMismatch,
+    SchemaRouteMismatch,
+    AdmissionRootSignatureMissing,
+    AdmissionRootSignatureInvalid,
+    RecipeSchemaInvalid,
+    RecipeDigestMismatch,
+    SubjectRoleMismatch,
+    SubjectKeyInvalid,
+    ActivationAuthorityInvalid,
+    PopWitnessInvalid,
+    PopDigestMismatch,
+    PopSignatureInvalid,
+    HostWitnessEnrollmentMissing,
+    HostWitnessEnrollmentDuplicate,
+    CapExceeded,
+}
+
+#[derive(Debug)]
+struct BootstrapStatusCarrierVectorRejection {
+    code: BootstrapStatusCarrierVectorRejectionCode,
+    detail: String,
+}
+
+fn status_carrier_vector_rejection(
+    code: BootstrapStatusCarrierVectorRejectionCode,
+    detail: impl Into<String>,
+) -> BootstrapStatusCarrierVectorRejection {
+    BootstrapStatusCarrierVectorRejection {
+        code,
+        detail: detail.into(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BootstrapStatusRecipeArm {
+    TrustStatus,
+    RunnerEnrollment,
+    HostWitnessEnrollment,
+    VerifierEnrollment,
+}
+
+impl BootstrapStatusRecipeArm {
+    #[cfg(test)]
+    const ALL: [Self; 4] = [
+        Self::TrustStatus,
+        Self::RunnerEnrollment,
+        Self::HostWitnessEnrollment,
+        Self::VerifierEnrollment,
+    ];
+
+    fn from_route(frame: &AccumulatedBootstrapFrame) -> Option<Self> {
+        match (
+            frame.registration_id.as_str(),
+            frame.schema_id.as_str(),
+            frame.encoding.as_str(),
+        ) {
+            (
+                "schema.bootstrap-trust-status-recipe",
+                "chaos.bootstrap-trust-status-recipe/v2",
+                "CanonicalJson",
+            ) => Some(Self::TrustStatus),
+            (
+                "schema.bootstrap-runner-enrollment-recipe",
+                "chaos.bootstrap-runner-enrollment-recipe/v2",
+                "CanonicalJson",
+            ) => Some(Self::RunnerEnrollment),
+            (
+                "schema.bootstrap-host-witness-enrollment-recipe",
+                "chaos.bootstrap-host-witness-enrollment-recipe/v2",
+                "CanonicalJson",
+            ) => Some(Self::HostWitnessEnrollment),
+            (
+                "schema.bootstrap-executor-admission-verifier-enrollment-recipe",
+                "chaos.bootstrap-executor-admission-verifier-enrollment-recipe/v2",
+                "CanonicalJson",
+            ) => Some(Self::VerifierEnrollment),
+            _ => None,
+        }
+    }
+
+    const fn schema_source(self) -> &'static str {
+        match self {
+            Self::TrustStatus => BOOTSTRAP_TRUST_STATUS_RECIPE_SCHEMA,
+            Self::RunnerEnrollment => BOOTSTRAP_RUNNER_ENROLLMENT_RECIPE_SCHEMA,
+            Self::HostWitnessEnrollment => BOOTSTRAP_HOST_WITNESS_ENROLLMENT_RECIPE_SCHEMA,
+            Self::VerifierEnrollment => BOOTSTRAP_VERIFIER_ENROLLMENT_RECIPE_SCHEMA,
+        }
+    }
+
+    const fn expected_role(self) -> Option<&'static str> {
+        match self {
+            Self::TrustStatus => None,
+            Self::RunnerEnrollment => Some("Runner"),
+            Self::HostWitnessEnrollment => Some("HostWitness"),
+            Self::VerifierEnrollment => Some("ExecutorAdmissionVerifier"),
+        }
+    }
+
+    const fn digest_field(self) -> &'static str {
+        match self {
+            Self::TrustStatus => "statusRecipeSha256",
+            Self::RunnerEnrollment => "runnerEnrollmentRecipeSha256",
+            Self::HostWitnessEnrollment => "hostWitnessEnrollmentRecipeSha256",
+            Self::VerifierEnrollment => "executorAdmissionVerifierEnrollmentRecipeSha256",
+        }
+    }
+
+    const fn digest_domain(self) -> &'static str {
+        match self {
+            Self::TrustStatus => STATUS_RECIPE_DIGEST_DOMAIN,
+            Self::RunnerEnrollment => RUNNER_ENROLLMENT_RECIPE_DIGEST_DOMAIN,
+            Self::HostWitnessEnrollment => HOST_WITNESS_ENROLLMENT_RECIPE_DIGEST_DOMAIN,
+            Self::VerifierEnrollment => VERIFIER_ENROLLMENT_RECIPE_DIGEST_DOMAIN,
+        }
+    }
+
+    const fn signature_domain(self) -> &'static str {
+        match self {
+            Self::TrustStatus => STATUS_SIGNATURE_DOMAIN,
+            Self::RunnerEnrollment => RUNNER_ENROLLMENT_SIGNATURE_DOMAIN,
+            Self::HostWitnessEnrollment => HOST_WITNESS_ENROLLMENT_SIGNATURE_DOMAIN,
+            Self::VerifierEnrollment => VERIFIER_ENROLLMENT_SIGNATURE_DOMAIN,
+        }
+    }
+
+    const fn pop_signature_domain(self) -> Option<&'static str> {
+        match self {
+            Self::TrustStatus => None,
+            Self::RunnerEnrollment => Some(RUNNER_ENROLLMENT_POP_SIGNATURE_DOMAIN),
+            Self::HostWitnessEnrollment => Some(HOST_WITNESS_ENROLLMENT_POP_SIGNATURE_DOMAIN),
+            Self::VerifierEnrollment => Some(VERIFIER_ENROLLMENT_POP_SIGNATURE_DOMAIN),
+        }
+    }
+
+    const fn is_host_witness_enrollment(self) -> bool {
+        matches!(self, Self::HostWitnessEnrollment)
+    }
+}
+
+struct UnverifiedBootstrapStatusCarrierVectors<'a> {
+    carriers: Vec<&'a AccumulatedBootstrapFrame>,
+    digests: Vec<String>,
+}
+
+struct VerifiedBootstrapStatusCarrierVectors {
+    status_carriers: VerifiedBoundedVector<
+        CanonicalBytesV2<
+            BootstrapStatusCarrierV2,
+            CanonicalJsonV2,
+            StatusCarrierAuthorityProjection,
+        >,
+        6,
+        12,
+    >,
+    status_carrier_digests: VerifiedBoundedVector<Sha256, 6, 12>,
+}
+
+fn status_value_without_fields(
+    value: &Value,
+    field_names: &[&str],
+    code: BootstrapStatusCarrierVectorRejectionCode,
+    label: &str,
+) -> Result<Value, BootstrapStatusCarrierVectorRejection> {
+    let mut fields = value.as_object().cloned().ok_or_else(|| {
+        status_carrier_vector_rejection(code, format!("{label} is not an object"))
+    })?;
+    for field_name in field_names {
+        fields.remove(*field_name);
+    }
+    Ok(Value::Object(fields))
+}
+
+fn assert_status_closed_schema(
+    value: &Value,
+    schema_source: &str,
+    code: BootstrapStatusCarrierVectorRejectionCode,
+    label: &str,
+) -> Result<(), BootstrapStatusCarrierVectorRejection> {
+    let schema: Value = serde_json::from_str(schema_source).map_err(|error| {
+        status_carrier_vector_rejection(code, format!("{label} schema cannot be parsed: {error}"))
+    })?;
+    let validator = jsonschema::draft7::new(&schema).map_err(|error| {
+        status_carrier_vector_rejection(code, format!("{label} schema cannot compile: {error}"))
+    })?;
+    let errors = validator
+        .iter_errors(value)
+        .map(|error| format!("{} {error}", error.instance_path()))
+        .collect::<Vec<_>>();
+    if !errors.is_empty() {
+        return Err(status_carrier_vector_rejection(
+            code,
+            format!("{label} violates its closed schema: {}", errors.join("; ")),
+        ));
+    }
+    Ok(())
+}
+
+fn decode_status_canonical_bytes(
+    wrapper: &Value,
+    expected_schema_id: &str,
+    label: &str,
+) -> Result<(Vec<u8>, Value), BootstrapStatusCarrierVectorRejection> {
+    const FIELDS: &[&str] = &[
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256",
+    ];
+    let object = wrapper.as_object().ok_or_else(|| {
+        status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+            format!("{label} byte wrapper is not an object"),
+        )
+    })?;
+    if object.len() != FIELDS.len() || FIELDS.iter().any(|field| !object.contains_key(*field)) {
+        return Err(status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+            format!("{label} byte wrapper is not closed"),
+        ));
+    }
+    if wrapper.get("schemaVersion").and_then(Value::as_str) != Some("chaos.canonical-bytes/v2")
+        || wrapper.get("schemaId").and_then(Value::as_str) != Some(expected_schema_id)
+        || wrapper.get("encoding").and_then(Value::as_str) != Some("CanonicalJson")
+    {
+        return Err(status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+            format!("{label} does not bind {expected_schema_id} as CanonicalJson"),
+        ));
+    }
+    let encoded = wrapper
+        .get("bytesBase64")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            status_carrier_vector_rejection(
+                BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+                format!("{label} omits bytesBase64"),
+            )
+        })?;
+    let bytes = BASE64.decode(encoded).map_err(|_| {
+        status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+            format!("{label} bytes are not base64"),
+        )
+    })?;
+    if bytes.is_empty()
+        || bytes.len() > MAX_BOOTSTRAP_STATUS_CARRIER_BYTES
+        || BASE64.encode(&bytes) != encoded
+        || wrapper.get("byteLength").and_then(Value::as_u64) != u64::try_from(bytes.len()).ok()
+        || wrapper.get("sha256").and_then(Value::as_str) != Some(digest(&bytes).as_str())
+    {
+        return Err(status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+            format!("{label} bytes, length, digest, or cap is invalid"),
+        ));
+    }
+    let value = match canonicalize_bootstrap_v2_for_parity(
+        &bytes,
+        BootstrapV2SourceFormatForParity::CanonicalJson,
+    ) {
+        BootstrapV2CanonicalizationResultForParity::Canonicalized {
+            canonical_bytes, ..
+        } if canonical_bytes == bytes => serde_json::from_slice(&bytes).ok(),
+        BootstrapV2CanonicalizationResultForParity::Canonicalized { .. }
+        | BootstrapV2CanonicalizationResultForParity::Rejected { .. } => None,
+    }
+    .ok_or_else(|| {
+        status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+            format!("{label} is not exact CanonicalJsonV2"),
+        )
+    })?;
+    Ok((bytes, value))
+}
+
+fn status_signature_preimage(
+    domain: &str,
+    value: &Value,
+    code: BootstrapStatusCarrierVectorRejectionCode,
+    label: &str,
+) -> Result<Vec<u8>, BootstrapStatusCarrierVectorRejection> {
+    let bytes = canonical(value);
+    let length = u32::try_from(bytes.len()).map_err(|_| {
+        status_carrier_vector_rejection(code, format!("{label} preimage exceeds u32"))
+    })?;
+    let mut preimage = domain.as_bytes().to_vec();
+    preimage.push(0);
+    preimage.extend_from_slice(&length.to_be_bytes());
+    preimage.extend_from_slice(&bytes);
+    Ok(preimage)
+}
+
+fn parse_status_subject_key(
+    recipe: &Value,
+    expected_role: &str,
+) -> Result<TrustedBootstrapKey, BootstrapStatusCarrierVectorRejection> {
+    let key = recipe.get("subjectKey").unwrap_or(&Value::Null);
+    let role = key.get("role").and_then(Value::as_str);
+    if role != Some(expected_role)
+        || recipe.pointer("/subject/role").and_then(Value::as_str) != Some(expected_role)
+    {
+        return Err(status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::SubjectRoleMismatch,
+            "enrollment/status subject and subject-key roles do not equal the selected arm",
+        ));
+    }
+    let key_id = key.get("keyId").and_then(Value::as_str).ok_or_else(|| {
+        status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::SubjectKeyInvalid,
+            "subject key omits keyId",
+        )
+    })?;
+    let encoded = key
+        .get("spkiDerBase64")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            status_carrier_vector_rejection(
+                BootstrapStatusCarrierVectorRejectionCode::SubjectKeyInvalid,
+                "subject key omits SPKI",
+            )
+        })?;
+    let spki_der = BASE64.decode(encoded).map_err(|_| {
+        status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::SubjectKeyInvalid,
+            "subject-key SPKI is not base64",
+        )
+    })?;
+    let spki_sha256 = key
+        .get("spkiSha256")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            status_carrier_vector_rejection(
+                BootstrapStatusCarrierVectorRejectionCode::SubjectKeyInvalid,
+                "subject key omits its SPKI digest",
+            )
+        })?;
+    let algorithm = key
+        .get("algorithm")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            status_carrier_vector_rejection(
+                BootstrapStatusCarrierVectorRejectionCode::SubjectKeyInvalid,
+                "subject key omits its algorithm",
+            )
+        })?;
+    if BASE64.encode(&spki_der) != encoded || digest(&spki_der) != spki_sha256 {
+        return Err(status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::SubjectKeyInvalid,
+            "subject-key SPKI is not canonical base64 with its exact digest",
+        ));
+    }
+    trusted_bootstrap_key_from_parts(expected_role, key_id, spki_sha256, algorithm, spki_der)
+        .map_err(|rejection| {
+            status_carrier_vector_rejection(
+                BootstrapStatusCarrierVectorRejectionCode::SubjectKeyInvalid,
+                format!("subject key was rejected by the {rejection:?} arm"),
+            )
+        })
+}
+
+fn verify_status_signature_metadata_and_crypto(
+    signature: &Value,
+    key: &TrustedBootstrapKey,
+    preimage: &[u8],
+    code: BootstrapStatusCarrierVectorRejectionCode,
+    label: &str,
+) -> Result<(), BootstrapStatusCarrierVectorRejection> {
+    let encoded_spki = BASE64.encode(&key.spki_der);
+    if signature.get("role").and_then(Value::as_str) != Some(key.role.as_str())
+        || signature.get("keyId").and_then(Value::as_str) != Some(key.key_id.as_str())
+        || signature.get("spkiDerBase64").and_then(Value::as_str) != Some(encoded_spki.as_str())
+        || signature.get("spkiSha256").and_then(Value::as_str) != Some(key.spki_sha256.as_str())
+        || signature.get("algorithm").and_then(Value::as_str) != Some(key.algorithm.as_str())
+    {
+        return Err(status_carrier_vector_rejection(
+            code,
+            format!("{label} metadata does not join its role-selected key"),
+        ));
+    }
+    let encoded = signature
+        .get("signatureBase64")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            status_carrier_vector_rejection(code, format!("{label} omits signatureBase64"))
+        })?;
+    let signature_bytes = BASE64
+        .decode(encoded)
+        .map_err(|_| status_carrier_vector_rejection(code, format!("{label} is not base64")))?;
+    if BASE64.encode(&signature_bytes) != encoded {
+        return Err(status_carrier_vector_rejection(
+            code,
+            format!("{label} is not canonical base64"),
+        ));
+    }
+    verify_trusted_bootstrap_signature(key, preimage, &signature_bytes).map_err(|rejection| {
+        status_carrier_vector_rejection(
+            code,
+            format!("{label} was rejected by the {rejection:?} arm"),
+        )
+    })
+}
+
+fn status_admission_root_for_signature<'a>(
+    signature: &Value,
+    admission_roots: &'a [VerifiedBootstrapControlRoot],
+) -> Option<&'a VerifiedBootstrapControlRoot> {
+    admission_roots.iter().find(|root| {
+        signature.get("role").and_then(Value::as_str) == Some(root.role.as_str())
+            && signature.get("keyId").and_then(Value::as_str) == Some(root.key_id.as_str())
+            && signature.get("spkiDerBase64").and_then(Value::as_str)
+                == Some(root.spki_der_base64.as_str())
+            && signature.get("spkiSha256").and_then(Value::as_str)
+                == Some(root.spki_sha256.as_str())
+            && signature.get("algorithm").and_then(Value::as_str) == Some(root.algorithm.as_str())
+    })
+}
+
+fn verify_enrollment_pop_witness(
+    recipe: &Value,
+    arm: BootstrapStatusRecipeArm,
+    subject_key: &TrustedBootstrapKey,
+    admission_roots: &[VerifiedBootstrapControlRoot],
+    current_fence_record_sha256: &str,
+) -> Result<(), BootstrapStatusCarrierVectorRejection> {
+    let expected_role = arm
+        .expected_role()
+        .expect("only enrollment arms carry POP witnesses");
+    let activation = recipe.get("activationAuthority").ok_or_else(|| {
+        status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+            "enrollment recipe omits activationAuthority",
+        )
+    })?;
+    let (_, record) = decode_status_canonical_bytes(
+        activation.get("record").unwrap_or(&Value::Null),
+        "chaos.admission-authority-record/v2",
+        "EnrollmentActivated record",
+    )?;
+    assert_status_closed_schema(
+        &record,
+        ADMISSION_AUTHORITY_RECORD_SCHEMA,
+        BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+        "EnrollmentActivated record",
+    )?;
+    if record.get("recordKind").and_then(Value::as_str) != Some("EnrollmentActivated") {
+        return Err(status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+            "activation authority record kind is not EnrollmentActivated",
+        ));
+    }
+    let record_preimage = status_value_without_fields(
+        &record,
+        &["recordSha256"],
+        BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+        "EnrollmentActivated record",
+    )?;
+    let expected_record_digest =
+        domain_digest(ADMISSION_AUTHORITY_RECORD_DIGEST_DOMAIN, &record_preimage).map_err(
+            |error| {
+                status_carrier_vector_rejection(
+                    BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+                    error.0,
+                )
+            },
+        )?;
+    if record.get("recordSha256").and_then(Value::as_str) != Some(expected_record_digest.as_str())
+        || activation.get("recordSha256").and_then(Value::as_str)
+            != Some(expected_record_digest.as_str())
+        || activation.get("receipt") != record.get("receipt")
+        || activation.get("head") != record.get("resultingHead")
+        || activation.get("position")
+            != record
+                .get("receipt")
+                .and_then(|receipt| receipt.get("position"))
+    {
+        return Err(status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+            "activationAuthority does not reproduce its record, receipt, head, and position",
+        ));
+    }
+
+    let (_, signed_frame) = decode_status_canonical_bytes(
+        record.get("signedFrame").unwrap_or(&Value::Null),
+        "chaos.admission-authority-signed-frame/v2",
+        "EnrollmentActivated signed frame",
+    )?;
+    assert_status_closed_schema(
+        &signed_frame,
+        ADMISSION_AUTHORITY_SIGNED_FRAME_SCHEMA,
+        BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+        "EnrollmentActivated signed frame",
+    )?;
+    if signed_frame.get("recordKind").and_then(Value::as_str) != Some("EnrollmentActivated") {
+        return Err(status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+            "activation authority signed-frame kind is not EnrollmentActivated",
+        ));
+    }
+    let (_, action) = decode_status_canonical_bytes(
+        signed_frame.get("signedRecipe").unwrap_or(&Value::Null),
+        "chaos.admission-control-action-recipe/v2",
+        "EnrollmentActivated action recipe",
+    )?;
+    assert_status_closed_schema(
+        &action,
+        ADMISSION_CONTROL_ACTION_RECIPE_SCHEMA,
+        BootstrapStatusCarrierVectorRejectionCode::PopWitnessInvalid,
+        "EnrollmentActivated action recipe",
+    )?;
+    let action_signature = signed_frame
+        .get("signatures")
+        .and_then(Value::as_array)
+        .and_then(|signatures| signatures.first())
+        .ok_or_else(|| {
+            status_carrier_vector_rejection(
+                BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+                "EnrollmentActivated signed frame omits its admission-root signature",
+            )
+        })?;
+    let action_root = status_admission_root_for_signature(action_signature, admission_roots)
+        .ok_or_else(|| {
+            status_carrier_vector_rejection(
+                BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+                "EnrollmentActivated signature does not join a verified roster admission root",
+            )
+        })?;
+    verify_status_signature_metadata_and_crypto(
+        action_signature,
+        &action_root.key,
+        &status_signature_preimage(
+            "cortexkit-chaos-admission-control-action-recipe/v2",
+            &action,
+            BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+            "EnrollmentActivated action signature",
+        )?,
+        BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+        "EnrollmentActivated action signature",
+    )?;
+    if action.get("actionKind").and_then(Value::as_str) != Some("EnrollmentActivated") {
+        return Err(status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::PopWitnessInvalid,
+            "activation action kind is not EnrollmentActivated",
+        ));
+    }
+    let action_preimage = status_value_without_fields(
+        &action,
+        &["actionRecipeSha256"],
+        BootstrapStatusCarrierVectorRejectionCode::PopWitnessInvalid,
+        "EnrollmentActivated action recipe",
+    )?;
+    let expected_action_digest = domain_digest(
+        ADMISSION_CONTROL_ACTION_RECIPE_DIGEST_DOMAIN,
+        &action_preimage,
+    )
+    .map_err(|error| {
+        status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::PopWitnessInvalid,
+            error.0,
+        )
+    })?;
+    if action.get("actionRecipeSha256").and_then(Value::as_str)
+        != Some(expected_action_digest.as_str())
+        || action.get("campaign") != recipe.get("campaign")
+        || action.get("subjectAfter") != recipe.get("subject")
+        || action.get("subjectKeyAfter") != recipe.get("subjectKey")
+        || action.get("enrollmentIdAfter") != recipe.get("enrollmentId")
+        || action.get("validity") != recipe.get("validity")
+    {
+        return Err(status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::PopWitnessInvalid,
+            "EnrollmentActivated action does not digest and cross-join the enrollment recipe",
+        ));
+    }
+
+    let evidence = action.get("evidence").ok_or_else(|| {
+        status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::PopWitnessInvalid,
+            "EnrollmentActivated action omits its sole POP evidence wrapper",
+        )
+    })?;
+    let evidence_digest = evidence
+        .get("sha256")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            status_carrier_vector_rejection(
+                BootstrapStatusCarrierVectorRejectionCode::PopWitnessInvalid,
+                "POP evidence wrapper omits sha256",
+            )
+        })?;
+    let (_, pop) = decode_status_canonical_bytes(
+        evidence,
+        "chaos.enrollment-role-proof-of-possession/v2",
+        "enrollment POP evidence",
+    )?;
+    assert_status_closed_schema(
+        &pop,
+        ENROLLMENT_ROLE_POP_SCHEMA,
+        BootstrapStatusCarrierVectorRejectionCode::PopWitnessInvalid,
+        "enrollment POP evidence",
+    )?;
+    let _challenge = pop
+        .get("admissionChallengeBase64")
+        .and_then(Value::as_str)
+        .and_then(|encoded| {
+            BASE64
+                .decode(encoded)
+                .ok()
+                .filter(|bytes| bytes.len() == 32 && BASE64.encode(bytes) == encoded)
+        })
+        .ok_or_else(|| {
+            status_carrier_vector_rejection(
+                BootstrapStatusCarrierVectorRejectionCode::PopWitnessInvalid,
+                "POP admission challenge is not canonical base64 for exactly 32 bytes",
+            )
+        })?;
+    if pop.get("subjectRole").and_then(Value::as_str) != Some(expected_role)
+        || pop.get("fenceRecordSha256").and_then(Value::as_str) != Some(current_fence_record_sha256)
+        || pop.get("challengeAuthorityHead") != action.get("priorHead")
+        || pop.get("subjectKey") != recipe.get("subjectKey")
+        || pop.get("enrollmentId") != recipe.get("enrollmentId")
+        || pop.get("enrollmentEpoch") != recipe.get("enrollmentEpoch")
+        || recipe
+            .get("roleProofOfPossessionSha256")
+            .and_then(Value::as_str)
+            != Some(evidence_digest)
+    {
+        return Err(status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::PopWitnessInvalid,
+            "POP role, current fence, challenge head, key, enrollment identity, epoch, or sole-wrapper digest does not cross-join",
+        ));
+    }
+    let pop_preimage = status_value_without_fields(
+        &pop,
+        &["roleProofOfPossessionSha256", "subjectSignature"],
+        BootstrapStatusCarrierVectorRejectionCode::PopDigestMismatch,
+        "enrollment POP evidence",
+    )?;
+    let expected_pop_digest = domain_digest(ENROLLMENT_ROLE_POP_DIGEST_DOMAIN, &pop_preimage)
+        .map_err(|error| {
+            status_carrier_vector_rejection(
+                BootstrapStatusCarrierVectorRejectionCode::PopDigestMismatch,
+                error.0,
+            )
+        })?;
+    if pop
+        .get("roleProofOfPossessionSha256")
+        .and_then(Value::as_str)
+        != Some(expected_pop_digest.as_str())
+    {
+        return Err(status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::PopDigestMismatch,
+            "POP digest does not cover every field before the digest",
+        ));
+    }
+    let signed_pop = status_value_without_fields(
+        &pop,
+        &["subjectSignature"],
+        BootstrapStatusCarrierVectorRejectionCode::PopSignatureInvalid,
+        "enrollment POP evidence",
+    )?;
+    let signature = pop.get("subjectSignature").ok_or_else(|| {
+        status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::PopSignatureInvalid,
+            "POP evidence omits subjectSignature",
+        )
+    })?;
+    verify_status_signature_metadata_and_crypto(
+        signature,
+        subject_key,
+        &status_signature_preimage(
+            arm.pop_signature_domain()
+                .expect("enrollment arm has a POP signature domain"),
+            &signed_pop,
+            BootstrapStatusCarrierVectorRejectionCode::PopSignatureInvalid,
+            "subject POP signature",
+        )?,
+        BootstrapStatusCarrierVectorRejectionCode::PopSignatureInvalid,
+        "subject POP signature",
+    )
+}
+
+fn verify_one_bootstrap_status_recipe(
+    recipe: &Value,
+    arm: BootstrapStatusRecipeArm,
+    admission_roots: &[VerifiedBootstrapControlRoot],
+    current_fence_record_sha256: &str,
+) -> Result<StatusCarrierAuthorityProjection, BootstrapStatusCarrierVectorRejection> {
+    let admission_signature = recipe.get("admissionRootSignature").ok_or_else(|| {
+        status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::AdmissionRootSignatureMissing,
+            "enrollment/status recipe omits admissionRootSignature",
+        )
+    })?;
+    assert_status_closed_schema(
+        recipe,
+        arm.schema_source(),
+        BootstrapStatusCarrierVectorRejectionCode::RecipeSchemaInvalid,
+        "enrollment/status recipe",
+    )?;
+    let role = arm.expected_role().unwrap_or_else(|| {
+        recipe
+            .pointer("/subject/role")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+    });
+    if !["Runner", "HostWitness", "ExecutorAdmissionVerifier"].contains(&role) {
+        return Err(status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::SubjectRoleMismatch,
+            "enrollment/status recipe carries a non-enrollable subject role",
+        ));
+    }
+    let subject_key = parse_status_subject_key(recipe, role)?;
+    let digest_preimage = status_value_without_fields(
+        recipe,
+        &[arm.digest_field(), "admissionRootSignature"],
+        BootstrapStatusCarrierVectorRejectionCode::RecipeDigestMismatch,
+        "enrollment/status recipe",
+    )?;
+    let expected_recipe_digest =
+        domain_digest(arm.digest_domain(), &digest_preimage).map_err(|error| {
+            status_carrier_vector_rejection(
+                BootstrapStatusCarrierVectorRejectionCode::RecipeDigestMismatch,
+                error.0,
+            )
+        })?;
+    if recipe.get(arm.digest_field()).and_then(Value::as_str)
+        != Some(expected_recipe_digest.as_str())
+    {
+        return Err(status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::RecipeDigestMismatch,
+            format!(
+                "{} does not cover every preceding recipe field",
+                arm.digest_field()
+            ),
+        ));
+    }
+    if arm != BootstrapStatusRecipeArm::TrustStatus {
+        verify_enrollment_pop_witness(
+            recipe,
+            arm,
+            &subject_key,
+            admission_roots,
+            current_fence_record_sha256,
+        )?;
+    }
+    let signed_recipe = status_value_without_fields(
+        recipe,
+        &["admissionRootSignature"],
+        BootstrapStatusCarrierVectorRejectionCode::AdmissionRootSignatureInvalid,
+        "enrollment/status recipe",
+    )?;
+    let admission_root = status_admission_root_for_signature(admission_signature, admission_roots)
+        .ok_or_else(|| {
+            status_carrier_vector_rejection(
+                BootstrapStatusCarrierVectorRejectionCode::AdmissionRootSignatureInvalid,
+                "admission-root signature does not join any verified roster admission root",
+            )
+        })?;
+    verify_status_signature_metadata_and_crypto(
+        admission_signature,
+        &admission_root.key,
+        &status_signature_preimage(
+            arm.signature_domain(),
+            &signed_recipe,
+            BootstrapStatusCarrierVectorRejectionCode::AdmissionRootSignatureInvalid,
+            "admission-root signature",
+        )?,
+        BootstrapStatusCarrierVectorRejectionCode::AdmissionRootSignatureInvalid,
+        "admission-root signature",
+    )?;
+
+    let active_trusted_key = if arm == BootstrapStatusRecipeArm::TrustStatus
+        && recipe.get("statusKind").and_then(Value::as_str) != Some("Revoked")
+    {
+        Some(subject_key)
+    } else {
+        None
+    };
+    Ok(StatusCarrierAuthorityProjection {
+        active_trusted_key,
+        host_witness_enrollment: arm.is_host_witness_enrollment(),
+    })
+}
+
+fn selected_bootstrap_status_carrier_vectors(
+    accumulated: &AccumulatedBootstrapEpochFrames,
+) -> UnverifiedBootstrapStatusCarrierVectors<'_> {
+    let carriers: Vec<_> = accumulated
+        .prior_frames
+        .iter()
+        .filter(|frame| frame.frame_kind == "EnrollmentStatusRecord")
+        .collect();
+    let digests = carriers
+        .iter()
+        .map(|frame| frame.payload_sha256.clone())
+        .collect();
+    UnverifiedBootstrapStatusCarrierVectors { carriers, digests }
+}
+
+fn bootstrap_status_vector_cardinality_rejection(
+    rejection: VerifiedBoundedVectorCardinalityRejection,
+    vector_name: &str,
+) -> BootstrapStatusCarrierVectorRejection {
+    let (code, relation) = match rejection {
+        VerifiedBoundedVectorCardinalityRejection::BelowMinimum => (
+            BootstrapStatusCarrierVectorRejectionCode::CardinalityBelowMinimum,
+            "below its minimum of six",
+        ),
+        VerifiedBoundedVectorCardinalityRejection::AboveMaximum => (
+            BootstrapStatusCarrierVectorRejectionCode::CardinalityAboveMaximum,
+            "above its maximum of twelve",
+        ),
+    };
+    status_carrier_vector_rejection(code, format!("{vector_name} cardinality is {relation}"))
+}
+
+fn verify_bootstrap_status_carrier_vectors(
+    selected: UnverifiedBootstrapStatusCarrierVectors<'_>,
+    admission_roots: &[VerifiedBootstrapControlRoot],
+    current_fence_record_sha256: &str,
+) -> Result<VerifiedBootstrapStatusCarrierVectors, BootstrapStatusCarrierVectorRejection> {
+    if selected.carriers.len() != selected.digests.len() {
+        return Err(status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::VectorLengthMismatch,
+            format!(
+                "status byte vector has {} elements but its digest vector has {}",
+                selected.carriers.len(),
+                selected.digests.len()
+            ),
+        ));
+    }
+    let checked_carriers =
+        VerifiedBoundedVector::<_, 6, 12>::try_new(selected.carriers).map_err(|error| {
+            bootstrap_status_vector_cardinality_rejection(error, "status carrier vector")
+        })?;
+    let checked_digests =
+        VerifiedBoundedVector::<_, 6, 12>::try_new(selected.digests).map_err(|error| {
+            bootstrap_status_vector_cardinality_rejection(error, "status digest vector")
+        })?;
+
+    let mut carriers = Vec::with_capacity(checked_carriers.as_slice().len());
+    let mut digests = Vec::with_capacity(checked_digests.as_slice().len());
+    let mut host_witness_enrollment_count = 0_usize;
+    for (index, (frame, claimed_digest)) in checked_carriers
+        .as_slice()
+        .iter()
+        .zip(checked_digests.as_slice())
+        .enumerate()
+    {
+        if frame.frame_kind != "EnrollmentStatusRecord" {
+            return Err(status_carrier_vector_rejection(
+                BootstrapStatusCarrierVectorRejectionCode::FrameClassMismatch,
+                format!(
+                    "status carrier {index} has frame class {}",
+                    frame.frame_kind
+                ),
+            ));
+        }
+        let arm = BootstrapStatusRecipeArm::from_route(frame).ok_or_else(|| {
+            status_carrier_vector_rejection(
+                BootstrapStatusCarrierVectorRejectionCode::SchemaRouteMismatch,
+                format!("status carrier {index} is outside the four catalog status routes"),
+            )
+        })?;
+        if frame.payload_bytes.len() > MAX_BOOTSTRAP_STATUS_CARRIER_BYTES {
+            return Err(status_carrier_vector_rejection(
+                BootstrapStatusCarrierVectorRejectionCode::CapExceeded,
+                format!(
+                    "status carrier {index} has {} bytes; its inclusive cap is {}",
+                    frame.payload_bytes.len(),
+                    MAX_BOOTSTRAP_STATUS_CARRIER_BYTES
+                ),
+            ));
+        }
+        let exact_digest = digest(&frame.payload_bytes);
+        if frame.payload_sha256 != exact_digest || claimed_digest != &exact_digest {
+            return Err(status_carrier_vector_rejection(
+                BootstrapStatusCarrierVectorRejectionCode::ElementDigestMismatch,
+                format!(
+                    "status carrier {index} payloadSha256 and digest-vector element must both hash its exact bytes"
+                ),
+            ));
+        }
+        let exact_payload = match canonicalize_bootstrap_v2_for_parity(
+            &frame.payload_bytes,
+            BootstrapV2SourceFormatForParity::CanonicalJson,
+        ) {
+            BootstrapV2CanonicalizationResultForParity::Canonicalized {
+                canonical_bytes, ..
+            } if canonical_bytes == frame.payload_bytes => {
+                serde_json::from_slice::<Value>(&frame.payload_bytes).ok()
+            }
+            BootstrapV2CanonicalizationResultForParity::Canonicalized { .. }
+            | BootstrapV2CanonicalizationResultForParity::Rejected { .. } => None,
+        }
+        .filter(|value| value == &frame.payload)
+        .ok_or_else(|| {
+            status_carrier_vector_rejection(
+                BootstrapStatusCarrierVectorRejectionCode::RecipeSchemaInvalid,
+                format!(
+                    "status carrier {index} payload projection is not its exact CanonicalJson bytes"
+                ),
+            )
+        })?;
+        let projection = verify_one_bootstrap_status_recipe(
+            &exact_payload,
+            arm,
+            admission_roots,
+            current_fence_record_sha256,
+        )?;
+        host_witness_enrollment_count += usize::from(projection.carries_host_witness_enrollment());
+        carriers.push(CanonicalBytesV2 {
+            bytes: frame.payload_bytes.clone(),
+            verified_projection: projection,
+            binding: PhantomData,
+        });
+        digests.push(Sha256(Sha256Hasher::digest(&frame.payload_bytes).into()));
+    }
+    if host_witness_enrollment_count == 0 {
+        return Err(status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::HostWitnessEnrollmentMissing,
+            "status vector contains no host-witness enrollment carrier",
+        ));
+    }
+    if host_witness_enrollment_count > 1 {
+        return Err(status_carrier_vector_rejection(
+            BootstrapStatusCarrierVectorRejectionCode::HostWitnessEnrollmentDuplicate,
+            format!(
+                "status vector contains {host_witness_enrollment_count} host-witness enrollment carriers"
+            ),
+        ));
+    }
+
+    let status_carriers = VerifiedBoundedVector::try_new(carriers).map_err(|error| {
+        bootstrap_status_vector_cardinality_rejection(error, "status carrier vector")
+    })?;
+    let status_carrier_digests = VerifiedBoundedVector::try_new(digests).map_err(|error| {
+        bootstrap_status_vector_cardinality_rejection(error, "status digest vector")
+    })?;
+    Ok(VerifiedBootstrapStatusCarrierVectors {
+        status_carriers,
+        status_carrier_digests,
+    })
+}
+
+fn verify_bootstrap_status_carriers(
+    accumulated: &AccumulatedBootstrapEpochFrames,
+    roster: &VerifiedBootstrapTrustRoster,
+    verified_fence: &VerifiedFence,
+) -> Result<VerifiedBootstrapStatusCarrierVectors, BootstrapStatusCarrierVectorRejection> {
+    // The accumulator's 6..12 status count makes both cardinality arms unreachable here, while the
+    // selector's class filter makes FrameClassMismatch and VectorLengthMismatch unreachable.
+    let selected = selected_bootstrap_status_carrier_vectors(accumulated);
+    // The bootstrap parser checks exact payload digests and cap.frame.enrollment-status-record, and
+    // its generated dispatch table admits only the four EnrollmentStatusRecord routes. Those
+    // mechanisms dominate ElementDigestMismatch, CapExceeded, and SchemaRouteMismatch at this call
+    // site. Direct lower-verifier inputs keep every arm constructible for named adverse vectors.
+    verify_bootstrap_status_carrier_vectors(
+        selected,
+        &roster.admission_roots,
+        &verified_fence.authority_record_sha256_hex(),
+    )
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BootstrapStatusCarrierVectorVerdict {
+    Accepted,
+    Rejected(BootstrapStatusCarrierVectorRejectionCode),
+}
+
+#[cfg(test)]
+fn bootstrap_status_carrier_vector_verdict(
+    selected: UnverifiedBootstrapStatusCarrierVectors<'_>,
+    admission_roots: &[VerifiedBootstrapControlRoot],
+    current_fence_record_sha256: &str,
+) -> BootstrapStatusCarrierVectorVerdict {
+    match verify_bootstrap_status_carrier_vectors(
+        selected,
+        admission_roots,
+        current_fence_record_sha256,
+    ) {
+        Ok(_) => BootstrapStatusCarrierVectorVerdict::Accepted,
+        Err(error) => BootstrapStatusCarrierVectorVerdict::Rejected(error.code),
+    }
 }
 
 #[cfg(test)]
@@ -31388,6 +32447,448 @@ mod authority {
         }
     }
 
+    #[derive(Clone, Copy)]
+    enum StatusPopTestMutation {
+        None,
+        InvalidSubjectSignature,
+        DigestMismatch,
+        ActionJoinMismatch,
+        SecondPopCopy,
+        FenceMismatch,
+        ActivationAliasMismatch,
+    }
+
+    struct StatusCarrierTestFixture {
+        frames: Vec<AccumulatedBootstrapFrame>,
+        roster: VerifiedBootstrapTrustRoster,
+        admission_signer: SigningKey,
+    }
+
+    impl StatusCarrierTestFixture {
+        fn selected(&self) -> UnverifiedBootstrapStatusCarrierVectors<'_> {
+            UnverifiedBootstrapStatusCarrierVectors {
+                carriers: self.frames.iter().collect(),
+                digests: self
+                    .frames
+                    .iter()
+                    .map(|frame| frame.payload_sha256.clone())
+                    .collect(),
+            }
+        }
+
+        fn verdict(&self) -> BootstrapStatusCarrierVectorVerdict {
+            bootstrap_status_carrier_vector_verdict(
+                self.selected(),
+                &self.roster.admission_roots,
+                ZERO_SHA256,
+            )
+        }
+
+        fn verify(
+            &self,
+        ) -> Result<VerifiedBootstrapStatusCarrierVectors, BootstrapStatusCarrierVectorRejection>
+        {
+            verify_bootstrap_status_carrier_vectors(
+                self.selected(),
+                &self.roster.admission_roots,
+                ZERO_SHA256,
+            )
+        }
+
+        fn frame_mut(&mut self, arm: BootstrapStatusRecipeArm) -> &mut AccumulatedBootstrapFrame {
+            self.frames
+                .iter_mut()
+                .find(|frame| BootstrapStatusRecipeArm::from_route(frame) == Some(arm))
+                .expect("status test fixture contains every recipe arm")
+        }
+
+        fn replace_first(
+            &mut self,
+            old_arm: BootstrapStatusRecipeArm,
+            new_arm: BootstrapStatusRecipeArm,
+            subject_key: EnrollmentRecipeTestSubjectKey,
+            pop_mutation: StatusPopTestMutation,
+        ) {
+            let replacement = status_test_frame(
+                new_arm,
+                &subject_key,
+                &self.roster.admission_signer,
+                &self.admission_signer,
+                ZERO_SHA256,
+                pop_mutation,
+            );
+            *self.frame_mut(old_arm) = replacement;
+        }
+
+        fn resign_recipe(&mut self, arm: BootstrapStatusRecipeArm) {
+            let admission_root = self.roster.admission_signer.clone();
+            let admission_signer = self.admission_signer.clone();
+            let frame = self.frame_mut(arm);
+            status_test_finish_recipe(&mut frame.payload, arm, &admission_root, &admission_signer);
+            status_test_sync_frame_bytes(frame);
+        }
+    }
+
+    fn status_test_sample(path: &str) -> Value {
+        let source = match path {
+            "status" => include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/chaos-wire/bootstrap-v2-schema/bootstrap-trust-status-recipe.v2.valid.json"
+            )),
+            "runner" => include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/chaos-wire/bootstrap-v2-schema/bootstrap-runner-enrollment-recipe.v2.valid.json"
+            )),
+            "host" => include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/chaos-wire/bootstrap-v2-schema/bootstrap-host-witness-enrollment-recipe.v2.valid.json"
+            )),
+            "verifier" => include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/chaos-wire/bootstrap-v2-schema/bootstrap-executor-admission-verifier-enrollment-recipe.v2.valid.json"
+            )),
+            "pop" => include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/chaos-wire/bootstrap-v2-schema/enrollment-role-proof-of-possession.v2.valid.json"
+            )),
+            "action" => include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/chaos-wire/bootstrap-v2-schema/admission-control-action-recipe.v2.valid.json"
+            )),
+            "record" => include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/chaos-wire/bootstrap-v2-schema/admission-authority-record.v2.valid.json"
+            )),
+            _ => panic!("unknown status test sample {path}"),
+        };
+        serde_json::from_str(source).expect("status semantic test sample parses")
+    }
+
+    fn status_test_wrapper(schema_id: &str, value: &Value) -> Value {
+        let bytes = canonical(value);
+        json!({
+            "schemaVersion": "chaos.canonical-bytes/v2",
+            "schemaId": schema_id,
+            "encoding": "CanonicalJson",
+            "bytesBase64": BASE64.encode(&bytes),
+            "byteLength": bytes.len(),
+            "sha256": digest(&bytes),
+        })
+    }
+
+    fn status_test_signature(
+        signing_key: &SigningKey,
+        key: &TrustedBootstrapKey,
+        domain: &str,
+        value: &Value,
+    ) -> Value {
+        let preimage = status_signature_preimage(
+            domain,
+            value,
+            BootstrapStatusCarrierVectorRejectionCode::AdmissionRootSignatureInvalid,
+            "test signature",
+        )
+        .expect("status test signature preimage");
+        json!({
+            "keyId": key.key_id,
+            "role": key.role,
+            "spkiDerBase64": BASE64.encode(&key.spki_der),
+            "spkiSha256": key.spki_sha256,
+            "algorithm": key.algorithm,
+            "signatureBase64": BASE64.encode(signing_key.sign(&preimage).to_bytes()),
+        })
+    }
+
+    fn status_test_finish_recipe(
+        recipe: &mut Value,
+        arm: BootstrapStatusRecipeArm,
+        admission_root: &VerifiedBootstrapControlRoot,
+        admission_signer: &SigningKey,
+    ) {
+        let object = recipe.as_object_mut().expect("status recipe object");
+        object.remove(arm.digest_field());
+        object.remove("admissionRootSignature");
+        let digest_preimage = Value::Object(object.clone());
+        let recipe_digest = domain_digest(arm.digest_domain(), &digest_preimage)
+            .expect("status test recipe digest");
+        object.insert(arm.digest_field().to_owned(), recipe_digest.into());
+        let signed_recipe = Value::Object(object.clone());
+        object.insert(
+            "admissionRootSignature".to_owned(),
+            status_test_signature(
+                admission_signer,
+                &admission_root.key,
+                arm.signature_domain(),
+                &signed_recipe,
+            ),
+        );
+    }
+
+    fn status_test_enrollment_activation(
+        recipe: &Value,
+        arm: BootstrapStatusRecipeArm,
+        subject_key: &EnrollmentRecipeTestSubjectKey,
+        admission_root: &VerifiedBootstrapControlRoot,
+        admission_signer: &SigningKey,
+        current_fence_record_sha256: &str,
+        mutation: StatusPopTestMutation,
+    ) -> (Value, String) {
+        let role = arm.expected_role().expect("enrollment arm role");
+        let mut pop = status_test_sample("pop");
+        pop["subjectRole"] = role.into();
+        pop["fenceRecordSha256"] = if matches!(mutation, StatusPopTestMutation::FenceMismatch) {
+            "11".repeat(32).into()
+        } else {
+            current_fence_record_sha256.into()
+        };
+        pop["subjectKey"] = recipe["subjectKey"].clone();
+        pop["enrollmentId"] = recipe["enrollmentId"].clone();
+        pop["enrollmentEpoch"] = recipe["enrollmentEpoch"].clone();
+        let pop_digest_preimage = status_value_without_fields(
+            &pop,
+            &["roleProofOfPossessionSha256", "subjectSignature"],
+            BootstrapStatusCarrierVectorRejectionCode::PopDigestMismatch,
+            "test POP",
+        )
+        .expect("test POP preimage");
+        let mut pop_digest = domain_digest(ENROLLMENT_ROLE_POP_DIGEST_DOMAIN, &pop_digest_preimage)
+            .expect("test POP digest");
+        if matches!(mutation, StatusPopTestMutation::DigestMismatch) {
+            pop_digest = "11".repeat(32);
+        }
+        pop["roleProofOfPossessionSha256"] = pop_digest.into();
+        let signed_pop = status_value_without_fields(
+            &pop,
+            &["subjectSignature"],
+            BootstrapStatusCarrierVectorRejectionCode::PopSignatureInvalid,
+            "test POP",
+        )
+        .expect("test signed POP");
+        let pop_preimage = status_signature_preimage(
+            arm.pop_signature_domain().expect("POP signature domain"),
+            &signed_pop,
+            BootstrapStatusCarrierVectorRejectionCode::PopSignatureInvalid,
+            "test POP",
+        )
+        .expect("test POP signature preimage");
+        pop["subjectSignature"] = subject_key.signature_value(role, &pop_preimage, 0);
+        if matches!(mutation, StatusPopTestMutation::InvalidSubjectSignature) {
+            pop["subjectSignature"]["signatureBase64"] = BASE64.encode([0_u8; 64]).into();
+        }
+        let evidence = status_test_wrapper("chaos.enrollment-role-proof-of-possession/v2", &pop);
+        let evidence_digest = evidence["sha256"]
+            .as_str()
+            .expect("test evidence digest")
+            .to_owned();
+
+        let mut action = status_test_sample("action");
+        action["campaign"] = recipe["campaign"].clone();
+        action["subjectAfter"] = recipe["subject"].clone();
+        action["subjectKeyAfter"] = recipe["subjectKey"].clone();
+        action["enrollmentIdAfter"] = recipe["enrollmentId"].clone();
+        action["validity"] = recipe["validity"].clone();
+        action["evidence"] = evidence;
+        if matches!(mutation, StatusPopTestMutation::SecondPopCopy) {
+            action["secondEvidence"] = action["evidence"].clone();
+        }
+        if matches!(mutation, StatusPopTestMutation::ActionJoinMismatch) {
+            action["enrollmentIdAfter"] = "ab".repeat(32).into();
+        }
+        let action_preimage = status_value_without_fields(
+            &action,
+            &["actionRecipeSha256"],
+            BootstrapStatusCarrierVectorRejectionCode::PopWitnessInvalid,
+            "test action",
+        )
+        .expect("test action preimage");
+        action["actionRecipeSha256"] = domain_digest(
+            ADMISSION_CONTROL_ACTION_RECIPE_DIGEST_DOMAIN,
+            &action_preimage,
+        )
+        .expect("test action digest")
+        .into();
+        let action_wrapper =
+            status_test_wrapper("chaos.admission-control-action-recipe/v2", &action);
+        let signed_frame = json!({
+            "schemaVersion": "chaos.admission-authority-signed-frame/v2",
+            "recordKind": "EnrollmentActivated",
+            "signedRecipe": action_wrapper,
+            "signatures": [status_test_signature(
+                admission_signer,
+                &admission_root.key,
+                "cortexkit-chaos-admission-control-action-recipe/v2",
+                &action,
+            )],
+        });
+
+        let mut record = status_test_sample("record");
+        record["recordKind"] = "EnrollmentActivated".into();
+        record["signedFrame"] =
+            status_test_wrapper("chaos.admission-authority-signed-frame/v2", &signed_frame);
+        let record_preimage = status_value_without_fields(
+            &record,
+            &["recordSha256"],
+            BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+            "test record",
+        )
+        .expect("test record preimage");
+        record["recordSha256"] =
+            domain_digest(ADMISSION_AUTHORITY_RECORD_DIGEST_DOMAIN, &record_preimage)
+                .expect("test record digest")
+                .into();
+        let mut activation = json!({
+            "record": status_test_wrapper("chaos.admission-authority-record/v2", &record),
+            "recordSha256": record["recordSha256"],
+            "receipt": record["receipt"],
+            "head": record["resultingHead"],
+            "position": record["receipt"]["position"],
+        });
+        if matches!(mutation, StatusPopTestMutation::ActivationAliasMismatch) {
+            activation["recordSha256"] = "cd".repeat(32).into();
+        }
+        (activation, evidence_digest)
+    }
+
+    fn status_test_recipe(
+        arm: BootstrapStatusRecipeArm,
+        subject_key: &EnrollmentRecipeTestSubjectKey,
+        admission_root: &VerifiedBootstrapControlRoot,
+        admission_signer: &SigningKey,
+        current_fence_record_sha256: &str,
+        pop_mutation: StatusPopTestMutation,
+    ) -> Value {
+        let sample = match arm {
+            BootstrapStatusRecipeArm::TrustStatus => "status",
+            BootstrapStatusRecipeArm::RunnerEnrollment => "runner",
+            BootstrapStatusRecipeArm::HostWitnessEnrollment => "host",
+            BootstrapStatusRecipeArm::VerifierEnrollment => "verifier",
+        };
+        let mut recipe = status_test_sample(sample);
+        let role = arm.expected_role().unwrap_or("Runner");
+        recipe["subjectKey"] = subject_key.key_value(role);
+        recipe["subject"]["role"] = role.into();
+        if arm != BootstrapStatusRecipeArm::TrustStatus {
+            let (activation, evidence_digest) = status_test_enrollment_activation(
+                &recipe,
+                arm,
+                subject_key,
+                admission_root,
+                admission_signer,
+                current_fence_record_sha256,
+                pop_mutation,
+            );
+            recipe["activationAuthority"] = activation;
+            recipe["roleProofOfPossessionSha256"] = evidence_digest.into();
+        }
+        status_test_finish_recipe(&mut recipe, arm, admission_root, admission_signer);
+        recipe
+    }
+
+    fn status_test_route(arm: BootstrapStatusRecipeArm) -> (&'static str, &'static str) {
+        match arm {
+            BootstrapStatusRecipeArm::TrustStatus => (
+                "schema.bootstrap-trust-status-recipe",
+                "chaos.bootstrap-trust-status-recipe/v2",
+            ),
+            BootstrapStatusRecipeArm::RunnerEnrollment => (
+                "schema.bootstrap-runner-enrollment-recipe",
+                "chaos.bootstrap-runner-enrollment-recipe/v2",
+            ),
+            BootstrapStatusRecipeArm::HostWitnessEnrollment => (
+                "schema.bootstrap-host-witness-enrollment-recipe",
+                "chaos.bootstrap-host-witness-enrollment-recipe/v2",
+            ),
+            BootstrapStatusRecipeArm::VerifierEnrollment => (
+                "schema.bootstrap-executor-admission-verifier-enrollment-recipe",
+                "chaos.bootstrap-executor-admission-verifier-enrollment-recipe/v2",
+            ),
+        }
+    }
+
+    fn status_test_sync_frame_bytes(frame: &mut AccumulatedBootstrapFrame) {
+        frame.payload_bytes = canonical(&frame.payload);
+        frame.payload_sha256 = digest(&frame.payload_bytes);
+    }
+
+    fn status_test_frame(
+        arm: BootstrapStatusRecipeArm,
+        subject_key: &EnrollmentRecipeTestSubjectKey,
+        admission_root: &VerifiedBootstrapControlRoot,
+        admission_signer: &SigningKey,
+        current_fence_record_sha256: &str,
+        pop_mutation: StatusPopTestMutation,
+    ) -> AccumulatedBootstrapFrame {
+        let (registration_id, schema_id) = status_test_route(arm);
+        let payload = status_test_recipe(
+            arm,
+            subject_key,
+            admission_root,
+            admission_signer,
+            current_fence_record_sha256,
+            pop_mutation,
+        );
+        let payload_bytes = canonical(&payload);
+        AccumulatedBootstrapFrame {
+            frame_kind: "EnrollmentStatusRecord".to_owned(),
+            registration_id: registration_id.to_owned(),
+            schema_id: schema_id.to_owned(),
+            encoding: "CanonicalJson".to_owned(),
+            frame_bytes: Vec::new(),
+            payload_sha256: digest(&payload_bytes),
+            payload_bytes,
+            payload,
+        }
+    }
+
+    fn status_test_verified_fence() -> VerifiedFence {
+        PreMarkerAuthorityTestFixture::new()
+            .verify()
+            .expect("status tests require a verified current fence")
+            .1
+    }
+
+    fn status_carrier_test_fixture_for_fence(
+        current_fence_record_sha256: &str,
+    ) -> StatusCarrierTestFixture {
+        let roster = trust_roster_test_fixture(false)
+            .verify()
+            .expect("status tests begin from a verified roster");
+        let admission_signer = SigningKey::from_bytes(&[32; 32]);
+        let arms = [
+            BootstrapStatusRecipeArm::RunnerEnrollment,
+            BootstrapStatusRecipeArm::HostWitnessEnrollment,
+            BootstrapStatusRecipeArm::VerifierEnrollment,
+            BootstrapStatusRecipeArm::TrustStatus,
+            BootstrapStatusRecipeArm::RunnerEnrollment,
+            BootstrapStatusRecipeArm::TrustStatus,
+        ];
+        let frames = arms
+            .into_iter()
+            .enumerate()
+            .map(|(index, arm)| {
+                status_test_frame(
+                    arm,
+                    &EnrollmentRecipeTestSubjectKey::ed25519(
+                        u8::try_from(index + 71).expect("test key seed"),
+                    ),
+                    &roster.admission_signer,
+                    &admission_signer,
+                    current_fence_record_sha256,
+                    StatusPopTestMutation::None,
+                )
+            })
+            .collect();
+        StatusCarrierTestFixture {
+            frames,
+            roster,
+            admission_signer,
+        }
+    }
+
+    fn status_carrier_test_fixture() -> StatusCarrierTestFixture {
+        status_carrier_test_fixture_for_fence(ZERO_SHA256)
+    }
+
     fn trust_roster_test_recipe_mut(
         accumulated: &mut AccumulatedBootstrapEpochFrames,
         roster_index: usize,
@@ -31859,8 +33360,611 @@ mod authority {
                 deferred_families.len(),
                 epoch_field_population.len()
             ),
-            "1 verified / 3 deferred of 4 epoch vector families"
+            "2 verified / 2 deferred of 4 epoch vector families"
         );
+    }
+
+    fn status_test_invalidate_admission_signature(
+        fixture: &mut StatusCarrierTestFixture,
+        arm: BootstrapStatusRecipeArm,
+    ) {
+        let frame = fixture.frame_mut(arm);
+        frame.payload["admissionRootSignature"]["signatureBase64"] =
+            BASE64.encode([0_u8; 64]).into();
+        status_test_sync_frame_bytes(frame);
+    }
+
+    macro_rules! status_arm_isolation_test {
+        ($name:ident, $arm:ident) => {
+            #[test]
+            fn $name() {
+                let mut fixture = status_carrier_test_fixture();
+                assert_eq!(
+                    fixture.verdict(),
+                    BootstrapStatusCarrierVectorVerdict::Accepted
+                );
+                status_test_invalidate_admission_signature(
+                    &mut fixture,
+                    BootstrapStatusRecipeArm::$arm,
+                );
+                assert_eq!(
+                    fixture.verdict(),
+                    BootstrapStatusCarrierVectorVerdict::Rejected(
+                        BootstrapStatusCarrierVectorRejectionCode::AdmissionRootSignatureInvalid
+                    )
+                );
+            }
+        };
+    }
+
+    #[test]
+    fn status_carrier_vector_equals_all_six_selected_frames_and_digests() {
+        let fixture = status_carrier_test_fixture();
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapStatusCarrierVectorVerdict::Accepted
+        );
+        let verified = fixture
+            .verify()
+            .expect("six complete status records mint both bounded vectors");
+        assert_eq!(verified.status_carriers.as_slice().len(), 6);
+        assert_eq!(verified.status_carrier_digests.as_slice().len(), 6);
+        for (index, (carrier, digest_value)) in verified
+            .status_carriers
+            .as_slice()
+            .iter()
+            .zip(verified.status_carrier_digests.as_slice())
+            .enumerate()
+        {
+            assert_eq!(carrier.bytes, fixture.frames[index].payload_bytes);
+            assert_eq!(
+                digest_value.0,
+                <[u8; 32]>::from(Sha256Hasher::digest(&carrier.bytes))
+            );
+        }
+        assert_eq!(
+            verified
+                .status_carriers
+                .as_slice()
+                .iter()
+                .filter(|carrier| carrier.verified_projection.host_witness_enrollment)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn status_carrier_selector_verifies_the_complete_accumulated_status_set() {
+        let fence = status_test_verified_fence();
+        let fixture = status_carrier_test_fixture_for_fence(&fence.authority_record_sha256_hex());
+        let accumulated = AccumulatedBootstrapEpochFrames {
+            prior_frames: fixture.frames,
+            final_manifest_frame: Vec::new(),
+            final_manifest_payload: Vec::new(),
+            final_manifest_sha256: Sha256([0; 32]),
+        };
+        let verified = verify_bootstrap_status_carriers(&accumulated, &fixture.roster, &fence)
+            .expect("the production selector forwards every accumulated status frame");
+        assert_eq!(verified.status_carriers.as_slice().len(), 6);
+        assert_eq!(verified.status_carrier_digests.as_slice().len(), 6);
+    }
+
+    #[test]
+    fn status_carrier_enrollment_accepts_variable_length_p256_subject_spki() {
+        let mut fixture = status_carrier_test_fixture();
+        fixture.replace_first(
+            BootstrapStatusRecipeArm::RunnerEnrollment,
+            BootstrapStatusRecipeArm::RunnerEnrollment,
+            EnrollmentRecipeTestSubjectKey::p256(91),
+            StatusPopTestMutation::None,
+        );
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapStatusCarrierVectorVerdict::Accepted
+        );
+    }
+
+    #[test]
+    fn status_carrier_history_accepts_each_verified_roster_admission_root() {
+        let roster = trust_roster_test_fixture(true)
+            .verify()
+            .expect("rotated roster verifies before status history");
+        assert_eq!(roster.admission_roots.len(), 2);
+        let old_signer = SigningKey::from_bytes(&[32; 32]);
+        let new_signer = SigningKey::from_bytes(&[34; 32]);
+        let arms = [
+            BootstrapStatusRecipeArm::RunnerEnrollment,
+            BootstrapStatusRecipeArm::HostWitnessEnrollment,
+            BootstrapStatusRecipeArm::VerifierEnrollment,
+            BootstrapStatusRecipeArm::TrustStatus,
+            BootstrapStatusRecipeArm::RunnerEnrollment,
+            BootstrapStatusRecipeArm::TrustStatus,
+        ];
+        let frames = arms
+            .into_iter()
+            .enumerate()
+            .map(|(index, arm)| {
+                let (root, signer) = if index < 3 {
+                    (&roster.admission_roots[0], &old_signer)
+                } else {
+                    (&roster.admission_roots[1], &new_signer)
+                };
+                status_test_frame(
+                    arm,
+                    &EnrollmentRecipeTestSubjectKey::ed25519(
+                        u8::try_from(index + 101).expect("test key seed"),
+                    ),
+                    root,
+                    signer,
+                    ZERO_SHA256,
+                    StatusPopTestMutation::None,
+                )
+            })
+            .collect::<Vec<_>>();
+        let selected = UnverifiedBootstrapStatusCarrierVectors {
+            carriers: frames.iter().collect(),
+            digests: frames
+                .iter()
+                .map(|frame| frame.payload_sha256.clone())
+                .collect(),
+        };
+        assert_eq!(
+            bootstrap_status_carrier_vector_verdict(selected, &roster.admission_roots, ZERO_SHA256),
+            BootstrapStatusCarrierVectorVerdict::Accepted
+        );
+    }
+
+    #[test]
+    fn status_carrier_vector_rejects_cardinality_below_six() {
+        let fixture = status_carrier_test_fixture();
+        assert_eq!(
+            bootstrap_status_carrier_vector_verdict(
+                UnverifiedBootstrapStatusCarrierVectors {
+                    carriers: fixture.frames.iter().take(5).collect(),
+                    digests: fixture
+                        .frames
+                        .iter()
+                        .take(5)
+                        .map(|frame| frame.payload_sha256.clone())
+                        .collect(),
+                },
+                &fixture.roster.admission_roots,
+                ZERO_SHA256,
+            ),
+            BootstrapStatusCarrierVectorVerdict::Rejected(
+                BootstrapStatusCarrierVectorRejectionCode::CardinalityBelowMinimum
+            )
+        );
+    }
+
+    #[test]
+    fn status_carrier_vector_rejects_cardinality_above_twelve() {
+        let fixture = status_carrier_test_fixture();
+        let frame = &fixture.frames[0];
+        assert_eq!(
+            bootstrap_status_carrier_vector_verdict(
+                UnverifiedBootstrapStatusCarrierVectors {
+                    carriers: vec![frame; 13],
+                    digests: vec![frame.payload_sha256.clone(); 13],
+                },
+                &fixture.roster.admission_roots,
+                ZERO_SHA256,
+            ),
+            BootstrapStatusCarrierVectorVerdict::Rejected(
+                BootstrapStatusCarrierVectorRejectionCode::CardinalityAboveMaximum
+            )
+        );
+    }
+
+    #[test]
+    fn status_carrier_vector_rejects_byte_and_digest_length_mismatch() {
+        let fixture = status_carrier_test_fixture();
+        let mut selected = fixture.selected();
+        selected.digests.pop();
+        assert_eq!(
+            bootstrap_status_carrier_vector_verdict(
+                selected,
+                &fixture.roster.admission_roots,
+                ZERO_SHA256,
+            ),
+            BootstrapStatusCarrierVectorVerdict::Rejected(
+                BootstrapStatusCarrierVectorRejectionCode::VectorLengthMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn status_carrier_vector_rejects_digest_not_hashing_exact_bytes() {
+        let fixture = status_carrier_test_fixture();
+        let mut selected = fixture.selected();
+        selected.digests[0] = ZERO_SHA256.to_owned();
+        assert_eq!(
+            bootstrap_status_carrier_vector_verdict(
+                selected,
+                &fixture.roster.admission_roots,
+                ZERO_SHA256,
+            ),
+            BootstrapStatusCarrierVectorVerdict::Rejected(
+                BootstrapStatusCarrierVectorRejectionCode::ElementDigestMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn status_carrier_vector_rejects_payload_sha256_not_hashing_exact_bytes() {
+        let mut fixture = status_carrier_test_fixture();
+        fixture.frames[0].payload_sha256 = ZERO_SHA256.to_owned();
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapStatusCarrierVectorVerdict::Rejected(
+                BootstrapStatusCarrierVectorRejectionCode::ElementDigestMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn status_carrier_vector_rejects_another_frame_class_in_status_set() {
+        let mut fixture = status_carrier_test_fixture();
+        fixture.frames[0].frame_kind = "RosterRecord".to_owned();
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapStatusCarrierVectorVerdict::Rejected(
+                BootstrapStatusCarrierVectorRejectionCode::FrameClassMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn status_carrier_vector_rejects_schema_outside_four_catalog_routes() {
+        let mut fixture = status_carrier_test_fixture();
+        fixture.frames[0].schema_id = "chaos.bootstrap-challenge-acceptance-recipe/v2".to_owned();
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapStatusCarrierVectorVerdict::Rejected(
+                BootstrapStatusCarrierVectorRejectionCode::SchemaRouteMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn status_carrier_vector_rejects_missing_admission_root_signature() {
+        let mut fixture = status_carrier_test_fixture();
+        let frame = fixture.frame_mut(BootstrapStatusRecipeArm::TrustStatus);
+        frame
+            .payload
+            .as_object_mut()
+            .expect("status recipe object")
+            .remove("admissionRootSignature");
+        status_test_sync_frame_bytes(frame);
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapStatusCarrierVectorVerdict::Rejected(
+                BootstrapStatusCarrierVectorRejectionCode::AdmissionRootSignatureMissing
+            )
+        );
+    }
+
+    status_arm_isolation_test!(
+        status_carrier_trust_status_arm_rejects_invalid_admission_root_signature,
+        TrustStatus
+    );
+    status_arm_isolation_test!(
+        status_carrier_runner_enrollment_arm_rejects_invalid_admission_root_signature,
+        RunnerEnrollment
+    );
+    status_arm_isolation_test!(
+        status_carrier_host_witness_enrollment_arm_rejects_invalid_admission_root_signature,
+        HostWitnessEnrollment
+    );
+    status_arm_isolation_test!(
+        status_carrier_verifier_enrollment_arm_rejects_invalid_admission_root_signature,
+        VerifierEnrollment
+    );
+
+    #[test]
+    fn status_carrier_per_arm_isolation_denominator_names_four_vectors() {
+        const NAMED_VECTORS: [&str; 4] = [
+            "status_carrier_trust_status_arm_rejects_invalid_admission_root_signature",
+            "status_carrier_runner_enrollment_arm_rejects_invalid_admission_root_signature",
+            "status_carrier_host_witness_enrollment_arm_rejects_invalid_admission_root_signature",
+            "status_carrier_verifier_enrollment_arm_rejects_invalid_admission_root_signature",
+        ];
+        assert_eq!(NAMED_VECTORS.len(), BootstrapStatusRecipeArm::ALL.len());
+        let source = include_str!("aimock_v3_authority.rs");
+        for vector in NAMED_VECTORS {
+            assert!(
+                source.contains(vector),
+                "per-arm vector {vector} is not named"
+            );
+        }
+    }
+
+    #[test]
+    fn status_carrier_vector_rejects_zero_host_witness_enrollments() {
+        let mut fixture = status_carrier_test_fixture();
+        fixture.replace_first(
+            BootstrapStatusRecipeArm::HostWitnessEnrollment,
+            BootstrapStatusRecipeArm::RunnerEnrollment,
+            EnrollmentRecipeTestSubjectKey::ed25519(92),
+            StatusPopTestMutation::None,
+        );
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapStatusCarrierVectorVerdict::Rejected(
+                BootstrapStatusCarrierVectorRejectionCode::HostWitnessEnrollmentMissing
+            )
+        );
+    }
+
+    #[test]
+    fn status_carrier_vector_rejects_two_host_witness_enrollments() {
+        let mut fixture = status_carrier_test_fixture();
+        fixture.replace_first(
+            BootstrapStatusRecipeArm::VerifierEnrollment,
+            BootstrapStatusRecipeArm::HostWitnessEnrollment,
+            EnrollmentRecipeTestSubjectKey::ed25519(93),
+            StatusPopTestMutation::None,
+        );
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapStatusCarrierVectorVerdict::Rejected(
+                BootstrapStatusCarrierVectorRejectionCode::HostWitnessEnrollmentDuplicate
+            )
+        );
+    }
+
+    #[test]
+    fn status_carrier_vector_rejects_status_specific_cap_exceeded() {
+        let mut fixture = status_carrier_test_fixture();
+        let frame = &mut fixture.frames[0];
+        frame.payload_bytes = vec![b'x'; MAX_BOOTSTRAP_STATUS_CARRIER_BYTES + 1];
+        frame.payload_sha256 = digest(&frame.payload_bytes);
+        assert_ne!(
+            MAX_BOOTSTRAP_STATUS_CARRIER_BYTES,
+            MAX_BOOTSTRAP_ROSTER_CARRIER_BYTES
+        );
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapStatusCarrierVectorVerdict::Rejected(
+                BootstrapStatusCarrierVectorRejectionCode::CapExceeded
+            )
+        );
+    }
+
+    #[test]
+    fn status_carrier_vector_rejects_payload_projection_not_derived_from_exact_bytes() {
+        let mut fixture = status_carrier_test_fixture();
+        fixture.frames[0].payload["tag"] = "BootstrapTrustStatusRecipe".into();
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapStatusCarrierVectorVerdict::Rejected(
+                BootstrapStatusCarrierVectorRejectionCode::RecipeSchemaInvalid
+            )
+        );
+    }
+
+    #[test]
+    fn status_carrier_vector_rejects_recipe_schema_violation() {
+        let mut fixture = status_carrier_test_fixture();
+        fixture
+            .frame_mut(BootstrapStatusRecipeArm::TrustStatus)
+            .payload
+            .as_object_mut()
+            .expect("status recipe object")
+            .insert("unregisteredAuthority".to_owned(), true.into());
+        fixture.resign_recipe(BootstrapStatusRecipeArm::TrustStatus);
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapStatusCarrierVectorVerdict::Rejected(
+                BootstrapStatusCarrierVectorRejectionCode::RecipeSchemaInvalid
+            )
+        );
+    }
+
+    #[test]
+    fn status_carrier_vector_rejects_recipe_digest_mismatch() {
+        let mut fixture = status_carrier_test_fixture();
+        let frame = fixture.frame_mut(BootstrapStatusRecipeArm::TrustStatus);
+        frame.payload["statusRecipeSha256"] = "11".repeat(32).into();
+        status_test_sync_frame_bytes(frame);
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapStatusCarrierVectorVerdict::Rejected(
+                BootstrapStatusCarrierVectorRejectionCode::RecipeDigestMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn status_carrier_vector_rejects_subject_and_key_role_mismatch() {
+        let mut fixture = status_carrier_test_fixture();
+        fixture
+            .frame_mut(BootstrapStatusRecipeArm::TrustStatus)
+            .payload["subjectKey"] =
+            EnrollmentRecipeTestSubjectKey::ed25519(94).key_value("HostWitness");
+        fixture.resign_recipe(BootstrapStatusRecipeArm::TrustStatus);
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapStatusCarrierVectorVerdict::Rejected(
+                BootstrapStatusCarrierVectorRejectionCode::SubjectRoleMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn status_carrier_vector_rejects_subject_key_digest_mismatch() {
+        let mut fixture = status_carrier_test_fixture();
+        fixture
+            .frame_mut(BootstrapStatusRecipeArm::TrustStatus)
+            .payload["subjectKey"]["spkiSha256"] = "11".repeat(32).into();
+        fixture.resign_recipe(BootstrapStatusRecipeArm::TrustStatus);
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapStatusCarrierVectorVerdict::Rejected(
+                BootstrapStatusCarrierVectorRejectionCode::SubjectKeyInvalid
+            )
+        );
+    }
+
+    #[test]
+    fn status_carrier_vector_rejects_activation_record_alias_mismatch() {
+        let mut fixture = status_carrier_test_fixture();
+        fixture.replace_first(
+            BootstrapStatusRecipeArm::RunnerEnrollment,
+            BootstrapStatusRecipeArm::RunnerEnrollment,
+            EnrollmentRecipeTestSubjectKey::ed25519(95),
+            StatusPopTestMutation::ActivationAliasMismatch,
+        );
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapStatusCarrierVectorVerdict::Rejected(
+                BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid
+            )
+        );
+    }
+
+    #[test]
+    fn status_carrier_vector_rejects_pop_action_cross_join_mismatch() {
+        let mut fixture = status_carrier_test_fixture();
+        fixture.replace_first(
+            BootstrapStatusRecipeArm::RunnerEnrollment,
+            BootstrapStatusRecipeArm::RunnerEnrollment,
+            EnrollmentRecipeTestSubjectKey::ed25519(96),
+            StatusPopTestMutation::ActionJoinMismatch,
+        );
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapStatusCarrierVectorVerdict::Rejected(
+                BootstrapStatusCarrierVectorRejectionCode::PopWitnessInvalid
+            )
+        );
+    }
+
+    #[test]
+    fn status_carrier_vector_rejects_pop_bound_to_another_fence() {
+        let mut fixture = status_carrier_test_fixture();
+        fixture.replace_first(
+            BootstrapStatusRecipeArm::RunnerEnrollment,
+            BootstrapStatusRecipeArm::RunnerEnrollment,
+            EnrollmentRecipeTestSubjectKey::ed25519(100),
+            StatusPopTestMutation::FenceMismatch,
+        );
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapStatusCarrierVectorVerdict::Rejected(
+                BootstrapStatusCarrierVectorRejectionCode::PopWitnessInvalid
+            )
+        );
+    }
+
+    #[test]
+    fn status_carrier_vector_rejects_second_pop_copy_outside_sole_evidence_field() {
+        let mut fixture = status_carrier_test_fixture();
+        fixture.replace_first(
+            BootstrapStatusRecipeArm::RunnerEnrollment,
+            BootstrapStatusRecipeArm::RunnerEnrollment,
+            EnrollmentRecipeTestSubjectKey::ed25519(99),
+            StatusPopTestMutation::SecondPopCopy,
+        );
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapStatusCarrierVectorVerdict::Rejected(
+                BootstrapStatusCarrierVectorRejectionCode::PopWitnessInvalid
+            )
+        );
+    }
+
+    #[test]
+    fn status_carrier_vector_rejects_pop_digest_mismatch() {
+        let mut fixture = status_carrier_test_fixture();
+        fixture.replace_first(
+            BootstrapStatusRecipeArm::RunnerEnrollment,
+            BootstrapStatusRecipeArm::RunnerEnrollment,
+            EnrollmentRecipeTestSubjectKey::ed25519(97),
+            StatusPopTestMutation::DigestMismatch,
+        );
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapStatusCarrierVectorVerdict::Rejected(
+                BootstrapStatusCarrierVectorRejectionCode::PopDigestMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn status_carrier_vector_rejects_invalid_subject_pop_signature() {
+        let mut fixture = status_carrier_test_fixture();
+        fixture.replace_first(
+            BootstrapStatusRecipeArm::RunnerEnrollment,
+            BootstrapStatusRecipeArm::RunnerEnrollment,
+            EnrollmentRecipeTestSubjectKey::ed25519(98),
+            StatusPopTestMutation::InvalidSubjectSignature,
+        );
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapStatusCarrierVectorVerdict::Rejected(
+                BootstrapStatusCarrierVectorRejectionCode::PopSignatureInvalid
+            )
+        );
+    }
+
+    #[test]
+    fn status_carrier_vector_rejection_code_emitter_audit_reports_nineteen_emitters() {
+        const ALL_CODES: [BootstrapStatusCarrierVectorRejectionCode; 19] = [
+            BootstrapStatusCarrierVectorRejectionCode::CardinalityBelowMinimum,
+            BootstrapStatusCarrierVectorRejectionCode::CardinalityAboveMaximum,
+            BootstrapStatusCarrierVectorRejectionCode::VectorLengthMismatch,
+            BootstrapStatusCarrierVectorRejectionCode::ElementDigestMismatch,
+            BootstrapStatusCarrierVectorRejectionCode::FrameClassMismatch,
+            BootstrapStatusCarrierVectorRejectionCode::SchemaRouteMismatch,
+            BootstrapStatusCarrierVectorRejectionCode::AdmissionRootSignatureMissing,
+            BootstrapStatusCarrierVectorRejectionCode::AdmissionRootSignatureInvalid,
+            BootstrapStatusCarrierVectorRejectionCode::RecipeSchemaInvalid,
+            BootstrapStatusCarrierVectorRejectionCode::RecipeDigestMismatch,
+            BootstrapStatusCarrierVectorRejectionCode::SubjectRoleMismatch,
+            BootstrapStatusCarrierVectorRejectionCode::SubjectKeyInvalid,
+            BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+            BootstrapStatusCarrierVectorRejectionCode::PopWitnessInvalid,
+            BootstrapStatusCarrierVectorRejectionCode::PopDigestMismatch,
+            BootstrapStatusCarrierVectorRejectionCode::PopSignatureInvalid,
+            BootstrapStatusCarrierVectorRejectionCode::HostWitnessEnrollmentMissing,
+            BootstrapStatusCarrierVectorRejectionCode::HostWitnessEnrollmentDuplicate,
+            BootstrapStatusCarrierVectorRejectionCode::CapExceeded,
+        ];
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("test module follows the status vector verifier")
+            .0;
+        let declaration = production_source
+            .split_once("enum BootstrapStatusCarrierVectorRejectionCode {")
+            .and_then(|(_, remainder)| {
+                remainder.split_once(
+                    "}\n\n#[derive(Debug)]\nstruct BootstrapStatusCarrierVectorRejection",
+                )
+            })
+            .expect("status vector rejection declaration has a stable boundary")
+            .0;
+        let declared = declaration
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches(','))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            declared.len(),
+            ALL_CODES.len(),
+            "rejection denominator drifted"
+        );
+        for code in ALL_CODES {
+            let name = format!("{code:?}");
+            assert!(declared.contains(name.as_str()));
+            assert!(
+                production_source.contains(&format!(
+                    "BootstrapStatusCarrierVectorRejectionCode::{code:?}"
+                )),
+                "declared status vector rejection {code:?} has no production emitter"
+            );
+        }
     }
 
     #[test]
