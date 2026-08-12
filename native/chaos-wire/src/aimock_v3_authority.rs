@@ -281,7 +281,137 @@ struct TrustedBootstrapKey {
     role: String,
     key_id: String,
     spki_sha256: String,
-    raw_public_key: [u8; 32],
+    algorithm: String,
+    spki_der: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TrustedBootstrapKeyMaterialRejection {
+    UnsupportedAlgorithm,
+    MalformedEd25519Spki,
+    WeakEd25519Key,
+    MalformedP256Spki,
+    MalformedRsaSpki,
+    RsaModulusBelow3072Bits,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TrustedBootstrapSignatureRejection {
+    MalformedTrustedKey(TrustedBootstrapKeyMaterialRejection),
+    MalformedEd25519Signature,
+    Ed25519VerificationFailed,
+    MalformedP256Signature,
+    P256SignatureNotStrictDer,
+    P256SignatureHighS,
+    P256VerificationFailed,
+    MalformedRsaPssSignature,
+    RsaPssSaltLengthMismatch,
+    RsaPssVerificationFailed,
+}
+
+fn validate_trusted_bootstrap_key_material(
+    algorithm: &str,
+    spki_der: &[u8],
+) -> Result<(), TrustedBootstrapKeyMaterialRejection> {
+    match algorithm {
+        "Ed25519" => {
+            let ed25519_public_key: [u8; 32] = spki_der
+                .strip_prefix(SPKI_PREFIX)
+                .and_then(|bytes| bytes.try_into().ok())
+                .ok_or(TrustedBootstrapKeyMaterialRejection::MalformedEd25519Spki)?;
+            let key = VerifyingKey::from_bytes(&ed25519_public_key)
+                .map_err(|_| TrustedBootstrapKeyMaterialRejection::MalformedEd25519Spki)?;
+            if key.is_weak() {
+                return Err(TrustedBootstrapKeyMaterialRejection::WeakEd25519Key);
+            }
+            Ok(())
+        }
+        "EcdsaP256Sha256LowS" => P256VerifyingKey::from_public_key_der(spki_der)
+            .map(|_| ())
+            .map_err(|_| TrustedBootstrapKeyMaterialRejection::MalformedP256Spki),
+        "RsaPssSha256Salt32" => {
+            let key = RsaPublicKey::from_public_key_der(spki_der)
+                .map_err(|_| TrustedBootstrapKeyMaterialRejection::MalformedRsaSpki)?;
+            if key.n().bits() < 3072 {
+                return Err(TrustedBootstrapKeyMaterialRejection::RsaModulusBelow3072Bits);
+            }
+            Ok(())
+        }
+        _ => Err(TrustedBootstrapKeyMaterialRejection::UnsupportedAlgorithm),
+    }
+}
+
+fn trusted_bootstrap_key_from_parts(
+    role: &str,
+    key_id: &str,
+    spki_sha256: &str,
+    algorithm: &str,
+    spki_der: Vec<u8>,
+) -> Result<TrustedBootstrapKey, TrustedBootstrapKeyMaterialRejection> {
+    validate_trusted_bootstrap_key_material(algorithm, &spki_der)?;
+    Ok(TrustedBootstrapKey {
+        role: role.to_owned(),
+        key_id: key_id.to_owned(),
+        spki_sha256: spki_sha256.to_owned(),
+        algorithm: algorithm.to_owned(),
+        spki_der,
+    })
+}
+
+fn verify_trusted_bootstrap_signature(
+    key: &TrustedBootstrapKey,
+    preimage: &[u8],
+    signature_bytes: &[u8],
+) -> Result<(), TrustedBootstrapSignatureRejection> {
+    // All current constructors validate the key before storing it. Repeat that validation here so
+    // a future constructor cannot bypass the check.
+    validate_trusted_bootstrap_key_material(&key.algorithm, &key.spki_der)
+        .map_err(TrustedBootstrapSignatureRejection::MalformedTrustedKey)?;
+    // The validator accepts only the algorithms handled below, so the fallback is unreachable.
+    match key.algorithm.as_str() {
+        "Ed25519" => {
+            let ed25519_public_key: [u8; 32] = key.spki_der[SPKI_PREFIX.len()..]
+                .try_into()
+                .expect("validated Ed25519 SPKI width");
+            let verifying_key = VerifyingKey::from_bytes(&ed25519_public_key)
+                .expect("validated Ed25519 verifying key");
+            let signature = Signature::from_slice(signature_bytes)
+                .map_err(|_| TrustedBootstrapSignatureRejection::MalformedEd25519Signature)?;
+            verifying_key
+                .verify(preimage, &signature)
+                .map_err(|_| TrustedBootstrapSignatureRejection::Ed25519VerificationFailed)
+        }
+        "EcdsaP256Sha256LowS" => {
+            let signature = parse_permissive_p256_der(signature_bytes)
+                .ok_or(TrustedBootstrapSignatureRejection::MalformedP256Signature)?;
+            if signature.to_der().as_bytes() != signature_bytes {
+                return Err(TrustedBootstrapSignatureRejection::P256SignatureNotStrictDer);
+            }
+            if signature.normalize_s() != signature {
+                return Err(TrustedBootstrapSignatureRejection::P256SignatureHighS);
+            }
+            P256VerifyingKey::from_public_key_der(&key.spki_der)
+                .expect("validated P-256 SPKI")
+                .verify(preimage, &signature)
+                .map_err(|_| TrustedBootstrapSignatureRejection::P256VerificationFailed)
+        }
+        "RsaPssSha256Salt32" => {
+            let public_key =
+                RsaPublicKey::from_public_key_der(&key.spki_der).expect("validated RSA SPKI");
+            let salt_length = rsa_pss_sha256_salt_length(&public_key, signature_bytes)
+                .ok_or(TrustedBootstrapSignatureRejection::MalformedRsaPssSignature)?;
+            let signature = RsaPssSignature::try_from(signature_bytes)
+                .map_err(|_| TrustedBootstrapSignatureRejection::MalformedRsaPssSignature)?;
+            RsaPssVerifyingKey::<Sha256Hasher>::new_with_salt_len(public_key, salt_length)
+                .verify(preimage, &signature)
+                .map_err(|_| TrustedBootstrapSignatureRejection::RsaPssVerificationFailed)?;
+            if salt_length != 32 {
+                return Err(TrustedBootstrapSignatureRejection::RsaPssSaltLengthMismatch);
+            }
+            Ok(())
+        }
+        _ => unreachable!("trusted bootstrap key algorithm was validated"),
+    }
 }
 
 trait CanonicalSchemaBinding {
@@ -763,27 +893,12 @@ fn verify_local_provisioning_anchor_value(
             "local provisioning anchor SPKI is not canonical base64",
         ));
     }
-    let raw_public_key: [u8; 32] = spki_der
-        .strip_prefix(SPKI_PREFIX)
-        .and_then(|bytes| bytes.try_into().ok())
-        .ok_or_else(|| {
-            provisioning_anchor_rejection(
-                ProvisioningAnchorRejectionCode::MalformedProvisionerSpki,
-                "local provisioning anchor SPKI is not canonical Ed25519 DER",
-            )
-        })?;
-    let verifying_key = VerifyingKey::from_bytes(&raw_public_key).map_err(|_| {
+    validate_trusted_bootstrap_key_material(algorithm, &spki_der).map_err(|rejection| {
         provisioning_anchor_rejection(
             ProvisioningAnchorRejectionCode::MalformedProvisionerSpki,
-            "local provisioning anchor SPKI does not contain an Ed25519 key",
+            format!("local provisioning anchor SPKI was rejected by the {rejection:?} arm"),
         )
     })?;
-    if verifying_key.is_weak() {
-        return Err(provisioning_anchor_rejection(
-            ProvisioningAnchorRejectionCode::MalformedProvisionerSpki,
-            "local provisioning anchor SPKI contains a weak Ed25519 key",
-        ));
-    }
     let spki_sha256 = key
         .get("spkiSha256")
         .and_then(Value::as_str)
@@ -840,7 +955,8 @@ fn verify_local_provisioning_anchor_value(
             role: role.to_owned(),
             key_id: key_id.to_owned(),
             spki_sha256: spki_sha256.to_owned(),
-            raw_public_key,
+            algorithm: algorithm.to_owned(),
+            spki_der,
         },
         expected_anchor_digest,
     ))
@@ -1285,23 +1401,13 @@ impl LongLivedRecipeKind {
     }
 }
 
-#[derive(Clone)]
-struct VerifiedEnrollmentSubjectKey {
-    role: String,
-    key_id: String,
-    spki_der_base64: String,
-    spki_der: Vec<u8>,
-    spki_sha256: String,
-    algorithm: String,
-}
-
 struct VerifiedLongLivedEnrollmentRecipes {
     root: VerifiedProvisioningAnchorRoot,
     machine_recipe: Value,
     runner_recipe: Value,
     host_witness_recipe: Value,
-    runner_key: VerifiedEnrollmentSubjectKey,
-    host_witness_key: VerifiedEnrollmentSubjectKey,
+    runner_key: TrustedBootstrapKey,
+    host_witness_key: TrustedBootstrapKey,
 }
 
 fn recipe_value_text<'a>(
@@ -1618,7 +1724,9 @@ fn assert_provisioner_signature_metadata(
     signature: &Value,
     provisioner_key: &TrustedBootstrapKey,
 ) -> Result<(), LongLivedRecipeRejection> {
-    if signature.get("role").and_then(Value::as_str) != Some("HostPromotionProvisioner") {
+    if provisioner_key.role != "HostPromotionProvisioner"
+        || signature.get("role").and_then(Value::as_str) != Some("HostPromotionProvisioner")
+    {
         return Err(long_lived_recipe_rejection(
             LongLivedRecipeRejectionCode::ProvisionerRoleMismatch,
             "recipe signature role is not HostPromotionProvisioner",
@@ -1630,10 +1738,8 @@ fn assert_provisioner_signature_metadata(
             "recipe provisioner signature key ID differs from the local anchor key",
         ));
     }
-    let mut expected_spki = SPKI_PREFIX.to_vec();
-    expected_spki.extend_from_slice(&provisioner_key.raw_public_key);
     if signature.get("spkiDerBase64").and_then(Value::as_str)
-        != Some(BASE64.encode(&expected_spki).as_str())
+        != Some(BASE64.encode(&provisioner_key.spki_der).as_str())
         || signature.get("spkiSha256").and_then(Value::as_str) != Some(&provisioner_key.spki_sha256)
     {
         return Err(long_lived_recipe_rejection(
@@ -1641,10 +1747,12 @@ fn assert_provisioner_signature_metadata(
             "recipe provisioner signature SPKI differs from the local anchor key",
         ));
     }
-    if signature.get("algorithm").and_then(Value::as_str) != Some("Ed25519") {
+    if provisioner_key.algorithm != "Ed25519"
+        || signature.get("algorithm").and_then(Value::as_str) != Some("Ed25519")
+    {
         return Err(long_lived_recipe_rejection(
             LongLivedRecipeRejectionCode::ProvisionerAlgorithmMismatch,
-            "recipe provisioner signature algorithm is not Ed25519",
+            "HostPromotionProvisioner is restricted to Ed25519",
         ));
     }
     Ok(())
@@ -1687,35 +1795,26 @@ fn verify_provisioner_signature(
                 "provisioner signature is not base64",
             )
         })?;
-    let signature = Signature::from_slice(&signature_bytes).map_err(|_| {
-        long_lived_recipe_rejection(
-            LongLivedRecipeRejectionCode::ProvisionerSignatureInvalid,
-            "provisioner signature is not 64-byte Ed25519",
-        )
-    })?;
-    let key = VerifyingKey::from_bytes(&provisioner_key.raw_public_key).map_err(|_| {
-        long_lived_recipe_rejection(
-            LongLivedRecipeRejectionCode::ProvisionerSignatureInvalid,
-            "retained provisioner key no longer decodes",
-        )
-    })?;
     let mut preimage = recipe.clone();
     preimage
         .as_object_mut()
         .expect("closed recipe is an object")
         .remove("provisionerSignature");
-    key.verify(
+    verify_trusted_bootstrap_signature(
+        provisioner_key,
         &recipe_signature_preimage(kind.provisioner_domain(), &preimage)?,
-        &signature,
+        &signature_bytes,
     )
-    .map_err(|_| {
+    .map_err(|rejection| {
         long_lived_recipe_rejection(
             if matches!(kind, LongLivedRecipeKind::Machine) {
                 LongLivedRecipeRejectionCode::ProvisionerSignatureInvalid
             } else {
                 LongLivedRecipeRejectionCode::SubjectSignatureAfterProvisionerSigning
             },
-            "provisioner signature does not cover the exact complete recipe preimage",
+            format!(
+                "provisioner signature does not cover the exact complete recipe preimage: {rejection:?}"
+            ),
         )
     })
 }
@@ -1723,7 +1822,7 @@ fn verify_provisioner_signature(
 fn parse_subject_key(
     recipe: &Value,
     kind: LongLivedRecipeKind,
-) -> Result<VerifiedEnrollmentSubjectKey, LongLivedRecipeRejection> {
+) -> Result<TrustedBootstrapKey, LongLivedRecipeRejection> {
     let key = recipe.get("subjectKey").unwrap_or(&Value::Null);
     if key.get("role").and_then(Value::as_str) != Some(kind.kind()) {
         return Err(long_lived_recipe_rejection(
@@ -1769,72 +1868,19 @@ fn parse_subject_key(
         "algorithm",
         LongLivedRecipeRejectionCode::SubjectKeyMalformedSpki,
     )?;
-    match algorithm {
-        "Ed25519" => {
-            let raw: [u8; 32] = spki_der
-                .strip_prefix(SPKI_PREFIX)
-                .and_then(|bytes| bytes.try_into().ok())
-                .ok_or_else(|| {
-                    long_lived_recipe_rejection(
-                        LongLivedRecipeRejectionCode::SubjectKeyMalformedSpki,
-                        "subject key is not canonical Ed25519 SPKI DER",
-                    )
-                })?;
-            let key = VerifyingKey::from_bytes(&raw).map_err(|_| {
-                long_lived_recipe_rejection(
-                    LongLivedRecipeRejectionCode::SubjectKeyMalformedSpki,
-                    "subject Ed25519 key does not decode",
-                )
-            })?;
-            if key.is_weak() {
-                return Err(long_lived_recipe_rejection(
-                    LongLivedRecipeRejectionCode::SubjectKeyMalformedSpki,
-                    "subject Ed25519 key is weak",
-                ));
-            }
-        }
-        "EcdsaP256Sha256LowS" => {
-            P256VerifyingKey::from_public_key_der(&spki_der).map_err(|_| {
-                long_lived_recipe_rejection(
-                    LongLivedRecipeRejectionCode::SubjectKeyMalformedSpki,
-                    "subject key is not P-256 SPKI DER",
-                )
-            })?;
-        }
-        "RsaPssSha256Salt32" => {
-            let key = RsaPublicKey::from_public_key_der(&spki_der).map_err(|_| {
-                long_lived_recipe_rejection(
-                    LongLivedRecipeRejectionCode::SubjectKeyMalformedSpki,
-                    "subject key is not RSA SPKI DER",
-                )
-            })?;
-            if key.n().bits() < 3072 {
-                return Err(long_lived_recipe_rejection(
-                    LongLivedRecipeRejectionCode::SubjectKeyMalformedSpki,
-                    "subject RSA modulus is below 3072 bits",
-                ));
-            }
-        }
-        _ => {
-            return Err(long_lived_recipe_rejection(
+    trusted_bootstrap_key_from_parts(kind.kind(), key_id, spki_sha256, algorithm, spki_der).map_err(
+        |rejection| {
+            long_lived_recipe_rejection(
                 LongLivedRecipeRejectionCode::SubjectKeyMalformedSpki,
-                "subject-key algorithm is outside the closed signature policy",
-            ));
-        }
-    }
-    Ok(VerifiedEnrollmentSubjectKey {
-        role: kind.kind().to_owned(),
-        key_id: key_id.to_owned(),
-        spki_der_base64: spki_der_base64.to_owned(),
-        spki_der,
-        spki_sha256: spki_sha256.to_owned(),
-        algorithm: algorithm.to_owned(),
-    })
+                format!("subject key was rejected by the {rejection:?} arm"),
+            )
+        },
+    )
 }
 
 fn assert_subject_signature_metadata(
     signature: &Value,
-    key: &VerifiedEnrollmentSubjectKey,
+    key: &TrustedBootstrapKey,
 ) -> Result<(), LongLivedRecipeRejection> {
     if signature.get("role").and_then(Value::as_str) != Some(&key.role) {
         return Err(long_lived_recipe_rejection(
@@ -1848,7 +1894,8 @@ fn assert_subject_signature_metadata(
             "subject POP signature key ID does not equal subjectKey",
         ));
     }
-    if signature.get("spkiDerBase64").and_then(Value::as_str) != Some(&key.spki_der_base64)
+    if signature.get("spkiDerBase64").and_then(Value::as_str)
+        != Some(BASE64.encode(&key.spki_der).as_str())
         || signature.get("spkiSha256").and_then(Value::as_str) != Some(&key.spki_sha256)
     {
         return Err(long_lived_recipe_rejection(
@@ -1867,7 +1914,7 @@ fn assert_subject_signature_metadata(
 
 fn verify_subject_signature_crypto(
     signature: &Value,
-    key: &VerifiedEnrollmentSubjectKey,
+    key: &TrustedBootstrapKey,
     preimage: &[u8],
 ) -> Result<(), LongLivedRecipeRejection> {
     let encoded = recipe_value_text(
@@ -1887,89 +1934,12 @@ fn verify_subject_signature_crypto(
             "subject POP signature is not canonical base64",
         ));
     }
-    match key.algorithm.as_str() {
-        "Ed25519" => {
-            let raw: [u8; 32] = key.spki_der[SPKI_PREFIX.len()..]
-                .try_into()
-                .expect("verified Ed25519 SPKI width");
-            let verifying_key = VerifyingKey::from_bytes(&raw).map_err(|_| {
-                long_lived_recipe_rejection(
-                    LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
-                    "verified subject Ed25519 key no longer decodes",
-                )
-            })?;
-            let signature = Signature::from_slice(&signature_bytes).map_err(|_| {
-                long_lived_recipe_rejection(
-                    LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
-                    "subject POP signature is not 64-byte Ed25519",
-                )
-            })?;
-            verifying_key.verify(preimage, &signature).map_err(|_| {
-                long_lived_recipe_rejection(
-                    LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
-                    "subject Ed25519 POP signature does not verify",
-                )
-            })
-        }
-        "EcdsaP256Sha256LowS" => {
-            let signature = parse_permissive_p256_der(&signature_bytes).ok_or_else(|| {
-                long_lived_recipe_rejection(
-                    LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
-                    "subject P-256 POP signature is not DER",
-                )
-            })?;
-            if signature.to_der().as_bytes() != signature_bytes
-                || signature.normalize_s() != signature
-            {
-                return Err(long_lived_recipe_rejection(
-                    LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
-                    "subject P-256 POP signature is not strict-DER low-S",
-                ));
-            }
-            P256VerifyingKey::from_public_key_der(&key.spki_der)
-                .expect("verified P-256 SPKI")
-                .verify(preimage, &signature)
-                .map_err(|_| {
-                    long_lived_recipe_rejection(
-                        LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
-                        "subject P-256 POP signature does not verify",
-                    )
-                })
-        }
-        "RsaPssSha256Salt32" => {
-            let public_key = RsaPublicKey::from_public_key_der(&key.spki_der)
-                .expect("verified RSA subject SPKI");
-            let salt_length = rsa_pss_sha256_salt_length(&public_key, &signature_bytes)
-                .ok_or_else(|| {
-                    long_lived_recipe_rejection(
-                        LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
-                        "subject RSA-PSS POP signature is malformed",
-                    )
-                })?;
-            if salt_length != 32 {
-                return Err(long_lived_recipe_rejection(
-                    LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
-                    "subject RSA-PSS POP signature does not use salt32",
-                ));
-            }
-            let signature =
-                RsaPssSignature::try_from(signature_bytes.as_slice()).map_err(|_| {
-                    long_lived_recipe_rejection(
-                        LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
-                        "subject RSA-PSS POP signature has the wrong width",
-                    )
-                })?;
-            RsaPssVerifyingKey::<Sha256Hasher>::new_with_salt_len(public_key, 32)
-                .verify(preimage, &signature)
-                .map_err(|_| {
-                    long_lived_recipe_rejection(
-                        LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
-                        "subject RSA-PSS/SHA-256 POP signature does not verify",
-                    )
-                })
-        }
-        _ => unreachable!("verified subject algorithm is closed"),
-    }
+    verify_trusted_bootstrap_signature(key, preimage, &signature_bytes).map_err(|rejection| {
+        long_lived_recipe_rejection(
+            LongLivedRecipeRejectionCode::SubjectPopSignatureInvalid,
+            format!("subject POP signature was rejected by the {rejection:?} arm"),
+        )
+    })
 }
 
 fn subject_pop_digest_preimage(recipe: &Value) -> Value {
@@ -2114,7 +2084,7 @@ fn verify_subject_recipe(
     kind: LongLivedRecipeKind,
     anchor: &Value,
     local_anchor: &VerifiedLocalProvisioningAnchor,
-) -> Result<(VerifiedEnrollmentSubjectKey, [u8; 32]), LongLivedRecipeRejection> {
+) -> Result<(TrustedBootstrapKey, [u8; 32]), LongLivedRecipeRejection> {
     assert_recipe_top_level_shape(recipe, kind)?;
     assert_provisioner_signature_metadata(
         &recipe["provisionerSignature"],
@@ -3392,20 +3362,17 @@ fn host_promotion_authority_signature_preimage(
     Ok(preimage)
 }
 
-fn authority_signature_joins_enrolled_key(
-    signature: &Value,
-    key: &VerifiedEnrollmentSubjectKey,
-) -> bool {
+fn authority_signature_joins_enrolled_key(signature: &Value, key: &TrustedBootstrapKey) -> bool {
     signature.get("keyId").and_then(Value::as_str) == Some(key.key_id.as_str())
         && signature.get("spkiDerBase64").and_then(Value::as_str)
-            == Some(key.spki_der_base64.as_str())
+            == Some(BASE64.encode(&key.spki_der).as_str())
         && signature.get("spkiSha256").and_then(Value::as_str) == Some(key.spki_sha256.as_str())
         && signature.get("algorithm").and_then(Value::as_str) == Some(key.algorithm.as_str())
 }
 
 fn verify_runner_host_promotion_authority_signature(
     authority: &Value,
-    key: &VerifiedEnrollmentSubjectKey,
+    key: &TrustedBootstrapKey,
 ) -> Result<(), HostPromotionAuthorityRejection> {
     let signature = &authority["runnerSignature"];
     if !authority_signature_joins_enrolled_key(signature, key) {
@@ -3432,7 +3399,7 @@ fn verify_runner_host_promotion_authority_signature(
 
 fn verify_host_witness_host_promotion_authority_signature(
     authority: &Value,
-    key: &VerifiedEnrollmentSubjectKey,
+    key: &TrustedBootstrapKey,
 ) -> Result<(), HostPromotionAuthorityRejection> {
     let signature = &authority["hostWitnessSignature"];
     if !authority_signature_joins_enrolled_key(signature, key) {
@@ -9179,7 +9146,7 @@ mod verified_acceptance_artifacts {
         authority_field: &str,
         kind: LongLivedRecipeKind,
         code: AcceptanceArtifactsRejectionCode,
-    ) -> Result<VerifiedEnrollmentSubjectKey, AcceptanceArtifactsRejection> {
+    ) -> Result<TrustedBootstrapKey, AcceptanceArtifactsRejection> {
         let key = recipe
             .get(authority_field)
             .and_then(|authority| authority.get("subjectKey"))
@@ -9212,7 +9179,7 @@ mod verified_acceptance_artifacts {
         recipe: &Value,
         signature_field: &str,
         expected_role: &str,
-        key: &VerifiedEnrollmentSubjectKey,
+        key: &TrustedBootstrapKey,
         domain: &str,
         code: AcceptanceArtifactsRejectionCode,
     ) -> Result<(), AcceptanceArtifactsRejection> {
@@ -9490,12 +9457,16 @@ impl BootstrapTrustRosterRejection {
 
 #[derive(Clone)]
 struct VerifiedBootstrapControlRoot {
-    role: String,
-    key_id: String,
+    key: TrustedBootstrapKey,
     spki_der_base64: String,
-    spki_sha256: String,
-    algorithm: String,
-    spki_der: Vec<u8>,
+}
+
+impl std::ops::Deref for VerifiedBootstrapControlRoot {
+    type Target = TrustedBootstrapKey;
+
+    fn deref(&self) -> &Self::Target {
+        &self.key
+    }
 }
 
 struct VerifiedBootstrapTrustRoster {
@@ -9672,59 +9643,26 @@ fn parse_bootstrap_control_root(
         ));
     }
 
-    match algorithm {
-        "Ed25519" => {
-            let raw_public_key: [u8; 32] = spki_der
-                .strip_prefix(SPKI_PREFIX)
-                .and_then(|bytes| bytes.try_into().ok())
-                .ok_or_else(|| {
-                    trust_roster_rejection(
-                        BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
-                        format!("{expected_role} SPKI is not canonical Ed25519 DER"),
-                    )
-                })?;
-            VerifyingKey::from_bytes(&raw_public_key).map_err(|_| {
-                trust_roster_rejection(
-                    BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
-                    format!("{expected_role} SPKI does not contain an Ed25519 verifying key"),
-                )
-            })?;
-        }
-        "EcdsaP256Sha256LowS" => {
-            P256VerifyingKey::from_public_key_der(&spki_der).map_err(|_| {
-                trust_roster_rejection(
-                    BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
-                    "CampaignCa SPKI does not contain a P-256 verifying key",
-                )
-            })?;
-        }
-        "RsaPssSha256Salt32" => {
-            let key = RsaPublicKey::from_public_key_der(&spki_der).map_err(|_| {
-                trust_roster_rejection(
-                    BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
-                    "CampaignCa SPKI does not contain an RSA verifying key",
-                )
-            })?;
-            if key.n().bits() < 3072 {
-                return Err(trust_roster_rejection(
-                    BootstrapTrustRosterRejectionCode::RsaModulusBelow3072Bits,
-                    format!(
-                        "CampaignCa RSA modulus has {} bits; at least 3072 are required",
-                        key.n().bits()
-                    ),
-                ));
-            }
-        }
-        _ => unreachable!("control-root algorithm policy was checked above"),
-    }
+    validate_trusted_bootstrap_key_material(algorithm, &spki_der).map_err(|rejection| {
+        trust_roster_rejection(
+            if rejection == TrustedBootstrapKeyMaterialRejection::RsaModulusBelow3072Bits {
+                BootstrapTrustRosterRejectionCode::RsaModulusBelow3072Bits
+            } else {
+                BootstrapTrustRosterRejectionCode::MalformedControlRootSpki
+            },
+            format!("{expected_role} SPKI was rejected by the {rejection:?} arm"),
+        )
+    })?;
 
     Ok(VerifiedBootstrapControlRoot {
-        role: role.to_owned(),
-        key_id: key_id.to_owned(),
+        key: TrustedBootstrapKey {
+            role: role.to_owned(),
+            key_id: key_id.to_owned(),
+            spki_sha256: spki_sha256.to_owned(),
+            algorithm: algorithm.to_owned(),
+            spki_der,
+        },
         spki_der_base64: spki_der_base64.to_owned(),
-        spki_sha256: spki_sha256.to_owned(),
-        algorithm: algorithm.to_owned(),
-        spki_der,
     })
 }
 
@@ -9962,110 +9900,28 @@ fn verify_control_root_signature(
             )
         })?;
 
-    match root.algorithm.as_str() {
-        "Ed25519" => {
-            let signature = Signature::from_slice(&signature_bytes).map_err(|_| {
-                trust_roster_rejection(
-                    BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
-                    "control-root signature is not 64-byte Ed25519",
-                )
-            })?;
-            let raw_public_key: [u8; 32] = root
-                .spki_der
-                .strip_prefix(SPKI_PREFIX)
-                .and_then(|bytes| bytes.try_into().ok())
-                .ok_or_else(|| {
-                    trust_roster_rejection(
-                        BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
-                        "verified Ed25519 control root no longer decodes",
-                    )
-                })?;
-            let key = VerifyingKey::from_bytes(&raw_public_key).map_err(|_| {
-                trust_roster_rejection(
-                    BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
-                    "verified Ed25519 control root no longer decodes",
-                )
-            })?;
-            key.verify(preimage, &signature).map_err(|_| {
-                trust_roster_rejection(
-                    BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
-                    "control-root Ed25519 signature does not verify",
-                )
-            })
-        }
-        "EcdsaP256Sha256LowS" => {
-            let signature = parse_permissive_p256_der(&signature_bytes).ok_or_else(|| {
-                trust_roster_rejection(
-                    BootstrapTrustRosterRejectionCode::P256SignatureNotStrictDer,
-                    "control-root P-256 signature is not a DER encoding of two scalars",
-                )
-            })?;
-            if signature.to_der().as_bytes() != signature_bytes {
-                return Err(trust_roster_rejection(
-                    BootstrapTrustRosterRejectionCode::P256SignatureNotStrictDer,
-                    "control-root P-256 signature is not strict DER",
-                ));
+    verify_trusted_bootstrap_signature(&root.key, preimage, &signature_bytes).map_err(|rejection| {
+        let code = match rejection {
+            TrustedBootstrapSignatureRejection::MalformedTrustedKey(_) => {
+                BootstrapTrustRosterRejectionCode::MalformedControlRootSpki
             }
-            if signature.normalize_s() != signature {
-                return Err(trust_roster_rejection(
-                    BootstrapTrustRosterRejectionCode::P256SignatureHighS,
-                    "control-root P-256 signature has a malleable high-S scalar",
-                ));
+            TrustedBootstrapSignatureRejection::MalformedP256Signature
+            | TrustedBootstrapSignatureRejection::P256SignatureNotStrictDer => {
+                BootstrapTrustRosterRejectionCode::P256SignatureNotStrictDer
             }
-            let key = P256VerifyingKey::from_public_key_der(&root.spki_der).map_err(|_| {
-                trust_roster_rejection(
-                    BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
-                    "verified P-256 control root no longer decodes",
-                )
-            })?;
-            key.verify(preimage, &signature).map_err(|_| {
-                trust_roster_rejection(
-                    BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
-                    "control-root P-256 signature does not verify",
-                )
-            })
-        }
-        "RsaPssSha256Salt32" => {
-            let key = RsaPublicKey::from_public_key_der(&root.spki_der).map_err(|_| {
-                trust_roster_rejection(
-                    BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
-                    "verified RSA control root no longer decodes",
-                )
-            })?;
-            let salt_length =
-                rsa_pss_sha256_salt_length(&key, &signature_bytes).ok_or_else(|| {
-                    trust_roster_rejection(
-                        BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
-                        "control-root RSA-PSS signature encoding is malformed",
-                    )
-                })?;
-            let signature =
-                RsaPssSignature::try_from(signature_bytes.as_slice()).map_err(|_| {
-                    trust_roster_rejection(
-                        BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
-                        "control-root RSA-PSS signature has the wrong width",
-                    )
-                })?;
-            RsaPssVerifyingKey::<Sha256Hasher>::new_with_salt_len(key, salt_length)
-                .verify(preimage, &signature)
-                .map_err(|_| {
-                    trust_roster_rejection(
-                        BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
-                        "control-root RSA-PSS/SHA-256 signature does not verify",
-                    )
-                })?;
-            if salt_length != 32 {
-                return Err(trust_roster_rejection(
-                    BootstrapTrustRosterRejectionCode::RsaPssSaltLengthMismatch,
-                    format!(
-                        "control-root RSA-PSS signature has salt length {salt_length}; 32 is required"
-                    ),
-                ));
+            TrustedBootstrapSignatureRejection::P256SignatureHighS => {
+                BootstrapTrustRosterRejectionCode::P256SignatureHighS
             }
-            Ok(())
-        }
-        _ => unreachable!("verified control-root algorithm is closed"),
-    }
+            TrustedBootstrapSignatureRejection::RsaPssSaltLengthMismatch => {
+                BootstrapTrustRosterRejectionCode::RsaPssSaltLengthMismatch
+            }
+            _ => BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
+        };
+        trust_roster_rejection(
+            code,
+            format!("control-root signature was rejected by the {rejection:?} arm"),
+        )
+    })
 }
 
 fn verify_marker_ceremony_signature(
@@ -10073,8 +9929,14 @@ fn verify_marker_ceremony_signature(
     marker_ceremony_key: &TrustedBootstrapKey,
     preimage: &[u8],
 ) -> Result<(), BootstrapTrustRosterRejection> {
-    let mut spki_der = SPKI_PREFIX.to_vec();
-    spki_der.extend_from_slice(&marker_ceremony_key.raw_public_key);
+    if marker_ceremony_key.role != "HostPromotionProvisioner"
+        || marker_ceremony_key.algorithm != "Ed25519"
+    {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::NewMarkerCeremonyMismatch,
+            "HostPromotionProvisioner marker-ceremony keys are restricted to Ed25519",
+        ));
+    }
     let joined = trust_roster_text(
         signature,
         "role",
@@ -10089,7 +9951,7 @@ fn verify_marker_ceremony_signature(
             signature,
             "spkiDerBase64",
             BootstrapTrustRosterRejectionCode::NewMarkerCeremonyMismatch,
-        )? == BASE64.encode(&spki_der)
+        )? == BASE64.encode(&marker_ceremony_key.spki_der)
         && trust_roster_text(
             signature,
             "spkiSha256",
@@ -10099,9 +9961,8 @@ fn verify_marker_ceremony_signature(
             signature,
             "algorithm",
             BootstrapTrustRosterRejectionCode::NewMarkerCeremonyMismatch,
-        )? == "Ed25519"
-        && marker_ceremony_key.role == "HostPromotionProvisioner"
-        && digest(&spki_der) == marker_ceremony_key.spki_sha256;
+        )? == marker_ceremony_key.algorithm
+        && digest(&marker_ceremony_key.spki_der) == marker_ceremony_key.spki_sha256;
     if !joined {
         return Err(trust_roster_rejection(
             BootstrapTrustRosterRejectionCode::NewMarkerCeremonyMismatch,
@@ -10120,20 +9981,14 @@ fn verify_marker_ceremony_signature(
                 "new-marker ceremony signature is not base64",
             )
         })?;
-    let signature = Signature::from_slice(&signature_bytes).map_err(|_| {
-        trust_roster_rejection(
-            BootstrapTrustRosterRejectionCode::NewMarkerCeremonyMismatch,
-            "new-marker ceremony signature is not 64-byte Ed25519",
-        )
-    })?;
-    VerifyingKey::from_bytes(&marker_ceremony_key.raw_public_key)
-        .and_then(|key| key.verify(preimage, &signature))
-        .map_err(|_| {
+    verify_trusted_bootstrap_signature(marker_ceremony_key, preimage, &signature_bytes).map_err(
+        |rejection| {
             trust_roster_rejection(
                 BootstrapTrustRosterRejectionCode::NewMarkerCeremonyMismatch,
-                "new-marker ceremony Ed25519 signature does not verify",
+                format!("new-marker ceremony signature was rejected by the {rejection:?} arm"),
             )
-        })
+        },
+    )
 }
 
 fn verify_bootstrap_trust_roster_genesis(
@@ -12229,30 +12084,159 @@ struct ParsedAuthorityRecord {
     inner: Value,
 }
 
-fn supplied_keys(
+fn lifecycle_signer_role(role: &str) -> &str {
+    match role {
+        "Runner" => "runner",
+        "HostWitness" => "host-witness",
+        _ => role,
+    }
+}
+
+fn trusted_lifecycle_keys(
     roots: &VerifiedAuthorityAnchors,
     receiver: Option<&TrustedBootstrapKey>,
-) -> SuppliedPublicKeyVector {
+) -> Vec<TrustedBootstrapKey> {
     let mut keys = roots.trusted_keys().to_vec();
     if let Some(receiver) = receiver {
         keys.push(receiver.clone());
     }
-    keys.sort_by(|left, right| (&left.role, &left.key_id).cmp(&(&right.role, &right.key_id)));
+    keys.sort_by(|left, right| {
+        (lifecycle_signer_role(&left.role), &left.key_id)
+            .cmp(&(lifecycle_signer_role(&right.role), &right.key_id))
+    });
+    keys
+}
+
+fn selected_trusted_lifecycle_key<'a>(
+    keys: &'a [TrustedBootstrapKey],
+    role: &str,
+    key_id: &str,
+    spki_sha256: &str,
+) -> Result<&'a TrustedBootstrapKey, WireError> {
+    let mut prior: Option<(&str, &str)> = None;
+    for key in keys {
+        let identity = (lifecycle_signer_role(&key.role), key.key_id.as_str());
+        if prior.is_some_and(|prior| identity <= prior) {
+            return Err(failure("trusted lifecycle keys are not unique and sorted"));
+        }
+        prior = Some(identity);
+    }
+    keys.iter()
+        .find(|key| {
+            lifecycle_signer_role(&key.role) == role
+                && key.key_id == key_id
+                && key.spki_sha256 == spki_sha256
+        })
+        .ok_or_else(|| failure("trusted lifecycle key role/SPKI mismatch"))
+}
+
+const V3_LIFECYCLE_ED25519_ONLY_REJECTION: &str = "V3LifecycleEnvelopeEd25519Only";
+
+fn assert_lifecycle_envelope_ed25519_contract(
+    bytes: &[u8],
+    signer_fields: &[(&str, &str, &str)],
+    keys: &[TrustedBootstrapKey],
+) -> Result<(), WireError> {
+    // `docs/chaos-suite-design.md` pins v3 lifecycle-envelope signatures to 64-byte Ed25519.
+    // Bootstrap-v2 AuthorityKeyV2 permits more algorithms, but it does not widen this transport.
+    let Ok(envelope) = serde_json::from_slice::<Value>(bytes) else {
+        return Ok(());
+    };
+    for (role, key_id_field, digest_field) in signer_fields {
+        let Some(key_id) = envelope.get(*key_id_field).and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(spki_sha256) = envelope.get(*digest_field).and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(key) = selected_trusted_lifecycle_key(keys, role, key_id, spki_sha256) else {
+            continue;
+        };
+        if key.algorithm != "Ed25519" {
+            return Err(failure(format!(
+                "{V3_LIFECYCLE_ED25519_ONLY_REJECTION}: docs/chaos-suite-design.md restricts v3 lifecycle envelopes to Ed25519; {} is not permitted",
+                key.algorithm
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn ed25519_supplied_lifecycle_keys(keys: &[TrustedBootstrapKey]) -> SuppliedPublicKeyVector {
+    let items = keys
+        .iter()
+        .filter(|key| key.algorithm == "Ed25519")
+        .map(|key| {
+            validate_trusted_bootstrap_key_material(&key.algorithm, &key.spki_der)
+                .expect("trusted Ed25519 lifecycle key remains valid");
+            let public_key = key
+                .spki_der
+                .strip_prefix(SPKI_PREFIX)
+                .expect("validated Ed25519 SPKI prefix");
+            SuppliedPublicKey {
+                schema_version: "chaos.offline.aimock-supplied-public-key/v1".to_owned(),
+                tag: "SuppliedPublicKey".to_owned(),
+                role: lifecycle_signer_role(&key.role).to_owned(),
+                key_id: key.key_id.clone(),
+                spki_sha256: key.spki_sha256.clone(),
+                public_key_base64: BASE64.encode(public_key),
+            }
+        })
+        .collect();
     SuppliedPublicKeyVector {
         schema_version: "chaos.offline.aimock-supplied-public-keys/v1".to_owned(),
         tag: "SuppliedPublicKeyVector".to_owned(),
-        items: keys
-            .into_iter()
-            .map(|key| SuppliedPublicKey {
-                schema_version: "chaos.offline.aimock-supplied-public-key/v1".to_owned(),
-                tag: "SuppliedPublicKey".to_owned(),
-                role: key.role,
-                key_id: key.key_id,
-                spki_sha256: key.spki_sha256,
-                public_key_base64: BASE64.encode(key.raw_public_key),
-            })
-            .collect(),
+        items,
     }
+}
+
+fn verify_single_signer_envelope_against_trusted_keys(
+    bytes: &[u8],
+    expected_payload: V3Schema,
+    expected_tag: &str,
+    expected_role: &str,
+    domain: &str,
+    keys: &[TrustedBootstrapKey],
+) -> Result<(), WireError> {
+    assert_lifecycle_envelope_ed25519_contract(
+        bytes,
+        &[(expected_role, "signerKeyId", "signerSpkiSha256")],
+        keys,
+    )?;
+    verify_single_signer_envelope_against_supplied_keys(
+        bytes,
+        expected_payload,
+        expected_tag,
+        expected_role,
+        domain,
+        &ed25519_supplied_lifecycle_keys(keys),
+    )
+    .map(|_| ())
+}
+
+fn verify_dual_signer_envelope_against_trusted_keys(
+    bytes: &[u8],
+    expected_payload: V3Schema,
+    expected_tag: &str,
+    domain: &str,
+    keys: &[TrustedBootstrapKey],
+) -> Result<(), WireError> {
+    assert_lifecycle_envelope_ed25519_contract(
+        bytes,
+        &[
+            ("runner", "runnerKeyId", "runnerSpkiSha256"),
+            ("host-witness", "hostWitnessKeyId", "hostWitnessSpkiSha256"),
+        ],
+        keys,
+    )?;
+    verify_dual_signer_envelope_against_supplied_keys(
+        bytes,
+        expected_payload,
+        expected_tag,
+        domain,
+        &ed25519_supplied_lifecycle_keys(keys),
+    )
+    .map(|_| ())
 }
 
 fn parse_authority_record(
@@ -12277,9 +12261,9 @@ fn parse_authority_record(
         decode(&envelope, "payloadBase64", MAX_LIFECYCLE_BYTES)?
     };
     let inner = parse_v3_artifact_for_parity(&inner_bytes, kind.schema())?;
-    let keys = supplied_keys(roots, receiver);
+    let keys = trusted_lifecycle_keys(roots, receiver);
     if let Some((role, domain)) = kind.signer() {
-        verify_single_signer_envelope_against_supplied_keys(
+        verify_single_signer_envelope_against_trusted_keys(
             &encoded,
             kind.schema(),
             kind.tag(),
@@ -12288,7 +12272,7 @@ fn parse_authority_record(
             &keys,
         )?;
     } else if let Some(domain) = kind.dual_domain() {
-        verify_dual_signer_envelope_against_supplied_keys(
+        verify_dual_signer_envelope_against_trusted_keys(
             &encoded,
             kind.schema(),
             kind.tag(),
@@ -12387,22 +12371,20 @@ impl ReplayedLifecycle {
 
 fn receiver_key_from_enrollment(inner: &Value) -> Result<TrustedBootstrapKey, WireError> {
     let spki = decode(inner, "receiverPublicKeySpkiBase64", 1024)?;
-    if spki.len() != SPKI_PREFIX.len() + 32 || !spki.starts_with(SPKI_PREFIX) {
-        return Err(failure(
-            "receiver enrollment SPKI is not canonical Ed25519 SPKI",
-        ));
-    }
     if digest(&spki) != text(inner, "receiverSpkiSha256")? {
         return Err(failure("receiver enrollment SPKI digest mismatch"));
     }
-    let raw_public_key: [u8; 32] = spki[SPKI_PREFIX.len()..]
-        .try_into()
-        .map_err(|_| failure("receiver enrollment public key length mismatch"))?;
-    Ok(TrustedBootstrapKey {
-        role: "authority-sidecar".to_owned(),
-        key_id: text(inner, "receiverKeyId")?.to_owned(),
-        spki_sha256: text(inner, "receiverSpkiSha256")?.to_owned(),
-        raw_public_key,
+    trusted_bootstrap_key_from_parts(
+        "authority-sidecar",
+        text(inner, "receiverKeyId")?,
+        text(inner, "receiverSpkiSha256")?,
+        "Ed25519",
+        spki,
+    )
+    .map_err(|rejection| {
+        failure(format!(
+            "receiver enrollment SPKI was rejected by the {rejection:?} arm"
+        ))
     })
 }
 
@@ -14767,14 +14749,17 @@ impl ReceiverSecret {
     }
 
     fn trusted_public(&self) -> TrustedBootstrapKey {
-        TrustedBootstrapKey {
-            role: "authority-sidecar".to_owned(),
-            key_id: self.key_id.clone(),
-            spki_sha256: self.spki_sha256.clone(),
-            raw_public_key: SigningKey::from_bytes(&self.seed)
-                .verifying_key()
-                .to_bytes(),
-        }
+        let signing_key = SigningKey::from_bytes(&self.seed);
+        let mut spki_der = SPKI_PREFIX.to_vec();
+        spki_der.extend_from_slice(signing_key.verifying_key().as_bytes());
+        trusted_bootstrap_key_from_parts(
+            "authority-sidecar",
+            &self.key_id,
+            &self.spki_sha256,
+            "Ed25519",
+            spki_der,
+        )
+        .expect("generated receiver key is valid Ed25519")
     }
 
     fn spki_base64(&self) -> String {
@@ -14899,7 +14884,8 @@ impl AuthorityContext {
             .ok_or_else(|| failure("authority context lost receiver public key"))?;
         if retained_public.key_id != lifecycle_public.key_id
             || retained_public.spki_sha256 != lifecycle_public.spki_sha256
-            || retained_public.raw_public_key != lifecycle_public.raw_public_key
+            || retained_public.algorithm != lifecycle_public.algorithm
+            || retained_public.spki_der != lifecycle_public.spki_der
             || digest(&enrollment.0) != self.receiver_enrollment_digest
             || digest(&activation.0) != self.process_activation_digest
             || digest(&freshness.0) != self.freshness_head_digest
@@ -15123,10 +15109,16 @@ impl AuthorityLifecycleAdapter {
             let public = receiver_key_from_enrollment(&parsed)?;
             if public.key_id != expected.key_id
                 || public.spki_sha256 != expected.spki_sha256
-                || public.raw_public_key
-                    != SigningKey::from_bytes(&expected.seed)
-                        .verifying_key()
-                        .to_bytes()
+                || public.algorithm != "Ed25519"
+                || public.spki_der != {
+                    let mut spki_der = SPKI_PREFIX.to_vec();
+                    spki_der.extend_from_slice(
+                        SigningKey::from_bytes(&expected.seed)
+                            .verifying_key()
+                            .as_bytes(),
+                    );
+                    spki_der
+                }
             {
                 return Err(failure(
                     "host enrollment does not bind the generated receiver key",
@@ -15175,7 +15167,7 @@ impl AuthorityLifecycleAdapter {
         kind: AuthorityRecordKind,
         envelope: &[u8],
     ) -> Result<Value, WireError> {
-        let keys = supplied_keys(
+        let keys = trusted_lifecycle_keys(
             &self.roots,
             self.receiver_secret
                 .as_ref()
@@ -15183,7 +15175,7 @@ impl AuthorityLifecycleAdapter {
                 .as_ref(),
         );
         if let Some((role, domain)) = kind.signer() {
-            verify_single_signer_envelope_against_supplied_keys(
+            verify_single_signer_envelope_against_trusted_keys(
                 envelope,
                 kind.schema(),
                 kind.tag(),
@@ -15192,7 +15184,7 @@ impl AuthorityLifecycleAdapter {
                 &keys,
             )?;
         } else if let Some(domain) = kind.dual_domain() {
-            verify_dual_signer_envelope_against_supplied_keys(
+            verify_dual_signer_envelope_against_trusted_keys(
                 envelope,
                 kind.schema(),
                 kind.tag(),
@@ -16899,14 +16891,10 @@ mod tests {
     }
 
     fn trusted_key(role: &str, key_id: &str, key: &SigningKey) -> TrustedBootstrapKey {
-        let mut spki = SPKI_PREFIX.to_vec();
-        spki.extend_from_slice(key.verifying_key().as_bytes());
-        TrustedBootstrapKey {
-            role: role.to_owned(),
-            key_id: key_id.to_owned(),
-            spki_sha256: digest(&spki),
-            raw_public_key: key.verifying_key().to_bytes(),
-        }
+        let mut spki_der = SPKI_PREFIX.to_vec();
+        spki_der.extend_from_slice(key.verifying_key().as_bytes());
+        trusted_bootstrap_key_from_parts(role, key_id, &digest(&spki_der), "Ed25519", spki_der)
+            .expect("test Ed25519 key is valid")
     }
 
     struct TestAnchorSources {
@@ -18971,6 +18959,31 @@ mod tests {
         }))
     }
 
+    fn single_envelope_with_signature(
+        schema: V3Schema,
+        tag: &str,
+        role: &str,
+        domain: &str,
+        payload: &Value,
+        trusted: &TrustedBootstrapKey,
+        sign: impl FnOnce(&[u8]) -> Vec<u8>,
+    ) -> Vec<u8> {
+        let payload = canonical(payload);
+        let signature = sign(&sign_preimage(domain, &payload));
+        canonical(&json!({
+            "schemaVersion": "chaos.aimock-single-signer-envelope/v1",
+            "tag": "SingleSignerEnvelope",
+            "innerPayloadSchemaVersion": schema.version(),
+            "innerPayloadTag": tag,
+            "signerRole": role,
+            "signerKeyId": trusted.key_id,
+            "signerSpkiSha256": trusted.spki_sha256,
+            "payloadBase64": BASE64.encode(&payload),
+            "payloadSha256": digest(&payload),
+            "signatureBase64": BASE64.encode(signature),
+        }))
+    }
+
     fn dual_envelope(
         schema: V3Schema,
         tag: &str,
@@ -19016,12 +19029,10 @@ mod tests {
     }
 
     fn set_receiver_material(payload: &mut Value, receiver: &TrustedBootstrapKey) {
-        let mut spki = SPKI_PREFIX.to_vec();
-        spki.extend_from_slice(&receiver.raw_public_key);
         payload["receiverRole"] = Value::String("authority-sidecar".to_owned());
         payload["receiverKeyId"] = Value::String(receiver.key_id.clone());
         payload["receiverSpkiSha256"] = Value::String(receiver.spki_sha256.clone());
-        payload["receiverPublicKeySpkiBase64"] = Value::String(BASE64.encode(spki));
+        payload["receiverPublicKeySpkiBase64"] = Value::String(BASE64.encode(&receiver.spki_der));
     }
 
     fn receiver_enrollment(receiver: &TrustedBootstrapKey, prior: Value, seed: &str) -> Value {
@@ -20830,6 +20841,75 @@ mod tests {
             }
             assert!(fixture.adapter.assert_runtime_capabilities().is_err());
         }
+    }
+
+    #[test]
+    fn trusted_lifecycle_single_signer_verifier_names_p256_transport_restriction() {
+        let signing_key = trust_roster_test_p256_signing_key();
+        let trusted = trusted_bootstrap_test_key(
+            "HostWitness",
+            "lifecycle-host-witness-p256",
+            "EcdsaP256Sha256LowS",
+            trust_roster_test_p256_spki(&signing_key),
+        );
+        let payload = sample_artifact(V3Schema::ProcessActivation, "p256-lifecycle");
+        let envelope = single_envelope_with_signature(
+            V3Schema::ProcessActivation,
+            "ProcessActivation",
+            "host-witness",
+            "cortexkit-chaos-process-activation/v1",
+            &payload,
+            &trusted,
+            |preimage| {
+                trust_roster_test_p256_signature(&signing_key, preimage)
+                    .to_der()
+                    .as_bytes()
+                    .to_vec()
+            },
+        );
+        assert_error_contains(
+            verify_single_signer_envelope_against_trusted_keys(
+                &envelope,
+                V3Schema::ProcessActivation,
+                "ProcessActivation",
+                "host-witness",
+                "cortexkit-chaos-process-activation/v1",
+                &[trusted],
+            ),
+            V3_LIFECYCLE_ED25519_ONLY_REJECTION,
+        );
+    }
+
+    #[test]
+    fn trusted_lifecycle_single_signer_verifier_names_rsa_transport_restriction() {
+        let private_key = trust_roster_test_rsa_private_key();
+        let trusted = trusted_bootstrap_test_key(
+            "Runner",
+            "lifecycle-runner-rsa",
+            "RsaPssSha256Salt32",
+            trust_roster_test_rsa_spki(&private_key),
+        );
+        let payload = sample_artifact(V3Schema::VolumeEnrollmentHead, "rsa-lifecycle");
+        let envelope = single_envelope_with_signature(
+            V3Schema::VolumeEnrollmentHead,
+            "VolumeEnrollmentHead",
+            "runner",
+            "cortexkit-chaos-volume-enrollment-head/v1",
+            &payload,
+            &trusted,
+            |preimage| trust_roster_test_rsa_pss_signature(&private_key, preimage, 32),
+        );
+        assert_error_contains(
+            verify_single_signer_envelope_against_trusted_keys(
+                &envelope,
+                V3Schema::VolumeEnrollmentHead,
+                "VolumeEnrollmentHead",
+                "runner",
+                "cortexkit-chaos-volume-enrollment-head/v1",
+                &[trusted],
+            ),
+            V3_LIFECYCLE_ED25519_ONLY_REJECTION,
+        );
     }
 
     #[test]
@@ -29369,7 +29449,7 @@ mod authority {
     fn parsed_test_subject_key(
         key: &EnrollmentRecipeTestSubjectKey,
         kind: LongLivedRecipeKind,
-    ) -> VerifiedEnrollmentSubjectKey {
+    ) -> TrustedBootstrapKey {
         parse_subject_key(&json!({ "subjectKey": key.key_value(kind.kind()) }), kind)
             .expect("test subject key parses")
     }
@@ -29833,7 +29913,8 @@ mod authority {
         assert_eq!(local.descriptor.bytes, anchor_bytes);
         assert_eq!(local.provisioner_key.role, "HostPromotionProvisioner");
         assert_eq!(local.provisioner_key.key_id, "provisioner-41");
-        assert_eq!(local.provisioner_key.raw_public_key.len(), 32);
+        assert_eq!(local.provisioner_key.algorithm, "Ed25519");
+        assert_eq!(local.provisioner_key.spki_der.len(), SPKI_PREFIX.len() + 32);
         assert_eq!(local.anchor_digest.len(), 64);
         let authority_bytes = provisioning_anchor_test_authority_bytes(&anchor_bytes);
         assert_eq!(
@@ -30046,7 +30127,7 @@ mod authority {
     }
 
     #[test]
-    fn provisioning_anchor_falsification_rejects_second_raw_public_key_encoding() {
+    fn provisioning_anchor_falsification_rejects_second_ed25519_public_key_encoding() {
         let mut anchor = provisioning_anchor_test_value(46);
         anchor["provisionerKey"]["rawPublicKeyBase64"] = Value::String(BASE64.encode([7_u8; 32]));
         refresh_provisioning_anchor_test_digests(&mut anchor);
@@ -30728,13 +30809,15 @@ mod authority {
     }
 
     fn trust_roster_test_marker_key(keys: &TrustRosterTestKeys) -> TrustedBootstrapKey {
-        let spki = trust_roster_test_spki(&keys.marker_ceremony);
-        TrustedBootstrapKey {
-            role: "HostPromotionProvisioner".to_owned(),
-            key_id: "marker-ceremony".to_owned(),
-            spki_sha256: bootstrap_epoch_test_hash(&spki),
-            raw_public_key: keys.marker_ceremony.verifying_key().to_bytes(),
-        }
+        let spki_der = trust_roster_test_spki(&keys.marker_ceremony);
+        trusted_bootstrap_key_from_parts(
+            "HostPromotionProvisioner",
+            "marker-ceremony",
+            &bootstrap_epoch_test_hash(&spki_der),
+            "Ed25519",
+            spki_der,
+        )
+        .expect("marker-ceremony test key is valid")
     }
 
     fn trust_roster_test_genesis_recipe(
@@ -31254,6 +31337,16 @@ mod authority {
             .to_vec()
     }
 
+    fn trusted_bootstrap_test_key(
+        role: &str,
+        key_id: &str,
+        algorithm: &str,
+        spki_der: Vec<u8>,
+    ) -> TrustedBootstrapKey {
+        trusted_bootstrap_key_from_parts(role, key_id, &digest(&spki_der), algorithm, spki_der)
+            .expect("trusted bootstrap test key is valid")
+    }
+
     fn trust_roster_test_rsa_pss_signature(
         private_key: &RsaPrivateKey,
         preimage: &[u8],
@@ -31672,6 +31765,223 @@ mod authority {
             trust_roster_test_invalidate_signature(recipe, "newMarkerCeremonySignature");
         }
     );
+
+    #[test]
+    fn trusted_bootstrap_ed25519_arm_verifies_named_vector() {
+        let signing_key = test_signing_key(40);
+        let key = trusted_bootstrap_test_key(
+            "Runner",
+            "runner-ed25519",
+            "Ed25519",
+            provisioning_anchor_test_spki(&signing_key),
+        );
+        let preimage = b"trusted-bootstrap-ed25519-arm";
+        let signature = signing_key.sign(preimage).to_bytes();
+        assert_eq!(
+            verify_trusted_bootstrap_signature(&key, preimage, &signature),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn trusted_bootstrap_p256_arm_verifies_named_vector() {
+        let signing_key = trust_roster_test_p256_signing_key();
+        let key = trusted_bootstrap_test_key(
+            "Runner",
+            "runner-p256",
+            "EcdsaP256Sha256LowS",
+            trust_roster_test_p256_spki(&signing_key),
+        );
+        let preimage = b"trusted-bootstrap-p256-arm";
+        let signature = trust_roster_test_p256_signature(&signing_key, preimage).to_der();
+        assert_eq!(
+            verify_trusted_bootstrap_signature(&key, preimage, signature.as_bytes()),
+            Ok(())
+        );
+        assert!(key.spki_der.len() > 32);
+    }
+
+    #[test]
+    fn trusted_bootstrap_rsa_arm_verifies_named_vector() {
+        let private_key = trust_roster_test_rsa_private_key();
+        let key = trusted_bootstrap_test_key(
+            "HostWitness",
+            "host-witness-rsa",
+            "RsaPssSha256Salt32",
+            trust_roster_test_rsa_spki(&private_key),
+        );
+        let preimage = b"trusted-bootstrap-rsa-arm";
+        let signature = trust_roster_test_rsa_pss_signature(&private_key, preimage, 32);
+        assert_eq!(
+            verify_trusted_bootstrap_signature(&key, preimage, &signature),
+            Ok(())
+        );
+        assert!(key.spki_der.len() > 32);
+    }
+
+    #[test]
+    fn trusted_bootstrap_malformed_ed25519_key_reaches_its_own_arm() {
+        assert_eq!(
+            validate_trusted_bootstrap_key_material("Ed25519", b"not-ed25519-spki"),
+            Err(TrustedBootstrapKeyMaterialRejection::MalformedEd25519Spki)
+        );
+    }
+
+    #[test]
+    fn trusted_bootstrap_weak_ed25519_key_reaches_named_subarm() {
+        let mut spki_der = SPKI_PREFIX.to_vec();
+        spki_der.extend_from_slice(&[0_u8; 32]);
+        assert_eq!(
+            validate_trusted_bootstrap_key_material("Ed25519", &spki_der),
+            Err(TrustedBootstrapKeyMaterialRejection::WeakEd25519Key)
+        );
+    }
+
+    #[test]
+    fn trusted_bootstrap_malformed_p256_key_reaches_its_own_arm() {
+        assert_eq!(
+            validate_trusted_bootstrap_key_material("EcdsaP256Sha256LowS", b"not-p256-spki"),
+            Err(TrustedBootstrapKeyMaterialRejection::MalformedP256Spki)
+        );
+    }
+
+    #[test]
+    fn trusted_bootstrap_malformed_rsa_key_reaches_its_own_arm() {
+        assert_eq!(
+            validate_trusted_bootstrap_key_material("RsaPssSha256Salt32", b"not-rsa-spki"),
+            Err(TrustedBootstrapKeyMaterialRejection::MalformedRsaSpki)
+        );
+    }
+
+    #[test]
+    fn trusted_bootstrap_unknown_algorithm_reaches_named_closed_policy_arm() {
+        assert_eq!(
+            validate_trusted_bootstrap_key_material("UnregisteredAlgorithm", b"unused"),
+            Err(TrustedBootstrapKeyMaterialRejection::UnsupportedAlgorithm)
+        );
+    }
+
+    #[test]
+    fn trusted_bootstrap_same_p256_key_verifies_for_runner_and_names_provisioner_restriction() {
+        let signing_key = trust_roster_test_p256_signing_key();
+        let spki_der = trust_roster_test_p256_spki(&signing_key);
+        let runner_key = trusted_bootstrap_test_key(
+            "Runner",
+            "same-p256-key",
+            "EcdsaP256Sha256LowS",
+            spki_der.clone(),
+        );
+        let preimage = b"same-p256-key-role-policy";
+        let signature = trust_roster_test_p256_signature(&signing_key, preimage).to_der();
+        assert_eq!(
+            verify_trusted_bootstrap_signature(&runner_key, preimage, signature.as_bytes()),
+            Ok(())
+        );
+
+        let mut anchor = provisioning_anchor_test_value(48);
+        anchor["provisionerKey"]["keyId"] = Value::String("same-p256-key".to_owned());
+        anchor["provisionerKey"]["algorithm"] = Value::String("EcdsaP256Sha256LowS".to_owned());
+        anchor["provisionerKey"]["spkiDerBase64"] = Value::String(BASE64.encode(&spki_der));
+        anchor["provisionerKey"]["spkiSha256"] = Value::String(digest(&spki_der));
+        refresh_provisioning_anchor_test_digests(&mut anchor);
+        assert_provisioning_anchor_rejection(
+            verify_local_provisioning_anchor_value(&anchor),
+            ProvisioningAnchorRejectionCode::ProvisionerAlgorithmMismatch,
+        );
+    }
+
+    #[test]
+    fn control_root_same_p256_key_verifies_for_campaign_ca_and_names_admission_restriction() {
+        let signing_key = trust_roster_test_p256_signing_key();
+        let spki_der = trust_roster_test_p256_spki(&signing_key);
+        let campaign_root =
+            trust_roster_test_control_root_for_spki("EcdsaP256Sha256LowS", &spki_der);
+        let verified = parse_bootstrap_control_root(&campaign_root, "CampaignCa")
+            .expect("P-256 CampaignCa is permitted");
+        let preimage = b"same-control-root-p256-key";
+        let signature = trust_roster_test_p256_signature(&signing_key, preimage).to_der();
+        assert_eq!(
+            verify_trusted_bootstrap_signature(&verified.key, preimage, signature.as_bytes()),
+            Ok(())
+        );
+
+        let mut admission_root = campaign_root;
+        admission_root["role"] = Value::String("AdmissionSigner".to_owned());
+        let rejection = parse_bootstrap_control_root(&admission_root, "AdmissionSigner")
+            .err()
+            .expect("ControlRootV2 AdmissionSigner is restricted to Ed25519");
+        assert_eq!(
+            rejection.code,
+            BootstrapTrustRosterRejectionCode::ControlRootAlgorithmMismatch,
+            "{}",
+            rejection.detail
+        );
+    }
+
+    #[test]
+    fn trusted_bootstrap_rejection_emitter_audit_reports_sixteen_production_emitters() {
+        const MATERIAL_CODES: [&str; 6] = [
+            "UnsupportedAlgorithm",
+            "MalformedEd25519Spki",
+            "WeakEd25519Key",
+            "MalformedP256Spki",
+            "MalformedRsaSpki",
+            "RsaModulusBelow3072Bits",
+        ];
+        const SIGNATURE_CODES: [&str; 10] = [
+            "MalformedTrustedKey",
+            "MalformedEd25519Signature",
+            "Ed25519VerificationFailed",
+            "MalformedP256Signature",
+            "P256SignatureNotStrictDer",
+            "P256SignatureHighS",
+            "P256VerificationFailed",
+            "MalformedRsaPssSignature",
+            "RsaPssSaltLengthMismatch",
+            "RsaPssVerificationFailed",
+        ];
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("test module follows production trusted-key verifier")
+            .0;
+        let declared = |enum_name: &str| -> BTreeSet<&str> {
+            production_source
+                .split_once(&format!("enum {enum_name} {{"))
+                .and_then(|(_, remainder)| remainder.split_once("}\n\n"))
+                .expect("trusted-key rejection declaration has a stable boundary")
+                .0
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(|line| {
+                    line.trim_end_matches(',')
+                        .split_once('(')
+                        .map_or(line.trim_end_matches(','), |(name, _)| name)
+                })
+                .collect()
+        };
+        assert_eq!(
+            declared("TrustedBootstrapKeyMaterialRejection"),
+            MATERIAL_CODES.into_iter().collect()
+        );
+        assert_eq!(
+            declared("TrustedBootstrapSignatureRejection"),
+            SIGNATURE_CODES.into_iter().collect()
+        );
+        for code in MATERIAL_CODES {
+            assert!(
+                production_source
+                    .contains(&format!("TrustedBootstrapKeyMaterialRejection::{code}")),
+                "trusted-key material rejection {code} has no production emitter"
+            );
+        }
+        for code in SIGNATURE_CODES {
+            assert!(
+                production_source.contains(&format!("TrustedBootstrapSignatureRejection::{code}")),
+                "trusted-key signature rejection {code} has no production emitter"
+            );
+        }
+    }
 
     #[test]
     fn trust_roster_genesis_accepts_p256_low_s_strict_der_signature() {
