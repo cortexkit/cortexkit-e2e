@@ -82,26 +82,27 @@ interface MutationCounts {
   reachableNodes: number;
 }
 
-// Each ledgerFile pin added to the admission-authority wire types (Position, Head, Receipt,
-// PreMarkerAuthorityPointer) contributes exactly one reachable schema node that carries a const,
-// a string type, a required-field omission, and an illegal-null rejection. The 94 pinned sites
-// therefore move requiredOmissions, wrongTypes, illegalNulls, constants, and reachableNodes by
-// +94 each relative to the pre-pin baseline, and leave every other category untouched.
+// The structural walk finds 63 nested Head, Receipt, and PreMarkerAuthorityPointer pins plus the
+// top-level Receipt and Pointer pins. Position is excluded because its exact six-field value is
+// joined to the frozen active-marker v1 schema. Each of these 65 sites adds one string/const schema
+// node, so compared with the same mutation run before ledgerFile pins were added,
+// requiredOmissions, wrongTypes, illegalNulls, constants, and reachableNodes each increase by 65;
+// every other category is unchanged.
 const EXPECTED_MUTATION_COUNTS: Readonly<MutationCounts> = {
-  requiredOmissions: 10_218,
+  requiredOmissions: 10_189,
   unexpectedProperties: 1_696,
-  wrongTypes: 3_119,
-  illegalNulls: 12_616,
+  wrongTypes: 3_090,
+  illegalNulls: 12_587,
   lowerBoundaries: 614,
   upperBoundaries: 716,
   enums: 414,
-  constants: 3_146,
+  constants: 3_117,
   patterns: 439,
   uniqueItems: 120,
   oneOfNoArm: 33,
   oneOfAmbiguity: 33,
   localReferences: 6_507,
-  reachableNodes: 12_717,
+  reachableNodes: 12_688,
 };
 
 function verifyExactMutationCounts(counts: MutationCounts): void {

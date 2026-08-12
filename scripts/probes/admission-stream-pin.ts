@@ -6,11 +6,12 @@
 // fails here rather than silently joining unpinned.
 //
 // The invariant: every WIRE-FORMAT row that locates into the admission stream carries the
-// ledgerFile pin. `fileId` does not confer it -- fileId's binding runs file -> digest, so a
-// pointer carrying a fileId claims "the file I mean has this identity" without constraining
-// where a verifier goes to find a match. Identity fields (device, inode, uid, gid) are exactly
-// what a substitute file on an influenced machine can arrange, so fileId is anti-substitution
-// only when the path that produced the descriptor is itself pinned.
+// ledgerFile pin, except for the named Position value-equality join below. `fileId` does not
+// confer the pin -- fileId's binding runs file -> digest, so a pointer carrying a fileId claims
+// "the file I mean has this identity" without constraining where a verifier goes to find a
+// match. Identity fields (device, inode, uid, gid) are exactly what a substitute file on an
+// influenced machine can arrange, so fileId is anti-substitution only when the path that
+// produced the descriptor is itself pinned.
 //
 // Exit 3 means the instrument is broken (design file missing, positive control absent) and no
 // verdict was reached. Exit 1 means the check ran and the invariant is violated.
@@ -26,6 +27,11 @@ const PINNED_PATH = "/var/lib/cortexkit-chaos/admission-authority.v2.jsonl";
 // where a verifier RESOLVES a file, not everywhere the stream is discussed -- pinning discussion
 // sites would put one contract in two places and let them drift.
 const PROSE_EXCEPTION = /^The non-restarting AdmissionAuthority process/;
+
+const WIRE_ROW_EXCEPTIONS: Readonly<Record<string, string>> = {
+  AdmissionAuthorityPositionV2:
+    "anchored to frozen chaos.active-campaign-marker/v1 positions by full value equality; its enclosing Head, Receipt, and Pointer carry the pin",
+};
 
 let text: string;
 try {
@@ -54,6 +60,7 @@ if (!text.includes(PINNED_PATH)) {
 
 const wireRowsMissingPin: string[] = [];
 const prose: string[] = [];
+const seenWireExceptions = new Set<string>();
 let pinned = 0;
 
 lines.forEach((line, index) => {
@@ -69,15 +76,31 @@ lines.forEach((line, index) => {
     }
     return;
   }
+  const name = /^\| `([A-Za-z0-9]+)`/.exec(line)?.[1] ?? "(unnamed row)";
+  const exceptionReason = WIRE_ROW_EXCEPTIONS[name];
+  if (exceptionReason !== undefined) {
+    seenWireExceptions.add(name);
+    if (line.includes(PIN)) {
+      wireRowsMissingPin.push(`L${index + 1}: named exception ${name} unexpectedly carries the pin (${exceptionReason})`);
+    }
+    return;
+  }
   if (line.includes(PIN)) {
     pinned += 1;
     return;
   }
-  const name = /^\| `([A-Za-z0-9]+)`/.exec(line)?.[1] ?? "(unnamed row)";
   wireRowsMissingPin.push(`L${index + 1}: ${name} locates into the stream without the pin`);
 });
 
-console.log(`admission-stream pin: ${pinned} wire rows pinned, ${prose.length} prose site(s)`);
+for (const [name, reason] of Object.entries(WIRE_ROW_EXCEPTIONS)) {
+  if (!seenWireExceptions.has(name)) {
+    wireRowsMissingPin.push(`named wire exception ${name} was not found (${reason})`);
+  }
+}
+
+console.log(
+  `admission-stream pin: ${pinned} wire rows pinned, ${seenWireExceptions.size} named wire exception(s), ${prose.length} prose site(s)`,
+);
 
 if (wireRowsMissingPin.length > 0) {
   console.error("admission-stream pin FAILED:");

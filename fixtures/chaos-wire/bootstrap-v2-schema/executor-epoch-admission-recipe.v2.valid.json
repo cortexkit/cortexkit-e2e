@@ -209,7 +209,6 @@
       "campaignPromotionIntentSha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "hostLeaseAcquiredPosition": {
         "sourceId": "chaos-admission-authority",
-        "ledgerFile": "admission-authority.v2.jsonl",
         "fileId": "0000000000000000000000000000000000000000000000000000000000000000",
         "executorTerm": 0,
         "sequence": 0,
@@ -218,7 +217,6 @@
       },
       "campaignCaCreatedPosition": {
         "sourceId": "chaos-admission-authority",
-        "ledgerFile": "admission-authority.v2.jsonl",
         "fileId": "0000000000000000000000000000000000000000000000000000000000000000",
         "executorTerm": 0,
         "sequence": 0,
@@ -227,7 +225,6 @@
       },
       "admissionSignerCreatedPosition": {
         "sourceId": "chaos-admission-authority",
-        "ledgerFile": "admission-authority.v2.jsonl",
         "fileId": "0000000000000000000000000000000000000000000000000000000000000000",
         "executorTerm": 0,
         "sequence": 0,
@@ -236,7 +233,6 @@
       },
       "capabilityEvaluatedPosition": {
         "sourceId": "chaos-admission-authority",
-        "ledgerFile": "admission-authority.v2.jsonl",
         "fileId": "0000000000000000000000000000000000000000000000000000000000000000",
         "executorTerm": 0,
         "sequence": 0,
@@ -245,7 +241,6 @@
       },
       "networkCompiledPosition": {
         "sourceId": "chaos-admission-authority",
-        "ledgerFile": "admission-authority.v2.jsonl",
         "fileId": "0000000000000000000000000000000000000000000000000000000000000000",
         "executorTerm": 0,
         "sequence": 0,
@@ -254,7 +249,6 @@
       },
       "admissionPosition": {
         "sourceId": "chaos-admission-authority",
-        "ledgerFile": "admission-authority.v2.jsonl",
         "fileId": "0000000000000000000000000000000000000000000000000000000000000000",
         "executorTerm": 0,
         "sequence": 0,

@@ -734,9 +734,10 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
 // The schema-definitions appendix is hand-authored: every row inlines its own byte copy of each
 // admission-authority wire type it uses, so one logical type exists as dozens of independently
 // maintained objects. The design (docs/chaos-aimock-bootstrap-v2-regate.md) pins
-// ledgerFile:"admission-authority.v2.jsonl" on four wire types — AdmissionAuthorityPositionV2,
-// AdmissionAuthorityHeadV2, AdmissionAuthorityReceiptV2, and PreMarkerAuthorityPointerV2 — and
-// this tripwire checks the appendix population itself rather than any one copy:
+// ledgerFile:"admission-authority.v2.jsonl" on AdmissionAuthorityHeadV2,
+// AdmissionAuthorityReceiptV2, and PreMarkerAuthorityPointerV2. AdmissionAuthorityPositionV2 is
+// excepted because its full value is joined to the frozen active-marker v1 positions. This
+// tripwire checks the appendix population itself rather than any one copy:
 //
 //   1. A structural walk (property-key signature plus the sourceId const, never a text grep)
 //      extracts every inline copy of the four types, including the two top-level rows whose
@@ -750,12 +751,12 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
 //      population into distinct canonical variants, and the tripwire fails with a message naming
 //      the type and every divergent site.
 //
-// One structural exception is pinned explicitly: the fence-acquisition recipe inlines a
+// Two structural exceptions are pinned explicitly. Position is a six-field identity anchored to
+// the frozen chaos.active-campaign-marker/v1 positions by full value equality; its enclosing Head,
+// Receipt, and Pointer already locate the stream. The fence-acquisition recipe also inlines a
 // canonical-genesis head (AdmissionAuthorityGenesisHeadV2) that shares the Head property keys
-// but const-pins every value (term 0, sequence 0, endOffset 0, zero digest). The design's
-// genesis enumeration carries no ledgerFile — the genesis head is a comparison constant, never
-// resolved from a file — so the tripwire requires the pin on every wire copy and forbids it on
-// every genesis variant.
+// but const-pins every value (term 0, sequence 0, endOffset 0, zero digest). Neither exception
+// resolves a file, so the tripwire forbids ledgerFile on Position and every genesis variant.
 
 const AUTHORITY_LEDGER_FILE = "admission-authority.v2.jsonl";
 const AUTHORITY_SOURCE_ID = "chaos-admission-authority";
@@ -766,7 +767,7 @@ type AuthorityWireType =
   | "AdmissionAuthorityReceiptV2"
   | "PreMarkerAuthorityPointerV2";
 
-// Sorted property-key signatures of the four wire types as the design's type table pins them,
+// Sorted property-key signatures of the four wire types as the design's type table defines them,
 // WITHOUT ledgerFile: the walk must still recognize a copy that someone stripped the pin from,
 // or the drift it exists to catch would also hide the copy from the walk. Each type therefore
 // matches two key sets — this base set and the same set plus ledgerFile.
@@ -964,11 +965,12 @@ function assertAuthorityCopyConsistency(definitions: JsonObject): void {
       const required = site.core.required as string[];
       const propertyNames = Object.keys(properties);
       const ledgerFile = properties.ledgerFile as JsonObject | undefined;
-      if (site.genesisVariant) {
-        // The design's canonical-genesis enumeration carries no ledgerFile; the genesis head is
-        // a comparison constant, never a file a verifier resolves, so the pin must stay absent.
+      if (site.type === "AdmissionAuthorityPositionV2" || site.genesisVariant) {
+        // Position is fully value-equal to frozen marker positions, while the canonical-genesis
+        // head is a comparison constant. Neither resolves a file, so both must stay unpinned.
         if (ledgerFile !== undefined || required.includes("ledgerFile")) {
-          throw new Error(`ledgerFile drift tripwire: the canonical-genesis variant of ${type} must not carry ledgerFile (${site.label})`);
+          const exception = site.type === "AdmissionAuthorityPositionV2" ? site.type : `the canonical-genesis variant of ${type}`;
+          throw new Error(`ledgerFile drift tripwire: ${exception} must not carry ledgerFile (${site.label})`);
         }
         continue;
       }
@@ -992,7 +994,7 @@ describe("admission-authority ledgerFile pin across the hand-maintained appendix
     return object(JSON.parse(await readFile(resolve(ROOT, DEFINITIONS_PATH), "utf8")));
   }
 
-  test("every inline copy of the four wire types is canonical-byte-identical and carries the pin", async () => {
+  test("every inline wire-type copy is canonical-byte-identical and follows its pin policy", async () => {
     assertAuthorityCopyConsistency(await readDefinitions());
   });
 
@@ -1012,12 +1014,13 @@ describe("admission-authority ledgerFile pin across the hand-maintained appendix
       const expected = countRowsReferencing(definitions, type) + (AUTHORITY_TOP_LEVEL_ROWS[type] !== undefined ? 1 : 0);
       expect(population.get(type), `${type} wire copy population`).toBe(expected);
     }
+    expect(population.get("AdmissionAuthorityPositionV2"), "measured Position copy population").toBe(29);
     const genesisSites = sites.filter((site) => site.genesisVariant);
     expect(genesisSites, "canonical-genesis head variants").toHaveLength(1);
     expect(genesisSites[0]!.label).toContain("chaos.fence-acquisition-recipe/v2#/definitions/AdmissionAuthorityGenesisHeadV2");
   });
 
-  test("fails naming the type when one copy drifts, and when the genesis exception is violated", async () => {
+  test("fails naming the type when one copy drifts or either unpinned exception is violated", async () => {
     const definitions = await readDefinitions();
 
     const driftOne = (mutator: (candidate: JsonObject) => void): void => {
@@ -1027,14 +1030,15 @@ describe("admission-authority ledgerFile pin across the hand-maintained appendix
       return;
     };
 
-    // Remove the pin from one Position copy: the population splits and the failure names the type.
+    // Adding the pin to every Position copy reaches and violates its named exception arm.
     driftOne((candidate) => {
-      const site = extractAuthorityCopies(candidate).find((candidateSite) => candidateSite.type === "AdmissionAuthorityPositionV2" && candidateSite.pointer !== "");
-      expect(site).toBeDefined();
-      const node = object(object(rows(candidate, "rows").find((row) => row.schemaId === site!.schemaId)!.draft07Schema).definitions)[site!.pointer.split("/")[2]!] as JsonObject;
-      delete object(node.properties).ledgerFile;
-      node.required = (node.required as string[]).filter((name) => name !== "ledgerFile");
-      expect(() => assertAuthorityCopyConsistency(candidate)).toThrow(/AdmissionAuthorityPositionV2/);
+      const sites = extractAuthorityCopies(candidate).filter((candidateSite) => candidateSite.type === "AdmissionAuthorityPositionV2");
+      expect(sites).toHaveLength(29);
+      for (const site of sites) {
+        object(site.core.properties).ledgerFile = { type: "string", const: AUTHORITY_LEDGER_FILE };
+        (site.core.required as string[]).splice(1, 0, "ledgerFile");
+      }
+      expect(() => assertAuthorityCopyConsistency(candidate)).toThrow(/AdmissionAuthorityPositionV2 must not carry ledgerFile/);
     });
 
     // Wrong filename value in one Head copy.
@@ -1081,10 +1085,9 @@ describe("admission-authority ledgerFile enforcement vectors on the regenerated 
     { type: "AdmissionAuthorityReceiptV2", hostSchemaId: "chaos.admission-authority-receipt/v2", pointer: "" },
     { type: "PreMarkerAuthorityPointerV2", hostSchemaId: "chaos.pre-marker-authority-pointer/v2", pointer: "" },
     { type: "AdmissionAuthorityHeadV2", hostSchemaId: "chaos.fence-acquisition-recipe/v2", pointer: "/definitions/AdmissionAuthorityHeadV2" },
-    { type: "AdmissionAuthorityPositionV2", hostSchemaId: "chaos.admission-authority-receipt/v2", pointer: "/definitions/AdmissionAuthorityPositionV2" },
   ];
 
-  test("conforming records validate; wrong filename and omission reject on all four wire surfaces", async () => {
+  test("conforming records validate; wrong filename and omission reject on all three pinned wire surfaces", async () => {
     const definitions = object(JSON.parse(await readFile(resolve(ROOT, DEFINITIONS_PATH), "utf8")));
     const schemaRows = rows(definitions, "rows");
     const ajv = new Ajv({ allErrors: true, strict: true });
@@ -1122,5 +1125,18 @@ describe("admission-authority ledgerFile enforcement vectors on the regenerated 
         `${surface.type} omitted ledgerFile did not fail on required: ${JSON.stringify(validator!.errors)}`,
       ).toBe(true);
     }
+  });
+
+  test("Position remains the exact unpinned six-field shape", async () => {
+    const definitions = object(JSON.parse(await readFile(resolve(ROOT, DEFINITIONS_PATH), "utf8")));
+    const receiptRow = rows(definitions, "rows").find((row) => row.schemaId === "chaos.admission-authority-receipt/v2");
+    expect(receiptRow).toBeDefined();
+    const position = object(object(object(receiptRow!.draft07Schema).definitions).AdmissionAuthorityPositionV2);
+    expect(Object.keys(object(position.properties))).toEqual([
+      "sourceId", "fileId", "executorTerm", "sequence", "offset", "recordSha256",
+    ]);
+    expect(position.required).toEqual([
+      "sourceId", "fileId", "executorTerm", "sequence", "offset", "recordSha256",
+    ]);
   });
 });

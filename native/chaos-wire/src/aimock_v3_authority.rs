@@ -4973,6 +4973,7 @@ mod verified_pre_marker_authority {
             fence_rejection(VerifiedFenceRejectionCode::ReceiptJoinMismatch, error.0)
         })?;
         let source = receipt.get("sourceId");
+        let ledger_file = receipt.get("ledgerFile");
         let file_id = receipt.get("fileId");
         let executor_term = receipt.get("executorTerm");
         let sequence = receipt.get("sequence");
@@ -4987,6 +4988,7 @@ mod verified_pre_marker_authority {
         });
         let expected_head = json!({
             "sourceId": source.cloned().unwrap_or(Value::Null),
+            "ledgerFile": ledger_file.cloned().unwrap_or(Value::Null),
             "fileId": file_id.cloned().unwrap_or(Value::Null),
             "executorTerm": executor_term.cloned().unwrap_or(Value::Null),
             "sequence": sequence.cloned().unwrap_or(Value::Null),
@@ -5680,6 +5682,20 @@ mod verified_pre_marker_authority {
     }
 
     #[cfg(test)]
+    pub(super) fn admission_authority_record_schema_error_for_test(
+        value: &Value,
+    ) -> Option<(PreMarkerAuthorityBundleRejectionCode, String)> {
+        assert_closed_schema(
+            value,
+            ADMISSION_AUTHORITY_RECORD_SCHEMA,
+            PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+            "AdmissionAuthorityRecord",
+        )
+        .err()
+        .map(|error| (error.code, error.detail))
+    }
+
+    #[cfg(test)]
     pub(super) fn verify_pre_marker_authority_test_frame(
         frame: &AccumulatedBootstrapFrame,
         local_marker: &VerifiedLocalActiveCampaignMarker,
@@ -5695,7 +5711,8 @@ mod verified_pre_marker_authority {
 #[cfg(test)]
 use verified_pre_marker_authority::{
     PreMarkerAuthorityBundleRejectionCode, PreMarkerAuthorityVerificationRejection,
-    VerifiedFenceRejectionCode, verify_pre_marker_authority_test_frame,
+    VerifiedFenceRejectionCode, admission_authority_record_schema_error_for_test,
+    verify_pre_marker_authority_test_frame,
 };
 use verified_pre_marker_authority::{PreMarkerAuthorityBundleV2, VerifiedFence};
 
@@ -24687,6 +24704,7 @@ mod authority {
         let mut receipt = json!({
             "schemaVersion": "chaos.admission-authority-receipt/v2",
             "sourceId": position["sourceId"],
+            "ledgerFile": "admission-authority.v2.jsonl",
             "fileIdentity": file_identity,
             "fileObservationBefore": {
                 "stableIdentity": pre_marker_test_file_identity(),
@@ -24730,6 +24748,7 @@ mod authority {
         receipt["position"] = actual_position.clone();
         let head = json!({
             "sourceId": position["sourceId"],
+            "ledgerFile": "admission-authority.v2.jsonl",
             "fileId": position["fileId"],
             "executorTerm": position["executorTerm"],
             "sequence": position["sequence"],
@@ -25280,6 +25299,32 @@ mod authority {
         assert_eq!(
             fixture.verdict(),
             PreMarkerAuthorityTestVerdict::FenceRejected(expected)
+        );
+    }
+
+    #[test]
+    fn admission_authority_head_schema_requires_the_pinned_ledger_file() {
+        let fixture = PreMarkerAuthorityTestFixture::new();
+        let record_bytes = BASE64
+            .decode(
+                fixture.bundle["fence"]["record"]["bytesBase64"]
+                    .as_str()
+                    .expect("fence record bytes"),
+            )
+            .expect("decode fence record bytes");
+        let mut record: Value =
+            serde_json::from_slice(&record_bytes).expect("parse fence record bytes");
+        record["resultingHead"]
+            .as_object_mut()
+            .expect("resulting head object")
+            .remove("ledgerFile");
+
+        let (code, detail) = admission_authority_record_schema_error_for_test(&record)
+            .expect("missing Head ledgerFile must violate the production schema");
+        assert_eq!(code, PreMarkerAuthorityBundleRejectionCode::SchemaViolation);
+        assert!(
+            detail.contains("ledgerFile"),
+            "SchemaViolation must name ledgerFile: {detail}"
         );
     }
 

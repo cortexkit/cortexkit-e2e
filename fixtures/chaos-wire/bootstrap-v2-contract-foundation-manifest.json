@@ -4,12 +4,12 @@
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/admission-authority-receipt.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "6afb2c5c758ac1f44c0b89a5ac1c1468254a386b2dbcf7e42f96999de2845f3c"
+      "sha256": "fd520bff9294c4c4d9e113553330910342dc628d6169cf4fad06b59f8e2593de"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/admission-authority-record.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "20901daeebfd6b1ebbb3970eff312eabf36da155115c50285d06866b78c623aa"
+      "sha256": "d1440b956c35dea05adefddc45da6a663e417dfcba65905de113cb693b4b2514"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/admission-authority-signed-frame.v2.valid.json",
@@ -49,7 +49,7 @@
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/bootstrap-executor-admission-verifier-enrollment-recipe.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "484d96938022baf7a35f456563bc0eceb77f3b9867869db72cafe68926151b80"
+      "sha256": "ddbc902dea49d1273f1194842b62f503e51fb38db7fb432fb72a365e42f3d2e4"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/bootstrap-frame.v2.valid.json",
@@ -59,17 +59,17 @@
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/bootstrap-host-witness-enrollment-recipe.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "e194cacaf1af200e707d305e48406772cff2435b1e996f7dc1a301ff0bc93167"
+      "sha256": "139c1fe73b06b4e8efaa334bb03bfe347ba1e50150a2115256b9fe953da21230"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/bootstrap-revocation-evidence.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "975f26ada9bdd172a8419e374d65960dc03b095264d880125e9c378b425ee267"
+      "sha256": "82947fc1354ace806fc08dd1f61167f6db5cd1683329b01f322b966f57b73f20"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/bootstrap-runner-enrollment-recipe.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "a8d0bd42cadd9770c1da9b958fac740afed049d1d40a23936294ab33503800b2"
+      "sha256": "0ea30053997a677958bad88293a73dbea437cc8710d38c252d9a3858b2b56cd2"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/bootstrap-trust-roster-genesis-recipe.v2.valid.json",
@@ -84,12 +84,12 @@
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/bootstrap-trust-status-recipe.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "6ddd12f5e0513d3a337a774d32cd635345134bb6ef14bfc1d362ddbee3eb2941"
+      "sha256": "393dac1f43ca773fac160237db7ff36c3d99c3db231db87d9e6c604b28ff9788"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/campaign-admitted-recipe.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "05a6f188d783eaaef7f9047cb34c80c9f99e8954190a69cde789206adf8be38c"
+      "sha256": "1f5d0f0188360d843855086fc9bce772091f78c2a70a806b5c4a71427d29258c"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/campaign-ca-created-recipe.v2.valid.json",
@@ -129,7 +129,7 @@
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/corpus.v1.json",
       "class": "generated-fixture",
-      "sha256": "8b8928763feea941a7b3d4eb01960aa651c415a0aae23dc8451ed1d226a0f943"
+      "sha256": "698e0153706009a73ba6f1e01ec9ea62297298cd5869ab0725311953f00ebeb0"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/credential-absence-scan-universe.v2.valid.json",
@@ -139,32 +139,32 @@
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/credential-receive-released-recipe.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "a040024de50b698a7b54d7c69e32001b8d09042ed1fae8b02c8cade82fe8eb8e"
+      "sha256": "ef522e951a0bd681bd865f5c66ffecb473df8f42c9ac0162dcf0ec707b7a0c39"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/credential-receive-released.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "c245f71af2019148ae085fff52aa3775ea54ef13cbf98ef20fb05bbfc155f10c"
+      "sha256": "64d776eb619d5d2d33a4867dc28c379ea3a251f7c247a67488f491ca8ecf6728"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/credential-unseal-lease-consumed-recipe.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "ecc239aa4426a21b2fb6f884702502896e9f1f3fb959fb7888300eae44ac9b8a"
+      "sha256": "4208c0b435b2189733360b736fc0c0ef9cc2a5161557ac7dcb520acb4e9b521e"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/credential-unseal-lease-consumed.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "42f13c667f5156a95c5fdbf8720a3f608809b5d23440df9b3266b49e6dffc095"
+      "sha256": "96c2396de94e0896cedcaff2ca3323b126d79a3dbe3c39565eb33dcd692fc97d"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/credential-unseal-lease-issued-recipe.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "9040ba158a0f5f09d6140c0a8c94f129cdc02aeb7b071a09f65a8b1a9d2b61f4"
+      "sha256": "294dedfac0a230dc2492636cbb4f3aa8d7c9414b23028da12aaef60f7afa6873"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/credential-unseal-lease-issued.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "a86b6f82b570c1f655a1eb0e637699a25db90ad6805eec04d3f6a6d36a32bb58"
+      "sha256": "d61a2dd8067c17b6028b2cc011ef692bbc6928ae9520398295ff6f362f2bf686"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/credentialless-executor-attestation.v2.valid.json",
@@ -174,7 +174,7 @@
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/ead-durable-decision-recipe.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "3c49052648e99100ad92d1ff2e0c957f14477dd312939899f3d6e3e758131a02"
+      "sha256": "9373f4314ac4f52c5d218adc513748bf488d71ad4706fc3ab3ce3dbaf953ba15"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/enrollment-role-proof-of-possession.v2.valid.json",
@@ -189,27 +189,27 @@
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/executor-admission-proof.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "584f9f8063f4f6767ab569966cf14637c819884170da9a6b0af30e04281515f6"
+      "sha256": "668815eb2e47ce9b5d15aad5c91fba7443cb17751e7e727fae6f06e8c7c09adf"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/executor-admitted-declaration.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "2afbf00051de167b265312e42581a08ab89a793c5e2c6c331c9573d263717cdf"
+      "sha256": "c931575f7daf3821d49ecfedc4d866921c7d29918c5d5f03459dbd73c864791b"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/executor-epoch-admission-recipe.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "c5ea6fde2b0b58f22c63a76d216ca8f50b34c2d7dab668217cb2d20567d44d73"
+      "sha256": "ab12591310679dc203c3e9ff946d592ddb40dff3a9a6e46a9089ace56d413a3f"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/executor-post-release-evidence.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "97be2051ecf4de607a6399dd5a83fa1c1b5b9a2b1c55bc8f0aaab269c733b2cb"
+      "sha256": "82000506749e71bc85037a090d69f62226001f7c9163bfd40f236d6728a5e529"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/executor-pre-lease-admission-evidence.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "6ca7df981113be48e5fa6762a6fb554fd05cf27e8374fb98a89a1e0f95cf0cb4"
+      "sha256": "4b8caee08ccb7b892990bbd081a8057cf0f26450fc40c930d2a9b710d06b187a"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/fence-acquisition-recipe.v2.valid.json",
@@ -224,7 +224,7 @@
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/final-readiness-acknowledgement.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "3416fff4e6ef2186f72fa9141ecd213771188d78704ad0a700b9456d9375c841"
+      "sha256": "a42d06b8b0697b99b0dd2050a79b6ba0b88bd9d2c7e96f64fc38dcaa1761e491"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/generation-key-possession-proof.v2.valid.json",
@@ -234,7 +234,7 @@
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/host-bootstrap-branch-witness.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "a39f9d19040e4ce3af1d9f411caa614b69dbedf14d074421660440f59556deb8"
+      "sha256": "1ef6a660d9d23335970d9834cce2e8d51fb4a8d87c4033966bfebf0844e4444d"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/host-lease-acquired-recipe.v2.valid.json",
@@ -324,17 +324,17 @@
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/pre-lock-session-hello.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "10cb17a969e18c860a7da10cd469c8ef36a10e87ee5519b3e34c6e2a6dde8f4c"
+      "sha256": "7c7da2f5116b9e632c44ff00babd1361937e464443e0bf0297c015078f7222c7"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/pre-marker-authority-bundle.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "97546de883dc3f5cff6e6c78d60c6a487578fba020b3332678ba5444a4243c4e"
+      "sha256": "d3daa91f9df6a7fb747a24c21eeed8b58822556a1d5cd056bd37f0f5c0bc2563"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/pre-marker-authority-pointer.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "9d2f31240739b21467b5fa6a83e502ffa7c7d6ed78219ed890c76eb5cd21e9dd"
+      "sha256": "284bc006c1d6bdd8dca1254f99c9acfa33c80366856648fdb2fdd9bbf3272531"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/process-death-proof.v2.valid.json",
@@ -344,7 +344,7 @@
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/revocation-source-report.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "1ffc9e4317778c575b1908e7f8673391452e2668e7d6d7953531aba1ece3f640"
+      "sha256": "84d0214b6d4e644b049409200b01284fd59215a4923ec8f29312f5919784592c"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/runner-connection-observation.v2.valid.json",
@@ -379,7 +379,7 @@
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/secret-free-delivery-receipt.v2.valid.json",
       "class": "generated-fixture",
-      "sha256": "a4a6cedea814490a33112887fc6397a3ea222ba842ddcb6e79c8277ab2808700"
+      "sha256": "269162657761b8e07f96c56dd29c9c85db95dcc61a88615989d8941dfd6f5802"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/sidecar-local-observation.v2.valid.json",
@@ -399,27 +399,27 @@
     {
       "path": "native/chaos-wire/aimock-bootstrap-v2-schema-catalog.json",
       "class": "native-catalog",
-      "sha256": "7e9a11ee795392efea6948a30ac040ece97fe6a579d2083bca691a1bfa5fcb16"
+      "sha256": "8a67ee1e1185569715bca7bd34de99135f3867c1b80d3ac40cb7e4ced9db1ec1"
     },
     {
       "path": "native/chaos-wire/src/aimock_bootstrap_v2_registry.generated.rs",
       "class": "registry",
-      "sha256": "ad837a66a3a0bb58ad2b4fd500b683f408704474a90173583930b35bd65003a2"
+      "sha256": "4d8894a172e80467d9b76b7ede111126b1f32a4bd688751c0c6062aa115f41f5"
     },
     {
       "path": "src/chaos/aimock-bootstrap-v2-schema-registry.generated.ts",
       "class": "registry",
-      "sha256": "525d42e2586a076525f6ef2675318abd200b75d0356fc73893fc6e66f5c29e91"
+      "sha256": "b99a1cf6d524d81ae35670d3a0aef2f8bf51b718c94d63a7d5a2a648c85b742f"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/admission-authority-receipt.v2.schema.json",
       "class": "schema",
-      "sha256": "580a52a7f3d71aa46da1098e24913a15cce09a308dc6ebeeffee3a5e7c44d7f2"
+      "sha256": "693f79e1d10700696e8ee9ede3c2274f4ebfa7f2b797a9df2521512b40400009"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/admission-authority-record.v2.schema.json",
       "class": "schema",
-      "sha256": "95bf547b02475ab8d9766c6a31b99ddcfe2346c0610fad03bd97775ebc885ff4"
+      "sha256": "06dd4545078ac6aa085afc4aabd3c737e1532c1f3b866ade82e5a4f622272fc6"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/admission-authority-signed-frame.v2.schema.json",
@@ -459,7 +459,7 @@
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/bootstrap-executor-admission-verifier-enrollment-recipe.v2.schema.json",
       "class": "schema",
-      "sha256": "b90ec99be8885a834061a918abf7632e3bb4e5673f5a67ad96ed4717734b94d6"
+      "sha256": "5415b6319ff06db4fac423028bc8bcc63808b8179609b50db29912fd83b1f0e4"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/bootstrap-frame.v2.schema.json",
@@ -469,17 +469,17 @@
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/bootstrap-host-witness-enrollment-recipe.v2.schema.json",
       "class": "schema",
-      "sha256": "75fe28db9a121fca8343d90656f0691fbadad49f29900ae1d45836a11f5ab1be"
+      "sha256": "0f69a242fdee6ef29f1b1e87adb9be8e2cc381331c1d1b5b24a4caaaf1cedb2c"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/bootstrap-revocation-evidence.v2.schema.json",
       "class": "schema",
-      "sha256": "bf35843c2304bbaace2184f0b5c945b8ae420066b93321267fea63be33823117"
+      "sha256": "db1eb8ddc228b6a1f7274bc7030a881865b321952da27b92c854611859a867b3"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/bootstrap-runner-enrollment-recipe.v2.schema.json",
       "class": "schema",
-      "sha256": "9b8247ae11936d2fe9497dcc945e3771f522c1268068a5c719377992b30f6045"
+      "sha256": "757082e182c936cbc07dab1c6a98f40c51d0dede89bedfccf0efab08bde604cd"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/bootstrap-trust-roster-genesis-recipe.v2.schema.json",
@@ -494,12 +494,12 @@
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/bootstrap-trust-status-recipe.v2.schema.json",
       "class": "schema",
-      "sha256": "eb26c5afccf5a0c0fa28e2f61fe3a9354312aa6e5caae73225e0fb3476d3d39e"
+      "sha256": "09850853343739d58508e0703616a7ddc1713a1916d91af635b0512c038e0f4b"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/campaign-admitted-recipe.v2.schema.json",
       "class": "schema",
-      "sha256": "48f7db4ea02a730f9d7a63783a8e305644935e562377920823086ba5be756b82"
+      "sha256": "90c29229be3e317713f6d204884f8d0f18c14d0c1039c9aebab27d7712699478"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/campaign-ca-created-recipe.v2.schema.json",
@@ -544,32 +544,32 @@
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/credential-receive-released-recipe.v2.schema.json",
       "class": "schema",
-      "sha256": "c8dea8123dd0ea52870842728ff626e6b427d716ee5b66ba92ce5b7a4e2cd767"
+      "sha256": "e2b8c02aa51980cfe6c596166532c6eea729dfecb8b05dff9d8fa2619c636614"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/credential-receive-released.v2.schema.json",
       "class": "schema",
-      "sha256": "b735f9fbca3f43c64e42584ef1fa065c778b76d5df2792321f5060740afa206f"
+      "sha256": "51a6cfdb1632e2173b948bd673dc48c6da94e9ada1128201337497b5682a1fd1"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/credential-unseal-lease-consumed-recipe.v2.schema.json",
       "class": "schema",
-      "sha256": "7b9a4d7f4ff52337fa0d01bca9920ad808c842eb5ce6c4278935a701530c7b88"
+      "sha256": "a8bd093bb4549f3c896b0986268dc21a23bc0054ea5437f112bf1b624d944dac"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/credential-unseal-lease-consumed.v2.schema.json",
       "class": "schema",
-      "sha256": "db8ff9f9c221651ed0a232bff3c5be7ff9ae81602833d00f9a92e312681204be"
+      "sha256": "28448a93c8e99fed671056d5262f2c07048ef1450b52f1661fd68ca8a567ef0b"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/credential-unseal-lease-issued-recipe.v2.schema.json",
       "class": "schema",
-      "sha256": "c10d7b323f2ca5e5eca64302d66443567ba226972c059edf47c6582fe9c89140"
+      "sha256": "5cd3adeda9b79247b3c6755083c06cea4bca2c2265fd7714008202243072b580"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/credential-unseal-lease-issued.v2.schema.json",
       "class": "schema",
-      "sha256": "6ac3aa02afa6ba7ec48f94d222bd8ac51be38324b907a7e43d6ef15ed33ec9ea"
+      "sha256": "6fdb77234117c8a3acc8c5289c66103ffc2b7acc2e40ed352ff43ea2b3a81d24"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/credentialless-executor-attestation.v2.schema.json",
@@ -579,7 +579,7 @@
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/ead-durable-decision-recipe.v2.schema.json",
       "class": "schema",
-      "sha256": "d49d5bacbaae1eb53013bb4cefd6984f54ce8511f41b26e796cf8e4f07fe125d"
+      "sha256": "25ebcdee38c52921231f11659183620ed8b4cfcbd3566a06d7d6252a01e9035b"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/enrollment-role-proof-of-possession.v2.schema.json",
@@ -594,32 +594,32 @@
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/executor-admission-proof.v2.schema.json",
       "class": "schema",
-      "sha256": "ca4dfd19672d28bb323f8d39f829abf10a99836fef42dc84c755a7ce00f0c935"
+      "sha256": "7c21cdd9d215435a99f9e782f714212e23df2635797616839a439e1c3c191a1e"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/executor-admitted-declaration.v2.schema.json",
       "class": "schema",
-      "sha256": "96ca3a4417a5e5fdce10c215a9eed7ade5603d3b1b9d88cb256cbd1cb28d61ff"
+      "sha256": "d9719c4fcd29544dae51289be586aea420fb41157116bfe496376c891dd539fc"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/executor-epoch-admission-recipe.v2.schema.json",
       "class": "schema",
-      "sha256": "6bc5fc36c30b110b7cafe031ccfd6accff089ea7a50d077614d26575364504f9"
+      "sha256": "ec27b3a07d072940b3de2ed7ccaf6508367ead86fd8f1b3c3a7d4611351d6012"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/executor-post-release-evidence.v2.schema.json",
       "class": "schema",
-      "sha256": "6471966c4744477c7f11842f9b3d4eed247cf684e63aa4740a66807874dd05ec"
+      "sha256": "7be1cb4226f37597e7c4cdb01751d9a4fb6ebb37653f6edfca83c3a532c001a1"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/executor-pre-lease-admission-evidence.v2.schema.json",
       "class": "schema",
-      "sha256": "9ce977a1d695d0ee554a15a24d332335784c0ba2450c82683405f02737947739"
+      "sha256": "b20a693ddcda2def0d3eeaf5e4f7595f3ecac77f1435d57ce6a17aa12e4db0af"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/fence-acquisition-recipe.v2.schema.json",
       "class": "schema",
-      "sha256": "1a9d5c1453df1d26b91419198fc5a6d51ea1b876ea7562d181b684c428588719"
+      "sha256": "24815a9f2fcf3c8c1a02618af37a88046cc4ca0d53e9756283d4ada8e0267eb2"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/fence-supersession-authorization.v2.schema.json",
@@ -629,7 +629,7 @@
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/final-readiness-acknowledgement.v2.schema.json",
       "class": "schema",
-      "sha256": "864cf1081f0a14b5dec711e5d246737ab1a64fbe5d210ca05688401542c5b2fe"
+      "sha256": "89442b578ffcc5d64db1ab80bdd7d6ef8d9715fb8e9d7e638004547b98af314c"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/generation-key-possession-proof.v2.schema.json",
@@ -639,7 +639,7 @@
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/host-bootstrap-branch-witness.v2.schema.json",
       "class": "schema",
-      "sha256": "0d4eeb3be4cfe8de9f00655edd06092864082e50c08875ee3af3f976ba377013"
+      "sha256": "7fc379b8b2bff443dd8c414e56c449917a463c575e8a4ef3a38933e51694f91e"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/host-lease-acquired-recipe.v2.schema.json",
@@ -729,27 +729,27 @@
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/pre-lock-session-hello.v2.schema.json",
       "class": "schema",
-      "sha256": "d0c8c47a76826580478e4cd9e655f6ed776529c154e9dcdeecde51555707879e"
+      "sha256": "927dfba051d87d8f98fab982343b9a3d8132733ed7c746ae37989c681e61e362"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/pre-marker-authority-bundle.v2.schema.json",
       "class": "schema",
-      "sha256": "400bf3fa422a2f871cd91f6da3083771fa6194cc85723f9031270ba5a9a7db5d"
+      "sha256": "07fefcc47342d1b8d6803ed7e704a4c8a2a819d014837b01811397eeb027c522"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/pre-marker-authority-pointer.v2.schema.json",
       "class": "schema",
-      "sha256": "642f0bb8621778411ef69e1bb21b36fa7a996e9b435b2ba4744ac6170e2a64ba"
+      "sha256": "c82c933da3aa75d850439f0e424697b3a1d1565b49d2078306d57f5189e8ac96"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/process-death-proof.v2.schema.json",
       "class": "schema",
-      "sha256": "018317d0e221dfba8e40e90420df70867c91ee081848faa709ef2535849add9a"
+      "sha256": "75e9fdefa130df5af73ed4a14344d872937272c96025ab8c29944a64f938bfe9"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/revocation-source-report.v2.schema.json",
       "class": "schema",
-      "sha256": "a1e7cae52458edf0a9a5e2d1d55d4ab4cb616959d0df621015d50dc53dabf48c"
+      "sha256": "79a0b814fed853b4e7d0f28fa8302ee2bf7afa05d1eddeb5579821637076c392"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/runner-connection-observation.v2.schema.json",
@@ -784,7 +784,7 @@
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/secret-free-delivery-receipt.v2.schema.json",
       "class": "schema",
-      "sha256": "8b479e09ec5edf7ec3412c1807aba3dc4098a716ac73d9c865daf7d274fd6792"
+      "sha256": "cff18dd724820bfa559518077e53432b9e248fbf3ec1a9f6687b7cd8cb10fa7f"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/sidecar-local-observation.v2.schema.json",
@@ -841,7 +841,7 @@
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/normative-index.v1.json",
-      "sha256": "50ceefc15341d2550d396edaa8ad26a4a8a97a35be93db3d027ed0b1c75fa8de"
+      "sha256": "1ba17815c737f70d0d6892be47be30935d2a4fc513e95a764da0e4f093cd24e9"
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json",
@@ -849,7 +849,7 @@
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json",
-      "sha256": "35b13786a89fe6d6a4a248ac0dded9bc74317bf27a41ed13535a281c0dbfddf3"
+      "sha256": "05e2a247ab9c3b8f8f46cf3ef2d470f0a7f0dfabd139e12d37ac3f27b6551fac"
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json",
@@ -857,7 +857,7 @@
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-regate.md",
-      "sha256": "70d2f3d1ae5b64401354f2404607e8acc6f8c8b32300ed4b5e226d94cd83ea3d"
+      "sha256": "8e03204905cc737746eb9655acf1d2d67492265814752e5a5b44cd488bdd2601"
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md",
@@ -877,11 +877,11 @@
     },
     {
       "path": "scripts/generate-chaos-aimock-bootstrap-v2-schemas.ts",
-      "sha256": "30b78f4ef3dc0a6569e66d0e6d26493664c09188ae7e3d03c9780353e2c84387"
+      "sha256": "8bfc63a8d717be9e4a5b0a0b398b67533153ad90faa540b2192ec5dfdd9bc795"
     },
     {
       "path": "scripts/verify-chaos-aimock-bootstrap-v2-normative-inputs.ts",
-      "sha256": "b1f24c453a802eedda24986724d3a174d920acd0ddae2f47da1769caf6e876a2"
+      "sha256": "0a6735799c035018939608288cfa12eabb1775b3fc5608c9c4ba85b90f8107f1"
     },
     {
       "path": "src/chaos/schema/active-campaign-marker.v1.schema.json",
@@ -956,5 +956,5 @@
       "sha256": "add6f4e5bfec6c48edb15be76c15a0b71fc80c06fe2a3cdac735fb5064afc42f"
     }
   ],
-  "generatorInputSetSha256": "08802d486263b38b20c169af625f14ad9082268605d377de268c24e32c139a2a"
+  "generatorInputSetSha256": "a2b201a4e8fa6a7a5b9da90e1a37165c935e149a7f3e724486a3e0f7b7ba2d70"
 }

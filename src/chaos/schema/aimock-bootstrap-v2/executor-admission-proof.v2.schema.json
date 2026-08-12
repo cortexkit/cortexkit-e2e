@@ -118,7 +118,6 @@
       "additionalProperties": false,
       "required": [
         "sourceId",
-        "ledgerFile",
         "fileId",
         "executorTerm",
         "sequence",
@@ -128,10 +127,6 @@
       "properties": {
         "sourceId": {
           "const": "chaos-admission-authority"
-        },
-        "ledgerFile": {
-          "type": "string",
-          "const": "admission-authority.v2.jsonl"
         },
         "fileId": {
           "$ref": "#/definitions/Sha256"

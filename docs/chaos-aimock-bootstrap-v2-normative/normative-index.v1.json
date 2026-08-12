@@ -32,7 +32,7 @@
     {
       "path": "docs/chaos-aimock-bootstrap-v2-regate.md",
       "sourceCommit": null,
-      "rawFileSha256": "70d2f3d1ae5b64401354f2404607e8acc6f8c8b32300ed4b5e226d94cd83ea3d"
+      "rawFileSha256": "8e03204905cc737746eb9655acf1d2d67492265814752e5a5b44cd488bdd2601"
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md",
@@ -102,8 +102,8 @@
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json",
-      "rawFileSha256": "35b13786a89fe6d6a4a248ac0dded9bc74317bf27a41ed13535a281c0dbfddf3",
-      "rfc8785SemanticSha256": "2096a2504dfea0712708159cdc9b0bcd122d2dfe71588d5a3e17f63b0799f628",
+      "rawFileSha256": "05e2a247ab9c3b8f8f46cf3ef2d470f0a7f0dfabd139e12d37ac3f27b6551fac",
+      "rfc8785SemanticSha256": "a8bebbe68c3649125e0e3eb1b53033c5af4fdde7644d1d7d392a2120e8ea2b71",
       "rowCount": 78,
       "rowCountBasis": "generated closed schema definition rows",
       "status": "final"
