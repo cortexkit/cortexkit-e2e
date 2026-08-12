@@ -642,8 +642,12 @@ struct DescriptorObservationV2<Role> {
 struct Sha256([u8; 32]);
 
 impl Sha256 {
-    fn into_hex(self) -> String {
+    fn to_hex(&self) -> String {
         hex::encode(self.0)
+    }
+
+    fn into_hex(self) -> String {
+        self.to_hex()
     }
 }
 
@@ -7208,6 +7212,11 @@ mod verified_bounded_vectors {
             &self.values
         }
 
+        #[cfg(test)]
+        pub(super) fn as_mut_slice(&mut self) -> &mut [T] {
+            &mut self.values
+        }
+
         pub(super) fn into_vec(self) -> Vec<T> {
             self.values
         }
@@ -7333,6 +7342,13 @@ const EAD_DURABLE_DECISION_SIGNATURE_DOMAIN: &str =
     "cortexkit-chaos-admission-ead-durable-decision/v2";
 const CAMPAIGN_ADMITTED_SIGNATURE_DOMAIN: &str = "cortexkit-chaos-admission-campaign-admitted/v2";
 const VOLUME_HEAD_VECTOR_DOMAIN: &str = "cortexkit-chaos-aimock-volume-head-vector/v2";
+const PRE_LOCK_SESSION_HELLO_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-aimock-pre-lock-session-hello-digest/v2";
+const PRE_LOCK_SESSION_HELLO_RUNNER_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-aimock-pre-lock-runner-hello/v2";
+const PRE_LOCK_SESSION_HELLO_HOST_WITNESS_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-aimock-pre-lock-host-witness-hello/v2";
+const MAX_PRE_LOCK_SESSION_HELLO_LIFECYCLE_BYTES: usize = 32 * 1024;
 const BOOTSTRAP_FRAME_VECTOR_DOMAIN: &str = "cortexkit-chaos-aimock-bootstrap-frame-vector/v2";
 const ROSTER_DIGEST_DOMAIN: &str = "cortexkit-chaos-bootstrap-roster-digest/v2";
 const ROSTER_GENESIS_RECIPE_DIGEST_DOMAIN: &str =
@@ -9801,18 +9817,26 @@ struct BootstrapEpochSemanticVectorVerification {
     epoch_field: &'static str,
 }
 
+type PreLockSessionHelloCoverageVerifier =
+    for<'a> fn(
+        &'a AccumulatedBootstrapEpochFrames,
+        &'a VerifiedBootstrapRosterCarrierVectors,
+        &'a VerifiedBootstrapStatusCarrierVectors,
+        &'a VerifiedBootstrapEadVectors,
+    ) -> Result<VerifiedPreLockSessionHello, PreLockSessionHelloRejection>;
+
 struct BootstrapEpochSemanticVectorDeferral {
     family: BootstrapEpochSemanticVectorFamily,
     epoch_field: &'static str,
     blocking_surface: &'static str,
+    coverage_verifier: PreLockSessionHelloCoverageVerifier,
 }
 
-// Roster, enrollment/status, and EAD records are validated against all entries in their epoch
-// vectors. Volume-head records remain deferred because nothing yet verifies the carrier that
-// authenticates them: `volumeHeadVectorSha256` appears both in the unsigned epoch manifest, which
-// whoever transports the frames can author, and in the runner/host-witness-signed hello frame,
-// which has no verifier. The accumulator compares the manifest's copy against the received
-// vector, so that check establishes self-consistency rather than authenticity.
+// Roster, enrollment/status, and EAD records are validated against every entry in their epoch
+// vectors. This code does not validate the semantic contents of volume-head records. Instead,
+// `verify_pre_lock_session_hello` authenticates the received volume-head bytes with both required
+// signatures. The accumulator recomputes the unsigned manifest value from those same bytes, so that
+// comparison is only a redundant structural consistency check, not additional authenticity.
 const VERIFIED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES:
     [BootstrapEpochSemanticVectorVerification; 3] = [
     BootstrapEpochSemanticVectorVerification {
@@ -9829,13 +9853,13 @@ const VERIFIED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES:
     },
 ];
 
-const DEFERRED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES: [BootstrapEpochSemanticVectorDeferral; 1] = [
-    BootstrapEpochSemanticVectorDeferral {
+const DEFERRED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES: [BootstrapEpochSemanticVectorDeferral; 1] =
+    [BootstrapEpochSemanticVectorDeferral {
         family: BootstrapEpochSemanticVectorFamily::VolumeHead,
         epoch_field: "volume_heads",
-        blocking_surface: "coverage carrier unverified; gated on hello signature verification",
-    },
-];
+        blocking_surface: "volume-head semantic verification follows verified hello coverage",
+        coverage_verifier: verify_pre_lock_session_hello,
+    }];
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum BootstrapEadVectorRejectionCode {
@@ -13132,6 +13156,621 @@ fn verify_bootstrap_status_carriers(
         &roster.admission_roots,
         &verified_fence.authority_record_sha256_hex(),
     )
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum PreLockSessionHelloRejectionCode {
+    FrameBindingInvalid,
+    AcceptedCarrierDuplicated,
+    EadCarrierDuplicated,
+    RuntimeCarrierDuplicated,
+    CampaignLifecycleInvalid,
+    CampaignLifecycleCapExceeded,
+    SelfDigestMismatch,
+    RunnerSignatureInvalid,
+    HostWitnessSignatureInvalid,
+    RunnerKeyNotEnrolledOrWrongRole,
+    HostWitnessKeyNotEnrolledOrWrongRole,
+    SignersNotDistinct,
+    RosterCountMismatch,
+    StatusCountMismatch,
+    EadCountMismatch,
+    VolumeHeadCountMismatch,
+    RosterVectorMismatch,
+    StatusVectorMismatch,
+    EadVectorMismatch,
+    EadFrameDigestCountMismatch,
+    EadFrameDigestMismatch,
+    VolumeHeadVectorMismatch,
+    CurrentVolumeHeadMismatch,
+}
+
+#[derive(Debug)]
+struct PreLockSessionHelloRejection {
+    code: PreLockSessionHelloRejectionCode,
+    detail: String,
+}
+
+struct VerifiedPreLockSessionHello {
+    hello: CanonicalBytesV2<PreLockSessionHelloV2, CanonicalJsonV2>,
+    volume_head_count: usize,
+    volume_head_vector_sha256: Sha256,
+    current_volume_head_sha256: Sha256,
+}
+
+#[derive(Clone, Copy)]
+enum DuplicatedHelloCarrier {
+    Accepted,
+    Ead,
+    Runtime,
+}
+
+fn pre_lock_hello_rejection(
+    code: PreLockSessionHelloRejectionCode,
+    detail: impl Into<String>,
+) -> PreLockSessionHelloRejection {
+    PreLockSessionHelloRejection {
+        code,
+        detail: detail.into(),
+    }
+}
+
+fn duplicated_hello_carrier(value: &Value) -> Option<DuplicatedHelloCarrier> {
+    match value {
+        Value::Object(object) => {
+            let schema_version = object.get("schemaVersion").and_then(Value::as_str);
+            if schema_version == Some("chaos.bootstrap-challenge-acceptance-recipe/v2") {
+                return Some(DuplicatedHelloCarrier::Accepted);
+            }
+            if schema_version.is_some_and(|schema| {
+                BootstrapEadCut::ALL
+                    .iter()
+                    .any(|cut| cut.schema_id() == schema)
+            }) {
+                return Some(DuplicatedHelloCarrier::Ead);
+            }
+            if schema_version == Some("chaos.runtime-process-observation/v2") {
+                return Some(DuplicatedHelloCarrier::Runtime);
+            }
+            object.values().find_map(duplicated_hello_carrier)
+        }
+        Value::Array(values) => values.iter().find_map(duplicated_hello_carrier),
+        _ => None,
+    }
+}
+
+fn hello_value_without_fields(
+    hello: &Value,
+    fields: &[&str],
+    code: PreLockSessionHelloRejectionCode,
+    label: &str,
+) -> Result<Value, PreLockSessionHelloRejection> {
+    let mut value = hello
+        .as_object()
+        .cloned()
+        .ok_or_else(|| pre_lock_hello_rejection(code, format!("{label} is not a JSON object")))?;
+    for field in fields {
+        value.remove(*field);
+    }
+    Ok(Value::Object(value))
+}
+
+fn verify_hello_campaign_lifecycle(hello: &Value) -> Result<(), PreLockSessionHelloRejection> {
+    let lifecycle = hello
+        .get("campaignLifecycle")
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            pre_lock_hello_rejection(
+                PreLockSessionHelloRejectionCode::CampaignLifecycleInvalid,
+                "campaignLifecycle is not a CanonicalBytesV2 object",
+            )
+        })?;
+    let encoded = lifecycle
+        .get("bytesBase64")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            pre_lock_hello_rejection(
+                PreLockSessionHelloRejectionCode::CampaignLifecycleInvalid,
+                "campaignLifecycle omits bytesBase64",
+            )
+        })?;
+    let bytes = BASE64.decode(encoded).map_err(|_| {
+        pre_lock_hello_rejection(
+            PreLockSessionHelloRejectionCode::CampaignLifecycleInvalid,
+            "campaignLifecycle bytes are not base64",
+        )
+    })?;
+    if BASE64.encode(&bytes) != encoded {
+        return Err(pre_lock_hello_rejection(
+            PreLockSessionHelloRejectionCode::CampaignLifecycleInvalid,
+            "campaignLifecycle bytes are not canonical base64",
+        ));
+    }
+    if bytes.len() > MAX_PRE_LOCK_SESSION_HELLO_LIFECYCLE_BYTES {
+        return Err(pre_lock_hello_rejection(
+            PreLockSessionHelloRejectionCode::CampaignLifecycleCapExceeded,
+            format!(
+                "campaignLifecycle has {} decoded bytes; its inclusive cap is {}",
+                bytes.len(),
+                MAX_PRE_LOCK_SESSION_HELLO_LIFECYCLE_BYTES
+            ),
+        ));
+    }
+    let exact_digest = digest(&bytes);
+    let byte_length = u64::try_from(bytes.len()).ok();
+    if lifecycle.get("schemaVersion").and_then(Value::as_str) != Some("chaos.canonical-bytes/v2")
+        || lifecycle.get("schemaId").and_then(Value::as_str) != Some("chaos.campaign-lifecycle/v1")
+        || lifecycle.get("encoding").and_then(Value::as_str) != Some("CanonicalJson")
+        || lifecycle.get("byteLength").and_then(Value::as_u64) != byte_length
+        || lifecycle.get("sha256").and_then(Value::as_str) != Some(exact_digest.as_str())
+        || hello.get("campaignLifecycleSha256").and_then(Value::as_str)
+            != Some(exact_digest.as_str())
+    {
+        return Err(pre_lock_hello_rejection(
+            PreLockSessionHelloRejectionCode::CampaignLifecycleInvalid,
+            "campaignLifecycle metadata and outer digest do not bind its exact bytes",
+        ));
+    }
+    let decoded: Value = serde_json::from_slice(&bytes).map_err(|_| {
+        pre_lock_hello_rejection(
+            PreLockSessionHelloRejectionCode::CampaignLifecycleInvalid,
+            "campaignLifecycle bytes are not JSON",
+        )
+    })?;
+    if canonical(&decoded) != bytes
+        || decoded.get("schemaVersion").and_then(Value::as_str)
+            != Some("chaos.campaign-lifecycle/v1")
+    {
+        return Err(pre_lock_hello_rejection(
+            PreLockSessionHelloRejectionCode::CampaignLifecycleInvalid,
+            "campaignLifecycle is not exact CanonicalJson for its registered schema",
+        ));
+    }
+    Ok(())
+}
+
+fn pre_lock_hello_signature_preimage(
+    hello: &Value,
+    domain: &str,
+    code: PreLockSessionHelloRejectionCode,
+) -> Result<Vec<u8>, PreLockSessionHelloRejection> {
+    // The registered signature shape includes the terminal hello digest and excludes only the two
+    // signatures. Including either signature would make the signature preimage circular.
+    let signed = hello_value_without_fields(
+        hello,
+        &["runnerSignature", "hostWitnessSignature"],
+        code,
+        "hello signature preimage",
+    )?;
+    let bytes = canonical(&signed);
+    let length = u32::try_from(bytes.len())
+        .map_err(|_| pre_lock_hello_rejection(code, "hello signature preimage exceeds u32"))?;
+    let mut preimage = domain.as_bytes().to_vec();
+    preimage.push(0);
+    preimage.extend_from_slice(&length.to_be_bytes());
+    preimage.extend_from_slice(&bytes);
+    Ok(preimage)
+}
+
+fn hello_signer_key<'a>(
+    signature: &Value,
+    status: &'a VerifiedBootstrapStatusCarrierVectors,
+    role: &str,
+    code: PreLockSessionHelloRejectionCode,
+) -> Result<&'a TrustedBootstrapKey, PreLockSessionHelloRejection> {
+    let matches = status
+        .status_carriers
+        .as_slice()
+        .iter()
+        .filter_map(|carrier| carrier.verified_projection.active_trusted_key.as_ref())
+        .filter(|key| {
+            key.role == role
+                && signature.get("role").and_then(Value::as_str) == Some(role)
+                && authority_signature_joins_enrolled_key(signature, key)
+        })
+        .collect::<Vec<_>>();
+    match matches.as_slice() {
+        [key] => Ok(*key),
+        _ => Err(pre_lock_hello_rejection(
+            code,
+            format!(
+                "{role} hello signature does not select exactly one active key from the verified enrollment/status vector"
+            ),
+        )),
+    }
+}
+
+fn verify_pre_lock_hello_signature<'a>(
+    hello: &Value,
+    status: &'a VerifiedBootstrapStatusCarrierVectors,
+    field_name: &str,
+    role: &str,
+    domain: &str,
+    invalid_code: PreLockSessionHelloRejectionCode,
+    key_code: PreLockSessionHelloRejectionCode,
+) -> Result<&'a TrustedBootstrapKey, PreLockSessionHelloRejection> {
+    let signature = hello.get(field_name).ok_or_else(|| {
+        pre_lock_hello_rejection(invalid_code, format!("{field_name} is missing"))
+    })?;
+    let key = hello_signer_key(signature, status, role, key_code)?;
+    let encoded = signature
+        .get("signatureBase64")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            pre_lock_hello_rejection(invalid_code, format!("{field_name} omits signatureBase64"))
+        })?;
+    let signature_bytes = BASE64.decode(encoded).map_err(|_| {
+        pre_lock_hello_rejection(invalid_code, format!("{field_name} is not base64"))
+    })?;
+    if BASE64.encode(&signature_bytes) != encoded {
+        return Err(pre_lock_hello_rejection(
+            invalid_code,
+            format!("{field_name} is not canonical base64"),
+        ));
+    }
+    let preimage = pre_lock_hello_signature_preimage(hello, domain, invalid_code)?;
+    verify_trusted_bootstrap_signature(key, &preimage, &signature_bytes).map_err(|rejection| {
+        pre_lock_hello_rejection(
+            invalid_code,
+            format!("{field_name} was rejected by the {rejection:?} arm"),
+        )
+    })?;
+    Ok(key)
+}
+
+fn hello_semantic_vector_digest<'a>(
+    domain: &str,
+    entries: impl IntoIterator<Item = (&'a str, String)>,
+    code: PreLockSessionHelloRejectionCode,
+) -> Result<String, PreLockSessionHelloRejection> {
+    let entries = entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, (kind, sha256))| {
+            json!({
+                "index": index,
+                "kind": kind,
+                "sha256": sha256,
+            })
+        })
+        .collect::<Vec<_>>();
+    domain_digest(
+        domain,
+        &json!({
+            "count": entries.len(),
+            "entries": entries,
+        }),
+    )
+    .map_err(|error| pre_lock_hello_rejection(code, error.0))
+}
+
+fn hello_count(
+    hello: &Value,
+    field_name: &str,
+    expected: usize,
+    code: PreLockSessionHelloRejectionCode,
+) -> Result<(), PreLockSessionHelloRejection> {
+    if hello.get(field_name).and_then(Value::as_u64) != u64::try_from(expected).ok() {
+        return Err(pre_lock_hello_rejection(
+            code,
+            format!("{field_name} does not equal its vector's {expected} elements"),
+        ));
+    }
+    Ok(())
+}
+
+fn hello_digest_equals(
+    hello: &Value,
+    field_name: &str,
+    expected: &str,
+    code: PreLockSessionHelloRejectionCode,
+) -> Result<(), PreLockSessionHelloRejection> {
+    if hello.get(field_name).and_then(Value::as_str) != Some(expected) {
+        return Err(pre_lock_hello_rejection(
+            code,
+            format!("{field_name} does not equal the digest recomputed from exact vector bytes"),
+        ));
+    }
+    Ok(())
+}
+
+fn verify_pre_lock_session_hello_frame(
+    frame: &AccumulatedBootstrapFrame,
+    volume_heads: &[&AccumulatedBootstrapFrame],
+    roster: &VerifiedBootstrapRosterCarrierVectors,
+    status: &VerifiedBootstrapStatusCarrierVectors,
+    ead: &VerifiedBootstrapEadVectors,
+) -> Result<VerifiedPreLockSessionHello, PreLockSessionHelloRejection> {
+    if frame.frame_kind != "PreLockSessionHello"
+        || frame.registration_id != "schema.pre-lock-session-hello"
+        || frame.schema_id != "chaos.pre-lock-session-hello/v2"
+        || frame.encoding != "CanonicalJson"
+        || canonical(&frame.payload) != frame.payload_bytes
+        || digest(&frame.payload_bytes) != frame.payload_sha256
+    {
+        return Err(pre_lock_hello_rejection(
+            PreLockSessionHelloRejectionCode::FrameBindingInvalid,
+            "hello does not use its single exact CanonicalJson frame route",
+        ));
+    }
+    if let Some(duplicated) = duplicated_hello_carrier(&frame.payload) {
+        let (code, label) = match duplicated {
+            DuplicatedHelloCarrier::Accepted => (
+                PreLockSessionHelloRejectionCode::AcceptedCarrierDuplicated,
+                "accepted carrier",
+            ),
+            DuplicatedHelloCarrier::Ead => (
+                PreLockSessionHelloRejectionCode::EadCarrierDuplicated,
+                "EAD carrier",
+            ),
+            DuplicatedHelloCarrier::Runtime => (
+                PreLockSessionHelloRejectionCode::RuntimeCarrierDuplicated,
+                "runtime carrier",
+            ),
+        };
+        return Err(pre_lock_hello_rejection(
+            code,
+            format!("hello duplicates a full {label} instead of its pointer or digest"),
+        ));
+    }
+    verify_hello_campaign_lifecycle(&frame.payload)?;
+
+    let digest_preimage = hello_value_without_fields(
+        &frame.payload,
+        &[
+            "preLockSessionHelloSha256",
+            "runnerSignature",
+            "hostWitnessSignature",
+        ],
+        PreLockSessionHelloRejectionCode::SelfDigestMismatch,
+        "hello digest preimage",
+    )?;
+    let expected_self_digest =
+        domain_digest(PRE_LOCK_SESSION_HELLO_DIGEST_DOMAIN, &digest_preimage).map_err(|error| {
+            pre_lock_hello_rejection(
+                PreLockSessionHelloRejectionCode::SelfDigestMismatch,
+                error.0,
+            )
+        })?;
+    hello_digest_equals(
+        &frame.payload,
+        "preLockSessionHelloSha256",
+        &expected_self_digest,
+        PreLockSessionHelloRejectionCode::SelfDigestMismatch,
+    )?;
+
+    let runner_key = verify_pre_lock_hello_signature(
+        &frame.payload,
+        status,
+        "runnerSignature",
+        "Runner",
+        PRE_LOCK_SESSION_HELLO_RUNNER_SIGNATURE_DOMAIN,
+        PreLockSessionHelloRejectionCode::RunnerSignatureInvalid,
+        PreLockSessionHelloRejectionCode::RunnerKeyNotEnrolledOrWrongRole,
+    )?;
+    let host_witness_key = verify_pre_lock_hello_signature(
+        &frame.payload,
+        status,
+        "hostWitnessSignature",
+        "HostWitness",
+        PRE_LOCK_SESSION_HELLO_HOST_WITNESS_SIGNATURE_DOMAIN,
+        PreLockSessionHelloRejectionCode::HostWitnessSignatureInvalid,
+        PreLockSessionHelloRejectionCode::HostWitnessKeyNotEnrolledOrWrongRole,
+    )?;
+    if runner_key.key_id == host_witness_key.key_id
+        || runner_key.spki_sha256 == host_witness_key.spki_sha256
+    {
+        return Err(pre_lock_hello_rejection(
+            PreLockSessionHelloRejectionCode::SignersNotDistinct,
+            "Runner and HostWitness hello signatures must use distinct enrolled keys",
+        ));
+    }
+
+    hello_count(
+        &frame.payload,
+        "rosterRecordCount",
+        roster.roster_carriers.as_slice().len(),
+        PreLockSessionHelloRejectionCode::RosterCountMismatch,
+    )?;
+    hello_count(
+        &frame.payload,
+        "statusRecordCount",
+        status.status_carriers.as_slice().len(),
+        PreLockSessionHelloRejectionCode::StatusCountMismatch,
+    )?;
+    hello_count(
+        &frame.payload,
+        "eadFrameCount",
+        ead.ead_frames.len(),
+        PreLockSessionHelloRejectionCode::EadCountMismatch,
+    )?;
+    hello_count(
+        &frame.payload,
+        "volumeHeadCount",
+        volume_heads.len(),
+        PreLockSessionHelloRejectionCode::VolumeHeadCountMismatch,
+    )?;
+
+    let roster_vector = hello_semantic_vector_digest(
+        ROSTER_VECTOR_DOMAIN,
+        roster
+            .roster_carrier_digests
+            .as_slice()
+            .iter()
+            .map(|sha256| ("RosterRecord", sha256.to_hex())),
+        PreLockSessionHelloRejectionCode::RosterVectorMismatch,
+    )?;
+    hello_digest_equals(
+        &frame.payload,
+        "rosterVectorSha256",
+        &roster_vector,
+        PreLockSessionHelloRejectionCode::RosterVectorMismatch,
+    )?;
+    let status_vector = hello_semantic_vector_digest(
+        STATUS_VECTOR_DOMAIN,
+        status
+            .status_carrier_digests
+            .as_slice()
+            .iter()
+            .map(|sha256| ("EnrollmentStatusRecord", sha256.to_hex())),
+        PreLockSessionHelloRejectionCode::StatusVectorMismatch,
+    )?;
+    hello_digest_equals(
+        &frame.payload,
+        "statusVectorSha256",
+        &status_vector,
+        PreLockSessionHelloRejectionCode::StatusVectorMismatch,
+    )?;
+    let ead_vector = hello_semantic_vector_digest(
+        EAD_VECTOR_DOMAIN,
+        EAD_FRAME_ORDER
+            .iter()
+            .copied()
+            .zip(ead.ead_frame_digests.iter().map(Sha256::to_hex)),
+        PreLockSessionHelloRejectionCode::EadVectorMismatch,
+    )?;
+    hello_digest_equals(
+        &frame.payload,
+        "eadVectorSha256",
+        &ead_vector,
+        PreLockSessionHelloRejectionCode::EadVectorMismatch,
+    )?;
+    let claimed_ead_digests = frame
+        .payload
+        .get("eadFrameDigests")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            pre_lock_hello_rejection(
+                PreLockSessionHelloRejectionCode::EadFrameDigestCountMismatch,
+                "eadFrameDigests is not an array",
+            )
+        })?;
+    if claimed_ead_digests.len() != ead.ead_frame_digests.len() {
+        return Err(pre_lock_hello_rejection(
+            PreLockSessionHelloRejectionCode::EadFrameDigestCountMismatch,
+            format!(
+                "eadFrameDigests has {} elements instead of {}",
+                claimed_ead_digests.len(),
+                ead.ead_frame_digests.len()
+            ),
+        ));
+    }
+    for (index, (claimed, exact)) in claimed_ead_digests
+        .iter()
+        .zip(&ead.ead_frame_digests)
+        .enumerate()
+    {
+        if claimed.as_str() != Some(exact.to_hex().as_str()) {
+            return Err(pre_lock_hello_rejection(
+                PreLockSessionHelloRejectionCode::EadFrameDigestMismatch,
+                format!("eadFrameDigests[{index}] does not hash the verified EAD frame"),
+            ));
+        }
+    }
+
+    // Volume-head carriers are intentionally still unverified here. Hashing their exact parser-held
+    // bytes under both valid hello signatures establishes coverage only; a separate volume-head
+    // verifier must still validate each head's schema, predecessor chain, and authority projection.
+    let exact_volume_digests = volume_heads
+        .iter()
+        .map(|head| digest(&head.payload_bytes))
+        .collect::<Vec<_>>();
+    let volume_head_vector = hello_semantic_vector_digest(
+        VOLUME_HEAD_VECTOR_DOMAIN,
+        exact_volume_digests
+            .iter()
+            .cloned()
+            .map(|sha256| ("VolumeEnrollmentHead", sha256)),
+        PreLockSessionHelloRejectionCode::VolumeHeadVectorMismatch,
+    )?;
+    hello_digest_equals(
+        &frame.payload,
+        "volumeHeadVectorSha256",
+        &volume_head_vector,
+        PreLockSessionHelloRejectionCode::VolumeHeadVectorMismatch,
+    )?;
+    let current_volume_head = exact_volume_digests.last().ok_or_else(|| {
+        pre_lock_hello_rejection(
+            PreLockSessionHelloRejectionCode::VolumeHeadCountMismatch,
+            "signed hello coverage requires at least one received volume head",
+        )
+    })?;
+    hello_digest_equals(
+        &frame.payload,
+        "currentVolumeHeadSha256",
+        current_volume_head,
+        PreLockSessionHelloRejectionCode::CurrentVolumeHeadMismatch,
+    )?;
+
+    Ok(VerifiedPreLockSessionHello {
+        hello: CanonicalBytesV2 {
+            bytes: frame.payload_bytes.clone(),
+            verified_projection: (),
+            binding: PhantomData,
+        },
+        volume_head_count: volume_heads.len(),
+        volume_head_vector_sha256: Sha256(
+            hex::decode(volume_head_vector)
+                .expect("domain digest is hexadecimal SHA-256")
+                .try_into()
+                .expect("SHA-256 is 32 bytes"),
+        ),
+        current_volume_head_sha256: Sha256(
+            hex::decode(current_volume_head)
+                .expect("exact volume digest is hexadecimal SHA-256")
+                .try_into()
+                .expect("SHA-256 is 32 bytes"),
+        ),
+    })
+}
+
+fn verify_pre_lock_session_hello(
+    accumulated: &AccumulatedBootstrapEpochFrames,
+    roster: &VerifiedBootstrapRosterCarrierVectors,
+    status: &VerifiedBootstrapStatusCarrierVectors,
+    ead: &VerifiedBootstrapEadVectors,
+) -> Result<VerifiedPreLockSessionHello, PreLockSessionHelloRejection> {
+    let hello = accumulated
+        .prior_frames
+        .iter()
+        .find(|frame| frame.frame_kind == "PreLockSessionHello")
+        .ok_or_else(|| {
+            pre_lock_hello_rejection(
+                PreLockSessionHelloRejectionCode::FrameBindingInvalid,
+                "accumulated bootstrap epoch omits PreLockSessionHello",
+            )
+        })?;
+    let volume_heads = accumulated
+        .prior_frames
+        .iter()
+        .filter(|frame| frame.frame_kind == "VolumeEnrollmentHead")
+        .collect::<Vec<_>>();
+    // `parse_accumulated_bootstrap_frame` applies the generated closed hello schema and fixed
+    // dispatch before this call. Its required signature fields, role constants, exact payload
+    // digest, and `additionalProperties:false` dominate missing-signature, route, and duplicated
+    // full-carrier arms in production. The lower verifier keeps each arm constructible for named
+    // direct vectors.
+    verify_pre_lock_session_hello_frame(hello, &volume_heads, roster, status, ead)
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PreLockSessionHelloVerdict {
+    Accepted,
+    Rejected(PreLockSessionHelloRejectionCode),
+}
+
+#[cfg(test)]
+fn pre_lock_session_hello_verdict(
+    accumulated: &AccumulatedBootstrapEpochFrames,
+    roster: &VerifiedBootstrapRosterCarrierVectors,
+    status: &VerifiedBootstrapStatusCarrierVectors,
+    ead: &VerifiedBootstrapEadVectors,
+) -> PreLockSessionHelloVerdict {
+    match verify_pre_lock_session_hello(accumulated, roster, status, ead) {
+        Ok(_) => PreLockSessionHelloVerdict::Accepted,
+        Err(error) => PreLockSessionHelloVerdict::Rejected(error.code),
+    }
 }
 
 #[cfg(test)]
@@ -35662,6 +36301,830 @@ mod authority {
                 "mutation harness prints a nonzero byte delta"
             );
         }
+    }
+
+    struct PreLockSessionHelloTestFixture {
+        accumulated: AccumulatedBootstrapEpochFrames,
+        roster: VerifiedBootstrapRosterCarrierVectors,
+        status: VerifiedBootstrapStatusCarrierVectors,
+        ead: VerifiedBootstrapEadVectors,
+        runner_signing_key: SigningKey,
+        host_witness_signing_key: SigningKey,
+    }
+
+    impl PreLockSessionHelloTestFixture {
+        fn hello_index(&self) -> usize {
+            self.accumulated
+                .prior_frames
+                .iter()
+                .position(|frame| frame.frame_kind == "PreLockSessionHello")
+                .expect("hello frame")
+        }
+
+        fn mutate_hello(&mut self, mutation: impl FnOnce(&mut Value), resign: bool) {
+            let index = self.hello_index();
+            mutation(&mut self.accumulated.prior_frames[index].payload);
+            if resign {
+                self.resign();
+            } else {
+                hello_test_sync_frame(&mut self.accumulated.prior_frames[index]);
+            }
+        }
+
+        fn resign(&mut self) {
+            let index = self.hello_index();
+            let mut hello = self.accumulated.prior_frames[index].payload.clone();
+            let digest_preimage = hello_value_without_fields(
+                &hello,
+                &[
+                    "preLockSessionHelloSha256",
+                    "runnerSignature",
+                    "hostWitnessSignature",
+                ],
+                PreLockSessionHelloRejectionCode::SelfDigestMismatch,
+                "test hello digest",
+            )
+            .expect("test hello digest preimage");
+            hello["preLockSessionHelloSha256"] =
+                domain_digest(PRE_LOCK_SESSION_HELLO_DIGEST_DOMAIN, &digest_preimage)
+                    .expect("test hello digest")
+                    .into();
+            let runner_key = self.status.status_carriers.as_slice()[0]
+                .verified_projection
+                .active_trusted_key
+                .as_ref()
+                .expect("Runner key");
+            hello["runnerSignature"] = hello_test_signature(
+                &hello,
+                runner_key,
+                &self.runner_signing_key,
+                PRE_LOCK_SESSION_HELLO_RUNNER_SIGNATURE_DOMAIN,
+            );
+            let host_witness_key = self.status.status_carriers.as_slice()[1]
+                .verified_projection
+                .active_trusted_key
+                .as_ref()
+                .expect("HostWitness key");
+            hello["hostWitnessSignature"] = hello_test_signature(
+                &hello,
+                host_witness_key,
+                &self.host_witness_signing_key,
+                PRE_LOCK_SESSION_HELLO_HOST_WITNESS_SIGNATURE_DOMAIN,
+            );
+            self.accumulated.prior_frames[index].payload = hello;
+            hello_test_sync_frame(&mut self.accumulated.prior_frames[index]);
+        }
+
+        fn verdict(&self) -> PreLockSessionHelloVerdict {
+            pre_lock_session_hello_verdict(&self.accumulated, &self.roster, &self.status, &self.ead)
+        }
+    }
+
+    fn hello_test_control_root(key: TrustedBootstrapKey) -> VerifiedBootstrapControlRoot {
+        let spki_der_base64 = BASE64.encode(&key.spki_der);
+        VerifiedBootstrapControlRoot {
+            key,
+            spki_der_base64,
+        }
+    }
+
+    fn hello_test_signature(
+        hello: &Value,
+        key: &TrustedBootstrapKey,
+        signing_key: &SigningKey,
+        domain: &str,
+    ) -> Value {
+        let preimage = pre_lock_hello_signature_preimage(
+            hello,
+            domain,
+            PreLockSessionHelloRejectionCode::RunnerSignatureInvalid,
+        )
+        .expect("test hello signature preimage");
+        json!({
+            "keyId": key.key_id,
+            "role": key.role,
+            "spkiDerBase64": BASE64.encode(&key.spki_der),
+            "spkiSha256": key.spki_sha256,
+            "algorithm": key.algorithm,
+            "signatureBase64": BASE64.encode(signing_key.sign(&preimage).to_bytes()),
+        })
+    }
+
+    fn hello_test_sync_frame(frame: &mut AccumulatedBootstrapFrame) {
+        frame.payload_bytes = canonical(&frame.payload);
+        frame.payload_sha256 = digest(&frame.payload_bytes);
+    }
+
+    fn hello_test_frame(
+        frame_kind: &str,
+        registration_id: &str,
+        schema_id: &str,
+        payload: Value,
+    ) -> AccumulatedBootstrapFrame {
+        let payload_bytes = canonical(&payload);
+        AccumulatedBootstrapFrame {
+            frame_kind: frame_kind.to_owned(),
+            registration_id: registration_id.to_owned(),
+            schema_id: schema_id.to_owned(),
+            encoding: "CanonicalJson".to_owned(),
+            frame_bytes: Vec::new(),
+            payload_sha256: digest(&payload_bytes),
+            payload_bytes,
+            payload,
+        }
+    }
+
+    fn pre_lock_session_hello_test_fixture() -> PreLockSessionHelloTestFixture {
+        let runner_signing_key = test_signing_key(81);
+        let host_witness_signing_key = test_signing_key(82);
+        let runner_key = trusted_key("Runner", "hello-runner", &runner_signing_key);
+        let host_witness_key = trusted_key(
+            "HostWitness",
+            "hello-host-witness",
+            &host_witness_signing_key,
+        );
+        let campaign_ca = hello_test_control_root(trusted_key(
+            "CampaignCa",
+            "hello-campaign-ca",
+            &test_signing_key(83),
+        ));
+        let admission_signer = hello_test_control_root(trusted_key(
+            "AdmissionSigner",
+            "hello-admission-signer",
+            &test_signing_key(84),
+        ));
+
+        let roster_bytes = canonical(&json!({"roster": 0}));
+        let roster_digest = Sha256(Sha256Hasher::digest(&roster_bytes).into());
+        let roster = VerifiedBootstrapRosterCarrierVectors {
+            roster_carriers: VerifiedBoundedVector::try_new(vec![CanonicalBytesV2 {
+                bytes: roster_bytes,
+                verified_projection: RosterCarrierAuthorityProjection,
+                binding: PhantomData,
+            }])
+            .expect("one roster carrier"),
+            roster_carrier_digests: VerifiedBoundedVector::try_new(vec![roster_digest])
+                .expect("one roster digest"),
+            final_roster: VerifiedBootstrapTrustRoster {
+                roster_version: 1,
+                active_marker_digest: "11".repeat(32),
+                roster_sha256: "12".repeat(32),
+                campaign_ca,
+                admission_signer: admission_signer.clone(),
+                admission_roots: vec![admission_signer],
+                carrier_sha256: "13".repeat(32),
+            },
+        };
+
+        let mut status_carriers = Vec::new();
+        let mut status_digests = Vec::new();
+        for index in 0..6 {
+            let bytes = canonical(&json!({"status": index}));
+            status_digests.push(Sha256(Sha256Hasher::digest(&bytes).into()));
+            status_carriers.push(CanonicalBytesV2 {
+                bytes,
+                verified_projection: StatusCarrierAuthorityProjection {
+                    active_trusted_key: match index {
+                        0 => Some(runner_key.clone()),
+                        1 => Some(host_witness_key.clone()),
+                        _ => None,
+                    },
+                    host_witness_enrollment: index == 1,
+                },
+                binding: PhantomData,
+            });
+        }
+        let status = VerifiedBootstrapStatusCarrierVectors {
+            status_carriers: VerifiedBoundedVector::try_new(status_carriers)
+                .expect("six status carriers"),
+            status_carrier_digests: VerifiedBoundedVector::try_new(status_digests)
+                .expect("six status digests"),
+        };
+
+        let ead_bytes: [Vec<u8>; 12] =
+            std::array::from_fn(|index| canonical(&json!({"ead": index})));
+        let ead_frames = std::array::from_fn(|index| CanonicalBytesV2 {
+            bytes: ead_bytes[index].clone(),
+            verified_projection: (),
+            binding: PhantomData,
+        });
+        let ead_frame_digests =
+            std::array::from_fn(|index| Sha256(Sha256Hasher::digest(&ead_bytes[index]).into()));
+        let ead = VerifiedBootstrapEadVectors {
+            ead_frames,
+            ead_frame_digests,
+        };
+
+        let volume_heads = vec![
+            hello_test_frame(
+                "VolumeEnrollmentHead",
+                "schema.volume-enrollment-head",
+                "chaos.aimock-volume-enrollment-head/v1",
+                json!({"volumeHead": 0}),
+            ),
+            hello_test_frame(
+                "VolumeEnrollmentHead",
+                "schema.volume-enrollment-head",
+                "chaos.aimock-volume-enrollment-head/v1",
+                json!({"volumeHead": 1}),
+            ),
+        ];
+        let exact_volume_digests = volume_heads
+            .iter()
+            .map(|head| digest(&head.payload_bytes))
+            .collect::<Vec<_>>();
+
+        let mut hello: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/chaos-wire/bootstrap-v2-schema/pre-lock-session-hello.v2.valid.json"
+        )))
+        .expect("hello schema fixture");
+        let lifecycle_bytes = canonical(&json!({
+            "schemaVersion": "chaos.campaign-lifecycle/v1",
+            "campaignId": "hello-campaign",
+            "admissionHeadSha256": "21".repeat(32),
+            "entries": [],
+        }));
+        let lifecycle_digest = digest(&lifecycle_bytes);
+        hello["campaignLifecycle"] = json!({
+            "schemaVersion": "chaos.canonical-bytes/v2",
+            "schemaId": "chaos.campaign-lifecycle/v1",
+            "encoding": "CanonicalJson",
+            "bytesBase64": BASE64.encode(&lifecycle_bytes),
+            "byteLength": lifecycle_bytes.len(),
+            "sha256": lifecycle_digest,
+        });
+        hello["campaignLifecycleSha256"] = lifecycle_digest.into();
+        hello["rosterRecordCount"] = roster.roster_carriers.as_slice().len().into();
+        hello["statusRecordCount"] = status.status_carriers.as_slice().len().into();
+        hello["eadFrameCount"] = ead.ead_frames.len().into();
+        hello["volumeHeadCount"] = volume_heads.len().into();
+        hello["eadFrameDigests"] = ead
+            .ead_frame_digests
+            .iter()
+            .map(Sha256::to_hex)
+            .collect::<Vec<_>>()
+            .into();
+        hello["rosterVectorSha256"] = hello_semantic_vector_digest(
+            ROSTER_VECTOR_DOMAIN,
+            roster
+                .roster_carrier_digests
+                .as_slice()
+                .iter()
+                .map(|sha256| ("RosterRecord", sha256.to_hex())),
+            PreLockSessionHelloRejectionCode::RosterVectorMismatch,
+        )
+        .expect("roster vector")
+        .into();
+        hello["statusVectorSha256"] = hello_semantic_vector_digest(
+            STATUS_VECTOR_DOMAIN,
+            status
+                .status_carrier_digests
+                .as_slice()
+                .iter()
+                .map(|sha256| ("EnrollmentStatusRecord", sha256.to_hex())),
+            PreLockSessionHelloRejectionCode::StatusVectorMismatch,
+        )
+        .expect("status vector")
+        .into();
+        hello["eadVectorSha256"] = hello_semantic_vector_digest(
+            EAD_VECTOR_DOMAIN,
+            EAD_FRAME_ORDER
+                .iter()
+                .copied()
+                .zip(ead.ead_frame_digests.iter().map(Sha256::to_hex)),
+            PreLockSessionHelloRejectionCode::EadVectorMismatch,
+        )
+        .expect("EAD vector")
+        .into();
+        hello["volumeHeadVectorSha256"] = hello_semantic_vector_digest(
+            VOLUME_HEAD_VECTOR_DOMAIN,
+            exact_volume_digests
+                .iter()
+                .cloned()
+                .map(|sha256| ("VolumeEnrollmentHead", sha256)),
+            PreLockSessionHelloRejectionCode::VolumeHeadVectorMismatch,
+        )
+        .expect("volume-head vector")
+        .into();
+        hello["currentVolumeHeadSha256"] = exact_volume_digests
+            .last()
+            .expect("current volume head")
+            .clone()
+            .into();
+        let hello_frame = hello_test_frame(
+            "PreLockSessionHello",
+            "schema.pre-lock-session-hello",
+            "chaos.pre-lock-session-hello/v2",
+            hello,
+        );
+        let mut prior_frames = volume_heads;
+        prior_frames.push(hello_frame);
+        let mut fixture = PreLockSessionHelloTestFixture {
+            accumulated: AccumulatedBootstrapEpochFrames {
+                prior_frames,
+                final_manifest_frame: Vec::new(),
+                final_manifest_payload: Vec::new(),
+                final_manifest_sha256: Sha256([0_u8; 32]),
+            },
+            roster,
+            status,
+            ead,
+            runner_signing_key,
+            host_witness_signing_key,
+        };
+        fixture.resign();
+        fixture
+    }
+
+    #[test]
+    fn pre_lock_session_hello_accepts_two_signed_vector_coverage() {
+        let fixture = pre_lock_session_hello_test_fixture();
+        let verified = verify_pre_lock_session_hello(
+            &fixture.accumulated,
+            &fixture.roster,
+            &fixture.status,
+            &fixture.ead,
+        )
+        .expect("valid signed hello coverage");
+        assert_eq!(
+            verified.hello.bytes,
+            fixture.accumulated.prior_frames[2].payload_bytes
+        );
+        assert_eq!(verified.volume_head_count, 2);
+        assert_eq!(
+            verified.volume_head_vector_sha256.to_hex(),
+            fixture.accumulated.prior_frames[2].payload["volumeHeadVectorSha256"]
+                .as_str()
+                .expect("volume vector")
+        );
+        assert_eq!(
+            verified.current_volume_head_sha256.to_hex(),
+            fixture.accumulated.prior_frames[2].payload["currentVolumeHeadSha256"]
+                .as_str()
+                .expect("current volume head")
+        );
+    }
+
+    #[test]
+    fn pre_lock_session_hello_rejects_wrong_frame_binding() {
+        let mut fixture = pre_lock_session_hello_test_fixture();
+        let index = fixture.hello_index();
+        fixture.accumulated.prior_frames[index].registration_id =
+            "schema.bootstrap-epoch-manifest".to_owned();
+        assert_eq!(
+            fixture.verdict(),
+            PreLockSessionHelloVerdict::Rejected(
+                PreLockSessionHelloRejectionCode::FrameBindingInvalid
+            )
+        );
+    }
+
+    #[test]
+    fn pre_lock_session_hello_rejects_invalid_lifecycle_binding() {
+        let mut fixture = pre_lock_session_hello_test_fixture();
+        fixture.mutate_hello(
+            |hello| hello["campaignLifecycle"]["byteLength"] = 99.into(),
+            true,
+        );
+        assert_eq!(
+            fixture.verdict(),
+            PreLockSessionHelloVerdict::Rejected(
+                PreLockSessionHelloRejectionCode::CampaignLifecycleInvalid
+            )
+        );
+    }
+
+    #[test]
+    fn pre_lock_session_hello_rejects_self_digest_mismatch() {
+        let mut fixture = pre_lock_session_hello_test_fixture();
+        fixture.mutate_hello(|hello| hello["rosterRecordCount"] = 2.into(), false);
+        assert_eq!(
+            fixture.verdict(),
+            PreLockSessionHelloVerdict::Rejected(
+                PreLockSessionHelloRejectionCode::SelfDigestMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn pre_lock_session_hello_runner_signature_arm_isolated_among_2() {
+        let mut fixture = pre_lock_session_hello_test_fixture();
+        fixture.mutate_hello(
+            |hello| {
+                hello["runnerSignature"]["signatureBase64"] = BASE64.encode([0_u8; 64]).into();
+            },
+            false,
+        );
+        assert_eq!(
+            fixture.verdict(),
+            PreLockSessionHelloVerdict::Rejected(
+                PreLockSessionHelloRejectionCode::RunnerSignatureInvalid
+            )
+        );
+        let hello = &fixture.accumulated.prior_frames[fixture.hello_index()].payload;
+        assert!(
+            verify_pre_lock_hello_signature(
+                hello,
+                &fixture.status,
+                "hostWitnessSignature",
+                "HostWitness",
+                PRE_LOCK_SESSION_HELLO_HOST_WITNESS_SIGNATURE_DOMAIN,
+                PreLockSessionHelloRejectionCode::HostWitnessSignatureInvalid,
+                PreLockSessionHelloRejectionCode::HostWitnessKeyNotEnrolledOrWrongRole,
+            )
+            .is_ok(),
+            "host-witness arm remains green when only the Runner signature is invalid"
+        );
+    }
+
+    #[test]
+    fn pre_lock_session_hello_host_witness_signature_arm_isolated_among_2() {
+        let mut fixture = pre_lock_session_hello_test_fixture();
+        fixture.mutate_hello(
+            |hello| {
+                hello["hostWitnessSignature"]["signatureBase64"] = BASE64.encode([0_u8; 64]).into();
+            },
+            false,
+        );
+        assert_eq!(
+            fixture.verdict(),
+            PreLockSessionHelloVerdict::Rejected(
+                PreLockSessionHelloRejectionCode::HostWitnessSignatureInvalid
+            )
+        );
+        let hello = &fixture.accumulated.prior_frames[fixture.hello_index()].payload;
+        assert!(
+            verify_pre_lock_hello_signature(
+                hello,
+                &fixture.status,
+                "runnerSignature",
+                "Runner",
+                PRE_LOCK_SESSION_HELLO_RUNNER_SIGNATURE_DOMAIN,
+                PreLockSessionHelloRejectionCode::RunnerSignatureInvalid,
+                PreLockSessionHelloRejectionCode::RunnerKeyNotEnrolledOrWrongRole,
+            )
+            .is_ok(),
+            "Runner arm remains green when only the HostWitness signature is invalid"
+        );
+    }
+
+    #[test]
+    fn pre_lock_session_hello_rejects_missing_runner_signature_by_name() {
+        let mut fixture = pre_lock_session_hello_test_fixture();
+        fixture.mutate_hello(
+            |hello| {
+                hello
+                    .as_object_mut()
+                    .expect("hello object")
+                    .remove("runnerSignature");
+            },
+            false,
+        );
+        assert_eq!(
+            fixture.verdict(),
+            PreLockSessionHelloVerdict::Rejected(
+                PreLockSessionHelloRejectionCode::RunnerSignatureInvalid
+            )
+        );
+    }
+
+    #[test]
+    fn pre_lock_session_hello_rejects_missing_host_witness_signature_by_name() {
+        let mut fixture = pre_lock_session_hello_test_fixture();
+        fixture.mutate_hello(
+            |hello| {
+                hello
+                    .as_object_mut()
+                    .expect("hello object")
+                    .remove("hostWitnessSignature");
+            },
+            false,
+        );
+        assert_eq!(
+            fixture.verdict(),
+            PreLockSessionHelloVerdict::Rejected(
+                PreLockSessionHelloRejectionCode::HostWitnessSignatureInvalid
+            )
+        );
+    }
+
+    #[test]
+    fn pre_lock_session_hello_rejects_valid_signature_from_wrong_role_key() {
+        let mut fixture = pre_lock_session_hello_test_fixture();
+        let index = fixture.hello_index();
+        let mut hello = fixture.accumulated.prior_frames[index].payload.clone();
+        let host_key = fixture.status.status_carriers.as_slice()[1]
+            .verified_projection
+            .active_trusted_key
+            .as_ref()
+            .expect("HostWitness key");
+        hello["runnerSignature"] = hello_test_signature(
+            &hello,
+            host_key,
+            &fixture.host_witness_signing_key,
+            PRE_LOCK_SESSION_HELLO_RUNNER_SIGNATURE_DOMAIN,
+        );
+        fixture.accumulated.prior_frames[index].payload = hello;
+        hello_test_sync_frame(&mut fixture.accumulated.prior_frames[index]);
+        assert_eq!(
+            fixture.verdict(),
+            PreLockSessionHelloVerdict::Rejected(
+                PreLockSessionHelloRejectionCode::RunnerKeyNotEnrolledOrWrongRole
+            )
+        );
+    }
+
+    #[test]
+    fn pre_lock_session_hello_rejects_valid_host_signature_from_wrong_role_key() {
+        let mut fixture = pre_lock_session_hello_test_fixture();
+        let index = fixture.hello_index();
+        let mut hello = fixture.accumulated.prior_frames[index].payload.clone();
+        let runner_key = fixture.status.status_carriers.as_slice()[0]
+            .verified_projection
+            .active_trusted_key
+            .as_ref()
+            .expect("Runner key");
+        hello["hostWitnessSignature"] = hello_test_signature(
+            &hello,
+            runner_key,
+            &fixture.runner_signing_key,
+            PRE_LOCK_SESSION_HELLO_HOST_WITNESS_SIGNATURE_DOMAIN,
+        );
+        fixture.accumulated.prior_frames[index].payload = hello;
+        hello_test_sync_frame(&mut fixture.accumulated.prior_frames[index]);
+        assert_eq!(
+            fixture.verdict(),
+            PreLockSessionHelloVerdict::Rejected(
+                PreLockSessionHelloRejectionCode::HostWitnessKeyNotEnrolledOrWrongRole
+            )
+        );
+    }
+
+    #[test]
+    fn pre_lock_session_hello_rejects_non_distinct_signer_keys() {
+        let mut fixture = pre_lock_session_hello_test_fixture();
+        let runner_key = fixture.status.status_carriers.as_slice()[0]
+            .verified_projection
+            .active_trusted_key
+            .as_ref()
+            .expect("Runner key")
+            .clone();
+        fixture.status.status_carriers.as_mut_slice()[1]
+            .verified_projection
+            .active_trusted_key = Some(TrustedBootstrapKey {
+            role: "HostWitness".to_owned(),
+            ..runner_key
+        });
+        fixture.host_witness_signing_key = fixture.runner_signing_key.clone();
+        fixture.resign();
+        assert_eq!(
+            fixture.verdict(),
+            PreLockSessionHelloVerdict::Rejected(
+                PreLockSessionHelloRejectionCode::SignersNotDistinct
+            )
+        );
+    }
+
+    macro_rules! hello_signed_field_rejection_test {
+        ($name:ident, $field:literal, $value:expr, $code:ident) => {
+            #[test]
+            fn $name() {
+                let mut fixture = pre_lock_session_hello_test_fixture();
+                fixture.mutate_hello(|hello| hello[$field] = ($value).into(), true);
+                assert_eq!(
+                    fixture.verdict(),
+                    PreLockSessionHelloVerdict::Rejected(PreLockSessionHelloRejectionCode::$code)
+                );
+            }
+        };
+    }
+
+    hello_signed_field_rejection_test!(
+        pre_lock_session_hello_roster_count_arm_isolated_among_4,
+        "rosterRecordCount",
+        2,
+        RosterCountMismatch
+    );
+    hello_signed_field_rejection_test!(
+        pre_lock_session_hello_status_count_arm_isolated_among_4,
+        "statusRecordCount",
+        7,
+        StatusCountMismatch
+    );
+    hello_signed_field_rejection_test!(
+        pre_lock_session_hello_ead_count_arm_isolated_among_4,
+        "eadFrameCount",
+        11,
+        EadCountMismatch
+    );
+    hello_signed_field_rejection_test!(
+        pre_lock_session_hello_volume_head_count_arm_isolated_among_4,
+        "volumeHeadCount",
+        1,
+        VolumeHeadCountMismatch
+    );
+    hello_signed_field_rejection_test!(
+        pre_lock_session_hello_roster_vector_arm_isolated_among_5,
+        "rosterVectorSha256",
+        ZERO_SHA256,
+        RosterVectorMismatch
+    );
+    hello_signed_field_rejection_test!(
+        pre_lock_session_hello_status_vector_arm_isolated_among_5,
+        "statusVectorSha256",
+        ZERO_SHA256,
+        StatusVectorMismatch
+    );
+    hello_signed_field_rejection_test!(
+        pre_lock_session_hello_ead_vector_arm_isolated_among_5,
+        "eadVectorSha256",
+        ZERO_SHA256,
+        EadVectorMismatch
+    );
+    hello_signed_field_rejection_test!(
+        pre_lock_session_hello_volume_head_vector_arm_isolated_among_5,
+        "volumeHeadVectorSha256",
+        ZERO_SHA256,
+        VolumeHeadVectorMismatch
+    );
+    hello_signed_field_rejection_test!(
+        pre_lock_session_hello_current_volume_head_arm_isolated_among_5,
+        "currentVolumeHeadSha256",
+        ZERO_SHA256,
+        CurrentVolumeHeadMismatch
+    );
+
+    #[test]
+    fn pre_lock_session_hello_rejects_ead_digest_array_not_exactly_12() {
+        let mut fixture = pre_lock_session_hello_test_fixture();
+        fixture.mutate_hello(
+            |hello| {
+                hello["eadFrameDigests"]
+                    .as_array_mut()
+                    .expect("EAD digest array")
+                    .pop();
+            },
+            true,
+        );
+        assert_eq!(
+            fixture.verdict(),
+            PreLockSessionHelloVerdict::Rejected(
+                PreLockSessionHelloRejectionCode::EadFrameDigestCountMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn pre_lock_session_hello_rejects_ead_digest_elementwise_disagreement() {
+        let mut fixture = pre_lock_session_hello_test_fixture();
+        fixture.mutate_hello(
+            |hello| hello["eadFrameDigests"][7] = ZERO_SHA256.into(),
+            true,
+        );
+        assert_eq!(
+            fixture.verdict(),
+            PreLockSessionHelloVerdict::Rejected(
+                PreLockSessionHelloRejectionCode::EadFrameDigestMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn pre_lock_session_hello_rejects_lifecycle_above_32_kib() {
+        let mut fixture = pre_lock_session_hello_test_fixture();
+        fixture.mutate_hello(
+            |hello| {
+                let bytes = canonical(&json!({
+                    "schemaVersion": "chaos.campaign-lifecycle/v1",
+                    "padding": "x".repeat(MAX_PRE_LOCK_SESSION_HELLO_LIFECYCLE_BYTES),
+                }));
+                let sha256 = digest(&bytes);
+                hello["campaignLifecycle"]["bytesBase64"] = BASE64.encode(&bytes).into();
+                hello["campaignLifecycle"]["byteLength"] = bytes.len().into();
+                hello["campaignLifecycle"]["sha256"] = sha256.clone().into();
+                hello["campaignLifecycleSha256"] = sha256.into();
+            },
+            true,
+        );
+        assert_eq!(
+            fixture.verdict(),
+            PreLockSessionHelloVerdict::Rejected(
+                PreLockSessionHelloRejectionCode::CampaignLifecycleCapExceeded
+            )
+        );
+    }
+
+    macro_rules! hello_duplicated_carrier_test {
+        ($name:ident, $schema:literal, $code:ident) => {
+            #[test]
+            fn $name() {
+                let mut fixture = pre_lock_session_hello_test_fixture();
+                fixture.mutate_hello(
+                    |hello| {
+                        hello["duplicatedFullCarrier"] = json!({"schemaVersion": $schema});
+                    },
+                    true,
+                );
+                assert_eq!(
+                    fixture.verdict(),
+                    PreLockSessionHelloVerdict::Rejected(
+                        PreLockSessionHelloRejectionCode::$code
+                    )
+                );
+            }
+        };
+    }
+
+    hello_duplicated_carrier_test!(
+        pre_lock_session_hello_rejects_duplicated_full_accepted_carrier,
+        "chaos.bootstrap-challenge-acceptance-recipe/v2",
+        AcceptedCarrierDuplicated
+    );
+    hello_duplicated_carrier_test!(
+        pre_lock_session_hello_rejects_duplicated_full_ead_carrier,
+        "chaos.tokenrequest-response-observation/v2",
+        EadCarrierDuplicated
+    );
+    hello_duplicated_carrier_test!(
+        pre_lock_session_hello_rejects_duplicated_full_runtime_carrier,
+        "chaos.runtime-process-observation/v2",
+        RuntimeCarrierDuplicated
+    );
+
+    #[test]
+    fn pre_lock_session_hello_rejection_codes_each_have_a_production_emitter() {
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("test module follows production hello emitters")
+            .0;
+        let codes = [
+            "FrameBindingInvalid",
+            "AcceptedCarrierDuplicated",
+            "EadCarrierDuplicated",
+            "RuntimeCarrierDuplicated",
+            "CampaignLifecycleInvalid",
+            "CampaignLifecycleCapExceeded",
+            "SelfDigestMismatch",
+            "RunnerSignatureInvalid",
+            "HostWitnessSignatureInvalid",
+            "RunnerKeyNotEnrolledOrWrongRole",
+            "HostWitnessKeyNotEnrolledOrWrongRole",
+            "SignersNotDistinct",
+            "RosterCountMismatch",
+            "StatusCountMismatch",
+            "EadCountMismatch",
+            "VolumeHeadCountMismatch",
+            "RosterVectorMismatch",
+            "StatusVectorMismatch",
+            "EadVectorMismatch",
+            "EadFrameDigestCountMismatch",
+            "EadFrameDigestMismatch",
+            "VolumeHeadVectorMismatch",
+            "CurrentVolumeHeadMismatch",
+        ];
+        for code in codes {
+            assert!(
+                production_source
+                    .matches(&format!("PreLockSessionHelloRejectionCode::{code}"))
+                    .count()
+                    >= 1,
+                "{code} has no production emitter"
+            );
+        }
+        assert_eq!(codes.len(), 23, "hello emitter audit denominator");
+    }
+
+    #[test]
+    fn pre_lock_session_hello_isolation_matrix_names_2_signature_4_count_and_5_digest_arms() {
+        let source = include_str!("aimock_v3_authority.rs");
+        for name in [
+            "pre_lock_session_hello_runner_signature_arm_isolated_among_2",
+            "pre_lock_session_hello_host_witness_signature_arm_isolated_among_2",
+            "pre_lock_session_hello_roster_count_arm_isolated_among_4",
+            "pre_lock_session_hello_status_count_arm_isolated_among_4",
+            "pre_lock_session_hello_ead_count_arm_isolated_among_4",
+            "pre_lock_session_hello_volume_head_count_arm_isolated_among_4",
+            "pre_lock_session_hello_roster_vector_arm_isolated_among_5",
+            "pre_lock_session_hello_status_vector_arm_isolated_among_5",
+            "pre_lock_session_hello_ead_vector_arm_isolated_among_5",
+            "pre_lock_session_hello_volume_head_vector_arm_isolated_among_5",
+            "pre_lock_session_hello_current_volume_head_arm_isolated_among_5",
+        ] {
+            assert!(
+                source.contains(name),
+                "named isolation vector missing: {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn volume_head_deferral_compile_binds_the_hello_coverage_verifier() {
+        let deferral = &DEFERRED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES[0];
+        assert!(std::ptr::fn_addr_eq(
+            deferral.coverage_verifier,
+            verify_pre_lock_session_hello as PreLockSessionHelloCoverageVerifier,
+        ));
     }
 
     #[test]
