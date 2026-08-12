@@ -132,6 +132,7 @@
       "additionalProperties": false,
       "required": [
         "sourceId",
+        "ledgerFile",
         "fileId",
         "executorTerm",
         "sequence",
@@ -141,6 +142,10 @@
       "properties": {
         "sourceId": {
           "const": "chaos-admission-authority"
+        },
+        "ledgerFile": {
+          "type": "string",
+          "const": "admission-authority.v2.jsonl"
         },
         "fileId": {
           "$ref": "#/definitions/Sha256"
@@ -164,6 +169,7 @@
       "additionalProperties": false,
       "required": [
         "sourceId",
+        "ledgerFile",
         "fileId",
         "executorTerm",
         "sequence",
@@ -173,6 +179,10 @@
       "properties": {
         "sourceId": {
           "const": "chaos-admission-authority"
+        },
+        "ledgerFile": {
+          "type": "string",
+          "const": "admission-authority.v2.jsonl"
         },
         "fileId": {
           "$ref": "#/definitions/Sha256"
@@ -197,6 +207,7 @@
       "required": [
         "schemaVersion",
         "sourceId",
+        "ledgerFile",
         "fileIdentity",
         "fileObservationBefore",
         "fileObservationAfter",
@@ -218,6 +229,10 @@
         },
         "sourceId": {
           "const": "chaos-admission-authority"
+        },
+        "ledgerFile": {
+          "type": "string",
+          "const": "admission-authority.v2.jsonl"
         },
         "fileIdentity": {
           "$ref": "#/definitions/StableFileIdentityV2"
@@ -481,6 +496,7 @@
         "bundleSha256",
         "activeMarkerDigest",
         "sourceId",
+        "ledgerFile",
         "fileId",
         "executorTerm",
         "campaignPromotionIntentSha256",
@@ -510,6 +526,10 @@
         },
         "sourceId": {
           "const": "chaos-admission-authority"
+        },
+        "ledgerFile": {
+          "type": "string",
+          "const": "admission-authority.v2.jsonl"
         },
         "fileId": {
           "$ref": "#/definitions/Sha256"

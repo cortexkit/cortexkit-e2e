@@ -26,7 +26,7 @@ import {
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder("utf-8", { fatal: true });
-const APPROVED_NORMATIVE_INDEX_SHA256 = "dafcb1afa34e9fffe621d9c0585c2d1fb5b4ee4664f59b022ea3911413a4f9a9";
+const APPROVED_NORMATIVE_INDEX_SHA256 = "50ceefc15341d2550d396edaa8ad26a4a8a97a35be93db3d027ed0b1c75fa8de";
 
 const DOCUMENT_PATHS = {
   normativeIndex: "docs/chaos-aimock-bootstrap-v2-normative/normative-index.v1.json",
