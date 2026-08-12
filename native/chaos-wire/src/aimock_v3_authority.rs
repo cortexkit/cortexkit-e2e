@@ -9808,8 +9808,11 @@ struct BootstrapEpochSemanticVectorDeferral {
 }
 
 // Roster, enrollment/status, and EAD records are validated against all entries in their epoch
-// vectors. Volume-head records remain deferred because the signed v1 lifecycle consumer does not
-// produce the typed epoch projection required by this verification table.
+// vectors. Volume-head records remain deferred because nothing yet verifies the carrier that
+// authenticates them: `volumeHeadVectorSha256` appears both in the unsigned epoch manifest, which
+// whoever transports the frames can author, and in the runner/host-witness-signed hello frame,
+// which has no verifier. The accumulator compares the manifest's copy against the received
+// vector, so that check establishes self-consistency rather than authenticity.
 const VERIFIED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES:
     [BootstrapEpochSemanticVectorVerification; 3] = [
     BootstrapEpochSemanticVectorVerification {
@@ -9830,7 +9833,7 @@ const DEFERRED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES: [BootstrapEpochSemantic
     BootstrapEpochSemanticVectorDeferral {
         family: BootstrapEpochSemanticVectorFamily::VolumeHead,
         epoch_field: "volume_heads",
-        blocking_surface: "the signed v1 lifecycle acknowledgement machinery consumes bytes downstream and does not produce VolumeHeadAuthorityProjection",
+        blocking_surface: "coverage carrier unverified; gated on hello signature verification",
     },
 ];
 
