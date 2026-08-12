@@ -88,7 +88,12 @@ max_binary_bytes="${pin_values[8]}"
 
 archive_path="$work_dir/bun.zip"
 candidate_path="$work_dir/bun"
+# --retry covers transient upstream failures (a 503 from the release CDN reddened an otherwise
+# green run) without weakening anything: the archive and binary are both checked against pinned
+# SHA-256 digests below, so a retry can only produce the reviewed bytes or fail. --retry-all-errors
+# is required because 503 is not in curl's default retryable set when --fail is set.
 curl --fail --location --proto '=https' --tlsv1.2 \
+  --retry 5 --retry-delay 2 --retry-all-errors \
   --connect-timeout 15 --max-time 120 --max-filesize "$max_archive_bytes" \
   --output "$archive_path" "$archive_url"
 archive_size="$(stat -c '%s' "$archive_path")"
