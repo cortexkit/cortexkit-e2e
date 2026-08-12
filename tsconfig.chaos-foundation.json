@@ -24,6 +24,7 @@
     "scripts/probes/verify-runner-session-ledger-mutations.ts",
     "scripts/probes/verify-runner-carrier-resolver-mutations.ts",
     "scripts/probes/verify-trust-roster-crypto-mutations.ts",
+    "scripts/probes/verify-volume-head-semantic-mutations.ts",
     "scripts/record-checkout-provenance.ts",
     "scripts/verify-chaos-manifest.ts",
     "scripts/verify-k3s-binary.ts",

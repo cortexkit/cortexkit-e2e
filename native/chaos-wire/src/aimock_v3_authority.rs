@@ -150,6 +150,10 @@ const ACTIVE_CAMPAIGN_MARKER_SCHEMA: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../src/chaos/schema/active-campaign-marker.v1.schema.json"
 ));
+const VOLUME_ENROLLMENT_HEAD_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-volume-enrollment-head.v1.schema.json"
+));
 const ARTIFACT_MANIFEST_SCHEMA: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../src/chaos/schema/artifact-manifest.v1.schema.json"
@@ -9817,28 +9821,11 @@ struct BootstrapEpochSemanticVectorVerification {
     epoch_field: &'static str,
 }
 
-type PreLockSessionHelloCoverageVerifier =
-    for<'a> fn(
-        &'a AccumulatedBootstrapEpochFrames,
-        &'a VerifiedBootstrapRosterCarrierVectors,
-        &'a VerifiedBootstrapStatusCarrierVectors,
-        &'a VerifiedBootstrapEadVectors,
-    ) -> Result<VerifiedPreLockSessionHello, PreLockSessionHelloRejection>;
-
-struct BootstrapEpochSemanticVectorDeferral {
-    family: BootstrapEpochSemanticVectorFamily,
-    epoch_field: &'static str,
-    blocking_surface: &'static str,
-    coverage_verifier: PreLockSessionHelloCoverageVerifier,
-}
-
-// Roster, enrollment/status, and EAD records are validated against every entry in their epoch
-// vectors. This code does not validate the semantic contents of volume-head records. Instead,
-// `verify_pre_lock_session_hello` authenticates the received volume-head bytes with both required
-// signatures. The accumulator recomputes the unsigned manifest value from those same bytes, so that
-// comparison is only a redundant structural consistency check, not additional authenticity.
+// Every semantic vector family now has a verifier that validates every retained element. Volume-head
+// authenticity comes only from the separately verified, dual-signed hello; its semantic verifier
+// validates what those authenticated direct payload bytes say.
 const VERIFIED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES:
-    [BootstrapEpochSemanticVectorVerification; 3] = [
+    [BootstrapEpochSemanticVectorVerification; 4] = [
     BootstrapEpochSemanticVectorVerification {
         family: BootstrapEpochSemanticVectorFamily::Roster,
         epoch_field: "roster_carriers",
@@ -9851,15 +9838,696 @@ const VERIFIED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES:
         family: BootstrapEpochSemanticVectorFamily::Ead,
         epoch_field: "ead_frames",
     },
-];
-
-const DEFERRED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES: [BootstrapEpochSemanticVectorDeferral; 1] =
-    [BootstrapEpochSemanticVectorDeferral {
+    BootstrapEpochSemanticVectorVerification {
         family: BootstrapEpochSemanticVectorFamily::VolumeHead,
         epoch_field: "volume_heads",
-        blocking_surface: "volume-head semantic verification follows verified hello coverage",
-        coverage_verifier: verify_pre_lock_session_hello,
-    }];
+    },
+];
+
+const DEFERRED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES:
+    [BootstrapEpochSemanticVectorVerification; 0] = [];
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum BootstrapVolumeHeadVectorRejectionCode {
+    CardinalityBelowMinimum,
+    CardinalityAboveMaximum,
+    VectorLengthMismatch,
+    FrameKindMismatch,
+    SchemaRouteMismatch,
+    EncodingMismatch,
+    NonCanonicalPayload,
+    ElementDigestMismatch,
+    MissingRequiredField,
+    UnknownProperty,
+    SchemaViolation,
+    SequenceInvalid,
+    VolumeGenerationInvalid,
+    SequenceGap,
+    PriorDigestMismatch,
+    MissingPredecessor,
+    Reordered,
+    CampaignIdMismatch,
+    ScenarioIdMismatch,
+    UniverseMismatch,
+    PvcUidMismatch,
+    VolumeHandleMismatch,
+    ProvisioningRecordDigestMismatch,
+    ActiveMarkerDigestMismatch,
+    VolumeGenerationRegression,
+    EverEnrolledRegression,
+    ReceiptNullabilityInvalid,
+    ReceiptHeadMismatch,
+    AuthorityHeadRegression,
+    EpisodesHeadRegression,
+    CommandsHeadRegression,
+    AuditHeadRegression,
+}
+
+#[derive(Debug)]
+struct BootstrapVolumeHeadVectorRejection {
+    code: BootstrapVolumeHeadVectorRejectionCode,
+    detail: String,
+}
+
+fn volume_head_vector_rejection(
+    code: BootstrapVolumeHeadVectorRejectionCode,
+    detail: impl Into<String>,
+) -> BootstrapVolumeHeadVectorRejection {
+    BootstrapVolumeHeadVectorRejection {
+        code,
+        detail: detail.into(),
+    }
+}
+
+struct UnverifiedBootstrapVolumeHeadVectors<'a> {
+    heads: Vec<&'a AccumulatedBootstrapFrame>,
+    digests: Vec<String>,
+}
+
+struct VerifiedBootstrapVolumeHeadVectors {
+    volume_heads: VerifiedBoundedVector<
+        CanonicalBytesV2<VolumeEnrollmentHeadV1, CanonicalJsonV2, VolumeHeadAuthorityProjection>,
+        1,
+        16,
+    >,
+    volume_head_digests: VerifiedBoundedVector<Sha256, 1, 16>,
+}
+
+struct VolumeHeadJournalSnapshot {
+    journal_id: String,
+    file_identity: Value,
+    sequence: u64,
+    end_offset: u64,
+    head_digest: String,
+}
+
+const VOLUME_HEAD_REQUIRED_FIELDS: [&str; 26] = [
+    "schemaVersion",
+    "tag",
+    "campaignId",
+    "scenarioId",
+    "universe",
+    "pvcUid",
+    "volumeHandle",
+    "volumeGeneration",
+    "everEnrolled",
+    "authorityReceipt",
+    "authorityHead",
+    "episodesReceipt",
+    "episodesHead",
+    "commandsReceipt",
+    "commandsHead",
+    "auditReceipt",
+    "auditHead",
+    "immutableBundleRoot",
+    "ingressBodyRoot",
+    "handlerClosureRoot",
+    "episodeBoundaryRoot",
+    "provisioningRecordDigest",
+    "activeMarkerDigest",
+    "admissionHeadDigest",
+    "sequence",
+    "priorDigest",
+];
+
+fn bootstrap_volume_head_cardinality_rejection(
+    rejection: VerifiedBoundedVectorCardinalityRejection,
+    vector_name: &str,
+) -> BootstrapVolumeHeadVectorRejection {
+    let (code, relation) = match rejection {
+        VerifiedBoundedVectorCardinalityRejection::BelowMinimum => (
+            BootstrapVolumeHeadVectorRejectionCode::CardinalityBelowMinimum,
+            "below its minimum of one",
+        ),
+        VerifiedBoundedVectorCardinalityRejection::AboveMaximum => (
+            BootstrapVolumeHeadVectorRejectionCode::CardinalityAboveMaximum,
+            "above its maximum of sixteen",
+        ),
+    };
+    volume_head_vector_rejection(code, format!("{vector_name} cardinality is {relation}"))
+}
+
+fn exact_volume_head_payload(
+    frame: &AccumulatedBootstrapFrame,
+    index: usize,
+) -> Result<Value, BootstrapVolumeHeadVectorRejection> {
+    let value = match canonicalize_bootstrap_v2_for_parity(
+        &frame.payload_bytes,
+        BootstrapV2SourceFormatForParity::CanonicalJson,
+    ) {
+        BootstrapV2CanonicalizationResultForParity::Canonicalized {
+            canonical_bytes, ..
+        } if canonical_bytes == frame.payload_bytes => {
+            serde_json::from_slice::<Value>(&frame.payload_bytes).ok()
+        }
+        BootstrapV2CanonicalizationResultForParity::Canonicalized { .. }
+        | BootstrapV2CanonicalizationResultForParity::Rejected { .. } => None,
+    }
+    .filter(|value| value == &frame.payload)
+    .ok_or_else(|| {
+        volume_head_vector_rejection(
+            BootstrapVolumeHeadVectorRejectionCode::NonCanonicalPayload,
+            format!("volume head {index} is not its exact CanonicalJson payload"),
+        )
+    })?;
+    let object = value.as_object().ok_or_else(|| {
+        volume_head_vector_rejection(
+            BootstrapVolumeHeadVectorRejectionCode::SchemaViolation,
+            format!("volume head {index} is not an object"),
+        )
+    })?;
+    if let Some(field) = VOLUME_HEAD_REQUIRED_FIELDS
+        .iter()
+        .find(|field| !object.contains_key(**field))
+    {
+        return Err(volume_head_vector_rejection(
+            BootstrapVolumeHeadVectorRejectionCode::MissingRequiredField,
+            format!("volume head {index} omits required field {field}"),
+        ));
+    }
+    if let Some(field) = object
+        .keys()
+        .find(|field| !VOLUME_HEAD_REQUIRED_FIELDS.contains(&field.as_str()))
+    {
+        return Err(volume_head_vector_rejection(
+            BootstrapVolumeHeadVectorRejectionCode::UnknownProperty,
+            format!("volume head {index} contains unknown property {field}"),
+        ));
+    }
+    let schema: Value = serde_json::from_str(VOLUME_ENROLLMENT_HEAD_SCHEMA).map_err(|error| {
+        volume_head_vector_rejection(
+            BootstrapVolumeHeadVectorRejectionCode::SchemaViolation,
+            format!("volume-head schema cannot parse: {error}"),
+        )
+    })?;
+    let validator = jsonschema::draft7::new(&schema).map_err(|error| {
+        volume_head_vector_rejection(
+            BootstrapVolumeHeadVectorRejectionCode::SchemaViolation,
+            format!("volume-head schema cannot compile: {error}"),
+        )
+    })?;
+    let errors = validator
+        .iter_errors(&value)
+        .map(|error| format!("{} {error}", error.instance_path()))
+        .collect::<Vec<_>>();
+    if !errors.is_empty() {
+        return Err(volume_head_vector_rejection(
+            BootstrapVolumeHeadVectorRejectionCode::SchemaViolation,
+            format!(
+                "volume head {index} violates its closed schema: {}",
+                errors.join("; ")
+            ),
+        ));
+    }
+    Ok(value)
+}
+
+fn volume_head_decimal(
+    value: &Value,
+    field_name: &str,
+    code: BootstrapVolumeHeadVectorRejectionCode,
+    index: usize,
+) -> Result<u64, BootstrapVolumeHeadVectorRejection> {
+    value
+        .get(field_name)
+        .and_then(Value::as_str)
+        .and_then(|value| value.parse::<u64>().ok())
+        .ok_or_else(|| {
+            volume_head_vector_rejection(
+                code,
+                format!("volume head {index} has a {field_name} outside canonical u64"),
+            )
+        })
+}
+
+fn volume_head_nested_decimal(
+    value: &Value,
+    field_name: &str,
+    index: usize,
+) -> Result<u64, BootstrapVolumeHeadVectorRejection> {
+    value
+        .get(field_name)
+        .and_then(Value::as_str)
+        .and_then(|value| value.parse::<u64>().ok())
+        .ok_or_else(|| {
+            volume_head_vector_rejection(
+                BootstrapVolumeHeadVectorRejectionCode::ReceiptHeadMismatch,
+                format!("volume head {index} has an invalid {field_name}"),
+            )
+        })
+}
+
+fn volume_head_journal_snapshot(
+    value: &Value,
+    index: usize,
+    receipt_field: &str,
+    head_field: &str,
+    expected_journal_id: &str,
+) -> Result<VolumeHeadJournalSnapshot, BootstrapVolumeHeadVectorRejection> {
+    let ever_enrolled = value
+        .get("everEnrolled")
+        .and_then(Value::as_bool)
+        .expect("closed volume-head schema has everEnrolled");
+    let head = value
+        .get(head_field)
+        .and_then(Value::as_object)
+        .expect("closed volume-head schema has an object head");
+    let head_value = Value::Object(head.clone());
+    let journal_id = head
+        .get("journalId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let sequence = volume_head_nested_decimal(&head_value, "sequence", index)?;
+    let end_offset = volume_head_nested_decimal(&head_value, "endOffset", index)?;
+    let head_digest = head
+        .get("headDigest")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if journal_id != expected_journal_id {
+        return Err(volume_head_vector_rejection(
+            BootstrapVolumeHeadVectorRejectionCode::ReceiptHeadMismatch,
+            format!("volume head {index} {head_field} names {journal_id}"),
+        ));
+    }
+    let receipt = value
+        .get(receipt_field)
+        .expect("closed volume-head schema has receipt field");
+    if receipt.is_null() {
+        if index != 0
+            || ever_enrolled
+            || sequence != 0
+            || end_offset != 0
+            || head_digest != ZERO_SHA256
+        {
+            return Err(volume_head_vector_rejection(
+                BootstrapVolumeHeadVectorRejectionCode::ReceiptNullabilityInvalid,
+                format!(
+                    "volume head {index} {receipt_field} is null outside the first false zero head"
+                ),
+            ));
+        }
+    } else {
+        let receipt = receipt
+            .as_object()
+            .expect("closed volume-head schema has an object receipt");
+        let receipt_value = Value::Object(receipt.clone());
+        let receipt_sequence = volume_head_nested_decimal(&receipt_value, "sequence", index)?;
+        let start_offset = volume_head_nested_decimal(&receipt_value, "startOffset", index)?;
+        let receipt_end = volume_head_nested_decimal(&receipt_value, "endOffset", index)?;
+        let framed_length = volume_head_nested_decimal(&receipt_value, "framedLength", index)?;
+        let receipt_matches_head = receipt.get("journalId").and_then(Value::as_str)
+            == Some(expected_journal_id)
+            && receipt.get("fileIdentity") == head.get("fileIdentity")
+            && receipt_sequence == sequence
+            && receipt_end == end_offset
+            && receipt.get("headDigest") == head.get("headDigest")
+            && start_offset.checked_add(framed_length) == Some(receipt_end);
+        if !receipt_matches_head || sequence == 0 {
+            return Err(volume_head_vector_rejection(
+                BootstrapVolumeHeadVectorRejectionCode::ReceiptHeadMismatch,
+                format!("volume head {index} {receipt_field} does not project {head_field}"),
+            ));
+        }
+    }
+    Ok(VolumeHeadJournalSnapshot {
+        journal_id: journal_id.to_owned(),
+        file_identity: head.get("fileIdentity").cloned().unwrap_or(Value::Null),
+        sequence,
+        end_offset,
+        head_digest: head_digest.to_owned(),
+    })
+}
+
+fn verify_volume_head_journal_progression(
+    previous: &VolumeHeadJournalSnapshot,
+    current: &VolumeHeadJournalSnapshot,
+    code: BootstrapVolumeHeadVectorRejectionCode,
+    index: usize,
+    label: &str,
+) -> Result<(), BootstrapVolumeHeadVectorRejection> {
+    let same_position = current.sequence == previous.sequence
+        && current.end_offset == previous.end_offset
+        && current.head_digest == previous.head_digest;
+    let advanced = current.sequence > previous.sequence
+        && current.end_offset > previous.end_offset
+        && current.head_digest != previous.head_digest;
+    if current.journal_id != previous.journal_id
+        || current.file_identity != previous.file_identity
+        || (!same_position && !advanced)
+    {
+        return Err(volume_head_vector_rejection(
+            code,
+            format!("volume head {index} regresses or changes the {label} journal identity"),
+        ));
+    }
+    Ok(())
+}
+
+fn verify_volume_head_constant(
+    first: &Value,
+    current: &Value,
+    field_name: &str,
+    code: BootstrapVolumeHeadVectorRejectionCode,
+    index: usize,
+) -> Result<(), BootstrapVolumeHeadVectorRejection> {
+    if first.get(field_name) != current.get(field_name) {
+        return Err(volume_head_vector_rejection(
+            code,
+            format!("volume head {index} changes invariant field {field_name}"),
+        ));
+    }
+    Ok(())
+}
+
+fn selected_bootstrap_volume_head_vectors(
+    accumulated: &AccumulatedBootstrapEpochFrames,
+) -> UnverifiedBootstrapVolumeHeadVectors<'_> {
+    let heads = accumulated
+        .prior_frames
+        .iter()
+        .filter(|frame| frame.frame_kind == "VolumeEnrollmentHead")
+        .collect::<Vec<_>>();
+    let digests = heads
+        .iter()
+        .map(|frame| frame.payload_sha256.clone())
+        .collect();
+    UnverifiedBootstrapVolumeHeadVectors { heads, digests }
+}
+
+fn verify_bootstrap_volume_head_vectors(
+    selected: UnverifiedBootstrapVolumeHeadVectors<'_>,
+    hello_coverage: &VerifiedPreLockSessionHello,
+) -> Result<VerifiedBootstrapVolumeHeadVectors, BootstrapVolumeHeadVectorRejection> {
+    let _authenticity_capability = hello_coverage;
+    let checked_heads =
+        VerifiedBoundedVector::<_, 1, 16>::try_new(selected.heads).map_err(|error| {
+            bootstrap_volume_head_cardinality_rejection(error, "volume-head vector")
+        })?;
+    let checked_digests =
+        VerifiedBoundedVector::<_, 1, 16>::try_new(selected.digests).map_err(|error| {
+            bootstrap_volume_head_cardinality_rejection(error, "volume-head digest vector")
+        })?;
+    if checked_heads.as_slice().len() != checked_digests.as_slice().len() {
+        return Err(volume_head_vector_rejection(
+            BootstrapVolumeHeadVectorRejectionCode::VectorLengthMismatch,
+            format!(
+                "volume-head byte vector has {} elements but its digest vector has {}",
+                checked_heads.as_slice().len(),
+                checked_digests.as_slice().len()
+            ),
+        ));
+    }
+
+    let mut payloads = Vec::with_capacity(checked_heads.as_slice().len());
+    let mut exact_digests = Vec::with_capacity(checked_heads.as_slice().len());
+    for (index, (frame, claimed_digest)) in checked_heads
+        .as_slice()
+        .iter()
+        .zip(checked_digests.as_slice())
+        .enumerate()
+    {
+        if frame.frame_kind != "VolumeEnrollmentHead" {
+            return Err(volume_head_vector_rejection(
+                BootstrapVolumeHeadVectorRejectionCode::FrameKindMismatch,
+                format!("volume head {index} has frame kind {}", frame.frame_kind),
+            ));
+        }
+        if frame.registration_id != "schema.volume-enrollment-head-v1"
+            || frame.schema_id != "chaos.aimock-volume-enrollment-head/v1"
+        {
+            return Err(volume_head_vector_rejection(
+                BootstrapVolumeHeadVectorRejectionCode::SchemaRouteMismatch,
+                format!("volume head {index} does not use its single direct-payload catalog route"),
+            ));
+        }
+        if frame.encoding != "CanonicalJson" {
+            return Err(volume_head_vector_rejection(
+                BootstrapVolumeHeadVectorRejectionCode::EncodingMismatch,
+                format!("volume head {index} is not encoded as CanonicalJson"),
+            ));
+        }
+        let exact_digest = digest(&frame.payload_bytes);
+        if frame.payload_sha256 != exact_digest || claimed_digest != &exact_digest {
+            return Err(volume_head_vector_rejection(
+                BootstrapVolumeHeadVectorRejectionCode::ElementDigestMismatch,
+                format!("volume head {index} digest claims do not hash its exact payload bytes"),
+            ));
+        }
+        payloads.push(exact_volume_head_payload(frame, index)?);
+        exact_digests.push(exact_digest);
+    }
+
+    let invariant_fields = [
+        (
+            "campaignId",
+            BootstrapVolumeHeadVectorRejectionCode::CampaignIdMismatch,
+        ),
+        (
+            "scenarioId",
+            BootstrapVolumeHeadVectorRejectionCode::ScenarioIdMismatch,
+        ),
+        (
+            "universe",
+            BootstrapVolumeHeadVectorRejectionCode::UniverseMismatch,
+        ),
+        (
+            "pvcUid",
+            BootstrapVolumeHeadVectorRejectionCode::PvcUidMismatch,
+        ),
+        (
+            "volumeHandle",
+            BootstrapVolumeHeadVectorRejectionCode::VolumeHandleMismatch,
+        ),
+        (
+            "provisioningRecordDigest",
+            BootstrapVolumeHeadVectorRejectionCode::ProvisioningRecordDigestMismatch,
+        ),
+        (
+            "activeMarkerDigest",
+            BootstrapVolumeHeadVectorRejectionCode::ActiveMarkerDigestMismatch,
+        ),
+    ];
+    let first = payloads
+        .first()
+        .expect("bounded volume-head vector is nonempty");
+    let journal_axes = [
+        (
+            "authorityReceipt",
+            "authorityHead",
+            AUTHORITY_JOURNAL_ID,
+            BootstrapVolumeHeadVectorRejectionCode::AuthorityHeadRegression,
+            "authority",
+        ),
+        (
+            "episodesReceipt",
+            "episodesHead",
+            EPISODE_JOURNAL_ID,
+            BootstrapVolumeHeadVectorRejectionCode::EpisodesHeadRegression,
+            "episodes",
+        ),
+        (
+            "commandsReceipt",
+            "commandsHead",
+            COMMAND_JOURNAL_ID,
+            BootstrapVolumeHeadVectorRejectionCode::CommandsHeadRegression,
+            "commands",
+        ),
+        (
+            "auditReceipt",
+            "auditHead",
+            AUDIT_JOURNAL_ID,
+            BootstrapVolumeHeadVectorRejectionCode::AuditHeadRegression,
+            "audit",
+        ),
+    ];
+    let mut prior_sequence = None;
+    let mut prior_generation = None;
+    let mut prior_ever_enrolled = false;
+    let mut prior_journals: Option<Vec<VolumeHeadJournalSnapshot>> = None;
+    for (index, payload) in payloads.iter().enumerate() {
+        for &(field_name, code) in &invariant_fields {
+            verify_volume_head_constant(first, payload, field_name, code, index)?;
+        }
+        let sequence = volume_head_decimal(
+            payload,
+            "sequence",
+            BootstrapVolumeHeadVectorRejectionCode::SequenceInvalid,
+            index,
+        )?;
+        let generation = volume_head_decimal(
+            payload,
+            "volumeGeneration",
+            BootstrapVolumeHeadVectorRejectionCode::VolumeGenerationInvalid,
+            index,
+        )?;
+        let ever_enrolled = payload
+            .get("everEnrolled")
+            .and_then(Value::as_bool)
+            .expect("closed volume-head schema has everEnrolled");
+        if index == 0
+            && sequence == 1
+            && payload.get("priorDigest").and_then(Value::as_str) != Some(ZERO_SHA256)
+        {
+            return Err(volume_head_vector_rejection(
+                BootstrapVolumeHeadVectorRejectionCode::PriorDigestMismatch,
+                "genesis volume head does not use the zero prior digest",
+            ));
+        }
+        if let Some(previous_sequence) = prior_sequence {
+            if sequence <= previous_sequence {
+                return Err(volume_head_vector_rejection(
+                    BootstrapVolumeHeadVectorRejectionCode::Reordered,
+                    format!("volume head {index} does not follow increasing sequence order"),
+                ));
+            }
+            let previous_digest = &exact_digests[index - 1];
+            let prior_digest = payload
+                .get("priorDigest")
+                .and_then(Value::as_str)
+                .expect("closed volume-head schema has priorDigest");
+            let points_to_other_retained_head =
+                exact_digests
+                    .iter()
+                    .enumerate()
+                    .any(|(candidate_index, digest)| {
+                        candidate_index != index - 1 && digest == prior_digest
+                    });
+            let expected_sequence = previous_sequence.checked_add(1).ok_or_else(|| {
+                volume_head_vector_rejection(
+                    BootstrapVolumeHeadVectorRejectionCode::SequenceInvalid,
+                    format!("volume head {index} follows an overflowing sequence"),
+                )
+            })?;
+            if sequence != expected_sequence {
+                let (code, detail) = if points_to_other_retained_head {
+                    (
+                        BootstrapVolumeHeadVectorRejectionCode::Reordered,
+                        "points to another retained head outside its vector position",
+                    )
+                } else if prior_digest == previous_digest {
+                    (
+                        BootstrapVolumeHeadVectorRejectionCode::SequenceGap,
+                        "skips a sequence while pointing to the adjacent predecessor",
+                    )
+                } else {
+                    (
+                        BootstrapVolumeHeadVectorRejectionCode::MissingPredecessor,
+                        "skips a sequence and names a predecessor absent from the retained vector",
+                    )
+                };
+                return Err(volume_head_vector_rejection(
+                    code,
+                    format!("volume head {index} {detail}"),
+                ));
+            }
+            // The head has no own envelope digest, so this chain hashes the predecessor's direct
+            // CanonicalJson payload bytes. Reconstructing the later lifecycle SingleSignerEnvelope
+            // here would change the authenticated bootstrap object.
+            if prior_digest != previous_digest {
+                return Err(volume_head_vector_rejection(
+                    BootstrapVolumeHeadVectorRejectionCode::PriorDigestMismatch,
+                    format!("volume head {index} does not hash its adjacent predecessor payload"),
+                ));
+            }
+        }
+        if prior_generation.is_some_and(|previous| generation < previous) {
+            return Err(volume_head_vector_rejection(
+                BootstrapVolumeHeadVectorRejectionCode::VolumeGenerationRegression,
+                format!("volume head {index} regresses volumeGeneration"),
+            ));
+        }
+        if prior_ever_enrolled && !ever_enrolled {
+            return Err(volume_head_vector_rejection(
+                BootstrapVolumeHeadVectorRejectionCode::EverEnrolledRegression,
+                format!("volume head {index} regresses everEnrolled from true to false"),
+            ));
+        }
+        let journals = journal_axes
+            .iter()
+            .map(|(receipt, head, journal_id, _, _)| {
+                volume_head_journal_snapshot(payload, index, receipt, head, journal_id)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(previous) = &prior_journals {
+            for ((_, _, _, code, label), (previous, current)) in journal_axes
+                .iter()
+                .zip(previous.iter().zip(journals.iter()))
+            {
+                verify_volume_head_journal_progression(previous, current, *code, index, label)?;
+            }
+        }
+        prior_sequence = Some(sequence);
+        prior_generation = Some(generation);
+        prior_ever_enrolled = ever_enrolled;
+        prior_journals = Some(journals);
+    }
+
+    let mut heads = Vec::with_capacity(payloads.len());
+    let mut digests = Vec::with_capacity(payloads.len());
+    for (frame, payload) in checked_heads.as_slice().iter().zip(payloads) {
+        let volume_generation = volume_head_decimal(
+            &payload,
+            "volumeGeneration",
+            BootstrapVolumeHeadVectorRejectionCode::VolumeGenerationInvalid,
+            heads.len(),
+        )?;
+        heads.push(CanonicalBytesV2 {
+            bytes: frame.payload_bytes.clone(),
+            verified_projection: VolumeHeadAuthorityProjection {
+                pvc_uid: payload
+                    .get("pvcUid")
+                    .and_then(Value::as_str)
+                    .expect("closed volume-head schema has pvcUid")
+                    .to_owned(),
+                volume_handle: payload
+                    .get("volumeHandle")
+                    .and_then(Value::as_str)
+                    .expect("closed volume-head schema has volumeHandle")
+                    .to_owned(),
+                volume_generation,
+            },
+            binding: PhantomData,
+        });
+        digests.push(Sha256(Sha256Hasher::digest(&frame.payload_bytes).into()));
+    }
+    Ok(VerifiedBootstrapVolumeHeadVectors {
+        volume_heads: VerifiedBoundedVector::try_new(heads)
+            .expect("verified volume-head cardinality remains 1..16"),
+        volume_head_digests: VerifiedBoundedVector::try_new(digests)
+            .expect("verified volume-head digest cardinality remains 1..16"),
+    })
+}
+
+fn verify_bootstrap_volume_heads(
+    accumulated: &AccumulatedBootstrapEpochFrames,
+    hello_coverage: &VerifiedPreLockSessionHello,
+) -> Result<VerifiedBootstrapVolumeHeadVectors, BootstrapVolumeHeadVectorRejection> {
+    // The hello capability authenticates the exact vector bytes under distinct runner and
+    // host-witness signatures. The checks below establish semantic coherence only; a valid chain
+    // without that capability would not establish authority.
+    verify_bootstrap_volume_head_vectors(
+        selected_bootstrap_volume_head_vectors(accumulated),
+        hello_coverage,
+    )
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BootstrapVolumeHeadVectorVerdict {
+    Accepted,
+    Rejected(BootstrapVolumeHeadVectorRejectionCode),
+}
+
+#[cfg(test)]
+fn bootstrap_volume_head_vector_verdict(
+    selected: UnverifiedBootstrapVolumeHeadVectors<'_>,
+    hello_coverage: &VerifiedPreLockSessionHello,
+) -> BootstrapVolumeHeadVectorVerdict {
+    match verify_bootstrap_volume_head_vectors(selected, hello_coverage) {
+        Ok(_) => BootstrapVolumeHeadVectorVerdict::Accepted,
+        Err(error) => BootstrapVolumeHeadVectorVerdict::Rejected(error.code),
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum BootstrapEadVectorRejectionCode {
@@ -13860,7 +14528,12 @@ mod projected_authority_anchors {
         volume_handle: String,
         volume_generation: u64,
         volume_enrollment_head_digest: String,
-        signed_volume_head_envelope_bytes: Vec<u8>,
+        // This value is deliberately retained even though no production consumer reads it yet: the
+        // later acknowledged lifecycle must verify its envelope against these exact payload bytes.
+        /// Exact direct unsigned CanonicalJson payload bytes for the current volume head.
+        /// Bootstrap requires no per-head signature; VolumeEnrollmentHeadAcknowledged signs later,
+        /// and its SingleSignerEnvelope must never be reconstructed here.
+        current_volume_head_payload_bytes: Vec<u8>,
         connection_challenge: [u8; 32],
         trusted_keys: Vec<TrustedBootstrapKey>,
     }
@@ -13953,7 +14626,7 @@ mod projected_authority_anchors {
             volume_handle,
             volume_generation,
             volume_enrollment_head_digest: current_volume_head_digest.into_hex(),
-            signed_volume_head_envelope_bytes: current_volume_head.bytes,
+            current_volume_head_payload_bytes: current_volume_head.bytes,
             connection_challenge: accepted.connection_challenge,
             trusted_keys,
         }
@@ -14008,8 +14681,8 @@ mod projected_authority_anchors {
             &self.volume_enrollment_head_digest
         }
 
-        pub(super) fn signed_volume_head_envelope_bytes(&self) -> &[u8] {
-            &self.signed_volume_head_envelope_bytes
+        pub(super) fn current_volume_head_payload_bytes(&self) -> &[u8] {
+            &self.current_volume_head_payload_bytes
         }
 
         pub(super) fn connection_challenge(&self) -> [u8; 32] {
@@ -14044,7 +14717,7 @@ fn verified_authority_anchors_private_fields_compile_probe() -> VerifiedAuthorit
         volume_handle: String::new(),
         volume_generation: 0,
         volume_enrollment_head_digest: String::new(),
-        signed_volume_head_envelope_bytes: Vec::new(),
+        current_volume_head_payload_bytes: Vec::new(),
         connection_challenge: [0; 32],
         trusted_keys: Vec::new(),
     }
@@ -20299,7 +20972,7 @@ mod tests {
         volume_handle: String,
         volume_generation: u64,
         volume_enrollment_head_digest: String,
-        signed_volume_head_envelope_bytes: Vec<u8>,
+        current_volume_head_payload_bytes: Vec<u8>,
         connection_challenge: [u8; 32],
         trusted_keys: Vec<TrustedBootstrapKey>,
     }
@@ -20464,7 +21137,7 @@ mod tests {
             volume_handle,
             volume_generation,
             volume_enrollment_head_digest,
-            signed_volume_head_envelope_bytes,
+            current_volume_head_payload_bytes,
             connection_challenge,
             trusted_keys,
         } = sources;
@@ -20521,7 +21194,7 @@ mod tests {
         }
         let status_carriers = test_verified_vector(status_values);
         let volume_heads = test_verified_vector(vec![test_canonical_bytes(
-            signed_volume_head_envelope_bytes,
+            current_volume_head_payload_bytes,
             VolumeHeadAuthorityProjection {
                 pvc_uid,
                 volume_handle,
@@ -20592,7 +21265,7 @@ mod tests {
             volume_handle: "volume".to_owned(),
             volume_generation: 1,
             volume_enrollment_head_digest: "3".repeat(64),
-            signed_volume_head_envelope_bytes: Vec::new(),
+            current_volume_head_payload_bytes: Vec::new(),
             connection_challenge: [0_u8; 32],
             trusted_keys: keys,
         }
@@ -20647,7 +21320,7 @@ mod tests {
         ("volume_handle", "epoch.volume_heads"),
         ("volume_generation", "epoch.volume_heads"),
         ("volume_enrollment_head_digest", "epoch.volume_head_digests"),
-        ("signed_volume_head_envelope_bytes", "epoch.volume_heads"),
+        ("current_volume_head_payload_bytes", "epoch.volume_heads"),
         ("connection_challenge", "epoch.accepted"),
         ("trusted_keys", "epoch.status_carriers"),
     ];
@@ -20842,7 +21515,7 @@ mod tests {
                 ("volume_handle", "epoch.volume_heads"),
                 ("volume_generation", "epoch.volume_heads"),
                 ("volume_enrollment_head_digest", "epoch.volume_head_digests",),
-                ("signed_volume_head_envelope_bytes", "epoch.volume_heads",),
+                ("current_volume_head_payload_bytes", "epoch.volume_heads",),
                 ("connection_challenge", "epoch.accepted"),
                 ("trusted_keys", "epoch.status_carriers"),
             ]
@@ -20905,7 +21578,7 @@ mod tests {
         sources.volume_handle = "handle-from-volume-head".to_owned();
         sources.volume_generation = 91;
         sources.volume_enrollment_head_digest = "6".repeat(64);
-        sources.signed_volume_head_envelope_bytes = b"current signed volume head".to_vec();
+        sources.current_volume_head_payload_bytes = b"current direct volume head payload".to_vec();
         sources.connection_challenge = [0x7a; 32];
 
         let roots = test_roots_from_sources(sources);
@@ -20934,8 +21607,8 @@ mod tests {
         assert_eq!(roots.volume_generation(), 91);
         assert_eq!(roots.volume_enrollment_head_digest(), "6".repeat(64));
         assert_eq!(
-            roots.signed_volume_head_envelope_bytes(),
-            b"current signed volume head"
+            roots.current_volume_head_payload_bytes(),
+            b"current direct volume head payload"
         );
         assert_eq!(roots.connection_challenge(), [0x7a; 32]);
         assert_eq!(roots.trusted_keys().len(), 2);
@@ -21372,7 +22045,7 @@ mod tests {
             volume_handle: "volume".to_owned(),
             volume_generation: 1,
             volume_enrollment_head_digest: initial_volume.clone(),
-            signed_volume_head_envelope_bytes: Vec::new(),
+            current_volume_head_payload_bytes: Vec::new(),
             connection_challenge: [0_u8; 32],
             trusted_keys: vec![host.clone(), runner.clone()],
         });
@@ -35401,6 +36074,864 @@ mod authority {
         }
     }
 
+    struct VolumeHeadVectorTestFixture {
+        frames: Vec<AccumulatedBootstrapFrame>,
+        digests: Vec<String>,
+        hello_coverage: VerifiedPreLockSessionHello,
+    }
+
+    impl VolumeHeadVectorTestFixture {
+        fn selected(&self) -> UnverifiedBootstrapVolumeHeadVectors<'_> {
+            UnverifiedBootstrapVolumeHeadVectors {
+                heads: self.frames.iter().collect(),
+                digests: self.digests.clone(),
+            }
+        }
+
+        fn verdict(&self) -> BootstrapVolumeHeadVectorVerdict {
+            bootstrap_volume_head_vector_verdict(self.selected(), &self.hello_coverage)
+        }
+
+        fn sync_payloads(&mut self) {
+            for (frame, digest_element) in self.frames.iter_mut().zip(&mut self.digests) {
+                frame.payload_bytes = canonical(&frame.payload);
+                frame.payload_sha256 = digest(&frame.payload_bytes);
+                *digest_element = frame.payload_sha256.clone();
+            }
+        }
+
+        fn rechain(&mut self) {
+            for index in 0..self.frames.len() {
+                let prior_digest = if index == 0 {
+                    ZERO_SHA256.to_owned()
+                } else {
+                    digest(&canonical(&self.frames[index - 1].payload))
+                };
+                self.frames[index].payload["priorDigest"] = prior_digest.into();
+            }
+            self.sync_payloads();
+        }
+    }
+
+    fn volume_head_test_journal(
+        value: &mut Value,
+        receipt_field: &str,
+        head_field: &str,
+        journal_id: &str,
+        sequence: u64,
+    ) {
+        let mut receipt = sample_definition(
+            V3Schema::VolumeEnrollmentHead,
+            "StoreAppendReceipt",
+            &format!("volume-receipt-{journal_id}-{sequence}"),
+        );
+        let mut head = sample_definition(
+            V3Schema::VolumeEnrollmentHead,
+            "JournalHeadBinding",
+            &format!("volume-head-{journal_id}-{sequence}"),
+        );
+        let start_offset = (sequence - 1) * 100;
+        let end_offset = sequence * 100;
+        let head_digest = digest(format!("{journal_id}-head-{sequence}").as_bytes());
+        let file_identity = json!({"device":"7","inode":"11"});
+        receipt["journalId"] = journal_id.into();
+        receipt["fileIdentity"] = file_identity.clone();
+        receipt["sequence"] = sequence.to_string().into();
+        receipt["startOffset"] = start_offset.to_string().into();
+        receipt["endOffset"] = end_offset.to_string().into();
+        receipt["framedLength"] = "100".into();
+        receipt["previousHeadDigest"] =
+            digest(format!("{journal_id}-prior-{sequence}").as_bytes()).into();
+        receipt["payloadSha256"] =
+            digest(format!("{journal_id}-payload-{sequence}").as_bytes()).into();
+        receipt["frameDigest"] = digest(format!("{journal_id}-frame-{sequence}").as_bytes()).into();
+        receipt["headDigest"] = head_digest.clone().into();
+        head["journalId"] = journal_id.into();
+        head["fileIdentity"] = file_identity;
+        head["sequence"] = sequence.to_string().into();
+        head["endOffset"] = end_offset.to_string().into();
+        head["headDigest"] = head_digest.into();
+        value[receipt_field] = receipt;
+        value[head_field] = head;
+    }
+
+    fn volume_head_test_zero_journal(
+        value: &mut Value,
+        receipt_field: &str,
+        head_field: &str,
+        journal_id: &str,
+    ) {
+        value[receipt_field] = Value::Null;
+        value[head_field]["journalId"] = journal_id.into();
+        value[head_field]["fileIdentity"] = json!({"device":"7","inode":"11"});
+        value[head_field]["sequence"] = "0".into();
+        value[head_field]["endOffset"] = "0".into();
+        value[head_field]["headDigest"] = ZERO_SHA256.into();
+    }
+
+    fn volume_head_vector_test_fixture() -> VolumeHeadVectorTestFixture {
+        let journal_axes = [
+            ("authorityReceipt", "authorityHead", AUTHORITY_JOURNAL_ID),
+            ("episodesReceipt", "episodesHead", EPISODE_JOURNAL_ID),
+            ("commandsReceipt", "commandsHead", COMMAND_JOURNAL_ID),
+            ("auditReceipt", "auditHead", AUDIT_JOURNAL_ID),
+        ];
+        let mut payloads = Vec::new();
+        for index in 0..3 {
+            let mut payload = sample_artifact(
+                V3Schema::VolumeEnrollmentHead,
+                &format!("bootstrap-volume-head-{index}"),
+            );
+            payload["campaignId"] = "campaign".into();
+            payload["scenarioId"] = "scenario".into();
+            payload["universe"] = 7_u64.into();
+            payload["pvcUid"] = "pvc".into();
+            payload["volumeHandle"] = "volume".into();
+            payload["volumeGeneration"] = (index + 1).to_string().into();
+            payload["everEnrolled"] = (index != 0).into();
+            payload["provisioningRecordDigest"] = "11".repeat(32).into();
+            payload["activeMarkerDigest"] = "22".repeat(32).into();
+            payload["admissionHeadDigest"] = format!("{:02x}", 0x30 + index).repeat(32).into();
+            payload["immutableBundleRoot"] = format!("{:02x}", 0x40 + index).repeat(32).into();
+            payload["ingressBodyRoot"] = format!("{:02x}", 0x50 + index).repeat(32).into();
+            payload["handlerClosureRoot"] = format!("{:02x}", 0x60 + index).repeat(32).into();
+            payload["episodeBoundaryRoot"] = format!("{:02x}", 0x70 + index).repeat(32).into();
+            payload["sequence"] = (index + 1).to_string().into();
+            payload["priorDigest"] = ZERO_SHA256.into();
+            for (receipt, head, journal_id) in journal_axes {
+                if index == 0 {
+                    volume_head_test_zero_journal(&mut payload, receipt, head, journal_id);
+                } else {
+                    volume_head_test_journal(
+                        &mut payload,
+                        receipt,
+                        head,
+                        journal_id,
+                        (index + 1) as u64,
+                    );
+                }
+            }
+            payloads.push(payload);
+        }
+        let frames = payloads
+            .into_iter()
+            .map(|payload| {
+                let payload_bytes = canonical(&payload);
+                let payload_sha256 = digest(&payload_bytes);
+                AccumulatedBootstrapFrame {
+                    frame_kind: "VolumeEnrollmentHead".to_owned(),
+                    registration_id: "schema.volume-enrollment-head-v1".to_owned(),
+                    schema_id: "chaos.aimock-volume-enrollment-head/v1".to_owned(),
+                    encoding: "CanonicalJson".to_owned(),
+                    frame_bytes: Vec::new(),
+                    payload_bytes,
+                    payload_sha256,
+                    payload,
+                }
+            })
+            .collect::<Vec<_>>();
+        let digests = frames
+            .iter()
+            .map(|frame| frame.payload_sha256.clone())
+            .collect();
+        let hello_coverage = VerifiedPreLockSessionHello {
+            hello: test_canonical_bytes(Vec::new(), ()),
+            volume_head_count: 3,
+            volume_head_vector_sha256: Sha256([0; 32]),
+            current_volume_head_sha256: Sha256([0; 32]),
+        };
+        let mut fixture = VolumeHeadVectorTestFixture {
+            frames,
+            digests,
+            hello_coverage,
+        };
+        fixture.rechain();
+        fixture
+    }
+
+    fn assert_volume_head_vector_rejected(
+        fixture: &VolumeHeadVectorTestFixture,
+        expected: BootstrapVolumeHeadVectorRejectionCode,
+    ) {
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapVolumeHeadVectorVerdict::Rejected(expected)
+        );
+    }
+
+    #[test]
+    fn volume_head_vector_accepts_all_three_exact_direct_payloads() {
+        let fixture = volume_head_vector_test_fixture();
+        let verified =
+            verify_bootstrap_volume_head_vectors(fixture.selected(), &fixture.hello_coverage)
+                .expect("authentic coherent volume-head vector");
+        assert_eq!(verified.volume_heads.as_slice().len(), 3);
+        assert_eq!(verified.volume_head_digests.as_slice().len(), 3);
+        for (index, head) in verified.volume_heads.as_slice().iter().enumerate() {
+            assert_eq!(head.bytes, fixture.frames[index].payload_bytes);
+            assert_eq!(
+                verified.volume_head_digests.as_slice()[index].0,
+                <[u8; 32]>::from(Sha256Hasher::digest(&head.bytes))
+            );
+        }
+    }
+
+    #[test]
+    fn volume_head_vector_accepts_retained_window_starting_after_genesis() {
+        let fixture = volume_head_vector_test_fixture();
+        let selected = UnverifiedBootstrapVolumeHeadVectors {
+            heads: fixture.frames[1..].iter().collect(),
+            digests: fixture.digests[1..].to_vec(),
+        };
+        assert_eq!(
+            bootstrap_volume_head_vector_verdict(selected, &fixture.hello_coverage),
+            BootstrapVolumeHeadVectorVerdict::Accepted
+        );
+    }
+
+    #[test]
+    fn volume_head_vector_allows_advancing_snapshot_digests() {
+        let fixture = volume_head_vector_test_fixture();
+        assert_ne!(
+            fixture.frames[0].payload["admissionHeadDigest"],
+            fixture.frames[1].payload["admissionHeadDigest"]
+        );
+        assert_ne!(
+            fixture.frames[0].payload["immutableBundleRoot"],
+            fixture.frames[1].payload["immutableBundleRoot"]
+        );
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapVolumeHeadVectorVerdict::Accepted
+        );
+    }
+
+    #[test]
+    fn volume_head_cardinality_below_one_isolated_among_2() {
+        let fixture = volume_head_vector_test_fixture();
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapVolumeHeadVectorVerdict::Accepted
+        );
+        assert_eq!(
+            bootstrap_volume_head_vector_verdict(
+                UnverifiedBootstrapVolumeHeadVectors {
+                    heads: Vec::new(),
+                    digests: Vec::new(),
+                },
+                &fixture.hello_coverage,
+            ),
+            BootstrapVolumeHeadVectorVerdict::Rejected(
+                BootstrapVolumeHeadVectorRejectionCode::CardinalityBelowMinimum
+            )
+        );
+    }
+
+    #[test]
+    fn volume_head_cardinality_above_sixteen_isolated_among_2() {
+        let fixture = volume_head_vector_test_fixture();
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapVolumeHeadVectorVerdict::Accepted
+        );
+        assert_eq!(
+            bootstrap_volume_head_vector_verdict(
+                UnverifiedBootstrapVolumeHeadVectors {
+                    heads: vec![&fixture.frames[0]; 17],
+                    digests: vec![fixture.digests[0].clone(); 17],
+                },
+                &fixture.hello_coverage,
+            ),
+            BootstrapVolumeHeadVectorVerdict::Rejected(
+                BootstrapVolumeHeadVectorRejectionCode::CardinalityAboveMaximum
+            )
+        );
+    }
+
+    #[test]
+    fn volume_head_vector_length_mismatch_isolated_as_single_length_arm() {
+        let fixture = volume_head_vector_test_fixture();
+        let selected = UnverifiedBootstrapVolumeHeadVectors {
+            heads: fixture.frames.iter().collect(),
+            digests: fixture.digests[..2].to_vec(),
+        };
+        assert_eq!(
+            bootstrap_volume_head_vector_verdict(selected, &fixture.hello_coverage),
+            BootstrapVolumeHeadVectorVerdict::Rejected(
+                BootstrapVolumeHeadVectorRejectionCode::VectorLengthMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn volume_head_wrong_kind_isolated_among_5_frame_bindings() {
+        let mut fixture = volume_head_vector_test_fixture();
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapVolumeHeadVectorVerdict::Accepted
+        );
+        fixture.frames[1].frame_kind = "RuntimeObservation".to_owned();
+        assert_volume_head_vector_rejected(
+            &fixture,
+            BootstrapVolumeHeadVectorRejectionCode::FrameKindMismatch,
+        );
+    }
+
+    #[test]
+    fn volume_head_wrong_single_route_isolated_among_5_frame_bindings() {
+        let mut fixture = volume_head_vector_test_fixture();
+        fixture.frames[1].registration_id = "manifest-member.active-campaign-marker".to_owned();
+        assert_volume_head_vector_rejected(
+            &fixture,
+            BootstrapVolumeHeadVectorRejectionCode::SchemaRouteMismatch,
+        );
+    }
+
+    #[test]
+    fn volume_head_wrong_encoding_isolated_among_5_frame_bindings() {
+        let mut fixture = volume_head_vector_test_fixture();
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapVolumeHeadVectorVerdict::Accepted
+        );
+        fixture.frames[1].encoding = "CanonicalYaml".to_owned();
+        assert_volume_head_vector_rejected(
+            &fixture,
+            BootstrapVolumeHeadVectorRejectionCode::EncodingMismatch,
+        );
+    }
+
+    #[test]
+    fn volume_head_noncanonical_payload_isolated_among_5_frame_bindings() {
+        let mut fixture = volume_head_vector_test_fixture();
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapVolumeHeadVectorVerdict::Accepted
+        );
+        fixture.frames[1].payload_bytes.push(b' ');
+        fixture.frames[1].payload_sha256 = digest(&fixture.frames[1].payload_bytes);
+        fixture.digests[1] = fixture.frames[1].payload_sha256.clone();
+        assert_volume_head_vector_rejected(
+            &fixture,
+            BootstrapVolumeHeadVectorRejectionCode::NonCanonicalPayload,
+        );
+    }
+
+    #[test]
+    fn volume_head_digest_mismatch_isolated_among_5_frame_bindings() {
+        let mut fixture = volume_head_vector_test_fixture();
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapVolumeHeadVectorVerdict::Accepted
+        );
+        fixture.digests[1] = ZERO_SHA256.to_owned();
+        assert_volume_head_vector_rejected(
+            &fixture,
+            BootstrapVolumeHeadVectorRejectionCode::ElementDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn volume_head_missing_required_field_isolated_among_3_schema_arms() {
+        let mut fixture = volume_head_vector_test_fixture();
+        fixture.frames[1]
+            .payload
+            .as_object_mut()
+            .expect("volume object")
+            .remove("campaignId");
+        fixture.rechain();
+        assert_volume_head_vector_rejected(
+            &fixture,
+            BootstrapVolumeHeadVectorRejectionCode::MissingRequiredField,
+        );
+    }
+
+    #[test]
+    fn volume_head_unknown_property_isolated_among_3_schema_arms() {
+        let mut fixture = volume_head_vector_test_fixture();
+        fixture.frames[1].payload["unknownVolumeHeadProperty"] = true.into();
+        fixture.rechain();
+        assert_volume_head_vector_rejected(
+            &fixture,
+            BootstrapVolumeHeadVectorRejectionCode::UnknownProperty,
+        );
+    }
+
+    #[test]
+    fn volume_head_closed_schema_violation_isolated_among_3_schema_arms() {
+        let mut fixture = volume_head_vector_test_fixture();
+        fixture.frames[1].payload["tag"] = "NotVolumeEnrollmentHead".into();
+        fixture.rechain();
+        assert_volume_head_vector_rejected(
+            &fixture,
+            BootstrapVolumeHeadVectorRejectionCode::SchemaViolation,
+        );
+    }
+
+    #[test]
+    fn volume_head_sequence_outside_u64_isolated_among_2_numeric_arms() {
+        let mut fixture = volume_head_vector_test_fixture();
+        fixture.frames[1].payload["sequence"] = "99999999999999999999".into();
+        fixture.rechain();
+        assert_volume_head_vector_rejected(
+            &fixture,
+            BootstrapVolumeHeadVectorRejectionCode::SequenceInvalid,
+        );
+    }
+
+    #[test]
+    fn volume_head_generation_outside_u64_isolated_among_2_numeric_arms() {
+        let mut fixture = volume_head_vector_test_fixture();
+        fixture.frames[1].payload["volumeGeneration"] = "99999999999999999999".into();
+        fixture.rechain();
+        assert_volume_head_vector_rejected(
+            &fixture,
+            BootstrapVolumeHeadVectorRejectionCode::VolumeGenerationInvalid,
+        );
+    }
+
+    #[test]
+    fn volume_head_sequence_gap_isolated_among_4_chain_arms() {
+        let mut fixture = volume_head_vector_test_fixture();
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapVolumeHeadVectorVerdict::Accepted
+        );
+        fixture.frames[1].payload["sequence"] = "3".into();
+        fixture.rechain();
+        assert_volume_head_vector_rejected(
+            &fixture,
+            BootstrapVolumeHeadVectorRejectionCode::SequenceGap,
+        );
+    }
+
+    #[test]
+    fn volume_head_prior_digest_mismatch_isolated_among_4_chain_arms() {
+        let mut fixture = volume_head_vector_test_fixture();
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapVolumeHeadVectorVerdict::Accepted
+        );
+        fixture.frames[1].payload["priorDigest"] = "ff".repeat(32).into();
+        fixture.sync_payloads();
+        assert_volume_head_vector_rejected(
+            &fixture,
+            BootstrapVolumeHeadVectorRejectionCode::PriorDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn volume_head_missing_predecessor_isolated_among_4_chain_arms() {
+        let mut fixture = volume_head_vector_test_fixture();
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapVolumeHeadVectorVerdict::Accepted
+        );
+        fixture.frames.remove(1);
+        fixture.digests.remove(1);
+        assert_volume_head_vector_rejected(
+            &fixture,
+            BootstrapVolumeHeadVectorRejectionCode::MissingPredecessor,
+        );
+    }
+
+    #[test]
+    fn volume_head_reordering_isolated_among_4_chain_arms() {
+        let mut fixture = volume_head_vector_test_fixture();
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapVolumeHeadVectorVerdict::Accepted
+        );
+        fixture.frames.swap(1, 2);
+        fixture.digests.swap(1, 2);
+        assert_volume_head_vector_rejected(
+            &fixture,
+            BootstrapVolumeHeadVectorRejectionCode::Reordered,
+        );
+    }
+
+    macro_rules! volume_head_constant_isolation_test {
+        ($name:ident, $field:literal, $replacement:expr, $code:ident) => {
+            #[test]
+            fn $name() {
+                let mut fixture = volume_head_vector_test_fixture();
+                assert_eq!(
+                    fixture.verdict(),
+                    BootstrapVolumeHeadVectorVerdict::Accepted
+                );
+                fixture.frames[1].payload[$field] = $replacement;
+                fixture.rechain();
+                assert_volume_head_vector_rejected(
+                    &fixture,
+                    BootstrapVolumeHeadVectorRejectionCode::$code,
+                );
+            }
+        };
+    }
+
+    volume_head_constant_isolation_test!(
+        volume_head_campaign_id_invariant_isolated_among_7,
+        "campaignId",
+        "other-campaign".into(),
+        CampaignIdMismatch
+    );
+    volume_head_constant_isolation_test!(
+        volume_head_scenario_id_invariant_isolated_among_7,
+        "scenarioId",
+        "other-scenario".into(),
+        ScenarioIdMismatch
+    );
+    volume_head_constant_isolation_test!(
+        volume_head_universe_invariant_isolated_among_7,
+        "universe",
+        8_u64.into(),
+        UniverseMismatch
+    );
+    volume_head_constant_isolation_test!(
+        volume_head_pvc_uid_invariant_isolated_among_7,
+        "pvcUid",
+        "other-pvc".into(),
+        PvcUidMismatch
+    );
+    volume_head_constant_isolation_test!(
+        volume_head_volume_handle_invariant_isolated_among_7,
+        "volumeHandle",
+        "other-volume".into(),
+        VolumeHandleMismatch
+    );
+    volume_head_constant_isolation_test!(
+        volume_head_provisioning_digest_invariant_isolated_among_7,
+        "provisioningRecordDigest",
+        "aa".repeat(32).into(),
+        ProvisioningRecordDigestMismatch
+    );
+    volume_head_constant_isolation_test!(
+        volume_head_active_marker_invariant_isolated_among_7,
+        "activeMarkerDigest",
+        "bb".repeat(32).into(),
+        ActiveMarkerDigestMismatch
+    );
+
+    #[test]
+    fn volume_head_generation_regression_isolated_among_8_progression_arms() {
+        let mut fixture = volume_head_vector_test_fixture();
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapVolumeHeadVectorVerdict::Accepted
+        );
+        fixture.frames[2].payload["volumeGeneration"] = "1".into();
+        fixture.rechain();
+        assert_volume_head_vector_rejected(
+            &fixture,
+            BootstrapVolumeHeadVectorRejectionCode::VolumeGenerationRegression,
+        );
+    }
+
+    #[test]
+    fn volume_head_ever_enrolled_regression_isolated_among_8_progression_arms() {
+        let mut fixture = volume_head_vector_test_fixture();
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapVolumeHeadVectorVerdict::Accepted
+        );
+        fixture.frames[2].payload["everEnrolled"] = false.into();
+        fixture.rechain();
+        assert_volume_head_vector_rejected(
+            &fixture,
+            BootstrapVolumeHeadVectorRejectionCode::EverEnrolledRegression,
+        );
+    }
+
+    macro_rules! volume_head_journal_regression_test {
+        ($name:ident, $receipt:literal, $head:literal, $code:ident) => {
+            #[test]
+            fn $name() {
+                let mut fixture = volume_head_vector_test_fixture();
+                assert_eq!(
+                    fixture.verdict(),
+                    BootstrapVolumeHeadVectorVerdict::Accepted
+                );
+                fixture.frames[2].payload[$receipt]["sequence"] = "1".into();
+                fixture.frames[2].payload[$receipt]["startOffset"] = "0".into();
+                fixture.frames[2].payload[$receipt]["endOffset"] = "100".into();
+                fixture.frames[2].payload[$receipt]["framedLength"] = "100".into();
+                fixture.frames[2].payload[$head]["sequence"] = "1".into();
+                fixture.frames[2].payload[$head]["endOffset"] = "100".into();
+                fixture.rechain();
+                assert_volume_head_vector_rejected(
+                    &fixture,
+                    BootstrapVolumeHeadVectorRejectionCode::$code,
+                );
+            }
+        };
+    }
+
+    volume_head_journal_regression_test!(
+        volume_head_authority_regression_isolated_among_8_progression_arms,
+        "authorityReceipt",
+        "authorityHead",
+        AuthorityHeadRegression
+    );
+    volume_head_journal_regression_test!(
+        volume_head_episodes_regression_isolated_among_8_progression_arms,
+        "episodesReceipt",
+        "episodesHead",
+        EpisodesHeadRegression
+    );
+    volume_head_journal_regression_test!(
+        volume_head_commands_regression_isolated_among_8_progression_arms,
+        "commandsReceipt",
+        "commandsHead",
+        CommandsHeadRegression
+    );
+    volume_head_journal_regression_test!(
+        volume_head_audit_regression_isolated_among_8_progression_arms,
+        "auditReceipt",
+        "auditHead",
+        AuditHeadRegression
+    );
+
+    #[test]
+    fn volume_head_nullability_isolated_among_8_progression_arms() {
+        let mut fixture = volume_head_vector_test_fixture();
+        fixture.frames[1].payload["authorityReceipt"] = Value::Null;
+        fixture.frames[1].payload["authorityHead"]["sequence"] = "0".into();
+        fixture.frames[1].payload["authorityHead"]["endOffset"] = "0".into();
+        fixture.frames[1].payload["authorityHead"]["headDigest"] = ZERO_SHA256.into();
+        fixture.rechain();
+        assert_volume_head_vector_rejected(
+            &fixture,
+            BootstrapVolumeHeadVectorRejectionCode::ReceiptNullabilityInvalid,
+        );
+    }
+
+    #[test]
+    fn volume_head_receipt_head_join_isolated_among_8_progression_arms() {
+        let mut fixture = volume_head_vector_test_fixture();
+        fixture.frames[1].payload["authorityReceipt"]["headDigest"] = "ee".repeat(32).into();
+        fixture.rechain();
+        assert_volume_head_vector_rejected(
+            &fixture,
+            BootstrapVolumeHeadVectorRejectionCode::ReceiptHeadMismatch,
+        );
+    }
+
+    #[test]
+    fn volume_head_per_arm_isolation_denominators_are_named() {
+        let source = include_str!("aimock_v3_authority.rs");
+        for (denominator, names) in [
+            (
+                1,
+                &["volume_head_vector_length_mismatch_isolated_as_single_length_arm"][..],
+            ),
+            (
+                2,
+                &[
+                    "volume_head_cardinality_below_one_isolated_among_2",
+                    "volume_head_cardinality_above_sixteen_isolated_among_2",
+                ][..],
+            ),
+            (
+                5,
+                &[
+                    "volume_head_wrong_kind_isolated_among_5_frame_bindings",
+                    "volume_head_wrong_single_route_isolated_among_5_frame_bindings",
+                    "volume_head_wrong_encoding_isolated_among_5_frame_bindings",
+                    "volume_head_noncanonical_payload_isolated_among_5_frame_bindings",
+                    "volume_head_digest_mismatch_isolated_among_5_frame_bindings",
+                ][..],
+            ),
+            (
+                3,
+                &[
+                    "volume_head_missing_required_field_isolated_among_3_schema_arms",
+                    "volume_head_unknown_property_isolated_among_3_schema_arms",
+                    "volume_head_closed_schema_violation_isolated_among_3_schema_arms",
+                ][..],
+            ),
+            (
+                2,
+                &[
+                    "volume_head_sequence_outside_u64_isolated_among_2_numeric_arms",
+                    "volume_head_generation_outside_u64_isolated_among_2_numeric_arms",
+                ][..],
+            ),
+            (
+                4,
+                &[
+                    "volume_head_sequence_gap_isolated_among_4_chain_arms",
+                    "volume_head_prior_digest_mismatch_isolated_among_4_chain_arms",
+                    "volume_head_missing_predecessor_isolated_among_4_chain_arms",
+                    "volume_head_reordering_isolated_among_4_chain_arms",
+                ][..],
+            ),
+            (
+                7,
+                &[
+                    "volume_head_campaign_id_invariant_isolated_among_7",
+                    "volume_head_scenario_id_invariant_isolated_among_7",
+                    "volume_head_universe_invariant_isolated_among_7",
+                    "volume_head_pvc_uid_invariant_isolated_among_7",
+                    "volume_head_volume_handle_invariant_isolated_among_7",
+                    "volume_head_provisioning_digest_invariant_isolated_among_7",
+                    "volume_head_active_marker_invariant_isolated_among_7",
+                ][..],
+            ),
+            (
+                8,
+                &[
+                    "volume_head_generation_regression_isolated_among_8_progression_arms",
+                    "volume_head_ever_enrolled_regression_isolated_among_8_progression_arms",
+                    "volume_head_nullability_isolated_among_8_progression_arms",
+                    "volume_head_receipt_head_join_isolated_among_8_progression_arms",
+                    "volume_head_authority_regression_isolated_among_8_progression_arms",
+                    "volume_head_episodes_regression_isolated_among_8_progression_arms",
+                    "volume_head_commands_regression_isolated_among_8_progression_arms",
+                    "volume_head_audit_regression_isolated_among_8_progression_arms",
+                ][..],
+            ),
+        ] {
+            assert_eq!(names.len(), denominator);
+            for name in names {
+                assert!(source.contains(name), "missing isolated vector {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn volume_head_rejection_code_emitter_audit_reports_thirty_two_emitters() {
+        const ALL_CODES: [BootstrapVolumeHeadVectorRejectionCode; 32] = [
+            BootstrapVolumeHeadVectorRejectionCode::CardinalityBelowMinimum,
+            BootstrapVolumeHeadVectorRejectionCode::CardinalityAboveMaximum,
+            BootstrapVolumeHeadVectorRejectionCode::VectorLengthMismatch,
+            BootstrapVolumeHeadVectorRejectionCode::FrameKindMismatch,
+            BootstrapVolumeHeadVectorRejectionCode::SchemaRouteMismatch,
+            BootstrapVolumeHeadVectorRejectionCode::EncodingMismatch,
+            BootstrapVolumeHeadVectorRejectionCode::NonCanonicalPayload,
+            BootstrapVolumeHeadVectorRejectionCode::ElementDigestMismatch,
+            BootstrapVolumeHeadVectorRejectionCode::MissingRequiredField,
+            BootstrapVolumeHeadVectorRejectionCode::UnknownProperty,
+            BootstrapVolumeHeadVectorRejectionCode::SchemaViolation,
+            BootstrapVolumeHeadVectorRejectionCode::SequenceInvalid,
+            BootstrapVolumeHeadVectorRejectionCode::VolumeGenerationInvalid,
+            BootstrapVolumeHeadVectorRejectionCode::SequenceGap,
+            BootstrapVolumeHeadVectorRejectionCode::PriorDigestMismatch,
+            BootstrapVolumeHeadVectorRejectionCode::MissingPredecessor,
+            BootstrapVolumeHeadVectorRejectionCode::Reordered,
+            BootstrapVolumeHeadVectorRejectionCode::CampaignIdMismatch,
+            BootstrapVolumeHeadVectorRejectionCode::ScenarioIdMismatch,
+            BootstrapVolumeHeadVectorRejectionCode::UniverseMismatch,
+            BootstrapVolumeHeadVectorRejectionCode::PvcUidMismatch,
+            BootstrapVolumeHeadVectorRejectionCode::VolumeHandleMismatch,
+            BootstrapVolumeHeadVectorRejectionCode::ProvisioningRecordDigestMismatch,
+            BootstrapVolumeHeadVectorRejectionCode::ActiveMarkerDigestMismatch,
+            BootstrapVolumeHeadVectorRejectionCode::VolumeGenerationRegression,
+            BootstrapVolumeHeadVectorRejectionCode::EverEnrolledRegression,
+            BootstrapVolumeHeadVectorRejectionCode::ReceiptNullabilityInvalid,
+            BootstrapVolumeHeadVectorRejectionCode::ReceiptHeadMismatch,
+            BootstrapVolumeHeadVectorRejectionCode::AuthorityHeadRegression,
+            BootstrapVolumeHeadVectorRejectionCode::EpisodesHeadRegression,
+            BootstrapVolumeHeadVectorRejectionCode::CommandsHeadRegression,
+            BootstrapVolumeHeadVectorRejectionCode::AuditHeadRegression,
+        ];
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\n#[derive(Clone, Copy, Debug, Eq, PartialEq)]\nenum BootstrapVolumeHeadVectorVerdict")
+            .expect("test verdict follows production volume-head verifier")
+            .0;
+        let (declaration, emitter_source) = production_source
+            .split_once("enum BootstrapVolumeHeadVectorRejectionCode {")
+            .and_then(|(_, remainder)| {
+                remainder
+                    .split_once("}\n\n#[derive(Debug)]\nstruct BootstrapVolumeHeadVectorRejection")
+            })
+            .expect("volume-head rejection declaration has a stable boundary");
+        let declared = declaration
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches(','))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            declared.len(),
+            ALL_CODES.len(),
+            "emitter denominator drifted"
+        );
+        for code in ALL_CODES {
+            let name = format!("{code:?}");
+            assert!(declared.contains(name.as_str()));
+            assert!(
+                emitter_source
+                    .contains(&format!("BootstrapVolumeHeadVectorRejectionCode::{code:?}")),
+                "declared volume-head rejection {code:?} has no production emitter"
+            );
+        }
+    }
+
+    #[test]
+    fn volume_head_mutation_vector_accepts_baseline() {
+        assert_eq!(
+            volume_head_vector_test_fixture().verdict(),
+            BootstrapVolumeHeadVectorVerdict::Accepted
+        );
+    }
+
+    #[test]
+    fn volume_head_mutation_vector_campaign_invariant_reddens_alone() {
+        let mut fixture = volume_head_vector_test_fixture();
+        fixture.frames[1].payload["campaignId"] = "mutated-campaign".into();
+        fixture.rechain();
+        assert_volume_head_vector_rejected(
+            &fixture,
+            BootstrapVolumeHeadVectorRejectionCode::CampaignIdMismatch,
+        );
+    }
+
+    #[test]
+    fn volume_head_mutation_vector_prior_digest_reddens_alone() {
+        let mut fixture = volume_head_vector_test_fixture();
+        fixture.frames[1].payload["priorDigest"] = "dd".repeat(32).into();
+        fixture.sync_payloads();
+        assert_volume_head_vector_rejected(
+            &fixture,
+            BootstrapVolumeHeadVectorRejectionCode::PriorDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn volume_head_mutation_vector_generation_regression_reddens_alone() {
+        let mut fixture = volume_head_vector_test_fixture();
+        fixture.frames[2].payload["volumeGeneration"] = "1".into();
+        fixture.rechain();
+        assert_volume_head_vector_rejected(
+            &fixture,
+            BootstrapVolumeHeadVectorRejectionCode::VolumeGenerationRegression,
+        );
+    }
+
+    #[test]
+    fn volume_head_mutation_vector_schema_rejection_survivor() {
+        let mut fixture = volume_head_vector_test_fixture();
+        fixture.frames[1].payload["unexpectedMutationField"] = true.into();
+        fixture.rechain();
+        assert_volume_head_vector_rejected(
+            &fixture,
+            BootstrapVolumeHeadVectorRejectionCode::UnknownProperty,
+        );
+    }
+
+    #[test]
+    fn volume_head_mutation_harness_contract_is_file_based() {
+        let source =
+            include_str!("../../../scripts/probes/verify-volume-head-semantic-mutations.ts");
+        assert!(source.contains("process.exit(3)"));
+        assert!(source.contains("byte delta"));
+        assert!(source.contains("a compile failure is not a red test"));
+        assert!(source.contains("constant accept verdict"));
+        assert!(source.contains("constant reject verdict"));
+        assert!(source.contains("emitter deletion mutation"));
+        assert!(source.contains("source restored byte-identical"));
+    }
+
     fn ead_test_record_kind(cut: BootstrapEadCut) -> &'static str {
         cut.admission_record()
             .map(|(record_kind, _, _)| record_kind)
@@ -37119,11 +38650,18 @@ mod authority {
     }
 
     #[test]
-    fn volume_head_deferral_compile_binds_the_hello_coverage_verifier() {
-        let deferral = &DEFERRED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES[0];
+    fn volume_head_semantic_verifier_compile_requires_verified_hello_coverage() {
+        type VolumeHeadVerifier = for<'a> fn(
+            &'a AccumulatedBootstrapEpochFrames,
+            &'a VerifiedPreLockSessionHello,
+        ) -> Result<
+            VerifiedBootstrapVolumeHeadVectors,
+            BootstrapVolumeHeadVectorRejection,
+        >;
+        let verifier: VolumeHeadVerifier = verify_bootstrap_volume_heads;
         assert!(std::ptr::fn_addr_eq(
-            deferral.coverage_verifier,
-            verify_pre_lock_session_hello as PreLockSessionHelloCoverageVerifier,
+            verifier,
+            verify_bootstrap_volume_heads as VolumeHeadVerifier,
         ));
     }
 
@@ -37173,24 +38711,25 @@ mod authority {
             .collect::<BTreeSet<_>>();
         let deferred_families = DEFERRED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES
             .iter()
-            .map(|entry| {
-                assert!(!entry.blocking_surface.is_empty());
-                format!("{:?}", entry.family)
-            })
+            .map(|entry| format!("{:?}", entry.family))
             .collect::<BTreeSet<_>>();
         let deferred_fields = DEFERRED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES
             .iter()
             .map(|entry| entry.epoch_field.to_owned())
             .collect::<BTreeSet<_>>();
-        let blocking_surfaces = DEFERRED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES
-            .iter()
-            .map(|entry| entry.blocking_surface)
-            .collect::<BTreeSet<_>>();
-
+        assert!(
+            !verified_families.is_empty(),
+            "an empty verified set cannot witness a completed semantic partition"
+        );
         assert_eq!(
-            blocking_surfaces.len(),
-            deferred_families.len(),
-            "each deferred vector family must name its own blocking surface"
+            verified_families.len() + deferred_families.len(),
+            family_population.len(),
+            "classification rows must preserve the declared family denominator"
+        );
+        assert_eq!(
+            verified_fields.len() + deferred_fields.len(),
+            epoch_field_population.len(),
+            "classification rows must preserve the epoch-field denominator"
         );
         assert!(verified_families.is_disjoint(&deferred_families));
         assert!(verified_fields.is_disjoint(&deferred_fields));
@@ -37217,7 +38756,7 @@ mod authority {
                 deferred_families.len(),
                 epoch_field_population.len()
             ),
-            "3 verified / 1 deferred of 4 epoch vector families"
+            "4 verified / 0 deferred of 4 epoch vector families"
         );
     }
 
