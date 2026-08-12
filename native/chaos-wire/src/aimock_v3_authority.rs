@@ -311,6 +311,10 @@ schema_binding!(
     "chaos.host-bootstrap-branch-witness/v2"
 );
 schema_binding!(RunnerDurableRecordV2, "chaos.runner-durable-record/v2");
+schema_binding!(
+    AdmissionAuthorityRecordV2,
+    "chaos.admission-authority-record/v2"
+);
 
 struct CanonicalBytesV2<Schema, Encoding, VerifiedProjection = ()> {
     bytes: Vec<u8>,
@@ -4899,6 +4903,39 @@ struct RetainedAdmissionAuthorityRecord {
     position: Value,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AdmissionRecordResolutionRejectionCode {
+    MissingRecord,
+    AmbiguousRecord,
+    RecordDigestMismatch,
+    ReceiptMismatch,
+    HeadMismatch,
+    PositionMismatch,
+}
+
+#[derive(Debug)]
+struct AdmissionRecordResolutionRejection {
+    code: AdmissionRecordResolutionRejectionCode,
+    detail: String,
+}
+
+fn admission_record_resolution_rejection(
+    code: AdmissionRecordResolutionRejectionCode,
+    detail: impl Into<String>,
+) -> AdmissionRecordResolutionRejection {
+    AdmissionRecordResolutionRejection {
+        code,
+        detail: detail.into(),
+    }
+}
+
+struct AdmissionRecordPointerV2 {
+    record_sha256: Sha256,
+    receipt: Value,
+    head: Value,
+    position: Value,
+}
+
 /// Capability proving a complete replay of the pinned admission-authority descriptor cut.
 ///
 /// This type is intentionally private and non-`Clone`: callers cannot duplicate or synthesize the
@@ -4910,6 +4947,139 @@ struct VerifiedAdmissionAuthorityReplay {
     latest_fence_term: u64,
     retained_records_by_sha256: BTreeMap<String, Vec<RetainedAdmissionAuthorityRecord>>,
 }
+
+mod verified_admission_record_ref {
+    use super::*;
+
+    /// A full admission-authority stream witness minted only from a verified replay.
+    ///
+    /// This capability is deliberately separate from the pre-marker bundle's nested
+    /// `AdmissionRecordRefV2`: the two records arrive through different verified sources.
+    pub(super) struct VerifiedAdmissionRecordRefV2 {
+        record: CanonicalBytesV2<AdmissionAuthorityRecordV2, CanonicalJsonV2>,
+        record_sha256: Sha256,
+        receipt: Value,
+        head: Value,
+        position: Value,
+    }
+
+    fn recompute_record_sha256(record_bytes: &[u8]) -> Option<([u8; 32], bool)> {
+        let record: Value = serde_json::from_slice(record_bytes).ok()?;
+        if canonical(&record) != record_bytes {
+            return None;
+        }
+        let mut preimage = record.as_object()?.clone();
+        let embedded_sha256 = preimage.remove("recordSha256")?.as_str()?.to_owned();
+        let recomputed_sha256 = domain_digest(
+            ADMISSION_AUTHORITY_RECORD_DIGEST_DOMAIN,
+            &Value::Object(preimage),
+        )
+        .ok()?;
+        let recomputed_bytes = hex::decode(&recomputed_sha256).ok()?.try_into().ok()?;
+        Some((recomputed_bytes, embedded_sha256 == recomputed_sha256))
+    }
+
+    /// Resolves a pointer against all records retained by the verified stream replay.
+    ///
+    /// Lookup uses the pointer claim only to locate candidates. The selected record's exact
+    /// canonical bytes independently reproduce the domain-separated record digest before the
+    /// pointer-carried receipt, head, or position can contribute authority.
+    pub(super) fn resolve_admission_record(
+        pointer: &AdmissionRecordPointerV2,
+        replay: &VerifiedAdmissionAuthorityReplay,
+    ) -> Result<VerifiedAdmissionRecordRefV2, AdmissionRecordResolutionRejection> {
+        let lookup_key = hex::encode(pointer.record_sha256.0);
+        let candidates = replay
+            .retained_records_by_sha256
+            .get(&lookup_key)
+            .ok_or_else(|| {
+                admission_record_resolution_rejection(
+                    AdmissionRecordResolutionRejectionCode::MissingRecord,
+                    "admission-record pointer has no retained full record",
+                )
+            })?;
+        let candidate = candidates
+            .first()
+            .expect("verified admission replay retains nonempty digest buckets");
+        if candidates.len() > 1 {
+            return Err(admission_record_resolution_rejection(
+                AdmissionRecordResolutionRejectionCode::AmbiguousRecord,
+                "admission-record digest resolves to more than one retained record",
+            ));
+        }
+
+        let recomputed_sha256 = recompute_record_sha256(&candidate.record_bytes);
+        if !matches!(
+            recomputed_sha256,
+            Some((digest, true)) if digest == pointer.record_sha256.0
+        ) {
+            return Err(admission_record_resolution_rejection(
+                AdmissionRecordResolutionRejectionCode::RecordDigestMismatch,
+                "admission-record digest does not reproduce the located exact canonical bytes",
+            ));
+        }
+        if candidate.receipt != pointer.receipt {
+            return Err(admission_record_resolution_rejection(
+                AdmissionRecordResolutionRejectionCode::ReceiptMismatch,
+                "admission-record pointer receipt differs from its retained record",
+            ));
+        }
+        if candidate.head != pointer.head {
+            return Err(admission_record_resolution_rejection(
+                AdmissionRecordResolutionRejectionCode::HeadMismatch,
+                "admission-record pointer head differs from its retained record",
+            ));
+        }
+        if candidate.position != pointer.position {
+            return Err(admission_record_resolution_rejection(
+                AdmissionRecordResolutionRejectionCode::PositionMismatch,
+                "admission-record pointer position differs from its retained record",
+            ));
+        }
+
+        Ok(VerifiedAdmissionRecordRefV2 {
+            record: CanonicalBytesV2 {
+                bytes: candidate.record_bytes.clone(),
+                verified_projection: (),
+                binding: PhantomData,
+            },
+            record_sha256: Sha256(
+                recomputed_sha256
+                    .expect("verified digest comparison produced SHA-256 bytes")
+                    .0,
+            ),
+            receipt: candidate.receipt.clone(),
+            head: candidate.head.clone(),
+            position: candidate.position.clone(),
+        })
+    }
+
+    #[cfg(test)]
+    impl VerifiedAdmissionRecordRefV2 {
+        pub(super) fn record_bytes(&self) -> &[u8] {
+            &self.record.bytes
+        }
+
+        pub(super) fn record_sha256(&self) -> &Sha256 {
+            &self.record_sha256
+        }
+
+        pub(super) fn receipt(&self) -> &Value {
+            &self.receipt
+        }
+
+        pub(super) fn head(&self) -> &Value {
+            &self.head
+        }
+
+        pub(super) fn position(&self) -> &Value {
+            &self.position
+        }
+    }
+}
+
+#[cfg(test)]
+use verified_admission_record_ref::{VerifiedAdmissionRecordRefV2, resolve_admission_record};
 
 fn assert_admission_authority_prior_receipt_state(
     prior_head: &Value,
@@ -5399,6 +5569,12 @@ fn verify_opened_admission_authority_stream(
 
         let record_sha256 =
             claimed_record_sha256.expect("verified admission record has a string recordSha256");
+        // Per-digest replacement is DOMINATED by the record digest's position binding. The digest
+        // covers the receipt, whose AdmissionAuthorityPositionV2 carries `sequence` and `offset`;
+        // a legitimate record at another append position therefore occupies another map key.
+        // Reaching a bucket length above one requires a duplicate digest alias, which the resolver
+        // rejects as ambiguous, but retaining the Vec preserves that evidence if the schema's
+        // position binding changes in a future revision.
         retained_records_by_sha256
             .entry(record_sha256)
             .or_default()
@@ -25421,6 +25597,310 @@ mod tests {
             ADMISSION_AUTHORITY_STREAM_PATH,
             "/var/lib/cortexkit-chaos/admission-authority.v2.jsonl"
         );
+    }
+
+    fn admission_record_pointer(record: &Value) -> AdmissionRecordPointerV2 {
+        AdmissionRecordPointerV2 {
+            record_sha256: test_sha256(
+                record["recordSha256"]
+                    .as_str()
+                    .expect("admission record digest"),
+            ),
+            receipt: record["receipt"].clone(),
+            head: record["resultingHead"].clone(),
+            position: record["receipt"]["position"].clone(),
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum AdmissionRecordResolverTestVerdict {
+        Resolved,
+        Rejected(AdmissionRecordResolutionRejectionCode),
+    }
+
+    fn admission_record_resolver_test_verdict(
+        pointer: &AdmissionRecordPointerV2,
+        replay: &VerifiedAdmissionAuthorityReplay,
+    ) -> AdmissionRecordResolverTestVerdict {
+        match resolve_admission_record(pointer, replay) {
+            Ok(_) => AdmissionRecordResolverTestVerdict::Resolved,
+            Err(error) => AdmissionRecordResolverTestVerdict::Rejected(error.code),
+        }
+    }
+
+    fn assert_admission_record_resolution_rejection(
+        pointer: &AdmissionRecordPointerV2,
+        replay: &VerifiedAdmissionAuthorityReplay,
+        expected: AdmissionRecordResolutionRejectionCode,
+    ) {
+        assert_eq!(
+            admission_record_resolver_test_verdict(pointer, replay),
+            AdmissionRecordResolverTestVerdict::Rejected(expected)
+        );
+    }
+
+    fn verified_admission_record_test_replay(
+        fixture: &AdmissionAuthorityTestFixture,
+    ) -> VerifiedAdmissionAuthorityReplay {
+        let file = open_admission_authority_test_descriptor(&fixture.path)
+            .expect("open admission-record resolver fixture");
+        verify_opened_admission_authority_stream(
+            file,
+            fixture.uid,
+            fixture.gid,
+            &fixture.records,
+            &fixture.observed_head,
+        )
+        .expect("verified admission-authority replay")
+    }
+
+    #[test]
+    fn admission_record_resolver_positive_vector_recomputes_exact_record_bytes() {
+        let fixture = admission_authority_test_fixture(
+            "admission-record-resolver-positive",
+            &[admission_authority_test_fence("Genesis", 1, 1, 0)],
+        );
+        let replay = verified_admission_record_test_replay(&fixture);
+        let pointer = admission_record_pointer(&fixture.records[0]);
+        assert_eq!(
+            admission_record_resolver_test_verdict(&pointer, &replay),
+            AdmissionRecordResolverTestVerdict::Resolved
+        );
+
+        let resolved: VerifiedAdmissionRecordRefV2 =
+            resolve_admission_record(&pointer, &replay).expect("resolved admission record");
+        assert_eq!(resolved.record_bytes(), canonical(&fixture.records[0]));
+        assert_eq!(
+            hex::encode(resolved.record_sha256().0),
+            fixture.records[0]["recordSha256"]
+                .as_str()
+                .expect("admission record digest")
+        );
+        assert_eq!(resolved.receipt(), &pointer.receipt);
+        assert_eq!(resolved.head(), &pointer.head);
+        assert_eq!(resolved.position(), &pointer.position);
+        assert_eq!(
+            <AdmissionAuthorityRecordV2 as CanonicalSchemaBinding>::SCHEMA_ID,
+            "chaos.admission-authority-record/v2"
+        );
+        assert_eq!(
+            <CanonicalJsonV2 as CanonicalEncodingBinding>::ENCODING,
+            "CanonicalJson"
+        );
+    }
+
+    #[test]
+    fn admission_record_resolver_missing_record_vector_isolated() {
+        let fixture = admission_authority_test_fixture(
+            "admission-record-resolver-missing",
+            &[admission_authority_test_fence("Genesis", 1, 1, 0)],
+        );
+        let replay = verified_admission_record_test_replay(&fixture);
+        let mut pointer = admission_record_pointer(&fixture.records[0]);
+        pointer.record_sha256 = Sha256([0xf4; 32]);
+        assert_admission_record_resolution_rejection(
+            &pointer,
+            &replay,
+            AdmissionRecordResolutionRejectionCode::MissingRecord,
+        );
+    }
+
+    #[test]
+    fn admission_record_resolver_ambiguous_record_vector_isolated() {
+        let fixture = admission_authority_test_fixture(
+            "admission-record-resolver-ambiguous",
+            &[admission_authority_test_fence("Genesis", 1, 1, 0)],
+        );
+        let mut replay = verified_admission_record_test_replay(&fixture);
+        let pointer = admission_record_pointer(&fixture.records[0]);
+        let lookup_key = hex::encode(pointer.record_sha256.0);
+        let retained = &replay.retained_records_by_sha256[&lookup_key][0];
+        let duplicate = RetainedAdmissionAuthorityRecord {
+            record_bytes: retained.record_bytes.clone(),
+            receipt: retained.receipt.clone(),
+            head: retained.head.clone(),
+            position: retained.position.clone(),
+        };
+        replay
+            .retained_records_by_sha256
+            .get_mut(&lookup_key)
+            .expect("retained admission digest")
+            .push(duplicate);
+        assert_admission_record_resolution_rejection(
+            &pointer,
+            &replay,
+            AdmissionRecordResolutionRejectionCode::AmbiguousRecord,
+        );
+    }
+
+    #[test]
+    fn admission_record_resolver_record_digest_vector_isolated() {
+        let fixture = admission_authority_test_fixture(
+            "admission-record-resolver-digest",
+            &[admission_authority_test_fence("Genesis", 1, 1, 0)],
+        );
+        let mut replay = verified_admission_record_test_replay(&fixture);
+        let pointer = admission_record_pointer(&fixture.records[0]);
+        let lookup_key = hex::encode(pointer.record_sha256.0);
+        let record_bytes = &mut replay
+            .retained_records_by_sha256
+            .get_mut(&lookup_key)
+            .expect("retained admission digest")[0]
+            .record_bytes;
+        let mut tampered_record: Value =
+            serde_json::from_slice(record_bytes).expect("retained admission record JSON");
+        tampered_record["recordKind"] = Value::String("HostLeaseAcquired".to_owned());
+        *record_bytes = canonical(&tampered_record);
+        assert_eq!(
+            canonical(
+                &serde_json::from_slice::<Value>(record_bytes).expect("tampered record JSON")
+            ),
+            *record_bytes,
+            "the digest vector must remain exact canonical bytes"
+        );
+        assert_admission_record_resolution_rejection(
+            &pointer,
+            &replay,
+            AdmissionRecordResolutionRejectionCode::RecordDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn admission_record_resolver_receipt_vector_isolated() {
+        let fixture = admission_authority_test_fixture(
+            "admission-record-resolver-receipt",
+            &[admission_authority_test_fence("Genesis", 1, 1, 0)],
+        );
+        let replay = verified_admission_record_test_replay(&fixture);
+        let mut pointer = admission_record_pointer(&fixture.records[0]);
+        pointer.receipt = json!({ "substituted": true });
+        assert_admission_record_resolution_rejection(
+            &pointer,
+            &replay,
+            AdmissionRecordResolutionRejectionCode::ReceiptMismatch,
+        );
+    }
+
+    #[test]
+    fn admission_record_resolver_head_vector_isolated() {
+        let fixture = admission_authority_test_fixture(
+            "admission-record-resolver-head",
+            &[admission_authority_test_fence("Genesis", 1, 1, 0)],
+        );
+        let replay = verified_admission_record_test_replay(&fixture);
+        let mut pointer = admission_record_pointer(&fixture.records[0]);
+        pointer.head = json!({ "substituted": true });
+        assert_admission_record_resolution_rejection(
+            &pointer,
+            &replay,
+            AdmissionRecordResolutionRejectionCode::HeadMismatch,
+        );
+    }
+
+    #[test]
+    fn admission_record_resolver_position_vector_isolated() {
+        let fixture = admission_authority_test_fixture(
+            "admission-record-resolver-position",
+            &[admission_authority_test_fence("Genesis", 1, 1, 0)],
+        );
+        let replay = verified_admission_record_test_replay(&fixture);
+        let mut pointer = admission_record_pointer(&fixture.records[0]);
+        pointer.position = json!({ "substituted": true });
+        assert_admission_record_resolution_rejection(
+            &pointer,
+            &replay,
+            AdmissionRecordResolutionRejectionCode::PositionMismatch,
+        );
+    }
+
+    #[test]
+    fn admission_record_resolver_accepts_a_record_from_a_prior_fence_term() {
+        let configured = [
+            admission_authority_test_fence("Genesis", 1, 1, 0),
+            admission_authority_test_record("HostLeaseAcquired", 2, 1),
+            admission_authority_test_fence("Supersession", 3, 2, 1),
+            admission_authority_test_record("HostLeaseAcquired", 4, 2),
+        ];
+        let fixture = admission_authority_test_fixture(
+            "admission-record-resolver-prior-fence-term",
+            &configured,
+        );
+        let replay = verified_admission_record_test_replay(&fixture);
+        assert_eq!(replay.latest_fence_term, 2);
+        let pointer = admission_record_pointer(&fixture.records[1]);
+        assert_eq!(
+            pointer.position["executorTerm"],
+            Value::from(1),
+            "the witness must precede the current fence term"
+        );
+        assert_eq!(
+            admission_record_resolver_test_verdict(&pointer, &replay),
+            AdmissionRecordResolverTestVerdict::Resolved
+        );
+    }
+
+    #[test]
+    fn admission_record_resolver_rejection_arm_denominator_is_six() {
+        const ARM_VECTORS: [&str; 6] = [
+            "admission_record_resolver_missing_record_vector_isolated",
+            "admission_record_resolver_ambiguous_record_vector_isolated",
+            "admission_record_resolver_record_digest_vector_isolated",
+            "admission_record_resolver_receipt_vector_isolated",
+            "admission_record_resolver_head_vector_isolated",
+            "admission_record_resolver_position_vector_isolated",
+        ];
+        assert_eq!(ARM_VECTORS.len(), 6, "resolver arm denominator drifted");
+        let source = include_str!("aimock_v3_authority.rs");
+        for vector in ARM_VECTORS {
+            assert!(
+                source.contains(&format!("fn {vector}()")),
+                "resolver arm vector {vector} is missing"
+            );
+        }
+    }
+
+    #[test]
+    fn admission_record_resolver_rejection_code_emitter_audit_reports_six_emitters() {
+        const ALL_CODES: [AdmissionRecordResolutionRejectionCode; 6] = [
+            AdmissionRecordResolutionRejectionCode::MissingRecord,
+            AdmissionRecordResolutionRejectionCode::AmbiguousRecord,
+            AdmissionRecordResolutionRejectionCode::RecordDigestMismatch,
+            AdmissionRecordResolutionRejectionCode::ReceiptMismatch,
+            AdmissionRecordResolutionRejectionCode::HeadMismatch,
+            AdmissionRecordResolutionRejectionCode::PositionMismatch,
+        ];
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("production source precedes tests")
+            .0;
+        let declaration = production_source
+            .split_once("enum AdmissionRecordResolutionRejectionCode {")
+            .and_then(|(_, remainder)| remainder.split_once("}\n\n#[derive(Debug)]"))
+            .expect("admission-record rejection declaration has a stable boundary")
+            .0;
+        let declared = declaration
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches(','))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            declared.len(),
+            6,
+            "admission-record rejection count drifted"
+        );
+        for code in ALL_CODES {
+            let code_name = format!("{code:?}");
+            assert!(
+                declared.contains(code_name.as_str()),
+                "emitter audit omits {code:?}"
+            );
+            let emitter = format!("AdmissionRecordResolutionRejectionCode::{code:?}");
+            assert!(
+                production_source.contains(&emitter),
+                "declared admission-record rejection {code:?} has no production emitter"
+            );
+        }
     }
 
     #[derive(Clone)]
