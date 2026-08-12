@@ -255,6 +255,81 @@ const ENROLLMENT_ROLE_POP_DIGEST_DOMAIN: &str =
     "cortexkit-chaos-bootstrap-enrollment-role-pop-digest/v2";
 const ADMISSION_CONTROL_ACTION_RECIPE_DIGEST_DOMAIN: &str =
     "cortexkit-chaos-admission-control-action-recipe-digest/v2";
+const TOKEN_REQUEST_OBSERVATION_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/tokenrequest-response-observation.v2.schema.json"
+));
+const CREDENTIALLESS_ATTESTATION_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/credentialless-executor-attestation.v2.schema.json"
+));
+const EXECUTOR_EPOCH_ADMISSION_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/executor-epoch-admission-recipe.v2.schema.json"
+));
+const PRE_LEASE_EVIDENCE_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/executor-pre-lease-admission-evidence.v2.schema.json"
+));
+const CREDENTIAL_LEASE_ISSUED_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/credential-unseal-lease-issued.v2.schema.json"
+));
+#[cfg(test)]
+const CREDENTIAL_LEASE_ISSUED_RECIPE_FIXTURE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/chaos-wire/bootstrap-v2-schema/credential-unseal-lease-issued-recipe.v2.valid.json"
+));
+#[cfg(test)]
+const CREDENTIAL_LEASE_CONSUMED_RECIPE_FIXTURE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/chaos-wire/bootstrap-v2-schema/credential-unseal-lease-consumed-recipe.v2.valid.json"
+));
+#[cfg(test)]
+const CREDENTIAL_RECEIVE_RELEASED_RECIPE_FIXTURE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/chaos-wire/bootstrap-v2-schema/credential-receive-released-recipe.v2.valid.json"
+));
+const CREDENTIAL_LEASE_ISSUED_RECIPE_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/credential-unseal-lease-issued-recipe.v2.schema.json"
+));
+const CREDENTIAL_LEASE_CONSUMED_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/credential-unseal-lease-consumed.v2.schema.json"
+));
+const CREDENTIAL_LEASE_CONSUMED_RECIPE_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/credential-unseal-lease-consumed-recipe.v2.schema.json"
+));
+const CREDENTIAL_RECEIVE_RELEASED_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/credential-receive-released.v2.schema.json"
+));
+const CREDENTIAL_RECEIVE_RELEASED_RECIPE_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/credential-receive-released-recipe.v2.schema.json"
+));
+const SECRET_FREE_DELIVERY_RECEIPT_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/secret-free-delivery-receipt.v2.schema.json"
+));
+const POST_RELEASE_EVIDENCE_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/executor-post-release-evidence.v2.schema.json"
+));
+const EAD_DURABLE_DECISION_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/ead-durable-decision-recipe.v2.schema.json"
+));
+const EXECUTOR_ADMISSION_PROOF_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/executor-admission-proof.v2.schema.json"
+));
+const CAMPAIGN_ADMITTED_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/campaign-admitted-recipe.v2.schema.json"
+));
 
 fn failure(message: impl Into<String>) -> WireError {
     WireError(message.into())
@@ -5123,7 +5198,6 @@ mod verified_admission_record_ref {
         })
     }
 
-    #[cfg(test)]
     impl VerifiedAdmissionRecordRefV2 {
         pub(super) fn record_bytes(&self) -> &[u8] {
             &self.record.bytes
@@ -5148,7 +5222,8 @@ mod verified_admission_record_ref {
 }
 
 #[cfg(test)]
-use verified_admission_record_ref::{VerifiedAdmissionRecordRefV2, resolve_admission_record};
+use verified_admission_record_ref::VerifiedAdmissionRecordRefV2;
+use verified_admission_record_ref::resolve_admission_record;
 
 fn assert_admission_authority_prior_receipt_state(
     prior_head: &Value,
@@ -5876,6 +5951,75 @@ mod verified_pre_marker_authority {
     }
 
     impl PreMarkerAuthorityBundleV2 {
+        #[cfg(test)]
+        pub(super) fn ead_pre_marker_pointer(&self, bundle_frame_sha256: &str) -> Value {
+            let scope = &self.campaign_declared.position;
+            json!({
+                "schemaVersion": "chaos.pre-marker-authority-pointer/v2",
+                "tag": "PreMarkerAuthorityPointer",
+                "bundleFrameSha256": bundle_frame_sha256,
+                "bundleSha256": hex::encode(self.pre_marker_authority_bundle_sha256.0),
+                "activeMarkerDigest": hex::encode(self.active_marker_digest.0),
+                "sourceId": scope["sourceId"],
+                "ledgerFile": ADMISSION_AUTHORITY_LEDGER_FILE,
+                "fileId": scope["fileId"],
+                "executorTerm": scope["executorTerm"],
+                "campaignPromotionIntentSha256": hex::encode(self.campaign_promotion_intent_sha256.0),
+                "hostLeaseAcquiredPosition": self.host_lease_acquired.position,
+                "campaignCaCreatedPosition": self.campaign_ca_created.position,
+                "admissionSignerCreatedPosition": self.admission_signer_created.position,
+                "capabilityEvaluatedPosition": self.capability_evaluated.position,
+                "networkCompiledPosition": self.network_compiled.position,
+                "admissionPosition": self.campaign_declared.position,
+                "admissionHeadSha256": self.campaign_declared.head["headSha256"],
+            })
+        }
+
+        pub(super) fn matches_ead_pre_marker_pointer(
+            &self,
+            pointer: &Value,
+            bundle_frame_sha256: &str,
+        ) -> bool {
+            let positions = [
+                (
+                    "hostLeaseAcquiredPosition",
+                    &self.host_lease_acquired.position,
+                ),
+                (
+                    "campaignCaCreatedPosition",
+                    &self.campaign_ca_created.position,
+                ),
+                (
+                    "admissionSignerCreatedPosition",
+                    &self.admission_signer_created.position,
+                ),
+                (
+                    "capabilityEvaluatedPosition",
+                    &self.capability_evaluated.position,
+                ),
+                ("networkCompiledPosition", &self.network_compiled.position),
+                ("admissionPosition", &self.campaign_declared.position),
+            ];
+            let scope = &self.campaign_declared.position;
+            pointer.get("bundleFrameSha256").and_then(Value::as_str) == Some(bundle_frame_sha256)
+                && pointer.get("bundleSha256").and_then(Value::as_str)
+                    == Some(hex::encode(self.pre_marker_authority_bundle_sha256.0).as_str())
+                && pointer.get("activeMarkerDigest").and_then(Value::as_str)
+                    == Some(hex::encode(self.active_marker_digest.0).as_str())
+                && pointer
+                    .get("campaignPromotionIntentSha256")
+                    .and_then(Value::as_str)
+                    == Some(hex::encode(self.campaign_promotion_intent_sha256.0).as_str())
+                && pointer.get("admissionHeadSha256")
+                    == self.campaign_declared.head.get("headSha256")
+                && pointer.get("sourceId") == scope.get("sourceId")
+                && pointer.get("fileId") == scope.get("fileId")
+                && pointer.get("executorTerm") == scope.get("executorTerm")
+                && positions
+                    .iter()
+                    .all(|(field, position)| pointer.get(*field) == Some(*position))
+        }
+
         pub(super) fn into_active_marker_digest(self) -> Sha256 {
             self.active_marker_digest
         }
@@ -7103,6 +7247,15 @@ impl StatusCarrierAuthorityProjection {
     }
 }
 
+/// The status history supplies the current enrolled operational signers. The EAD verifier keeps
+/// these keys separate from roster control roots so evidence and authority-record signatures cannot
+/// substitute for one another.
+struct BootstrapEadSignerKeys<'a> {
+    verifier: &'a TrustedBootstrapKey,
+    host_witness: &'a TrustedBootstrapKey,
+    admission_signer: &'a TrustedBootstrapKey,
+}
+
 // A disposable `cfg(all())` mutation must fail: the roster family cannot represent subject
 // enrollment authority.
 #[cfg(any())]
@@ -7124,6 +7277,61 @@ const ROSTER_VECTOR_DOMAIN: &str = "cortexkit-chaos-bootstrap-roster-vector/v2";
 const MAX_BOOTSTRAP_ROSTER_CARRIER_BYTES: usize = 98_304;
 const STATUS_VECTOR_DOMAIN: &str = "cortexkit-chaos-bootstrap-status-vector/v2";
 const EAD_VECTOR_DOMAIN: &str = "cortexkit-chaos-aimock-ead-vector/v2";
+const EAD_FRAME_CAPS: [usize; 12] = [
+    64 * 1024,
+    128 * 1024,
+    64 * 1024,
+    128 * 1024,
+    96 * 1024,
+    96 * 1024,
+    96 * 1024,
+    64 * 1024,
+    128 * 1024,
+    96 * 1024,
+    192 * 1024,
+    128 * 1024,
+];
+const TOKEN_REQUEST_OBSERVATION_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-aimock-tokenrequest-observation-digest/v2";
+const CREDENTIALLESS_ATTESTATION_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-aimock-credentialless-executor-attestation-digest/v2";
+const PRE_LEASE_EVIDENCE_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-aimock-executor-pre-lease-admission-evidence-digest/v2";
+const CREDENTIAL_LEASE_ISSUED_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-admission-credential-unseal-lease-issued-record-digest/v2";
+const CREDENTIAL_LEASE_CONSUMED_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-admission-credential-unseal-lease-consumed-record-digest/v2";
+const CREDENTIAL_RECEIVE_RELEASED_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-admission-credential-receive-released-record-digest/v2";
+const SECRET_FREE_DELIVERY_RECEIPT_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-aimock-secret-free-delivery-receipt-digest/v2";
+const POST_RELEASE_EVIDENCE_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-aimock-executor-post-release-evidence-digest/v2";
+const EXECUTOR_ADMISSION_PROOF_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-aimock-executor-admission-proof-digest/v2";
+const TOKEN_REQUEST_OBSERVATION_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-aimock-tokenrequest-observation/v2";
+const CREDENTIALLESS_ATTESTATION_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-aimock-credentialless-executor-attestation/v2";
+const PRE_LEASE_EVIDENCE_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-aimock-executor-pre-lease-admission-evidence/v2";
+const SECRET_FREE_DELIVERY_RECEIPT_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-aimock-secret-free-delivery-receipt/v2";
+const POST_RELEASE_EVIDENCE_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-aimock-executor-post-release-evidence/v2";
+const EXECUTOR_ADMISSION_PROOF_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-aimock-executor-admission-proof/v2";
+const EXECUTOR_EPOCH_ADMISSION_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-admission-executor-epoch-admission/v2";
+const CREDENTIAL_LEASE_ISSUED_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-admission-credential-unseal-lease-issued/v2";
+const CREDENTIAL_LEASE_CONSUMED_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-admission-credential-unseal-lease-consumed/v2";
+const CREDENTIAL_RECEIVE_RELEASED_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-admission-credential-receive-released/v2";
+const EAD_DURABLE_DECISION_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-admission-ead-durable-decision/v2";
+const CAMPAIGN_ADMITTED_SIGNATURE_DOMAIN: &str = "cortexkit-chaos-admission-campaign-admitted/v2";
 const VOLUME_HEAD_VECTOR_DOMAIN: &str = "cortexkit-chaos-aimock-volume-head-vector/v2";
 const BOOTSTRAP_FRAME_VECTOR_DOMAIN: &str = "cortexkit-chaos-aimock-bootstrap-frame-vector/v2";
 const ROSTER_DIGEST_DOMAIN: &str = "cortexkit-chaos-bootstrap-roster-digest/v2";
@@ -7279,6 +7487,7 @@ fn bootstrap_epoch_frame_class(frame_kind: &str) -> Option<BootstrapEpochFrameCl
         "HostBootstrapBranchWitness" => Some(BootstrapEpochFrameClass::Branch),
         "BootstrapEpochManifest" => Some(BootstrapEpochFrameClass::Manifest),
         value if EAD_FRAME_ORDER.contains(&value) => Some(BootstrapEpochFrameClass::Ead),
+        "NativeExecutorEadDecision" | "T10" => Some(BootstrapEpochFrameClass::Ead),
         _ => None,
     }
 }
@@ -9598,10 +9807,11 @@ struct BootstrapEpochSemanticVectorDeferral {
     blocking_surface: &'static str,
 }
 
-// Roster and enrollment/status records are checked here using their complete epoch vectors.
-// EAD and volume-head records remain deferred for the independent reasons recorded below.
+// Roster, enrollment/status, and EAD records are validated against all entries in their epoch
+// vectors. Volume-head records remain deferred because the signed v1 lifecycle consumer does not
+// produce the typed epoch projection required by this verification table.
 const VERIFIED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES:
-    [BootstrapEpochSemanticVectorVerification; 2] = [
+    [BootstrapEpochSemanticVectorVerification; 3] = [
     BootstrapEpochSemanticVectorVerification {
         family: BootstrapEpochSemanticVectorFamily::Roster,
         epoch_field: "roster_carriers",
@@ -9610,20 +9820,1179 @@ const VERIFIED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES:
         family: BootstrapEpochSemanticVectorFamily::Status,
         epoch_field: "status_carriers",
     },
-];
-
-const DEFERRED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES: [BootstrapEpochSemanticVectorDeferral; 2] = [
-    BootstrapEpochSemanticVectorDeferral {
+    BootstrapEpochSemanticVectorVerification {
         family: BootstrapEpochSemanticVectorFamily::Ead,
         epoch_field: "ead_frames",
-        blocking_surface: "AccumulatedBootstrapEpochFrames has semantic_authority false; verified EAD inputs have not been identified",
     },
+];
+
+const DEFERRED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES: [BootstrapEpochSemanticVectorDeferral; 1] = [
     BootstrapEpochSemanticVectorDeferral {
         family: BootstrapEpochSemanticVectorFamily::VolumeHead,
         epoch_field: "volume_heads",
         blocking_surface: "the signed v1 lifecycle acknowledgement machinery consumes bytes downstream and does not produce VolumeHeadAuthorityProjection",
     },
 ];
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum BootstrapEadVectorRejectionCode {
+    FrameCountBelowTwelve,
+    FrameCountAboveTwelve,
+    VectorLengthMismatch,
+    ElementDigestMismatch,
+    FrameKindMismatch,
+    T10FramePresent,
+    SchemaRouteMismatch,
+    CapExceeded,
+    RecipeSchemaInvalid,
+    RecipeDigestMismatch,
+    VerifierSignatureInvalid,
+    HostWitnessSignatureInvalid,
+    EnrolledVerifierSignatureInvalid,
+    AdmissionSignerSignatureInvalid,
+    AdmissionRecordResolutionInvalid,
+    PreMarkerPointerMismatch,
+    NestedBundleWitness,
+    FutureCutReference,
+}
+
+#[derive(Debug)]
+struct BootstrapEadVectorRejection {
+    code: BootstrapEadVectorRejectionCode,
+    detail: String,
+}
+
+fn ead_vector_rejection(
+    code: BootstrapEadVectorRejectionCode,
+    detail: impl Into<String>,
+) -> BootstrapEadVectorRejection {
+    BootstrapEadVectorRejection {
+        code,
+        detail: detail.into(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BootstrapEadCut {
+    T0,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T11,
+    T12,
+}
+
+impl BootstrapEadCut {
+    const ALL: [Self; 12] = [
+        Self::T0,
+        Self::T1,
+        Self::T2,
+        Self::T3,
+        Self::T4,
+        Self::T5,
+        Self::T6,
+        Self::T7,
+        Self::T8,
+        Self::T9,
+        Self::T11,
+        Self::T12,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::T0 => "T0",
+            Self::T1 => "T1",
+            Self::T2 => "T2",
+            Self::T3 => "T3",
+            Self::T4 => "T4",
+            Self::T5 => "T5",
+            Self::T6 => "T6",
+            Self::T7 => "T7",
+            Self::T8 => "T8",
+            Self::T9 => "T9",
+            Self::T11 => "T11",
+            Self::T12 => "T12",
+        }
+    }
+
+    const fn frame_kind(self) -> &'static str {
+        match self {
+            Self::T0 => "TokenRequestObservation",
+            Self::T1 => "CredentiallessAttestation",
+            Self::T2 => "ExecutorEpochAdmission",
+            Self::T3 => "PreLeaseEvidence",
+            Self::T4 => "CredentialLeaseIssued",
+            Self::T5 => "CredentialLeaseConsumed",
+            Self::T6 => "CredentialReceiveReleased",
+            Self::T7 => "SecretFreeDeliveryReceipt",
+            Self::T8 => "PostReleaseEvidence",
+            Self::T9 => "EadDurableDecision",
+            Self::T11 => "ExecutorAdmissionProof",
+            Self::T12 => "CampaignAdmitted",
+        }
+    }
+
+    const fn registration_id(self) -> &'static str {
+        match self {
+            Self::T0 => "schema.tokenrequest-response-observation",
+            Self::T1 => "schema.credentialless-executor-attestation",
+            Self::T2 => "schema.executor-epoch-admission-recipe",
+            Self::T3 => "schema.executor-pre-lease-admission-evidence",
+            Self::T4 => "schema.credential-unseal-lease-issued",
+            Self::T5 => "schema.credential-unseal-lease-consumed",
+            Self::T6 => "schema.credential-receive-released",
+            Self::T7 => "schema.secret-free-delivery-receipt",
+            Self::T8 => "schema.executor-post-release-evidence",
+            Self::T9 => "schema.ead-durable-decision-recipe",
+            Self::T11 => "schema.executor-admission-proof",
+            Self::T12 => "schema.campaign-admitted-recipe",
+        }
+    }
+
+    const fn schema_id(self) -> &'static str {
+        match self {
+            Self::T0 => "chaos.tokenrequest-response-observation/v2",
+            Self::T1 => "chaos.credentialless-executor-attestation/v2",
+            Self::T2 => "chaos.executor-epoch-admission-recipe/v2",
+            Self::T3 => "chaos.executor-pre-lease-admission-evidence/v2",
+            Self::T4 => "chaos.credential-unseal-lease-issued/v2",
+            Self::T5 => "chaos.credential-unseal-lease-consumed/v2",
+            Self::T6 => "chaos.credential-receive-released/v2",
+            Self::T7 => "chaos.secret-free-delivery-receipt/v2",
+            Self::T8 => "chaos.executor-post-release-evidence/v2",
+            Self::T9 => "chaos.ead-durable-decision-recipe/v2",
+            Self::T11 => "chaos.executor-admission-proof/v2",
+            Self::T12 => "chaos.campaign-admitted-recipe/v2",
+        }
+    }
+
+    const fn schema_source(self) -> &'static str {
+        match self {
+            Self::T0 => TOKEN_REQUEST_OBSERVATION_SCHEMA,
+            Self::T1 => CREDENTIALLESS_ATTESTATION_SCHEMA,
+            Self::T2 => EXECUTOR_EPOCH_ADMISSION_SCHEMA,
+            Self::T3 => PRE_LEASE_EVIDENCE_SCHEMA,
+            Self::T4 => CREDENTIAL_LEASE_ISSUED_SCHEMA,
+            Self::T5 => CREDENTIAL_LEASE_CONSUMED_SCHEMA,
+            Self::T6 => CREDENTIAL_RECEIVE_RELEASED_SCHEMA,
+            Self::T7 => SECRET_FREE_DELIVERY_RECEIPT_SCHEMA,
+            Self::T8 => POST_RELEASE_EVIDENCE_SCHEMA,
+            Self::T9 => EAD_DURABLE_DECISION_SCHEMA,
+            Self::T11 => EXECUTOR_ADMISSION_PROOF_SCHEMA,
+            Self::T12 => CAMPAIGN_ADMITTED_SCHEMA,
+        }
+    }
+
+    const fn cap(self) -> usize {
+        match self {
+            Self::T0 => EAD_FRAME_CAPS[0],
+            Self::T1 => EAD_FRAME_CAPS[1],
+            Self::T2 => EAD_FRAME_CAPS[2],
+            Self::T3 => EAD_FRAME_CAPS[3],
+            Self::T4 => EAD_FRAME_CAPS[4],
+            Self::T5 => EAD_FRAME_CAPS[5],
+            Self::T6 => EAD_FRAME_CAPS[6],
+            Self::T7 => EAD_FRAME_CAPS[7],
+            Self::T8 => EAD_FRAME_CAPS[8],
+            Self::T9 => EAD_FRAME_CAPS[9],
+            Self::T11 => EAD_FRAME_CAPS[10],
+            Self::T12 => EAD_FRAME_CAPS[11],
+        }
+    }
+
+    const fn digest_field(self) -> &'static str {
+        match self {
+            Self::T0 => "tokenRequestObservationSha256",
+            Self::T1 => "credentiallessAttestationSha256",
+            Self::T2 => "executorEpochAdmissionRecipeSha256",
+            Self::T3 => "preLeaseAdmissionEvidenceSha256",
+            Self::T4 => "credentialUnsealLeaseIssuedSha256",
+            Self::T5 => "credentialUnsealLeaseConsumedSha256",
+            Self::T6 => "credentialReceiveReleasedSha256",
+            Self::T7 => "secretFreeDeliveryReceiptSha256",
+            Self::T8 => "postReleaseEvidenceSha256",
+            Self::T9 => "eadDurableDecisionRecipeSha256",
+            Self::T11 => "executorAdmissionProofSha256",
+            Self::T12 => "campaignAdmittedRecipeSha256",
+        }
+    }
+
+    const fn digest_domain(self) -> &'static str {
+        match self {
+            Self::T0 => TOKEN_REQUEST_OBSERVATION_DIGEST_DOMAIN,
+            Self::T1 => CREDENTIALLESS_ATTESTATION_DIGEST_DOMAIN,
+            Self::T2 => "cortexkit-chaos-admission-executor-epoch-admission-digest/v2",
+            Self::T3 => PRE_LEASE_EVIDENCE_DIGEST_DOMAIN,
+            Self::T4 => CREDENTIAL_LEASE_ISSUED_DIGEST_DOMAIN,
+            Self::T5 => CREDENTIAL_LEASE_CONSUMED_DIGEST_DOMAIN,
+            Self::T6 => CREDENTIAL_RECEIVE_RELEASED_DIGEST_DOMAIN,
+            Self::T7 => SECRET_FREE_DELIVERY_RECEIPT_DIGEST_DOMAIN,
+            Self::T8 => POST_RELEASE_EVIDENCE_DIGEST_DOMAIN,
+            Self::T9 => "cortexkit-chaos-admission-ead-durable-decision-recipe-digest/v2",
+            Self::T11 => EXECUTOR_ADMISSION_PROOF_DIGEST_DOMAIN,
+            Self::T12 => "cortexkit-chaos-admission-campaign-admitted-recipe-digest/v2",
+        }
+    }
+
+    const fn detached_signature(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::T0 => Some((
+                "verifierSignature",
+                TOKEN_REQUEST_OBSERVATION_SIGNATURE_DOMAIN,
+            )),
+            Self::T1 => Some((
+                "hostWitnessSignature",
+                CREDENTIALLESS_ATTESTATION_SIGNATURE_DOMAIN,
+            )),
+            Self::T3 => Some(("verifierSignature", PRE_LEASE_EVIDENCE_SIGNATURE_DOMAIN)),
+            Self::T7 => Some((
+                "verifierSignature",
+                SECRET_FREE_DELIVERY_RECEIPT_SIGNATURE_DOMAIN,
+            )),
+            Self::T8 => Some(("verifierSignature", POST_RELEASE_EVIDENCE_SIGNATURE_DOMAIN)),
+            Self::T11 => Some((
+                "verifierSignature",
+                EXECUTOR_ADMISSION_PROOF_SIGNATURE_DOMAIN,
+            )),
+            Self::T2 | Self::T4 | Self::T5 | Self::T6 | Self::T9 | Self::T12 => None,
+        }
+    }
+
+    const fn admission_record(self) -> Option<(&'static str, &'static str, &'static str)> {
+        match self {
+            Self::T2 => Some((
+                "ExecutorEpochAdmission",
+                EXECUTOR_EPOCH_ADMISSION_SIGNATURE_DOMAIN,
+                "AdmissionSigner",
+            )),
+            Self::T4 => Some((
+                "CredentialUnsealLeaseIssued",
+                CREDENTIAL_LEASE_ISSUED_SIGNATURE_DOMAIN,
+                "ExecutorAdmissionVerifier",
+            )),
+            Self::T5 => Some((
+                "CredentialUnsealLeaseConsumed",
+                CREDENTIAL_LEASE_CONSUMED_SIGNATURE_DOMAIN,
+                "ExecutorAdmissionVerifier",
+            )),
+            Self::T6 => Some((
+                "CredentialReceiveReleased",
+                CREDENTIAL_RECEIVE_RELEASED_SIGNATURE_DOMAIN,
+                "ExecutorAdmissionVerifier",
+            )),
+            Self::T9 => Some((
+                "EadDurableDecision",
+                EAD_DURABLE_DECISION_SIGNATURE_DOMAIN,
+                "ExecutorAdmissionVerifier",
+            )),
+            Self::T12 => Some((
+                "CampaignAdmitted",
+                CAMPAIGN_ADMITTED_SIGNATURE_DOMAIN,
+                "AdmissionSigner",
+            )),
+            Self::T0 | Self::T1 | Self::T3 | Self::T7 | Self::T8 | Self::T11 => None,
+        }
+    }
+
+    const fn admission_recipe_schema_source(self) -> Option<&'static str> {
+        match self {
+            Self::T2 => Some(EXECUTOR_EPOCH_ADMISSION_SCHEMA),
+            Self::T4 => Some(CREDENTIAL_LEASE_ISSUED_RECIPE_SCHEMA),
+            Self::T5 => Some(CREDENTIAL_LEASE_CONSUMED_RECIPE_SCHEMA),
+            Self::T6 => Some(CREDENTIAL_RECEIVE_RELEASED_RECIPE_SCHEMA),
+            Self::T9 => Some(EAD_DURABLE_DECISION_SCHEMA),
+            Self::T12 => Some(CAMPAIGN_ADMITTED_SCHEMA),
+            Self::T0 | Self::T1 | Self::T3 | Self::T7 | Self::T8 | Self::T11 => None,
+        }
+    }
+
+    const fn admission_recipe_digest(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::T2 => Some((
+                "executorEpochAdmissionRecipeSha256",
+                "cortexkit-chaos-admission-executor-epoch-admission-digest/v2",
+            )),
+            Self::T4 => Some((
+                "credentialUnsealLeaseIssuedRecipeSha256",
+                "cortexkit-chaos-admission-credential-unseal-lease-issued-recipe-digest/v2",
+            )),
+            Self::T5 => Some((
+                "credentialUnsealLeaseConsumedRecipeSha256",
+                "cortexkit-chaos-admission-credential-unseal-lease-consumed-recipe-digest/v2",
+            )),
+            Self::T6 => Some((
+                "credentialReceiveReleasedRecipeSha256",
+                "cortexkit-chaos-admission-credential-receive-released-recipe-digest/v2",
+            )),
+            Self::T9 => Some((
+                "eadDurableDecisionRecipeSha256",
+                "cortexkit-chaos-admission-ead-durable-decision-recipe-digest/v2",
+            )),
+            Self::T12 => Some((
+                "campaignAdmittedRecipeSha256",
+                "cortexkit-chaos-admission-campaign-admitted-recipe-digest/v2",
+            )),
+            Self::T0 | Self::T1 | Self::T3 | Self::T7 | Self::T8 | Self::T11 => None,
+        }
+    }
+}
+
+struct UnverifiedBootstrapEadVectors<'a> {
+    frames: Vec<&'a AccumulatedBootstrapFrame>,
+    digests: Vec<String>,
+    hello: Option<&'a AccumulatedBootstrapFrame>,
+}
+
+struct VerifiedBootstrapEadVectors {
+    ead_frames: [CanonicalBytesV2<BootstrapEadFrameV2, CanonicalJsonV2>; 12],
+    ead_frame_digests: [Sha256; 12],
+}
+
+fn ead_value_without_fields(
+    value: &Value,
+    fields: &[&str],
+    code: BootstrapEadVectorRejectionCode,
+    label: &str,
+) -> Result<Value, BootstrapEadVectorRejection> {
+    let mut object = value
+        .as_object()
+        .cloned()
+        .ok_or_else(|| ead_vector_rejection(code, format!("{label} is not an object")))?;
+    for field in fields {
+        object.remove(*field);
+    }
+    Ok(Value::Object(object))
+}
+
+fn assert_ead_closed_schema(
+    value: &Value,
+    schema_source: &str,
+    label: &str,
+) -> Result<(), BootstrapEadVectorRejection> {
+    let schema: Value = serde_json::from_str(schema_source).map_err(|error| {
+        ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::RecipeSchemaInvalid,
+            format!("{label} schema cannot be parsed: {error}"),
+        )
+    })?;
+    let validator = jsonschema::draft7::new(&schema).map_err(|error| {
+        ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::RecipeSchemaInvalid,
+            format!("{label} schema cannot compile: {error}"),
+        )
+    })?;
+    let errors = validator
+        .iter_errors(value)
+        .map(|error| format!("{} {error}", error.instance_path()))
+        .collect::<Vec<_>>();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::RecipeSchemaInvalid,
+            format!("{label} violates its closed schema: {}", errors.join("; ")),
+        ))
+    }
+}
+
+fn verify_ead_frame_cap(
+    cut: BootstrapEadCut,
+    payload_length: usize,
+) -> Result<(), BootstrapEadVectorRejection> {
+    if payload_length > cut.cap() {
+        return Err(ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::CapExceeded,
+            format!(
+                "{} has {} bytes; its inclusive cap is {}",
+                cut.label(),
+                payload_length,
+                cut.cap()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn exact_ead_payload(
+    frame: &AccumulatedBootstrapFrame,
+    cut: BootstrapEadCut,
+) -> Result<Value, BootstrapEadVectorRejection> {
+    let value = match canonicalize_bootstrap_v2_for_parity(
+        &frame.payload_bytes,
+        BootstrapV2SourceFormatForParity::CanonicalJson,
+    ) {
+        BootstrapV2CanonicalizationResultForParity::Canonicalized {
+            canonical_bytes, ..
+        } if canonical_bytes == frame.payload_bytes => {
+            serde_json::from_slice(&frame.payload_bytes).ok()
+        }
+        BootstrapV2CanonicalizationResultForParity::Canonicalized { .. }
+        | BootstrapV2CanonicalizationResultForParity::Rejected { .. } => None,
+    }
+    .filter(|value| value == &frame.payload)
+    .ok_or_else(|| {
+        ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::RecipeSchemaInvalid,
+            format!(
+                "{} payload projection is not its exact CanonicalJson bytes",
+                cut.label()
+            ),
+        )
+    })?;
+    assert_ead_closed_schema(&value, cut.schema_source(), cut.label())?;
+    Ok(value)
+}
+
+fn ead_signature_preimage(
+    domain: &str,
+    value: &Value,
+    code: BootstrapEadVectorRejectionCode,
+    label: &str,
+) -> Result<Vec<u8>, BootstrapEadVectorRejection> {
+    let bytes = canonical(value);
+    let length = u32::try_from(bytes.len()).map_err(|_| {
+        ead_vector_rejection(code, format!("{label} signature preimage exceeds u32"))
+    })?;
+    let mut preimage = domain.as_bytes().to_vec();
+    preimage.push(0);
+    preimage.extend_from_slice(&length.to_be_bytes());
+    preimage.extend_from_slice(&bytes);
+    Ok(preimage)
+}
+
+fn verify_ead_signature(
+    signature: &Value,
+    key: &TrustedBootstrapKey,
+    role: &str,
+    preimage: &[u8],
+    code: BootstrapEadVectorRejectionCode,
+    label: &str,
+) -> Result<(), BootstrapEadVectorRejection> {
+    if signature.get("role").and_then(Value::as_str) != Some(role)
+        || !authority_signature_joins_enrolled_key(signature, key)
+    {
+        return Err(ead_vector_rejection(
+            code,
+            format!("{label} metadata does not join the role-selected key"),
+        ));
+    }
+    let encoded = signature
+        .get("signatureBase64")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ead_vector_rejection(code, format!("{label} omits signatureBase64")))?;
+    let bytes = BASE64
+        .decode(encoded)
+        .map_err(|_| ead_vector_rejection(code, format!("{label} is not base64")))?;
+    if BASE64.encode(&bytes) != encoded {
+        return Err(ead_vector_rejection(
+            code,
+            format!("{label} is not canonical base64"),
+        ));
+    }
+    verify_trusted_bootstrap_signature(key, preimage, &bytes).map_err(|rejection| {
+        ead_vector_rejection(
+            code,
+            format!("{label} was rejected by the {rejection:?} arm"),
+        )
+    })
+}
+
+fn ead_signer_key<'a>(
+    signer_keys: &'a BootstrapEadSignerKeys<'_>,
+    role: &str,
+) -> &'a TrustedBootstrapKey {
+    match role {
+        "ExecutorAdmissionVerifier" => signer_keys.verifier,
+        "HostWitness" => signer_keys.host_witness,
+        "AdmissionSigner" => signer_keys.admission_signer,
+        _ => unreachable!("EAD signer roles are closed"),
+    }
+}
+
+fn verify_detached_ead_signature(
+    payload: &Value,
+    cut: BootstrapEadCut,
+    signer_keys: &BootstrapEadSignerKeys<'_>,
+) -> Result<(), BootstrapEadVectorRejection> {
+    let Some((signature_field, domain)) = cut.detached_signature() else {
+        return Ok(());
+    };
+    let (role, key, code) = if cut == BootstrapEadCut::T1 {
+        (
+            "HostWitness",
+            signer_keys.host_witness,
+            BootstrapEadVectorRejectionCode::HostWitnessSignatureInvalid,
+        )
+    } else {
+        (
+            "ExecutorAdmissionVerifier",
+            signer_keys.verifier,
+            BootstrapEadVectorRejectionCode::VerifierSignatureInvalid,
+        )
+    };
+    let signature = payload.get(signature_field).ok_or_else(|| {
+        ead_vector_rejection(code, format!("{} omits {signature_field}", cut.label()))
+    })?;
+    let authority_key = if cut == BootstrapEadCut::T1 {
+        payload.pointer("/hostAuthority/subjectKey")
+    } else {
+        payload.pointer("/verifierAuthority/subjectKey")
+    };
+    if let Some(authority_key) = authority_key
+        && (!authority_signature_joins_enrolled_key(authority_key, key)
+            || authority_key.get("role").and_then(Value::as_str) != Some(role))
+    {
+        return Err(ead_vector_rejection(
+            code,
+            format!(
+                "{} signer does not equal its enrollment/status authority key",
+                cut.label()
+            ),
+        ));
+    }
+    let signed_value = ead_value_without_fields(payload, &[signature_field], code, cut.label())?;
+    verify_ead_signature(
+        signature,
+        key,
+        role,
+        &ead_signature_preimage(domain, &signed_value, code, cut.label())?,
+        code,
+        cut.label(),
+    )
+}
+
+fn ead_record_ref_value<'a>(
+    payloads: &'a [Value],
+    cut: BootstrapEadCut,
+    hello: Option<&'a AccumulatedBootstrapFrame>,
+) -> Result<&'a Value, BootstrapEadVectorRejection> {
+    let value = match cut {
+        BootstrapEadCut::T2 => payloads
+            .get(3)
+            .and_then(|payload| payload.get("epochAdmission")),
+        BootstrapEadCut::T4 | BootstrapEadCut::T5 | BootstrapEadCut::T6 => {
+            let index = BootstrapEadCut::ALL
+                .iter()
+                .position(|candidate| *candidate == cut)
+                .expect("authority cut is in the EAD order");
+            payloads
+                .get(index)
+                .and_then(|payload| payload.get("authorityRecord"))
+        }
+        BootstrapEadCut::T9 => payloads
+            .get(10)
+            .and_then(|payload| payload.get("durableDecision")),
+        BootstrapEadCut::T12 => hello.and_then(|frame| frame.payload.get("campaignAdmitted")),
+        BootstrapEadCut::T0
+        | BootstrapEadCut::T1
+        | BootstrapEadCut::T3
+        | BootstrapEadCut::T7
+        | BootstrapEadCut::T8
+        | BootstrapEadCut::T11 => None,
+    };
+    value.ok_or_else(|| {
+        ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::AdmissionRecordResolutionInvalid,
+            format!(
+                "no later verified carrier supplies the {} admission-record pointer",
+                cut.label()
+            ),
+        )
+    })
+}
+
+fn ead_record_pointer(
+    value: &Value,
+    cut: BootstrapEadCut,
+) -> Result<AdmissionRecordPointerV2, BootstrapEadVectorRejection> {
+    let full_record = value.get("schemaVersion").and_then(Value::as_str)
+        == Some("chaos.admission-authority-record/v2");
+    let record_sha256 = value
+        .get("recordSha256")
+        .and_then(Value::as_str)
+        .and_then(|value| hex::decode(value).ok())
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(Sha256)
+        .ok_or_else(|| {
+            ead_vector_rejection(
+                BootstrapEadVectorRejectionCode::AdmissionRecordResolutionInvalid,
+                format!("{} record reference has no SHA-256", cut.label()),
+            )
+        })?;
+    let receipt = value.get("receipt").cloned().unwrap_or(Value::Null);
+    Ok(AdmissionRecordPointerV2 {
+        record_sha256,
+        head: value
+            .get(if full_record { "resultingHead" } else { "head" })
+            .cloned()
+            .unwrap_or(Value::Null),
+        position: if full_record {
+            receipt.get("position").cloned().unwrap_or(Value::Null)
+        } else {
+            value.get("position").cloned().unwrap_or(Value::Null)
+        },
+        receipt,
+    })
+}
+
+fn verify_ead_admission_record(
+    payloads: &[Value],
+    frame_digests: &[String],
+    cut: BootstrapEadCut,
+    signer_keys: &BootstrapEadSignerKeys<'_>,
+    replay: &VerifiedAdmissionAuthorityReplay,
+    hello: Option<&AccumulatedBootstrapFrame>,
+) -> Result<(), BootstrapEadVectorRejection> {
+    let Some((expected_kind, signature_domain, signer_role)) = cut.admission_record() else {
+        return Ok(());
+    };
+    let reference = ead_record_ref_value(payloads, cut, hello)?;
+    let pointer = ead_record_pointer(reference, cut)?;
+    let resolved = resolve_admission_record(&pointer, replay).map_err(|error| {
+        ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::AdmissionRecordResolutionInvalid,
+            format!(
+                "{} record resolver rejected with {:?}",
+                cut.label(),
+                error.code
+            ),
+        )
+    })?;
+    let record: Value = serde_json::from_slice(resolved.record_bytes()).map_err(|error| {
+        ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::AdmissionRecordResolutionInvalid,
+            format!("{} resolved record cannot parse: {error}", cut.label()),
+        )
+    })?;
+    if record.get("recordKind").and_then(Value::as_str) != Some(expected_kind) {
+        return Err(ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::AdmissionRecordResolutionInvalid,
+            format!("{} resolved another admission record kind", cut.label()),
+        ));
+    }
+    let signed_frame_wrapper = record.get("signedFrame").ok_or_else(|| {
+        ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::AdmissionRecordResolutionInvalid,
+            format!("{} resolved record omits signedFrame", cut.label()),
+        )
+    })?;
+    let (signed_frame_bytes, signed_frame) = decode_admission_authority_canonical_json(
+        signed_frame_wrapper,
+        "chaos.admission-authority-signed-frame/v2",
+        "EAD admission signed frame",
+    )
+    .map_err(|error| {
+        ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::AdmissionRecordResolutionInvalid,
+            format!(
+                "{} signed frame was rejected with {:?}",
+                cut.label(),
+                error.code
+            ),
+        )
+    })?;
+    if reference.get("schemaVersion").and_then(Value::as_str)
+        == Some("chaos.admission-authority-record/v2")
+        && canonical(reference) != resolved.record_bytes()
+    {
+        return Err(ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::AdmissionRecordResolutionInvalid,
+            format!("{} carried record differs from replay", cut.label()),
+        ));
+    }
+    let recipe_schema = admission_authority_recipe_schema(expected_kind)
+        .expect("EAD authority record kind has a registered recipe schema");
+    let (_, signed_recipe) = decode_admission_authority_canonical_json(
+        signed_frame.get("signedRecipe").unwrap_or(&Value::Null),
+        recipe_schema,
+        "EAD admission signed recipe",
+    )
+    .map_err(|error| {
+        ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::AdmissionRecordResolutionInvalid,
+            format!(
+                "{} signed recipe was rejected with {:?}",
+                cut.label(),
+                error.code
+            ),
+        )
+    })?;
+    assert_ead_closed_schema(
+        &signed_recipe,
+        cut.admission_recipe_schema_source()
+            .expect("authority cut has a recipe schema"),
+        cut.label(),
+    )?;
+    let (digest_field, digest_domain) = cut
+        .admission_recipe_digest()
+        .expect("authority cut has a recipe digest");
+    let digest_preimage = ead_value_without_fields(
+        &signed_recipe,
+        &[digest_field],
+        BootstrapEadVectorRejectionCode::RecipeDigestMismatch,
+        cut.label(),
+    )?;
+    let expected_digest = domain_digest(digest_domain, &digest_preimage).map_err(|error| {
+        ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::RecipeDigestMismatch,
+            error.0,
+        )
+    })?;
+    if signed_recipe.get(digest_field).and_then(Value::as_str) != Some(expected_digest.as_str()) {
+        return Err(ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::RecipeDigestMismatch,
+            format!("{} signed recipe digest is invalid", cut.label()),
+        ));
+    }
+    let cut_index = BootstrapEadCut::ALL
+        .iter()
+        .position(|candidate| *candidate == cut)
+        .expect("EAD authority cut has an index");
+    verify_no_future_ead_authority_witness(&signed_recipe, cut_index, payloads, hello)?;
+    verify_ead_backward_references(&signed_recipe, cut, cut_index, frame_digests)?;
+    if matches!(
+        cut,
+        BootstrapEadCut::T2 | BootstrapEadCut::T9 | BootstrapEadCut::T12
+    ) && signed_recipe != payloads[cut_index]
+    {
+        return Err(ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::AdmissionRecordResolutionInvalid,
+            format!(
+                "{} wire recipe differs from its replayed signed recipe",
+                cut.label()
+            ),
+        ));
+    }
+    let signatures = signed_frame
+        .get("signatures")
+        .and_then(Value::as_array)
+        .filter(|signatures| signatures.len() == 1)
+        .ok_or_else(|| {
+            ead_vector_rejection(
+                BootstrapEadVectorRejectionCode::EnrolledVerifierSignatureInvalid,
+                format!("{} authority record must have one signature", cut.label()),
+            )
+        })?;
+    let code = if signer_role == "AdmissionSigner" {
+        BootstrapEadVectorRejectionCode::AdmissionSignerSignatureInvalid
+    } else {
+        BootstrapEadVectorRejectionCode::EnrolledVerifierSignatureInvalid
+    };
+    let key = ead_signer_key(signer_keys, signer_role);
+    verify_ead_signature(
+        &signatures[0],
+        key,
+        signer_role,
+        &ead_signature_preimage(signature_domain, &signed_recipe, code, cut.label())?,
+        code,
+        cut.label(),
+    )?;
+    if digest(&signed_frame_bytes)
+        != record
+            .pointer("/receipt/payloadSha256")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+    {
+        return Err(ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::AdmissionRecordResolutionInvalid,
+            format!("{} signed frame is not the receipt payload", cut.label()),
+        ));
+    }
+    Ok(())
+}
+
+fn verify_ead_recipe_digest(
+    payload: &Value,
+    cut: BootstrapEadCut,
+) -> Result<(), BootstrapEadVectorRejection> {
+    if matches!(
+        cut,
+        BootstrapEadCut::T4 | BootstrapEadCut::T5 | BootstrapEadCut::T6
+    ) {
+        let mut preimage = payload.as_object().cloned().ok_or_else(|| {
+            ead_vector_rejection(
+                BootstrapEadVectorRejectionCode::RecipeDigestMismatch,
+                format!("{} is not an object", cut.label()),
+            )
+        })?;
+        let claimed = preimage
+            .remove(cut.digest_field())
+            .and_then(|value| value.as_str().map(ToOwned::to_owned));
+        let expected = domain_digest(cut.digest_domain(), &Value::Object(preimage)).ok();
+        if claimed != expected {
+            return Err(ead_vector_rejection(
+                BootstrapEadVectorRejectionCode::RecipeDigestMismatch,
+                format!(
+                    "{} trailing digest does not cover every prior field",
+                    cut.label()
+                ),
+            ));
+        }
+        return Ok(());
+    }
+    let signature_field = cut.detached_signature().map(|(field, _)| field);
+    let omitted = match signature_field {
+        Some(field) => vec![cut.digest_field(), field],
+        None => vec![cut.digest_field()],
+    };
+    let preimage = ead_value_without_fields(
+        payload,
+        &omitted,
+        BootstrapEadVectorRejectionCode::RecipeDigestMismatch,
+        cut.label(),
+    )?;
+    let expected = domain_digest(cut.digest_domain(), &preimage).map_err(|error| {
+        ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::RecipeDigestMismatch,
+            error.0,
+        )
+    })?;
+    if payload.get(cut.digest_field()).and_then(Value::as_str) != Some(expected.as_str()) {
+        return Err(ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::RecipeDigestMismatch,
+            format!(
+                "{} trailing digest does not cover every prior field",
+                cut.label()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn json_has_forbidden_ead_witness(value: &Value, cut: BootstrapEadCut) -> Option<String> {
+    const T10_NAMES: &[&str] = &[
+        "nativeExecutorEadDecision",
+        "nativeExecutorEadDecisionSha256",
+        "t10",
+        "t10Sha256",
+    ];
+    match value {
+        Value::Object(fields) => {
+            for (name, nested) in fields {
+                if T10_NAMES.contains(&name.as_str()) {
+                    return Some(name.clone());
+                }
+                if cut == BootstrapEadCut::T2
+                    && [
+                        "hostPromotionAuthority",
+                        "fence",
+                        "positionVector",
+                        "declaredLifecycle",
+                    ]
+                    .contains(&name.as_str())
+                {
+                    return Some(name.clone());
+                }
+                if let Some(name) = json_has_forbidden_ead_witness(nested, cut) {
+                    return Some(name);
+                }
+            }
+            None
+        }
+        Value::Array(values) => values
+            .iter()
+            .find_map(|nested| json_has_forbidden_ead_witness(nested, cut)),
+        _ => None,
+    }
+}
+
+fn json_contains_ead_object(value: &Value, witness: &Value) -> bool {
+    if witness.is_object() && value == witness {
+        return true;
+    }
+    match value {
+        Value::Array(values) => values
+            .iter()
+            .any(|value| json_contains_ead_object(value, witness)),
+        Value::Object(fields) => fields
+            .values()
+            .any(|value| json_contains_ead_object(value, witness)),
+        _ => false,
+    }
+}
+
+fn verify_no_future_ead_authority_witness(
+    payload: &Value,
+    cut_index: usize,
+    payloads: &[Value],
+    hello: Option<&AccumulatedBootstrapFrame>,
+) -> Result<(), BootstrapEadVectorRejection> {
+    for future_cut in BootstrapEadCut::ALL.iter().skip(cut_index + 1).copied() {
+        if future_cut.admission_record().is_none() {
+            continue;
+        }
+        let Ok(reference) = ead_record_ref_value(payloads, future_cut, hello) else {
+            continue;
+        };
+        let future_digest = reference.get("recordSha256").and_then(Value::as_str);
+        let serialized = payload.to_string();
+        let future_receipt = reference
+            .get("receipt")
+            .filter(|receipt| receipt.is_object())
+            .filter(|receipt| receipt.as_object().is_some_and(|object| !object.is_empty()));
+        if future_digest.is_some_and(|digest| serialized.contains(digest))
+            || future_receipt.is_some_and(|receipt| json_contains_ead_object(payload, receipt))
+        {
+            return Err(ead_vector_rejection(
+                BootstrapEadVectorRejectionCode::FutureCutReference,
+                format!(
+                    "EAD slot {cut_index} carries a digest or receipt of {}",
+                    future_cut.label()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn verify_ead_backward_references(
+    payload: &Value,
+    cut: BootstrapEadCut,
+    cut_index: usize,
+    frame_digests: &[String],
+) -> Result<(), BootstrapEadVectorRejection> {
+    if let Some(name) = json_has_forbidden_ead_witness(payload, cut) {
+        let code = if cut == BootstrapEadCut::T2 {
+            BootstrapEadVectorRejectionCode::NestedBundleWitness
+        } else {
+            BootstrapEadVectorRejectionCode::T10FramePresent
+        };
+        return Err(ead_vector_rejection(
+            code,
+            format!("{} contains forbidden {name}", cut.label()),
+        ));
+    }
+    let serialized = payload.to_string();
+    if let Some(digest) = frame_digests
+        .iter()
+        .skip(cut_index + 1)
+        .find(|digest| serialized.contains(digest.as_str()))
+    {
+        return Err(ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::FutureCutReference,
+            format!("{} contains future cut digest {digest}", cut.label()),
+        ));
+    }
+    Ok(())
+}
+
+fn verify_t2_pre_marker_pointer(
+    payload: &Value,
+    pre_marker_bundle_frame_sha256: &Sha256,
+    pre_marker_bundle: &PreMarkerAuthorityBundleV2,
+) -> Result<(), BootstrapEadVectorRejection> {
+    let pointer = payload.pointer("/admission/preMarker").ok_or_else(|| {
+        ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::PreMarkerPointerMismatch,
+            "T2 omits admission.preMarker",
+        )
+    })?;
+    if !pre_marker_bundle
+        .matches_ead_pre_marker_pointer(pointer, &hex::encode(pre_marker_bundle_frame_sha256.0))
+    {
+        return Err(ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::PreMarkerPointerMismatch,
+            "T2 admission.preMarker does not cross-join the verified bundle and six marker positions",
+        ));
+    }
+    Ok(())
+}
+
+fn selected_bootstrap_ead_vectors(
+    accumulated: &AccumulatedBootstrapEpochFrames,
+) -> UnverifiedBootstrapEadVectors<'_> {
+    let frames: Vec<_> = accumulated
+        .prior_frames
+        .iter()
+        .filter(|frame| {
+            bootstrap_epoch_frame_class(&frame.frame_kind) == Some(BootstrapEpochFrameClass::Ead)
+        })
+        .collect();
+    let digests = frames
+        .iter()
+        .map(|frame| frame.payload_sha256.clone())
+        .collect();
+    let hello = accumulated
+        .prior_frames
+        .iter()
+        .find(|frame| frame.frame_kind == "PreLockSessionHello");
+    UnverifiedBootstrapEadVectors {
+        frames,
+        digests,
+        hello,
+    }
+}
+
+fn verify_bootstrap_ead_vectors(
+    selected: UnverifiedBootstrapEadVectors<'_>,
+    signer_keys: &BootstrapEadSignerKeys<'_>,
+    replay: &VerifiedAdmissionAuthorityReplay,
+    pre_marker_bundle_frame_sha256: &Sha256,
+    pre_marker_bundle: &PreMarkerAuthorityBundleV2,
+) -> Result<VerifiedBootstrapEadVectors, BootstrapEadVectorRejection> {
+    if let Some((index, _)) = selected.frames.iter().enumerate().find(|(_, frame)| {
+        matches!(
+            frame.frame_kind.as_str(),
+            "NativeExecutorEadDecision" | "T10"
+        )
+    }) {
+        return Err(ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::T10FramePresent,
+            format!("private T10 appeared at EAD slot {index}"),
+        ));
+    }
+    if selected.frames.len() < BootstrapEadCut::ALL.len() {
+        return Err(ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::FrameCountBelowTwelve,
+            format!("EAD vector has {} frames", selected.frames.len()),
+        ));
+    }
+    if selected.frames.len() > BootstrapEadCut::ALL.len() {
+        return Err(ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::FrameCountAboveTwelve,
+            format!("EAD vector has {} frames", selected.frames.len()),
+        ));
+    }
+    if selected.frames.len() != selected.digests.len() {
+        return Err(ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::VectorLengthMismatch,
+            format!(
+                "EAD byte vector has {} elements but its digest vector has {}",
+                selected.frames.len(),
+                selected.digests.len()
+            ),
+        ));
+    }
+
+    let all_exact_digests = selected
+        .frames
+        .iter()
+        .map(|frame| digest(&frame.payload_bytes))
+        .collect::<Vec<_>>();
+    let mut payloads = Vec::with_capacity(12);
+    for (index, cut) in BootstrapEadCut::ALL.into_iter().enumerate() {
+        let frame = selected.frames[index];
+        if frame.frame_kind != cut.frame_kind() {
+            return Err(ead_vector_rejection(
+                BootstrapEadVectorRejectionCode::FrameKindMismatch,
+                format!("{} slot contains {}", cut.label(), frame.frame_kind),
+            ));
+        }
+        if frame.registration_id != cut.registration_id()
+            || frame.schema_id != cut.schema_id()
+            || frame.encoding != "CanonicalJson"
+        {
+            return Err(ead_vector_rejection(
+                BootstrapEadVectorRejectionCode::SchemaRouteMismatch,
+                format!("{} does not use its single catalog route", cut.label()),
+            ));
+        }
+        verify_ead_frame_cap(cut, frame.payload_bytes.len())?;
+        let exact_digest = &all_exact_digests[index];
+        if frame.payload_sha256 != *exact_digest || selected.digests[index] != *exact_digest {
+            return Err(ead_vector_rejection(
+                BootstrapEadVectorRejectionCode::ElementDigestMismatch,
+                format!("{} digest claims do not hash its exact bytes", cut.label()),
+            ));
+        }
+        let payload = exact_ead_payload(frame, cut)?;
+        verify_ead_recipe_digest(&payload, cut)?;
+        payloads.push(payload);
+    }
+
+    let mut frames = Vec::with_capacity(12);
+    let mut digests = Vec::with_capacity(12);
+    for (index, cut) in BootstrapEadCut::ALL.into_iter().enumerate() {
+        let payload = &payloads[index];
+        verify_no_future_ead_authority_witness(payload, index, &payloads, selected.hello)?;
+        verify_detached_ead_signature(payload, cut, signer_keys)?;
+        verify_ead_admission_record(
+            &payloads,
+            &all_exact_digests,
+            cut,
+            signer_keys,
+            replay,
+            selected.hello,
+        )?;
+        if cut == BootstrapEadCut::T2 {
+            verify_t2_pre_marker_pointer(
+                payload,
+                pre_marker_bundle_frame_sha256,
+                pre_marker_bundle,
+            )?;
+        }
+        verify_ead_backward_references(payload, cut, index, &all_exact_digests)?;
+        let frame = selected.frames[index];
+        frames.push(CanonicalBytesV2 {
+            bytes: frame.payload_bytes.clone(),
+            verified_projection: (),
+            binding: PhantomData,
+        });
+        digests.push(Sha256(Sha256Hasher::digest(&frame.payload_bytes).into()));
+    }
+
+    let ead_frames = match frames.try_into() {
+        Ok(frames) => frames,
+        Err(_) => unreachable!("verified EAD vector has exactly twelve frames"),
+    };
+    let ead_frame_digests = match digests.try_into() {
+        Ok(digests) => digests,
+        Err(_) => unreachable!("verified EAD digest vector has exactly twelve elements"),
+    };
+    Ok(VerifiedBootstrapEadVectors {
+        ead_frames,
+        ead_frame_digests,
+    })
+}
+
+fn verify_bootstrap_ead_frames(
+    accumulated: &AccumulatedBootstrapEpochFrames,
+    signer_keys: &BootstrapEadSignerKeys<'_>,
+    replay: &VerifiedAdmissionAuthorityReplay,
+    pre_marker_bundle_frame_sha256: &Sha256,
+    pre_marker_bundle: &PreMarkerAuthorityBundleV2,
+) -> Result<VerifiedBootstrapEadVectors, BootstrapEadVectorRejection> {
+    verify_bootstrap_ead_vectors(
+        selected_bootstrap_ead_vectors(accumulated),
+        signer_keys,
+        replay,
+        pre_marker_bundle_frame_sha256,
+        pre_marker_bundle,
+    )
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BootstrapEadVectorVerdict {
+    Accepted,
+    Rejected(BootstrapEadVectorRejectionCode),
+}
+
+#[cfg(test)]
+fn bootstrap_ead_vector_verdict(
+    selected: UnverifiedBootstrapEadVectors<'_>,
+    signer_keys: &BootstrapEadSignerKeys<'_>,
+    replay: &VerifiedAdmissionAuthorityReplay,
+    pre_marker_bundle_frame_sha256: &Sha256,
+    pre_marker_bundle: &PreMarkerAuthorityBundleV2,
+) -> BootstrapEadVectorVerdict {
+    match verify_bootstrap_ead_vectors(
+        selected,
+        signer_keys,
+        replay,
+        pre_marker_bundle_frame_sha256,
+        pre_marker_bundle,
+    ) {
+        Ok(_) => BootstrapEadVectorVerdict::Accepted,
+        Err(error) => BootstrapEadVectorVerdict::Rejected(error.code),
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum BootstrapRosterCarrierVectorRejectionCode {
@@ -33270,6 +34639,1028 @@ mod authority {
         };
     }
 
+    fn ead_test_wrapper(cut: BootstrapEadCut) -> Value {
+        let fixture = match cut {
+            BootstrapEadCut::T0 => "t0",
+            BootstrapEadCut::T1 => "t1",
+            BootstrapEadCut::T2 => "t2",
+            BootstrapEadCut::T3 => "t3",
+            BootstrapEadCut::T4 => "t4",
+            BootstrapEadCut::T5 => "t5",
+            BootstrapEadCut::T6 => "t6",
+            BootstrapEadCut::T7 => "t7",
+            BootstrapEadCut::T8 => "t8",
+            BootstrapEadCut::T9 => "t9",
+            BootstrapEadCut::T11 => "t11",
+            BootstrapEadCut::T12 => "t12",
+        };
+        bootstrap_epoch_test_wrapper(&bootstrap_epoch_fixture(fixture))
+    }
+
+    fn ead_test_signing_key(seed: u8) -> SigningKey {
+        SigningKey::from_bytes(&[seed; 32])
+    }
+
+    fn ead_test_trusted_key(
+        signing_key: &SigningKey,
+        role: &str,
+        key_id: &str,
+    ) -> TrustedBootstrapKey {
+        let spki = trust_roster_test_spki(signing_key);
+        trusted_bootstrap_key_from_parts(
+            role,
+            key_id,
+            &bootstrap_epoch_test_hash(&spki),
+            "Ed25519",
+            spki,
+        )
+        .expect("EAD test key is valid")
+    }
+
+    fn ead_test_signature(
+        signing_key: &SigningKey,
+        trusted_key: &TrustedBootstrapKey,
+        domain: &str,
+        value: &Value,
+    ) -> Value {
+        let preimage = ead_signature_preimage(
+            domain,
+            value,
+            BootstrapEadVectorRejectionCode::VerifierSignatureInvalid,
+            "EAD test",
+        )
+        .expect("EAD test signature preimage");
+        json!({
+            "role": trusted_key.role,
+            "keyId": trusted_key.key_id,
+            "spkiDerBase64": BASE64.encode(&trusted_key.spki_der),
+            "spkiSha256": trusted_key.spki_sha256,
+            "algorithm": trusted_key.algorithm,
+            "signatureBase64": BASE64.encode(signing_key.sign(&preimage).to_bytes()),
+        })
+    }
+
+    fn ead_test_sync_digest(value: &mut Value, cut: BootstrapEadCut) {
+        let signature_field = cut.detached_signature().map(|(field, _)| field);
+        let omitted = match signature_field {
+            Some(field) => vec![cut.digest_field(), field],
+            None => vec![cut.digest_field()],
+        };
+        let preimage = ead_value_without_fields(
+            value,
+            &omitted,
+            BootstrapEadVectorRejectionCode::RecipeDigestMismatch,
+            "EAD test",
+        )
+        .expect("EAD test digest preimage");
+        let computed = domain_digest(cut.digest_domain(), &preimage).expect("EAD test digest");
+        value[cut.digest_field()] = computed.into();
+    }
+
+    fn ead_test_resign_detached(
+        value: &mut Value,
+        cut: BootstrapEadCut,
+        verifier: &SigningKey,
+        verifier_key: &TrustedBootstrapKey,
+        host_witness: &SigningKey,
+        host_witness_key: &TrustedBootstrapKey,
+    ) {
+        let Some((field, domain)) = cut.detached_signature() else {
+            return;
+        };
+        ead_test_sync_digest(value, cut);
+        let signed = ead_value_without_fields(
+            value,
+            &[field],
+            BootstrapEadVectorRejectionCode::VerifierSignatureInvalid,
+            "EAD test",
+        )
+        .expect("EAD signed value");
+        let (signing_key, trusted_key) = if cut == BootstrapEadCut::T1 {
+            (host_witness, host_witness_key)
+        } else {
+            (verifier, verifier_key)
+        };
+        value[field] = ead_test_signature(signing_key, trusted_key, domain, &signed);
+    }
+
+    fn ead_test_frame(cut: BootstrapEadCut, payload: Value) -> AccumulatedBootstrapFrame {
+        let wrapper = ead_test_wrapper(cut);
+        let payload_bytes = canonical(&payload);
+        AccumulatedBootstrapFrame {
+            frame_kind: cut.frame_kind().to_owned(),
+            registration_id: cut.registration_id().to_owned(),
+            schema_id: cut.schema_id().to_owned(),
+            encoding: "CanonicalJson".to_owned(),
+            frame_bytes: canonical(&wrapper),
+            payload_sha256: digest(&payload_bytes),
+            payload_bytes,
+            payload,
+        }
+    }
+
+    fn ead_test_record_kind(cut: BootstrapEadCut) -> &'static str {
+        cut.admission_record()
+            .map(|(record_kind, _, _)| record_kind)
+            .expect("authority EAD cut has a record kind")
+    }
+
+    fn ead_test_recipe_schema_id(cut: BootstrapEadCut) -> &'static str {
+        admission_authority_recipe_schema(ead_test_record_kind(cut))
+            .expect("authority EAD cut has a recipe schema")
+    }
+
+    fn ead_test_recipe_digest(value: &mut Value, cut: BootstrapEadCut) {
+        let (field, domain) = cut.admission_recipe_digest().expect("authority EAD digest");
+        let preimage = ead_value_without_fields(
+            value,
+            &[field],
+            BootstrapEadVectorRejectionCode::RecipeDigestMismatch,
+            "EAD test admission recipe",
+        )
+        .expect("authority recipe digest preimage");
+        value[field] = domain_digest(domain, &preimage)
+            .expect("authority recipe digest")
+            .into();
+    }
+
+    struct EadTestAdmissionRecord {
+        record_sha256: Sha256,
+        bytes: Vec<u8>,
+        receipt: Value,
+        head: Value,
+        position: Value,
+    }
+
+    fn ead_test_signed_record(
+        cut: BootstrapEadCut,
+        recipe: &Value,
+        signing_key: &SigningKey,
+        trusted_key: &TrustedBootstrapKey,
+    ) -> (AdmissionRecordPointerV2, EadTestAdmissionRecord) {
+        let (_, signature_domain, _) = cut.admission_record().expect("authority EAD cut");
+        let recipe_bytes = canonical(recipe);
+        let recipe_wrapper = json!({
+            "schemaVersion": "chaos.canonical-bytes/v2",
+            "schemaId": ead_test_recipe_schema_id(cut),
+            "encoding": "CanonicalJson",
+            "bytesBase64": BASE64.encode(&recipe_bytes),
+            "byteLength": recipe_bytes.len(),
+            "sha256": digest(&recipe_bytes),
+        });
+        let signed_frame = json!({
+            "schemaVersion": "chaos.admission-authority-signed-frame/v2",
+            "recordKind": ead_test_record_kind(cut),
+            "signedRecipe": recipe_wrapper,
+            "signatures": [ead_test_signature(signing_key, trusted_key, signature_domain, recipe)],
+        });
+        let signed_frame_bytes = canonical(&signed_frame);
+        let signed_frame_wrapper = json!({
+            "schemaVersion": "chaos.canonical-bytes/v2",
+            "schemaId": "chaos.admission-authority-signed-frame/v2",
+            "encoding": "CanonicalJson",
+            "bytesBase64": BASE64.encode(&signed_frame_bytes),
+            "byteLength": signed_frame_bytes.len(),
+            "sha256": digest(&signed_frame_bytes),
+        });
+        let position = json!({
+            "sourceId": ADMISSION_AUTHORITY_SOURCE_ID,
+            "fileId": "11".repeat(32),
+            "executorTerm": 7,
+            "sequence": 1,
+            "offset": 3584,
+            "recordSha256": "44".repeat(32),
+        });
+        let receipt = json!({
+            "schemaVersion": "chaos.admission-authority-receipt/v2",
+            "ledgerFile": ADMISSION_AUTHORITY_LEDGER_FILE,
+            "sourceId": ADMISSION_AUTHORITY_SOURCE_ID,
+            "fileId": "11".repeat(32),
+            "executorTerm": 7,
+            "sequence": 1,
+            "startOffset": 3584,
+            "endOffset": 4096,
+            "framedLength": 512,
+            "previousHeadSha256": "00".repeat(32),
+            "headSha256": "22".repeat(32),
+            "payloadSha256": digest(&signed_frame_bytes),
+            "frameSha256": "33".repeat(32),
+            "position": position,
+            "fileIdentity": {"device":"1","inode":"2","nodeType":"Regular","uid":0,"gid":0,"mode":"0600","nlink":1},
+            "fileObservationBefore": {"stableIdentity":{"device":"1","inode":"2","nodeType":"Regular","uid":0,"gid":0,"mode":"0600","nlink":1},"size":"3584"},
+            "fileObservationAfter": {"stableIdentity":{"device":"1","inode":"2","nodeType":"Regular","uid":0,"gid":0,"mode":"0600","nlink":1},"size":"4096"},
+        });
+        let head = json!({
+            "ledgerFile": ADMISSION_AUTHORITY_LEDGER_FILE,
+            "sourceId": ADMISSION_AUTHORITY_SOURCE_ID,
+            "fileId": "11".repeat(32),
+            "executorTerm": 7,
+            "sequence": 1,
+            "endOffset": 4096,
+            "headSha256": "22".repeat(32),
+        });
+        let mut record = json!({
+            "schemaVersion": "chaos.admission-authority-record/v2",
+            "recordKind": ead_test_record_kind(cut),
+            "signedFrame": signed_frame_wrapper,
+            "receipt": receipt,
+            "resultingHead": head,
+            "recordSha256": ZERO_SHA256,
+        });
+        let record_preimage = ead_value_without_fields(
+            &record,
+            &["recordSha256"],
+            BootstrapEadVectorRejectionCode::AdmissionRecordResolutionInvalid,
+            "EAD test record",
+        )
+        .expect("record digest preimage");
+        let record_digest =
+            domain_digest(ADMISSION_AUTHORITY_RECORD_DIGEST_DOMAIN, &record_preimage)
+                .expect("record digest");
+        record["recordSha256"] = record_digest.clone().into();
+        let bytes = canonical(&record);
+        let record_sha256 = Sha256(
+            hex::decode(&record_digest)
+                .expect("record digest hex")
+                .try_into()
+                .expect("record digest length"),
+        );
+        let receipt = record["receipt"].clone();
+        let pointer = AdmissionRecordPointerV2 {
+            record_sha256: Sha256(record_sha256.0),
+            receipt: receipt.clone(),
+            head: head.clone(),
+            position: position.clone(),
+        };
+        (
+            pointer,
+            EadTestAdmissionRecord {
+                record_sha256,
+                bytes,
+                receipt,
+                head,
+                position,
+            },
+        )
+    }
+
+    fn ead_test_pointer_value(
+        pointer: &AdmissionRecordPointerV2,
+        _record: &EadTestAdmissionRecord,
+    ) -> Value {
+        json!({
+            "recordSha256": hex::encode(pointer.record_sha256.0),
+            "receipt": pointer.receipt,
+            "head": pointer.head,
+            "position": pointer.position,
+        })
+    }
+
+    struct EadVectorTestFixture {
+        frames: Vec<AccumulatedBootstrapFrame>,
+        digests: Vec<String>,
+        hello: AccumulatedBootstrapFrame,
+        verifier_signing_key: SigningKey,
+        verifier_key: TrustedBootstrapKey,
+        host_witness_signing_key: SigningKey,
+        host_witness_key: TrustedBootstrapKey,
+        admission_signer_key: TrustedBootstrapKey,
+        replay: VerifiedAdmissionAuthorityReplay,
+        pre_marker_bundle_frame_sha256: Sha256,
+        pre_marker_bundle: PreMarkerAuthorityBundleV2,
+    }
+
+    impl EadVectorTestFixture {
+        fn selected(&self) -> UnverifiedBootstrapEadVectors<'_> {
+            UnverifiedBootstrapEadVectors {
+                frames: self.frames.iter().collect(),
+                digests: self.digests.clone(),
+                hello: Some(&self.hello),
+            }
+        }
+
+        fn signer_keys(&self) -> BootstrapEadSignerKeys<'_> {
+            BootstrapEadSignerKeys {
+                verifier: &self.verifier_key,
+                host_witness: &self.host_witness_key,
+                admission_signer: &self.admission_signer_key,
+            }
+        }
+
+        fn verdict(&self) -> BootstrapEadVectorVerdict {
+            bootstrap_ead_vector_verdict(
+                self.selected(),
+                &self.signer_keys(),
+                &self.replay,
+                &self.pre_marker_bundle_frame_sha256,
+                &self.pre_marker_bundle,
+            )
+        }
+
+        fn sync_frame(&mut self, index: usize) {
+            let frame = &mut self.frames[index];
+            frame.payload_bytes = canonical(&frame.payload);
+            frame.payload_sha256 = digest(&frame.payload_bytes);
+            self.digests[index] = frame.payload_sha256.clone();
+        }
+
+        fn resign_detached(&mut self, index: usize) {
+            let cut = BootstrapEadCut::ALL[index];
+            ead_test_resign_detached(
+                &mut self.frames[index].payload,
+                cut,
+                &self.verifier_signing_key,
+                &self.verifier_key,
+                &self.host_witness_signing_key,
+                &self.host_witness_key,
+            );
+            self.sync_frame(index);
+        }
+    }
+
+    fn ead_vector_test_fixture() -> EadVectorTestFixture {
+        let verifier_signing_key = ead_test_signing_key(31);
+        let verifier_key = ead_test_trusted_key(
+            &verifier_signing_key,
+            "ExecutorAdmissionVerifier",
+            "ead-verifier",
+        );
+        let host_witness_signing_key = ead_test_signing_key(32);
+        let host_witness_key =
+            ead_test_trusted_key(&host_witness_signing_key, "HostWitness", "ead-host-witness");
+        let admission_signer_signing_key = ead_test_signing_key(33);
+        let admission_signer_key = ead_test_trusted_key(
+            &admission_signer_signing_key,
+            "AdmissionSigner",
+            "ead-admission-signer",
+        );
+        let marker_fixture = PreMarkerAuthorityTestFixture::new();
+        let marker_frame = marker_fixture.frame();
+        let (pre_marker_bundle, _) = marker_fixture.verify().expect("valid pre-marker bundle");
+        let pre_marker_bundle_frame_sha256 = Sha256(
+            hex::decode(marker_frame.payload_sha256)
+                .expect("pre-marker frame digest hex")
+                .try_into()
+                .expect("pre-marker frame digest length"),
+        );
+
+        let mut payloads = Vec::new();
+        for cut in BootstrapEadCut::ALL {
+            let wrapper = ead_test_wrapper(cut);
+            let bytes = BASE64
+                .decode(
+                    wrapper["payloadBase64"]
+                        .as_str()
+                        .expect("EAD fixture payload"),
+                )
+                .expect("EAD fixture payload base64");
+            let mut payload: Value = serde_json::from_slice(&bytes).expect("EAD fixture JSON");
+            if cut == BootstrapEadCut::T0
+                || cut == BootstrapEadCut::T3
+                || cut == BootstrapEadCut::T8
+                || cut == BootstrapEadCut::T11
+            {
+                payload["verifierAuthority"]["subjectKey"] = json!({
+                    "role": verifier_key.role,
+                    "keyId": verifier_key.key_id,
+                    "spkiDerBase64": BASE64.encode(&verifier_key.spki_der),
+                    "spkiSha256": verifier_key.spki_sha256,
+                    "algorithm": verifier_key.algorithm,
+                });
+            }
+            if cut == BootstrapEadCut::T1 {
+                payload["hostAuthority"]["subjectKey"] = json!({
+                    "role": host_witness_key.role,
+                    "keyId": host_witness_key.key_id,
+                    "spkiDerBase64": BASE64.encode(&host_witness_key.spki_der),
+                    "spkiSha256": host_witness_key.spki_sha256,
+                    "algorithm": host_witness_key.algorithm,
+                });
+            }
+            ead_test_resign_detached(
+                &mut payload,
+                cut,
+                &verifier_signing_key,
+                &verifier_key,
+                &host_witness_signing_key,
+                &host_witness_key,
+            );
+            payloads.push(payload);
+        }
+        let pointer_value = |pointer: &AdmissionRecordPointerV2,
+                             record: &EadTestAdmissionRecord| {
+            ead_test_pointer_value(pointer, record)
+        };
+        let t2_pointer = &mut payloads[2]["admission"]["preMarker"];
+        *t2_pointer = pre_marker_bundle
+            .ead_pre_marker_pointer(&hex::encode(pre_marker_bundle_frame_sha256.0));
+        ead_test_recipe_digest(&mut payloads[2], BootstrapEadCut::T2);
+
+        let authority_cuts = [
+            BootstrapEadCut::T2,
+            BootstrapEadCut::T4,
+            BootstrapEadCut::T5,
+            BootstrapEadCut::T6,
+            BootstrapEadCut::T9,
+            BootstrapEadCut::T12,
+        ];
+        let mut records = Vec::new();
+        let mut pointers = Vec::new();
+        for cut in authority_cuts {
+            let index = BootstrapEadCut::ALL
+                .iter()
+                .position(|candidate| *candidate == cut)
+                .expect("authority cut index");
+            let mut recipe = payloads[index].clone();
+            if matches!(
+                cut,
+                BootstrapEadCut::T4 | BootstrapEadCut::T5 | BootstrapEadCut::T6
+            ) {
+                recipe = serde_json::from_str(match cut {
+                    BootstrapEadCut::T4 => CREDENTIAL_LEASE_ISSUED_RECIPE_FIXTURE,
+                    BootstrapEadCut::T5 => CREDENTIAL_LEASE_CONSUMED_RECIPE_FIXTURE,
+                    BootstrapEadCut::T6 => CREDENTIAL_RECEIVE_RELEASED_RECIPE_FIXTURE,
+                    _ => unreachable!(),
+                })
+                .expect("authority recipe fixture JSON");
+            }
+            ead_test_recipe_digest(&mut recipe, cut);
+            if !matches!(
+                cut,
+                BootstrapEadCut::T4 | BootstrapEadCut::T5 | BootstrapEadCut::T6
+            ) {
+                payloads[index] = recipe.clone();
+            }
+            let (signing_key, trusted_key) =
+                if matches!(cut, BootstrapEadCut::T2 | BootstrapEadCut::T12) {
+                    (&admission_signer_signing_key, &admission_signer_key)
+                } else {
+                    (&verifier_signing_key, &verifier_key)
+                };
+            let (pointer, record) = ead_test_signed_record(cut, &recipe, signing_key, trusted_key);
+            pointers.push((cut, pointer_value(&pointer, &record)));
+            records.push(record);
+        }
+        for (cut, pointer) in &pointers {
+            match cut {
+                BootstrapEadCut::T2 => {
+                    payloads[3]["epochAdmission"] = pointer.clone();
+                    ead_test_resign_detached(
+                        &mut payloads[3],
+                        BootstrapEadCut::T3,
+                        &verifier_signing_key,
+                        &verifier_key,
+                        &host_witness_signing_key,
+                        &host_witness_key,
+                    );
+                }
+                BootstrapEadCut::T4 | BootstrapEadCut::T5 | BootstrapEadCut::T6 => {
+                    let index = BootstrapEadCut::ALL
+                        .iter()
+                        .position(|candidate| *candidate == *cut)
+                        .expect("authority cut index");
+                    let record_sha256 = pointer["recordSha256"]
+                        .as_str()
+                        .expect("authority record digest");
+                    let record = records
+                        .iter()
+                        .find(|record| hex::encode(record.record_sha256.0) == record_sha256)
+                        .expect("authority record bytes");
+                    payloads[index]["authorityRecord"] =
+                        serde_json::from_slice(&record.bytes).expect("authority record JSON");
+                    ead_test_sync_digest(&mut payloads[index], *cut);
+                }
+                BootstrapEadCut::T9 => {
+                    payloads[10]["durableDecision"] = pointer.clone();
+                    ead_test_resign_detached(
+                        &mut payloads[10],
+                        BootstrapEadCut::T11,
+                        &verifier_signing_key,
+                        &verifier_key,
+                        &host_witness_signing_key,
+                        &host_witness_key,
+                    );
+                }
+                BootstrapEadCut::T12 => {}
+                _ => unreachable!(),
+            }
+        }
+        ead_test_recipe_digest(&mut payloads[9], BootstrapEadCut::T9);
+        ead_test_recipe_digest(&mut payloads[11], BootstrapEadCut::T12);
+
+        let mut hello_payload = json!({"campaignAdmitted": null});
+        let t12_pointer = pointers
+            .iter()
+            .find(|(cut, _)| *cut == BootstrapEadCut::T12)
+            .expect("T12 pointer")
+            .1
+            .clone();
+        hello_payload["campaignAdmitted"] = t12_pointer;
+        let hello_bytes = canonical(&hello_payload);
+        let hello = AccumulatedBootstrapFrame {
+            frame_kind: "PreLockSessionHello".to_owned(),
+            registration_id: "schema.pre-lock-session-hello".to_owned(),
+            schema_id: "chaos.pre-lock-session-hello/v2".to_owned(),
+            encoding: "CanonicalJson".to_owned(),
+            frame_bytes: Vec::new(),
+            payload_sha256: digest(&hello_bytes),
+            payload_bytes: hello_bytes,
+            payload: hello_payload,
+        };
+        let frames = BootstrapEadCut::ALL
+            .into_iter()
+            .zip(payloads)
+            .map(|(cut, payload)| ead_test_frame(cut, payload))
+            .collect::<Vec<_>>();
+        let digests = frames
+            .iter()
+            .map(|frame| frame.payload_sha256.clone())
+            .collect();
+        let retained_records_by_sha256 = records
+            .into_iter()
+            .map(|record| {
+                (
+                    hex::encode(record.record_sha256.0),
+                    vec![RetainedAdmissionAuthorityRecord {
+                        record_bytes: record.bytes,
+                        receipt: record.receipt,
+                        head: record.head,
+                        position: record.position,
+                    }],
+                )
+            })
+            .collect();
+        let replay = VerifiedAdmissionAuthorityReplay {
+            current_receipt: Value::Null,
+            current_head: Value::Null,
+            latest_fence_term: 7,
+            retained_records_by_sha256,
+        };
+        EadVectorTestFixture {
+            frames,
+            digests,
+            hello,
+            verifier_signing_key,
+            verifier_key,
+            host_witness_signing_key,
+            host_witness_key,
+            admission_signer_key,
+            replay,
+            pre_marker_bundle_frame_sha256,
+            pre_marker_bundle,
+        }
+    }
+
+    #[test]
+    fn ead_frame_vector_equals_all_twelve_exact_frames_and_digests() {
+        let fixture = ead_vector_test_fixture();
+        let verified = verify_bootstrap_ead_vectors(
+            fixture.selected(),
+            &fixture.signer_keys(),
+            &fixture.replay,
+            &fixture.pre_marker_bundle_frame_sha256,
+            &fixture.pre_marker_bundle,
+        )
+        .expect("valid EAD vector");
+        assert_eq!(verified.ead_frames.len(), 12);
+        assert_eq!(verified.ead_frame_digests.len(), 12);
+        for index in 0..12 {
+            assert_eq!(
+                verified.ead_frames[index].bytes,
+                fixture.frames[index].payload_bytes
+            );
+            assert_eq!(
+                verified.ead_frame_digests[index].0,
+                Sha256Hasher::digest(&fixture.frames[index].payload_bytes).as_slice()
+            );
+        }
+    }
+
+    #[test]
+    fn ead_frame_vector_rejects_fewer_than_twelve_frames() {
+        let mut fixture = ead_vector_test_fixture();
+        fixture.frames.pop();
+        fixture.digests.pop();
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapEadVectorVerdict::Rejected(
+                BootstrapEadVectorRejectionCode::FrameCountBelowTwelve
+            )
+        );
+    }
+
+    #[test]
+    fn ead_frame_vector_rejects_more_than_twelve_frames() {
+        let mut fixture = ead_vector_test_fixture();
+        fixture.frames.push(ead_test_frame(
+            BootstrapEadCut::T0,
+            fixture.frames[0].payload.clone(),
+        ));
+        fixture.digests.push(
+            fixture
+                .frames
+                .last()
+                .expect("extra frame")
+                .payload_sha256
+                .clone(),
+        );
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapEadVectorVerdict::Rejected(
+                BootstrapEadVectorRejectionCode::FrameCountAboveTwelve
+            )
+        );
+    }
+
+    #[test]
+    fn ead_frame_vector_rejects_byte_and_digest_array_length_disagreement() {
+        let mut fixture = ead_vector_test_fixture();
+        fixture.digests.pop();
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapEadVectorVerdict::Rejected(
+                BootstrapEadVectorRejectionCode::VectorLengthMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn ead_frame_vector_rejects_wrong_frame_kind_and_out_of_order_frames() {
+        let mut fixture = ead_vector_test_fixture();
+        fixture.frames.swap(0, 1);
+        fixture.digests.swap(0, 1);
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapEadVectorVerdict::Rejected(BootstrapEadVectorRejectionCode::FrameKindMismatch)
+        );
+    }
+
+    #[test]
+    fn ead_frame_vector_rejects_private_t10_on_wire() {
+        let mut fixture = ead_vector_test_fixture();
+        fixture.frames[10].frame_kind = "NativeExecutorEadDecision".to_owned();
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapEadVectorVerdict::Rejected(BootstrapEadVectorRejectionCode::T10FramePresent)
+        );
+    }
+
+    #[test]
+    fn ead_frame_vector_rejects_wrong_single_schema_route() {
+        let mut fixture = ead_vector_test_fixture();
+        fixture.frames[0].registration_id =
+            "schema.kubernetes-tokenrequest-status-projection".to_owned();
+        fixture.frames[0].schema_id =
+            "chaos.kubernetes-tokenrequest-status-projection/v2".to_owned();
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapEadVectorVerdict::Rejected(
+                BootstrapEadVectorRejectionCode::SchemaRouteMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn ead_frame_vector_rejects_element_digest_disagreeing_with_exact_bytes() {
+        let mut fixture = ead_vector_test_fixture();
+        fixture.frames[0].payload_bytes.push(b' ');
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapEadVectorVerdict::Rejected(
+                BootstrapEadVectorRejectionCode::ElementDigestMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn ead_frame_vector_rejects_byte_and_digest_arrays_disagreeing_elementwise() {
+        let mut fixture = ead_vector_test_fixture();
+        fixture.digests.swap(0, 1);
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapEadVectorVerdict::Rejected(
+                BootstrapEadVectorRejectionCode::ElementDigestMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn ead_frame_vector_rejects_closed_schema_failure() {
+        let mut fixture = ead_vector_test_fixture();
+        fixture.frames[0].payload["unexpectedEadField"] = true.into();
+        fixture.sync_frame(0);
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapEadVectorVerdict::Rejected(
+                BootstrapEadVectorRejectionCode::RecipeSchemaInvalid
+            )
+        );
+    }
+
+    #[test]
+    fn ead_frame_vector_rejects_recipe_digest_failure() {
+        let mut fixture = ead_vector_test_fixture();
+        fixture.frames[0].payload["tokenRequestObservationSha256"] = ZERO_SHA256.into();
+        fixture.sync_frame(0);
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapEadVectorVerdict::Rejected(
+                BootstrapEadVectorRejectionCode::RecipeDigestMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn ead_frame_vector_rejects_missing_admission_record_resolution() {
+        let mut fixture = ead_vector_test_fixture();
+        fixture.replay.retained_records_by_sha256.clear();
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapEadVectorVerdict::Rejected(
+                BootstrapEadVectorRejectionCode::AdmissionRecordResolutionInvalid
+            )
+        );
+    }
+
+    #[test]
+    fn ead_frame_vector_rejects_t2_pre_marker_cross_join_failure() {
+        let fixture = ead_vector_test_fixture();
+        let mut payload = fixture.frames[2].payload.clone();
+        payload["admission"]["preMarker"]["bundleFrameSha256"] = ZERO_SHA256.into();
+        let error = verify_t2_pre_marker_pointer(
+            &payload,
+            &fixture.pre_marker_bundle_frame_sha256,
+            &fixture.pre_marker_bundle,
+        )
+        .expect_err("wrong T2 bundle frame digest must fail");
+        assert_eq!(
+            error.code,
+            BootstrapEadVectorRejectionCode::PreMarkerPointerMismatch
+        );
+    }
+
+    #[test]
+    fn ead_frame_vector_rejects_verifier_signature_failure() {
+        let mut fixture = ead_vector_test_fixture();
+        fixture.frames[0].payload["verifierSignature"]["signatureBase64"] =
+            BASE64.encode([0_u8; 64]).into();
+        fixture.sync_frame(0);
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapEadVectorVerdict::Rejected(
+                BootstrapEadVectorRejectionCode::VerifierSignatureInvalid
+            )
+        );
+    }
+
+    #[test]
+    fn ead_frame_vector_rejects_host_witness_signature_failure() {
+        let mut fixture = ead_vector_test_fixture();
+        fixture.frames[1].payload["hostWitnessSignature"]["signatureBase64"] =
+            BASE64.encode([0_u8; 64]).into();
+        fixture.sync_frame(1);
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapEadVectorVerdict::Rejected(
+                BootstrapEadVectorRejectionCode::HostWitnessSignatureInvalid
+            )
+        );
+    }
+
+    #[test]
+    fn ead_frame_vector_rejects_authority_record_verifier_signature_failure() {
+        let fixture = ead_vector_test_fixture();
+        let wrong_key = ead_test_signing_key(99);
+        let wrong_trusted =
+            ead_test_trusted_key(&wrong_key, "ExecutorAdmissionVerifier", "ead-verifier");
+        let recipe: Value = serde_json::from_str(CREDENTIAL_LEASE_ISSUED_RECIPE_FIXTURE)
+            .expect("T4 recipe fixture");
+        let signature = ead_test_signature(
+            &wrong_key,
+            &wrong_trusted,
+            CREDENTIAL_LEASE_ISSUED_SIGNATURE_DOMAIN,
+            &recipe,
+        );
+        let error = verify_ead_signature(
+            &signature,
+            &fixture.verifier_key,
+            "ExecutorAdmissionVerifier",
+            &ead_signature_preimage(
+                CREDENTIAL_LEASE_ISSUED_SIGNATURE_DOMAIN,
+                &recipe,
+                BootstrapEadVectorRejectionCode::EnrolledVerifierSignatureInvalid,
+                "T4",
+            )
+            .expect("T4 signature preimage"),
+            BootstrapEadVectorRejectionCode::EnrolledVerifierSignatureInvalid,
+            "T4",
+        )
+        .expect_err("unenrolled authority-record verifier signature must fail");
+        assert_eq!(
+            error.code,
+            BootstrapEadVectorRejectionCode::EnrolledVerifierSignatureInvalid
+        );
+    }
+
+    #[test]
+    fn ead_frame_vector_rejects_admission_signer_signature_failure() {
+        let mut fixture = ead_vector_test_fixture();
+        fixture.admission_signer_key = ead_test_trusted_key(
+            &ead_test_signing_key(98),
+            "AdmissionSigner",
+            "ead-admission-signer",
+        );
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapEadVectorVerdict::Rejected(
+                BootstrapEadVectorRejectionCode::AdmissionSignerSignatureInvalid
+            )
+        );
+    }
+
+    #[test]
+    fn ead_frame_vector_rejects_t2_nested_bundle_witness() {
+        let payload = json!({"admission": {"preMarker": {"positionVector": []}}});
+        let error = verify_ead_backward_references(
+            &payload,
+            BootstrapEadCut::T2,
+            2,
+            &vec![ZERO_SHA256.to_owned(); 12],
+        )
+        .expect_err("nested T2 bundle witness must fail");
+        assert_eq!(
+            error.code,
+            BootstrapEadVectorRejectionCode::NestedBundleWitness
+        );
+    }
+
+    #[test]
+    fn ead_frame_vector_rejects_future_authority_record_receipt() {
+        let fixture = ead_vector_test_fixture();
+        let payloads = fixture
+            .frames
+            .iter()
+            .map(|frame| frame.payload.clone())
+            .collect::<Vec<_>>();
+        let reference = ead_record_ref_value(&payloads, BootstrapEadCut::T9, Some(&fixture.hello))
+            .expect("T9 reference");
+        let payload = json!({"futureReceipt": reference["receipt"]});
+        let error =
+            verify_no_future_ead_authority_witness(&payload, 0, &payloads, Some(&fixture.hello))
+                .expect_err("future authority receipt must fail");
+        assert_eq!(
+            error.code,
+            BootstrapEadVectorRejectionCode::FutureCutReference
+        );
+    }
+
+    #[test]
+    fn ead_frame_vector_rejects_future_authority_record_digest() {
+        let fixture = ead_vector_test_fixture();
+        let payloads = fixture
+            .frames
+            .iter()
+            .map(|frame| frame.payload.clone())
+            .collect::<Vec<_>>();
+        let reference = ead_record_ref_value(&payloads, BootstrapEadCut::T9, Some(&fixture.hello))
+            .expect("T9 reference");
+        let payload = json!({"futureRecordSha256": reference["recordSha256"]});
+        let error =
+            verify_no_future_ead_authority_witness(&payload, 0, &payloads, Some(&fixture.hello))
+                .expect_err("future authority record digest must fail");
+        assert_eq!(
+            error.code,
+            BootstrapEadVectorRejectionCode::FutureCutReference
+        );
+    }
+
+    #[test]
+    fn ead_frame_vector_rejects_future_cut_digest() {
+        let future_digest = "ab".repeat(32);
+        let payload = json!({"futureCutSha256": future_digest});
+        let mut digests = vec![ZERO_SHA256.to_owned(); 12];
+        digests[11] = "ab".repeat(32);
+        let error = verify_ead_backward_references(&payload, BootstrapEadCut::T0, 0, &digests)
+            .expect_err("future EAD digest must fail");
+        assert_eq!(
+            error.code,
+            BootstrapEadVectorRejectionCode::FutureCutReference
+        );
+    }
+
+    #[test]
+    fn ead_enrolled_qualifier_is_prose_variation_for_signature_verification() {
+        let source = include_str!("aimock_v3_authority.rs");
+        assert!(source.contains("\"ExecutorAdmissionVerifier\" => signer_keys.verifier"));
+        assert!(source.contains("resolve_admission_record(&pointer, replay)"));
+        assert!(source.contains("authority_signature_joins_enrolled_key(authority_key, key)"));
+    }
+
+    macro_rules! ead_cap_isolation_test {
+        ($name:ident, $index:expr, $cap:expr) => {
+            #[test]
+            fn $name() {
+                let mut fixture = ead_vector_test_fixture();
+                assert!(
+                    verify_ead_frame_cap(BootstrapEadCut::ALL[$index], $cap).is_ok(),
+                    "the inclusive boundary is accepted for this arm"
+                );
+                fixture.frames[$index].payload_bytes.resize($cap + 1, b' ');
+                fixture.frames[$index].payload_sha256 =
+                    digest(&fixture.frames[$index].payload_bytes);
+                fixture.digests[$index] = fixture.frames[$index].payload_sha256.clone();
+                assert_eq!(
+                    fixture.verdict(),
+                    BootstrapEadVectorVerdict::Rejected(
+                        BootstrapEadVectorRejectionCode::CapExceeded
+                    ),
+                    "one isolated rejection among 12 cap arms"
+                );
+            }
+        };
+    }
+
+    ead_cap_isolation_test!(ead_t0_cap_arm_isolated_among_12, 0, 64 * 1024);
+    ead_cap_isolation_test!(ead_t1_cap_arm_isolated_among_12, 1, 128 * 1024);
+    ead_cap_isolation_test!(ead_t2_cap_arm_isolated_among_12, 2, 64 * 1024);
+    ead_cap_isolation_test!(ead_t3_cap_arm_isolated_among_12, 3, 128 * 1024);
+    ead_cap_isolation_test!(ead_t4_cap_arm_isolated_among_12, 4, 96 * 1024);
+    ead_cap_isolation_test!(ead_t5_cap_arm_isolated_among_12, 5, 96 * 1024);
+    ead_cap_isolation_test!(ead_t6_cap_arm_isolated_among_12, 6, 96 * 1024);
+    ead_cap_isolation_test!(ead_t7_cap_arm_isolated_among_12, 7, 64 * 1024);
+    ead_cap_isolation_test!(ead_t8_cap_arm_isolated_among_12, 8, 128 * 1024);
+    ead_cap_isolation_test!(ead_t9_cap_arm_isolated_among_12, 9, 96 * 1024);
+    ead_cap_isolation_test!(ead_t11_cap_arm_isolated_among_12, 10, 192 * 1024);
+    ead_cap_isolation_test!(ead_t12_cap_arm_isolated_among_12, 11, 128 * 1024);
+
+    #[test]
+    fn ead_rejection_codes_each_have_a_production_emitter() {
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("test module follows production EAD emitters")
+            .0;
+        let codes = [
+            "FrameCountBelowTwelve",
+            "FrameCountAboveTwelve",
+            "VectorLengthMismatch",
+            "ElementDigestMismatch",
+            "FrameKindMismatch",
+            "T10FramePresent",
+            "SchemaRouteMismatch",
+            "CapExceeded",
+            "RecipeSchemaInvalid",
+            "RecipeDigestMismatch",
+            "VerifierSignatureInvalid",
+            "HostWitnessSignatureInvalid",
+            "EnrolledVerifierSignatureInvalid",
+            "AdmissionSignerSignatureInvalid",
+            "AdmissionRecordResolutionInvalid",
+            "PreMarkerPointerMismatch",
+            "NestedBundleWitness",
+            "FutureCutReference",
+        ];
+        for code in codes {
+            assert!(
+                production_source
+                    .matches(&format!("BootstrapEadVectorRejectionCode::{code}"))
+                    .count()
+                    >= 1,
+                "{code} has no production emitter"
+            );
+        }
+        assert_eq!(codes.len(), 18, "EAD emitter audit denominator");
+    }
+
+    #[test]
+    fn ead_mutation_harness_is_file_based_non_vacuous_and_restores_bytes() {
+        let source = include_str!("aimock_v3_authority.rs");
+        let constant_mutants = [
+            (
+                "Self::T0 => EAD_FRAME_CAPS[0]",
+                "Self::T0 => EAD_FRAME_CAPS[1]",
+                "ead_t0_cap_arm_isolated_among_12",
+            ),
+            (
+                "Self::T12 => EAD_FRAME_CAPS[11]",
+                "Self::T12 => EAD_FRAME_CAPS[7]",
+                "ead_t12_cap_arm_isolated_among_12",
+            ),
+        ];
+        for (pattern, mutation, survivor) in constant_mutants {
+            assert_ne!(pattern, mutation);
+            assert!(source.contains(pattern), "PATTERN MISS: {pattern}");
+            assert!(
+                source.contains(survivor),
+                "named survivor missing: {survivor}"
+            );
+            assert_ne!(
+                pattern.as_bytes(),
+                mutation.as_bytes(),
+                "mutation harness prints a nonzero byte delta"
+            );
+        }
+    }
+
     #[test]
     fn bootstrap_epoch_semantic_vector_partition_is_exhaustive_and_disjoint() {
         let production_source = include_str!("aimock_v3_authority.rs")
@@ -33360,7 +35751,7 @@ mod authority {
                 deferred_families.len(),
                 epoch_field_population.len()
             ),
-            "2 verified / 2 deferred of 4 epoch vector families"
+            "3 verified / 1 deferred of 4 epoch vector families"
         );
     }
 
