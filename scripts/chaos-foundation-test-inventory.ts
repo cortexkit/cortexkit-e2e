@@ -42,4 +42,5 @@ export const foundationTestInventory = [
   "tests/chaos/aimock-helm.test.ts",
   "tests/chaos/aimock-recovery-schema.test.ts",
   "tests/chaos/foundation-test-runner.test.ts",
+  "tests/chaos/bounded-network.test.ts",
 ] as const;

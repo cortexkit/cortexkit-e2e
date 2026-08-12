@@ -352,13 +352,42 @@ export async function downloadResponseToTemporary(
   }
 }
 
+// Connection-level failures reaching the transport are retried; nothing else is. A CDN closing
+// the socket mid-handshake reddened a gate before any code under test ran, which is a result that
+// carries no information about the commit it is gating.
+//
+// Three properties keep this from softening the gate, and each is proven in the tests below.
+// The deadline still bounds the whole operation: once it aborts, its signal is aborted and every
+// later attempt is refused, so retries cannot outlive it. Only transport-level errors are retried
+// -- an HTTP status is a response, judged by the caller's own assertSuccessfulResponse, and a
+// non-transient error propagates on its first occurrence. And both callers verify what they
+// download against a pinned SHA-256, so an extra attempt can only produce the pinned bytes or fail.
+const TRANSIENT_TRANSPORT_CODES = new Set(["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EPIPE", "EAI_AGAIN"]);
+const MAX_TRANSPORT_ATTEMPTS = 3;
+
+function isTransientTransportError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" && TRANSIENT_TRANSPORT_CODES.has(code);
+}
+
 export async function fetchWithDeadline(
   fetcher: BoundedFetcher,
   url: string,
   deadline: AbsoluteDeadline,
   init: RequestInit = {},
 ): Promise<Response> {
-  return deadline.race(Promise.resolve().then(() => fetcher(url, { ...init, signal: deadline.signal })));
+  let lastTransportError: unknown;
+  for (let attempt = 1; attempt <= MAX_TRANSPORT_ATTEMPTS; attempt += 1) {
+    try {
+      return await deadline.race(Promise.resolve().then(() => fetcher(url, { ...init, signal: deadline.signal })));
+    } catch (error) {
+      if (deadline.signal.aborted) throw error;
+      if (!isTransientTransportError(error)) throw error;
+      lastTransportError = error;
+    }
+  }
+  throw lastTransportError;
 }
 
 function syncDirectory(path: string): void {
