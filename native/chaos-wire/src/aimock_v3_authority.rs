@@ -334,6 +334,10 @@ const CAMPAIGN_ADMITTED_SCHEMA: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../src/chaos/schema/aimock-bootstrap-v2/campaign-admitted-recipe.v2.schema.json"
 ));
+const RUNTIME_PROCESS_OBSERVATION_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/runtime-process-observation.v2.schema.json"
+));
 
 fn failure(message: impl Into<String>) -> WireError {
     WireError(message.into())
@@ -7346,6 +7350,13 @@ const EAD_DURABLE_DECISION_SIGNATURE_DOMAIN: &str =
     "cortexkit-chaos-admission-ead-durable-decision/v2";
 const CAMPAIGN_ADMITTED_SIGNATURE_DOMAIN: &str = "cortexkit-chaos-admission-campaign-admitted/v2";
 const VOLUME_HEAD_VECTOR_DOMAIN: &str = "cortexkit-chaos-aimock-volume-head-vector/v2";
+const RUNTIME_PROCESS_OBSERVATION_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-runtime-process-observation-digest/v2";
+const RUNNER_RUNTIME_OBSERVATION_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-runner-runtime-observation/v2";
+const SIDECAR_RUNTIME_OBSERVATION_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-authority-sidecar-runtime-observation/v2";
+const MAX_RUNTIME_PROCESS_OBSERVATION_BYTES: usize = 64 * 1024;
 const PRE_LOCK_SESSION_HELLO_DIGEST_DOMAIN: &str =
     "cortexkit-chaos-aimock-pre-lock-session-hello-digest/v2";
 const PRE_LOCK_SESSION_HELLO_RUNNER_SIGNATURE_DOMAIN: &str =
@@ -9814,6 +9825,7 @@ enum BootstrapEpochSemanticVectorFamily {
     Status,
     Ead,
     VolumeHead,
+    RuntimeObservation,
 }
 
 struct BootstrapEpochSemanticVectorVerification {
@@ -9825,7 +9837,7 @@ struct BootstrapEpochSemanticVectorVerification {
 // authenticity comes only from the separately verified, dual-signed hello; its semantic verifier
 // validates what those authenticated direct payload bytes say.
 const VERIFIED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES:
-    [BootstrapEpochSemanticVectorVerification; 4] = [
+    [BootstrapEpochSemanticVectorVerification; 5] = [
     BootstrapEpochSemanticVectorVerification {
         family: BootstrapEpochSemanticVectorFamily::Roster,
         epoch_field: "roster_carriers",
@@ -9841,6 +9853,10 @@ const VERIFIED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES:
     BootstrapEpochSemanticVectorVerification {
         family: BootstrapEpochSemanticVectorFamily::VolumeHead,
         epoch_field: "volume_heads",
+    },
+    BootstrapEpochSemanticVectorVerification {
+        family: BootstrapEpochSemanticVectorFamily::RuntimeObservation,
+        epoch_field: "runtime_observations",
     },
 ];
 
@@ -13826,6 +13842,579 @@ fn verify_bootstrap_status_carriers(
     )
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RuntimeObservationArm {
+    Runner,
+    Sidecar,
+}
+
+impl RuntimeObservationArm {
+    const ALL: [Self; 2] = [Self::Runner, Self::Sidecar];
+
+    fn from_value(value: &Value) -> Option<Self> {
+        match value.get("arm").and_then(Value::as_str) {
+            Some("Runner") => Some(Self::Runner),
+            Some("Sidecar") => Some(Self::Sidecar),
+            _ => None,
+        }
+    }
+
+    const fn subject_role(self) -> &'static str {
+        match self {
+            Self::Runner => "Runner",
+            Self::Sidecar => "Sidecar",
+        }
+    }
+
+    const fn signature_domain(self) -> &'static str {
+        match self {
+            Self::Runner => RUNNER_RUNTIME_OBSERVATION_SIGNATURE_DOMAIN,
+            Self::Sidecar => SIDECAR_RUNTIME_OBSERVATION_SIGNATURE_DOMAIN,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum BootstrapRuntimeObservationRejectionCode {
+    CardinalityBelowMinimum,
+    CardinalityAboveMaximum,
+    VectorLengthMismatch,
+    FrameKindMismatch,
+    SchemaRouteMismatch,
+    EncodingMismatch,
+    CapExceeded,
+    NonCanonicalPayload,
+    ElementDigestMismatch,
+    MissingRequiredField,
+    UnknownProperty,
+    SchemaViolation,
+    ArmCoverageInvalid,
+    ObserverRoleMismatch,
+    SubjectRoleMismatch,
+    ArchitectureMismatch,
+    RunnerNullabilityInvalid,
+    SidecarNullabilityInvalid,
+    RuntimeObservationDigestMismatch,
+    HostWitnessKeyNotEnrolledOrWrongRole,
+    HostWitnessSignatureInvalid,
+}
+
+#[derive(Debug)]
+struct BootstrapRuntimeObservationRejection {
+    code: BootstrapRuntimeObservationRejectionCode,
+    detail: String,
+}
+
+fn runtime_observation_rejection(
+    code: BootstrapRuntimeObservationRejectionCode,
+    detail: impl Into<String>,
+) -> BootstrapRuntimeObservationRejection {
+    BootstrapRuntimeObservationRejection {
+        code,
+        detail: detail.into(),
+    }
+}
+
+struct UnverifiedBootstrapRuntimeObservations<'a> {
+    observations: Vec<&'a AccumulatedBootstrapFrame>,
+    payload_digests: Vec<String>,
+}
+
+struct VerifiedBootstrapRuntimeObservations {
+    runtime_observations: [CanonicalBytesV2<RuntimeProcessObservationV2, CanonicalJsonV2>; 2],
+    runner_runtime_observation_sha256: Sha256,
+    sidecar_runtime_observation_sha256: Sha256,
+}
+
+const RUNTIME_OBSERVATION_REQUIRED_FIELDS: [&str; 15] = [
+    "schemaVersion",
+    "tag",
+    "arm",
+    "campaign",
+    "observerAuthority",
+    "challenge",
+    "subject",
+    "architecture",
+    "process",
+    "podUid",
+    "canonicalContainerId",
+    "imageManifestSha256",
+    "validity",
+    "runtimeObservationSha256",
+    "hostWitnessSignature",
+];
+
+fn runtime_observation_value_without_fields(
+    value: &Value,
+    fields: &[&str],
+    code: BootstrapRuntimeObservationRejectionCode,
+    label: &str,
+) -> Result<Value, BootstrapRuntimeObservationRejection> {
+    let mut object = value.as_object().cloned().ok_or_else(|| {
+        runtime_observation_rejection(code, format!("{label} is not a JSON object"))
+    })?;
+    for field in fields {
+        object.remove(*field);
+    }
+    Ok(Value::Object(object))
+}
+
+fn exact_runtime_observation_payload(
+    frame: &AccumulatedBootstrapFrame,
+    index: usize,
+) -> Result<Value, BootstrapRuntimeObservationRejection> {
+    let value = match canonicalize_bootstrap_v2_for_parity(
+        &frame.payload_bytes,
+        BootstrapV2SourceFormatForParity::CanonicalJson,
+    ) {
+        BootstrapV2CanonicalizationResultForParity::Canonicalized {
+            canonical_bytes, ..
+        } if canonical_bytes == frame.payload_bytes => {
+            serde_json::from_slice::<Value>(&frame.payload_bytes).ok()
+        }
+        BootstrapV2CanonicalizationResultForParity::Canonicalized { .. }
+        | BootstrapV2CanonicalizationResultForParity::Rejected { .. } => None,
+    }
+    .filter(|value| value == &frame.payload)
+    .ok_or_else(|| {
+        runtime_observation_rejection(
+            BootstrapRuntimeObservationRejectionCode::NonCanonicalPayload,
+            format!("runtime observation {index} is not its exact CanonicalJson payload"),
+        )
+    })?;
+    let object = value.as_object().ok_or_else(|| {
+        runtime_observation_rejection(
+            BootstrapRuntimeObservationRejectionCode::SchemaViolation,
+            format!("runtime observation {index} is not an object"),
+        )
+    })?;
+    if let Some(field) = RUNTIME_OBSERVATION_REQUIRED_FIELDS
+        .iter()
+        .find(|field| !object.contains_key(**field))
+    {
+        return Err(runtime_observation_rejection(
+            BootstrapRuntimeObservationRejectionCode::MissingRequiredField,
+            format!("runtime observation {index} omits required field {field}"),
+        ));
+    }
+    if let Some(field) = object
+        .keys()
+        .find(|field| !RUNTIME_OBSERVATION_REQUIRED_FIELDS.contains(&field.as_str()))
+    {
+        return Err(runtime_observation_rejection(
+            BootstrapRuntimeObservationRejectionCode::UnknownProperty,
+            format!("runtime observation {index} contains unknown property {field}"),
+        ));
+    }
+    Ok(value)
+}
+
+fn assert_runtime_observation_constants(
+    value: &Value,
+    arm: RuntimeObservationArm,
+    index: usize,
+) -> Result<(), BootstrapRuntimeObservationRejection> {
+    if value
+        .pointer("/observerAuthority/subjectRole")
+        .and_then(Value::as_str)
+        != Some("HostWitness")
+    {
+        return Err(runtime_observation_rejection(
+            BootstrapRuntimeObservationRejectionCode::ObserverRoleMismatch,
+            format!("runtime observation {index} observer authority is not HostWitness"),
+        ));
+    }
+    if value.pointer("/subject/role").and_then(Value::as_str) != Some(arm.subject_role()) {
+        return Err(runtime_observation_rejection(
+            BootstrapRuntimeObservationRejectionCode::SubjectRoleMismatch,
+            format!(
+                "runtime observation {index} subject role does not equal its {:?} arm",
+                arm
+            ),
+        ));
+    }
+    if value.get("architecture").and_then(Value::as_str) != Some("amd64") {
+        return Err(runtime_observation_rejection(
+            BootstrapRuntimeObservationRejectionCode::ArchitectureMismatch,
+            format!("runtime observation {index} architecture is not amd64"),
+        ));
+    }
+    let nullable_fields = ["podUid", "canonicalContainerId", "imageManifestSha256"];
+    match arm {
+        RuntimeObservationArm::Runner
+            if nullable_fields
+                .iter()
+                .any(|field| value.get(*field).is_none_or(|field| !field.is_null())) =>
+        {
+            Err(runtime_observation_rejection(
+                BootstrapRuntimeObservationRejectionCode::RunnerNullabilityInvalid,
+                format!(
+                    "runtime observation {index} Runner arm does not use null for all three container-only fields"
+                ),
+            ))
+        }
+        RuntimeObservationArm::Sidecar
+            if nullable_fields
+                .iter()
+                .any(|field| value.get(*field).is_none_or(Value::is_null)) =>
+        {
+            Err(runtime_observation_rejection(
+                BootstrapRuntimeObservationRejectionCode::SidecarNullabilityInvalid,
+                format!(
+                    "runtime observation {index} Sidecar arm omits a required container identity field"
+                ),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn assert_runtime_observation_schema(
+    value: &Value,
+    index: usize,
+) -> Result<(), BootstrapRuntimeObservationRejection> {
+    let schema: Value =
+        serde_json::from_str(RUNTIME_PROCESS_OBSERVATION_SCHEMA).map_err(|error| {
+            runtime_observation_rejection(
+                BootstrapRuntimeObservationRejectionCode::SchemaViolation,
+                format!("runtime observation schema cannot parse: {error}"),
+            )
+        })?;
+    let validator = jsonschema::draft7::new(&schema).map_err(|error| {
+        runtime_observation_rejection(
+            BootstrapRuntimeObservationRejectionCode::SchemaViolation,
+            format!("runtime observation schema cannot compile: {error}"),
+        )
+    })?;
+    let errors = validator
+        .iter_errors(value)
+        .map(|error| format!("{} {error}", error.instance_path()))
+        .collect::<Vec<_>>();
+    if !errors.is_empty() {
+        return Err(runtime_observation_rejection(
+            BootstrapRuntimeObservationRejectionCode::SchemaViolation,
+            format!(
+                "runtime observation {index} violates its selected closed arm: {}",
+                errors.join("; ")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn runtime_observation_signature_preimage(
+    value: &Value,
+    arm: RuntimeObservationArm,
+) -> Result<Vec<u8>, BootstrapRuntimeObservationRejection> {
+    // The arm-selected signature includes the terminal digest and excludes only the enclosing
+    // signature. Excluding the digest would leave the signature detached from the recomputed value;
+    // including the signature itself would make the construction circular.
+    let signed = runtime_observation_value_without_fields(
+        value,
+        &["hostWitnessSignature"],
+        BootstrapRuntimeObservationRejectionCode::HostWitnessSignatureInvalid,
+        "runtime observation signature preimage",
+    )?;
+    let bytes = canonical(&signed);
+    let length = u32::try_from(bytes.len()).map_err(|_| {
+        runtime_observation_rejection(
+            BootstrapRuntimeObservationRejectionCode::HostWitnessSignatureInvalid,
+            "runtime observation signature preimage exceeds u32",
+        )
+    })?;
+    let mut preimage = arm.signature_domain().as_bytes().to_vec();
+    preimage.push(0);
+    preimage.extend_from_slice(&length.to_be_bytes());
+    preimage.extend_from_slice(&bytes);
+    Ok(preimage)
+}
+
+fn runtime_observation_signer_key<'a>(
+    signature: &Value,
+    status: &'a VerifiedBootstrapStatusCarrierVectors,
+) -> Result<&'a TrustedBootstrapKey, BootstrapRuntimeObservationRejection> {
+    let matches = status
+        .status_carriers
+        .as_slice()
+        .iter()
+        .filter_map(|carrier| carrier.verified_projection.active_trusted_key.as_ref())
+        .filter(|key| {
+            key.role == "HostWitness"
+                && signature.get("role").and_then(Value::as_str) == Some("HostWitness")
+                && authority_signature_joins_enrolled_key(signature, key)
+        })
+        .collect::<Vec<_>>();
+    match matches.as_slice() {
+        [key] => Ok(*key),
+        _ => Err(runtime_observation_rejection(
+            BootstrapRuntimeObservationRejectionCode::HostWitnessKeyNotEnrolledOrWrongRole,
+            "runtime observation signature does not select exactly one active HostWitness key from the verified enrollment/status vector",
+        )),
+    }
+}
+
+fn verify_runtime_observation_signature(
+    value: &Value,
+    arm: RuntimeObservationArm,
+    status: &VerifiedBootstrapStatusCarrierVectors,
+) -> Result<(), BootstrapRuntimeObservationRejection> {
+    let signature = value.get("hostWitnessSignature").ok_or_else(|| {
+        runtime_observation_rejection(
+            BootstrapRuntimeObservationRejectionCode::HostWitnessSignatureInvalid,
+            "runtime observation omits hostWitnessSignature",
+        )
+    })?;
+    let key = runtime_observation_signer_key(signature, status)?;
+    let encoded = signature
+        .get("signatureBase64")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            runtime_observation_rejection(
+                BootstrapRuntimeObservationRejectionCode::HostWitnessSignatureInvalid,
+                "runtime observation hostWitnessSignature omits signatureBase64",
+            )
+        })?;
+    let signature_bytes = BASE64.decode(encoded).map_err(|_| {
+        runtime_observation_rejection(
+            BootstrapRuntimeObservationRejectionCode::HostWitnessSignatureInvalid,
+            "runtime observation hostWitnessSignature is not base64",
+        )
+    })?;
+    if BASE64.encode(&signature_bytes) != encoded {
+        return Err(runtime_observation_rejection(
+            BootstrapRuntimeObservationRejectionCode::HostWitnessSignatureInvalid,
+            "runtime observation hostWitnessSignature is not canonical base64",
+        ));
+    }
+    let preimage = runtime_observation_signature_preimage(value, arm)?;
+    verify_trusted_bootstrap_signature(key, &preimage, &signature_bytes).map_err(|rejection| {
+        runtime_observation_rejection(
+            BootstrapRuntimeObservationRejectionCode::HostWitnessSignatureInvalid,
+            format!("runtime observation signature was rejected by the {rejection:?} arm"),
+        )
+    })?;
+    Ok(())
+}
+
+fn selected_bootstrap_runtime_observations(
+    accumulated: &AccumulatedBootstrapEpochFrames,
+) -> UnverifiedBootstrapRuntimeObservations<'_> {
+    let observations = accumulated
+        .prior_frames
+        .iter()
+        .filter(|frame| frame.frame_kind == "RuntimeObservation")
+        .collect::<Vec<_>>();
+    let payload_digests = observations
+        .iter()
+        .map(|frame| frame.payload_sha256.clone())
+        .collect();
+    UnverifiedBootstrapRuntimeObservations {
+        observations,
+        payload_digests,
+    }
+}
+
+fn verify_bootstrap_runtime_observation_vectors(
+    selected: UnverifiedBootstrapRuntimeObservations<'_>,
+    status: &VerifiedBootstrapStatusCarrierVectors,
+) -> Result<VerifiedBootstrapRuntimeObservations, BootstrapRuntimeObservationRejection> {
+    if selected.observations.len() != selected.payload_digests.len() {
+        return Err(runtime_observation_rejection(
+            BootstrapRuntimeObservationRejectionCode::VectorLengthMismatch,
+            format!(
+                "runtime observation byte vector has {} elements but its payload-digest vector has {}",
+                selected.observations.len(),
+                selected.payload_digests.len()
+            ),
+        ));
+    }
+    if selected.observations.len() < 2 {
+        return Err(runtime_observation_rejection(
+            BootstrapRuntimeObservationRejectionCode::CardinalityBelowMinimum,
+            "runtime observation vector contains fewer than two observations",
+        ));
+    }
+    if selected.observations.len() > 2 {
+        return Err(runtime_observation_rejection(
+            BootstrapRuntimeObservationRejectionCode::CardinalityAboveMaximum,
+            "runtime observation vector contains more than two observations",
+        ));
+    }
+
+    let mut verified = Vec::with_capacity(2);
+    let mut arm_counts = [0_usize; 2];
+    let mut arm_digests: [Option<Sha256>; 2] = [None, None];
+    for (index, (frame, claimed_payload_digest)) in selected
+        .observations
+        .iter()
+        .zip(&selected.payload_digests)
+        .enumerate()
+    {
+        if frame.frame_kind != "RuntimeObservation" {
+            return Err(runtime_observation_rejection(
+                BootstrapRuntimeObservationRejectionCode::FrameKindMismatch,
+                format!(
+                    "runtime observation {index} has frame kind {}",
+                    frame.frame_kind
+                ),
+            ));
+        }
+        if frame.registration_id != "schema.runtime-process-observation"
+            || frame.schema_id != "chaos.runtime-process-observation/v2"
+        {
+            return Err(runtime_observation_rejection(
+                BootstrapRuntimeObservationRejectionCode::SchemaRouteMismatch,
+                format!("runtime observation {index} is outside its single catalog route"),
+            ));
+        }
+        if frame.encoding != "CanonicalJson" {
+            return Err(runtime_observation_rejection(
+                BootstrapRuntimeObservationRejectionCode::EncodingMismatch,
+                format!("runtime observation {index} is not CanonicalJson"),
+            ));
+        }
+        if frame.payload_bytes.len() > MAX_RUNTIME_PROCESS_OBSERVATION_BYTES {
+            return Err(runtime_observation_rejection(
+                BootstrapRuntimeObservationRejectionCode::CapExceeded,
+                format!(
+                    "runtime observation {index} has {} bytes; its inclusive cap is {}",
+                    frame.payload_bytes.len(),
+                    MAX_RUNTIME_PROCESS_OBSERVATION_BYTES
+                ),
+            ));
+        }
+        let exact_payload_digest = digest(&frame.payload_bytes);
+        if frame.payload_sha256 != exact_payload_digest
+            || claimed_payload_digest != &exact_payload_digest
+        {
+            return Err(runtime_observation_rejection(
+                BootstrapRuntimeObservationRejectionCode::ElementDigestMismatch,
+                format!(
+                    "runtime observation {index} payload digest claims do not hash its exact bytes"
+                ),
+            ));
+        }
+        let value = exact_runtime_observation_payload(frame, index)?;
+        let arm = RuntimeObservationArm::from_value(&value).ok_or_else(|| {
+            runtime_observation_rejection(
+                BootstrapRuntimeObservationRejectionCode::SchemaViolation,
+                format!("runtime observation {index} does not select Runner or Sidecar"),
+            )
+        })?;
+        assert_runtime_observation_constants(&value, arm, index)?;
+        assert_runtime_observation_schema(&value, index)?;
+
+        // The terminal digest excludes both itself and the later host-witness signature. Requiring
+        // that signature in this preimage would make the digest/signature construction circular.
+        let digest_preimage = runtime_observation_value_without_fields(
+            &value,
+            &["runtimeObservationSha256", "hostWitnessSignature"],
+            BootstrapRuntimeObservationRejectionCode::RuntimeObservationDigestMismatch,
+            "runtime observation digest preimage",
+        )?;
+        let expected_digest =
+            domain_digest(RUNTIME_PROCESS_OBSERVATION_DIGEST_DOMAIN, &digest_preimage).map_err(
+                |error| {
+                    runtime_observation_rejection(
+                        BootstrapRuntimeObservationRejectionCode::RuntimeObservationDigestMismatch,
+                        error.0,
+                    )
+                },
+            )?;
+        if value
+            .get("runtimeObservationSha256")
+            .and_then(Value::as_str)
+            != Some(expected_digest.as_str())
+        {
+            return Err(runtime_observation_rejection(
+                BootstrapRuntimeObservationRejectionCode::RuntimeObservationDigestMismatch,
+                format!(
+                    "runtime observation {index} digest does not cover its selected arm fields"
+                ),
+            ));
+        }
+        verify_runtime_observation_signature(&value, arm, status)?;
+
+        let arm_index = match arm {
+            RuntimeObservationArm::Runner => 0,
+            RuntimeObservationArm::Sidecar => 1,
+        };
+        arm_counts[arm_index] += 1;
+        arm_digests[arm_index] = Some(Sha256(
+            hex::decode(expected_digest)
+                .expect("domain digest is hexadecimal SHA-256")
+                .try_into()
+                .expect("SHA-256 is 32 bytes"),
+        ));
+        verified.push(CanonicalBytesV2 {
+            bytes: frame.payload_bytes.clone(),
+            verified_projection: (),
+            binding: PhantomData,
+        });
+    }
+    if arm_counts != [1, 1] {
+        return Err(runtime_observation_rejection(
+            BootstrapRuntimeObservationRejectionCode::ArmCoverageInvalid,
+            format!(
+                "runtime observation vector has {} Runner and {} Sidecar arms instead of one each",
+                arm_counts[0], arm_counts[1]
+            ),
+        ));
+    }
+
+    Ok(VerifiedBootstrapRuntimeObservations {
+        runtime_observations: match verified.try_into() {
+            Ok(observations) => observations,
+            Err(_) => unreachable!("verified runtime observation cardinality remains exactly two"),
+        },
+        runner_runtime_observation_sha256: arm_digests[0]
+            .take()
+            .expect("verified runtime vector has one Runner digest"),
+        sidecar_runtime_observation_sha256: arm_digests[1]
+            .take()
+            .expect("verified runtime vector has one Sidecar digest"),
+    })
+}
+
+fn verify_bootstrap_runtime_observations(
+    accumulated: &AccumulatedBootstrapEpochFrames,
+    status: &VerifiedBootstrapStatusCarrierVectors,
+) -> Result<VerifiedBootstrapRuntimeObservations, BootstrapRuntimeObservationRejection> {
+    // Before this function is called, the accumulator requires exactly two RuntimeObservation
+    // frames. That makes CardinalityBelowMinimum, CardinalityAboveMaximum, FrameKindMismatch, and
+    // VectorLengthMismatch unreachable at this call site. The generated parser has already enforced
+    // the fixed route, 64 KiB limit, exact payload hash, canonical JSON, and selected closed schema,
+    // so it rejects inputs corresponding to SchemaRouteMismatch through SidecarNullabilityInvalid.
+    // Direct tests call the lower verifier so every rejection path remains observable.
+    //
+    // The verified status vector supplies the enrolled HostWitness key. This verifier establishes
+    // arm coverage and semantics, recomputes each terminal digest, and verifies each signature. The
+    // separately verified hello authenticates its two digest claims; final epoch assembly must compare
+    // those claims with this result rather than asking either verifier to duplicate the other's work.
+    verify_bootstrap_runtime_observation_vectors(
+        selected_bootstrap_runtime_observations(accumulated),
+        status,
+    )
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BootstrapRuntimeObservationVerdict {
+    Accepted,
+    Rejected(BootstrapRuntimeObservationRejectionCode),
+}
+
+#[cfg(test)]
+fn bootstrap_runtime_observation_verdict(
+    selected: UnverifiedBootstrapRuntimeObservations<'_>,
+    status: &VerifiedBootstrapStatusCarrierVectors,
+) -> BootstrapRuntimeObservationVerdict {
+    match verify_bootstrap_runtime_observation_vectors(selected, status) {
+        Ok(_) => BootstrapRuntimeObservationVerdict::Accepted,
+        Err(error) => BootstrapRuntimeObservationVerdict::Rejected(error.code),
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum PreLockSessionHelloRejectionCode {
     FrameBindingInvalid,
@@ -13864,6 +14453,8 @@ struct VerifiedPreLockSessionHello {
     volume_head_count: usize,
     volume_head_vector_sha256: Sha256,
     current_volume_head_sha256: Sha256,
+    runner_runtime_observation_sha256: Sha256,
+    sidecar_runtime_observation_sha256: Sha256,
 }
 
 #[derive(Clone, Copy)]
@@ -14388,6 +14979,26 @@ fn verify_pre_lock_session_hello_frame(
                 .expect("exact volume digest is hexadecimal SHA-256")
                 .try_into()
                 .expect("SHA-256 is 32 bytes"),
+        ),
+        runner_runtime_observation_sha256: Sha256(
+            hex::decode(
+                frame.payload["runnerRuntimeObservationSha256"]
+                    .as_str()
+                    .expect("closed hello schema has Runner runtime digest"),
+            )
+            .expect("hello Runner runtime digest is hexadecimal SHA-256")
+            .try_into()
+            .expect("SHA-256 is 32 bytes"),
+        ),
+        sidecar_runtime_observation_sha256: Sha256(
+            hex::decode(
+                frame.payload["sidecarRuntimeObservationSha256"]
+                    .as_str()
+                    .expect("closed hello schema has Sidecar runtime digest"),
+            )
+            .expect("hello Sidecar runtime digest is hexadecimal SHA-256")
+            .try_into()
+            .expect("SHA-256 is 32 bytes"),
         ),
     })
 }
@@ -36239,6 +36850,8 @@ mod authority {
             volume_head_count: 3,
             volume_head_vector_sha256: Sha256([0; 32]),
             current_volume_head_sha256: Sha256([0; 32]),
+            runner_runtime_observation_sha256: Sha256([0; 32]),
+            sidecar_runtime_observation_sha256: Sha256([0; 32]),
         };
         let mut fixture = VolumeHeadVectorTestFixture {
             frames,
@@ -37834,6 +38447,511 @@ mod authority {
         }
     }
 
+    struct RuntimeObservationTestFixture {
+        frames: Vec<AccumulatedBootstrapFrame>,
+        status: VerifiedBootstrapStatusCarrierVectors,
+        host_witness_signing_key: SigningKey,
+    }
+
+    impl RuntimeObservationTestFixture {
+        fn selected(&self) -> UnverifiedBootstrapRuntimeObservations<'_> {
+            UnverifiedBootstrapRuntimeObservations {
+                observations: self.frames.iter().collect(),
+                payload_digests: self
+                    .frames
+                    .iter()
+                    .map(|frame| frame.payload_sha256.clone())
+                    .collect(),
+            }
+        }
+
+        fn verdict(&self) -> BootstrapRuntimeObservationVerdict {
+            bootstrap_runtime_observation_verdict(self.selected(), &self.status)
+        }
+
+        fn sync_frame(&mut self, index: usize) {
+            let frame = &mut self.frames[index];
+            frame.payload_bytes = canonical(&frame.payload);
+            frame.payload_sha256 = digest(&frame.payload_bytes);
+        }
+
+        fn sign_frame(&mut self, index: usize) {
+            let key = self.status.status_carriers.as_slice()[0]
+                .verified_projection
+                .active_trusted_key
+                .as_ref()
+                .expect("runtime test HostWitness key");
+            let arm = RuntimeObservationArm::from_value(&self.frames[index].payload)
+                .expect("runtime test arm");
+            let preimage = runtime_observation_signature_preimage(&self.frames[index].payload, arm)
+                .expect("runtime test signature preimage");
+            self.frames[index].payload["hostWitnessSignature"] = json!({
+                "keyId": key.key_id,
+                "role": key.role,
+                "spkiDerBase64": BASE64.encode(&key.spki_der),
+                "spkiSha256": key.spki_sha256,
+                "algorithm": key.algorithm,
+                "signatureBase64": BASE64.encode(self.host_witness_signing_key.sign(&preimage).to_bytes()),
+            });
+            self.sync_frame(index);
+        }
+
+        fn resign_frame(&mut self, index: usize) {
+            let preimage = runtime_observation_value_without_fields(
+                &self.frames[index].payload,
+                &["runtimeObservationSha256", "hostWitnessSignature"],
+                BootstrapRuntimeObservationRejectionCode::RuntimeObservationDigestMismatch,
+                "runtime test digest",
+            )
+            .expect("runtime test digest preimage");
+            self.frames[index].payload["runtimeObservationSha256"] =
+                domain_digest(RUNTIME_PROCESS_OBSERVATION_DIGEST_DOMAIN, &preimage)
+                    .expect("runtime test digest")
+                    .into();
+            self.sign_frame(index);
+        }
+    }
+
+    fn runtime_observation_test_frame(payload: Value) -> AccumulatedBootstrapFrame {
+        let payload_bytes = canonical(&payload);
+        AccumulatedBootstrapFrame {
+            frame_kind: "RuntimeObservation".to_owned(),
+            registration_id: "schema.runtime-process-observation".to_owned(),
+            schema_id: "chaos.runtime-process-observation/v2".to_owned(),
+            encoding: "CanonicalJson".to_owned(),
+            frame_bytes: Vec::new(),
+            payload_sha256: digest(&payload_bytes),
+            payload_bytes,
+            payload,
+        }
+    }
+
+    fn runtime_observation_test_fixture() -> RuntimeObservationTestFixture {
+        let host_witness_signing_key = test_signing_key(121);
+        let host_witness_key = trusted_key(
+            "HostWitness",
+            "runtime-host-witness",
+            &host_witness_signing_key,
+        );
+        let mut status_carriers = Vec::new();
+        let mut status_carrier_digests = Vec::new();
+        for index in 0..6 {
+            let bytes = canonical(&json!({"runtimeStatus": index}));
+            status_carrier_digests.push(Sha256(Sha256Hasher::digest(&bytes).into()));
+            status_carriers.push(CanonicalBytesV2 {
+                bytes,
+                verified_projection: StatusCarrierAuthorityProjection {
+                    active_trusted_key: (index == 0).then(|| host_witness_key.clone()),
+                    host_witness_enrollment: index == 0,
+                },
+                binding: PhantomData,
+            });
+        }
+        let status = VerifiedBootstrapStatusCarrierVectors {
+            status_carriers: VerifiedBoundedVector::try_new(status_carriers)
+                .expect("six runtime test status carriers"),
+            status_carrier_digests: VerifiedBoundedVector::try_new(status_carrier_digests)
+                .expect("six runtime test status digests"),
+        };
+
+        let runner: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/chaos-wire/bootstrap-v2-schema/runtime-process-observation.v2.valid.json"
+        )))
+        .expect("runtime observation fixture");
+        let mut sidecar = runner.clone();
+        sidecar["arm"] = "Sidecar".into();
+        sidecar["subject"]["role"] = "Sidecar".into();
+        sidecar["podUid"] = "runtime-pod".into();
+        sidecar["canonicalContainerId"] = format!("containerd://{}", "ab".repeat(32)).into();
+        sidecar["imageManifestSha256"] = "cd".repeat(32).into();
+        let frames = vec![
+            runtime_observation_test_frame(runner),
+            runtime_observation_test_frame(sidecar),
+        ];
+        let mut fixture = RuntimeObservationTestFixture {
+            frames,
+            status,
+            host_witness_signing_key,
+        };
+        fixture.resign_frame(0);
+        fixture.resign_frame(1);
+        fixture
+    }
+
+    fn assert_runtime_observation_rejected(
+        fixture: &RuntimeObservationTestFixture,
+        expected: BootstrapRuntimeObservationRejectionCode,
+    ) {
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapRuntimeObservationVerdict::Rejected(expected)
+        );
+    }
+
+    #[test]
+    fn runtime_observation_vector_accepts_exact_runner_and_sidecar_bytes() {
+        let fixture = runtime_observation_test_fixture();
+        let verified =
+            verify_bootstrap_runtime_observation_vectors(fixture.selected(), &fixture.status)
+                .expect("one signed observation for each runtime arm");
+        assert_eq!(
+            verified.runtime_observations[0].bytes,
+            fixture.frames[0].payload_bytes
+        );
+        assert_eq!(
+            verified.runtime_observations[1].bytes,
+            fixture.frames[1].payload_bytes
+        );
+        assert_eq!(
+            verified.runner_runtime_observation_sha256.to_hex(),
+            fixture.frames[0].payload["runtimeObservationSha256"]
+                .as_str()
+                .expect("Runner runtime digest")
+        );
+        assert_eq!(
+            verified.sidecar_runtime_observation_sha256.to_hex(),
+            fixture.frames[1].payload["runtimeObservationSha256"]
+                .as_str()
+                .expect("Sidecar runtime digest")
+        );
+    }
+
+    #[test]
+    fn runtime_observation_cardinality_below_two_isolated_among_2() {
+        let fixture = runtime_observation_test_fixture();
+        let selected = UnverifiedBootstrapRuntimeObservations {
+            observations: vec![&fixture.frames[0]],
+            payload_digests: vec![fixture.frames[0].payload_sha256.clone()],
+        };
+        assert_eq!(
+            bootstrap_runtime_observation_verdict(selected, &fixture.status),
+            BootstrapRuntimeObservationVerdict::Rejected(
+                BootstrapRuntimeObservationRejectionCode::CardinalityBelowMinimum
+            )
+        );
+    }
+
+    #[test]
+    fn runtime_observation_cardinality_above_two_isolated_among_2() {
+        let fixture = runtime_observation_test_fixture();
+        let selected = UnverifiedBootstrapRuntimeObservations {
+            observations: vec![&fixture.frames[0], &fixture.frames[1], &fixture.frames[0]],
+            payload_digests: vec![fixture.frames[0].payload_sha256.clone(); 3],
+        };
+        assert_eq!(
+            bootstrap_runtime_observation_verdict(selected, &fixture.status),
+            BootstrapRuntimeObservationVerdict::Rejected(
+                BootstrapRuntimeObservationRejectionCode::CardinalityAboveMaximum
+            )
+        );
+    }
+
+    #[test]
+    fn runtime_observation_vector_length_mismatch_isolated_as_single_arm() {
+        let fixture = runtime_observation_test_fixture();
+        let selected = UnverifiedBootstrapRuntimeObservations {
+            observations: fixture.frames.iter().collect(),
+            payload_digests: vec![fixture.frames[0].payload_sha256.clone()],
+        };
+        assert_eq!(
+            bootstrap_runtime_observation_verdict(selected, &fixture.status),
+            BootstrapRuntimeObservationVerdict::Rejected(
+                BootstrapRuntimeObservationRejectionCode::VectorLengthMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn runtime_observation_rejects_two_runner_arms_despite_exact_count() {
+        let mut fixture = runtime_observation_test_fixture();
+        fixture.frames[1].payload = fixture.frames[0].payload.clone();
+        fixture.sync_frame(1);
+        assert_runtime_observation_rejected(
+            &fixture,
+            BootstrapRuntimeObservationRejectionCode::ArmCoverageInvalid,
+        );
+    }
+
+    #[test]
+    fn runtime_observation_runner_requires_all_three_container_fields_null() {
+        let mut fixture = runtime_observation_test_fixture();
+        fixture.frames[0].payload["podUid"] = "runner-pod".into();
+        fixture.resign_frame(0);
+        assert_runtime_observation_rejected(
+            &fixture,
+            BootstrapRuntimeObservationRejectionCode::RunnerNullabilityInvalid,
+        );
+    }
+
+    #[test]
+    fn runtime_observation_sidecar_rejects_any_null_container_field() {
+        let mut fixture = runtime_observation_test_fixture();
+        fixture.frames[1].payload["imageManifestSha256"] = Value::Null;
+        fixture.resign_frame(1);
+        assert_runtime_observation_rejected(
+            &fixture,
+            BootstrapRuntimeObservationRejectionCode::SidecarNullabilityInvalid,
+        );
+    }
+
+    #[test]
+    fn runtime_observation_observer_role_is_pinned_to_host_witness() {
+        let mut fixture = runtime_observation_test_fixture();
+        fixture.frames[0].payload["observerAuthority"]["subjectRole"] = "Runner".into();
+        fixture.resign_frame(0);
+        assert_runtime_observation_rejected(
+            &fixture,
+            BootstrapRuntimeObservationRejectionCode::ObserverRoleMismatch,
+        );
+    }
+
+    #[test]
+    fn runtime_observation_subject_role_matches_selected_arm() {
+        let mut fixture = runtime_observation_test_fixture();
+        fixture.frames[1].payload["subject"]["role"] = "Runner".into();
+        fixture.resign_frame(1);
+        assert_runtime_observation_rejected(
+            &fixture,
+            BootstrapRuntimeObservationRejectionCode::SubjectRoleMismatch,
+        );
+    }
+
+    #[test]
+    fn runtime_observation_architecture_is_pinned_to_amd64() {
+        let mut fixture = runtime_observation_test_fixture();
+        fixture.frames[0].payload["architecture"] = "arm64".into();
+        fixture.resign_frame(0);
+        assert_runtime_observation_rejected(
+            &fixture,
+            BootstrapRuntimeObservationRejectionCode::ArchitectureMismatch,
+        );
+    }
+
+    #[test]
+    fn runtime_observation_mutation_vector_digest_recomputation_reddens_alone() {
+        let mut fixture = runtime_observation_test_fixture();
+        fixture.frames[0].payload["runtimeObservationSha256"] = "11".repeat(32).into();
+        fixture.sign_frame(0);
+        assert_runtime_observation_rejected(
+            &fixture,
+            BootstrapRuntimeObservationRejectionCode::RuntimeObservationDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn runtime_observation_mutation_vector_signature_verification_reddens_alone() {
+        let mut fixture = runtime_observation_test_fixture();
+        fixture.frames[1].payload["hostWitnessSignature"]["signatureBase64"] =
+            BASE64.encode([0_u8; 64]).into();
+        fixture.sync_frame(1);
+        assert_runtime_observation_rejected(
+            &fixture,
+            BootstrapRuntimeObservationRejectionCode::HostWitnessSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn runtime_observation_runner_signature_arm_isolated_among_2() {
+        let mut fixture = runtime_observation_test_fixture();
+        fixture.frames[0].payload["hostWitnessSignature"]["signatureBase64"] =
+            BASE64.encode([0_u8; 64]).into();
+        fixture.sync_frame(0);
+        assert_runtime_observation_rejected(
+            &fixture,
+            BootstrapRuntimeObservationRejectionCode::HostWitnessSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn runtime_observation_sidecar_signature_arm_isolated_among_2() {
+        let mut fixture = runtime_observation_test_fixture();
+        fixture.frames[1].payload["hostWitnessSignature"]["signatureBase64"] =
+            BASE64.encode([0_u8; 64]).into();
+        fixture.sync_frame(1);
+        assert_runtime_observation_rejected(
+            &fixture,
+            BootstrapRuntimeObservationRejectionCode::HostWitnessSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn runtime_observation_signature_rejects_frame_nominated_unenrolled_key() {
+        let mut fixture = runtime_observation_test_fixture();
+        let alien_signing_key = test_signing_key(122);
+        let alien_key = trusted_key("HostWitness", "alien-runtime-witness", &alien_signing_key);
+        let preimage = runtime_observation_signature_preimage(
+            &fixture.frames[0].payload,
+            RuntimeObservationArm::Runner,
+        )
+        .expect("alien signature preimage");
+        fixture.frames[0].payload["hostWitnessSignature"] = json!({
+            "keyId": alien_key.key_id,
+            "role": alien_key.role,
+            "spkiDerBase64": BASE64.encode(&alien_key.spki_der),
+            "spkiSha256": alien_key.spki_sha256,
+            "algorithm": alien_key.algorithm,
+            "signatureBase64": BASE64.encode(alien_signing_key.sign(&preimage).to_bytes()),
+        });
+        fixture.sync_frame(0);
+        assert_runtime_observation_rejected(
+            &fixture,
+            BootstrapRuntimeObservationRejectionCode::HostWitnessKeyNotEnrolledOrWrongRole,
+        );
+    }
+
+    #[test]
+    fn runtime_observation_digest_excludes_enclosing_signature_without_losing_signature_check() {
+        let mut fixture = runtime_observation_test_fixture();
+        let digest_before = fixture.frames[0].payload["runtimeObservationSha256"].clone();
+        fixture.frames[0].payload["hostWitnessSignature"]["signatureBase64"] =
+            BASE64.encode([1_u8; 64]).into();
+        let digest_preimage = runtime_observation_value_without_fields(
+            &fixture.frames[0].payload,
+            &["runtimeObservationSha256", "hostWitnessSignature"],
+            BootstrapRuntimeObservationRejectionCode::RuntimeObservationDigestMismatch,
+            "runtime digest independence test",
+        )
+        .expect("digest preimage");
+        assert_eq!(
+            digest_before.as_str(),
+            Some(
+                domain_digest(RUNTIME_PROCESS_OBSERVATION_DIGEST_DOMAIN, &digest_preimage)
+                    .expect("digest independent of signature")
+                    .as_str()
+            )
+        );
+        fixture.sync_frame(0);
+        assert_runtime_observation_rejected(
+            &fixture,
+            BootstrapRuntimeObservationRejectionCode::HostWitnessSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn runtime_observation_per_arm_isolation_denominator_names_two_vectors() {
+        const NAMED_VECTORS: [&str; 2] = [
+            "runtime_observation_runner_signature_arm_isolated_among_2",
+            "runtime_observation_sidecar_signature_arm_isolated_among_2",
+        ];
+        assert_eq!(NAMED_VECTORS.len(), RuntimeObservationArm::ALL.len());
+        let source = include_str!("aimock_v3_authority.rs");
+        for vector in NAMED_VECTORS {
+            assert!(
+                source.contains(vector),
+                "missing runtime arm vector {vector}"
+            );
+        }
+    }
+
+    #[test]
+    fn runtime_observation_rejection_code_emitter_audit_reports_twenty_one_emitters() {
+        const ALL_CODES: [BootstrapRuntimeObservationRejectionCode; 21] = [
+            BootstrapRuntimeObservationRejectionCode::CardinalityBelowMinimum,
+            BootstrapRuntimeObservationRejectionCode::CardinalityAboveMaximum,
+            BootstrapRuntimeObservationRejectionCode::VectorLengthMismatch,
+            BootstrapRuntimeObservationRejectionCode::FrameKindMismatch,
+            BootstrapRuntimeObservationRejectionCode::SchemaRouteMismatch,
+            BootstrapRuntimeObservationRejectionCode::EncodingMismatch,
+            BootstrapRuntimeObservationRejectionCode::CapExceeded,
+            BootstrapRuntimeObservationRejectionCode::NonCanonicalPayload,
+            BootstrapRuntimeObservationRejectionCode::ElementDigestMismatch,
+            BootstrapRuntimeObservationRejectionCode::MissingRequiredField,
+            BootstrapRuntimeObservationRejectionCode::UnknownProperty,
+            BootstrapRuntimeObservationRejectionCode::SchemaViolation,
+            BootstrapRuntimeObservationRejectionCode::ArmCoverageInvalid,
+            BootstrapRuntimeObservationRejectionCode::ObserverRoleMismatch,
+            BootstrapRuntimeObservationRejectionCode::SubjectRoleMismatch,
+            BootstrapRuntimeObservationRejectionCode::ArchitectureMismatch,
+            BootstrapRuntimeObservationRejectionCode::RunnerNullabilityInvalid,
+            BootstrapRuntimeObservationRejectionCode::SidecarNullabilityInvalid,
+            BootstrapRuntimeObservationRejectionCode::RuntimeObservationDigestMismatch,
+            BootstrapRuntimeObservationRejectionCode::HostWitnessKeyNotEnrolledOrWrongRole,
+            BootstrapRuntimeObservationRejectionCode::HostWitnessSignatureInvalid,
+        ];
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\n#[derive(Clone, Copy, Debug, Eq, PartialEq)]\nenum BootstrapRuntimeObservationVerdict")
+            .expect("runtime test verdict follows production verifier")
+            .0;
+        let (declaration, emitter_source) = production_source
+            .split_once("enum BootstrapRuntimeObservationRejectionCode {")
+            .and_then(|(_, remainder)| {
+                remainder.split_once(
+                    "}\n\n#[derive(Debug)]\nstruct BootstrapRuntimeObservationRejection",
+                )
+            })
+            .expect("runtime rejection declaration has a stable boundary");
+        let declared = declaration
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches(','))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            declared.len(),
+            ALL_CODES.len(),
+            "runtime emitter denominator drifted"
+        );
+        for code in ALL_CODES {
+            let name = format!("{code:?}");
+            assert!(declared.contains(name.as_str()));
+            assert!(
+                emitter_source.contains(&format!(
+                    "BootstrapRuntimeObservationRejectionCode::{code:?}"
+                )),
+                "declared runtime rejection {code:?} has no production emitter"
+            );
+        }
+    }
+
+    #[test]
+    fn runtime_observation_mutation_vector_accepts_baseline() {
+        assert_eq!(
+            runtime_observation_test_fixture().verdict(),
+            BootstrapRuntimeObservationVerdict::Accepted
+        );
+    }
+
+    #[test]
+    fn runtime_observation_mutation_vector_arm_coverage_survivor() {
+        let mut fixture = runtime_observation_test_fixture();
+        fixture.frames[1].payload = fixture.frames[0].payload.clone();
+        fixture.sync_frame(1);
+        assert_runtime_observation_rejected(
+            &fixture,
+            BootstrapRuntimeObservationRejectionCode::ArmCoverageInvalid,
+        );
+    }
+
+    #[test]
+    fn runtime_observation_mutation_harness_contract_is_file_based() {
+        let source =
+            include_str!("../../../scripts/probes/verify-runtime-observation-mutations.ts");
+        assert!(source.contains("process.exit(3)"));
+        assert!(source.contains("byte delta"));
+        assert!(source.contains("a compile failure is not a red test"));
+        assert!(source.contains("constant accept verdict"));
+        assert!(source.contains("constant reject verdict"));
+        assert!(source.contains("emitter deletion mutation"));
+        assert!(source.contains("source restored byte-identical"));
+    }
+
+    #[test]
+    fn runtime_observation_production_verifier_requires_verified_status_capability() {
+        type RuntimeVerifier = for<'a> fn(
+            &'a AccumulatedBootstrapEpochFrames,
+            &'a VerifiedBootstrapStatusCarrierVectors,
+        ) -> Result<
+            VerifiedBootstrapRuntimeObservations,
+            BootstrapRuntimeObservationRejection,
+        >;
+        let verifier: RuntimeVerifier = verify_bootstrap_runtime_observations;
+        assert!(std::ptr::fn_addr_eq(
+            verifier,
+            verify_bootstrap_runtime_observations as RuntimeVerifier,
+        ));
+    }
+
     struct PreLockSessionHelloTestFixture {
         accumulated: AccumulatedBootstrapEpochFrames,
         roster: VerifiedBootstrapRosterCarrierVectors,
@@ -38194,6 +39312,18 @@ mod authority {
             fixture.accumulated.prior_frames[2].payload["currentVolumeHeadSha256"]
                 .as_str()
                 .expect("current volume head")
+        );
+        assert_eq!(
+            verified.runner_runtime_observation_sha256.to_hex(),
+            fixture.accumulated.prior_frames[2].payload["runnerRuntimeObservationSha256"]
+                .as_str()
+                .expect("Runner runtime digest claim")
+        );
+        assert_eq!(
+            verified.sidecar_runtime_observation_sha256.to_hex(),
+            fixture.accumulated.prior_frames[2].payload["sidecarRuntimeObservationSha256"]
+                .as_str()
+                .expect("Sidecar runtime digest claim")
         );
     }
 
@@ -38698,6 +39828,7 @@ mod authority {
                 field.ends_with("_carriers")
                     || field.ends_with("_frames")
                     || field.ends_with("_heads")
+                    || field.ends_with("_observations")
             })
             .map(str::to_owned)
             .collect::<BTreeSet<_>>();
@@ -38756,7 +39887,7 @@ mod authority {
                 deferred_families.len(),
                 epoch_field_population.len()
             ),
-            "4 verified / 0 deferred of 4 epoch vector families"
+            "5 verified / 0 deferred of 5 epoch vector families"
         );
     }
 
