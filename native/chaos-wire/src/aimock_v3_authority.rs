@@ -6976,8 +6976,48 @@ struct AdmissionRecordRefV2 {
     record_kind: String,
 }
 
-struct VerifiedBoundedVector<T, const MIN: usize, const MAX: usize> {
-    values: Vec<T>,
+mod verified_bounded_vectors {
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(super) enum VerifiedBoundedVectorCardinalityRejection {
+        BelowMinimum,
+        AboveMaximum,
+    }
+
+    pub(super) struct VerifiedBoundedVector<T, const MIN: usize, const MAX: usize> {
+        values: Vec<T>,
+    }
+
+    impl<T, const MIN: usize, const MAX: usize> VerifiedBoundedVector<T, MIN, MAX> {
+        pub(super) fn try_new(
+            values: Vec<T>,
+        ) -> Result<Self, VerifiedBoundedVectorCardinalityRejection> {
+            assert!(MIN <= MAX, "verified vector minimum exceeds its maximum");
+            if values.len() < MIN {
+                return Err(VerifiedBoundedVectorCardinalityRejection::BelowMinimum);
+            }
+            if values.len() > MAX {
+                return Err(VerifiedBoundedVectorCardinalityRejection::AboveMaximum);
+            }
+            Ok(Self { values })
+        }
+
+        pub(super) fn as_slice(&self) -> &[T] {
+            &self.values
+        }
+
+        pub(super) fn into_vec(self) -> Vec<T> {
+            self.values
+        }
+    }
+}
+
+use verified_bounded_vectors::{VerifiedBoundedVector, VerifiedBoundedVectorCardinalityRejection};
+
+// This disabled compile probe deliberately bypasses `try_new`. Enabling it in this parent module
+// must fail with E0451 because only the checked constructor can initialize the private field.
+#[cfg(any())]
+fn verified_bounded_vector_private_fields_compile_probe() -> VerifiedBoundedVector<(), 1, 4> {
+    VerifiedBoundedVector { values: Vec::new() }
 }
 
 struct ManifestAuthorityScope {
@@ -7022,6 +7062,7 @@ struct VolumeHeadAuthorityProjection {
 
 const MANIFEST_MEMBER_VECTOR_DOMAIN: &str = "cortexkit-chaos-aimock-manifest-member-vector/v2";
 const ROSTER_VECTOR_DOMAIN: &str = "cortexkit-chaos-bootstrap-roster-vector/v2";
+const MAX_BOOTSTRAP_ROSTER_CARRIER_BYTES: usize = 98_304;
 const STATUS_VECTOR_DOMAIN: &str = "cortexkit-chaos-bootstrap-status-vector/v2";
 const EAD_VECTOR_DOMAIN: &str = "cortexkit-chaos-aimock-ead-vector/v2";
 const VOLUME_HEAD_VECTOR_DOMAIN: &str = "cortexkit-chaos-aimock-volume-head-vector/v2";
@@ -9478,6 +9519,103 @@ struct VerifiedBootstrapTrustRoster {
     carrier_sha256: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum BootstrapEpochSemanticVectorFamily {
+    Roster,
+    Status,
+    Ead,
+    VolumeHead,
+}
+
+struct BootstrapEpochSemanticVectorVerification {
+    family: BootstrapEpochSemanticVectorFamily,
+    epoch_field: &'static str,
+}
+
+struct BootstrapEpochSemanticVectorDeferral {
+    family: BootstrapEpochSemanticVectorFamily,
+    epoch_field: &'static str,
+    blocking_surface: &'static str,
+}
+
+// Only the roster semantic-vector family is verified here. Status, EAD, and volume-head families
+// remain deferred with their separate blocking surfaces below.
+const VERIFIED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES:
+    [BootstrapEpochSemanticVectorVerification; 1] = [BootstrapEpochSemanticVectorVerification {
+    family: BootstrapEpochSemanticVectorFamily::Roster,
+    epoch_field: "roster_carriers",
+}];
+
+const DEFERRED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES: [BootstrapEpochSemanticVectorDeferral; 3] = [
+    BootstrapEpochSemanticVectorDeferral {
+        family: BootstrapEpochSemanticVectorFamily::Status,
+        epoch_field: "status_carriers",
+        blocking_surface: "AccumulatedBootstrapEpochFrames has semantic_authority false; verified status inputs have not been identified",
+    },
+    BootstrapEpochSemanticVectorDeferral {
+        family: BootstrapEpochSemanticVectorFamily::Ead,
+        epoch_field: "ead_frames",
+        blocking_surface: "AccumulatedBootstrapEpochFrames has semantic_authority false; verified EAD inputs have not been identified",
+    },
+    BootstrapEpochSemanticVectorDeferral {
+        family: BootstrapEpochSemanticVectorFamily::VolumeHead,
+        epoch_field: "volume_heads",
+        blocking_surface: "the signed v1 lifecycle acknowledgement machinery consumes bytes downstream and does not produce VolumeHeadAuthorityProjection",
+    },
+];
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum BootstrapRosterCarrierVectorRejectionCode {
+    CardinalityBelowMinimum,
+    CardinalityAboveMaximum,
+    VectorLengthMismatch,
+    ElementDigestMismatch,
+    FrameClassMismatch,
+    SchemaRouteMismatch,
+    CapExceeded,
+}
+
+#[derive(Debug)]
+struct BootstrapRosterCarrierVectorRejection {
+    code: BootstrapRosterCarrierVectorRejectionCode,
+    detail: String,
+}
+
+fn roster_carrier_vector_rejection(
+    code: BootstrapRosterCarrierVectorRejectionCode,
+    detail: impl Into<String>,
+) -> BootstrapRosterCarrierVectorRejection {
+    BootstrapRosterCarrierVectorRejection {
+        code,
+        detail: detail.into(),
+    }
+}
+
+#[derive(Debug)]
+enum BootstrapRosterCarrierVerificationRejection {
+    Vector(BootstrapRosterCarrierVectorRejection),
+    TrustRoster(BootstrapTrustRosterRejection),
+}
+
+struct UnverifiedBootstrapRosterCarrierVectors<'a> {
+    carriers: Vec<&'a AccumulatedBootstrapFrame>,
+    digests: Vec<String>,
+}
+
+struct VerifiedBootstrapRosterCarrierVectors {
+    roster_carriers: VerifiedBoundedVector<
+        CanonicalBytesV2<
+            BootstrapRosterCarrierV2,
+            CanonicalJsonV2,
+            RosterCarrierAuthorityProjection,
+        >,
+        1,
+        4,
+    >,
+    roster_carrier_digests: VerifiedBoundedVector<Sha256, 1, 4>,
+    final_roster: VerifiedBootstrapTrustRoster,
+}
+
 struct BootstrapTrustRosterLocalAnchors<'a> {
     active_marker: &'a VerifiedLocalActiveCampaignMarker,
     marker_ceremony_key: &'a TrustedBootstrapKey,
@@ -10389,18 +10527,13 @@ fn verify_bootstrap_trust_roster_rotation(
     })
 }
 
-fn verify_bootstrap_trust_roster(
-    accumulated: &AccumulatedBootstrapEpochFrames,
+fn verify_bootstrap_trust_roster_sequence(
+    roster_frames: &[&AccumulatedBootstrapFrame],
     local_anchors: BootstrapTrustRosterLocalAnchors<'_>,
 ) -> Result<VerifiedBootstrapTrustRoster, BootstrapTrustRosterRejection> {
     let active_marker_digest = &local_anchors.active_marker.active_marker_digest;
-    let roster_frames: Vec<_> = accumulated
-        .prior_frames
-        .iter()
-        .filter(|frame| frame.frame_kind == "RosterRecord")
-        .collect();
     let mut verified = None;
-    for (index, frame) in roster_frames.into_iter().enumerate() {
+    for (index, frame) in roster_frames.iter().enumerate() {
         verified = Some(if index == 0 {
             verify_bootstrap_trust_roster_genesis(
                 &frame.payload,
@@ -10430,6 +10563,169 @@ fn verify_bootstrap_trust_roster(
     })
 }
 
+fn selected_bootstrap_roster_carrier_vectors(
+    accumulated: &AccumulatedBootstrapEpochFrames,
+) -> UnverifiedBootstrapRosterCarrierVectors<'_> {
+    let carriers: Vec<_> = accumulated
+        .prior_frames
+        .iter()
+        .filter(|frame| frame.frame_kind == "RosterRecord")
+        .collect();
+    let digests = carriers
+        .iter()
+        .map(|frame| frame.payload_sha256.clone())
+        .collect();
+    UnverifiedBootstrapRosterCarrierVectors { carriers, digests }
+}
+
+fn bootstrap_roster_vector_cardinality_rejection(
+    rejection: VerifiedBoundedVectorCardinalityRejection,
+    vector_name: &str,
+) -> BootstrapRosterCarrierVerificationRejection {
+    let (code, relation) = match rejection {
+        VerifiedBoundedVectorCardinalityRejection::BelowMinimum => (
+            BootstrapRosterCarrierVectorRejectionCode::CardinalityBelowMinimum,
+            "below its minimum of one",
+        ),
+        VerifiedBoundedVectorCardinalityRejection::AboveMaximum => (
+            BootstrapRosterCarrierVectorRejectionCode::CardinalityAboveMaximum,
+            "above its maximum of four",
+        ),
+    };
+    BootstrapRosterCarrierVerificationRejection::Vector(roster_carrier_vector_rejection(
+        code,
+        format!("{vector_name} cardinality is {relation}"),
+    ))
+}
+
+fn verify_bootstrap_roster_carrier_vectors(
+    selected: UnverifiedBootstrapRosterCarrierVectors<'_>,
+    local_anchors: BootstrapTrustRosterLocalAnchors<'_>,
+) -> Result<VerifiedBootstrapRosterCarrierVectors, BootstrapRosterCarrierVerificationRejection> {
+    if selected.carriers.len() != selected.digests.len() {
+        return Err(BootstrapRosterCarrierVerificationRejection::Vector(
+            roster_carrier_vector_rejection(
+                BootstrapRosterCarrierVectorRejectionCode::VectorLengthMismatch,
+                format!(
+                    "roster byte vector has {} elements but its digest vector has {}",
+                    selected.carriers.len(),
+                    selected.digests.len()
+                ),
+            ),
+        ));
+    }
+
+    let mut carriers = Vec::with_capacity(selected.carriers.len());
+    let mut digests = Vec::with_capacity(selected.digests.len());
+    for (index, (frame, claimed_digest)) in
+        selected.carriers.iter().zip(&selected.digests).enumerate()
+    {
+        if frame.frame_kind != "RosterRecord" {
+            return Err(BootstrapRosterCarrierVerificationRejection::Vector(
+                roster_carrier_vector_rejection(
+                    BootstrapRosterCarrierVectorRejectionCode::FrameClassMismatch,
+                    format!(
+                        "roster carrier {index} has frame class {}",
+                        frame.frame_kind
+                    ),
+                ),
+            ));
+        }
+        let fixed_route = matches!(
+            (
+                frame.registration_id.as_str(),
+                frame.schema_id.as_str(),
+                frame.encoding.as_str(),
+            ),
+            (
+                "schema.bootstrap-trust-roster-genesis-recipe",
+                "chaos.bootstrap-trust-roster-genesis-recipe/v2",
+                "CanonicalJson",
+            ) | (
+                "schema.bootstrap-trust-roster-rotation-recipe",
+                "chaos.bootstrap-trust-roster-rotation-recipe/v2",
+                "CanonicalJson",
+            )
+        );
+        if !fixed_route {
+            return Err(BootstrapRosterCarrierVerificationRejection::Vector(
+                roster_carrier_vector_rejection(
+                    BootstrapRosterCarrierVectorRejectionCode::SchemaRouteMismatch,
+                    format!("roster carrier {index} does not use either catalog roster route"),
+                ),
+            ));
+        }
+        if frame.payload_bytes.len() > MAX_BOOTSTRAP_ROSTER_CARRIER_BYTES {
+            return Err(BootstrapRosterCarrierVerificationRejection::Vector(
+                roster_carrier_vector_rejection(
+                    BootstrapRosterCarrierVectorRejectionCode::CapExceeded,
+                    format!(
+                        "roster carrier {index} has {} bytes; its inclusive cap is {}",
+                        frame.payload_bytes.len(),
+                        MAX_BOOTSTRAP_ROSTER_CARRIER_BYTES
+                    ),
+                ),
+            ));
+        }
+        let exact_digest = digest(&frame.payload_bytes);
+        if frame.payload_sha256 != exact_digest || claimed_digest != &exact_digest {
+            return Err(BootstrapRosterCarrierVerificationRejection::Vector(
+                roster_carrier_vector_rejection(
+                    BootstrapRosterCarrierVectorRejectionCode::ElementDigestMismatch,
+                    format!(
+                        "roster carrier {index} payloadSha256 and digest-vector element must both hash its exact bytes"
+                    ),
+                ),
+            ));
+        }
+        carriers.push(CanonicalBytesV2 {
+            bytes: frame.payload_bytes.clone(),
+            verified_projection: RosterCarrierAuthorityProjection,
+            binding: PhantomData,
+        });
+        digests.push(Sha256(Sha256Hasher::digest(&frame.payload_bytes).into()));
+    }
+
+    let roster_carriers = VerifiedBoundedVector::try_new(carriers).map_err(|error| {
+        bootstrap_roster_vector_cardinality_rejection(error, "roster carrier vector")
+    })?;
+    let roster_carrier_digests = VerifiedBoundedVector::try_new(digests).map_err(|error| {
+        bootstrap_roster_vector_cardinality_rejection(error, "roster digest vector")
+    })?;
+    let final_roster = verify_bootstrap_trust_roster_sequence(&selected.carriers, local_anchors)
+        .map_err(BootstrapRosterCarrierVerificationRejection::TrustRoster)?;
+
+    Ok(VerifiedBootstrapRosterCarrierVectors {
+        roster_carriers,
+        roster_carrier_digests,
+        final_roster,
+    })
+}
+
+fn verify_bootstrap_roster_carriers(
+    accumulated: &AccumulatedBootstrapEpochFrames,
+    local_anchors: BootstrapTrustRosterLocalAnchors<'_>,
+) -> Result<VerifiedBootstrapRosterCarrierVectors, BootstrapRosterCarrierVerificationRejection> {
+    // Because the accumulator accepts only 1..4 roster frames, the selector cannot receive an empty
+    // or over-limit roster. It also selects only roster frames, so `FrameClassMismatch` cannot occur.
+    let selected = selected_bootstrap_roster_carrier_vectors(accumulated);
+    // `VectorLengthMismatch` cannot occur because the selector emits exactly one digest copied from
+    // each selected frame. The bootstrap-v2 parser also validates payloadSha256 against the decoded
+    // bytes and enforces cap.frame.roster-record, preventing `ElementDigestMismatch` and
+    // `CapExceeded`. Its generated dispatch table permits only genesis and rotation routes for
+    // RosterRecord, preventing `SchemaRouteMismatch`. The lower verifier keeps every check because
+    // other code in this module can construct its input directly.
+    verify_bootstrap_roster_carrier_vectors(selected, local_anchors)
+}
+
+fn verify_bootstrap_trust_roster(
+    accumulated: &AccumulatedBootstrapEpochFrames,
+    local_anchors: BootstrapTrustRosterLocalAnchors<'_>,
+) -> Result<VerifiedBootstrapTrustRoster, BootstrapTrustRosterRejection> {
+    let selected = selected_bootstrap_roster_carrier_vectors(accumulated);
+    verify_bootstrap_trust_roster_sequence(&selected.carriers, local_anchors)
+}
+
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum BootstrapTrustRosterVerdict {
@@ -10445,6 +10741,30 @@ fn bootstrap_trust_roster_verdict(
     match verify_bootstrap_trust_roster(accumulated, local_anchors) {
         Ok(_) => BootstrapTrustRosterVerdict::Accepted,
         Err(error) => BootstrapTrustRosterVerdict::Rejected(error.code),
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BootstrapRosterCarrierVectorVerdict {
+    Accepted,
+    Rejected(BootstrapRosterCarrierVectorRejectionCode),
+    TrustRosterRejected(BootstrapTrustRosterRejectionCode),
+}
+
+#[cfg(test)]
+fn bootstrap_roster_carrier_vector_verdict(
+    selected: UnverifiedBootstrapRosterCarrierVectors<'_>,
+    local_anchors: BootstrapTrustRosterLocalAnchors<'_>,
+) -> BootstrapRosterCarrierVectorVerdict {
+    match verify_bootstrap_roster_carrier_vectors(selected, local_anchors) {
+        Ok(_) => BootstrapRosterCarrierVectorVerdict::Accepted,
+        Err(BootstrapRosterCarrierVerificationRejection::Vector(error)) => {
+            BootstrapRosterCarrierVectorVerdict::Rejected(error.code)
+        }
+        Err(BootstrapRosterCarrierVerificationRejection::TrustRoster(error)) => {
+            BootstrapRosterCarrierVectorVerdict::TrustRosterRejected(error.code)
+        }
     }
 }
 
@@ -10518,7 +10838,7 @@ mod projected_authority_anchors {
             .expect("a verified manifest vector has one authority scenario scope");
         let mut host_witness_enrollment_bytes = None;
         let mut trusted_keys = Vec::new();
-        for carrier in status_carriers.values {
+        for carrier in status_carriers.into_vec() {
             let carries_host_witness_enrollment = carrier
                 .verified_projection
                 .carries_host_witness_enrollment();
@@ -10532,12 +10852,12 @@ mod projected_authority_anchors {
         let host_witness_enrollment_bytes = host_witness_enrollment_bytes
             .expect("a verified enrollment/status vector has one host-witness enrollment");
         let current_volume_head = volume_heads
-            .values
+            .into_vec()
             .into_iter()
             .next_back()
             .expect("a verified volume-head vector is nonempty");
         let current_volume_head_digest = volume_head_digests
-            .values
+            .into_vec()
             .into_iter()
             .next_back()
             .expect("a verified volume-head digest vector is nonempty");
@@ -16930,6 +17250,12 @@ mod tests {
         Sha256(decoded.try_into().expect("test SHA-256 has 32 bytes"))
     }
 
+    fn test_verified_vector<T, const MIN: usize, const MAX: usize>(
+        values: Vec<T>,
+    ) -> VerifiedBoundedVector<T, MIN, MAX> {
+        VerifiedBoundedVector::try_new(values).expect("test vector satisfies its type-level bounds")
+    }
+
     fn test_record_ref() -> AdmissionRecordRefV2 {
         AdmissionRecordRefV2 {
             record_bytes: Vec::new(),
@@ -17091,12 +17417,10 @@ mod tests {
                 }),
             )
         });
-        let roster_carriers = VerifiedBoundedVector {
-            values: vec![test_canonical_bytes(
-                b"roster policy carrier bytes".to_vec(),
-                RosterCarrierAuthorityProjection,
-            )],
-        };
+        let roster_carriers = test_verified_vector(vec![test_canonical_bytes(
+            b"roster policy carrier bytes".to_vec(),
+            RosterCarrierAuthorityProjection,
+        )]);
         let mut status_values: Vec<_> = trusted_keys
             .into_iter()
             .map(|key| {
@@ -17125,22 +17449,17 @@ mod tests {
                 },
             ));
         }
-        let status_carriers = VerifiedBoundedVector {
-            values: status_values,
-        };
-        let volume_heads = VerifiedBoundedVector {
-            values: vec![test_canonical_bytes(
-                signed_volume_head_envelope_bytes,
-                VolumeHeadAuthorityProjection {
-                    pvc_uid,
-                    volume_handle,
-                    volume_generation,
-                },
-            )],
-        };
-        let volume_head_digests = VerifiedBoundedVector {
-            values: vec![test_sha256(&volume_enrollment_head_digest)],
-        };
+        let status_carriers = test_verified_vector(status_values);
+        let volume_heads = test_verified_vector(vec![test_canonical_bytes(
+            signed_volume_head_envelope_bytes,
+            VolumeHeadAuthorityProjection {
+                pvc_uid,
+                volume_handle,
+                volume_generation,
+            },
+        )]);
+        let volume_head_digests =
+            test_verified_vector(vec![test_sha256(&volume_enrollment_head_digest)]);
 
         let epoch = VerifiedBootstrapEpoch {
             local_provisioning_anchor: test_canonical_bytes(Vec::new(), ()),
@@ -17163,13 +17482,9 @@ mod tests {
             manifest_members,
             manifest_member_digests: std::array::from_fn(|_| Sha256([0; 32])),
             roster_carriers,
-            roster_carrier_digests: VerifiedBoundedVector {
-                values: vec![Sha256([0; 32])],
-            },
+            roster_carrier_digests: test_verified_vector(vec![Sha256([0; 32])]),
             status_carriers,
-            status_carrier_digests: VerifiedBoundedVector {
-                values: (0..6).map(|_| Sha256([0; 32])).collect(),
-            },
+            status_carrier_digests: test_verified_vector((0..6).map(|_| Sha256([0; 32])).collect()),
             ead_frames: std::array::from_fn(|_| test_canonical_bytes(Vec::new(), ())),
             ead_frame_digests: std::array::from_fn(|_| Sha256([0; 32])),
             volume_heads,
@@ -17426,14 +17741,14 @@ mod tests {
         requires_provisioning_anchor_descriptor(&epoch.local_provisioning_anchor_descriptor);
         assert_eq!(epoch.manifest_members.len(), 15);
         assert_eq!(epoch.manifest_member_digests.len(), 16);
-        assert!((1..=4).contains(&epoch.roster_carriers.values.len()));
-        assert!((1..=4).contains(&epoch.roster_carrier_digests.values.len()));
-        assert!((6..=12).contains(&epoch.status_carriers.values.len()));
-        assert!((6..=12).contains(&epoch.status_carrier_digests.values.len()));
+        assert!((1..=4).contains(&epoch.roster_carriers.as_slice().len()));
+        assert!((1..=4).contains(&epoch.roster_carrier_digests.as_slice().len()));
+        assert!((6..=12).contains(&epoch.status_carriers.as_slice().len()));
+        assert!((6..=12).contains(&epoch.status_carrier_digests.as_slice().len()));
         assert_eq!(epoch.ead_frames.len(), 12);
         assert_eq!(epoch.ead_frame_digests.len(), 12);
-        assert!((1..=16).contains(&epoch.volume_heads.values.len()));
-        assert!((1..=16).contains(&epoch.volume_head_digests.values.len()));
+        assert!((1..=16).contains(&epoch.volume_heads.as_slice().len()));
+        assert!((1..=16).contains(&epoch.volume_head_digests.as_slice().len()));
         assert_eq!(epoch.runtime_observations.len(), 2);
     }
 
@@ -17479,11 +17794,11 @@ mod tests {
         let (epoch, marker) = test_epoch(sources);
 
         assert_eq!(
-            epoch.roster_carriers.values[0].bytes,
+            epoch.roster_carriers.as_slice()[0].bytes,
             b"roster policy carrier bytes"
         );
         assert!(
-            epoch.status_carriers.values.iter().any(|carrier| {
+            epoch.status_carriers.as_slice().iter().any(|carrier| {
                 carrier
                     .verified_projection
                     .carries_host_witness_enrollment()
@@ -31007,24 +31322,35 @@ mod authority {
     }
 
     impl TrustRosterTestFixture {
+        fn local_anchors(&self) -> BootstrapTrustRosterLocalAnchors<'_> {
+            BootstrapTrustRosterLocalAnchors {
+                active_marker: &self.active_marker,
+                marker_ceremony_key: &self.marker_ceremony_key,
+            }
+        }
+
         fn verdict(&self) -> BootstrapTrustRosterVerdict {
-            bootstrap_trust_roster_verdict(
-                &self.accumulated,
-                BootstrapTrustRosterLocalAnchors {
-                    active_marker: &self.active_marker,
-                    marker_ceremony_key: &self.marker_ceremony_key,
-                },
-            )
+            bootstrap_trust_roster_verdict(&self.accumulated, self.local_anchors())
         }
 
         fn verify(&self) -> Result<VerifiedBootstrapTrustRoster, BootstrapTrustRosterRejection> {
-            verify_bootstrap_trust_roster(
-                &self.accumulated,
-                BootstrapTrustRosterLocalAnchors {
-                    active_marker: &self.active_marker,
-                    marker_ceremony_key: &self.marker_ceremony_key,
-                },
+            verify_bootstrap_trust_roster(&self.accumulated, self.local_anchors())
+        }
+
+        fn vector_verdict(&self) -> BootstrapRosterCarrierVectorVerdict {
+            bootstrap_roster_carrier_vector_verdict(
+                selected_bootstrap_roster_carrier_vectors(&self.accumulated),
+                self.local_anchors(),
             )
+        }
+
+        fn verify_vectors(
+            &self,
+        ) -> Result<
+            VerifiedBootstrapRosterCarrierVectors,
+            BootstrapRosterCarrierVerificationRejection,
+        > {
+            verify_bootstrap_roster_carriers(&self.accumulated, self.local_anchors())
         }
     }
 
@@ -31441,6 +31767,359 @@ mod authority {
                 );
             }
         };
+    }
+
+    #[test]
+    fn bootstrap_epoch_semantic_vector_partition_is_exhaustive_and_disjoint() {
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("test module follows the semantic-vector ledger")
+            .0;
+        let family_declaration = production_source
+            .split_once("enum BootstrapEpochSemanticVectorFamily {")
+            .and_then(|(_, remainder)| {
+                remainder.split_once("}\n\nstruct BootstrapEpochSemanticVectorVerification")
+            })
+            .expect("semantic-vector population declaration has a stable boundary")
+            .0;
+        let family_population = family_declaration
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches(',').to_owned())
+            .collect::<BTreeSet<_>>();
+        let epoch_declaration = production_source
+            .split_once("struct VerifiedBootstrapEpoch {")
+            .and_then(|(_, remainder)| {
+                remainder.split_once("}\n\nstruct StrictExactJsonV2Attestation")
+            })
+            .expect("verified epoch declaration has a stable boundary")
+            .0;
+        let epoch_field_population = epoch_declaration
+            .lines()
+            .filter_map(|line| line.trim().split_once(':').map(|(field, _)| field))
+            .filter(|field| {
+                field.ends_with("_carriers")
+                    || field.ends_with("_frames")
+                    || field.ends_with("_heads")
+            })
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>();
+        let verified_families = VERIFIED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES
+            .iter()
+            .map(|entry| format!("{:?}", entry.family))
+            .collect::<BTreeSet<_>>();
+        let verified_fields = VERIFIED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES
+            .iter()
+            .map(|entry| entry.epoch_field.to_owned())
+            .collect::<BTreeSet<_>>();
+        let deferred_families = DEFERRED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES
+            .iter()
+            .map(|entry| {
+                assert!(!entry.blocking_surface.is_empty());
+                format!("{:?}", entry.family)
+            })
+            .collect::<BTreeSet<_>>();
+        let deferred_fields = DEFERRED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES
+            .iter()
+            .map(|entry| entry.epoch_field.to_owned())
+            .collect::<BTreeSet<_>>();
+        let blocking_surfaces = DEFERRED_BOOTSTRAP_EPOCH_SEMANTIC_VECTOR_FAMILIES
+            .iter()
+            .map(|entry| entry.blocking_surface)
+            .collect::<BTreeSet<_>>();
+
+        assert_eq!(
+            blocking_surfaces.len(),
+            deferred_families.len(),
+            "each deferred vector family must name its own blocking surface"
+        );
+        assert!(verified_families.is_disjoint(&deferred_families));
+        assert!(verified_fields.is_disjoint(&deferred_fields));
+        assert_eq!(
+            verified_families
+                .union(&deferred_families)
+                .cloned()
+                .collect::<BTreeSet<_>>(),
+            family_population,
+            "every declared epoch semantic-vector family must be classified exactly once"
+        );
+        assert_eq!(
+            verified_fields
+                .union(&deferred_fields)
+                .cloned()
+                .collect::<BTreeSet<_>>(),
+            epoch_field_population,
+            "every vector-family field in VerifiedBootstrapEpoch must be classified exactly once"
+        );
+        assert_eq!(
+            format!(
+                "{} verified / {} deferred of {} epoch vector families",
+                verified_families.len(),
+                deferred_families.len(),
+                epoch_field_population.len()
+            ),
+            "1 verified / 3 deferred of 4 epoch vector families"
+        );
+    }
+
+    #[test]
+    fn roster_carrier_vector_accepts_one_semantically_verified_genesis() {
+        let fixture = trust_roster_test_fixture(false);
+        assert_eq!(
+            fixture.vector_verdict(),
+            BootstrapRosterCarrierVectorVerdict::Accepted
+        );
+        let verified = fixture
+            .verify_vectors()
+            .expect("one valid roster carrier mints both bounded vectors");
+        assert_eq!(verified.roster_carriers.as_slice().len(), 1);
+        assert_eq!(verified.roster_carrier_digests.as_slice().len(), 1);
+        assert_eq!(verified.final_roster.roster_version, 1);
+        assert_eq!(
+            verified.roster_carrier_digests.as_slice()[0].0,
+            <[u8; 32]>::from(Sha256Hasher::digest(
+                &verified.roster_carriers.as_slice()[0].bytes
+            ))
+        );
+    }
+
+    #[test]
+    fn roster_carrier_vector_accepts_two_element_genesis_rotation_chain() {
+        let fixture = trust_roster_test_fixture(true);
+        assert_eq!(
+            fixture.vector_verdict(),
+            BootstrapRosterCarrierVectorVerdict::Accepted
+        );
+        let verified = fixture
+            .verify_vectors()
+            .expect("genesis plus rotation mints both bounded vectors");
+        assert_eq!(verified.roster_carriers.as_slice().len(), 2);
+        assert_eq!(verified.roster_carrier_digests.as_slice().len(), 2);
+        assert_eq!(verified.final_roster.roster_version, 2);
+    }
+
+    #[test]
+    fn roster_carrier_vector_rejects_cardinality_below_one() {
+        let fixture = trust_roster_test_fixture(false);
+        assert_eq!(
+            bootstrap_roster_carrier_vector_verdict(
+                UnverifiedBootstrapRosterCarrierVectors {
+                    carriers: Vec::new(),
+                    digests: Vec::new(),
+                },
+                fixture.local_anchors(),
+            ),
+            BootstrapRosterCarrierVectorVerdict::Rejected(
+                BootstrapRosterCarrierVectorRejectionCode::CardinalityBelowMinimum
+            )
+        );
+    }
+
+    #[test]
+    fn roster_carrier_vector_rejects_cardinality_above_four() {
+        let fixture = trust_roster_test_fixture(false);
+        let frame = fixture
+            .accumulated
+            .prior_frames
+            .iter()
+            .find(|frame| frame.frame_kind == "RosterRecord")
+            .expect("genesis roster frame");
+        assert_eq!(
+            bootstrap_roster_carrier_vector_verdict(
+                UnverifiedBootstrapRosterCarrierVectors {
+                    carriers: vec![frame; 5],
+                    digests: vec![frame.payload_sha256.clone(); 5],
+                },
+                fixture.local_anchors(),
+            ),
+            BootstrapRosterCarrierVectorVerdict::Rejected(
+                BootstrapRosterCarrierVectorRejectionCode::CardinalityAboveMaximum
+            )
+        );
+    }
+
+    #[test]
+    fn roster_carrier_vector_rejects_byte_and_digest_vector_length_mismatch() {
+        let fixture = trust_roster_test_fixture(false);
+        let mut selected = selected_bootstrap_roster_carrier_vectors(&fixture.accumulated);
+        selected.digests.clear();
+        assert_eq!(
+            bootstrap_roster_carrier_vector_verdict(selected, fixture.local_anchors()),
+            BootstrapRosterCarrierVectorVerdict::Rejected(
+                BootstrapRosterCarrierVectorRejectionCode::VectorLengthMismatch
+            )
+        );
+
+        let mut selected = selected_bootstrap_roster_carrier_vectors(&fixture.accumulated);
+        selected.digests.clear();
+        match verify_bootstrap_roster_carrier_vectors(selected, fixture.local_anchors()) {
+            Err(BootstrapRosterCarrierVerificationRejection::Vector(error)) => {
+                assert!(!error.detail.is_empty());
+            }
+            _ => panic!("length mismatch must emit a vector rejection with detail"),
+        }
+    }
+
+    #[test]
+    fn roster_carrier_vector_rejects_payload_sha256_not_hashing_exact_bytes() {
+        let mut fixture = trust_roster_test_fixture(false);
+        fixture
+            .accumulated
+            .prior_frames
+            .iter_mut()
+            .find(|frame| frame.frame_kind == "RosterRecord")
+            .expect("genesis roster frame")
+            .payload_sha256 = ZERO_SHA256.to_owned();
+        assert_eq!(
+            fixture.vector_verdict(),
+            BootstrapRosterCarrierVectorVerdict::Rejected(
+                BootstrapRosterCarrierVectorRejectionCode::ElementDigestMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn roster_carrier_vector_rejects_digest_element_not_hashing_exact_bytes() {
+        let fixture = trust_roster_test_fixture(false);
+        let mut selected = selected_bootstrap_roster_carrier_vectors(&fixture.accumulated);
+        selected.digests[0] = ZERO_SHA256.to_owned();
+        assert_eq!(
+            bootstrap_roster_carrier_vector_verdict(selected, fixture.local_anchors()),
+            BootstrapRosterCarrierVectorVerdict::Rejected(
+                BootstrapRosterCarrierVectorRejectionCode::ElementDigestMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn roster_carrier_vector_rejects_another_frame_class_in_the_roster_set() {
+        let fixture = trust_roster_test_fixture(false);
+        let frame = fixture
+            .accumulated
+            .prior_frames
+            .iter()
+            .find(|frame| frame.frame_kind == "EnrollmentStatusRecord")
+            .expect("status frame exists outside the roster set");
+        assert_eq!(
+            bootstrap_roster_carrier_vector_verdict(
+                UnverifiedBootstrapRosterCarrierVectors {
+                    carriers: vec![frame],
+                    digests: vec![frame.payload_sha256.clone()],
+                },
+                fixture.local_anchors(),
+            ),
+            BootstrapRosterCarrierVectorVerdict::Rejected(
+                BootstrapRosterCarrierVectorRejectionCode::FrameClassMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn roster_carrier_vector_rejects_schema_outside_both_catalog_roster_routes() {
+        let mut fixture = trust_roster_test_fixture(false);
+        fixture
+            .accumulated
+            .prior_frames
+            .iter_mut()
+            .find(|frame| frame.frame_kind == "RosterRecord")
+            .expect("genesis roster frame")
+            .schema_id = "chaos.bootstrap-trust-status-recipe/v2".to_owned();
+        assert_eq!(
+            fixture.vector_verdict(),
+            BootstrapRosterCarrierVectorVerdict::Rejected(
+                BootstrapRosterCarrierVectorRejectionCode::SchemaRouteMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn roster_carrier_vector_rejects_roster_specific_cap_exceeded() {
+        let mut fixture = trust_roster_test_fixture(false);
+        let frame = fixture
+            .accumulated
+            .prior_frames
+            .iter_mut()
+            .find(|frame| frame.frame_kind == "RosterRecord")
+            .expect("genesis roster frame");
+        frame.payload_bytes = vec![b'x'; MAX_BOOTSTRAP_ROSTER_CARRIER_BYTES + 1];
+        frame.payload_sha256 = digest(&frame.payload_bytes);
+        assert_eq!(
+            fixture.vector_verdict(),
+            BootstrapRosterCarrierVectorVerdict::Rejected(
+                BootstrapRosterCarrierVectorRejectionCode::CapExceeded
+            )
+        );
+    }
+
+    #[test]
+    fn roster_carrier_exact_replay_is_rejected_by_chain_semantics_not_duplicate_policy() {
+        let fixture = trust_roster_test_fixture(false);
+        let frame = fixture
+            .accumulated
+            .prior_frames
+            .iter()
+            .find(|frame| frame.frame_kind == "RosterRecord")
+            .expect("genesis roster frame");
+        assert_eq!(
+            bootstrap_roster_carrier_vector_verdict(
+                UnverifiedBootstrapRosterCarrierVectors {
+                    carriers: vec![frame, frame],
+                    digests: vec![frame.payload_sha256.clone(); 2],
+                },
+                fixture.local_anchors(),
+            ),
+            BootstrapRosterCarrierVectorVerdict::TrustRosterRejected(
+                BootstrapTrustRosterRejectionCode::ForbiddenRosterPolicyEscape
+            )
+        );
+    }
+
+    #[test]
+    fn roster_carrier_vector_rejection_code_emitter_audit_reports_seven_emitters() {
+        const ALL_CODES: [BootstrapRosterCarrierVectorRejectionCode; 7] = [
+            BootstrapRosterCarrierVectorRejectionCode::CardinalityBelowMinimum,
+            BootstrapRosterCarrierVectorRejectionCode::CardinalityAboveMaximum,
+            BootstrapRosterCarrierVectorRejectionCode::VectorLengthMismatch,
+            BootstrapRosterCarrierVectorRejectionCode::ElementDigestMismatch,
+            BootstrapRosterCarrierVectorRejectionCode::FrameClassMismatch,
+            BootstrapRosterCarrierVectorRejectionCode::SchemaRouteMismatch,
+            BootstrapRosterCarrierVectorRejectionCode::CapExceeded,
+        ];
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("test module follows the roster vector verifier")
+            .0;
+        let declaration = production_source
+            .split_once("enum BootstrapRosterCarrierVectorRejectionCode {")
+            .and_then(|(_, remainder)| {
+                remainder.split_once(
+                    "}\n\n#[derive(Debug)]\nstruct BootstrapRosterCarrierVectorRejection",
+                )
+            })
+            .expect("roster vector rejection declaration has a stable boundary")
+            .0;
+        let declared = declaration
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches(','))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            declared.len(),
+            ALL_CODES.len(),
+            "rejection denominator drifted"
+        );
+        for code in ALL_CODES {
+            let name = format!("{code:?}");
+            assert!(declared.contains(name.as_str()));
+            assert!(
+                production_source.contains(&format!(
+                    "BootstrapRosterCarrierVectorRejectionCode::{code:?}"
+                )),
+                "declared roster vector rejection {code:?} has no production emitter"
+            );
+        }
     }
 
     #[test]
