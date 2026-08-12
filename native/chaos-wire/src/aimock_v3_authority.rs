@@ -58,6 +58,11 @@ const LOCAL_PROVISIONING_ANCHOR_PATH: &str =
 const MAX_LOCAL_PROVISIONING_ANCHOR_BYTES: usize = 8 * 1024;
 const LOCAL_ACTIVE_CAMPAIGN_MARKER_PATH: &str = "/var/lib/cortexkit-chaos/active-campaign.json";
 const MAX_LOCAL_ACTIVE_CAMPAIGN_MARKER_BYTES: usize = 1024 * 1024;
+const ADMISSION_AUTHORITY_STREAM_PATH: &str =
+    "/var/lib/cortexkit-chaos/admission-authority.v2.jsonl";
+const ADMISSION_AUTHORITY_LEDGER_FILE: &str = "admission-authority.v2.jsonl";
+const ADMISSION_AUTHORITY_SOURCE_ID: &str = "chaos-admission-authority";
+const MAX_ADMISSION_AUTHORITY_SIGNED_FRAME_BYTES: usize = 256 * 1024;
 const MAX_HOST_PROMOTION_AUTHORITY_BYTES: usize = 256 * 1024;
 const MAX_LONG_LIVED_ENROLLMENT_RECIPE_BYTES: usize = 64 * 1024;
 const MAX_HOST_PROMOTION_LEDGER_RECEIPT_BYTES: usize = 4 * 1024;
@@ -72,6 +77,12 @@ const RUNNER_LEDGER_FILE_IDENTITY_DIGEST_DOMAIN: &str =
     "cortexkit-chaos-runner-ledger-file-identity-digest/v2";
 const RUNNER_LEDGER_HEAD_DIGEST_DOMAIN: &str = "cortexkit-chaos-runner-ledger-head-digest/v2";
 const RUNNER_DURABLE_RECORD_DIGEST_DOMAIN: &str = "cortexkit-chaos-runner-durable-record-digest/v2";
+const ADMISSION_AUTHORITY_FILE_IDENTITY_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-admission-authority-file-identity-digest/v2";
+const ADMISSION_AUTHORITY_HEAD_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-admission-authority-head-digest/v2";
+const ADMISSION_AUTHORITY_RECORD_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-admission-authority-record-digest/v2";
 const LONG_LIVED_MACHINE_RECIPE_DIGEST_DOMAIN: &str =
     "cortexkit-chaos-host-promotion-long-lived-machine-enrollment-recipe-digest/v2";
 const LONG_LIVED_RUNNER_SUBJECT_POP_DIGEST_DOMAIN: &str =
@@ -137,6 +148,10 @@ const LONG_LIVED_HOST_WITNESS_ENROLLMENT_RECORD_SCHEMA: &str = include_str!(conc
 const ACTIVE_CAMPAIGN_MARKER_SCHEMA: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../src/chaos/schema/active-campaign-marker.v1.schema.json"
+));
+const ADMISSION_AUTHORITY_RECORD_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/admission-authority-record.v2.schema.json"
 ));
 
 fn failure(message: impl Into<String>) -> WireError {
@@ -4376,6 +4391,1050 @@ mod verified_runner_carrier_ref {
 
 #[cfg(test)]
 use verified_runner_carrier_ref::{RunnerCarrierRefV2, resolve_runner_carrier};
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum AdmissionAuthorityReplayRejectionCode {
+    OpenFailed,
+    DescriptorInvalid,
+    RegularFileRequired,
+    OwnerMismatch,
+    SpecialBitsPresent,
+    LinkCountMismatch,
+    UnstableFileIdentity,
+    UnstableSnapshot,
+    EmptySource,
+    PhysicalEndOffsetMismatch,
+    MalformedRecord,
+    FileIdentityMismatch,
+    SequenceGap,
+    SequenceDuplicate,
+    SequenceSuccessorOmitted,
+    SequenceRegression,
+    PreviousHeadMismatch,
+    HeadDigestMismatch,
+    GenesisReceiptNonNull,
+    PriorReceiptNull,
+    FenceTermSkipped,
+    FenceTermRegressed,
+}
+
+#[derive(Debug)]
+struct AdmissionAuthorityReplayRejection {
+    code: AdmissionAuthorityReplayRejectionCode,
+    detail: String,
+}
+
+fn admission_authority_replay_rejection(
+    code: AdmissionAuthorityReplayRejectionCode,
+    detail: impl Into<String>,
+) -> AdmissionAuthorityReplayRejection {
+    AdmissionAuthorityReplayRejection {
+        code,
+        detail: detail.into(),
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct AdmissionAuthorityStableIdentity {
+    device: u64,
+    inode: u64,
+    uid: u32,
+    gid: u32,
+    mode: u32,
+    nlink: u64,
+}
+
+impl AdmissionAuthorityStableIdentity {
+    fn as_value(&self) -> Value {
+        json!({
+            "device": self.device.to_string(),
+            "inode": self.inode.to_string(),
+            "nodeType": "Regular",
+            "uid": self.uid,
+            "gid": self.gid,
+            "mode": format!("{:04o}", self.mode),
+            "nlink": self.nlink,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct AdmissionAuthorityMetadata {
+    stable_identity: AdmissionAuthorityStableIdentity,
+    node_type: u32,
+    size: u64,
+    modified_seconds: i64,
+    modified_nanoseconds: i64,
+}
+
+impl AdmissionAuthorityMetadata {
+    fn from_file(file: &File) -> Result<Self, AdmissionAuthorityReplayRejection> {
+        let metadata = file.metadata().map_err(|error| {
+            admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::OpenFailed,
+                format!("cannot inspect admission-authority descriptor: {error}"),
+            )
+        })?;
+        let mode = metadata.mode();
+        Ok(Self {
+            stable_identity: AdmissionAuthorityStableIdentity {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+                uid: metadata.uid(),
+                gid: metadata.gid(),
+                mode: mode & 0o7777,
+                nlink: metadata.nlink(),
+            },
+            node_type: mode & FILE_TYPE_MASK,
+            size: metadata.size(),
+            modified_seconds: metadata.mtime(),
+            modified_nanoseconds: metadata.mtime_nsec(),
+        })
+    }
+}
+
+fn assert_admission_authority_metadata_contract(
+    metadata: &AdmissionAuthorityMetadata,
+    expected_uid: u32,
+    expected_gid: u32,
+) -> Result<(), AdmissionAuthorityReplayRejection> {
+    if metadata.node_type != REGULAR_FILE_TYPE {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::RegularFileRequired,
+            "admission-authority stream must be a regular file",
+        ));
+    }
+    if metadata.stable_identity.uid != expected_uid {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::OwnerMismatch,
+            "admission-authority stream has the wrong uid",
+        ));
+    }
+    if metadata.stable_identity.gid != expected_gid {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::OwnerMismatch,
+            "admission-authority stream has the wrong gid",
+        ));
+    }
+    if metadata.stable_identity.mode & 0o7000 != 0 {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::SpecialBitsPresent,
+            "admission-authority stream must not have special mode bits",
+        ));
+    }
+    if metadata.stable_identity.nlink != 1 {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::LinkCountMismatch,
+            "admission-authority stream must have exactly one link",
+        ));
+    }
+    Ok(())
+}
+
+fn assert_admission_authority_identity_stable(
+    before: &AdmissionAuthorityMetadata,
+    after: &AdmissionAuthorityMetadata,
+) -> Result<(), AdmissionAuthorityReplayRejection> {
+    if before.stable_identity.device != after.stable_identity.device {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::UnstableFileIdentity,
+            "admission-authority descriptor device changed during replay",
+        ));
+    }
+    if before.stable_identity.inode != after.stable_identity.inode {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::UnstableFileIdentity,
+            "admission-authority descriptor inode changed during replay",
+        ));
+    }
+    if before.stable_identity.uid != after.stable_identity.uid {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::UnstableFileIdentity,
+            "admission-authority descriptor uid changed during replay",
+        ));
+    }
+    if before.stable_identity.gid != after.stable_identity.gid {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::UnstableFileIdentity,
+            "admission-authority descriptor gid changed during replay",
+        ));
+    }
+    if before.stable_identity.mode != after.stable_identity.mode {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::UnstableFileIdentity,
+            "admission-authority descriptor mode changed during replay",
+        ));
+    }
+    if before.stable_identity.nlink != after.stable_identity.nlink {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::UnstableFileIdentity,
+            "admission-authority descriptor link count changed during replay",
+        ));
+    }
+    Ok(())
+}
+
+fn assert_admission_authority_snapshot_complete(
+    bytes_read: usize,
+    descriptor_end: u64,
+    observed_size_after: u64,
+) -> Result<(), AdmissionAuthorityReplayRejection> {
+    if u64::try_from(bytes_read).ok() != Some(descriptor_end) {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::UnstableSnapshot,
+            "admission-authority append overlapped descriptor content and EOF observations",
+        ));
+    }
+    if descriptor_end != observed_size_after {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::UnstableSnapshot,
+            "admission-authority append advanced size after descriptor EOF was observed",
+        ));
+    }
+    Ok(())
+}
+
+fn open_admission_authority_c_path(
+    path: &CString,
+) -> Result<File, AdmissionAuthorityReplayRejection> {
+    let descriptor = unsafe {
+        libc::open(
+            path.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if descriptor < 0 {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::OpenFailed,
+            format!(
+                "cannot open admission-authority stream: {}",
+                std::io::Error::last_os_error()
+            ),
+        ));
+    }
+    Ok(unsafe { File::from_raw_fd(descriptor) })
+}
+
+fn open_admission_authority_descriptor() -> Result<File, AdmissionAuthorityReplayRejection> {
+    let path = CString::new(ADMISSION_AUTHORITY_STREAM_PATH)
+        .expect("pinned admission-authority path contains no NUL");
+    open_admission_authority_c_path(&path)
+}
+
+#[cfg(test)]
+fn open_admission_authority_test_descriptor(
+    path: &Path,
+) -> Result<File, AdmissionAuthorityReplayRejection> {
+    let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+        admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::OpenFailed,
+            "admission-authority test path contains NUL",
+        )
+    })?;
+    open_admission_authority_c_path(&path)
+}
+
+fn assert_admission_authority_descriptor(
+    file: &File,
+) -> Result<(), AdmissionAuthorityReplayRejection> {
+    let status_flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if status_flags < 0 {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::DescriptorInvalid,
+            "cannot inspect admission-authority descriptor status flags",
+        ));
+    }
+    if status_flags & libc::O_ACCMODE != libc::O_RDONLY {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::DescriptorInvalid,
+            "admission-authority descriptor must remain O_RDONLY",
+        ));
+    }
+    let descriptor_flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+    if descriptor_flags < 0 {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::DescriptorInvalid,
+            "cannot inspect admission-authority descriptor flags",
+        ));
+    }
+    if descriptor_flags & libc::FD_CLOEXEC == 0 {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::DescriptorInvalid,
+            "admission-authority descriptor must remain O_CLOEXEC",
+        ));
+    }
+    Ok(())
+}
+
+fn read_admission_authority_descriptor_once(
+    mut file: File,
+    expected_uid: u32,
+    expected_gid: u32,
+) -> Result<(Vec<u8>, Value, u64), AdmissionAuthorityReplayRejection> {
+    assert_admission_authority_descriptor(&file)?;
+    let before = AdmissionAuthorityMetadata::from_file(&file)?;
+    assert_admission_authority_metadata_contract(&before, expected_uid, expected_gid)?;
+
+    // Every byte and both metadata observations come from this retained descriptor. Size and mtime
+    // are intentionally absent from the stable-identity comparison because appenders may advance
+    // them while a reader is open.
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|error| {
+        admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::OpenFailed,
+            format!("cannot read admission-authority descriptor: {error}"),
+        )
+    })?;
+    let descriptor_end = file.seek(SeekFrom::End(0)).map_err(|error| {
+        admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::OpenFailed,
+            format!("cannot observe admission-authority descriptor EOF: {error}"),
+        )
+    })?;
+    let after = AdmissionAuthorityMetadata::from_file(&file)?;
+    assert_admission_authority_identity_stable(&before, &after)?;
+    assert_admission_authority_metadata_contract(&after, expected_uid, expected_gid)?;
+    assert_admission_authority_snapshot_complete(bytes.len(), descriptor_end, after.size)?;
+    Ok((bytes, before.stable_identity.as_value(), descriptor_end))
+}
+
+fn admission_authority_exact_fields(value: &Value, fields: &[&str]) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    object.keys().map(String::as_str).collect::<BTreeSet<_>>()
+        == fields.iter().copied().collect::<BTreeSet<_>>()
+}
+
+fn admission_authority_u64(
+    value: &Value,
+    name: &str,
+) -> Result<u64, AdmissionAuthorityReplayRejection> {
+    value.get(name).and_then(Value::as_u64).ok_or_else(|| {
+        admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+            format!("admission-authority {name} is not an unsigned integer"),
+        )
+    })
+}
+
+fn admission_authority_text<'a>(
+    value: &'a Value,
+    name: &str,
+) -> Result<&'a str, AdmissionAuthorityReplayRejection> {
+    value.get(name).and_then(Value::as_str).ok_or_else(|| {
+        admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+            format!("admission-authority {name} is not a string"),
+        )
+    })
+}
+
+fn admission_authority_recipe_schema(record_kind: &str) -> Option<&'static str> {
+    match record_kind {
+        "FenceAcquisition" => Some("chaos.fence-acquisition-recipe/v2"),
+        "HostLeaseAcquired" => Some("chaos.host-lease-acquired-recipe/v2"),
+        "CampaignCaCreated" => Some("chaos.campaign-ca-created-recipe/v2"),
+        "AdmissionSignerCreated" => Some("chaos.admission-signer-created-recipe/v2"),
+        "CapabilityEvaluated" => Some("chaos.capability-evaluated-recipe/v2"),
+        "NetworkCompiled" => Some("chaos.network-compiled-recipe/v2"),
+        "CampaignDeclared" => Some("chaos.campaign-declared-recipe/v2"),
+        "EnrollmentActivated"
+        | "SubjectReplaced"
+        | "SubjectRevoked"
+        | "CampaignClosed"
+        | "PolicyRotation" => Some("chaos.admission-control-action-recipe/v2"),
+        "ExecutorEpochAdmission" => Some("chaos.executor-epoch-admission-recipe/v2"),
+        "CredentialUnsealLeaseIssued" => Some("chaos.credential-unseal-lease-issued-recipe/v2"),
+        "CredentialUnsealLeaseConsumed" => Some("chaos.credential-unseal-lease-consumed-recipe/v2"),
+        "CredentialReceiveReleased" => Some("chaos.credential-receive-released-recipe/v2"),
+        "EadDurableDecision" => Some("chaos.ead-durable-decision-recipe/v2"),
+        "CampaignAdmitted" => Some("chaos.campaign-admitted-recipe/v2"),
+        _ => None,
+    }
+}
+
+fn decode_admission_authority_canonical_json(
+    wrapper: &Value,
+    expected_schema_id: &str,
+    label: &str,
+) -> Result<(Vec<u8>, Value), AdmissionAuthorityReplayRejection> {
+    const FIELDS: &[&str] = &[
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256",
+    ];
+    if !admission_authority_exact_fields(wrapper, FIELDS) {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+            format!("{label} has the wrong closed byte-wrapper fields"),
+        ));
+    }
+    if admission_authority_text(wrapper, "schemaVersion")? != "chaos.canonical-bytes/v2" {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+            format!("{label} has the wrong canonical-bytes version"),
+        ));
+    }
+    if admission_authority_text(wrapper, "schemaId")? != expected_schema_id {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+            format!("{label} carries the wrong schemaId"),
+        ));
+    }
+    if admission_authority_text(wrapper, "encoding")? != "CanonicalJson" {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+            format!("{label} is not CanonicalJson"),
+        ));
+    }
+    let encoded = admission_authority_text(wrapper, "bytesBase64")?;
+    let bytes = BASE64.decode(encoded).map_err(|_| {
+        admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+            format!("{label} contains invalid base64"),
+        )
+    })?;
+    if bytes.is_empty() {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+            format!("{label} contains no bytes"),
+        ));
+    }
+    if bytes.len() > MAX_ADMISSION_AUTHORITY_SIGNED_FRAME_BYTES {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+            format!("{label} exceeds the 256 KiB decoded cap"),
+        ));
+    }
+    if BASE64.encode(&bytes) != encoded {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+            format!("{label} base64 is not canonical"),
+        ));
+    }
+    if admission_authority_u64(wrapper, "byteLength")?
+        != u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+    {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+            format!("{label} byteLength does not match decoded bytes"),
+        ));
+    }
+    if admission_authority_text(wrapper, "sha256")? != digest(&bytes) {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+            format!("{label} sha256 does not match decoded bytes"),
+        ));
+    }
+    let value = match canonicalize_bootstrap_v2_for_parity(
+        &bytes,
+        BootstrapV2SourceFormatForParity::CanonicalJson,
+    ) {
+        BootstrapV2CanonicalizationResultForParity::Canonicalized {
+            canonical_bytes, ..
+        } if canonical_bytes == bytes => serde_json::from_slice::<Value>(&bytes).ok(),
+        BootstrapV2CanonicalizationResultForParity::Canonicalized { .. }
+        | BootstrapV2CanonicalizationResultForParity::Rejected { .. } => None,
+    }
+    .ok_or_else(|| {
+        admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+            format!("{label} bytes are not exact CanonicalJson"),
+        )
+    })?;
+    Ok((bytes, value))
+}
+
+fn assert_admission_authority_record_schema(
+    record: &Value,
+) -> Result<(), AdmissionAuthorityReplayRejection> {
+    let schema: Value =
+        serde_json::from_str(ADMISSION_AUTHORITY_RECORD_SCHEMA).map_err(|error| {
+            admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                format!("admission-authority record schema cannot be parsed: {error}"),
+            )
+        })?;
+    let validator = jsonschema::draft7::new(&schema).map_err(|error| {
+        admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+            format!("admission-authority record schema cannot compile: {error}"),
+        )
+    })?;
+    let errors = validator
+        .iter_errors(record)
+        .map(|error| format!("{} {error}", error.instance_path()))
+        .collect::<Vec<_>>();
+    if !errors.is_empty() {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+            format!(
+                "admission-authority record violates its closed schema: {}",
+                errors.join("; ")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn admission_authority_genesis_head(file_id: &str) -> Value {
+    json!({
+        "sourceId": ADMISSION_AUTHORITY_SOURCE_ID,
+        "fileId": file_id,
+        "executorTerm": 0,
+        "sequence": 0,
+        "endOffset": 0,
+        "headSha256": ZERO_SHA256,
+    })
+}
+
+struct RetainedAdmissionAuthorityRecord {
+    record_bytes: Vec<u8>,
+    receipt: Value,
+    head: Value,
+    position: Value,
+}
+
+/// Capability proving a complete replay of the pinned admission-authority descriptor cut.
+///
+/// This type is intentionally private and non-`Clone`: callers cannot duplicate or synthesize the
+/// authority represented by the exact replayed record, receipt, and resulting head chain. Every
+/// verified historical record remains available for the separate pointer-resolution layer.
+struct VerifiedAdmissionAuthorityReplay {
+    current_receipt: Value,
+    current_head: Value,
+    latest_fence_term: u64,
+    retained_records_by_sha256: BTreeMap<String, Vec<RetainedAdmissionAuthorityRecord>>,
+}
+
+fn assert_admission_authority_prior_receipt_state(
+    prior_head: &Value,
+    prior_receipt: Option<&Value>,
+) -> Result<(), AdmissionAuthorityReplayRejection> {
+    let sequence = admission_authority_u64(prior_head, "sequence")?;
+    if sequence != 0 && prior_receipt.is_none() {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::PriorReceiptNull,
+            "an admission-authority predecessor after genesis cannot have a null receipt",
+        ));
+    }
+    Ok(())
+}
+
+/// Opens and replays the one production admission-authority stream.
+///
+/// Content, descriptor EOF, and both metadata observations come from one retained descriptor; no
+/// path metadata is consulted after open. Concurrent size and mtime advancement is allowed, but an
+/// append overlapping content and EOF observations rejects rather than combining different cuts.
+fn verify_admission_authority_stream(
+    durable_records: &[Value],
+    observed_head: &Value,
+) -> Result<VerifiedAdmissionAuthorityReplay, AdmissionAuthorityReplayRejection> {
+    let file = open_admission_authority_descriptor()?;
+    verify_opened_admission_authority_stream(file, 0, 0, durable_records, observed_head)
+}
+
+fn verify_opened_admission_authority_stream(
+    file: File,
+    expected_uid: u32,
+    expected_gid: u32,
+    durable_records: &[Value],
+    observed_head: &Value,
+) -> Result<VerifiedAdmissionAuthorityReplay, AdmissionAuthorityReplayRejection> {
+    const SIGNED_FRAME_FIELDS: &[&str] =
+        &["schemaVersion", "recordKind", "signedRecipe", "signatures"];
+    const HEAD_FIELDS: &[&str] = &[
+        "sourceId",
+        "ledgerFile",
+        "fileId",
+        "executorTerm",
+        "sequence",
+        "endOffset",
+        "headSha256",
+    ];
+
+    let (file_bytes, actual_file_identity, descriptor_end) =
+        read_admission_authority_descriptor_once(file, expected_uid, expected_gid)?;
+    if file_bytes.is_empty() {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::EmptySource,
+            "admission-authority descriptor is empty and proves no stream state",
+        ));
+    }
+    if durable_records.is_empty() {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::EmptySource,
+            "admission-authority record source is empty and proves no stream state",
+        ));
+    }
+    if !admission_authority_exact_fields(observed_head, HEAD_FIELDS) {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+            "observed admission-authority head has the wrong closed field set",
+        ));
+    }
+    if admission_authority_text(observed_head, "sourceId")? != ADMISSION_AUTHORITY_SOURCE_ID {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+            "observed admission-authority head has the wrong sourceId",
+        ));
+    }
+    if admission_authority_text(observed_head, "ledgerFile")? != ADMISSION_AUTHORITY_LEDGER_FILE {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+            "observed admission-authority head has the wrong ledgerFile",
+        ));
+    }
+    let claimed_end_offset = admission_authority_u64(observed_head, "endOffset")?;
+    if claimed_end_offset != descriptor_end {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::PhysicalEndOffsetMismatch,
+            format!(
+                "admission-authority head ends at {claimed_end_offset}, descriptor EOF is {descriptor_end}"
+            ),
+        ));
+    }
+
+    let actual_file_id = domain_digest(
+        ADMISSION_AUTHORITY_FILE_IDENTITY_DIGEST_DOMAIN,
+        &actual_file_identity,
+    )
+    .map_err(|error| {
+        admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+            format!("cannot hash admission-authority file identity: {error}"),
+        )
+    })?;
+    if admission_authority_text(observed_head, "fileId")? != actual_file_id {
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::FileIdentityMismatch,
+            "observed admission-authority head fileId is not derived from the opened file",
+        ));
+    }
+
+    let mut previous_head = admission_authority_genesis_head(&actual_file_id);
+    let mut previous_receipt: Option<Value> = None;
+    let mut latest_fence_term = 0_u64;
+    let mut retained_records_by_sha256: BTreeMap<String, Vec<RetainedAdmissionAuthorityRecord>> =
+        BTreeMap::new();
+
+    for (index, record) in durable_records.iter().enumerate() {
+        assert_admission_authority_prior_receipt_state(&previous_head, previous_receipt.as_ref())?;
+        let receipt = record.get("receipt").ok_or_else(|| {
+            admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                "admission-authority record omits receipt",
+            )
+        })?;
+        let sequence = admission_authority_u64(receipt, "sequence")?;
+        if sequence == 0 {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::GenesisReceiptNonNull,
+                "canonical admission-authority genesis cannot carry a receipt",
+            ));
+        }
+        let previous_sequence = admission_authority_u64(&previous_head, "sequence")?;
+        let expected_sequence = previous_sequence.checked_add(1).ok_or_else(|| {
+            admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                "admission-authority sequence exceeds u64",
+            )
+        })?;
+        if sequence > expected_sequence {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::SequenceGap,
+                "admission-authority sequence leaves a gap",
+            ));
+        }
+        if sequence == previous_sequence {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::SequenceDuplicate,
+                "admission-authority sequence duplicates its predecessor",
+            ));
+        }
+        if sequence < previous_sequence {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::SequenceRegression,
+                "admission-authority sequence regresses",
+            ));
+        }
+        assert_admission_authority_record_schema(record)?;
+
+        let record_kind = admission_authority_text(record, "recordKind")?;
+        let recipe_schema = admission_authority_recipe_schema(record_kind).ok_or_else(|| {
+            admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                format!("admission-authority record kind {record_kind:?} is not closed"),
+            )
+        })?;
+        if index == 0 && record_kind != "FenceAcquisition" {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                "the first admission-authority append must be a genesis FenceAcquisition",
+            ));
+        }
+        let resulting_head = record.get("resultingHead").ok_or_else(|| {
+            admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                "admission-authority record omits resultingHead",
+            )
+        })?;
+
+        if receipt.get("fileIdentity") != Some(&actual_file_identity) {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::FileIdentityMismatch,
+                "admission-authority receipt identity differs from the opened file",
+            ));
+        }
+        if receipt.pointer("/fileObservationBefore/stableIdentity") != Some(&actual_file_identity) {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::FileIdentityMismatch,
+                "admission-authority before observation has another stable identity",
+            ));
+        }
+        if receipt.pointer("/fileObservationAfter/stableIdentity") != Some(&actual_file_identity) {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::FileIdentityMismatch,
+                "admission-authority after observation has another stable identity",
+            ));
+        }
+        if admission_authority_text(receipt, "fileId")? != actual_file_id {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::FileIdentityMismatch,
+                "admission-authority receipt fileId is not derived from fileIdentity",
+            ));
+        }
+
+        let signed_frame_wrapper = record.get("signedFrame").ok_or_else(|| {
+            admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                "admission-authority record omits signedFrame",
+            )
+        })?;
+        let (signed_frame_bytes, signed_frame) = decode_admission_authority_canonical_json(
+            signed_frame_wrapper,
+            "chaos.admission-authority-signed-frame/v2",
+            "admission-authority signed frame",
+        )?;
+        if !admission_authority_exact_fields(&signed_frame, SIGNED_FRAME_FIELDS) {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                "admission-authority signed frame has the wrong closed field set",
+            ));
+        }
+        if admission_authority_text(&signed_frame, "schemaVersion")?
+            != "chaos.admission-authority-signed-frame/v2"
+        {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                "admission-authority signed frame has the wrong schemaVersion",
+            ));
+        }
+        if admission_authority_text(&signed_frame, "recordKind")? != record_kind {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                "admission-authority signed-frame kind differs from its record",
+            ));
+        }
+        if !signed_frame.get("signatures").is_some_and(Value::is_array) {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                "admission-authority signed frame signatures are not an array",
+            ));
+        }
+        let (_, signed_recipe) = decode_admission_authority_canonical_json(
+            signed_frame.get("signedRecipe").unwrap_or(&Value::Null),
+            recipe_schema,
+            "admission-authority signed recipe",
+        )?;
+        if admission_authority_text(&signed_recipe, "schemaVersion")? != recipe_schema {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                "admission-authority signed recipe has the wrong schemaVersion",
+            ));
+        }
+        if signed_recipe.get("priorHead") != Some(&previous_head) {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::PreviousHeadMismatch,
+                "admission-authority signed recipe does not name the replay predecessor",
+            ));
+        }
+
+        let start_offset = admission_authority_u64(receipt, "startOffset")?;
+        let end_offset = admission_authority_u64(receipt, "endOffset")?;
+        let framed_length = admission_authority_u64(receipt, "framedLength")?;
+        let expected_start = admission_authority_u64(&previous_head, "endOffset")?;
+        let expected_framed_length = u64::try_from(signed_frame_bytes.len())
+            .ok()
+            .and_then(|length| length.checked_add(1))
+            .ok_or_else(|| {
+                admission_authority_replay_rejection(
+                    AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                    "admission-authority signed-frame length exceeds u64",
+                )
+            })?;
+        let expected_end = expected_start
+            .checked_add(expected_framed_length)
+            .ok_or_else(|| {
+                admission_authority_replay_rejection(
+                    AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                    "admission-authority end offset exceeds u64",
+                )
+            })?;
+        let before_size = receipt
+            .pointer("/fileObservationBefore/size")
+            .and_then(Value::as_str)
+            .and_then(|value| canonical_decimal(value, "admission before size").ok());
+        let after_size = receipt
+            .pointer("/fileObservationAfter/size")
+            .and_then(Value::as_str)
+            .and_then(|value| canonical_decimal(value, "admission after size").ok());
+        let mut framed_bytes = signed_frame_bytes.clone();
+        framed_bytes.push(b'\n');
+        let physical_frame = usize::try_from(start_offset)
+            .ok()
+            .zip(usize::try_from(end_offset).ok())
+            .and_then(|(start, end)| file_bytes.get(start..end));
+        if start_offset != expected_start {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                "admission-authority receipt startOffset is not its predecessor endOffset",
+            ));
+        }
+        if framed_length != expected_framed_length {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                "admission-authority receipt framedLength is not exact",
+            ));
+        }
+        if end_offset != expected_end {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                "admission-authority receipt endOffset is not exact",
+            ));
+        }
+        if before_size != Some(start_offset) {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                "admission-authority before observation does not reproduce startOffset",
+            ));
+        }
+        if after_size != Some(end_offset) {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                "admission-authority after observation does not reproduce endOffset",
+            ));
+        }
+        if physical_frame != Some(framed_bytes.as_slice()) {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                "admission-authority receipt does not describe the physical frame",
+            ));
+        }
+        if admission_authority_text(receipt, "previousHeadSha256")?
+            != admission_authority_text(&previous_head, "headSha256")?
+        {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::PreviousHeadMismatch,
+                "admission-authority receipt does not chain its predecessor head digest",
+            ));
+        }
+        if admission_authority_text(receipt, "payloadSha256")? != digest(&signed_frame_bytes) {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                "admission-authority receipt payload digest is forged",
+            ));
+        }
+        if admission_authority_text(receipt, "frameSha256")? != digest(&framed_bytes) {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                "admission-authority receipt frame digest is forged",
+            ));
+        }
+
+        let mut receipt_preimage = receipt
+            .as_object()
+            .expect("closed admission receipt is an object")
+            .clone();
+        let claimed_head_sha256 = receipt_preimage
+            .remove("headSha256")
+            .and_then(|value| value.as_str().map(ToOwned::to_owned));
+        receipt_preimage.remove("position");
+        let expected_head_sha256 = domain_digest(
+            ADMISSION_AUTHORITY_HEAD_DIGEST_DOMAIN,
+            &Value::Object(receipt_preimage),
+        )
+        .ok();
+        if claimed_head_sha256 != expected_head_sha256 {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::HeadDigestMismatch,
+                "admission-authority head digest does not recompute over its receipt",
+            ));
+        }
+        let expected_position = json!({
+            "sourceId": ADMISSION_AUTHORITY_SOURCE_ID,
+            "fileId": actual_file_id,
+            "executorTerm": receipt["executorTerm"],
+            "sequence": sequence,
+            "offset": start_offset,
+            "recordSha256": receipt["headSha256"],
+        });
+        let expected_head = json!({
+            "sourceId": ADMISSION_AUTHORITY_SOURCE_ID,
+            "ledgerFile": ADMISSION_AUTHORITY_LEDGER_FILE,
+            "fileId": actual_file_id,
+            "executorTerm": receipt["executorTerm"],
+            "sequence": sequence,
+            "endOffset": end_offset,
+            "headSha256": receipt["headSha256"],
+        });
+        if receipt.get("position") != Some(&expected_position) {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::HeadDigestMismatch,
+                "admission-authority receipt position does not reproduce its append",
+            ));
+        }
+        if resulting_head != &expected_head {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::HeadDigestMismatch,
+                "admission-authority resulting head does not reproduce its receipt",
+            ));
+        }
+
+        let mut record_preimage = record
+            .as_object()
+            .expect("closed admission record is an object")
+            .clone();
+        let claimed_record_sha256 = record_preimage
+            .remove("recordSha256")
+            .and_then(|value| value.as_str().map(ToOwned::to_owned));
+        let expected_record_sha256 = domain_digest(
+            ADMISSION_AUTHORITY_RECORD_DIGEST_DOMAIN,
+            &Value::Object(record_preimage),
+        )
+        .ok();
+        if claimed_record_sha256 != expected_record_sha256 {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                "admission-authority record digest is forged",
+            ));
+        }
+
+        if record_kind == "FenceAcquisition" {
+            let requested_next_term = admission_authority_u64(&signed_recipe, "requestedNextTerm")?;
+            let prior_fence_term = match admission_authority_text(&signed_recipe, "arm")? {
+                "Genesis" => {
+                    if !signed_recipe.get("priorFence").is_some_and(Value::is_null) {
+                        return Err(admission_authority_replay_rejection(
+                            AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                            "genesis fence must have a null priorFence",
+                        ));
+                    }
+                    0
+                }
+                "Supersession" => signed_recipe
+                    .pointer("/priorFence/executorTerm")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| {
+                        admission_authority_replay_rejection(
+                            AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                            "supersession fence omits priorFence.executorTerm",
+                        )
+                    })?,
+                _ => {
+                    return Err(admission_authority_replay_rejection(
+                        AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                        "fence arm is not Genesis or Supersession",
+                    ));
+                }
+            };
+            let expected_from_prior_fence = prior_fence_term.checked_add(1).ok_or_else(|| {
+                admission_authority_replay_rejection(
+                    AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                    "prior fence term exceeds u64",
+                )
+            })?;
+            if requested_next_term > expected_from_prior_fence {
+                return Err(admission_authority_replay_rejection(
+                    AdmissionAuthorityReplayRejectionCode::FenceTermSkipped,
+                    "fence requestedNextTerm skips priorFence.executorTerm + 1",
+                ));
+            }
+            if requested_next_term < expected_from_prior_fence {
+                return Err(admission_authority_replay_rejection(
+                    AdmissionAuthorityReplayRejectionCode::FenceTermRegressed,
+                    "fence requestedNextTerm does not advance priorFence.executorTerm",
+                ));
+            }
+            let expected_from_replay = latest_fence_term.checked_add(1).ok_or_else(|| {
+                admission_authority_replay_rejection(
+                    AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                    "latest replayed fence term exceeds u64",
+                )
+            })?;
+            if requested_next_term > expected_from_replay {
+                return Err(admission_authority_replay_rejection(
+                    AdmissionAuthorityReplayRejectionCode::FenceTermSkipped,
+                    "fence requestedNextTerm skips the latest replayed fence term",
+                ));
+            }
+            if requested_next_term < expected_from_replay {
+                return Err(admission_authority_replay_rejection(
+                    AdmissionAuthorityReplayRejectionCode::FenceTermRegressed,
+                    "fence requestedNextTerm regresses the latest replayed fence term",
+                ));
+            }
+            if admission_authority_u64(receipt, "executorTerm")? != requested_next_term {
+                return Err(admission_authority_replay_rejection(
+                    AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+                    "fence receipt executorTerm differs from requestedNextTerm",
+                ));
+            }
+            latest_fence_term = requested_next_term;
+        }
+
+        let record_sha256 =
+            claimed_record_sha256.expect("verified admission record has a string recordSha256");
+        retained_records_by_sha256
+            .entry(record_sha256)
+            .or_default()
+            .push(RetainedAdmissionAuthorityRecord {
+                record_bytes: canonical(record),
+                receipt: receipt.clone(),
+                head: resulting_head.clone(),
+                position: receipt["position"].clone(),
+            });
+        previous_head = resulting_head.clone();
+        previous_receipt = Some(receipt.clone());
+    }
+
+    if &previous_head != observed_head {
+        let replayed_sequence = admission_authority_u64(&previous_head, "sequence")?;
+        let observed_sequence = admission_authority_u64(observed_head, "sequence")?;
+        if observed_sequence > replayed_sequence {
+            return Err(admission_authority_replay_rejection(
+                AdmissionAuthorityReplayRejectionCode::SequenceSuccessorOmitted,
+                "admission-authority record source omits a physical successor",
+            ));
+        }
+        return Err(admission_authority_replay_rejection(
+            AdmissionAuthorityReplayRejectionCode::HeadDigestMismatch,
+            "observed admission-authority head differs from complete physical replay",
+        ));
+    }
+    assert_admission_authority_prior_receipt_state(&previous_head, previous_receipt.as_ref())?;
+    let current_receipt = previous_receipt.expect("nonempty verified replay has a receipt");
+    Ok(VerifiedAdmissionAuthorityReplay {
+        current_receipt,
+        current_head: previous_head,
+        latest_fence_term,
+        retained_records_by_sha256,
+    })
+}
 
 /// The acceptance-layer fields projected into a verified bootstrap epoch.
 ///
@@ -23447,6 +24506,924 @@ mod tests {
     }
 
     #[derive(Clone)]
+    struct AdmissionAuthorityTestRecord {
+        record_kind: &'static str,
+        sequence: u64,
+        executor_term: u64,
+        fence: Option<(&'static str, u64)>,
+    }
+
+    struct AdmissionAuthorityTestFixture {
+        _root: TempStore,
+        path: PathBuf,
+        records: Vec<Value>,
+        observed_head: Value,
+        uid: u32,
+        gid: u32,
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum AdmissionAuthorityTestVerdict {
+        Accepted,
+        Rejected(AdmissionAuthorityReplayRejectionCode),
+    }
+
+    fn admission_authority_test_record(
+        record_kind: &'static str,
+        sequence: u64,
+        executor_term: u64,
+    ) -> AdmissionAuthorityTestRecord {
+        AdmissionAuthorityTestRecord {
+            record_kind,
+            sequence,
+            executor_term,
+            fence: None,
+        }
+    }
+
+    fn admission_authority_test_fence(
+        arm: &'static str,
+        sequence: u64,
+        executor_term: u64,
+        prior_fence_term: u64,
+    ) -> AdmissionAuthorityTestRecord {
+        AdmissionAuthorityTestRecord {
+            record_kind: "FenceAcquisition",
+            sequence,
+            executor_term,
+            fence: Some((arm, prior_fence_term)),
+        }
+    }
+
+    fn admission_authority_test_wrapper(schema_id: &str, bytes: &[u8]) -> Value {
+        json!({
+            "schemaVersion": "chaos.canonical-bytes/v2",
+            "schemaId": schema_id,
+            "encoding": "CanonicalJson",
+            "bytesBase64": BASE64.encode(bytes),
+            "byteLength": bytes.len(),
+            "sha256": digest(bytes),
+        })
+    }
+
+    fn refresh_admission_authority_test_record_digest(record: &mut Value) {
+        let mut preimage = record.as_object().expect("admission test record").clone();
+        preimage.remove("recordSha256");
+        record["recordSha256"] = Value::String(
+            domain_digest(
+                ADMISSION_AUTHORITY_RECORD_DIGEST_DOMAIN,
+                &Value::Object(preimage),
+            )
+            .expect("admission record digest"),
+        );
+    }
+
+    fn admission_authority_test_fixture(
+        label: &str,
+        configured_records: &[AdmissionAuthorityTestRecord],
+    ) -> AdmissionAuthorityTestFixture {
+        let (root_guard, root, _) = prepared_store(label);
+        let path = root.join(ADMISSION_AUTHORITY_LEDGER_FILE);
+        File::create(&path).expect("create admission-authority stream");
+        std::fs::set_permissions(&path, Permissions::from_mode(0o600))
+            .expect("set admission-authority stream mode");
+        let file = File::open(&path).expect("open admission-authority stream for identity");
+        let metadata = AdmissionAuthorityMetadata::from_file(&file)
+            .expect("admission-authority test metadata");
+        let uid = metadata.stable_identity.uid;
+        let gid = metadata.stable_identity.gid;
+        let identity = metadata.stable_identity.as_value();
+        let file_id = domain_digest(ADMISSION_AUTHORITY_FILE_IDENTITY_DIGEST_DOMAIN, &identity)
+            .expect("admission-authority file id");
+        let mut previous_head = admission_authority_genesis_head(&file_id);
+        let mut physical_bytes = Vec::new();
+        let mut records = Vec::new();
+
+        for configured in configured_records {
+            let recipe_schema = admission_authority_recipe_schema(configured.record_kind)
+                .expect("closed admission record kind");
+            let mut recipe = json!({
+                "schemaVersion": recipe_schema,
+                "tag": "AdmissionAuthorityReplayTestRecipe",
+                "priorHead": previous_head,
+            });
+            if let Some((arm, prior_fence_term)) = configured.fence {
+                recipe["arm"] = Value::String(arm.to_owned());
+                recipe["requestedNextTerm"] = Value::from(configured.executor_term);
+                recipe["priorFence"] = if arm == "Genesis" {
+                    Value::Null
+                } else {
+                    json!({ "executorTerm": prior_fence_term })
+                };
+            }
+            let recipe_bytes = canonical(&recipe);
+            let signed_frame = json!({
+                "schemaVersion": "chaos.admission-authority-signed-frame/v2",
+                "recordKind": configured.record_kind,
+                "signedRecipe": admission_authority_test_wrapper(recipe_schema, &recipe_bytes),
+                "signatures": [],
+            });
+            let signed_frame_bytes = canonical(&signed_frame);
+            let mut framed_bytes = signed_frame_bytes.clone();
+            framed_bytes.push(b'\n');
+            let start_offset = previous_head["endOffset"]
+                .as_u64()
+                .expect("admission start offset");
+            let framed_length = u64::try_from(framed_bytes.len()).expect("admission frame length");
+            let end_offset = start_offset + framed_length;
+            let mut receipt = json!({
+                "schemaVersion": "chaos.admission-authority-receipt/v2",
+                "sourceId": ADMISSION_AUTHORITY_SOURCE_ID,
+                "ledgerFile": ADMISSION_AUTHORITY_LEDGER_FILE,
+                "fileIdentity": identity,
+                "fileObservationBefore": {
+                    "stableIdentity": identity,
+                    "size": start_offset.to_string(),
+                },
+                "fileObservationAfter": {
+                    "stableIdentity": identity,
+                    "size": end_offset.to_string(),
+                },
+                "fileId": file_id,
+                "executorTerm": configured.executor_term,
+                "sequence": configured.sequence,
+                "startOffset": start_offset,
+                "endOffset": end_offset,
+                "framedLength": framed_length,
+                "previousHeadSha256": previous_head["headSha256"],
+                "payloadSha256": digest(&signed_frame_bytes),
+                "frameSha256": digest(&framed_bytes),
+            });
+            let head_sha256 = domain_digest(ADMISSION_AUTHORITY_HEAD_DIGEST_DOMAIN, &receipt)
+                .expect("admission head digest");
+            receipt["headSha256"] = Value::String(head_sha256.clone());
+            receipt["position"] = json!({
+                "sourceId": ADMISSION_AUTHORITY_SOURCE_ID,
+                "fileId": file_id,
+                "executorTerm": configured.executor_term,
+                "sequence": configured.sequence,
+                "offset": start_offset,
+                "recordSha256": head_sha256,
+            });
+            let resulting_head = json!({
+                "sourceId": ADMISSION_AUTHORITY_SOURCE_ID,
+                "ledgerFile": ADMISSION_AUTHORITY_LEDGER_FILE,
+                "fileId": file_id,
+                "executorTerm": configured.executor_term,
+                "sequence": configured.sequence,
+                "endOffset": end_offset,
+                "headSha256": receipt["headSha256"],
+            });
+            let mut record = json!({
+                "schemaVersion": "chaos.admission-authority-record/v2",
+                "recordKind": configured.record_kind,
+                "signedFrame": admission_authority_test_wrapper(
+                    "chaos.admission-authority-signed-frame/v2",
+                    &signed_frame_bytes,
+                ),
+                "receipt": receipt,
+                "resultingHead": resulting_head,
+            });
+            refresh_admission_authority_test_record_digest(&mut record);
+            physical_bytes.extend_from_slice(&framed_bytes);
+            previous_head = record["resultingHead"].clone();
+            records.push(record);
+        }
+        std::fs::write(&path, physical_bytes).expect("write admission-authority frames");
+        AdmissionAuthorityTestFixture {
+            _root: root_guard,
+            path,
+            records,
+            observed_head: previous_head,
+            uid,
+            gid,
+        }
+    }
+
+    fn admission_authority_result_verdict<T>(
+        result: &Result<T, AdmissionAuthorityReplayRejection>,
+    ) -> AdmissionAuthorityTestVerdict {
+        match result {
+            Ok(_) => AdmissionAuthorityTestVerdict::Accepted,
+            Err(error) => AdmissionAuthorityTestVerdict::Rejected(error.code),
+        }
+    }
+
+    fn admission_authority_test_verdict(
+        fixture: &AdmissionAuthorityTestFixture,
+        records: &[Value],
+    ) -> AdmissionAuthorityTestVerdict {
+        let file = match open_admission_authority_test_descriptor(&fixture.path) {
+            Ok(file) => file,
+            Err(error) => return AdmissionAuthorityTestVerdict::Rejected(error.code),
+        };
+        let result = verify_opened_admission_authority_stream(
+            file,
+            fixture.uid,
+            fixture.gid,
+            records,
+            &fixture.observed_head,
+        );
+        admission_authority_result_verdict(&result)
+    }
+
+    fn assert_admission_authority_test_rejection(
+        fixture: &AdmissionAuthorityTestFixture,
+        records: &[Value],
+        expected: AdmissionAuthorityReplayRejectionCode,
+    ) {
+        assert_eq!(
+            admission_authority_test_verdict(fixture, records),
+            AdmissionAuthorityTestVerdict::Rejected(expected)
+        );
+    }
+
+    fn refresh_admission_authority_test_receipt(record: &mut Value) {
+        let mut receipt_preimage = record["receipt"]
+            .as_object()
+            .expect("admission test receipt")
+            .clone();
+        receipt_preimage.remove("headSha256");
+        receipt_preimage.remove("position");
+        let head_sha256 = domain_digest(
+            ADMISSION_AUTHORITY_HEAD_DIGEST_DOMAIN,
+            &Value::Object(receipt_preimage),
+        )
+        .expect("refreshed admission head digest");
+        record["receipt"]["headSha256"] = Value::String(head_sha256.clone());
+        record["receipt"]["position"]["recordSha256"] = Value::String(head_sha256.clone());
+        record["resultingHead"]["headSha256"] = Value::String(head_sha256);
+        refresh_admission_authority_test_record_digest(record);
+    }
+
+    #[test]
+    fn admission_authority_replay_positive_genesis_fence_mints_non_clone_capability() {
+        let fixture = admission_authority_test_fixture(
+            "admission-replay-genesis",
+            &[admission_authority_test_fence("Genesis", 1, 1, 0)],
+        );
+        let file = open_admission_authority_test_descriptor(&fixture.path)
+            .expect("open admission replay fixture");
+        let result = verify_opened_admission_authority_stream(
+            file,
+            fixture.uid,
+            fixture.gid,
+            &fixture.records,
+            &fixture.observed_head,
+        );
+        assert_eq!(
+            admission_authority_result_verdict(&result),
+            AdmissionAuthorityTestVerdict::Accepted
+        );
+        let replay = result.expect("verify genesis-fence replay");
+        assert_eq!(replay.current_receipt, fixture.records[0]["receipt"]);
+        assert_eq!(replay.current_head, fixture.observed_head);
+        assert_eq!(replay.latest_fence_term, 1);
+        assert_eq!(replay.retained_records_by_sha256.len(), 1);
+        let retained = replay
+            .retained_records_by_sha256
+            .values()
+            .next()
+            .and_then(|records| records.first())
+            .expect("retained genesis record");
+        assert_eq!(retained.record_bytes, canonical(&fixture.records[0]));
+        assert_eq!(retained.receipt, fixture.records[0]["receipt"]);
+        assert_eq!(retained.head, fixture.records[0]["resultingHead"]);
+        assert_eq!(retained.position, fixture.records[0]["receipt"]["position"]);
+    }
+
+    #[test]
+    fn admission_authority_replay_positive_spans_fence_supersession_and_prior_term_records() {
+        let configured = [
+            admission_authority_test_fence("Genesis", 1, 1, 0),
+            admission_authority_test_record("HostLeaseAcquired", 2, 1),
+            admission_authority_test_fence("Supersession", 3, 2, 1),
+            admission_authority_test_record("HostLeaseAcquired", 4, 2),
+        ];
+        let fixture =
+            admission_authority_test_fixture("admission-replay-supersession", &configured);
+        assert_eq!(
+            admission_authority_test_verdict(&fixture, &fixture.records),
+            AdmissionAuthorityTestVerdict::Accepted
+        );
+        let file = open_admission_authority_test_descriptor(&fixture.path)
+            .expect("open supersession fixture");
+        let result = verify_opened_admission_authority_stream(
+            file,
+            fixture.uid,
+            fixture.gid,
+            &fixture.records,
+            &fixture.observed_head,
+        );
+        assert_eq!(
+            admission_authority_result_verdict(&result),
+            AdmissionAuthorityTestVerdict::Accepted
+        );
+        let replay = result.expect("verify supersession replay");
+        assert_eq!(replay.latest_fence_term, 2);
+        assert_eq!(replay.retained_records_by_sha256.len(), 4);
+    }
+
+    #[test]
+    fn admission_authority_replay_refuses_unreadable_and_empty_sources() {
+        let fixture = admission_authority_test_fixture(
+            "admission-replay-empty",
+            &[admission_authority_test_fence("Genesis", 1, 1, 0)],
+        );
+        let missing = fixture.path.with_extension("missing");
+        let missing_result = open_admission_authority_test_descriptor(&missing);
+        assert_eq!(
+            admission_authority_result_verdict(&missing_result),
+            AdmissionAuthorityTestVerdict::Rejected(
+                AdmissionAuthorityReplayRejectionCode::OpenFailed
+            )
+        );
+        missing_result.expect_err("missing admission stream must reject");
+
+        std::fs::write(&fixture.path, []).expect("empty admission stream");
+        assert_admission_authority_test_rejection(
+            &fixture,
+            &fixture.records,
+            AdmissionAuthorityReplayRejectionCode::EmptySource,
+        );
+    }
+
+    #[test]
+    fn admission_authority_replay_refuses_descriptor_eof_different_from_head() {
+        let fixture = admission_authority_test_fixture(
+            "admission-replay-eof",
+            &[admission_authority_test_fence("Genesis", 1, 1, 0)],
+        );
+        let mut bytes = std::fs::read(&fixture.path).expect("read admission stream");
+        bytes.push(b' ');
+        std::fs::write(&fixture.path, bytes).expect("extend admission stream");
+        assert_admission_authority_test_rejection(
+            &fixture,
+            &fixture.records,
+            AdmissionAuthorityReplayRejectionCode::PhysicalEndOffsetMismatch,
+        );
+    }
+
+    #[test]
+    fn admission_authority_replay_sequence_gap_vector_isolated() {
+        let fixture = admission_authority_test_fixture(
+            "admission-replay-sequence-gap",
+            &[admission_authority_test_fence("Genesis", 2, 1, 0)],
+        );
+        assert_admission_authority_test_rejection(
+            &fixture,
+            &fixture.records,
+            AdmissionAuthorityReplayRejectionCode::SequenceGap,
+        );
+    }
+
+    #[test]
+    fn admission_authority_replay_sequence_duplicate_vector_isolated() {
+        let fixture = admission_authority_test_fixture(
+            "admission-replay-sequence-duplicate",
+            &[
+                admission_authority_test_fence("Genesis", 1, 1, 0),
+                admission_authority_test_record("HostLeaseAcquired", 1, 1),
+            ],
+        );
+        assert_admission_authority_test_rejection(
+            &fixture,
+            &fixture.records,
+            AdmissionAuthorityReplayRejectionCode::SequenceDuplicate,
+        );
+    }
+
+    #[test]
+    fn admission_authority_replay_sequence_regression_vector_isolated() {
+        let fixture = admission_authority_test_fixture(
+            "admission-replay-sequence-regression",
+            &[
+                admission_authority_test_fence("Genesis", 1, 1, 0),
+                admission_authority_test_record("HostLeaseAcquired", 2, 1),
+                admission_authority_test_record("HostLeaseAcquired", 1, 1),
+            ],
+        );
+        assert_admission_authority_test_rejection(
+            &fixture,
+            &fixture.records,
+            AdmissionAuthorityReplayRejectionCode::SequenceRegression,
+        );
+    }
+
+    #[test]
+    fn admission_authority_replay_sequence_omitted_successor_vector_isolated() {
+        let fixture = admission_authority_test_fixture(
+            "admission-replay-sequence-omitted",
+            &[
+                admission_authority_test_fence("Genesis", 1, 1, 0),
+                admission_authority_test_record("HostLeaseAcquired", 2, 1),
+            ],
+        );
+        assert_admission_authority_test_rejection(
+            &fixture,
+            &fixture.records[..1],
+            AdmissionAuthorityReplayRejectionCode::SequenceSuccessorOmitted,
+        );
+    }
+
+    #[test]
+    fn admission_authority_replay_refuses_forged_head_digest() {
+        let mut fixture = admission_authority_test_fixture(
+            "admission-replay-head-digest",
+            &[admission_authority_test_fence("Genesis", 1, 1, 0)],
+        );
+        let forged = Value::String("f0".repeat(32));
+        fixture.records[0]["receipt"]["headSha256"] = forged.clone();
+        fixture.records[0]["receipt"]["position"]["recordSha256"] = forged.clone();
+        fixture.records[0]["resultingHead"]["headSha256"] = forged;
+        refresh_admission_authority_test_record_digest(&mut fixture.records[0]);
+        fixture.observed_head = fixture.records[0]["resultingHead"].clone();
+        assert_admission_authority_test_rejection(
+            &fixture,
+            &fixture.records,
+            AdmissionAuthorityReplayRejectionCode::HeadDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn admission_authority_replay_refuses_previous_head_digest_not_chaining_predecessor() {
+        let mut fixture = admission_authority_test_fixture(
+            "admission-replay-previous-head",
+            &[
+                admission_authority_test_fence("Genesis", 1, 1, 0),
+                admission_authority_test_record("HostLeaseAcquired", 2, 1),
+            ],
+        );
+        fixture.records[1]["receipt"]["previousHeadSha256"] = Value::String("e0".repeat(32));
+        refresh_admission_authority_test_receipt(&mut fixture.records[1]);
+        fixture.observed_head = fixture.records[1]["resultingHead"].clone();
+        assert_admission_authority_test_rejection(
+            &fixture,
+            &fixture.records,
+            AdmissionAuthorityReplayRejectionCode::PreviousHeadMismatch,
+        );
+    }
+
+    #[test]
+    fn admission_authority_replay_non_null_genesis_receipt_vector_isolated() {
+        let fixture = admission_authority_test_fixture(
+            "admission-replay-genesis-receipt",
+            &[admission_authority_test_fence("Genesis", 0, 1, 0)],
+        );
+        assert_admission_authority_test_rejection(
+            &fixture,
+            &fixture.records,
+            AdmissionAuthorityReplayRejectionCode::GenesisReceiptNonNull,
+        );
+    }
+
+    #[test]
+    fn admission_authority_replay_null_prior_receipt_after_genesis_vector_isolated() {
+        let after_genesis = json!({ "sequence": 1 });
+        let result = assert_admission_authority_prior_receipt_state(&after_genesis, None);
+        assert_eq!(
+            admission_authority_result_verdict(&result),
+            AdmissionAuthorityTestVerdict::Rejected(
+                AdmissionAuthorityReplayRejectionCode::PriorReceiptNull
+            )
+        );
+    }
+
+    fn admission_authority_supersession_fixture(
+        label: &str,
+        requested_next_term: u64,
+        prior_fence_term: u64,
+    ) -> AdmissionAuthorityTestFixture {
+        admission_authority_test_fixture(
+            label,
+            &[
+                admission_authority_test_fence("Genesis", 1, 1, 0),
+                admission_authority_test_fence(
+                    "Supersession",
+                    2,
+                    requested_next_term,
+                    prior_fence_term,
+                ),
+            ],
+        )
+    }
+
+    #[test]
+    fn admission_authority_replay_prior_fence_term_skipped_vector_isolated() {
+        let fixture = admission_authority_supersession_fixture(
+            "admission-replay-prior-fence-term-skipped",
+            2,
+            0,
+        );
+        assert_admission_authority_test_rejection(
+            &fixture,
+            &fixture.records,
+            AdmissionAuthorityReplayRejectionCode::FenceTermSkipped,
+        );
+    }
+
+    #[test]
+    fn admission_authority_replay_prior_fence_term_regressed_vector_isolated() {
+        let fixture = admission_authority_supersession_fixture(
+            "admission-replay-prior-fence-term-regressed",
+            2,
+            2,
+        );
+        assert_admission_authority_test_rejection(
+            &fixture,
+            &fixture.records,
+            AdmissionAuthorityReplayRejectionCode::FenceTermRegressed,
+        );
+    }
+
+    #[test]
+    fn admission_authority_replay_latest_fence_term_skipped_vector_isolated() {
+        let fixture = admission_authority_supersession_fixture(
+            "admission-replay-latest-fence-term-skipped",
+            3,
+            2,
+        );
+        assert_admission_authority_test_rejection(
+            &fixture,
+            &fixture.records,
+            AdmissionAuthorityReplayRejectionCode::FenceTermSkipped,
+        );
+    }
+
+    #[test]
+    fn admission_authority_replay_latest_fence_term_regressed_vector_isolated() {
+        let fixture = admission_authority_supersession_fixture(
+            "admission-replay-latest-fence-term-regressed",
+            1,
+            0,
+        );
+        assert_admission_authority_test_rejection(
+            &fixture,
+            &fixture.records,
+            AdmissionAuthorityReplayRejectionCode::FenceTermRegressed,
+        );
+    }
+
+    fn assert_admission_authority_identity_drift_vector(
+        label: &str,
+        mutate: fn(&mut AdmissionAuthorityStableIdentity),
+    ) {
+        let fixture = admission_authority_test_fixture(
+            &format!("admission-replay-identity-{label}"),
+            &[admission_authority_test_fence("Genesis", 1, 1, 0)],
+        );
+        let file = File::open(&fixture.path).expect("open identity fixture");
+        let before = AdmissionAuthorityMetadata::from_file(&file).expect("identity metadata");
+        let mut after = before.clone();
+        mutate(&mut after.stable_identity);
+        let result = assert_admission_authority_identity_stable(&before, &after);
+        assert_eq!(
+            admission_authority_result_verdict(&result),
+            AdmissionAuthorityTestVerdict::Rejected(
+                AdmissionAuthorityReplayRejectionCode::UnstableFileIdentity
+            ),
+            "stable-identity field {label} was not observed"
+        );
+    }
+
+    #[test]
+    fn admission_authority_replay_file_identity_device_vector_isolated() {
+        assert_admission_authority_identity_drift_vector("device", |identity| {
+            identity.device = identity.device.wrapping_add(1)
+        });
+    }
+
+    #[test]
+    fn admission_authority_replay_file_identity_inode_vector_isolated() {
+        assert_admission_authority_identity_drift_vector("inode", |identity| {
+            identity.inode = identity.inode.wrapping_add(1)
+        });
+    }
+
+    #[test]
+    fn admission_authority_replay_file_identity_uid_vector_isolated() {
+        assert_admission_authority_identity_drift_vector("uid", |identity| {
+            identity.uid = identity.uid.wrapping_add(1)
+        });
+    }
+
+    #[test]
+    fn admission_authority_replay_file_identity_gid_vector_isolated() {
+        assert_admission_authority_identity_drift_vector("gid", |identity| {
+            identity.gid = identity.gid.wrapping_add(1)
+        });
+    }
+
+    #[test]
+    fn admission_authority_replay_file_identity_mode_vector_isolated() {
+        assert_admission_authority_identity_drift_vector("mode", |identity| identity.mode ^= 0o020);
+    }
+
+    #[test]
+    fn admission_authority_replay_file_identity_nlink_vector_isolated() {
+        assert_admission_authority_identity_drift_vector("nlink", |identity| {
+            identity.nlink = identity.nlink.wrapping_add(1)
+        });
+    }
+
+    #[test]
+    fn admission_authority_replay_file_identity_allows_size_and_mtime_advancement() {
+        let fixture = admission_authority_test_fixture(
+            "admission-replay-identity-permitted-drift",
+            &[admission_authority_test_fence("Genesis", 1, 1, 0)],
+        );
+        let file = File::open(&fixture.path).expect("open identity fixture");
+        let before = AdmissionAuthorityMetadata::from_file(&file).expect("identity metadata");
+        let mut after = before.clone();
+        after.size = after.size.wrapping_add(1);
+        after.modified_seconds = after.modified_seconds.wrapping_add(1);
+        after.modified_nanoseconds ^= 1;
+        assert_admission_authority_identity_stable(&before, &after)
+            .expect("size and mtime advancement are permitted");
+    }
+
+    #[test]
+    fn admission_authority_replay_file_identity_receipt_vectors_cover_all_three_joins() {
+        let cases = [
+            "fileIdentity",
+            "fileObservationBefore",
+            "fileObservationAfter",
+        ];
+        assert_eq!(cases.len(), 3, "receipt identity-join denominator drifted");
+        for field in cases {
+            let mut fixture = admission_authority_test_fixture(
+                &format!("admission-replay-receipt-identity-{field}"),
+                &[admission_authority_test_fence("Genesis", 1, 1, 0)],
+            );
+            let substituted = json!({
+                "device": "1",
+                "inode": "2",
+                "nodeType": "Regular",
+                "uid": fixture.uid,
+                "gid": fixture.gid,
+                "mode": "0600",
+                "nlink": 1,
+            });
+            match field {
+                "fileIdentity" => fixture.records[0]["receipt"]["fileIdentity"] = substituted,
+                "fileObservationBefore" => {
+                    fixture.records[0]["receipt"]["fileObservationBefore"]["stableIdentity"] =
+                        substituted
+                }
+                "fileObservationAfter" => {
+                    fixture.records[0]["receipt"]["fileObservationAfter"]["stableIdentity"] =
+                        substituted
+                }
+                _ => unreachable!(),
+            }
+            refresh_admission_authority_test_receipt(&mut fixture.records[0]);
+            fixture.observed_head = fixture.records[0]["resultingHead"].clone();
+            assert_admission_authority_test_rejection(
+                &fixture,
+                &fixture.records,
+                AdmissionAuthorityReplayRejectionCode::FileIdentityMismatch,
+            );
+        }
+    }
+
+    #[test]
+    fn admission_authority_replay_descriptor_flag_vectors_cover_read_only_and_cloexec() {
+        let fixture = admission_authority_test_fixture(
+            "admission-replay-descriptor-flags",
+            &[admission_authority_test_fence("Genesis", 1, 1, 0)],
+        );
+        let writable = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&fixture.path)
+            .expect("open writable admission descriptor");
+        let result = assert_admission_authority_descriptor(&writable);
+        assert_eq!(
+            admission_authority_result_verdict(&result),
+            AdmissionAuthorityTestVerdict::Rejected(
+                AdmissionAuthorityReplayRejectionCode::DescriptorInvalid
+            )
+        );
+
+        let no_cloexec = File::open(&fixture.path).expect("open admission descriptor");
+        assert_eq!(
+            unsafe { libc::fcntl(no_cloexec.as_raw_fd(), libc::F_SETFD, 0) },
+            0,
+            "clear FD_CLOEXEC"
+        );
+        let result = assert_admission_authority_descriptor(&no_cloexec);
+        assert_eq!(
+            admission_authority_result_verdict(&result),
+            AdmissionAuthorityTestVerdict::Rejected(
+                AdmissionAuthorityReplayRejectionCode::DescriptorInvalid
+            )
+        );
+    }
+
+    #[test]
+    fn admission_authority_replay_metadata_contract_vectors_cover_each_field() {
+        let fixture = admission_authority_test_fixture(
+            "admission-replay-metadata-contract",
+            &[admission_authority_test_fence("Genesis", 1, 1, 0)],
+        );
+        let file = File::open(&fixture.path).expect("open metadata fixture");
+        let metadata = AdmissionAuthorityMetadata::from_file(&file).expect("metadata fixture");
+        let mut cases = Vec::new();
+        let mut non_regular = metadata.clone();
+        non_regular.node_type = 0;
+        cases.push((
+            non_regular,
+            AdmissionAuthorityReplayRejectionCode::RegularFileRequired,
+        ));
+        let mut wrong_uid = metadata.clone();
+        wrong_uid.stable_identity.uid = wrong_uid.stable_identity.uid.wrapping_add(1);
+        cases.push((
+            wrong_uid,
+            AdmissionAuthorityReplayRejectionCode::OwnerMismatch,
+        ));
+        let mut wrong_gid = metadata.clone();
+        wrong_gid.stable_identity.gid = wrong_gid.stable_identity.gid.wrapping_add(1);
+        cases.push((
+            wrong_gid,
+            AdmissionAuthorityReplayRejectionCode::OwnerMismatch,
+        ));
+        let mut special = metadata.clone();
+        special.stable_identity.mode |= 0o4000;
+        cases.push((
+            special,
+            AdmissionAuthorityReplayRejectionCode::SpecialBitsPresent,
+        ));
+        let mut linked = metadata.clone();
+        linked.stable_identity.nlink = 2;
+        cases.push((
+            linked,
+            AdmissionAuthorityReplayRejectionCode::LinkCountMismatch,
+        ));
+        assert_eq!(cases.len(), 5, "metadata-contract arm denominator drifted");
+        for (candidate, expected) in cases {
+            let result = assert_admission_authority_metadata_contract(
+                &candidate,
+                metadata.stable_identity.uid,
+                metadata.stable_identity.gid,
+            );
+            assert_eq!(
+                admission_authority_result_verdict(&result),
+                AdmissionAuthorityTestVerdict::Rejected(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn admission_authority_replay_snapshot_vectors_cover_both_overlap_arms() {
+        let cases = [(1, 2, 2), (2, 2, 3)];
+        assert_eq!(cases.len(), 2, "snapshot-overlap arm denominator drifted");
+        for (bytes_read, descriptor_end, observed_size_after) in cases {
+            let result = assert_admission_authority_snapshot_complete(
+                bytes_read,
+                descriptor_end,
+                observed_size_after,
+            );
+            assert_eq!(
+                admission_authority_result_verdict(&result),
+                AdmissionAuthorityTestVerdict::Rejected(
+                    AdmissionAuthorityReplayRejectionCode::UnstableSnapshot
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn admission_authority_replay_multi_arm_denominator_is_sixteen() {
+        const ARM_VECTORS: [&str; 16] = [
+            "admission_authority_replay_sequence_gap_vector_isolated",
+            "admission_authority_replay_sequence_duplicate_vector_isolated",
+            "admission_authority_replay_sequence_regression_vector_isolated",
+            "admission_authority_replay_sequence_omitted_successor_vector_isolated",
+            "admission_authority_replay_non_null_genesis_receipt_vector_isolated",
+            "admission_authority_replay_null_prior_receipt_after_genesis_vector_isolated",
+            "admission_authority_replay_prior_fence_term_skipped_vector_isolated",
+            "admission_authority_replay_prior_fence_term_regressed_vector_isolated",
+            "admission_authority_replay_latest_fence_term_skipped_vector_isolated",
+            "admission_authority_replay_latest_fence_term_regressed_vector_isolated",
+            "admission_authority_replay_file_identity_device_vector_isolated",
+            "admission_authority_replay_file_identity_inode_vector_isolated",
+            "admission_authority_replay_file_identity_uid_vector_isolated",
+            "admission_authority_replay_file_identity_gid_vector_isolated",
+            "admission_authority_replay_file_identity_mode_vector_isolated",
+            "admission_authority_replay_file_identity_nlink_vector_isolated",
+        ];
+        assert_eq!(ARM_VECTORS.len(), 16, "replay arm denominator drifted");
+        let source = include_str!("aimock_v3_authority.rs");
+        for vector in ARM_VECTORS {
+            assert!(
+                source.contains(&format!("fn {vector}()")),
+                "replay arm vector {vector} is missing"
+            );
+        }
+    }
+
+    #[test]
+    fn admission_authority_replay_rejection_code_emitter_audit_reports_twenty_two_emitters() {
+        const ALL_CODES: [AdmissionAuthorityReplayRejectionCode; 22] = [
+            AdmissionAuthorityReplayRejectionCode::OpenFailed,
+            AdmissionAuthorityReplayRejectionCode::DescriptorInvalid,
+            AdmissionAuthorityReplayRejectionCode::RegularFileRequired,
+            AdmissionAuthorityReplayRejectionCode::OwnerMismatch,
+            AdmissionAuthorityReplayRejectionCode::SpecialBitsPresent,
+            AdmissionAuthorityReplayRejectionCode::LinkCountMismatch,
+            AdmissionAuthorityReplayRejectionCode::UnstableFileIdentity,
+            AdmissionAuthorityReplayRejectionCode::UnstableSnapshot,
+            AdmissionAuthorityReplayRejectionCode::EmptySource,
+            AdmissionAuthorityReplayRejectionCode::PhysicalEndOffsetMismatch,
+            AdmissionAuthorityReplayRejectionCode::MalformedRecord,
+            AdmissionAuthorityReplayRejectionCode::FileIdentityMismatch,
+            AdmissionAuthorityReplayRejectionCode::SequenceGap,
+            AdmissionAuthorityReplayRejectionCode::SequenceDuplicate,
+            AdmissionAuthorityReplayRejectionCode::SequenceSuccessorOmitted,
+            AdmissionAuthorityReplayRejectionCode::SequenceRegression,
+            AdmissionAuthorityReplayRejectionCode::PreviousHeadMismatch,
+            AdmissionAuthorityReplayRejectionCode::HeadDigestMismatch,
+            AdmissionAuthorityReplayRejectionCode::GenesisReceiptNonNull,
+            AdmissionAuthorityReplayRejectionCode::PriorReceiptNull,
+            AdmissionAuthorityReplayRejectionCode::FenceTermSkipped,
+            AdmissionAuthorityReplayRejectionCode::FenceTermRegressed,
+        ];
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("production source precedes tests")
+            .0;
+        let declaration = production_source
+            .split_once("enum AdmissionAuthorityReplayRejectionCode {")
+            .and_then(|(_, remainder)| remainder.split_once("}\n\n#[derive(Debug)]"))
+            .expect("admission replay rejection declaration has a stable boundary")
+            .0;
+        let declared = declaration
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches(','))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            declared.len(),
+            22,
+            "admission replay rejection count drifted"
+        );
+        for code in ALL_CODES {
+            let code_name = format!("{code:?}");
+            assert!(
+                declared.contains(code_name.as_str()),
+                "emitter audit omits {code:?}"
+            );
+            let emitter = format!("AdmissionAuthorityReplayRejectionCode::{code:?}");
+            assert!(
+                production_source.contains(&emitter),
+                "declared admission replay rejection {code:?} has no production emitter"
+            );
+        }
+    }
+
+    #[test]
+    fn admission_authority_replay_capability_has_one_constructor_and_is_not_clone() {
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("production source precedes tests")
+            .0;
+        assert_eq!(
+            production_source
+                .matches("struct VerifiedAdmissionAuthorityReplay {")
+                .count(),
+            1,
+            "verified admission replay must have one declaration"
+        );
+        assert_eq!(
+            production_source
+                .matches("Ok(VerifiedAdmissionAuthorityReplay {")
+                .count(),
+            1,
+            "verified admission replay must have one constructor"
+        );
+        let declaration_prefix = production_source
+            .split_once("struct VerifiedAdmissionAuthorityReplay {")
+            .expect("verified admission replay declaration")
+            .0;
+        assert!(
+            !declaration_prefix.ends_with("#[derive(Clone)]\n"),
+            "verified admission replay must remain non-Clone"
+        );
+        assert_eq!(
+            production_source
+                .matches("fn verify_admission_authority_stream(")
+                .count(),
+            1,
+            "production exposes exactly one pinned-path verifier"
+        );
+        assert_eq!(
+            ADMISSION_AUTHORITY_STREAM_PATH,
+            "/var/lib/cortexkit-chaos/admission-authority.v2.jsonl"
+        );
+    }
+
+    #[derive(Clone)]
     struct RunnerLedgerTestRecord {
         outer_kind: &'static str,
         recipe_kind: RunnerRecordKind,
@@ -24704,7 +26681,7 @@ mod authority {
         let mut receipt = json!({
             "schemaVersion": "chaos.admission-authority-receipt/v2",
             "sourceId": position["sourceId"],
-            "ledgerFile": "admission-authority.v2.jsonl",
+            "ledgerFile": ADMISSION_AUTHORITY_LEDGER_FILE,
             "fileIdentity": file_identity,
             "fileObservationBefore": {
                 "stableIdentity": pre_marker_test_file_identity(),
@@ -24748,7 +26725,7 @@ mod authority {
         receipt["position"] = actual_position.clone();
         let head = json!({
             "sourceId": position["sourceId"],
-            "ledgerFile": "admission-authority.v2.jsonl",
+            "ledgerFile": ADMISSION_AUTHORITY_LEDGER_FILE,
             "fileId": position["fileId"],
             "executorTerm": position["executorTerm"],
             "sequence": position["sequence"],
