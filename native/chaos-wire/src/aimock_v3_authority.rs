@@ -36,7 +36,8 @@ use crate::aimock_v3::{
     AUDIT_JOURNAL_ID, AUTHORITY_JOURNAL_ID, COMMAND_JOURNAL_ID, DescriptorReplaySnapshot,
     EPISODE_JOURNAL_ID, FILE_TYPE_MASK, NativeStoreJournal, REGULAR_FILE_TYPE, StoreAppendReceipt,
     SuppliedPublicKey, SuppliedPublicKeyVector, V3Schema, VerifiedStoreDirectory, ZERO_SHA256,
-    parse_v3_artifact_for_parity, verify_dual_signer_envelope_against_supplied_keys,
+    canonicalize_v3_bytes, parse_v3_artifact_for_parity,
+    verify_dual_signer_envelope_against_supplied_keys,
     verify_single_signer_envelope_against_supplied_keys,
 };
 use crate::{WireError, canonical_value};
@@ -148,6 +149,54 @@ const LONG_LIVED_HOST_WITNESS_ENROLLMENT_RECORD_SCHEMA: &str = include_str!(conc
 const ACTIVE_CAMPAIGN_MARKER_SCHEMA: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../src/chaos/schema/active-campaign-marker.v1.schema.json"
+));
+const ARTIFACT_MANIFEST_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/artifact-manifest.v1.schema.json"
+));
+const CAMPAIGN_PROVENANCE_ADMISSION_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/campaign-provenance-admission.v1.schema.json"
+));
+const CHECKOUT_RECORD_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/checkout-record.v1.schema.json"
+));
+const HOST_WITNESS_MANIFEST_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/host-witness-manifest.v2.schema.json"
+));
+const NETWORK_ALLOWLIST_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/network-allowlist.v1.schema.json"
+));
+const NETWORK_COMPILER_INPUT_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/network-compiler-input.v1.schema.json"
+));
+const NETWORK_FORBIDDEN_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/network-forbidden.v1.schema.json"
+));
+const RELEASE_MANIFEST_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/release-manifest.v1.schema.json"
+));
+const RUNTIME_IMAGE_POLICY_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/runtime-image-policy.v1.schema.json"
+));
+const SCENARIO_CATALOG_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/scenario-catalog.v1.schema.json"
+));
+const SOURCE_LOCK_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/source-lock.v1.schema.json"
+));
+const WORKLOAD_CATALOG_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/workload-catalog.v1.schema.json"
 ));
 const ADMISSION_AUTHORITY_RECORD_SCHEMA: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -7262,25 +7311,75 @@ fn parse_accumulated_bootstrap_frame(
     })
 }
 
-fn manifest_member_kind(registration_id: &str) -> Option<&'static str> {
-    match registration_id {
-        "manifest-member.campaign-provenance-admission" => Some("CampaignProvenanceAdmission"),
-        "manifest-member.release-manifest" => Some("ReleaseManifest"),
-        "manifest-member.runtime-image-policy" => Some("RuntimeImagePolicy"),
-        "manifest-member.source-lock" => Some("SourceLock"),
-        "manifest-member.checkout-record-set" => Some("CheckoutRecordSet"),
-        "manifest-member.reviewed-broca-provenance" => Some("ReviewedBrocaProvenance"),
-        "manifest-member.artifact-manifest" => Some("ArtifactManifest"),
-        "manifest-member.capability-manifest" => Some("CapabilityManifest"),
-        "manifest-member.scenario-catalog" => Some("ScenarioCatalog"),
-        "manifest-member.workload-catalog" => Some("WorkloadCatalog"),
-        "manifest-member.host-witness-manifest" => Some("HostWitnessManifest"),
-        "manifest-member.selected-values" => Some("SelectedValues"),
-        "manifest-member.network-compiler-input" => Some("NetworkCompilerInput"),
-        "manifest-member.network-allowlist" => Some("NetworkAllowlist"),
-        "manifest-member.network-forbidden" => Some("NetworkForbidden"),
-        _ => None,
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum ManifestMemberKind {
+    ActiveCampaignMarker,
+    CampaignProvenanceAdmission,
+    ReleaseManifest,
+    RuntimeImagePolicy,
+    SourceLock,
+    CheckoutRecordSet,
+    ReviewedBrocaProvenance,
+    ArtifactManifest,
+    CapabilityManifest,
+    ScenarioCatalog,
+    WorkloadCatalog,
+    HostWitnessManifest,
+    SelectedValues,
+    NetworkCompilerInput,
+    NetworkAllowlist,
+    NetworkForbidden,
+}
+
+impl ManifestMemberKind {
+    fn from_registration(registration_id: &str) -> Option<Self> {
+        match registration_id {
+            "manifest-member.active-campaign-marker" => Some(Self::ActiveCampaignMarker),
+            "manifest-member.campaign-provenance-admission" => {
+                Some(Self::CampaignProvenanceAdmission)
+            }
+            "manifest-member.release-manifest" => Some(Self::ReleaseManifest),
+            "manifest-member.runtime-image-policy" => Some(Self::RuntimeImagePolicy),
+            "manifest-member.source-lock" => Some(Self::SourceLock),
+            "manifest-member.checkout-record-set" => Some(Self::CheckoutRecordSet),
+            "manifest-member.reviewed-broca-provenance" => Some(Self::ReviewedBrocaProvenance),
+            "manifest-member.artifact-manifest" => Some(Self::ArtifactManifest),
+            "manifest-member.capability-manifest" => Some(Self::CapabilityManifest),
+            "manifest-member.scenario-catalog" => Some(Self::ScenarioCatalog),
+            "manifest-member.workload-catalog" => Some(Self::WorkloadCatalog),
+            "manifest-member.host-witness-manifest" => Some(Self::HostWitnessManifest),
+            "manifest-member.selected-values" => Some(Self::SelectedValues),
+            "manifest-member.network-compiler-input" => Some(Self::NetworkCompilerInput),
+            "manifest-member.network-allowlist" => Some(Self::NetworkAllowlist),
+            "manifest-member.network-forbidden" => Some(Self::NetworkForbidden),
+            _ => None,
+        }
     }
+
+    const fn projection_label(self) -> &'static str {
+        match self {
+            Self::ActiveCampaignMarker => "ActiveCampaignMarker",
+            Self::CampaignProvenanceAdmission => "CampaignProvenanceAdmission",
+            Self::ReleaseManifest => "ReleaseManifest",
+            Self::RuntimeImagePolicy => "RuntimeImagePolicy",
+            Self::SourceLock => "SourceLock",
+            Self::CheckoutRecordSet => "CheckoutRecordSet",
+            Self::ReviewedBrocaProvenance => "ReviewedBrocaProvenance",
+            Self::ArtifactManifest => "ArtifactManifest",
+            Self::CapabilityManifest => "CapabilityManifest",
+            Self::ScenarioCatalog => "ScenarioCatalog",
+            Self::WorkloadCatalog => "WorkloadCatalog",
+            Self::HostWitnessManifest => "HostWitnessManifest",
+            Self::SelectedValues => "SelectedValues",
+            Self::NetworkCompilerInput => "NetworkCompilerInput",
+            Self::NetworkAllowlist => "NetworkAllowlist",
+            Self::NetworkForbidden => "NetworkForbidden",
+        }
+    }
+}
+
+fn manifest_member_kind(registration_id: &str) -> Option<&'static str> {
+    ManifestMemberKind::from_registration(registration_id).map(ManifestMemberKind::projection_label)
 }
 
 fn vector_entry(index: usize, frame: &AccumulatedBootstrapFrame, frame_digest: bool) -> Value {
@@ -8084,6 +8183,487 @@ fn read_local_active_campaign_marker_at_fixed_path(
 fn read_local_active_campaign_marker_before_bootstrap()
 -> Result<VerifiedLocalActiveCampaignMarker, ActiveCampaignMarkerRejection> {
     read_local_active_campaign_marker_at_fixed_path(Path::new(LOCAL_ACTIVE_CAMPAIGN_MARKER_PATH))
+}
+
+const VERIFIED_JSON_MANIFEST_MEMBER_COUNT: usize = 10;
+
+#[derive(Clone, Copy)]
+struct ManifestMemberSpec {
+    kind: ManifestMemberKind,
+    registration_id: &'static str,
+    schema_id: &'static str,
+    encoding: &'static str,
+    schema: &'static str,
+    inclusive_cap: usize,
+    canonical_json: bool,
+}
+
+const VERIFIED_JSON_MANIFEST_MEMBER_SPECS: [ManifestMemberSpec;
+    VERIFIED_JSON_MANIFEST_MEMBER_COUNT] = [
+    ManifestMemberSpec {
+        kind: ManifestMemberKind::CampaignProvenanceAdmission,
+        registration_id: "manifest-member.campaign-provenance-admission",
+        schema_id: "chaos.campaign-provenance-admission/v1",
+        encoding: "ExactSourceJson",
+        schema: CAMPAIGN_PROVENANCE_ADMISSION_SCHEMA,
+        inclusive_cap: 1_402_200,
+        canonical_json: false,
+    },
+    ManifestMemberSpec {
+        kind: ManifestMemberKind::ReleaseManifest,
+        registration_id: "manifest-member.release-manifest",
+        schema_id: "chaos.release-manifest/v1",
+        encoding: "ExactSourceJson",
+        schema: RELEASE_MANIFEST_SCHEMA,
+        inclusive_cap: 256 * 1024,
+        canonical_json: false,
+    },
+    ManifestMemberSpec {
+        kind: ManifestMemberKind::RuntimeImagePolicy,
+        registration_id: "manifest-member.runtime-image-policy",
+        schema_id: "chaos.runtime-image-policy/v1",
+        encoding: "ExactSourceJson",
+        schema: RUNTIME_IMAGE_POLICY_SCHEMA,
+        inclusive_cap: 256 * 1024,
+        canonical_json: false,
+    },
+    ManifestMemberSpec {
+        kind: ManifestMemberKind::SourceLock,
+        registration_id: "manifest-member.source-lock",
+        schema_id: "chaos.source-lock/v1",
+        encoding: "ExactSourceJson",
+        schema: SOURCE_LOCK_SCHEMA,
+        inclusive_cap: 256 * 1024,
+        canonical_json: false,
+    },
+    ManifestMemberSpec {
+        kind: ManifestMemberKind::CheckoutRecordSet,
+        registration_id: "manifest-member.checkout-record-set",
+        schema_id: "chaos.checkout-record/v1",
+        encoding: "ExactSourceJson",
+        schema: CHECKOUT_RECORD_SCHEMA,
+        inclusive_cap: 256 * 1024,
+        canonical_json: false,
+    },
+    ManifestMemberSpec {
+        kind: ManifestMemberKind::ArtifactManifest,
+        registration_id: "manifest-member.artifact-manifest",
+        schema_id: "chaos.artifact-manifest/v1",
+        encoding: "ExactSourceJson",
+        schema: ARTIFACT_MANIFEST_SCHEMA,
+        inclusive_cap: 512 * 1024,
+        canonical_json: false,
+    },
+    ManifestMemberSpec {
+        kind: ManifestMemberKind::ScenarioCatalog,
+        registration_id: "manifest-member.scenario-catalog",
+        schema_id: "chaos.scenario-catalog/v1",
+        encoding: "ExactSourceJson",
+        schema: SCENARIO_CATALOG_SCHEMA,
+        inclusive_cap: 256 * 1024,
+        canonical_json: false,
+    },
+    ManifestMemberSpec {
+        kind: ManifestMemberKind::WorkloadCatalog,
+        registration_id: "manifest-member.workload-catalog",
+        schema_id: "chaos.workload-catalog/v1",
+        encoding: "ExactSourceJson",
+        schema: WORKLOAD_CATALOG_SCHEMA,
+        inclusive_cap: 256 * 1024,
+        canonical_json: false,
+    },
+    ManifestMemberSpec {
+        kind: ManifestMemberKind::HostWitnessManifest,
+        registration_id: "manifest-member.host-witness-manifest",
+        schema_id: "chaos.host-witness-manifest/v2",
+        encoding: "CanonicalJson",
+        schema: HOST_WITNESS_MANIFEST_SCHEMA,
+        inclusive_cap: 256 * 1024,
+        canonical_json: true,
+    },
+    ManifestMemberSpec {
+        kind: ManifestMemberKind::NetworkCompilerInput,
+        registration_id: "manifest-member.network-compiler-input",
+        schema_id: "chaos.network-compiler-input/v1",
+        encoding: "ExactSourceJson",
+        schema: NETWORK_COMPILER_INPUT_SCHEMA,
+        inclusive_cap: 512 * 1024,
+        canonical_json: false,
+    },
+];
+
+#[derive(Clone, Copy)]
+struct ManifestMemberDeferral {
+    kind: ManifestMemberKind,
+    blocking_surface: &'static str,
+}
+
+// These manifest-member variants cannot produce a verified member here: the YAML variants require
+// StrictYamlJsonDataV2, and the network-output variants require native-compiler result bytes that
+// this path does not have. Caller-supplied JSON cannot replace those bytes.
+const MANIFEST_MEMBER_DEFERRALS: [ManifestMemberDeferral; 5] = [
+    ManifestMemberDeferral {
+        kind: ManifestMemberKind::ReviewedBrocaProvenance,
+        blocking_surface: "StrictYamlJsonDataV2 parser and CanonicalYaml serializer",
+    },
+    ManifestMemberDeferral {
+        kind: ManifestMemberKind::CapabilityManifest,
+        blocking_surface: "StrictYamlJsonDataV2 parser for ExactSourceYaml",
+    },
+    ManifestMemberDeferral {
+        kind: ManifestMemberKind::SelectedValues,
+        blocking_surface: "StrictYamlJsonDataV2 parser plus chart-selected values authority",
+    },
+    ManifestMemberDeferral {
+        kind: ManifestMemberKind::NetworkAllowlist,
+        blocking_surface: "native network compiler output bytes for semantic equality",
+    },
+    ManifestMemberDeferral {
+        kind: ManifestMemberKind::NetworkForbidden,
+        blocking_surface: "native network compiler complement bytes for semantic equality",
+    },
+];
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum ManifestMemberRejectionCode {
+    MemberKindNotClosed,
+    FrameBindingMismatch,
+    InvalidJson,
+    DuplicateJsonKey,
+    LoneSurrogate,
+    SchemaValidationFailure,
+    PayloadDigestMismatch,
+    CapExceeded,
+    CanonicalJsonMismatch,
+    SemanticValidationFailure,
+    DuplicateMemberKind,
+    RequiredMemberKindAbsent,
+    LocalOnlyFramePresent,
+}
+
+#[derive(Debug)]
+struct ManifestMemberRejection {
+    code: ManifestMemberRejectionCode,
+    member_kind: Option<ManifestMemberKind>,
+    detail: String,
+}
+
+fn manifest_member_rejection(
+    code: ManifestMemberRejectionCode,
+    member_kind: Option<ManifestMemberKind>,
+    detail: impl Into<String>,
+) -> ManifestMemberRejection {
+    ManifestMemberRejection {
+        code,
+        member_kind,
+        detail: detail.into(),
+    }
+}
+
+struct VerifiedManifestMember {
+    kind: ManifestMemberKind,
+    exact_bytes: CanonicalBytesV2<CampaignManifestMemberV2, NormativeManifestMemberEncoding>,
+    sha256: Sha256,
+}
+
+/// A capability for only the fully verified JSON members; deferred members mint no witness.
+///
+/// Moving the local marker into this value binds it to the fixed descriptor bytes, preventing a
+/// frame from substituting another marker. Final manifest validation must also require a verified
+/// successor capability for every deferred member.
+struct VerifiedJsonManifestMembers {
+    local_marker: VerifiedLocalActiveCampaignMarker,
+    transmitted: [VerifiedManifestMember; VERIFIED_JSON_MANIFEST_MEMBER_COUNT],
+}
+
+fn strict_manifest_member_json(
+    bytes: &[u8],
+    kind: ManifestMemberKind,
+) -> Result<Value, ManifestMemberRejection> {
+    match canonicalize_bootstrap_v2_for_parity(
+        bytes,
+        BootstrapV2SourceFormatForParity::ExactSourceJson,
+    ) {
+        BootstrapV2CanonicalizationResultForParity::Canonicalized { .. } => {
+            serde_json::from_slice(bytes).map_err(|error| {
+                manifest_member_rejection(
+                    ManifestMemberRejectionCode::InvalidJson,
+                    Some(kind),
+                    format!("{} JSON cannot be parsed: {error}", kind.projection_label()),
+                )
+            })
+        }
+        BootstrapV2CanonicalizationResultForParity::Rejected { error, .. } => {
+            let code = match error.code {
+                BootstrapV2ParityErrorCode::DuplicateJsonKey => {
+                    ManifestMemberRejectionCode::DuplicateJsonKey
+                }
+                BootstrapV2ParityErrorCode::JsonForbiddenLoneSurrogate => {
+                    ManifestMemberRejectionCode::LoneSurrogate
+                }
+                _ => ManifestMemberRejectionCode::InvalidJson,
+            };
+            Err(manifest_member_rejection(
+                code,
+                Some(kind),
+                format!(
+                    "{} strict JSON parser rejected with {:?}",
+                    kind.projection_label(),
+                    error.code
+                ),
+            ))
+        }
+    }
+}
+
+fn assert_manifest_member_schema(
+    value: &Value,
+    spec: ManifestMemberSpec,
+) -> Result<(), ManifestMemberRejection> {
+    let schema: Value = serde_json::from_str(spec.schema).map_err(|error| {
+        manifest_member_rejection(
+            ManifestMemberRejectionCode::SchemaValidationFailure,
+            Some(spec.kind),
+            format!(
+                "{} schema cannot be parsed: {error}",
+                spec.kind.projection_label()
+            ),
+        )
+    })?;
+    let validator = jsonschema::draft7::new(&schema).map_err(|error| {
+        manifest_member_rejection(
+            ManifestMemberRejectionCode::SchemaValidationFailure,
+            Some(spec.kind),
+            format!(
+                "{} schema cannot compile: {error}",
+                spec.kind.projection_label()
+            ),
+        )
+    })?;
+    let errors = validator
+        .iter_errors(value)
+        .map(|error| format!("{} {error}", error.instance_path()))
+        .collect::<Vec<_>>();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(manifest_member_rejection(
+            ManifestMemberRejectionCode::SchemaValidationFailure,
+            Some(spec.kind),
+            format!(
+                "{} violates its closed schema: {}",
+                spec.kind.projection_label(),
+                errors.join("; ")
+            ),
+        ))
+    }
+}
+
+fn assert_checkout_record_reviewed_vector(value: &Value) -> Result<(), ManifestMemberRejection> {
+    const REVIEWED_SOURCE_PINS: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../chaos/reviewed-source-pins.json"
+    ));
+    let reviewed: Value = serde_json::from_str(REVIEWED_SOURCE_PINS).map_err(|error| {
+        manifest_member_rejection(
+            ManifestMemberRejectionCode::SemanticValidationFailure,
+            Some(ManifestMemberKind::CheckoutRecordSet),
+            format!("reviewed source pins cannot be parsed: {error}"),
+        )
+    })?;
+    let rows = value
+        .get("checkouts")
+        .and_then(Value::as_array)
+        .expect("closed checkout schema has checkouts");
+    let pins = reviewed
+        .get("repositories")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            manifest_member_rejection(
+                ManifestMemberRejectionCode::SemanticValidationFailure,
+                Some(ManifestMemberKind::CheckoutRecordSet),
+                "reviewed source pins omit repositories",
+            )
+        })?;
+    let matches = rows.len() == pins.len()
+        && rows.iter().zip(pins).all(|(row, pin)| {
+            let repository = pin.get("repository");
+            let head = pin.get("headSha");
+            let tag = pin.get("tag");
+            row.get("sourceRepository") == repository
+                && row.get("originUrl") == repository
+                && row.get("expectedGitSha") == head
+                && row.get("observedGitSha") == head
+                && match tag {
+                    Some(tag) => {
+                        row.get("declaredTag") == Some(tag)
+                            && row.get("observedTagCommitSha") == head
+                    }
+                    None => {
+                        row.get("declaredTag").is_none()
+                            && row.get("observedTagCommitSha").is_none()
+                    }
+                }
+        });
+    if !matches {
+        return Err(manifest_member_rejection(
+            ManifestMemberRejectionCode::SemanticValidationFailure,
+            Some(ManifestMemberKind::CheckoutRecordSet),
+            "checkout rows do not exactly reproduce reviewed-source-pins order, coverage, heads, and tags",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_one_json_manifest_member(
+    frame: &AccumulatedBootstrapFrame,
+    spec: ManifestMemberSpec,
+) -> Result<VerifiedManifestMember, ManifestMemberRejection> {
+    if frame.frame_kind != "CampaignManifestMember"
+        || frame.registration_id != spec.registration_id
+        || frame.schema_id != spec.schema_id
+        || frame.encoding != spec.encoding
+    {
+        return Err(manifest_member_rejection(
+            ManifestMemberRejectionCode::FrameBindingMismatch,
+            Some(spec.kind),
+            format!(
+                "{} frame does not have its fixed registration, schema, and encoding",
+                spec.kind.projection_label()
+            ),
+        ));
+    }
+    if frame.payload_bytes.len() > spec.inclusive_cap {
+        return Err(manifest_member_rejection(
+            ManifestMemberRejectionCode::CapExceeded,
+            Some(spec.kind),
+            format!(
+                "{} payload has {} bytes; its inclusive cap is {}",
+                spec.kind.projection_label(),
+                frame.payload_bytes.len(),
+                spec.inclusive_cap
+            ),
+        ));
+    }
+    let expected_digest = digest(&frame.payload_bytes);
+    if frame.payload_sha256 != expected_digest {
+        return Err(manifest_member_rejection(
+            ManifestMemberRejectionCode::PayloadDigestMismatch,
+            Some(spec.kind),
+            format!(
+                "{} payloadSha256 does not hash its exact member bytes",
+                spec.kind.projection_label()
+            ),
+        ));
+    }
+    let value = strict_manifest_member_json(&frame.payload_bytes, spec.kind)?;
+    if frame.payload != value {
+        return Err(manifest_member_rejection(
+            ManifestMemberRejectionCode::FrameBindingMismatch,
+            Some(spec.kind),
+            format!(
+                "{} accumulated value differs from its exact member bytes",
+                spec.kind.projection_label()
+            ),
+        ));
+    }
+    assert_manifest_member_schema(&value, spec)?;
+    if spec.canonical_json
+        && match canonicalize_v3_bytes(&frame.payload_bytes) {
+            Ok(canonical) => canonical != frame.payload_bytes,
+            Err(_) => true,
+        }
+    {
+        return Err(manifest_member_rejection(
+            ManifestMemberRejectionCode::CanonicalJsonMismatch,
+            Some(spec.kind),
+            format!(
+                "{} bytes are not exact RFC 8785 canonical JSON",
+                spec.kind.projection_label()
+            ),
+        ));
+    }
+    if spec.kind == ManifestMemberKind::CheckoutRecordSet {
+        assert_checkout_record_reviewed_vector(&value)?;
+    }
+    Ok(VerifiedManifestMember {
+        kind: spec.kind,
+        exact_bytes: CanonicalBytesV2 {
+            bytes: frame.payload_bytes.clone(),
+            verified_projection: (),
+            binding: PhantomData,
+        },
+        sha256: Sha256(Sha256Hasher::digest(&frame.payload_bytes).into()),
+    })
+}
+
+fn manifest_member_spec(kind: ManifestMemberKind) -> Option<ManifestMemberSpec> {
+    VERIFIED_JSON_MANIFEST_MEMBER_SPECS
+        .iter()
+        .copied()
+        .find(|spec| spec.kind == kind)
+}
+
+fn verify_json_manifest_members(
+    frames: &[AccumulatedBootstrapFrame],
+    local_marker: VerifiedLocalActiveCampaignMarker,
+) -> Result<VerifiedJsonManifestMembers, ManifestMemberRejection> {
+    let mut seen = BTreeSet::new();
+    let mut verified = BTreeMap::new();
+    for frame in frames {
+        // Unknown registrations and a transmitted local-marker route are DOMINATED for parsed
+        // network input by catalog dispatch: the parity parser rejects either route before this
+        // verifier. Keeping both checks here prevents a future parser expansion or internal caller
+        // from widening the closed manifest vocabulary.
+        let kind =
+            ManifestMemberKind::from_registration(&frame.registration_id).ok_or_else(|| {
+                manifest_member_rejection(
+                    ManifestMemberRejectionCode::MemberKindNotClosed,
+                    None,
+                    format!(
+                        "{} is not in the closed manifest-member discriminator",
+                        frame.registration_id
+                    ),
+                )
+            })?;
+        if kind == ManifestMemberKind::ActiveCampaignMarker
+            || frame.schema_id == "chaos.active-campaign-marker/v1"
+        {
+            return Err(manifest_member_rejection(
+                ManifestMemberRejectionCode::LocalOnlyFramePresent,
+                Some(ManifestMemberKind::ActiveCampaignMarker),
+                "ActiveCampaignMarker is fixed local bytes and must not have a frame",
+            ));
+        }
+        if !seen.insert(kind) {
+            return Err(manifest_member_rejection(
+                ManifestMemberRejectionCode::DuplicateMemberKind,
+                Some(kind),
+                format!("{} occurs more than once", kind.projection_label()),
+            ));
+        }
+        if let Some(spec) = manifest_member_spec(kind) {
+            verified.insert(kind, verify_one_json_manifest_member(frame, spec)?);
+        }
+    }
+    for spec in VERIFIED_JSON_MANIFEST_MEMBER_SPECS {
+        if !verified.contains_key(&spec.kind) {
+            return Err(manifest_member_rejection(
+                ManifestMemberRejectionCode::RequiredMemberKindAbsent,
+                Some(spec.kind),
+                format!("{} is required", spec.kind.projection_label()),
+            ));
+        }
+    }
+    let transmitted = VERIFIED_JSON_MANIFEST_MEMBER_SPECS.map(|spec| {
+        verified
+            .remove(&spec.kind)
+            .expect("required member was checked")
+    });
+    Ok(VerifiedJsonManifestMembers {
+        local_marker,
+        transmitted,
+    })
 }
 
 mod verified_acceptance_artifacts {
@@ -22264,6 +22844,430 @@ mod tests {
             bootstrap_epoch_accumulator_verdict(frames),
             BootstrapEpochAccumulatorVerdict::Rejected(expected)
         );
+    }
+
+    fn manifest_member_test_fixture_name(kind: ManifestMemberKind) -> &'static str {
+        match kind {
+            ManifestMemberKind::CampaignProvenanceAdmission => "manifest-campaign",
+            ManifestMemberKind::ReleaseManifest => "manifest-release",
+            ManifestMemberKind::RuntimeImagePolicy => "manifest-runtime",
+            ManifestMemberKind::SourceLock => "manifest-source",
+            ManifestMemberKind::CheckoutRecordSet => "manifest-checkout",
+            ManifestMemberKind::ArtifactManifest => "manifest-artifact",
+            ManifestMemberKind::ScenarioCatalog => "manifest-scenario",
+            ManifestMemberKind::WorkloadCatalog => "manifest-workload",
+            ManifestMemberKind::HostWitnessManifest => "manifest-host",
+            ManifestMemberKind::NetworkCompilerInput => "manifest-network-input",
+            _ => panic!("manifest kind has no fully verified JSON fixture"),
+        }
+    }
+
+    fn manifest_member_test_wrapper_with_payload(
+        fixture_name: &str,
+        payload_bytes: &[u8],
+    ) -> Vec<u8> {
+        let mut wrapper = bootstrap_epoch_test_wrapper(&bootstrap_epoch_fixture(fixture_name));
+        wrapper["payloadBase64"] = Value::String(BASE64.encode(payload_bytes));
+        wrapper["decodedLength"] = Value::from(payload_bytes.len());
+        wrapper["payloadSha256"] = Value::String(digest(payload_bytes));
+        canonical(&wrapper)
+    }
+
+    fn manifest_member_test_checkout_value() -> Value {
+        let reviewed: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../chaos/reviewed-source-pins.json"
+        )))
+        .expect("reviewed source pins fixture");
+        let checkouts = reviewed["repositories"]
+            .as_array()
+            .expect("reviewed repositories")
+            .iter()
+            .enumerate()
+            .map(|(index, pin)| {
+                let mut row = json!({
+                    "sourceRepository": pin["repository"],
+                    "expectedGitSha": pin["headSha"],
+                    "observedGitSha": pin["headSha"],
+                    "originUrl": pin["repository"],
+                    "headTreeSha": pin["headSha"],
+                    "detachedHead": true,
+                    "cleanTrackedAndUntracked": true,
+                    "recursiveSubmodulesClean": true,
+                    "checkoutPath": format!("checkout-{index}"),
+                });
+                if let Some(tag) = pin.get("tag") {
+                    row["declaredTag"] = tag.clone();
+                    row["observedTagCommitSha"] = pin["headSha"].clone();
+                }
+                row
+            })
+            .collect::<Vec<_>>();
+        json!({
+            "schemaVersion": "chaos.checkout-record/v1",
+            "checkouts": checkouts,
+        })
+    }
+
+    fn manifest_member_test_frame(spec: ManifestMemberSpec) -> AccumulatedBootstrapFrame {
+        let fixture_name = manifest_member_test_fixture_name(spec.kind);
+        let frame_bytes = if spec.kind == ManifestMemberKind::CheckoutRecordSet {
+            let payload_bytes = canonical(&manifest_member_test_checkout_value());
+            manifest_member_test_wrapper_with_payload(fixture_name, &payload_bytes)
+        } else {
+            bootstrap_epoch_fixture(fixture_name)
+        };
+        parse_accumulated_bootstrap_frame(&frame_bytes).expect("valid manifest-member frame")
+    }
+
+    fn manifest_member_test_frames() -> Vec<AccumulatedBootstrapFrame> {
+        VERIFIED_JSON_MANIFEST_MEMBER_SPECS
+            .iter()
+            .copied()
+            .map(manifest_member_test_frame)
+            .collect()
+    }
+
+    fn manifest_member_test_marker() -> VerifiedLocalActiveCampaignMarker {
+        let bytes = active_campaign_marker_test_bytes("manifest-member-campaign");
+        active_campaign_marker_test_local(&bytes)
+    }
+
+    fn manifest_member_test_replace_payload(
+        frame: &mut AccumulatedBootstrapFrame,
+        payload_bytes: Vec<u8>,
+        payload: Value,
+    ) {
+        frame.payload_sha256 = digest(&payload_bytes);
+        frame.payload_bytes = payload_bytes;
+        frame.payload = payload;
+    }
+
+    fn manifest_member_test_rejection<T>(
+        result: Result<T, ManifestMemberRejection>,
+    ) -> ManifestMemberRejection {
+        match result {
+            Ok(_) => panic!("manifest-member vector must reject"),
+            Err(rejection) => rejection,
+        }
+    }
+
+    fn manifest_member_test_code(
+        result: Result<VerifiedJsonManifestMembers, ManifestMemberRejection>,
+    ) -> ManifestMemberRejectionCode {
+        manifest_member_test_rejection(result).code
+    }
+
+    #[test]
+    fn manifest_member_partition_is_exhaustive_and_disjoint() {
+        let all = BTreeSet::from([
+            ManifestMemberKind::ActiveCampaignMarker,
+            ManifestMemberKind::CampaignProvenanceAdmission,
+            ManifestMemberKind::ReleaseManifest,
+            ManifestMemberKind::RuntimeImagePolicy,
+            ManifestMemberKind::SourceLock,
+            ManifestMemberKind::CheckoutRecordSet,
+            ManifestMemberKind::ReviewedBrocaProvenance,
+            ManifestMemberKind::ArtifactManifest,
+            ManifestMemberKind::CapabilityManifest,
+            ManifestMemberKind::ScenarioCatalog,
+            ManifestMemberKind::WorkloadCatalog,
+            ManifestMemberKind::HostWitnessManifest,
+            ManifestMemberKind::SelectedValues,
+            ManifestMemberKind::NetworkCompilerInput,
+            ManifestMemberKind::NetworkAllowlist,
+            ManifestMemberKind::NetworkForbidden,
+        ]);
+        let mut verified = VERIFIED_JSON_MANIFEST_MEMBER_SPECS
+            .iter()
+            .map(|spec| spec.kind)
+            .collect::<BTreeSet<_>>();
+        verified.insert(ManifestMemberKind::ActiveCampaignMarker);
+        let deferred = MANIFEST_MEMBER_DEFERRALS
+            .iter()
+            .map(|entry| {
+                assert!(!entry.blocking_surface.is_empty());
+                entry.kind
+            })
+            .collect::<BTreeSet<_>>();
+        assert_eq!(verified.len(), 11, "verified partition denominator");
+        assert_eq!(deferred.len(), 5, "deferred partition denominator");
+        assert!(verified.is_disjoint(&deferred));
+        assert_eq!(
+            verified.union(&deferred).copied().collect::<BTreeSet<_>>(),
+            all
+        );
+    }
+
+    #[test]
+    fn manifest_member_verifier_consumes_the_local_marker_and_exact_ten_member_partition() {
+        let expected_marker_digest = manifest_member_test_marker().active_marker_digest;
+        let verified = verify_json_manifest_members(
+            &manifest_member_test_frames(),
+            manifest_member_test_marker(),
+        )
+        .expect("fully verified JSON manifest partition");
+        assert_eq!(
+            verified.local_marker.active_marker_digest,
+            expected_marker_digest
+        );
+        assert_eq!(
+            verified.transmitted.len(),
+            VERIFIED_JSON_MANIFEST_MEMBER_COUNT
+        );
+        for (member, spec) in verified
+            .transmitted
+            .iter()
+            .zip(VERIFIED_JSON_MANIFEST_MEMBER_SPECS)
+        {
+            assert_eq!(member.kind, spec.kind);
+            assert!(!member.exact_bytes.bytes.is_empty());
+            assert_eq!(
+                member.sha256.0,
+                <[u8; 32]>::from(Sha256Hasher::digest(&member.exact_bytes.bytes))
+            );
+        }
+    }
+
+    #[test]
+    fn manifest_member_schema_rejections_are_isolated_per_arm_with_a_ten_arm_denominator() {
+        let frames = manifest_member_test_frames();
+        assert_eq!(frames.len(), VERIFIED_JSON_MANIFEST_MEMBER_COUNT);
+        for (index, spec) in VERIFIED_JSON_MANIFEST_MEMBER_SPECS
+            .iter()
+            .copied()
+            .enumerate()
+        {
+            let mut invalid = frames[index].payload.clone();
+            invalid
+                .as_object_mut()
+                .expect("manifest fixture object")
+                .insert("unexpectedManifestField".to_owned(), Value::Bool(true));
+            let bytes = canonical(&invalid);
+            let mut frame = manifest_member_test_frame(spec);
+            manifest_member_test_replace_payload(&mut frame, bytes, invalid);
+            let rejection =
+                manifest_member_test_rejection(verify_one_json_manifest_member(&frame, spec));
+            assert_eq!(
+                rejection.code,
+                ManifestMemberRejectionCode::SchemaValidationFailure
+            );
+            assert_eq!(rejection.member_kind, Some(spec.kind));
+
+            let survivors = frames
+                .iter()
+                .enumerate()
+                .filter(|(other, frame)| {
+                    *other != index
+                        && verify_one_json_manifest_member(
+                            frame,
+                            VERIFIED_JSON_MANIFEST_MEMBER_SPECS[*other],
+                        )
+                        .is_ok()
+                })
+                .count();
+            assert_eq!(survivors, VERIFIED_JSON_MANIFEST_MEMBER_COUNT - 1);
+        }
+    }
+
+    #[test]
+    fn manifest_member_required_kind_rejections_are_isolated_per_arm() {
+        for (index, spec) in VERIFIED_JSON_MANIFEST_MEMBER_SPECS
+            .iter()
+            .copied()
+            .enumerate()
+        {
+            let mut frames = manifest_member_test_frames();
+            frames.remove(index);
+            let rejection = manifest_member_test_rejection(verify_json_manifest_members(
+                &frames,
+                manifest_member_test_marker(),
+            ));
+            assert_eq!(
+                rejection.code,
+                ManifestMemberRejectionCode::RequiredMemberKindAbsent
+            );
+            assert_eq!(rejection.member_kind, Some(spec.kind));
+            assert_eq!(
+                frames
+                    .iter()
+                    .filter(|frame| {
+                        manifest_member_spec(
+                            ManifestMemberKind::from_registration(&frame.registration_id)
+                                .expect("closed test registration"),
+                        )
+                        .is_some_and(|other_spec| {
+                            verify_one_json_manifest_member(frame, other_spec).is_ok()
+                        })
+                    })
+                    .count(),
+                VERIFIED_JSON_MANIFEST_MEMBER_COUNT - 1,
+            );
+        }
+    }
+
+    #[test]
+    fn manifest_member_digest_and_cap_rejections_cover_every_verified_arm() {
+        for spec in VERIFIED_JSON_MANIFEST_MEMBER_SPECS {
+            let mut digest_mismatch = manifest_member_test_frame(spec);
+            digest_mismatch.payload_sha256 = ZERO_SHA256.to_owned();
+            assert_eq!(
+                manifest_member_test_rejection(verify_one_json_manifest_member(
+                    &digest_mismatch,
+                    spec,
+                ))
+                .code,
+                ManifestMemberRejectionCode::PayloadDigestMismatch,
+            );
+
+            let mut oversized = manifest_member_test_frame(spec);
+            let bytes = vec![b' '; spec.inclusive_cap + 1];
+            manifest_member_test_replace_payload(&mut oversized, bytes, Value::Null);
+            assert_eq!(
+                manifest_member_test_rejection(verify_one_json_manifest_member(&oversized, spec))
+                    .code,
+                ManifestMemberRejectionCode::CapExceeded,
+            );
+        }
+    }
+
+    #[test]
+    fn manifest_member_set_rejects_duplicates_unknown_kinds_and_a_local_only_frame() {
+        let mut duplicate = manifest_member_test_frames();
+        duplicate.push(manifest_member_test_frame(
+            VERIFIED_JSON_MANIFEST_MEMBER_SPECS[0],
+        ));
+        assert_eq!(
+            manifest_member_test_code(verify_json_manifest_members(
+                &duplicate,
+                manifest_member_test_marker(),
+            )),
+            ManifestMemberRejectionCode::DuplicateMemberKind,
+        );
+
+        let mut unknown = manifest_member_test_frames();
+        let mut unknown_frame = manifest_member_test_frame(VERIFIED_JSON_MANIFEST_MEMBER_SPECS[0]);
+        unknown_frame.registration_id = "manifest-member.not-closed".to_owned();
+        unknown.push(unknown_frame);
+        assert_eq!(
+            manifest_member_test_code(verify_json_manifest_members(
+                &unknown,
+                manifest_member_test_marker(),
+            )),
+            ManifestMemberRejectionCode::MemberKindNotClosed,
+        );
+
+        let mut local = manifest_member_test_frames();
+        let mut local_frame = manifest_member_test_frame(VERIFIED_JSON_MANIFEST_MEMBER_SPECS[0]);
+        local_frame.registration_id = "manifest-member.active-campaign-marker".to_owned();
+        local_frame.schema_id = "chaos.active-campaign-marker/v1".to_owned();
+        local.push(local_frame);
+        assert_eq!(
+            manifest_member_test_code(verify_json_manifest_members(
+                &local,
+                manifest_member_test_marker(),
+            )),
+            ManifestMemberRejectionCode::LocalOnlyFramePresent,
+        );
+    }
+
+    #[test]
+    fn manifest_member_strict_json_names_utf8_duplicate_and_lone_surrogate_rejections() {
+        let spec = VERIFIED_JSON_MANIFEST_MEMBER_SPECS[1];
+        for (bytes, expected) in [
+            (vec![0xff], ManifestMemberRejectionCode::InvalidJson),
+            (
+                br#"{"schemaVersion":"chaos.release-manifest/v1","schemaVersion":"chaos.release-manifest/v1"}"#.to_vec(),
+                ManifestMemberRejectionCode::DuplicateJsonKey,
+            ),
+            (
+                br#"{"value":"\ud800"}"#.to_vec(),
+                ManifestMemberRejectionCode::LoneSurrogate,
+            ),
+        ] {
+            let mut frame = manifest_member_test_frame(spec);
+            manifest_member_test_replace_payload(&mut frame, bytes, Value::Null);
+            assert_eq!(
+                manifest_member_test_rejection(verify_one_json_manifest_member(&frame, spec)).code,
+                expected,
+            );
+        }
+    }
+
+    #[test]
+    fn manifest_member_host_witness_requires_exact_rfc8785_bytes() {
+        let spec = VERIFIED_JSON_MANIFEST_MEMBER_SPECS
+            .iter()
+            .copied()
+            .find(|spec| spec.kind == ManifestMemberKind::HostWitnessManifest)
+            .expect("host witness spec");
+        let mut frame = manifest_member_test_frame(spec);
+        let bytes = serde_json::to_vec_pretty(&frame.payload).expect("pretty host manifest");
+        let value = frame.payload.clone();
+        manifest_member_test_replace_payload(&mut frame, bytes, value);
+        assert_eq!(
+            manifest_member_test_rejection(verify_one_json_manifest_member(&frame, spec)).code,
+            ManifestMemberRejectionCode::CanonicalJsonMismatch,
+        );
+    }
+
+    #[test]
+    fn manifest_member_checkout_fixture_without_the_reviewed_vector_now_reddens() {
+        let spec = VERIFIED_JSON_MANIFEST_MEMBER_SPECS
+            .iter()
+            .copied()
+            .find(|spec| spec.kind == ManifestMemberKind::CheckoutRecordSet)
+            .expect("checkout spec");
+        let frame =
+            parse_accumulated_bootstrap_frame(&bootstrap_epoch_fixture("manifest-checkout"))
+                .expect("structurally accepted checkout fixture");
+        assert_eq!(
+            manifest_member_test_rejection(verify_one_json_manifest_member(&frame, spec)).code,
+            ManifestMemberRejectionCode::SemanticValidationFailure,
+        );
+    }
+
+    #[test]
+    fn manifest_member_frame_binding_is_fixed_per_arm() {
+        for spec in VERIFIED_JSON_MANIFEST_MEMBER_SPECS {
+            let mut frame = manifest_member_test_frame(spec);
+            frame.encoding = "CallerSelectedEncoding".to_owned();
+            assert_eq!(
+                manifest_member_test_rejection(verify_one_json_manifest_member(&frame, spec)).code,
+                ManifestMemberRejectionCode::FrameBindingMismatch,
+            );
+        }
+    }
+
+    #[test]
+    fn every_manifest_member_rejection_code_has_a_production_emitter() {
+        let declared = BTreeSet::from([
+            ManifestMemberRejectionCode::MemberKindNotClosed,
+            ManifestMemberRejectionCode::FrameBindingMismatch,
+            ManifestMemberRejectionCode::InvalidJson,
+            ManifestMemberRejectionCode::DuplicateJsonKey,
+            ManifestMemberRejectionCode::LoneSurrogate,
+            ManifestMemberRejectionCode::SchemaValidationFailure,
+            ManifestMemberRejectionCode::PayloadDigestMismatch,
+            ManifestMemberRejectionCode::CapExceeded,
+            ManifestMemberRejectionCode::CanonicalJsonMismatch,
+            ManifestMemberRejectionCode::SemanticValidationFailure,
+            ManifestMemberRejectionCode::DuplicateMemberKind,
+            ManifestMemberRejectionCode::RequiredMemberKindAbsent,
+            ManifestMemberRejectionCode::LocalOnlyFramePresent,
+        ]);
+        assert_eq!(declared.len(), 13);
+
+        let source = include_str!("aimock_v3_authority.rs");
+        for code in declared {
+            assert!(
+                source
+                    .matches(&format!("ManifestMemberRejectionCode::{code:?}"))
+                    .count()
+                    >= 2,
+                "{code:?} must occur in its declaration audit and a production emitter",
+            );
+        }
     }
 
     struct TrustRosterTestKeys {
