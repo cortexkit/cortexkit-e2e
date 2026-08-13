@@ -1,10 +1,19 @@
 pub mod aimock_bootstrap_v2;
 pub mod aimock_v3;
+/// This module is only partially used in production, so the compiler still flags 102 items in its
+/// lifecycle, store, and recovery paths as unused. `authority-reachability-baseline.txt` tracks that
+/// compiler-derived set and fails on drift. Remove this allowance when every tracked item has a
+/// production caller.
 #[allow(dead_code)]
 mod aimock_v3_authority;
 #[cfg(test)]
 mod aimock_v3_recovery_compiler;
 pub mod aimock_v3_transport;
+
+/// Production sidecar entry. The authority module stays private so its reachability remains measurable.
+pub fn run_sidecar() -> Result<(), String> {
+    aimock_v3_authority::run_sidecar()
+}
 
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;

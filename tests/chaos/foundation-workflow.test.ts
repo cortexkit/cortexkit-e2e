@@ -40,6 +40,20 @@ function git(root: string, ...args: string[]) {
   return Bun.spawnSync(["git", "-C", root, ...args]);
 }
 
+test("the compiler-derived authority reachability baseline has not drifted", () => {
+  const result = Bun.spawnSync(
+    ["bun", "scripts/probes/verify-authority-reachability-baseline.ts"],
+    {
+      cwd: join(import.meta.dir, "../.."),
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+  const output = `${result.stdout.toString()}\n${result.stderr.toString()}`;
+  if (!result.success) throw new Error(output);
+  expect(output).toContain("authority reachability baseline matches: 102 dead, 14 reachable");
+});
+
 const ledgerShaA = "a".repeat(40);
 const ledgerShaB = "b".repeat(40);
 const ledgerCommitDate = "2026-08-01T00:00:00Z";

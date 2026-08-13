@@ -6,6 +6,12 @@ rust-version.workspace = true
 license.workspace = true
 
 [[bin]]
+name = "chaos-aimock-authority"
+path = "src/bin/chaos_aimock_authority.rs"
+test = false
+bench = false
+
+[[bin]]
 name = "aimock_v3_transport_process_helper"
 path = "src/bin/aimock_v3_transport_process_helper.rs"
 required-features = ["aimock-v3-transport-test-helper"]

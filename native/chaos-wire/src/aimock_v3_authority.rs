@@ -7705,11 +7705,13 @@ mod verified_pre_marker_authority {
 
 #[cfg(test)]
 use verified_pre_marker_authority::{
-    PreMarkerAuthorityBundleRejectionCode, PreMarkerAuthorityVerificationRejection,
-    VerifiedFenceRejectionCode, admission_authority_record_schema_error_for_test,
-    verify_pre_marker_authority_test_frame,
+    PreMarkerAuthorityBundleRejectionCode, VerifiedFenceRejectionCode,
+    admission_authority_record_schema_error_for_test, verify_pre_marker_authority_test_frame,
 };
-use verified_pre_marker_authority::{PreMarkerAuthorityBundleV2, VerifiedFence};
+use verified_pre_marker_authority::{
+    PreMarkerAuthorityBundleV2, PreMarkerAuthorityVerificationRejection, VerifiedFence,
+    verify_pre_marker_authority_bundle,
+};
 
 struct AdmissionRecordRefV2 {
     record_bytes: Vec<u8>,
@@ -7982,6 +7984,7 @@ impl BootstrapEpochRejection {
     }
 }
 
+#[derive(Clone)]
 struct AccumulatedBootstrapFrame {
     frame_kind: String,
     registration_id: String,
@@ -8910,7 +8913,6 @@ mod verified_bootstrap_epoch {
 }
 
 use verified_bootstrap_epoch::VerifiedBootstrapEpoch;
-#[cfg(test)]
 use verified_bootstrap_epoch::project_verified_bootstrap_epoch;
 
 // Enabling this intentionally invalid probe must fail with Rust error E0451 for accessing private
@@ -9931,7 +9933,10 @@ fn verify_json_manifest_members(
     })
 }
 
+mod sidecar_authority;
 mod sidecar_bootstrap_exchange;
+
+pub(crate) use sidecar_authority::run_sidecar;
 
 mod verified_acceptance_artifacts {
     use super::*;
@@ -14136,6 +14141,28 @@ struct VerifiedBootstrapStatusCarrierVectors {
     status_carrier_digests: VerifiedBoundedVector<Sha256, 6, 12>,
 }
 
+fn bootstrap_ead_signer_keys<'a>(
+    roster: &'a VerifiedBootstrapRosterCarrierVectors,
+    status: &'a VerifiedBootstrapStatusCarrierVectors,
+) -> Result<BootstrapEadSignerKeys<'a>, &'static str> {
+    let mut verifier = None;
+    let mut host_witness = None;
+    for carrier in status.status_carriers.as_slice() {
+        if let Some(key) = carrier.verified_projection.active_trusted_key.as_ref() {
+            match key.role.as_str() {
+                "ExecutorAdmissionVerifier" => verifier = Some(key),
+                "HostWitness" => host_witness = Some(key),
+                _ => {}
+            }
+        }
+    }
+    Ok(BootstrapEadSignerKeys {
+        verifier: verifier.ok_or("status vector has no active ExecutorAdmissionVerifier key")?,
+        host_witness: host_witness.ok_or("status vector has no active HostWitness key")?,
+        admission_signer: &roster.final_roster.admission_signer.key,
+    })
+}
+
 fn status_value_without_fields(
     value: &Value,
     field_names: &[&str],
@@ -17434,7 +17461,6 @@ mod projected_authority_anchors {
 }
 
 use projected_authority_anchors::VerifiedAuthorityAnchors;
-#[cfg(test)]
 use projected_authority_anchors::project_verified_authority_anchors;
 
 // This disabled compile probe deliberately uses a direct struct literal. A disposable `cfg(all())`
@@ -22994,6 +23020,69 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn run_sidecar_drives_authority_layer_end_to_end() {
+        let production = crate::run_sidecar();
+        assert!(
+            production.is_err(),
+            "production sidecar must not mint without local roots and runner evidence: {production:?}",
+        );
+
+        let pre_marker_anchor = provisioning_anchor_test_local(0x51);
+        let mint_anchor = provisioning_anchor_test_local(0x51);
+        let local_marker = active_campaign_marker_test_local(&active_campaign_marker_test_bytes(
+            "sidecar-authority-end-to-end",
+        ));
+        let frame_bytes = bootstrap_epoch_valid_frames();
+        let mut entropy = bootstrap_exchange_entropy(vec![Ok(vec![0x21; 32]), Ok(vec![0x31; 32])]);
+        let mut boottime = bootstrap_exchange_clock(vec![Ok(7_000_000_000)]);
+        let challenge = bootstrap_exchange_emit(&local_marker, &mut entropy, &mut boottime)
+            .expect("end-to-end fixture can emit a challenge");
+        let session_records = [];
+        let session_observed_head = serde_json::json!({});
+        let admission_records = [];
+        let admission_observed_head = serde_json::json!({});
+        let response_carrier = serde_json::json!({});
+        let runner_evidence = sidecar_bootstrap_exchange::RunnerBootstrapPublicEvidence {
+            session_records: &session_records,
+            session_observed_head: &session_observed_head,
+            admission_records: &admission_records,
+            admission_observed_head: &admission_observed_head,
+            response_carrier: &response_carrier,
+        };
+        let session_ledger = std::env::temp_dir().join(format!(
+            "chaos-sidecar-authority-end-to-end-{}.jsonl",
+            std::process::id(),
+        ));
+        std::fs::write(&session_ledger, []).expect("create empty session ledger");
+        let clock = TestClock {
+            boot: "sidecar-authority-end-to-end".to_owned(),
+            now: 1,
+        };
+        let result = sidecar_authority::verify_sidecar_bootstrap_authority(
+            pre_marker_anchor,
+            mint_anchor,
+            local_marker,
+            &frame_bytes,
+            challenge,
+            &session_ledger,
+            runner_evidence,
+            &clock,
+            &mut boottime,
+        );
+        let _ = std::fs::remove_file(&session_ledger);
+        match result {
+            Err(
+                sidecar_authority::SidecarAuthorityRejection::BootstrapEpoch(_)
+                | sidecar_authority::SidecarAuthorityRejection::BootstrapExchange(_),
+            ) => {}
+            Ok(_) => panic!("end-to-end sidecar wiring must not mint from empty runner evidence"),
+            Err(error) => {
+                panic!("end-to-end sidecar wiring must enter the authority chain, got {error:?}")
+            }
+        }
+    }
 
     struct TempStore(PathBuf);
 

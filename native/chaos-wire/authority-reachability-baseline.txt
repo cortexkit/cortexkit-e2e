@@ -1,70 +1,32 @@
-# Dead-symbol baseline for the v3 authority library, captured at master 08c19be.
+# Live dead-symbol baseline for the private v3 authority module.
 #
-# WHAT THIS IS. lib.rs carries `#[allow(dead_code)] mod aimock_v3_authority;` because
-# nothing in production calls the authority library yet: chaos-wire declares no
-# chaos-aimock-authority binary, so the whole layer is correct, tested, mutation-proved
-# and unreachable. The allow is correct today and it has a cost — with dead-code signal
-# off for the module, an unreachable item inside it is indistinguishable from a
-# reachable one.
+# `run_sidecar` now reaches bootstrap exchange, epoch minting, anchor projection, and the
+# CampaignDeclared admission join. The lifecycle adapter, production store, and recovery paths do
+# not yet have production consumers, so the module-level dead_code allowance remains truthful while
+# those 102 tracked symbols await later wiring.
 #
-# HOW IT WAS PRODUCED. Remove the allow in a scratch copy, then:
+# scripts/probes/verify-authority-reachability-baseline.ts temporarily removes the module allowance,
+# runs the compiler, derives diagnostics for aimock_v3_authority.rs, and compares the tracked dead set
+# below. The blanket allowance comes off when this list reaches zero.
 #
-#     cargo check --locked -p chaos-wire
+# The original tracked universe contained 116 symbols across 130 warning sites. These 14 departures
+# are now required to stay reachable; the drift probe fails if any returns to the compiler's dead set.
+# reachable DescriptorReplayFrame
+# reachable DescriptorReplaySnapshot
+# reachable LinuxBoottimeClock
+# reachable SPKI_PREFIX
+# reachable TrustedBootstrapKey
+# reachable VerifiedHostBootstrapRootValues
+# reachable VerifiedHostBootstrapRoots
+# reachable canonical
+# reachable canonical_decimal
+# reachable digest
+# reachable domain_digest
+# reachable failure
+# reachable path
+# reachable supplied_keys
 #
-# and collect the symbol names from the dead_code warnings. THE FLAGS ARE LOAD-BEARING:
-# `--lib`, and no test cfg. Reachability must mean "reachable from the crate root and
-# from run_sidecar", which is the question the diff exists to answer.
-#
-# A TEST-CONFIGURATION READING IS USELESS HERE, MEASURED RATHER THAN ASSUMED. With the
-# allow removed: `cargo check --lib` reports 137, and `cargo check --profile test --lib`
-# reports 3. Test cfg rescues 134 of 137, because this library is mutation-proved across
-# six slices and nearly every item has a test caller. So a test-configuration reading
-# comes back almost clean for reasons unrelated to whether any binary uses the code --
-# and the cleanliness would be produced by the thoroughness of the test suite, which is
-# exactly what a reader would cite as evidence the result is trustworthy.
-#
-# NOTE ALSO that `--all-targets` is NOT the test-cfg build: it ADDS targets (tests,
-# benches, examples) rather than compiling the lib under cfg(test), so it reports 140 --
-# three MORE than the plain lib build, not fewer. Comparing 137 against 140 looks like
-# "configuration barely matters" and is a comparison between the wrong two things.
-#
-# WHAT IT IS FOR. When the sidecar binary is wired, re-run the same command and diff
-# against this file. Symbols that LEAVE the list are the ones the binary actually
-# reached. Symbols that REMAIN are components run_sidecar does not use — that set is the
-# whole point, and it is the compiler computing a zero-caller sweep across ~7,300 lines
-# that would otherwise be done by hand. A single post-wiring reading tells you only what
-# is dead; the diff tells you what the binary reached.
-#
-# THE TRAP THAT WOULD MAKE THE RE-READING VACUOUS. `dead_code` does not fire on `pub`
-# items reachable from a crate root, and a `src/bin/` target is its own crate root that
-# links the lib as an external dependency — "same directory" is not "same crate". This
-# is verified here rather than assumed: src/bin/generate_aimock_v3_fixture.rs reaches
-# the lib as `use chaos_wire::aimock_v3::{...}`, an external path, which is why
-# aimock_v3 is `pub mod` while aimock_v3_authority is private. So exposing the module as
-# `pub mod` to let a bin call it would silently disable the lint over exactly the items
-# being measured. Keep the module PRIVATE: put the entry point in the lib as a single
-# `pub fn run_sidecar()` and let a thin src/bin/ shim call only that symbol. One pub
-# symbol is a checkable property; "a few pub helpers" is not, and it arrives one
-# convenience at a time. If the shim ever needs a second call, the entry point is in the
-# wrong place — that is not a reason to widen the surface.
-#
-# THE INSTRUMENT RESPONDS TO REACHABILITY -- PROVEN, NOT ASSUMED. The whole design rests
-# on the count moving when reachability changes, and a number that would sit at 137
-# regardless would produce a diff of zero at wiring, read as "the binary reached
-# nothing": a confident wrong answer at the one moment this matters. Control: add a
-# `pub(crate) fn control_probe()` in the authority module returning
-# AUTHORITY_RECORD_SCHEMA, call it from a `pub fn` in lib.rs, re-run. The count falls
-# 137 -> 136 and AUTHORITY_RECORD_SCHEMA leaves the list entirely. Both halves matter:
-# the count proves the instrument moves, the named departure proves it moved for the
-# right item. Remove the probe afterwards.
-#
-# (First attempt at that control FAILED usefully: calling the module-private constant
-# directly from lib.rs does not compile -- E0603 -- and cargo then reported ZERO
-# dead_code warnings, because a build that fails emits no lint output. Zero warnings
-# from a failed build is indistinguishable from a clean result if only the warning count
-# is read. Check the exit code, not the count.)
-#
-# 116 unique symbols, 130 warning sites in aimock_v3_authority.rs.
+# 102 tracked dead symbols at 102 tracked warning sites in aimock_v3_authority.rs.
 
 AUTHORITY_RECORD_SCHEMA
 AuthorityContext
@@ -73,8 +35,6 @@ AuthorityReady
 AuthorityUse
 COMMAND_BUNDLES_ENTRY
 COMMAND_BUNDLE_SHA256_ENTRY
-DescriptorReplayFrame
-DescriptorReplaySnapshot
 DirectoryCapability
 DirectorySnapshot
 EnrollmentPublicMaterial
@@ -82,7 +42,6 @@ FixedDirectoryCapabilities
 INGRESS_BODIES_ENTRY
 InheritedFdProcessHardeningProof
 JournalReplay
-LinuxBoottimeClock
 MAX_LIFECYCLE_BYTES
 NonceEvidenceProjection
 ObservedFrame
@@ -100,32 +59,23 @@ RecoveryPlan
 ReplayedLifecycle
 RequiredStoreOwner
 SINGLE_SIGNER_SCHEMA
-SPKI_PREFIX
 STORE_ROOT
 StoreJournals
-TrustedBootstrapKey
 ValidityWindow
-VerifiedHostBootstrapRootValues
-VerifiedHostBootstrapRoots
 allocation_unit
 authority_encoded_payload
-canonical
 canonical_bytes
-canonical_decimal
 clear_errno
 decode
 destination_parts
-digest
 directory_for_role
 directory_identity_value
-domain_digest
 domain_digest_u64
 empty
 entry_parts
 execute_filesystem_effect
 execute_required_fsyncs
 expected_receipt_suffix
-failure
 field
 file_metadata_value
 filesystem_entry_sort_key
@@ -144,13 +94,11 @@ open_entry
 open_journal
 operation_append_expectation
 parse_authority_record
-path
 phase_locator
 receipt_sequence
 receiver_key_from_enrollment
 replay_authority_lifecycle
 snapshot_entry
-supplied_keys
 text
 transition
 unlink_entry
