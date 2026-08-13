@@ -103,6 +103,13 @@ jobs:
       - name: Test Rust wire crate
         run: cargo test --locked --workspace
 
+      # Runs here rather than inside the Bun gate because the probe shells to `cargo check`: the
+      # Bun gate precedes every Rust step, so the crate would be uncompiled and a cold check cannot
+      # finish inside a per-test budget. After `cargo test` the crate is already built, so this
+      # costs seconds. tests/chaos/foundation-workflow.test.ts asserts this ordering.
+      - name: Verify authority reachability baseline
+        run: bun scripts/probes/verify-authority-reachability-baseline.ts
+
   private-source-access:
     name: Privileged immutable private-source access
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.privileged == true }}

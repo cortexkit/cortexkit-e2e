@@ -40,18 +40,26 @@ function git(root: string, ...args: string[]) {
   return Bun.spawnSync(["git", "-C", root, ...args]);
 }
 
-test("the compiler-derived authority reachability baseline has not drifted", () => {
-  const result = Bun.spawnSync(
-    ["bun", "scripts/probes/verify-authority-reachability-baseline.ts"],
-    {
-      cwd: join(import.meta.dir, "../.."),
-      stdout: "pipe",
-      stderr: "pipe",
-    },
+// The reachability probe shells to `cargo check`, so it belongs with the cargo steps rather than
+// inside the Bun suite: the Bun gate runs before any Rust step, where the crate is uncompiled and a
+// cold check cannot finish inside a per-test budget. Running it after `cargo test` costs nothing
+// because the crate is already built. This test guards that placement -- the probe's own drift
+// detection is worthless if the workflow stops invoking it.
+test("the foundation job checks authority reachability after the crate is built", () => {
+  const foundation = workflow(join(import.meta.dir, "../../.github/workflows/chaos-foundation.yml"));
+  const validation = record(record(foundation.jobs, "foundation jobs").validation, "validation job");
+  const steps = validation.steps as Array<Record<string, unknown>>;
+  const runs = steps.map((step) => String(step.run ?? ""));
+
+  expect(steps.length).toBeGreaterThan(5);
+  const probeIndex = runs.findIndex((run) =>
+    run.includes("verify-authority-reachability-baseline.ts"),
   );
-  const output = `${result.stdout.toString()}\n${result.stderr.toString()}`;
-  if (!result.success) throw new Error(output);
-  expect(output).toContain("authority reachability baseline matches: 102 dead, 14 reachable");
+  const cargoTestIndex = runs.findIndex((run) => run.includes("cargo test --locked --workspace"));
+
+  expect(probeIndex).toBeGreaterThan(-1);
+  expect(cargoTestIndex).toBeGreaterThan(-1);
+  expect(probeIndex).toBeGreaterThan(cargoTestIndex);
 });
 
 const ledgerShaA = "a".repeat(40);
