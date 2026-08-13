@@ -17,6 +17,7 @@
     "scripts/probes/verify-authority-reachability-baseline.ts",
     "scripts/probes/verify-branch-witness-mutations.ts",
     "scripts/probes/verify-bootstrap-epoch-mutations.ts",
+    "scripts/probes/verify-bootstrap-v2-transport-mutations.ts",
     "scripts/probes/verify-acceptance-artifacts-mutations.ts",
     "scripts/probes/verify-host-promotion-ledger-mutations.ts",
     "scripts/probes/verify-host-promotion-ledger-acquisition-mutations.ts",

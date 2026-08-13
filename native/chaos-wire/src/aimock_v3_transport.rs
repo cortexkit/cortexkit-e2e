@@ -1,11 +1,15 @@
 use std::error::Error;
 use std::fmt::{Display, Formatter};
+use std::sync::OnceLock;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 #[cfg(target_os = "linux")]
 use crate::WireError;
-use crate::aimock_v3::StoreAppendReceipt;
-#[cfg(target_os = "linux")]
-use crate::aimock_v3::V3CapClass;
+use crate::aimock_v3::{StoreAppendReceipt, V3CapClass};
 
 pub const RUNNER_AUTHORITY_SOCKET: &str = "/run/cortexkit-chaos/runner-authority.sock";
 pub const BUN_AUTHORITY_DIRECTORY: &str = "/run/cortexkit/chaos-aimock";
@@ -21,6 +25,17 @@ pub const SIDECAR_UMASK: u32 = 0o117;
 pub const FRAME_PREFIX_BYTES: usize = 8;
 pub const CONNECTION_BUFFER_LIMIT: usize = 16 * 1024 * 1024;
 pub const READ_PROGRESS_DEADLINE_SECONDS: u64 = 5;
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const BOOTSTRAP_V2_CATALOG_JSON: &str = include_str!("../aimock-bootstrap-v2-schema-catalog.json");
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const BOOTSTRAP_V2_FRAME_PAYLOAD_LIMIT: usize = 2 * 1024 * 1024;
+const BOOTSTRAP_V2_AGGREGATE_CONNECTION_LIMIT: usize = 24 * 1024 * 1024;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const BOOTSTRAP_V2_FRAME_METADATA_LIMIT: usize = 971;
+const BOOTSTRAP_V2_CHALLENGE_PAYLOAD_LIMIT: usize = 32 * 1024;
+const BOOTSTRAP_V2_MIN_CONNECTION_INBOUND_FRAMES: usize = 42;
+const BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES: usize = 66;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PeerCredentials {
@@ -259,6 +274,655 @@ pub fn bind_bun_authority_socket(
     Err(TransportError::UnsupportedPlatform)
 }
 
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BootstrapV2TransportRejectionCode {
+    TransportFailure,
+    CatalogUnavailable,
+    InvalidChallengeFrame,
+    RawFrameLimitExceeded,
+    AggregateConnectionLimitExceeded,
+    InvalidFrameEnvelope,
+    FrameMetadataLimitExceeded,
+    UnknownFrameDispatch,
+    DecodedLengthMismatch,
+    PayloadDigestMismatch,
+    FramePayloadLimitExceeded,
+    UnexpectedHandshakeFrame,
+    UnexpectedEpochFrame,
+    FrameCountBelowMinimum,
+    FrameCountAboveMaximum,
+    SuccessorFrame,
+}
+
+#[allow(dead_code)]
+#[derive(Debug)]
+struct BootstrapV2TransportRejection {
+    code: BootstrapV2TransportRejectionCode,
+    detail: String,
+}
+
+fn bootstrap_v2_transport_rejection(
+    code: BootstrapV2TransportRejectionCode,
+    detail: impl Into<String>,
+) -> BootstrapV2TransportRejection {
+    BootstrapV2TransportRejection {
+        code,
+        detail: detail.into(),
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BootstrapV2IngressKind {
+    ChallengeAccepted,
+    ChallengeRefused,
+    EpochFrame,
+    EpochManifest,
+}
+
+#[allow(dead_code)]
+#[derive(Debug)]
+struct BootstrapV2FrameDispatch {
+    ingress_kind: BootstrapV2IngressKind,
+    registration_id: String,
+    decoded_payload_limit: usize,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BootstrapV2ConnectionState {
+    AwaitingChallenge,
+    AwaitingHandshakeResponse,
+    ReceivingEpoch,
+    Refused,
+    Complete,
+}
+
+#[allow(dead_code)]
+#[derive(Debug)]
+struct BootstrapV2ConnectionBudget {
+    wire_bytes: usize,
+}
+
+#[allow(dead_code)]
+impl BootstrapV2ConnectionBudget {
+    fn new() -> Self {
+        Self { wire_bytes: 0 }
+    }
+
+    fn remaining_wire_bytes(&self) -> usize {
+        BOOTSTRAP_V2_AGGREGATE_CONNECTION_LIMIT - self.wire_bytes
+    }
+
+    fn ensure_payload_fits(
+        &self,
+        payload_bytes: usize,
+    ) -> Result<(), BootstrapV2TransportRejection> {
+        let wire_bytes = payload_bytes
+            .checked_add(FRAME_PREFIX_BYTES)
+            .ok_or_else(|| {
+                bootstrap_v2_transport_rejection(
+                    BootstrapV2TransportRejectionCode::AggregateConnectionLimitExceeded,
+                    "bootstrap-v2 frame wire length overflowed usize",
+                )
+            })?;
+        let aggregate = self.wire_bytes.checked_add(wire_bytes).ok_or_else(|| {
+            bootstrap_v2_transport_rejection(
+                BootstrapV2TransportRejectionCode::AggregateConnectionLimitExceeded,
+                "bootstrap-v2 connection wire length overflowed usize",
+            )
+        })?;
+        if aggregate > BOOTSTRAP_V2_AGGREGATE_CONNECTION_LIMIT {
+            return Err(bootstrap_v2_transport_rejection(
+                BootstrapV2TransportRejectionCode::AggregateConnectionLimitExceeded,
+                format!(
+                    "bootstrap-v2 connection wire total {aggregate} exceeds {BOOTSTRAP_V2_AGGREGATE_CONNECTION_LIMIT}"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn admit_payload(&mut self, payload_bytes: usize) -> Result<(), BootstrapV2TransportRejection> {
+        self.ensure_payload_fits(payload_bytes)?;
+        self.wire_bytes += FRAME_PREFIX_BYTES + payload_bytes;
+        Ok(())
+    }
+}
+
+/// Owns bootstrap-v2 connection accounting without changing the v1 transport budget or frame caps.
+#[allow(dead_code)]
+#[derive(Debug)]
+struct BootstrapV2ConnectionAccounting {
+    budget: BootstrapV2ConnectionBudget,
+    state: BootstrapV2ConnectionState,
+    inbound_frame_count: usize,
+}
+
+#[allow(dead_code)]
+impl BootstrapV2ConnectionAccounting {
+    fn new() -> Self {
+        Self {
+            budget: BootstrapV2ConnectionBudget::new(),
+            state: BootstrapV2ConnectionState::AwaitingChallenge,
+            inbound_frame_count: 0,
+        }
+    }
+
+    fn ensure_challenge(&self, payload_bytes: usize) -> Result<(), BootstrapV2TransportRejection> {
+        if self.state != BootstrapV2ConnectionState::AwaitingChallenge {
+            return Err(bootstrap_v2_transport_rejection(
+                BootstrapV2TransportRejectionCode::InvalidChallengeFrame,
+                "bootstrap-v2 permits exactly one outbound challenge",
+            ));
+        }
+        enforce_bootstrap_v2_challenge_limit(payload_bytes)?;
+        self.budget.ensure_payload_fits(payload_bytes)
+    }
+
+    fn record_challenge(
+        &mut self,
+        payload_bytes: usize,
+    ) -> Result<(), BootstrapV2TransportRejection> {
+        self.ensure_challenge(payload_bytes)?;
+        self.budget.admit_payload(payload_bytes)?;
+        self.state = BootstrapV2ConnectionState::AwaitingHandshakeResponse;
+        Ok(())
+    }
+
+    fn ensure_receive_allowed(&self) -> Result<(), BootstrapV2TransportRejection> {
+        match self.state {
+            BootstrapV2ConnectionState::Refused | BootstrapV2ConnectionState::Complete => {
+                Err(bootstrap_v2_transport_rejection(
+                    BootstrapV2TransportRejectionCode::SuccessorFrame,
+                    "bootstrap-v2 received a frame after its terminal frame",
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn ensure_inbound_frame(
+        &self,
+        ingress_kind: BootstrapV2IngressKind,
+        frame_payload_bytes: usize,
+    ) -> Result<(), BootstrapV2TransportRejection> {
+        self.ensure_receive_allowed()?;
+        self.budget.ensure_payload_fits(frame_payload_bytes)?;
+        match self.state {
+            BootstrapV2ConnectionState::AwaitingChallenge => Err(bootstrap_v2_transport_rejection(
+                BootstrapV2TransportRejectionCode::UnexpectedHandshakeFrame,
+                "bootstrap-v2 received a response before sending its challenge",
+            )),
+            BootstrapV2ConnectionState::AwaitingHandshakeResponse => match ingress_kind {
+                BootstrapV2IngressKind::ChallengeAccepted => Ok(()),
+                BootstrapV2IngressKind::ChallengeRefused => Ok(()),
+                BootstrapV2IngressKind::EpochFrame | BootstrapV2IngressKind::EpochManifest => {
+                    Err(bootstrap_v2_transport_rejection(
+                        BootstrapV2TransportRejectionCode::UnexpectedHandshakeFrame,
+                        "bootstrap-v2 handshake did not start with an accepted or refused carrier",
+                    ))
+                }
+            },
+            BootstrapV2ConnectionState::ReceivingEpoch => match ingress_kind {
+                BootstrapV2IngressKind::ChallengeAccepted
+                | BootstrapV2IngressKind::ChallengeRefused => {
+                    Err(bootstrap_v2_transport_rejection(
+                        BootstrapV2TransportRejectionCode::UnexpectedEpochFrame,
+                        "bootstrap-v2 handshake carrier appeared inside the epoch stream",
+                    ))
+                }
+                BootstrapV2IngressKind::EpochFrame => {
+                    let next = self.inbound_frame_count.checked_add(1).ok_or_else(|| {
+                        bootstrap_v2_transport_rejection(
+                            BootstrapV2TransportRejectionCode::FrameCountAboveMaximum,
+                            "bootstrap-v2 inbound frame count overflowed usize",
+                        )
+                    })?;
+                    // A nonterminal frame in slot 66 would force the terminal manifest outside the
+                    // inclusive 42..=66 connection-inbound range.
+                    if next >= BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES {
+                        return Err(bootstrap_v2_transport_rejection(
+                            BootstrapV2TransportRejectionCode::FrameCountAboveMaximum,
+                            format!(
+                                "bootstrap-v2 nonterminal frame at slot {next} leaves no valid terminal slot"
+                            ),
+                        ));
+                    }
+                    Ok(())
+                }
+                BootstrapV2IngressKind::EpochManifest => {
+                    let next = self.inbound_frame_count.checked_add(1).ok_or_else(|| {
+                        bootstrap_v2_transport_rejection(
+                            BootstrapV2TransportRejectionCode::FrameCountAboveMaximum,
+                            "bootstrap-v2 inbound frame count overflowed usize",
+                        )
+                    })?;
+                    if next < BOOTSTRAP_V2_MIN_CONNECTION_INBOUND_FRAMES {
+                        return Err(bootstrap_v2_transport_rejection(
+                            BootstrapV2TransportRejectionCode::FrameCountBelowMinimum,
+                            format!(
+                                "bootstrap-v2 terminal manifest arrived at slot {next}, below {BOOTSTRAP_V2_MIN_CONNECTION_INBOUND_FRAMES}"
+                            ),
+                        ));
+                    }
+                    if next > BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES {
+                        return Err(bootstrap_v2_transport_rejection(
+                            BootstrapV2TransportRejectionCode::FrameCountAboveMaximum,
+                            format!(
+                                "bootstrap-v2 terminal manifest arrived at slot {next}, above {BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES}"
+                            ),
+                        ));
+                    }
+                    Ok(())
+                }
+            },
+            BootstrapV2ConnectionState::Refused | BootstrapV2ConnectionState::Complete => {
+                Err(bootstrap_v2_transport_rejection(
+                    BootstrapV2TransportRejectionCode::SuccessorFrame,
+                    "bootstrap-v2 received a successor to its terminal frame",
+                ))
+            }
+        }
+    }
+
+    fn record_inbound_frame(
+        &mut self,
+        ingress_kind: BootstrapV2IngressKind,
+        frame_payload_bytes: usize,
+    ) -> Result<(), BootstrapV2TransportRejection> {
+        self.ensure_inbound_frame(ingress_kind, frame_payload_bytes)?;
+        self.budget.admit_payload(frame_payload_bytes)?;
+        self.inbound_frame_count += 1;
+        match ingress_kind {
+            BootstrapV2IngressKind::ChallengeAccepted => {
+                self.state = BootstrapV2ConnectionState::ReceivingEpoch;
+            }
+            BootstrapV2IngressKind::ChallengeRefused => {
+                self.state = BootstrapV2ConnectionState::Refused;
+            }
+            BootstrapV2IngressKind::EpochManifest => {
+                self.state = BootstrapV2ConnectionState::Complete;
+            }
+            BootstrapV2IngressKind::EpochFrame => {}
+        }
+        Ok(())
+    }
+}
+
+fn enforce_bootstrap_v2_challenge_limit(
+    payload_bytes: usize,
+) -> Result<(), BootstrapV2TransportRejection> {
+    if payload_bytes == 0 || payload_bytes > BOOTSTRAP_V2_CHALLENGE_PAYLOAD_LIMIT {
+        return Err(bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::InvalidChallengeFrame,
+            format!(
+                "bootstrap-v2 challenge length {payload_bytes} is outside 1..={BOOTSTRAP_V2_CHALLENGE_PAYLOAD_LIMIT}"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn enforce_bootstrap_v2_raw_frame_limit(
+    frame_bytes: usize,
+) -> Result<(), BootstrapV2TransportRejection> {
+    if frame_bytes == 0 || frame_bytes > BOOTSTRAP_V2_FRAME_PAYLOAD_LIMIT {
+        return Err(bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::RawFrameLimitExceeded,
+            format!(
+                "bootstrap-v2 raw frame length {frame_bytes} is outside 1..={BOOTSTRAP_V2_FRAME_PAYLOAD_LIMIT}"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn enforce_bootstrap_v2_metadata_limit(
+    metadata_bytes: usize,
+) -> Result<(), BootstrapV2TransportRejection> {
+    if metadata_bytes > BOOTSTRAP_V2_FRAME_METADATA_LIMIT {
+        return Err(bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::FrameMetadataLimitExceeded,
+            format!(
+                "bootstrap-v2 metadata length {metadata_bytes} exceeds {BOOTSTRAP_V2_FRAME_METADATA_LIMIT}"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn validate_bootstrap_v2_challenge(bytes: &[u8]) -> Result<(), BootstrapV2TransportRejection> {
+    enforce_bootstrap_v2_challenge_limit(bytes.len())?;
+    let canonical = crate::aimock_v3::canonicalize_v3_bytes(bytes).map_err(|_| {
+        bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::InvalidChallengeFrame,
+            "bootstrap-v2 challenge is not JSON",
+        )
+    })?;
+    if canonical != bytes {
+        return Err(bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::InvalidChallengeFrame,
+            "bootstrap-v2 challenge is not canonical JSON",
+        ));
+    }
+    let value: Value = serde_json::from_slice(bytes).map_err(|_| {
+        bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::InvalidChallengeFrame,
+            "bootstrap-v2 challenge JSON could not be decoded",
+        )
+    })?;
+    if value.get("schemaVersion").and_then(Value::as_str)
+        != Some("chaos.aimock-sidecar-bootstrap-challenge/v2")
+        || value.get("tag").and_then(Value::as_str) != Some("SidecarBootstrapChallenge")
+        || value.get("protocolVersion").and_then(Value::as_u64) != Some(2)
+    {
+        return Err(bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::InvalidChallengeFrame,
+            "bootstrap-v2 challenge discriminator fields do not select protocol version 2",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn bootstrap_v2_catalog() -> Result<&'static Value, BootstrapV2TransportRejection> {
+    static CATALOG: OnceLock<Option<Value>> = OnceLock::new();
+    CATALOG
+        .get_or_init(|| serde_json::from_str(BOOTSTRAP_V2_CATALOG_JSON).ok())
+        .as_ref()
+        .ok_or_else(|| {
+            bootstrap_v2_transport_rejection(
+                BootstrapV2TransportRejectionCode::CatalogUnavailable,
+                "embedded bootstrap-v2 transport catalog could not be decoded",
+            )
+        })
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn bootstrap_v2_route_limit(
+    frame_kind: &str,
+    schema_id: &str,
+    encoding: &str,
+) -> Result<(String, usize), BootstrapV2TransportRejection> {
+    let catalog = bootstrap_v2_catalog()?;
+    let routes = catalog
+        .pointer("/catalogRegistrations/dispatchRoutes")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            bootstrap_v2_transport_rejection(
+                BootstrapV2TransportRejectionCode::CatalogUnavailable,
+                "embedded bootstrap-v2 catalog omits dispatch routes",
+            )
+        })?;
+    let mut matches = routes.iter().filter(|route| {
+        route.get("frameKind").and_then(Value::as_str) == Some(frame_kind)
+            && route.get("schemaId").and_then(Value::as_str) == Some(schema_id)
+            && route.get("encoding").and_then(Value::as_str) == Some(encoding)
+    });
+    let route = matches.next().ok_or_else(|| {
+        bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::UnknownFrameDispatch,
+            format!("unknown bootstrap-v2 dispatch triple {frame_kind}|{schema_id}|{encoding}"),
+        )
+    })?;
+    if matches.next().is_some() {
+        return Err(bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::UnknownFrameDispatch,
+            format!("ambiguous bootstrap-v2 dispatch triple {frame_kind}|{schema_id}|{encoding}"),
+        ));
+    }
+    let registration_id = route
+        .get("registrationId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            bootstrap_v2_transport_rejection(
+                BootstrapV2TransportRejectionCode::CatalogUnavailable,
+                "bootstrap-v2 dispatch route omits registrationId",
+            )
+        })?;
+    let registration = catalog
+        .pointer("/catalogRegistrations/registrations")
+        .and_then(Value::as_array)
+        .and_then(|registrations| {
+            registrations.iter().find(|registration| {
+                registration.get("registrationId").and_then(Value::as_str) == Some(registration_id)
+            })
+        })
+        .ok_or_else(|| {
+            bootstrap_v2_transport_rejection(
+                BootstrapV2TransportRejectionCode::CatalogUnavailable,
+                format!("bootstrap-v2 registration {registration_id} is absent"),
+            )
+        })?;
+    let cap_id = registration
+        .get("directCapId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            bootstrap_v2_transport_rejection(
+                BootstrapV2TransportRejectionCode::CatalogUnavailable,
+                format!("bootstrap-v2 registration {registration_id} has no direct cap"),
+            )
+        })?;
+    let limit = catalog
+        .pointer("/capsCounts/rows")
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row.get("capId").and_then(Value::as_str) == Some(cap_id))
+        })
+        .and_then(|row| row.get("inclusiveLimitBytes"))
+        .and_then(Value::as_u64)
+        .and_then(|limit| usize::try_from(limit).ok())
+        .ok_or_else(|| {
+            bootstrap_v2_transport_rejection(
+                BootstrapV2TransportRejectionCode::CatalogUnavailable,
+                format!("bootstrap-v2 cap {cap_id} has no usize byte limit"),
+            )
+        })?;
+    Ok((registration_id.to_owned(), limit))
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn inspect_bootstrap_v2_frame(
+    frame_bytes: &[u8],
+) -> Result<BootstrapV2FrameDispatch, BootstrapV2TransportRejection> {
+    enforce_bootstrap_v2_raw_frame_limit(frame_bytes.len())?;
+    let canonical = crate::aimock_v3::canonicalize_v3_bytes(frame_bytes).map_err(|_| {
+        bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::InvalidFrameEnvelope,
+            "bootstrap-v2 frame envelope is not JSON",
+        )
+    })?;
+    if canonical != frame_bytes {
+        return Err(bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::InvalidFrameEnvelope,
+            "bootstrap-v2 frame envelope is not canonical JSON",
+        ));
+    }
+    let value: Value = serde_json::from_slice(frame_bytes).map_err(|_| {
+        bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::InvalidFrameEnvelope,
+            "bootstrap-v2 frame envelope could not be decoded",
+        )
+    })?;
+    let object = value.as_object().ok_or_else(|| {
+        bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::InvalidFrameEnvelope,
+            "bootstrap-v2 frame envelope is not an object",
+        )
+    })?;
+    const FRAME_FIELDS: [&str; 8] = [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256",
+    ];
+    if object.len() != FRAME_FIELDS.len()
+        || FRAME_FIELDS
+            .iter()
+            .any(|field| !object.contains_key(*field))
+    {
+        return Err(bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::InvalidFrameEnvelope,
+            "bootstrap-v2 frame envelope does not have its exact closed field set",
+        ));
+    }
+    if object.get("schemaVersion").and_then(Value::as_str) != Some("chaos.bootstrap-frame/v2")
+        || object.get("tag").and_then(Value::as_str) != Some("BootstrapFrame")
+    {
+        return Err(bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::InvalidFrameEnvelope,
+            "bootstrap-v2 frame envelope discriminators are invalid",
+        ));
+    }
+    let frame_kind = object
+        .get("frameKind")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            bootstrap_v2_transport_rejection(
+                BootstrapV2TransportRejectionCode::InvalidFrameEnvelope,
+                "bootstrap-v2 frameKind is not text",
+            )
+        })?;
+    let schema_id = object
+        .get("schemaId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            bootstrap_v2_transport_rejection(
+                BootstrapV2TransportRejectionCode::InvalidFrameEnvelope,
+                "bootstrap-v2 schemaId is not text",
+            )
+        })?;
+    let encoding = object
+        .get("encoding")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            bootstrap_v2_transport_rejection(
+                BootstrapV2TransportRejectionCode::InvalidFrameEnvelope,
+                "bootstrap-v2 encoding is not text",
+            )
+        })?;
+
+    let mut metadata = object.clone();
+    metadata.remove("payloadBase64");
+    enforce_bootstrap_v2_metadata_limit(crate::canonical_value(&Value::Object(metadata)).len())?;
+
+    let payload_base64 = object
+        .get("payloadBase64")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            bootstrap_v2_transport_rejection(
+                BootstrapV2TransportRejectionCode::InvalidFrameEnvelope,
+                "bootstrap-v2 payloadBase64 is not text",
+            )
+        })?;
+    let payload = BASE64.decode(payload_base64).map_err(|_| {
+        bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::InvalidFrameEnvelope,
+            "bootstrap-v2 payloadBase64 is invalid",
+        )
+    })?;
+    if BASE64.encode(&payload) != payload_base64 {
+        return Err(bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::InvalidFrameEnvelope,
+            "bootstrap-v2 payloadBase64 is not canonical",
+        ));
+    }
+    let decoded_length = object
+        .get("decodedLength")
+        .and_then(Value::as_u64)
+        .and_then(|length| usize::try_from(length).ok())
+        .ok_or_else(|| {
+            bootstrap_v2_transport_rejection(
+                BootstrapV2TransportRejectionCode::DecodedLengthMismatch,
+                "bootstrap-v2 decodedLength is not a usize",
+            )
+        })?;
+    if decoded_length != payload.len() {
+        return Err(bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::DecodedLengthMismatch,
+            format!(
+                "bootstrap-v2 decodedLength {decoded_length} does not equal payload length {}",
+                payload.len()
+            ),
+        ));
+    }
+    let payload_sha256 = object
+        .get("payloadSha256")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            bootstrap_v2_transport_rejection(
+                BootstrapV2TransportRejectionCode::PayloadDigestMismatch,
+                "bootstrap-v2 payloadSha256 is not text",
+            )
+        })?;
+    let observed_sha256 = hex::encode(Sha256::digest(&payload));
+    if payload_sha256 != observed_sha256 {
+        return Err(bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::PayloadDigestMismatch,
+            "bootstrap-v2 payloadSha256 does not match decoded payload bytes",
+        ));
+    }
+
+    let (registration_id, decoded_payload_limit) =
+        bootstrap_v2_route_limit(frame_kind, schema_id, encoding)?;
+    if payload.len() > decoded_payload_limit {
+        return Err(bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::FramePayloadLimitExceeded,
+            format!(
+                "bootstrap-v2 registration {registration_id} payload length {} exceeds {decoded_payload_limit}",
+                payload.len()
+            ),
+        ));
+    }
+    let ingress_kind = match frame_kind {
+        "ChallengeAccepted" => BootstrapV2IngressKind::ChallengeAccepted,
+        "ChallengeRefused" => BootstrapV2IngressKind::ChallengeRefused,
+        "BootstrapEpochManifest" => BootstrapV2IngressKind::EpochManifest,
+        _ => BootstrapV2IngressKind::EpochFrame,
+    };
+    Ok(BootstrapV2FrameDispatch {
+        ingress_kind,
+        registration_id,
+        decoded_payload_limit,
+    })
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn frame_limit(class: V3CapClass) -> Result<usize, TransportError> {
+    match class {
+        V3CapClass::AggregateConnection | V3CapClass::BootstrapEpoch => {
+            Err(TransportError::InvalidFrameLength)
+        }
+        _ => Ok(class.inclusive_limit()),
+    }
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn v1_connection_buffer_after(
+    buffered_payload: usize,
+    payload_bytes: usize,
+) -> Result<usize, TransportError> {
+    let aggregate = buffered_payload
+        .checked_add(payload_bytes)
+        .ok_or(TransportError::AggregateBufferLimit)?;
+    if aggregate > CONNECTION_BUFFER_LIMIT
+        || aggregate > crate::aimock_v3::MAX_AGGREGATE_CONNECTION_BYTES
+    {
+        return Err(TransportError::AggregateBufferLimit);
+    }
+    Ok(aggregate)
+}
+
 #[cfg(not(target_os = "linux"))]
 mod platform {
     use super::TransportError;
@@ -285,12 +949,15 @@ mod platform {
 
     use super::{
         AUTHORITY_DIRECTORY_BIRTH_MODE, AUTHORITY_DIRECTORY_STEADY_MODE, AUTHORITY_SOCKET_MODE,
-        BUN_AUTHORITY_DIRECTORY, BUN_GID, BUN_UID, CONNECTION_BUFFER_LIMIT, FRAME_PREFIX_BYTES,
-        PeerCredentials, READ_PROGRESS_DEADLINE_SECONDS, RUNNER_AUTHORITY_SOCKET, SIDECAR_GID,
-        SIDECAR_UID, SIDECAR_UMASK, StaleSocketName, TransportError, V3CapClass,
-        VerifiedStaleSocketCleanup, VerifiedTransportSession, WireError,
+        BUN_AUTHORITY_DIRECTORY, BUN_GID, BUN_UID, BootstrapV2ConnectionAccounting,
+        BootstrapV2FrameDispatch, BootstrapV2TransportRejection, BootstrapV2TransportRejectionCode,
+        CONNECTION_BUFFER_LIMIT, FRAME_PREFIX_BYTES, PeerCredentials,
+        READ_PROGRESS_DEADLINE_SECONDS, RUNNER_AUTHORITY_SOCKET, SIDECAR_GID, SIDECAR_UID,
+        SIDECAR_UMASK, StaleSocketName, TransportError, V3CapClass, VerifiedStaleSocketCleanup,
+        VerifiedTransportSession, WireError, bootstrap_v2_transport_rejection, frame_limit,
+        inspect_bootstrap_v2_frame, v1_connection_buffer_after, validate_bootstrap_v2_challenge,
     };
-    use crate::aimock_v3::{MAX_AGGREGATE_CONNECTION_BYTES, canonicalize_v3_bytes};
+    use crate::aimock_v3::canonicalize_v3_bytes;
 
     const ANCILLARY_BUFFER_BYTES: usize = 512;
 
@@ -327,6 +994,85 @@ mod platform {
         read_deadline: ProgressDeadline,
         closed: bool,
         buffered_payload: usize,
+    }
+
+    /// Dedicated v2 framing owns its 24 MiB wire budget and terminal frame count, while the wrapped
+    /// transport continues to apply the unchanged v1 behavior for all generic callers.
+    #[allow(dead_code)]
+    struct BootstrapV2FrameChannel {
+        transport: UnixFrameTransport,
+        accounting: BootstrapV2ConnectionAccounting,
+    }
+
+    #[allow(dead_code)]
+    impl BootstrapV2FrameChannel {
+        fn new(transport: UnixFrameTransport) -> Self {
+            Self {
+                transport,
+                accounting: BootstrapV2ConnectionAccounting::new(),
+            }
+        }
+
+        fn peer_credentials(&self) -> PeerCredentials {
+            self.transport.peer_credentials()
+        }
+
+        fn send_challenge(
+            &mut self,
+            canonical_challenge: &[u8],
+        ) -> Result<(), BootstrapV2TransportRejection> {
+            let result = (|| {
+                validate_bootstrap_v2_challenge(canonical_challenge)?;
+                self.accounting
+                    .ensure_challenge(canonical_challenge.len())?;
+                self.transport
+                    .send_frame_inner(V3CapClass::BootstrapChallengeV2, canonical_challenge)
+                    .map_err(|error| {
+                        bootstrap_v2_transport_rejection(
+                            BootstrapV2TransportRejectionCode::TransportFailure,
+                            error.to_string(),
+                        )
+                    })?;
+                self.accounting.record_challenge(canonical_challenge.len())
+            })();
+            if result.is_err() {
+                self.transport.poison();
+            }
+            result
+        }
+
+        fn receive_frame(
+            &mut self,
+        ) -> Result<(Vec<u8>, BootstrapV2FrameDispatch), BootstrapV2TransportRejection> {
+            let result = (|| {
+                self.accounting.ensure_receive_allowed()?;
+                let frame = self
+                    .transport
+                    .receive_bootstrap_v2_frame(self.accounting.budget.remaining_wire_bytes())?;
+                let dispatch = inspect_bootstrap_v2_frame(&frame)?;
+                self.accounting
+                    .ensure_inbound_frame(dispatch.ingress_kind, frame.len())?;
+                self.accounting.budget.admit_payload(frame.len())?;
+                self.accounting.inbound_frame_count += 1;
+                match dispatch.ingress_kind {
+                    BootstrapV2IngressKind::ChallengeAccepted => {
+                        self.accounting.state = BootstrapV2ConnectionState::ReceivingEpoch;
+                    }
+                    BootstrapV2IngressKind::ChallengeRefused => {
+                        self.accounting.state = BootstrapV2ConnectionState::Refused;
+                    }
+                    BootstrapV2IngressKind::EpochManifest => {
+                        self.accounting.state = BootstrapV2ConnectionState::Complete;
+                    }
+                    BootstrapV2IngressKind::EpochFrame => {}
+                }
+                Ok((frame, dispatch))
+            })();
+            if result.is_err() {
+                self.transport.poison();
+            }
+            result
+        }
     }
 
     impl UnixFrameTransport {
@@ -405,13 +1151,7 @@ mod platform {
             if declared > frame_limit(class)? {
                 return Err(TransportError::InvalidFrameLength);
             }
-            let aggregate = self
-                .buffered_payload
-                .checked_add(declared)
-                .ok_or(TransportError::AggregateBufferLimit)?;
-            if aggregate > CONNECTION_BUFFER_LIMIT || aggregate > MAX_AGGREGATE_CONNECTION_BYTES {
-                return Err(TransportError::AggregateBufferLimit);
-            }
+            let aggregate = v1_connection_buffer_after(self.buffered_payload, declared)?;
 
             let mut payload = Vec::new();
             payload
@@ -426,6 +1166,68 @@ mod platform {
             let canonical = validate_canonical_json(&payload);
             self.buffered_payload -= declared;
             canonical?;
+            Ok(payload)
+        }
+
+        fn receive_bootstrap_v2_frame(
+            &mut self,
+            remaining_wire_bytes: usize,
+        ) -> Result<Vec<u8>, BootstrapV2TransportRejection> {
+            if self.closed {
+                return Err(bootstrap_v2_transport_rejection(
+                    BootstrapV2TransportRejectionCode::TransportFailure,
+                    TransportError::ConnectionClosed.to_string(),
+                ));
+            }
+            let mut prefix = [0_u8; FRAME_PREFIX_BYTES];
+            self.receive_exact(&mut prefix).map_err(|error| {
+                bootstrap_v2_transport_rejection(
+                    BootstrapV2TransportRejectionCode::TransportFailure,
+                    error.to_string(),
+                )
+            })?;
+            let declared = u64::from_be_bytes(prefix);
+            let declared = usize::try_from(declared).map_err(|_| {
+                bootstrap_v2_transport_rejection(
+                    BootstrapV2TransportRejectionCode::RawFrameLimitExceeded,
+                    "bootstrap-v2 declared frame length does not fit usize",
+                )
+            })?;
+            if declared == 0 {
+                return Err(bootstrap_v2_transport_rejection(
+                    BootstrapV2TransportRejectionCode::InvalidFrameEnvelope,
+                    "bootstrap-v2 declared a zero-length frame",
+                ));
+            }
+            super::enforce_bootstrap_v2_raw_frame_limit(declared)?;
+            let wire_bytes = declared.checked_add(FRAME_PREFIX_BYTES).ok_or_else(|| {
+                bootstrap_v2_transport_rejection(
+                    BootstrapV2TransportRejectionCode::AggregateConnectionLimitExceeded,
+                    "bootstrap-v2 declared wire length overflowed usize",
+                )
+            })?;
+            if wire_bytes > remaining_wire_bytes {
+                return Err(bootstrap_v2_transport_rejection(
+                    BootstrapV2TransportRejectionCode::AggregateConnectionLimitExceeded,
+                    format!(
+                        "bootstrap-v2 frame wire length {wire_bytes} exceeds remaining connection budget {remaining_wire_bytes}"
+                    ),
+                ));
+            }
+            let mut payload = Vec::new();
+            payload.try_reserve_exact(declared).map_err(|_| {
+                bootstrap_v2_transport_rejection(
+                    BootstrapV2TransportRejectionCode::AggregateConnectionLimitExceeded,
+                    "bootstrap-v2 frame allocation failed inside its admitted connection budget",
+                )
+            })?;
+            payload.resize(declared, 0);
+            self.receive_exact(&mut payload).map_err(|error| {
+                bootstrap_v2_transport_rejection(
+                    BootstrapV2TransportRejectionCode::TransportFailure,
+                    error.to_string(),
+                )
+            })?;
             Ok(payload)
         }
 
@@ -456,14 +1258,7 @@ mod platform {
             if canonical_json.is_empty() || canonical_json.len() > frame_limit(class)? {
                 return Err(TransportError::InvalidFrameLength);
             }
-            if self
-                .buffered_payload
-                .checked_add(canonical_json.len())
-                .ok_or(TransportError::AggregateBufferLimit)?
-                > CONNECTION_BUFFER_LIMIT
-            {
-                return Err(TransportError::AggregateBufferLimit);
-            }
+            v1_connection_buffer_after(self.buffered_payload, canonical_json.len())?;
             validate_canonical_json(canonical_json)?;
             let length = u64::try_from(canonical_json.len())
                 .map_err(|_| TransportError::InvalidFrameLength)?;
@@ -1123,15 +1918,6 @@ mod platform {
             b'0'..=b'9' => Ok(value - b'0'),
             b'a'..=b'f' => Ok(value - b'a' + 10),
             _ => Err(TransportError::AuthenticationState),
-        }
-    }
-
-    fn frame_limit(class: V3CapClass) -> Result<usize, TransportError> {
-        match class {
-            V3CapClass::AggregateConnection | V3CapClass::BootstrapEpoch => {
-                Err(TransportError::InvalidFrameLength)
-            }
-            _ => Ok(class.inclusive_limit()),
         }
     }
 
@@ -3363,6 +4149,290 @@ mod platform {
             assert_eq!(metadata.uid(), effective_uid());
             assert_eq!(metadata.gid(), effective_gid());
             path
+        }
+    }
+}
+
+#[cfg(test)]
+mod bootstrap_v2_transport_tests {
+    use std::collections::BTreeSet;
+
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn canonical_payload(length: usize) -> Vec<u8> {
+        assert!(length >= 8);
+        let mut payload = Vec::with_capacity(length);
+        payload.extend_from_slice(b"{\"p\":\"");
+        payload.resize(length - 2, b'a');
+        payload.extend_from_slice(b"\"}");
+        assert_eq!(payload.len(), length);
+        payload
+    }
+
+    fn boundary_frame(route: &Value, payload_length: usize) -> Vec<u8> {
+        let payload = canonical_payload(payload_length);
+        let frame = json!({
+            "schemaVersion": "chaos.bootstrap-frame/v2",
+            "tag": "BootstrapFrame",
+            "frameKind": route["frameKind"],
+            "schemaId": route["schemaId"],
+            "encoding": route["encoding"],
+            "payloadBase64": BASE64.encode(&payload),
+            "decodedLength": payload.len(),
+            "payloadSha256": hex::encode(Sha256::digest(&payload)),
+        });
+        crate::canonical_value(&frame).into_bytes()
+    }
+
+    fn dispatch_routes() -> &'static Vec<Value> {
+        bootstrap_v2_catalog()
+            .expect("embedded bootstrap-v2 catalog")
+            .pointer("/catalogRegistrations/dispatchRoutes")
+            .and_then(Value::as_array)
+            .expect("bootstrap-v2 dispatch routes")
+    }
+
+    fn complete_connection_at_count(target: usize) -> BootstrapV2ConnectionAccounting {
+        let mut connection = BootstrapV2ConnectionAccounting::new();
+        connection.record_challenge(1).expect("record challenge");
+        connection
+            .record_inbound_frame(BootstrapV2IngressKind::ChallengeAccepted, 1)
+            .expect("record acceptance");
+        for _ in 0..target - 2 {
+            connection
+                .record_inbound_frame(BootstrapV2IngressKind::EpochFrame, 1)
+                .expect("record nonterminal epoch frame");
+        }
+        connection
+            .record_inbound_frame(BootstrapV2IngressKind::EpochManifest, 1)
+            .expect("record terminal epoch manifest");
+        connection
+    }
+
+    #[test]
+    fn every_v2_dispatch_class_accepts_its_cap_and_rejects_cap_plus_one() {
+        let routes = dispatch_routes();
+        assert_eq!(routes.len(), 41, "closed BootstrapFrameV2 route count");
+        let mut registrations = BTreeSet::new();
+        let mut yaml_routes = 0;
+        for route in routes {
+            let frame_kind = route["frameKind"].as_str().expect("frame kind");
+            let schema_id = route["schemaId"].as_str().expect("schema ID");
+            let encoding = route["encoding"].as_str().expect("encoding");
+            let expected_registration = route["registrationId"].as_str().expect("registration ID");
+            let (registration, limit) =
+                bootstrap_v2_route_limit(frame_kind, schema_id, encoding).expect("route cap");
+            assert_eq!(registration, expected_registration);
+            assert!(registrations.insert(registration.clone()));
+            if matches!(encoding, "CanonicalYaml" | "ExactSourceYaml") {
+                yaml_routes += 1;
+            }
+
+            let at_cap = boundary_frame(route, limit);
+            assert!(
+                at_cap.len() <= BOOTSTRAP_V2_FRAME_PAYLOAD_LIMIT,
+                "{registration}: cap wrapper must fit the v2 raw-frame cap"
+            );
+            let dispatch = inspect_bootstrap_v2_frame(&at_cap)
+                .unwrap_or_else(|error| panic!("{registration}: cap rejected: {error:?}"));
+            assert_eq!(dispatch.registration_id, registration);
+            assert_eq!(dispatch.decoded_payload_limit, limit);
+
+            let over_cap = boundary_frame(route, limit + 1);
+            assert_eq!(
+                inspect_bootstrap_v2_frame(&over_cap)
+                    .expect_err("cap plus one must reject")
+                    .code,
+                BootstrapV2TransportRejectionCode::FramePayloadLimitExceeded,
+                "{registration}: wrong cap-plus-one rejection"
+            );
+        }
+        assert_eq!(registrations.len(), 41);
+        assert_eq!(
+            yaml_routes, 3,
+            "all deferred YAML manifest routes are carried"
+        );
+    }
+
+    #[test]
+    fn v2_raw_frame_metadata_and_challenge_boundaries_are_inclusive() {
+        assert!(enforce_bootstrap_v2_raw_frame_limit(BOOTSTRAP_V2_FRAME_PAYLOAD_LIMIT).is_ok());
+        assert_eq!(
+            enforce_bootstrap_v2_raw_frame_limit(BOOTSTRAP_V2_FRAME_PAYLOAD_LIMIT + 1)
+                .expect_err("raw frame cap plus one")
+                .code,
+            BootstrapV2TransportRejectionCode::RawFrameLimitExceeded,
+        );
+        assert!(enforce_bootstrap_v2_metadata_limit(BOOTSTRAP_V2_FRAME_METADATA_LIMIT).is_ok());
+        assert_eq!(
+            enforce_bootstrap_v2_metadata_limit(BOOTSTRAP_V2_FRAME_METADATA_LIMIT + 1)
+                .expect_err("metadata cap plus one")
+                .code,
+            BootstrapV2TransportRejectionCode::FrameMetadataLimitExceeded,
+        );
+        assert!(enforce_bootstrap_v2_challenge_limit(BOOTSTRAP_V2_CHALLENGE_PAYLOAD_LIMIT).is_ok());
+        assert_eq!(
+            enforce_bootstrap_v2_challenge_limit(BOOTSTRAP_V2_CHALLENGE_PAYLOAD_LIMIT + 1)
+                .expect_err("challenge cap plus one")
+                .code,
+            BootstrapV2TransportRejectionCode::InvalidChallengeFrame,
+        );
+    }
+
+    #[test]
+    fn v2_aggregate_wire_budget_accepts_exactly_24_mib_and_rejects_the_next_frame() {
+        let mut budget = BootstrapV2ConnectionBudget::new();
+        for _ in 0..11 {
+            enforce_bootstrap_v2_raw_frame_limit(BOOTSTRAP_V2_FRAME_PAYLOAD_LIMIT)
+                .expect("individual max frame");
+            budget
+                .admit_payload(BOOTSTRAP_V2_FRAME_PAYLOAD_LIMIT)
+                .expect("individual frame inside aggregate");
+        }
+        let final_wire_bytes = BOOTSTRAP_V2_AGGREGATE_CONNECTION_LIMIT - budget.wire_bytes;
+        let final_payload_bytes = final_wire_bytes - FRAME_PREFIX_BYTES;
+        enforce_bootstrap_v2_raw_frame_limit(final_payload_bytes).expect("final individual frame");
+        budget
+            .admit_payload(final_payload_bytes)
+            .expect("exact aggregate boundary");
+        assert_eq!(budget.wire_bytes, BOOTSTRAP_V2_AGGREGATE_CONNECTION_LIMIT);
+
+        let mut over_budget = BootstrapV2ConnectionBudget::new();
+        for _ in 0..11 {
+            over_budget
+                .admit_payload(BOOTSTRAP_V2_FRAME_PAYLOAD_LIMIT)
+                .expect("individual max frame");
+        }
+        assert_eq!(
+            over_budget
+                .admit_payload(final_payload_bytes + 1)
+                .expect_err("aggregate cap plus one byte")
+                .code,
+            BootstrapV2TransportRejectionCode::AggregateConnectionLimitExceeded,
+        );
+        assert_eq!(
+            over_budget.wire_bytes + FRAME_PREFIX_BYTES + final_payload_bytes + 1,
+            BOOTSTRAP_V2_AGGREGATE_CONNECTION_LIMIT + 1,
+        );
+    }
+
+    #[test]
+    fn v2_connection_frame_count_accepts_42_and_66_and_rejects_outside() {
+        for target in [
+            BOOTSTRAP_V2_MIN_CONNECTION_INBOUND_FRAMES,
+            BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES,
+        ] {
+            let connection = complete_connection_at_count(target);
+            assert_eq!(connection.inbound_frame_count, target);
+            assert_eq!(connection.state, BootstrapV2ConnectionState::Complete);
+        }
+
+        let mut below = BootstrapV2ConnectionAccounting::new();
+        below.record_challenge(1).expect("challenge");
+        below
+            .record_inbound_frame(BootstrapV2IngressKind::ChallengeAccepted, 1)
+            .expect("acceptance");
+        for _ in 0..BOOTSTRAP_V2_MIN_CONNECTION_INBOUND_FRAMES - 2 - 1 {
+            below
+                .record_inbound_frame(BootstrapV2IngressKind::EpochFrame, 1)
+                .expect("short epoch frame");
+        }
+        assert_eq!(
+            below
+                .record_inbound_frame(BootstrapV2IngressKind::EpochManifest, 1)
+                .expect_err("41 inbound frames must reject")
+                .code,
+            BootstrapV2TransportRejectionCode::FrameCountBelowMinimum,
+        );
+
+        let mut above = BootstrapV2ConnectionAccounting::new();
+        above.record_challenge(1).expect("challenge");
+        above
+            .record_inbound_frame(BootstrapV2IngressKind::ChallengeAccepted, 1)
+            .expect("acceptance");
+        for _ in 0..BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES - 2 {
+            above
+                .record_inbound_frame(BootstrapV2IngressKind::EpochFrame, 1)
+                .expect("maximum prior frame");
+        }
+        assert_eq!(above.inbound_frame_count, 65);
+        assert_eq!(
+            above
+                .record_inbound_frame(BootstrapV2IngressKind::EpochFrame, 1)
+                .expect_err("a nonterminal slot 66 forces a 67th terminal frame")
+                .code,
+            BootstrapV2TransportRejectionCode::FrameCountAboveMaximum,
+        );
+    }
+
+    #[test]
+    fn v1_rejects_bootstrap_epoch_and_retains_its_16_mib_connection_budget() {
+        assert_eq!(CONNECTION_BUFFER_LIMIT, 16 * 1024 * 1024);
+        assert_eq!(
+            crate::aimock_v3::MAX_AGGREGATE_CONNECTION_BYTES,
+            16 * 1024 * 1024
+        );
+        assert_eq!(
+            frame_limit(V3CapClass::BootstrapEpoch),
+            Err(TransportError::InvalidFrameLength)
+        );
+        assert_eq!(
+            frame_limit(V3CapClass::AggregateConnection),
+            Err(TransportError::InvalidFrameLength)
+        );
+        assert_eq!(
+            v1_connection_buffer_after(0, CONNECTION_BUFFER_LIMIT),
+            Ok(CONNECTION_BUFFER_LIMIT)
+        );
+        assert_eq!(
+            v1_connection_buffer_after(0, CONNECTION_BUFFER_LIMIT + 1),
+            Err(TransportError::AggregateBufferLimit)
+        );
+    }
+
+    #[test]
+    fn every_v2_transport_rejection_code_has_a_production_emitter() {
+        use BootstrapV2TransportRejectionCode as Code;
+        const ALL_CODES: [Code; 16] = [
+            Code::TransportFailure,
+            Code::CatalogUnavailable,
+            Code::InvalidChallengeFrame,
+            Code::RawFrameLimitExceeded,
+            Code::AggregateConnectionLimitExceeded,
+            Code::InvalidFrameEnvelope,
+            Code::FrameMetadataLimitExceeded,
+            Code::UnknownFrameDispatch,
+            Code::DecodedLengthMismatch,
+            Code::PayloadDigestMismatch,
+            Code::FramePayloadLimitExceeded,
+            Code::UnexpectedHandshakeFrame,
+            Code::UnexpectedEpochFrame,
+            Code::FrameCountBelowMinimum,
+            Code::FrameCountAboveMaximum,
+            Code::SuccessorFrame,
+        ];
+        let production_source = include_str!("aimock_v3_transport.rs");
+        let declaration = production_source
+            .split_once("enum BootstrapV2TransportRejectionCode {")
+            .and_then(|(_, remainder)| remainder.split_once("}\n\n#[allow(dead_code)]"))
+            .expect("v2 rejection declaration boundary")
+            .0;
+        let declared = declaration
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches(','))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(declared.len(), ALL_CODES.len());
+        for code in ALL_CODES {
+            let name = format!("{code:?}");
+            assert!(declared.contains(name.as_str()), "audit omits {code:?}");
+            assert!(
+                production_source.contains(&format!("BootstrapV2TransportRejectionCode::{code:?}")),
+                "declared v2 transport rejection {code:?} has no production emitter",
+            );
         }
     }
 }
