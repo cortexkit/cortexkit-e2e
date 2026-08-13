@@ -102,8 +102,8 @@
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json",
-      "rawFileSha256": "05e2a247ab9c3b8f8f46cf3ef2d470f0a7f0dfabd139e12d37ac3f27b6551fac",
-      "rfc8785SemanticSha256": "a8bebbe68c3649125e0e3eb1b53033c5af4fdde7644d1d7d392a2120e8ea2b71",
+      "rawFileSha256": "9eb8ccb5fa95c8ad547e0a32b062a93b35f9d7dd1317d68469669dea41b9b689",
+      "rfc8785SemanticSha256": "023aef2a2b02ed074cb6b7f6e80ee83eb0a50d4a0facd358dd77a428e1836e8a",
       "rowCount": 78,
       "rowCountBasis": "generated closed schema definition rows",
       "status": "final"

@@ -138,6 +138,13 @@ const RECOGNIZED_SCHEMA_KEYS = new Set([
   "uniqueItems",
 ]);
 
+const SOCKET_NODE_DEFINITION_PATHS = new Set([
+  "chaos.aimock-sidecar-bootstrap-challenge/v2.definitions.SocketNodeDescriptorObservationV2",
+  "chaos.sidecar-local-observation/v2.definitions.SocketNodeDescriptorObservationV2",
+]);
+const SOCKET_NODE_DESCRIPTION =
+  "An O_PATH descriptor cannot read the object, which is correct here because this observation only ever calls fstat on the descriptor.";
+
 const EXPECTED_COUNTS = {
   registrations: 101,
   generatedSchemas: 78,
@@ -274,7 +281,9 @@ export function validateClosedDraft07Schema(schemaValue: JsonValue, schemaId: st
     assert(node.patternProperties === undefined, `${path} uses forbidden patternProperties catch-all behavior`);
     for (const key of keys) {
       assert(DRAFT_07_KEYS.has(key), `${path} uses unsupported or post-Draft-07 keyword ${key}`);
-      assert(RECOGNIZED_SCHEMA_KEYS.has(key), `${path} uses unsupported schema keyword ${key}`);
+      const approvedSocketNodeDescription =
+        key === "description" && SOCKET_NODE_DEFINITION_PATHS.has(path) && node.description === SOCKET_NODE_DESCRIPTION;
+      assert(RECOGNIZED_SCHEMA_KEYS.has(key) || approvedSocketNodeDescription, `${path} uses unsupported schema keyword ${key}`);
     }
     assert(node.$comment === undefined && node.format === undefined && node.contentEncoding === undefined && node.contentMediaType === undefined, `${path} claims non-schema authority`);
 

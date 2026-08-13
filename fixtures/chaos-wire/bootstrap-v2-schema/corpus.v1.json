@@ -42,7 +42,7 @@
     {
       "schemaId": "chaos.aimock-sidecar-bootstrap-challenge/v2",
       "schemaPath": "src/chaos/schema/aimock-bootstrap-v2/aimock-sidecar-bootstrap-challenge.v2.schema.json",
-      "schemaSha256": "561c9d794f07b4f74f85e575a4bb99ea8dcda93bfd9508bfd8be5de024d71767",
+      "schemaSha256": "2b22b9256483e4040140cbf14916cd63d875c1f992d0758a65656ba20bc896ae",
       "samplePath": "fixtures/chaos-wire/bootstrap-v2-schema/aimock-sidecar-bootstrap-challenge.v2.valid.json",
       "sampleSha256": "f130c4ee938ab046168e90494b10a19a652e176e2aed9dad778c0755764610a3"
     },
@@ -532,7 +532,7 @@
     {
       "schemaId": "chaos.sidecar-local-observation/v2",
       "schemaPath": "src/chaos/schema/aimock-bootstrap-v2/sidecar-local-observation.v2.schema.json",
-      "schemaSha256": "80f9a0fc51df981d83277b6764bad8e5780cffc8aea3ff28d5b9ad22feec6903",
+      "schemaSha256": "499c53b96f48b7cf3b15ea6c7cab5bc4598f2b302b3fdb77f7a5e91729429522",
       "samplePath": "fixtures/chaos-wire/bootstrap-v2-schema/sidecar-local-observation.v2.valid.json",
       "sampleSha256": "ee99de25cfa7e0d2c35575f818423a75041667d92b038816dd05b13ca4cd9a1a"
     },

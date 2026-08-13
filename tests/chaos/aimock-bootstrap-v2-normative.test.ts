@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import Ajv, { type AnySchema } from "ajv";
 
 import {
-  canonicalJson as canonicalJsonForAuthorityTripwire,
+  canonicalJson as canonicalJsonForCopyTripwire,
   synthesizeDraft07Instance,
 } from "../../scripts/aimock-bootstrap-v2-schema-catalog.js";
 
@@ -729,11 +729,12 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
 });
 
 
-// --- admission-authority ledgerFile pin: drift tripwire and enforcement vectors ---
+// --- hand-maintained schema-copy pins: drift tripwires and enforcement vectors ---
 //
-// The schema-definitions appendix is hand-authored: every row inlines its own byte copy of each
-// admission-authority wire type it uses, so one logical type exists as dozens of independently
-// maintained objects. The design (docs/chaos-aimock-bootstrap-v2-regate.md) pins
+// The schema-definitions appendix is hand-authored: every row inlines its own byte copy of the
+// definitions it uses, so one logical type can exist as independently maintained objects. The
+// admission-authority wire types have dozens of copies, while SocketNodeDescriptorObservationV2
+// has one copy in each of the two sidecar observation rows. The design (docs/chaos-aimock-bootstrap-v2-regate.md) pins
 // ledgerFile:"admission-authority.v2.jsonl" on AdmissionAuthorityHeadV2,
 // AdmissionAuthorityReceiptV2, and PreMarkerAuthorityPointerV2. AdmissionAuthorityPositionV2 is
 // excepted because its full value is joined to the frozen active-marker v1 positions. This
@@ -757,6 +758,10 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
 // canonical-genesis head (AdmissionAuthorityGenesisHeadV2) that shares the Head property keys
 // but const-pins every value (term 0, sequence 0, endOffset 0, zero digest). Neither exception
 // resolves a file, so the tripwire forbids ledgerFile on Position and every genesis variant.
+//
+// The same structural tripwire also pins both SocketNodeDescriptorObservationV2 copies to the
+// role-specific O_PATH flags and description. Keeping this in the existing population walk avoids
+// creating a second mechanism for the same hand-maintained-copy drift.
 
 const AUTHORITY_LEDGER_FILE = "admission-authority.v2.jsonl";
 const AUTHORITY_SOURCE_ID = "chaos-admission-authority";
@@ -896,6 +901,82 @@ function rowReferencesDefinition(definitions: JsonObject, schemaId: string, defi
   return row !== undefined && scan(row.draft07Schema);
 }
 
+const SOCKET_NODE_DEFINITION = "SocketNodeDescriptorObservationV2";
+const SOCKET_NODE_SCHEMA_IDS = [
+  "chaos.aimock-sidecar-bootstrap-challenge/v2",
+  "chaos.sidecar-local-observation/v2",
+] as const;
+const SOCKET_NODE_DESCRIPTION =
+  "An O_PATH descriptor cannot read the object, which is correct here because this observation only ever calls fstat on the descriptor.";
+
+interface SocketNodeCopySite {
+  readonly schemaId: string;
+  readonly label: string;
+  readonly core: JsonObject;
+}
+
+function extractSocketNodeCopies(definitions: JsonObject): readonly SocketNodeCopySite[] {
+  const sites: SocketNodeCopySite[] = [];
+  for (const row of rows(definitions, "rows")) {
+    const schemaId = String(row.schemaId);
+    const root = row.draft07Schema;
+    if (root === null || typeof root !== "object" || Array.isArray(root)) continue;
+    const schemaDefinitions = (root as JsonObject).definitions;
+    if (schemaDefinitions === null || typeof schemaDefinitions !== "object" || Array.isArray(schemaDefinitions)) continue;
+    const core = (schemaDefinitions as JsonObject)[SOCKET_NODE_DEFINITION];
+    if (core === null || typeof core !== "object" || Array.isArray(core)) continue;
+    sites.push({
+      schemaId,
+      label: `${SOCKET_NODE_DEFINITION} copy at ${schemaId}#/definitions/${SOCKET_NODE_DEFINITION}`,
+      core: core as JsonObject,
+    });
+  }
+  return sites;
+}
+
+function assertSocketNodeCopyConsistency(definitions: JsonObject): void {
+  const sites = extractSocketNodeCopies(definitions);
+  const actualSchemaIds = sites.map((site) => site.schemaId).sort();
+  const expectedSchemaIds = [...SOCKET_NODE_SCHEMA_IDS].sort();
+  if (JSON.stringify(actualSchemaIds) !== JSON.stringify(expectedSchemaIds)) {
+    throw new Error(
+      `${SOCKET_NODE_DEFINITION} drift tripwire expected exactly ${expectedSchemaIds.join(", ")}; found ${actualSchemaIds.join(", ") || "none"}`,
+    );
+  }
+
+  const classes = new Map<string, string[]>();
+  for (const site of sites) {
+    const key = canonicalJsonForCopyTripwire(site.core as never);
+    classes.set(key, [...(classes.get(key) ?? []), site.label]);
+  }
+  if (classes.size !== 1) {
+    const report = [...classes.values()].map((members) => `[${members.join("; ")}]`).join(" vs ");
+    throw new Error(`${SOCKET_NODE_DEFINITION} drift tripwire: copies are not byte-identical after canonicalization: ${report}`);
+  }
+
+  const expectedOpenFlags = {
+    type: "array",
+    items: { type: "string", enum: ["O_PATH", "O_NOFOLLOW", "O_CLOEXEC"] },
+    minItems: 0,
+    maxItems: 3,
+    uniqueItems: true,
+  };
+  for (const site of sites) {
+    const properties = site.core.properties;
+    const openFlags = properties !== null && typeof properties === "object" && !Array.isArray(properties)
+      ? (properties as JsonObject).openFlags
+      : undefined;
+    if (
+      site.core.description !== SOCKET_NODE_DESCRIPTION ||
+      canonicalJsonForCopyTripwire(openFlags as never) !== canonicalJsonForCopyTripwire(expectedOpenFlags as never)
+    ) {
+      throw new Error(
+        `${SOCKET_NODE_DEFINITION} drift tripwire: ${site.label} must carry the O_PATH-only descriptor semantics and exact openFlags schema`,
+      );
+    }
+  }
+}
+
 function assertAuthorityCopyConsistency(definitions: JsonObject): void {
   const sites = extractAuthorityCopies(definitions);
   for (const type of Object.keys(AUTHORITY_TYPE_SIGNATURES) as AuthorityWireType[]) {
@@ -951,7 +1032,7 @@ function assertAuthorityCopyConsistency(definitions: JsonObject): void {
       }
       const classes = new Map<string, string[]>();
       for (const site of variantSites) {
-        const key = canonicalJsonForAuthorityTripwire(site.core as never);
+        const key = canonicalJsonForCopyTripwire(site.core as never);
         classes.set(key, [...(classes.get(key) ?? []), site.label]);
       }
       if (classes.size !== 1) {
@@ -977,7 +1058,7 @@ function assertAuthorityCopyConsistency(definitions: JsonObject): void {
       const expectedNode = { type: "string", const: AUTHORITY_LEDGER_FILE };
       if (
         ledgerFile === undefined ||
-        canonicalJsonForAuthorityTripwire(ledgerFile as never) !== canonicalJsonForAuthorityTripwire(expectedNode as never) ||
+        canonicalJsonForCopyTripwire(ledgerFile as never) !== canonicalJsonForCopyTripwire(expectedNode as never) ||
         propertyNames[propertyNames.indexOf("sourceId") + 1] !== "ledgerFile" ||
         required[required.indexOf("sourceId") + 1] !== "ledgerFile"
       ) {
@@ -989,13 +1070,15 @@ function assertAuthorityCopyConsistency(definitions: JsonObject): void {
   }
 }
 
-describe("admission-authority ledgerFile pin across the hand-maintained appendix copies", () => {
+describe("copy drift tripwires across the hand-maintained appendix rows", () => {
   async function readDefinitions(): Promise<JsonObject> {
     return object(JSON.parse(await readFile(resolve(ROOT, DEFINITIONS_PATH), "utf8")));
   }
 
-  test("every inline wire-type copy is canonical-byte-identical and follows its pin policy", async () => {
-    assertAuthorityCopyConsistency(await readDefinitions());
+  test("every inline copy is canonical-byte-identical and follows its role-specific policy", async () => {
+    const definitions = await readDefinitions();
+    assertAuthorityCopyConsistency(definitions);
+    assertSocketNodeCopyConsistency(definitions);
   });
 
   test("the walk population agrees with the measured appendix structure", async () => {
@@ -1020,7 +1103,7 @@ describe("admission-authority ledgerFile pin across the hand-maintained appendix
     expect(genesisSites[0]!.label).toContain("chaos.fence-acquisition-recipe/v2#/definitions/AdmissionAuthorityGenesisHeadV2");
   });
 
-  test("fails naming the type when one copy drifts or either unpinned exception is violated", async () => {
+  test("fails naming the type and sites when one copy drifts or an exception is violated", async () => {
     const definitions = await readDefinitions();
 
     const driftOne = (mutator: (candidate: JsonObject) => void): void => {
@@ -1067,6 +1150,18 @@ describe("admission-authority ledgerFile pin across the hand-maintained appendix
       (genesis.required as string[]).splice(1, 0, "ledgerFile");
       expect(() => assertAuthorityCopyConsistency(candidate)).toThrow(/must not carry ledgerFile/);
     });
+
+    // Drift one of the two socket-node definitions without changing the other. The report must
+    // identify the type and both sites so the missed copy is actionable rather than a bare mismatch.
+    const socketCandidate = structuredClone(definitions) as JsonObject;
+    const targetSchemaId = SOCKET_NODE_SCHEMA_IDS[0];
+    const targetRow = rows(socketCandidate, "rows").find((row) => row.schemaId === targetSchemaId)!;
+    const targetNode = object(object(targetRow.draft07Schema).definitions)[SOCKET_NODE_DEFINITION] as JsonObject;
+    const targetOpenFlags = object(object(targetNode.properties).openFlags);
+    (object(targetOpenFlags.items).enum as unknown[]).push("O_RDONLY");
+    expect(() => assertSocketNodeCopyConsistency(socketCandidate)).toThrow(
+      new RegExp(`${SOCKET_NODE_DEFINITION}.*${SOCKET_NODE_SCHEMA_IDS[0]}.*${SOCKET_NODE_SCHEMA_IDS[1]}`),
+    );
   });
 });
 
@@ -1074,7 +1169,7 @@ describe("admission-authority ledgerFile pin across the hand-maintained appendix
 // Draft-07 validation path the repository already uses for schema vectors (Ajv compile over the
 // shipped draft07Schema plus the shipped generic instance synthesizer), never against a model of
 // the schema re-derived in the test.
-describe("admission-authority ledgerFile enforcement vectors on the regenerated appendix", () => {
+describe("schema enforcement vectors on the regenerated appendix", () => {
   interface EnforcementSurface {
     readonly type: AuthorityWireType;
     readonly hostSchemaId: string;
@@ -1138,5 +1233,32 @@ describe("admission-authority ledgerFile enforcement vectors on the regenerated 
     expect(position.required).toEqual([
       "sourceId", "fileId", "executorTerm", "sequence", "offset", "recordSha256",
     ]);
+  });
+
+  test("SocketNode accepts the O_PATH observation flags and rejects O_RDONLY in both copies", async () => {
+    const definitions = object(JSON.parse(await readFile(resolve(ROOT, DEFINITIONS_PATH), "utf8")));
+    const schemaRows = rows(definitions, "rows");
+    const ajv = new Ajv({ allErrors: true, strict: true });
+    for (const row of schemaRows) ajv.addSchema(row.draft07Schema as AnySchema);
+
+    for (const schemaId of SOCKET_NODE_SCHEMA_IDS) {
+      const hostRow = schemaRows.find((row) => row.schemaId === schemaId);
+      expect(hostRow, `${schemaId} row`).toBeDefined();
+      const root = object(hostRow!.draft07Schema);
+      const node = object(object(root.definitions)[SOCKET_NODE_DEFINITION]);
+      const validator = ajv.getSchema(`${schemaId}#/definitions/${SOCKET_NODE_DEFINITION}`);
+      expect(validator, `Ajv schema for ${schemaId} ${SOCKET_NODE_DEFINITION}`).toBeDefined();
+
+      const conforming = object(synthesizeDraft07Instance(root as never, node as never));
+      conforming.openFlags = ["O_PATH", "O_NOFOLLOW", "O_CLOEXEC"];
+      expect(validator!(conforming), `${schemaId} rejected O_PATH socket-node flags: ${JSON.stringify(validator!.errors)}`).toBe(true);
+
+      const readOnly = { ...conforming, openFlags: ["O_RDONLY"] };
+      expect(validator!(readOnly), `${schemaId} accepted O_RDONLY for a socket-node descriptor`).toBe(false);
+      expect(
+        (validator!.errors ?? []).some((error) => error.keyword === "enum" && error.instancePath === "/openFlags/0"),
+        `${schemaId} O_RDONLY rejection did not enforce the socket-node enum: ${JSON.stringify(validator!.errors)}`,
+      ).toBe(true);
+    }
   });
 });

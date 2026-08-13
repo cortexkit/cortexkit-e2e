@@ -326,6 +326,7 @@
     },
     "SocketNodeDescriptorObservationV2": {
       "type": "object",
+      "description": "An O_PATH descriptor cannot read the object, which is correct here because this observation only ever calls fstat on the descriptor.",
       "additionalProperties": false,
       "required": [
         "role",
@@ -349,14 +350,13 @@
           "items": {
             "type": "string",
             "enum": [
-              "O_RDONLY",
-              "O_DIRECTORY",
+              "O_PATH",
               "O_NOFOLLOW",
               "O_CLOEXEC"
             ]
           },
           "minItems": 0,
-          "maxItems": 4,
+          "maxItems": 3,
           "uniqueItems": true
         },
         "resolveFlags": {
