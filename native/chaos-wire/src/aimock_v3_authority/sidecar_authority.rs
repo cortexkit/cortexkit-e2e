@@ -247,15 +247,24 @@ fn fstat_observation(file: &File) -> Result<FileObservation, SidecarLocalObserva
             "O_NOFOLLOW descriptor resolved to a symbolic link",
         )
     })?;
+    // `libc::stat` field widths are platform-dependent: st_nlink is u64 on x86_64 Linux and u32 on
+    // aarch64. Spelled literally, every form is wrong somewhere -- `u64::from` trips
+    // useless_conversion on x86_64, `as u64` trips unnecessary_cast there, and omitting the
+    // conversion fails to compile on aarch64. Widening through a generic bound is portable because
+    // the conversion is polymorphic at the call site rather than a same-type operation.
+    fn widen_to_u64(value: impl Into<u64>) -> u64 {
+        value.into()
+    }
+
     Ok(FileObservation {
         stable_identity: StableFileIdentity {
-            device: metadata.st_dev,
+            device: widen_to_u64(metadata.st_dev),
             inode: metadata.st_ino,
             node_type,
             uid: metadata.st_uid,
             gid: metadata.st_gid,
             permissions: metadata.st_mode & 0o7777,
-            nlink: u64::from(metadata.st_nlink),
+            nlink: widen_to_u64(metadata.st_nlink),
         },
         size: metadata.st_size as u64,
     })
