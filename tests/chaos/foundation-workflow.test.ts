@@ -795,6 +795,20 @@ test("invokes the reviewed authenticated AFT acquisition outside the private App
   const bunSetupIndex = steps.findIndex((step) => step.name === "Set up reviewed Bun 1.3.14");
   expect(bunSetupIndex).toBeGreaterThanOrEqual(0);
   expect(acquisitionIndex).toBeGreaterThan(bunSetupIndex);
+  // Bun must precede EVERY step that runs it, not just the first one anybody noticed. The two
+  // sibling-ledger steps run outside the happy path (continue-on-error and if:always()), so an
+  // earlier failure skipped setup and they died with "bun: command not found" -- silently for the
+  // recorder, whose continue-on-error also makes the Jobs API report conclusion:success. Deriving
+  // the consumer set from the step bodies rather than listing names keeps a future bun step from
+  // being added above setup without this failing.
+  const bunConsumerIndexes = steps
+    .map((step, index) => ({ index, run: typeof step.run === "string" ? step.run : "" }))
+    .filter((entry) => /(^|\s)bun(x)?\s/.test(entry.run))
+    .map((entry) => entry.index);
+  expect(bunConsumerIndexes.length).toBeGreaterThanOrEqual(4);
+  for (const consumerIndex of bunConsumerIndexes) {
+    expect(consumerIndex, `step ${steps[consumerIndex]?.name} runs bun before it is installed`).toBeGreaterThan(bunSetupIndex);
+  }
   const acquisition = steps[acquisitionIndex];
   expect(acquisition).toMatchObject({
     "working-directory": "cortexkit-e2e",

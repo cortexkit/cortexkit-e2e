@@ -219,6 +219,18 @@ jobs:
       # MUST STAY AFTER EVERY CHECKOUT: it reads each working tree, so a checkout added
       # below it fails here with "cannot change to '<repo>': No such file or directory"
       # rather than anywhere near the change that caused it.
+
+      # Bun is set up HERE, before the first step that runs it, rather than beside the AFT
+      # acquisition that used to be its first consumer. Both sibling-commit-ledger steps run
+      # bun and both sit outside the happy path -- the recorder carries continue-on-error and
+      # the comparison carries if:always() -- so when an earlier step failed, setup was skipped
+      # and both fell over with "bun: command not found" (exit 127). The comparison exists
+      # specifically to say which sibling commits moved since the last green run, which is
+      # information you only want when the run is red, so it was unavailable in exactly the
+      # case it was built for.
+      - name: Set up reviewed Bun 1.3.14
+        uses: ./cortexkit-e2e/.github/actions/setup-reviewed-bun
+
       - name: Record resolved sibling commits
         # This record is diagnostic substrate, not a test verdict. A full disk or cache
         # failure must be reported without preventing the suite from establishing its own result.
@@ -438,9 +450,6 @@ jobs:
       # AFT is public and remains outside the private GitHub App installation. The acquisition
       # script authenticates every GitHub REST metadata request with the optional workflow token,
       # then verifies the exact reviewed release, run, checksums, binary, and version probe.
-      - name: Set up reviewed Bun 1.3.14
-        uses: ./cortexkit-e2e/.github/actions/setup-reviewed-bun
-
       - name: Acquire reviewed AFT v0.47.0 binary
         working-directory: cortexkit-e2e
         env:
