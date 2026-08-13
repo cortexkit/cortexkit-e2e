@@ -2455,6 +2455,451 @@ struct HostPromotionLedgerReplay {
     observed_current_head: Value,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum HostPromotionLedgerAcquisitionRejectionCode {
+    OpenFailed,
+    DescriptorInvalid,
+    RegularFileRequired,
+    MetadataChanged,
+    ByteCountEofMismatch,
+    DescriptorEofSizeMismatch,
+    EmptyLedger,
+    MalformedJsonlLine,
+    KindPathMismatch,
+}
+
+#[derive(Debug)]
+struct HostPromotionLedgerAcquisitionRejection {
+    code: HostPromotionLedgerAcquisitionRejectionCode,
+    detail: String,
+}
+
+fn host_promotion_ledger_acquisition_rejection(
+    code: HostPromotionLedgerAcquisitionRejectionCode,
+    detail: impl Into<String>,
+) -> HostPromotionLedgerAcquisitionRejection {
+    HostPromotionLedgerAcquisitionRejection {
+        code,
+        detail: detail.into(),
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct HostPromotionLedgerMetadata {
+    device: u64,
+    inode: u64,
+    node_type: u32,
+    uid: u32,
+    gid: u32,
+    mode: u32,
+    nlink: u64,
+    size: u64,
+    modified_seconds: i64,
+    modified_nanoseconds: i64,
+    changed_seconds: i64,
+    changed_nanoseconds: i64,
+}
+
+impl HostPromotionLedgerMetadata {
+    fn from_file(file: &File) -> Result<Self, HostPromotionLedgerAcquisitionRejection> {
+        let metadata = file.metadata().map_err(|error| {
+            host_promotion_ledger_acquisition_rejection(
+                HostPromotionLedgerAcquisitionRejectionCode::OpenFailed,
+                format!("cannot inspect host-promotion ledger descriptor: {error}"),
+            )
+        })?;
+        let mode = metadata.mode();
+        Ok(Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            node_type: mode & FILE_TYPE_MASK,
+            uid: metadata.uid(),
+            gid: metadata.gid(),
+            mode: mode & 0o7777,
+            nlink: metadata.nlink(),
+            size: metadata.size(),
+            modified_seconds: metadata.mtime(),
+            modified_nanoseconds: metadata.mtime_nsec(),
+            changed_seconds: metadata.ctime(),
+            changed_nanoseconds: metadata.ctime_nsec(),
+        })
+    }
+
+    fn stable_identity(&self) -> Value {
+        json!({
+            "device": self.device.to_string(),
+            "inode": self.inode.to_string(),
+            "nodeType": "Regular",
+            "uid": self.uid,
+            "gid": self.gid,
+            "mode": format!("{:04o}", self.mode),
+            "nlink": self.nlink,
+        })
+    }
+}
+
+fn open_host_promotion_ledger_descriptor(
+    kind: LongLivedRecipeKind,
+) -> Result<File, HostPromotionLedgerAcquisitionRejection> {
+    let path = CString::new(kind.ledger_path()).expect("fixed host-promotion path contains no NUL");
+    let descriptor = unsafe {
+        libc::open(
+            path.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if descriptor < 0 {
+        return Err(host_promotion_ledger_acquisition_rejection(
+            HostPromotionLedgerAcquisitionRejectionCode::OpenFailed,
+            format!(
+                "cannot open fixed {} host-promotion ledger: {}",
+                kind.kind(),
+                std::io::Error::last_os_error()
+            ),
+        ));
+    }
+    Ok(unsafe { File::from_raw_fd(descriptor) })
+}
+
+#[cfg(test)]
+fn open_host_promotion_ledger_test_descriptor(
+    path: &Path,
+) -> Result<File, HostPromotionLedgerAcquisitionRejection> {
+    let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+        host_promotion_ledger_acquisition_rejection(
+            HostPromotionLedgerAcquisitionRejectionCode::OpenFailed,
+            "host-promotion ledger test path contains NUL",
+        )
+    })?;
+    let descriptor = unsafe {
+        libc::open(
+            path.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if descriptor < 0 {
+        return Err(host_promotion_ledger_acquisition_rejection(
+            HostPromotionLedgerAcquisitionRejectionCode::OpenFailed,
+            format!(
+                "cannot open host-promotion ledger test descriptor: {}",
+                std::io::Error::last_os_error()
+            ),
+        ));
+    }
+    Ok(unsafe { File::from_raw_fd(descriptor) })
+}
+
+fn assert_host_promotion_ledger_descriptor(
+    file: &File,
+) -> Result<(), HostPromotionLedgerAcquisitionRejection> {
+    let status_flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    let descriptor_flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+    if status_flags < 0
+        || descriptor_flags < 0
+        || status_flags & libc::O_ACCMODE != libc::O_RDONLY
+        || descriptor_flags & libc::FD_CLOEXEC == 0
+    {
+        return Err(host_promotion_ledger_acquisition_rejection(
+            HostPromotionLedgerAcquisitionRejectionCode::DescriptorInvalid,
+            "host-promotion ledger descriptor must remain O_RDONLY and O_CLOEXEC",
+        ));
+    }
+    Ok(())
+}
+
+fn assert_host_promotion_ledger_snapshot_complete(
+    before: &HostPromotionLedgerMetadata,
+    after: &HostPromotionLedgerMetadata,
+    byte_count: usize,
+    descriptor_end: u64,
+) -> Result<(), HostPromotionLedgerAcquisitionRejection> {
+    if before != after {
+        return Err(host_promotion_ledger_acquisition_rejection(
+            HostPromotionLedgerAcquisitionRejectionCode::MetadataChanged,
+            "host-promotion ledger metadata changed across its single descriptor read",
+        ));
+    }
+    if u64::try_from(byte_count).ok() != Some(descriptor_end) {
+        return Err(host_promotion_ledger_acquisition_rejection(
+            HostPromotionLedgerAcquisitionRejectionCode::ByteCountEofMismatch,
+            "host-promotion ledger byte count differs from retained-descriptor EOF",
+        ));
+    }
+    // Metadata equality normally makes this arm unreachable when stat and seek agree. It remains
+    // necessary at a trust boundary because a filesystem can report a size that disagrees with EOF.
+    if descriptor_end != before.size {
+        return Err(host_promotion_ledger_acquisition_rejection(
+            HostPromotionLedgerAcquisitionRejectionCode::DescriptorEofSizeMismatch,
+            "host-promotion ledger retained-descriptor EOF differs from its recorded size",
+        ));
+    }
+    Ok(())
+}
+
+fn reconstruct_host_promotion_ledger_record(
+    kind: LongLivedRecipeKind,
+    recipe_bytes: &[u8],
+    file_identity: &Value,
+    file_identity_sha256: &str,
+    sequence: u64,
+    start_offset: u64,
+    previous_head: &Value,
+) -> Result<(Vec<u8>, Value), HostPromotionLedgerAcquisitionRejection> {
+    let framed_length = u64::try_from(recipe_bytes.len())
+        .ok()
+        .and_then(|length| length.checked_add(1))
+        .ok_or_else(|| {
+            host_promotion_ledger_acquisition_rejection(
+                HostPromotionLedgerAcquisitionRejectionCode::MalformedJsonlLine,
+                "host-promotion JSONL frame length exceeds u64",
+            )
+        })?;
+    let end_offset = start_offset.checked_add(framed_length).ok_or_else(|| {
+        host_promotion_ledger_acquisition_rejection(
+            HostPromotionLedgerAcquisitionRejectionCode::MalformedJsonlLine,
+            "host-promotion JSONL end offset exceeds u64",
+        )
+    })?;
+    let mut framed_bytes = recipe_bytes.to_vec();
+    framed_bytes.push(b'\n');
+    let mut receipt = json!({
+        "schemaVersion": "chaos.host-promotion-ledger-receipt/v2",
+        "ledgerId": kind.ledger_id(),
+        "fileIdentity": file_identity,
+        "fileObservationBefore": {
+            "stableIdentity": file_identity,
+            "size": start_offset.to_string(),
+        },
+        "fileObservationAfter": {
+            "stableIdentity": file_identity,
+            "size": end_offset.to_string(),
+        },
+        "sequence": sequence,
+        "startOffset": start_offset,
+        "endOffset": end_offset,
+        "framedLength": framed_length,
+        "previousHeadSha256": previous_head.get("headSha256").cloned().unwrap_or(Value::Null),
+        "payloadSha256": digest(recipe_bytes),
+        "frameSha256": digest(&framed_bytes),
+    });
+    let receipt_head_sha256 = domain_digest(HOST_PROMOTION_LEDGER_HEAD_DIGEST_DOMAIN, &receipt)
+        .map_err(|error| {
+            host_promotion_ledger_acquisition_rejection(
+                HostPromotionLedgerAcquisitionRejectionCode::MalformedJsonlLine,
+                format!("cannot derive host-promotion receipt head: {}", error.0),
+            )
+        })?;
+    receipt["headSha256"] = Value::String(receipt_head_sha256.clone());
+    let resulting_head = json!({
+        "ledgerId": kind.ledger_id(),
+        "fileIdentitySha256": file_identity_sha256,
+        "sequence": sequence,
+        "endOffset": end_offset,
+        "headSha256": receipt_head_sha256,
+    });
+    let recipe_wrapper = json!({
+        "schemaVersion": "chaos.canonical-bytes/v2",
+        "schemaId": kind.schema_version(),
+        "encoding": "CanonicalJson",
+        "bytesBase64": BASE64.encode(recipe_bytes),
+        "byteLength": recipe_bytes.len(),
+        "sha256": digest(recipe_bytes),
+    });
+    let mut record = json!({
+        "schemaVersion": kind.carrier_schema_version(),
+        "recordKind": kind.kind(),
+        "tag": "LongLivedEnrollmentRecord",
+        "recipe": recipe_wrapper,
+        "receipt": receipt,
+        "resultingHead": resulting_head,
+    });
+    let record_sha256 = domain_digest(HOST_PROMOTION_ENROLLMENT_RECORD_DIGEST_DOMAIN, &record)
+        .map_err(|error| {
+            host_promotion_ledger_acquisition_rejection(
+                HostPromotionLedgerAcquisitionRejectionCode::MalformedJsonlLine,
+                format!(
+                    "cannot derive host-promotion enrollment record: {}",
+                    error.0
+                ),
+            )
+        })?;
+    record["recordSha256"] = Value::String(record_sha256);
+    Ok((canonical(&record), resulting_head))
+}
+
+fn parse_host_promotion_ledger_jsonl(
+    kind: LongLivedRecipeKind,
+    file_bytes: &[u8],
+    actual_file_identity: &Value,
+) -> Result<HostPromotionLedgerReplay, HostPromotionLedgerAcquisitionRejection> {
+    if file_bytes.is_empty() {
+        return Err(host_promotion_ledger_acquisition_rejection(
+            HostPromotionLedgerAcquisitionRejectionCode::EmptyLedger,
+            format!("{} host-promotion ledger is empty", kind.kind()),
+        ));
+    }
+    if !file_bytes.ends_with(b"\n") {
+        return Err(host_promotion_ledger_acquisition_rejection(
+            HostPromotionLedgerAcquisitionRejectionCode::MalformedJsonlLine,
+            format!(
+                "{} host-promotion ledger has an unterminated JSONL line",
+                kind.kind()
+            ),
+        ));
+    }
+
+    let actual_file_identity_sha256 = domain_digest(
+        HOST_PROMOTION_LEDGER_FILE_IDENTITY_DIGEST_DOMAIN,
+        actual_file_identity,
+    )
+    .map_err(|error| {
+        host_promotion_ledger_acquisition_rejection(
+            HostPromotionLedgerAcquisitionRejectionCode::MalformedJsonlLine,
+            format!("cannot derive host-promotion file identity: {}", error.0),
+        )
+    })?;
+    let mut previous_head = json!({
+        "ledgerId": kind.ledger_id(),
+        "fileIdentitySha256": actual_file_identity_sha256,
+        "sequence": 0,
+        "endOffset": 0,
+        "headSha256": ZERO_SHA256,
+    });
+    let mut record_bytes = Vec::new();
+    let mut start_offset = 0_u64;
+    for (index, framed_line) in file_bytes
+        .split_inclusive(|byte| *byte == b'\n')
+        .enumerate()
+    {
+        let line = &framed_line[..framed_line.len() - 1];
+        let recipe = host_promotion_ledger_json(
+            line,
+            MAX_LONG_LIVED_ENROLLMENT_RECIPE_BYTES,
+            HostPromotionLedgerRejectionCode::EnrollmentRecipeForged,
+            "host-promotion JSONL recipe",
+        )
+        .map_err(|error| {
+            host_promotion_ledger_acquisition_rejection(
+                HostPromotionLedgerAcquisitionRejectionCode::MalformedJsonlLine,
+                format!(
+                    "{} host-promotion ledger line {} is malformed: {}",
+                    kind.kind(),
+                    index + 1,
+                    error.detail
+                ),
+            )
+        })?;
+        if ledger_value_text(&recipe, "kind") != Some(kind.kind()) {
+            return Err(host_promotion_ledger_acquisition_rejection(
+                HostPromotionLedgerAcquisitionRejectionCode::KindPathMismatch,
+                format!(
+                    "{} fixed ledger path contains a different recipe kind at line {}",
+                    kind.kind(),
+                    index + 1
+                ),
+            ));
+        }
+        let sequence = u64::try_from(index)
+            .ok()
+            .and_then(|value| value.checked_add(1))
+            .ok_or_else(|| {
+                host_promotion_ledger_acquisition_rejection(
+                    HostPromotionLedgerAcquisitionRejectionCode::MalformedJsonlLine,
+                    "host-promotion ledger sequence exceeds u64",
+                )
+            })?;
+        let (record, resulting_head) = reconstruct_host_promotion_ledger_record(
+            kind,
+            line,
+            actual_file_identity,
+            &actual_file_identity_sha256,
+            sequence,
+            start_offset,
+            &previous_head,
+        )?;
+        start_offset = resulting_head
+            .get("endOffset")
+            .and_then(Value::as_u64)
+            .expect("reconstructed host-promotion head has a u64 end offset");
+        previous_head = resulting_head;
+        record_bytes.push(record);
+    }
+    Ok(HostPromotionLedgerReplay {
+        kind,
+        record_bytes,
+        observed_current_head: previous_head,
+    })
+}
+
+fn read_opened_host_promotion_ledger_once(
+    mut file: File,
+    kind: LongLivedRecipeKind,
+) -> Result<HostPromotionLedgerReplay, HostPromotionLedgerAcquisitionRejection> {
+    assert_host_promotion_ledger_descriptor(&file)?;
+    let before = HostPromotionLedgerMetadata::from_file(&file)?;
+    if before.node_type != REGULAR_FILE_TYPE {
+        return Err(host_promotion_ledger_acquisition_rejection(
+            HostPromotionLedgerAcquisitionRejectionCode::RegularFileRequired,
+            format!(
+                "{} host-promotion ledger must be a regular file",
+                kind.kind()
+            ),
+        ));
+    }
+
+    // All replay bytes, EOF, and metadata observations come from this retained descriptor. A second
+    // content read would reopen the race between history validation and current-head validation.
+    let mut file_bytes = Vec::new();
+    (&mut file)
+        .take(before.size.saturating_add(1))
+        .read_to_end(&mut file_bytes)
+        .map_err(|error| {
+            host_promotion_ledger_acquisition_rejection(
+                HostPromotionLedgerAcquisitionRejectionCode::OpenFailed,
+                format!("cannot read host-promotion ledger descriptor: {error}"),
+            )
+        })?;
+    let descriptor_end = file.seek(SeekFrom::End(0)).map_err(|error| {
+        host_promotion_ledger_acquisition_rejection(
+            HostPromotionLedgerAcquisitionRejectionCode::OpenFailed,
+            format!("cannot observe host-promotion ledger descriptor EOF: {error}"),
+        )
+    })?;
+    let after = HostPromotionLedgerMetadata::from_file(&file)?;
+    assert_host_promotion_ledger_snapshot_complete(
+        &before,
+        &after,
+        file_bytes.len(),
+        descriptor_end,
+    )?;
+    parse_host_promotion_ledger_jsonl(kind, &file_bytes, &before.stable_identity())
+}
+
+fn read_one_host_promotion_ledger_replay(
+    kind: LongLivedRecipeKind,
+) -> Result<HostPromotionLedgerReplay, HostPromotionLedgerAcquisitionRejection> {
+    read_opened_host_promotion_ledger_once(open_host_promotion_ledger_descriptor(kind)?, kind)
+}
+
+/// Reads complete fixed-path ledger histories in the consumer's load-bearing positional order.
+///
+/// Each JSONL frame is the exact signed recipe appended before its receipt existed. This reader
+/// reconstructs every receipt, resulting head, and outer enrollment record from those retained
+/// bytes, their offsets, and the opened descriptor identity; it never substitutes the authority's
+/// already-selected current record for unread history.
+///
+/// Index 0 is Machine, index 1 is Runner, and index 2 is HostWitness. The verifier selects current
+/// authority roots in exactly that order, so neither callers nor collection iteration may reorder
+/// this array. Paths are obtained only from `LongLivedRecipeKind::ledger_path`.
+fn read_host_promotion_ledger_replays_before_bootstrap()
+-> Result<[HostPromotionLedgerReplay; 3], HostPromotionLedgerAcquisitionRejection> {
+    Ok([
+        read_one_host_promotion_ledger_replay(LongLivedRecipeKind::Machine)?,
+        read_one_host_promotion_ledger_replay(LongLivedRecipeKind::Runner)?,
+        read_one_host_promotion_ledger_replay(LongLivedRecipeKind::HostWitness)?,
+    ])
+}
+
 struct VerifiedHostPromotionLedgerChains {
     enrollment: VerifiedLongLivedEnrollmentRecipes,
 }
@@ -5918,6 +6363,7 @@ mod verified_pre_marker_authority {
         Bundle(PreMarkerAuthorityBundleRejection),
         Fence(VerifiedFenceRejection),
         HostPromotionAuthority(HostPromotionAuthorityVerificationRejection),
+        HostPromotionLedgerAcquisition(HostPromotionLedgerAcquisitionRejection),
         ActiveCampaignMarker(ActiveCampaignMarkerRejection),
     }
 
@@ -7188,17 +7634,18 @@ mod verified_pre_marker_authority {
     pub(super) fn verify_pre_marker_authority_bundle(
         accumulated: &AccumulatedBootstrapEpochFrames,
         local_anchor: VerifiedLocalProvisioningAnchor,
-        replays: &[HostPromotionLedgerReplay; 3],
         clock: &dyn TrustedMonotonicClock,
     ) -> Result<(PreMarkerAuthorityBundleV2, VerifiedFence), PreMarkerAuthorityVerificationRejection>
     {
         let local_marker = read_local_active_campaign_marker_before_bootstrap()
             .map_err(PreMarkerAuthorityVerificationRejection::ActiveCampaignMarker)?;
+        let replays = read_host_promotion_ledger_replays_before_bootstrap()
+            .map_err(PreMarkerAuthorityVerificationRejection::HostPromotionLedgerAcquisition)?;
         verify_pre_marker_authority_bundle_with_marker(
             accumulated,
             &local_marker,
             local_anchor,
-            replays,
+            &replays,
             clock,
         )
     }
@@ -31680,6 +32127,299 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         }
     }
 
+    fn host_promotion_ledger_acquisition_test_file(
+        label: &str,
+        kind: LongLivedRecipeKind,
+        record_count: usize,
+    ) -> (TempStore, PathBuf, Vec<Vec<u8>>, Value) {
+        let (root_guard, root, _) = prepared_store(label);
+        let path = root.join(kind.ledger_id());
+        File::create(&path).expect("create host-promotion ledger");
+        let mut recipes = Vec::new();
+        let mut stream = Vec::new();
+        for sequence in 1..=record_count {
+            let recipe = json!({
+                "kind": kind.kind(),
+                "sequence": sequence,
+            });
+            let bytes = canonical(&recipe);
+            stream.extend_from_slice(&bytes);
+            stream.push(b'\n');
+            recipes.push(bytes);
+        }
+        std::fs::write(&path, stream).expect("write host-promotion ledger stream");
+        (root_guard, path, recipes, Value::from(record_count))
+    }
+
+    fn host_promotion_ledger_acquisition_code<T>(
+        result: &Result<T, HostPromotionLedgerAcquisitionRejection>,
+    ) -> Option<HostPromotionLedgerAcquisitionRejectionCode> {
+        result.as_ref().err().map(|error| error.code)
+    }
+
+    fn valid_host_promotion_ledger_metadata() -> HostPromotionLedgerMetadata {
+        HostPromotionLedgerMetadata {
+            device: 1,
+            inode: 2,
+            node_type: REGULAR_FILE_TYPE,
+            uid: 0,
+            gid: 0,
+            mode: 0o600,
+            nlink: 1,
+            size: 100,
+            modified_seconds: 3,
+            modified_nanoseconds: 4,
+            changed_seconds: 5,
+            changed_nanoseconds: 6,
+        }
+    }
+
+    #[test]
+    fn promotion_ledger_acquisition_reads_complete_history_and_current_head_once() {
+        let (_root, path, expected_recipes, expected_sequence) =
+            host_promotion_ledger_acquisition_test_file(
+                "promotion-acquisition-positive",
+                LongLivedRecipeKind::Machine,
+                2,
+            );
+        let file = open_host_promotion_ledger_test_descriptor(&path).expect("open test ledger");
+        let replay = read_opened_host_promotion_ledger_once(file, LongLivedRecipeKind::Machine)
+            .expect("read host-promotion ledger history");
+        assert_eq!(replay.kind, LongLivedRecipeKind::Machine);
+        assert_eq!(replay.record_bytes.len(), expected_recipes.len());
+        assert_eq!(
+            replay.observed_current_head.get("sequence"),
+            Some(&expected_sequence)
+        );
+        for (record_bytes, recipe_bytes) in replay.record_bytes.iter().zip(expected_recipes) {
+            let record: Value = serde_json::from_slice(record_bytes).expect("reconstructed record");
+            let decoded_recipe = BASE64
+                .decode(
+                    record["recipe"]["bytesBase64"]
+                        .as_str()
+                        .expect("recipe base64"),
+                )
+                .expect("decode reconstructed recipe");
+            assert_eq!(decoded_recipe, recipe_bytes);
+        }
+    }
+
+    #[test]
+    fn promotion_ledger_acquisition_rejects_missing_file() {
+        let (_root, path, _, _) = host_promotion_ledger_acquisition_test_file(
+            "promotion-acquisition-missing",
+            LongLivedRecipeKind::Machine,
+            1,
+        );
+        std::fs::remove_file(&path).expect("remove test ledger");
+        let result = open_host_promotion_ledger_test_descriptor(&path);
+        assert_eq!(
+            host_promotion_ledger_acquisition_code(&result),
+            Some(HostPromotionLedgerAcquisitionRejectionCode::OpenFailed)
+        );
+    }
+
+    #[test]
+    fn promotion_ledger_acquisition_rejects_descriptor_not_read_only() {
+        let (_root, path, _, _) = host_promotion_ledger_acquisition_test_file(
+            "promotion-acquisition-descriptor-flags",
+            LongLivedRecipeKind::Machine,
+            1,
+        );
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("open writable test ledger descriptor");
+        let result = read_opened_host_promotion_ledger_once(file, LongLivedRecipeKind::Machine);
+        assert_eq!(
+            host_promotion_ledger_acquisition_code(&result),
+            Some(HostPromotionLedgerAcquisitionRejectionCode::DescriptorInvalid)
+        );
+    }
+
+    #[test]
+    fn promotion_ledger_acquisition_rejects_non_regular_file() {
+        let (_root, root, _) = prepared_store("promotion-acquisition-directory");
+        let file = open_host_promotion_ledger_test_descriptor(&root).expect("open test directory");
+        let result = read_opened_host_promotion_ledger_once(file, LongLivedRecipeKind::Machine);
+        assert_eq!(
+            host_promotion_ledger_acquisition_code(&result),
+            Some(HostPromotionLedgerAcquisitionRejectionCode::RegularFileRequired)
+        );
+    }
+
+    #[test]
+    fn promotion_ledger_acquisition_rejects_metadata_drift_across_read() {
+        let before = valid_host_promotion_ledger_metadata();
+        let mut after = before.clone();
+        after.changed_nanoseconds += 1;
+        let result = assert_host_promotion_ledger_snapshot_complete(
+            &before,
+            &after,
+            before.size as usize,
+            before.size,
+        );
+        assert_eq!(
+            host_promotion_ledger_acquisition_code(&result),
+            Some(HostPromotionLedgerAcquisitionRejectionCode::MetadataChanged)
+        );
+    }
+
+    #[test]
+    fn promotion_ledger_acquisition_rejects_byte_count_different_from_eof() {
+        let metadata = valid_host_promotion_ledger_metadata();
+        let result = assert_host_promotion_ledger_snapshot_complete(
+            &metadata,
+            &metadata,
+            metadata.size as usize - 1,
+            metadata.size,
+        );
+        assert_eq!(
+            host_promotion_ledger_acquisition_code(&result),
+            Some(HostPromotionLedgerAcquisitionRejectionCode::ByteCountEofMismatch)
+        );
+    }
+
+    #[test]
+    fn promotion_ledger_acquisition_rejects_empty_ledger() {
+        let (_root, path, _, _) = host_promotion_ledger_acquisition_test_file(
+            "promotion-acquisition-empty",
+            LongLivedRecipeKind::Machine,
+            0,
+        );
+        let file = open_host_promotion_ledger_test_descriptor(&path).expect("open test ledger");
+        let result = read_opened_host_promotion_ledger_once(file, LongLivedRecipeKind::Machine);
+        assert_eq!(
+            host_promotion_ledger_acquisition_code(&result),
+            Some(HostPromotionLedgerAcquisitionRejectionCode::EmptyLedger)
+        );
+    }
+
+    #[test]
+    fn promotion_ledger_acquisition_rejects_malformed_jsonl_line() {
+        let (_root, path, _, _) = host_promotion_ledger_acquisition_test_file(
+            "promotion-acquisition-malformed",
+            LongLivedRecipeKind::Machine,
+            1,
+        );
+        std::fs::write(&path, b"not-json\n").expect("write malformed ledger line");
+        let file = open_host_promotion_ledger_test_descriptor(&path).expect("open test ledger");
+        let result = read_opened_host_promotion_ledger_once(file, LongLivedRecipeKind::Machine);
+        assert_eq!(
+            host_promotion_ledger_acquisition_code(&result),
+            Some(HostPromotionLedgerAcquisitionRejectionCode::MalformedJsonlLine)
+        );
+    }
+
+    #[test]
+    fn promotion_ledger_acquisition_rejects_wrong_kind_for_fixed_path() {
+        let (_root, path, _, _) = host_promotion_ledger_acquisition_test_file(
+            "promotion-acquisition-kind",
+            LongLivedRecipeKind::Runner,
+            1,
+        );
+        let file = open_host_promotion_ledger_test_descriptor(&path).expect("open test ledger");
+        let result = read_opened_host_promotion_ledger_once(file, LongLivedRecipeKind::Machine);
+        assert_eq!(
+            host_promotion_ledger_acquisition_code(&result),
+            Some(HostPromotionLedgerAcquisitionRejectionCode::KindPathMismatch)
+        );
+    }
+
+    #[test]
+    fn promotion_ledger_acquisition_reconstructs_opened_file_identity_receipts() {
+        let (_root, path, _, _) = host_promotion_ledger_acquisition_test_file(
+            "promotion-acquisition-identity",
+            LongLivedRecipeKind::Machine,
+            1,
+        );
+        let file = open_host_promotion_ledger_test_descriptor(&path).expect("open test ledger");
+        let expected_identity = HostPromotionLedgerMetadata::from_file(&file)
+            .expect("test ledger metadata")
+            .stable_identity();
+        let replay = read_opened_host_promotion_ledger_once(file, LongLivedRecipeKind::Machine)
+            .expect("read host-promotion ledger history");
+        let record: Value =
+            serde_json::from_slice(&replay.record_bytes[0]).expect("reconstructed record");
+        assert_eq!(
+            record.pointer("/receipt/fileIdentity"),
+            Some(&expected_identity)
+        );
+    }
+
+    #[test]
+    fn promotion_ledger_acquisition_root_reader_has_no_path_input_and_fixed_order() {
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("production source precedes tests")
+            .0;
+        let reader = production_source
+            .split_once("fn read_host_promotion_ledger_replays_before_bootstrap()")
+            .and_then(|(_, suffix)| {
+                suffix.split_once("\n}\n\nstruct VerifiedHostPromotionLedgerChains")
+            })
+            .expect("fixed-path replay reader has a stable boundary")
+            .0;
+        assert!(reader.starts_with(
+            "\n-> Result<[HostPromotionLedgerReplay; 3], HostPromotionLedgerAcquisitionRejection>"
+        ));
+        let machine = reader
+            .find("read_one_host_promotion_ledger_replay(LongLivedRecipeKind::Machine)")
+            .expect("Machine acquisition");
+        let runner = reader
+            .find("read_one_host_promotion_ledger_replay(LongLivedRecipeKind::Runner)")
+            .expect("Runner acquisition");
+        let host_witness = reader
+            .find("read_one_host_promotion_ledger_replay(LongLivedRecipeKind::HostWitness)")
+            .expect("HostWitness acquisition");
+        assert!(machine < runner && runner < host_witness);
+        assert!(!reader.contains("Path"));
+    }
+
+    #[test]
+    fn promotion_ledger_acquisition_rejection_code_emitter_audit_reports_nine_emitters() {
+        const ALL_CODES: [HostPromotionLedgerAcquisitionRejectionCode; 9] = [
+            HostPromotionLedgerAcquisitionRejectionCode::OpenFailed,
+            HostPromotionLedgerAcquisitionRejectionCode::DescriptorInvalid,
+            HostPromotionLedgerAcquisitionRejectionCode::RegularFileRequired,
+            HostPromotionLedgerAcquisitionRejectionCode::MetadataChanged,
+            HostPromotionLedgerAcquisitionRejectionCode::ByteCountEofMismatch,
+            HostPromotionLedgerAcquisitionRejectionCode::DescriptorEofSizeMismatch,
+            HostPromotionLedgerAcquisitionRejectionCode::EmptyLedger,
+            HostPromotionLedgerAcquisitionRejectionCode::MalformedJsonlLine,
+            HostPromotionLedgerAcquisitionRejectionCode::KindPathMismatch,
+        ];
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("production source precedes tests")
+            .0;
+        let declaration = production_source
+            .split_once("enum HostPromotionLedgerAcquisitionRejectionCode {")
+            .and_then(|(_, remainder)| remainder.split_once("}\n\n#[derive(Debug)]"))
+            .expect("acquisition rejection declaration has a stable boundary")
+            .0;
+        let declared = declaration
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches(','))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(declared.len(), 9, "declared acquisition code count drifted");
+        for code in ALL_CODES {
+            let code_name = format!("{code:?}");
+            assert!(
+                declared.contains(code_name.as_str()),
+                "emitter audit omits {code:?}"
+            );
+            let emitter = format!("HostPromotionLedgerAcquisitionRejectionCode::{code:?}");
+            assert!(
+                production_source.matches(&emitter).count() >= 1,
+                "declared acquisition rejection {code:?} has no production emitter"
+            );
+        }
+    }
+
     #[derive(Clone)]
     struct HostPromotionLedgerTestFixture {
         anchor_seed: u8,
@@ -32369,6 +33109,59 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     }
 
     #[test]
+    fn promotion_ledger_acquisition_reconstruction_matches_consumer_records_for_all_kinds() {
+        let fixture = HostPromotionLedgerTestFixture::new(2);
+        let anchor_bytes = BASE64
+            .decode(
+                fixture.authority["provisioningAnchor"]["bytesBase64"]
+                    .as_str()
+                    .expect("anchor base64"),
+            )
+            .expect("anchor bytes");
+        let anchor: Value = serde_json::from_slice(&anchor_bytes).expect("anchor value");
+        for replay in &fixture.replays {
+            let binding = &anchor["ledgerBindings"][replay.kind.binding_index()];
+            let file_identity = &binding["fileIdentity"];
+            let file_identity_sha256 = binding["fileIdentitySha256"]
+                .as_str()
+                .expect("file identity digest");
+            let mut previous_head = json!({
+                "ledgerId": replay.kind.ledger_id(),
+                "fileIdentitySha256": file_identity_sha256,
+                "sequence": 0,
+                "endOffset": 0,
+                "headSha256": ZERO_SHA256,
+            });
+            let mut start_offset = 0_u64;
+            for (index, expected_record_bytes) in replay.record_bytes.iter().enumerate() {
+                let expected_record: Value =
+                    serde_json::from_slice(expected_record_bytes).expect("expected record");
+                let recipe_bytes = BASE64
+                    .decode(
+                        expected_record["recipe"]["bytesBase64"]
+                            .as_str()
+                            .expect("recipe base64"),
+                    )
+                    .expect("recipe bytes");
+                let (record_bytes, resulting_head) = reconstruct_host_promotion_ledger_record(
+                    replay.kind,
+                    &recipe_bytes,
+                    file_identity,
+                    file_identity_sha256,
+                    u64::try_from(index + 1).expect("sequence"),
+                    start_offset,
+                    &previous_head,
+                )
+                .expect("reconstruct host-promotion record");
+                assert_eq!(record_bytes, *expected_record_bytes);
+                assert_eq!(resulting_head, expected_record["resultingHead"]);
+                start_offset = resulting_head["endOffset"].as_u64().expect("end offset");
+                previous_head = resulting_head;
+            }
+        }
+    }
+
+    #[test]
     fn host_promotion_ledger_positive_genesis_accepts_all_three_kind_selected_chains() {
         assert_eq!(
             HostPromotionLedgerTestFixture::new(1).verdict(),
@@ -32381,6 +33174,18 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         assert_eq!(
             HostPromotionLedgerTestFixture::new(2).verdict(),
             HostPromotionLedgerVerdict::Accepted
+        );
+    }
+
+    #[test]
+    fn promotion_ledger_positional_replay_order_is_enforced_by_consumer() {
+        let mut fixture = HostPromotionLedgerTestFixture::new(2);
+        fixture.replays.swap(0, 1);
+        assert_eq!(
+            fixture.verdict(),
+            HostPromotionLedgerVerdict::Rejected(
+                HostPromotionLedgerRejectionCode::CrossLedgerReplay
+            )
         );
     }
 
@@ -35647,6 +36452,9 @@ mod authority {
                 Err(PreMarkerAuthorityVerificationRejection::HostPromotionAuthority(_)) => {
                     PreMarkerAuthorityTestVerdict::HostAuthorityRejected
                 }
+                Err(PreMarkerAuthorityVerificationRejection::HostPromotionLedgerAcquisition(_)) => {
+                    PreMarkerAuthorityTestVerdict::LedgerAcquisitionRejected
+                }
                 Err(PreMarkerAuthorityVerificationRejection::ActiveCampaignMarker(_)) => {
                     PreMarkerAuthorityTestVerdict::MarkerRejected
                 }
@@ -35688,6 +36496,7 @@ mod authority {
         BundleRejected(PreMarkerAuthorityBundleRejectionCode),
         FenceRejected(VerifiedFenceRejectionCode),
         HostAuthorityRejected,
+        LedgerAcquisitionRejected,
         MarkerRejected,
     }
 

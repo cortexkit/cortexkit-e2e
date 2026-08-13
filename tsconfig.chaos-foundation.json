@@ -18,6 +18,7 @@
     "scripts/probes/verify-bootstrap-epoch-mutations.ts",
     "scripts/probes/verify-acceptance-artifacts-mutations.ts",
     "scripts/probes/verify-host-promotion-ledger-mutations.ts",
+    "scripts/probes/verify-host-promotion-ledger-acquisition-mutations.ts",
     "scripts/probes/verify-host-promotion-authority-mutations.ts",
     "scripts/probes/verify-long-lived-enrollment-recipe-mutations.ts",
     "scripts/probes/verify-pre-marker-authority-mutations.ts",
