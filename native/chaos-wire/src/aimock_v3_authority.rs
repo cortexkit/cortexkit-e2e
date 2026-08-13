@@ -28857,6 +28857,19 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         let directory = VerifiedStoreDirectory::open(&root).unwrap();
         let guard = receiver_lock_without_fcntl(&directory, owner);
 
+        // The witness fails closed when /proc/locks is EMPTY, because an empty file cannot
+        // distinguish "this file holds no lock" from "locks are not observable here". This test
+        // needs the second condition ruled out, so it holds an unrelated fcntl lock of its own:
+        // /proc/locks is then non-empty and an absent row for receiver.lock is a real absence.
+        // Without this the test passes only when some UNRELATED process on the host happens to
+        // hold a lock -- true on a busy CI runner, false in an isolated container, and in both
+        // cases an accident of the environment rather than a property of the code.
+        let (_unrelated_cleanup, unrelated_root, unrelated_owner) =
+            prepared_store("hardening-no-fcntl-lock-ambient");
+        let unrelated_directory = VerifiedStoreDirectory::open(&unrelated_root).unwrap();
+        let _unrelated_lock =
+            ReceiverLockGuard::acquire(&unrelated_directory, unrelated_owner).unwrap();
+
         assert_error_contains(
             InheritedFdProcessHardeningProof::observe(&directory, &guard),
             "receiver.lock has no held fcntl lock",

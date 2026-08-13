@@ -950,13 +950,19 @@ mod platform {
     use super::{
         AUTHORITY_DIRECTORY_BIRTH_MODE, AUTHORITY_DIRECTORY_STEADY_MODE, AUTHORITY_SOCKET_MODE,
         BUN_AUTHORITY_DIRECTORY, BUN_GID, BUN_UID, BootstrapV2ConnectionAccounting,
-        BootstrapV2FrameDispatch, BootstrapV2TransportRejection, BootstrapV2TransportRejectionCode,
-        CONNECTION_BUFFER_LIMIT, FRAME_PREFIX_BYTES, PeerCredentials,
-        READ_PROGRESS_DEADLINE_SECONDS, RUNNER_AUTHORITY_SOCKET, SIDECAR_GID, SIDECAR_UID,
-        SIDECAR_UMASK, StaleSocketName, TransportError, V3CapClass, VerifiedStaleSocketCleanup,
-        VerifiedTransportSession, WireError, bootstrap_v2_transport_rejection, frame_limit,
-        inspect_bootstrap_v2_frame, v1_connection_buffer_after, validate_bootstrap_v2_challenge,
+        BootstrapV2ConnectionState, BootstrapV2FrameDispatch, BootstrapV2IngressKind,
+        BootstrapV2TransportRejection, BootstrapV2TransportRejectionCode, FRAME_PREFIX_BYTES,
+        PeerCredentials, READ_PROGRESS_DEADLINE_SECONDS, RUNNER_AUTHORITY_SOCKET, SIDECAR_GID,
+        SIDECAR_UID, SIDECAR_UMASK, StaleSocketName, TransportError, V3CapClass,
+        VerifiedStaleSocketCleanup, VerifiedTransportSession, WireError,
+        bootstrap_v2_transport_rejection, frame_limit, inspect_bootstrap_v2_frame,
+        v1_connection_buffer_after, validate_bootstrap_v2_challenge,
     };
+    // Only this module's own test submodule reads the v1 cap directly; production code reaches it
+    // through v1_connection_buffer_after. An ungated import is an unused-import error in the lib
+    // target, and omitting it entirely is E0425 in the test target -- both were observed on Linux.
+    #[cfg(test)]
+    use super::CONNECTION_BUFFER_LIMIT;
     use crate::aimock_v3::canonicalize_v3_bytes;
 
     const ANCILLARY_BUFFER_BYTES: usize = 512;
