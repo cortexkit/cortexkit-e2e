@@ -15,6 +15,7 @@
     "scripts/probes/dep-purity.ts",
     "scripts/probes/verify-active-campaign-marker-mutations.ts",
     "scripts/probes/verify-branch-witness-mutations.ts",
+    "scripts/probes/verify-bootstrap-epoch-mutations.ts",
     "scripts/probes/verify-acceptance-artifacts-mutations.ts",
     "scripts/probes/verify-host-promotion-ledger-mutations.ts",
     "scripts/probes/verify-host-promotion-authority-mutations.ts",

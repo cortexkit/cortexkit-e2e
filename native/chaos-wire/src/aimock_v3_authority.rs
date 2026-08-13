@@ -114,6 +114,10 @@ const PROVISIONER_KEY_DIGEST_DOMAIN: &str =
     "cortexkit-chaos-host-promotion-provisioner-key-digest/v2";
 const PROVISIONING_ANCHOR_DIGEST_DOMAIN: &str =
     "cortexkit-chaos-host-promotion-provisioning-anchor-digest/v2";
+const ADMITTED_CAMPAIGN_LIFECYCLE_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/campaign-lifecycle.v1.schema.json"
+));
 const HOST_PROMOTION_PROVISIONING_ANCHOR_SCHEMA: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../src/chaos/schema/aimock-bootstrap-v2/host-promotion-provisioning-anchor.v2.schema.json"
@@ -642,6 +646,12 @@ struct CanonicalBytesV2<Schema, Encoding, VerifiedProjection = ()> {
 }
 
 struct ProvisioningAnchorDescriptorRole;
+struct VerifiedLocalProvisioningAnchorProjection;
+struct VerifiedPreMarkerAuthorityBundleFrame;
+struct VerifiedBootstrapEadFrame;
+struct VerifiedBootstrapRuntimeObservation;
+struct VerifiedPreLockSessionHelloProjection;
+struct VerifiedBootstrapBranchWitnessProjection;
 
 /// Descriptor metadata cannot prove content identity: an in-place rewrite can preserve file
 /// identity and size while changing bytes. A local trust-root reader must retain the bytes it
@@ -1107,7 +1117,11 @@ fn verify_local_provisioning_anchor_value(
 }
 
 struct VerifiedLocalProvisioningAnchor {
-    canonical_bytes: CanonicalBytesV2<HostPromotionProvisioningAnchorV2, CanonicalJsonV2>,
+    canonical_bytes: CanonicalBytesV2<
+        HostPromotionProvisioningAnchorV2,
+        CanonicalJsonV2,
+        VerifiedLocalProvisioningAnchorProjection,
+    >,
     descriptor: DescriptorObservationV2<ProvisioningAnchorDescriptorRole>,
     provisioner_key: TrustedBootstrapKey,
     anchor_digest: String,
@@ -1134,7 +1148,7 @@ fn verify_opened_local_provisioning_anchor(
     Ok(VerifiedLocalProvisioningAnchor {
         canonical_bytes: CanonicalBytesV2 {
             bytes: first_read.clone(),
-            verified_projection: (),
+            verified_projection: VerifiedLocalProvisioningAnchorProjection,
             binding: PhantomData,
         },
         descriptor: DescriptorObservationV2 {
@@ -5240,7 +5254,6 @@ mod verified_admission_record_ref {
     }
 }
 
-#[cfg(test)]
 use verified_admission_record_ref::VerifiedAdmissionRecordRefV2;
 use verified_admission_record_ref::resolve_admission_record;
 
@@ -5949,7 +5962,11 @@ mod verified_pre_marker_authority {
 
     /// Stores the exact payload after its marker digest and host authority have been verified.
     pub(super) struct PreMarkerAuthorityBundleV2 {
-        exact_bytes: Vec<u8>,
+        exact_bytes: CanonicalBytesV2<
+            PreMarkerAuthorityBundleFrameV2,
+            CanonicalJsonV2,
+            VerifiedPreMarkerAuthorityBundleFrame,
+        >,
         active_marker_digest: Sha256,
         campaign_promotion_intent_sha256: Sha256,
         host_promotion_authority: CanonicalBytesV2<
@@ -5970,6 +5987,34 @@ mod verified_pre_marker_authority {
     }
 
     impl PreMarkerAuthorityBundleV2 {
+        pub(super) fn verified_epoch_frame(
+            &self,
+        ) -> CanonicalBytesV2<
+            PreMarkerAuthorityBundleFrameV2,
+            CanonicalJsonV2,
+            VerifiedPreMarkerAuthorityBundleFrame,
+        > {
+            CanonicalBytesV2 {
+                bytes: self.exact_bytes.bytes.clone(),
+                verified_projection: VerifiedPreMarkerAuthorityBundleFrame,
+                binding: PhantomData,
+            }
+        }
+
+        pub(super) fn verified_epoch_frame_sha256(&self) -> Sha256 {
+            Sha256(Sha256Hasher::digest(&self.exact_bytes.bytes).into())
+        }
+
+        pub(super) fn verified_declared_lifecycle(
+            &self,
+        ) -> CanonicalBytesV2<DeclaredCampaignLifecycleV1OneEntry, CanonicalJsonV2> {
+            CanonicalBytesV2 {
+                bytes: self.declared_lifecycle.bytes.clone(),
+                verified_projection: (),
+                binding: PhantomData,
+            }
+        }
+
         #[cfg(test)]
         pub(super) fn ead_pre_marker_pointer(&self, bundle_frame_sha256: &str) -> Value {
             let scope = &self.campaign_declared.position;
@@ -7081,7 +7126,11 @@ mod verified_pre_marker_authority {
             sha256_value(&bundle, "preMarkerAuthorityBundleSha256")
                 .map_err(PreMarkerAuthorityVerificationRejection::Bundle)?;
         let verified_bundle = PreMarkerAuthorityBundleV2 {
-            exact_bytes: frame.payload_bytes.clone(),
+            exact_bytes: CanonicalBytesV2 {
+                bytes: frame.payload_bytes.clone(),
+                verified_projection: VerifiedPreMarkerAuthorityBundleFrame,
+                binding: PhantomData,
+            },
             active_marker_digest,
             campaign_promotion_intent_sha256,
             host_promotion_authority: CanonicalBytesV2 {
@@ -7252,7 +7301,19 @@ struct ManifestAuthorityScope {
     universe: u64,
 }
 
-struct ManifestMemberAuthorityProjection(Option<ManifestAuthorityScope>);
+/// Semantic authority retained beside a byte-pinned manifest member.
+///
+/// Deferral postpones only semantic verification: every deferred member remains in the fixed
+/// fifteen-member vector, and its digest remains in the fixed sixteen-digest vector that also
+/// includes the local marker. Each deferred arm names the exact unlock condition from
+/// `MANIFEST_MEMBER_DEFERRALS` so one dependency cannot silently discharge another.
+enum ManifestMemberAuthorityProjection {
+    VerifiedWithScope(ManifestAuthorityScope),
+    VerifiedWithoutScope,
+    SemanticallyDeferred(ManifestMemberDeferral),
+}
+
+struct VerifiedManifestAuthorityScope(ManifestAuthorityScope);
 
 /// Roster records carry roster-policy authority only. Subject enrollments belong to the separate
 /// enrollment/status family, so this projection deliberately has no enrollment arm.
@@ -7291,6 +7352,8 @@ struct CampaignLifecycleAuthorityProjection {
 }
 
 struct VolumeHeadAuthorityProjection {
+    scenario_id: String,
+    universe: u64,
     pvc_uid: String,
     volume_handle: String,
     volume_generation: u64,
@@ -8111,38 +8174,14 @@ fn bootstrap_epoch_accumulator_verdict(frames: &[Vec<u8>]) -> BootstrapEpochAccu
     }
 }
 
-/// The complete private output shape minted only after bootstrap-v2 verification succeeds.
-///
-/// It deliberately has no constructor or `Clone` implementation. The verifier slice that eventually
-/// mints this type must establish every schema, cardinality, signature, and cross-join before using a
-/// struct literal. This slice defines only the post-verification shape and its one-way projection.
-struct VerifiedBootstrapEpoch {
-    local_provisioning_anchor: CanonicalBytesV2<HostPromotionProvisioningAnchorV2, CanonicalJsonV2>,
-    local_provisioning_anchor_descriptor: DescriptorObservationV2<ProvisioningAnchorDescriptorRole>,
+struct VerifiedBootstrapEpochAuthorityParts {
     accepted: AcceptedCarrierEpochProjectionV2,
-    pre_marker_bundle_frame: CanonicalBytesV2<PreMarkerAuthorityBundleFrameV2, CanonicalJsonV2>,
-    pre_marker_bundle_frame_sha256: Sha256,
     pre_marker_bundle: PreMarkerAuthorityBundleV2,
-    verified_fence: VerifiedFence,
-    campaign_declared: AdmissionRecordRefV2,
-    declared_lifecycle: CanonicalBytesV2<DeclaredCampaignLifecycleV1OneEntry, CanonicalJsonV2>,
-    final_epoch_manifest_sha256: Sha256,
     manifest_members: [CanonicalBytesV2<
         CampaignManifestMemberV2,
         NormativeManifestMemberEncoding,
         ManifestMemberAuthorityProjection,
     >; 15],
-    manifest_member_digests: [Sha256; 16],
-    roster_carriers: VerifiedBoundedVector<
-        CanonicalBytesV2<
-            BootstrapRosterCarrierV2,
-            CanonicalJsonV2,
-            RosterCarrierAuthorityProjection,
-        >,
-        1,
-        4,
-    >,
-    roster_carrier_digests: VerifiedBoundedVector<Sha256, 1, 4>,
     status_carriers: VerifiedBoundedVector<
         CanonicalBytesV2<
             BootstrapStatusCarrierV2,
@@ -8152,25 +8191,288 @@ struct VerifiedBootstrapEpoch {
         6,
         12,
     >,
-    status_carrier_digests: VerifiedBoundedVector<Sha256, 6, 12>,
-    ead_frames: [CanonicalBytesV2<BootstrapEadFrameV2, CanonicalJsonV2>; 12],
-    ead_frame_digests: [Sha256; 12],
     volume_heads: VerifiedBoundedVector<
         CanonicalBytesV2<VolumeEnrollmentHeadV1, CanonicalJsonV2, VolumeHeadAuthorityProjection>,
         1,
         16,
     >,
     volume_head_digests: VerifiedBoundedVector<Sha256, 1, 16>,
-    durable_decision: AdmissionRecordRefV2,
-    campaign_admitted: AdmissionRecordRefV2,
     campaign_lifecycle: CanonicalBytesV2<
         AdmittedCampaignLifecycleV1TwoEntries,
         CanonicalJsonV2,
         CampaignLifecycleAuthorityProjection,
     >,
-    runtime_observations: [CanonicalBytesV2<RuntimeProcessObservationV2, CanonicalJsonV2>; 2],
-    hello: CanonicalBytesV2<PreLockSessionHelloV2, CanonicalJsonV2>,
-    branch: CanonicalBytesV2<HostBootstrapBranchWitnessV2, CanonicalJsonV2>,
+    hello: CanonicalBytesV2<
+        PreLockSessionHelloV2,
+        CanonicalJsonV2,
+        VerifiedPreLockSessionHelloProjection,
+    >,
+}
+
+mod verified_bootstrap_epoch {
+    use super::*;
+
+    /// The complete private output shape minted only after bootstrap-v2 verification succeeds.
+    ///
+    /// The fields remain private to this submodule so sibling code cannot mint an epoch from parsed
+    /// or caller-supplied values. The module's projection function is the sole production entry.
+    pub(super) struct VerifiedBootstrapEpoch {
+        local_provisioning_anchor: CanonicalBytesV2<
+            HostPromotionProvisioningAnchorV2,
+            CanonicalJsonV2,
+            VerifiedLocalProvisioningAnchorProjection,
+        >,
+        local_provisioning_anchor_descriptor:
+            DescriptorObservationV2<ProvisioningAnchorDescriptorRole>,
+        accepted: AcceptedCarrierEpochProjectionV2,
+        pre_marker_bundle_frame: CanonicalBytesV2<
+            PreMarkerAuthorityBundleFrameV2,
+            CanonicalJsonV2,
+            VerifiedPreMarkerAuthorityBundleFrame,
+        >,
+        pre_marker_bundle_frame_sha256: Sha256,
+        pre_marker_bundle: PreMarkerAuthorityBundleV2,
+        verified_fence: VerifiedFence,
+        campaign_declared: VerifiedAdmissionRecordRefV2,
+        /// No verifier for `DeclaredCampaignLifecycleV1OneEntry` exists yet, so this slot honestly keeps
+        /// the default `()` projection. A `Verified*` lifecycle type must trigger the tripwire test and
+        /// an explicit field upgrade rather than an invented authority marker.
+        declared_lifecycle: CanonicalBytesV2<DeclaredCampaignLifecycleV1OneEntry, CanonicalJsonV2>,
+        final_epoch_manifest_sha256: Sha256,
+        manifest_members: [CanonicalBytesV2<
+            CampaignManifestMemberV2,
+            NormativeManifestMemberEncoding,
+            ManifestMemberAuthorityProjection,
+        >; 15],
+        manifest_member_digests: [Sha256; 16],
+        roster_carriers: VerifiedBoundedVector<
+            CanonicalBytesV2<
+                BootstrapRosterCarrierV2,
+                CanonicalJsonV2,
+                RosterCarrierAuthorityProjection,
+            >,
+            1,
+            4,
+        >,
+        roster_carrier_digests: VerifiedBoundedVector<Sha256, 1, 4>,
+        status_carriers: VerifiedBoundedVector<
+            CanonicalBytesV2<
+                BootstrapStatusCarrierV2,
+                CanonicalJsonV2,
+                StatusCarrierAuthorityProjection,
+            >,
+            6,
+            12,
+        >,
+        status_carrier_digests: VerifiedBoundedVector<Sha256, 6, 12>,
+        ead_frames:
+            [CanonicalBytesV2<BootstrapEadFrameV2, CanonicalJsonV2, VerifiedBootstrapEadFrame>; 12],
+        ead_frame_digests: [Sha256; 12],
+        volume_heads: VerifiedBoundedVector<
+            CanonicalBytesV2<
+                VolumeEnrollmentHeadV1,
+                CanonicalJsonV2,
+                VolumeHeadAuthorityProjection,
+            >,
+            1,
+            16,
+        >,
+        volume_head_digests: VerifiedBoundedVector<Sha256, 1, 16>,
+        durable_decision: VerifiedAdmissionRecordRefV2,
+        campaign_admitted: VerifiedAdmissionRecordRefV2,
+        campaign_lifecycle: CanonicalBytesV2<
+            AdmittedCampaignLifecycleV1TwoEntries,
+            CanonicalJsonV2,
+            CampaignLifecycleAuthorityProjection,
+        >,
+        runtime_observations: [CanonicalBytesV2<
+            RuntimeProcessObservationV2,
+            CanonicalJsonV2,
+            VerifiedBootstrapRuntimeObservation,
+        >; 2],
+        hello: CanonicalBytesV2<
+            PreLockSessionHelloV2,
+            CanonicalJsonV2,
+            VerifiedPreLockSessionHelloProjection,
+        >,
+        branch: CanonicalBytesV2<
+            HostBootstrapBranchWitnessV2,
+            CanonicalJsonV2,
+            VerifiedBootstrapBranchWitnessProjection,
+        >,
+    }
+
+    impl VerifiedBootstrapEpoch {
+        pub(super) fn into_authority_parts(self) -> VerifiedBootstrapEpochAuthorityParts {
+            let Self {
+                local_provisioning_anchor: _,
+                local_provisioning_anchor_descriptor: _,
+                accepted,
+                pre_marker_bundle_frame: _,
+                pre_marker_bundle_frame_sha256: _,
+                pre_marker_bundle,
+                verified_fence: _,
+                campaign_declared: _,
+                declared_lifecycle: _,
+                final_epoch_manifest_sha256: _,
+                manifest_members,
+                manifest_member_digests: _,
+                roster_carriers: _,
+                roster_carrier_digests: _,
+                status_carriers,
+                status_carrier_digests: _,
+                ead_frames: _,
+                ead_frame_digests: _,
+                volume_heads,
+                volume_head_digests,
+                durable_decision: _,
+                campaign_admitted: _,
+                campaign_lifecycle,
+                runtime_observations: _,
+                hello,
+                branch: _,
+            } = self;
+            VerifiedBootstrapEpochAuthorityParts {
+                accepted,
+                pre_marker_bundle,
+                manifest_members,
+                status_carriers,
+                volume_heads,
+                volume_head_digests,
+                campaign_lifecycle,
+                hello,
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn project_verified_bootstrap_epoch(
+        local_anchor: VerifiedLocalProvisioningAnchor,
+        accepted: AcceptedCarrierEpochProjectionV2,
+        pre_marker_bundle: PreMarkerAuthorityBundleV2,
+        verified_fence: VerifiedFence,
+        campaign_declared: VerifiedAdmissionRecordRefV2,
+        accumulated: AccumulatedBootstrapEpochFrames,
+        manifest: VerifiedJsonManifestMembers,
+        roster: VerifiedBootstrapRosterCarrierVectors,
+        status: VerifiedBootstrapStatusCarrierVectors,
+        ead: VerifiedBootstrapEadVectors,
+        volume: VerifiedBootstrapVolumeHeadVectors,
+        runtime: VerifiedBootstrapRuntimeObservations,
+        hello: VerifiedPreLockSessionHello,
+        branch: VerifiedBootstrapBranchWitness,
+    ) -> (VerifiedBootstrapEpoch, VerifiedLocalActiveCampaignMarker) {
+        let pre_marker_bundle_frame = pre_marker_bundle.verified_epoch_frame();
+        let pre_marker_bundle_frame_sha256 = pre_marker_bundle.verified_epoch_frame_sha256();
+        let declared_lifecycle = pre_marker_bundle.verified_declared_lifecycle();
+        let VerifiedLocalProvisioningAnchor {
+            canonical_bytes: local_provisioning_anchor,
+            descriptor: local_provisioning_anchor_descriptor,
+            ..
+        } = local_anchor;
+        let VerifiedJsonManifestMembers {
+            local_marker,
+            transmitted,
+            manifest_member_digests,
+        } = manifest;
+        let VerifiedBootstrapRosterCarrierVectors {
+            roster_carriers,
+            roster_carrier_digests,
+            ..
+        } = roster;
+        let VerifiedBootstrapStatusCarrierVectors {
+            status_carriers,
+            status_carrier_digests,
+        } = status;
+        let VerifiedBootstrapEadVectors {
+            ead_frames,
+            ead_frame_digests,
+            durable_decision,
+            campaign_admitted,
+            campaign_lifecycle,
+        } = ead;
+        let VerifiedBootstrapVolumeHeadVectors {
+            volume_heads,
+            volume_head_digests,
+        } = volume;
+        let VerifiedBootstrapRuntimeObservations {
+            runtime_observations,
+            ..
+        } = runtime;
+        let VerifiedPreLockSessionHello { hello, .. } = hello;
+        let VerifiedBootstrapBranchWitness { branch, .. } = branch;
+
+        (
+            VerifiedBootstrapEpoch {
+                local_provisioning_anchor,
+                local_provisioning_anchor_descriptor,
+                accepted,
+                pre_marker_bundle_frame,
+                pre_marker_bundle_frame_sha256,
+                pre_marker_bundle,
+                verified_fence,
+                campaign_declared,
+                declared_lifecycle,
+                final_epoch_manifest_sha256: accumulated.final_manifest_sha256,
+                manifest_members: transmitted.map(|member| member.exact_bytes),
+                manifest_member_digests,
+                roster_carriers,
+                roster_carrier_digests,
+                status_carriers,
+                status_carrier_digests,
+                ead_frames,
+                ead_frame_digests,
+                volume_heads,
+                volume_head_digests,
+                durable_decision,
+                campaign_admitted,
+                campaign_lifecycle,
+                runtime_observations,
+                hello,
+                branch,
+            },
+            local_marker,
+        )
+    }
+}
+
+use verified_bootstrap_epoch::VerifiedBootstrapEpoch;
+#[cfg(test)]
+use verified_bootstrap_epoch::project_verified_bootstrap_epoch;
+
+// Enabling this intentionally invalid probe must fail with Rust error E0451 for accessing private
+// fields. Because the probe is in the parent module rather than `verified_bootstrap_epoch`, sibling
+// code cannot construct `VerifiedBootstrapEpoch` directly and must use the verified projection.
+#[cfg(any())]
+fn verified_bootstrap_epoch_private_fields_compile_probe() -> VerifiedBootstrapEpoch {
+    VerifiedBootstrapEpoch {
+        local_provisioning_anchor: todo!(),
+        local_provisioning_anchor_descriptor: todo!(),
+        accepted: todo!(),
+        pre_marker_bundle_frame: todo!(),
+        pre_marker_bundle_frame_sha256: todo!(),
+        pre_marker_bundle: todo!(),
+        verified_fence: todo!(),
+        campaign_declared: todo!(),
+        declared_lifecycle: todo!(),
+        final_epoch_manifest_sha256: todo!(),
+        manifest_members: todo!(),
+        manifest_member_digests: todo!(),
+        roster_carriers: todo!(),
+        roster_carrier_digests: todo!(),
+        status_carriers: todo!(),
+        status_carrier_digests: todo!(),
+        ead_frames: todo!(),
+        ead_frame_digests: todo!(),
+        volume_heads: todo!(),
+        volume_head_digests: todo!(),
+        durable_decision: todo!(),
+        campaign_admitted: todo!(),
+        campaign_lifecycle: todo!(),
+        runtime_observations: todo!(),
+        hello: todo!(),
+        branch: todo!(),
+    }
 }
 
 struct StrictExactJsonV2Attestation;
@@ -8697,18 +8999,24 @@ fn manifest_member_rejection(
 
 struct VerifiedManifestMember {
     kind: ManifestMemberKind,
-    exact_bytes: CanonicalBytesV2<CampaignManifestMemberV2, NormativeManifestMemberEncoding>,
+    exact_bytes: CanonicalBytesV2<
+        CampaignManifestMemberV2,
+        NormativeManifestMemberEncoding,
+        ManifestMemberAuthorityProjection,
+    >,
     sha256: Sha256,
 }
 
-/// A capability for only the fully verified JSON members; deferred members mint no witness.
+/// The fifteen byte-pinned transmitted members and their sixteen-element digest vector.
 ///
-/// Moving the local marker into this value binds it to the fixed descriptor bytes, preventing a
-/// frame from substituting another marker. Final manifest validation must also require a verified
-/// successor capability for every deferred member.
+/// Ten members carry completed semantic verification. Five carry the exact deferral row that
+/// explains why semantic verification is unavailable; their bytes and digests remain fixed just as
+/// strictly as the completed members. The local marker is digest element zero and is returned
+/// separately because downstream authority projection performs its own descriptor-backed read.
 struct VerifiedJsonManifestMembers {
     local_marker: VerifiedLocalActiveCampaignMarker,
-    transmitted: [VerifiedManifestMember; VERIFIED_JSON_MANIFEST_MEMBER_COUNT],
+    transmitted: [VerifiedManifestMember; 15],
+    manifest_member_digests: [Sha256; 16],
 }
 
 fn strict_manifest_member_json(
@@ -8850,9 +9158,10 @@ fn assert_checkout_record_reviewed_vector(value: &Value) -> Result<(), ManifestM
     Ok(())
 }
 
-fn verify_one_json_manifest_member(
+fn verify_one_json_manifest_member_with_projection(
     frame: &AccumulatedBootstrapFrame,
     spec: ManifestMemberSpec,
+    projection: ManifestMemberAuthorityProjection,
 ) -> Result<VerifiedManifestMember, ManifestMemberRejection> {
     if frame.frame_kind != "CampaignManifestMember"
         || frame.registration_id != spec.registration_id
@@ -8925,11 +9234,23 @@ fn verify_one_json_manifest_member(
         kind: spec.kind,
         exact_bytes: CanonicalBytesV2 {
             bytes: frame.payload_bytes.clone(),
-            verified_projection: (),
+            verified_projection: projection,
             binding: PhantomData,
         },
         sha256: Sha256(Sha256Hasher::digest(&frame.payload_bytes).into()),
     })
+}
+
+#[cfg(test)]
+fn verify_one_json_manifest_member(
+    frame: &AccumulatedBootstrapFrame,
+    spec: ManifestMemberSpec,
+) -> Result<VerifiedManifestMember, ManifestMemberRejection> {
+    verify_one_json_manifest_member_with_projection(
+        frame,
+        spec,
+        ManifestMemberAuthorityProjection::VerifiedWithoutScope,
+    )
 }
 
 fn manifest_member_spec(kind: ManifestMemberKind) -> Option<ManifestMemberSpec> {
@@ -8942,14 +9263,18 @@ fn manifest_member_spec(kind: ManifestMemberKind) -> Option<ManifestMemberSpec> 
 fn verify_json_manifest_members(
     frames: &[AccumulatedBootstrapFrame],
     local_marker: VerifiedLocalActiveCampaignMarker,
+    authority_scope: VerifiedManifestAuthorityScope,
 ) -> Result<VerifiedJsonManifestMembers, ManifestMemberRejection> {
     let mut seen = BTreeSet::new();
     let mut verified = BTreeMap::new();
+    let mut deferred = BTreeMap::new();
+    let mut authority_scope = Some(authority_scope.0);
+
     for frame in frames {
-        // Unknown registrations and a transmitted local-marker route are DOMINATED for parsed
-        // network input by catalog dispatch: the parity parser rejects either route before this
-        // verifier. Keeping both checks here prevents a future parser expansion or internal caller
-        // from widening the closed manifest vocabulary.
+        // For parsed network input, catalog dispatch rejects registrations outside the closed
+        // manifest-member catalog and frames that try to transmit the local marker. Keeping both
+        // checks here prevents a future parser expansion or internal caller from widening that
+        // vocabulary.
         let kind =
             ManifestMemberKind::from_registration(&frame.registration_id).ok_or_else(|| {
                 manifest_member_rejection(
@@ -8977,10 +9302,65 @@ fn verify_json_manifest_members(
                 format!("{} occurs more than once", kind.projection_label()),
             ));
         }
+
         if let Some(spec) = manifest_member_spec(kind) {
-            verified.insert(kind, verify_one_json_manifest_member(frame, spec)?);
+            let projection = if kind == ManifestMemberKind::NetworkCompilerInput {
+                ManifestMemberAuthorityProjection::VerifiedWithScope(
+                    authority_scope
+                        .take()
+                        .expect("the closed member set has one network compiler input"),
+                )
+            } else {
+                ManifestMemberAuthorityProjection::VerifiedWithoutScope
+            };
+            verified.insert(
+                kind,
+                verify_one_json_manifest_member_with_projection(frame, spec, projection)?,
+            );
+            continue;
         }
+
+        let deferral = MANIFEST_MEMBER_DEFERRALS
+            .iter()
+            .copied()
+            .find(|entry| entry.kind == kind)
+            .ok_or_else(|| {
+                manifest_member_rejection(
+                    ManifestMemberRejectionCode::MemberKindNotClosed,
+                    Some(kind),
+                    format!(
+                        "{} has neither verifier nor deferral",
+                        kind.projection_label()
+                    ),
+                )
+            })?;
+        let expected_digest = digest(&frame.payload_bytes);
+        if frame.payload_sha256 != expected_digest {
+            return Err(manifest_member_rejection(
+                ManifestMemberRejectionCode::PayloadDigestMismatch,
+                Some(kind),
+                format!(
+                    "{} deferred payloadSha256 does not hash its exact member bytes",
+                    kind.projection_label()
+                ),
+            ));
+        }
+        deferred.insert(
+            kind,
+            VerifiedManifestMember {
+                kind,
+                exact_bytes: CanonicalBytesV2 {
+                    bytes: frame.payload_bytes.clone(),
+                    verified_projection: ManifestMemberAuthorityProjection::SemanticallyDeferred(
+                        deferral,
+                    ),
+                    binding: PhantomData,
+                },
+                sha256: Sha256(Sha256Hasher::digest(&frame.payload_bytes).into()),
+            },
+        );
     }
+
     for spec in VERIFIED_JSON_MANIFEST_MEMBER_SPECS {
         if !verified.contains_key(&spec.kind) {
             return Err(manifest_member_rejection(
@@ -8990,14 +9370,57 @@ fn verify_json_manifest_members(
             ));
         }
     }
-    let transmitted = VERIFIED_JSON_MANIFEST_MEMBER_SPECS.map(|spec| {
-        verified
-            .remove(&spec.kind)
-            .expect("required member was checked")
+    for deferral in MANIFEST_MEMBER_DEFERRALS {
+        if !deferred.contains_key(&deferral.kind) {
+            return Err(manifest_member_rejection(
+                ManifestMemberRejectionCode::RequiredMemberKindAbsent,
+                Some(deferral.kind),
+                format!("{} is required", deferral.kind.projection_label()),
+            ));
+        }
+    }
+
+    let mut ordered = Vec::with_capacity(15);
+    for frame in frames {
+        let kind = ManifestMemberKind::from_registration(&frame.registration_id)
+            .expect("closed manifest route was checked");
+        ordered.push(
+            verified
+                .remove(&kind)
+                .or_else(|| deferred.remove(&kind))
+                .expect("every closed manifest member was classified"),
+        );
+    }
+    let transmitted: [VerifiedManifestMember; 15] = ordered.try_into().map_err(
+        |members: Vec<VerifiedManifestMember>| {
+            manifest_member_rejection(
+                ManifestMemberRejectionCode::RequiredMemberKindAbsent,
+                None,
+                format!(
+                    "verified and deferred manifest partition has {} members instead of fifteen",
+                    members.len()
+                ),
+            )
+        },
+    )?;
+    let local_marker_digest = Sha256(
+        hex::decode(&local_marker.active_marker_digest)
+            .expect("verified local-marker digest is hexadecimal SHA-256")
+            .try_into()
+            .expect("SHA-256 is 32 bytes"),
+    );
+    let manifest_member_digests = std::array::from_fn(|index| {
+        if index == 0 {
+            Sha256(local_marker_digest.0)
+        } else {
+            Sha256(transmitted[index - 1].sha256.0)
+        }
     });
+
     Ok(VerifiedJsonManifestMembers {
         local_marker,
         transmitted,
+        manifest_member_digests,
     })
 }
 
@@ -9765,6 +10188,36 @@ mod verified_acceptance_artifacts {
             challenge_uniqueness_key: uniqueness_key,
         })
     }
+
+    /// Projects only an accepted response; a verified duplicate refusal remains non-minting evidence.
+    pub(super) fn project_accepted_carrier_epoch(
+        verified: VerifiedAcceptanceArtifacts,
+    ) -> Option<AcceptedCarrierEpochProjectionV2> {
+        if verified.disposition != VerifiedAcceptanceDisposition::Accepted {
+            return None;
+        }
+        let challenge: [u8; 32] = BASE64
+            .decode(
+                verified
+                    .recipe
+                    .get("challengeBase64")
+                    .and_then(Value::as_str)
+                    .expect("verified acceptance has challengeBase64"),
+            )
+            .expect("verified acceptance challenge is Base64")
+            .try_into()
+            .expect("verified acceptance challenge is 32 bytes");
+        Some(AcceptedCarrierEpochProjectionV2 {
+            carrier_bytes: verified.recipe_bytes,
+            campaign_id: verified
+                .recipe
+                .pointer("/campaign/campaignId")
+                .and_then(Value::as_str)
+                .expect("verified acceptance has campaignId")
+                .to_owned(),
+            connection_challenge: challenge,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -9941,6 +10394,20 @@ struct VerifiedBootstrapVolumeHeadVectors {
         16,
     >,
     volume_head_digests: VerifiedBoundedVector<Sha256, 1, 16>,
+}
+
+impl VerifiedBootstrapVolumeHeadVectors {
+    fn manifest_authority_scope(&self) -> VerifiedManifestAuthorityScope {
+        let current = self
+            .volume_heads
+            .as_slice()
+            .last()
+            .expect("verified volume-head vectors are nonempty");
+        VerifiedManifestAuthorityScope(ManifestAuthorityScope {
+            scenario_id: current.verified_projection.scenario_id.clone(),
+            universe: current.verified_projection.universe,
+        })
+    }
 }
 
 struct VolumeHeadJournalSnapshot {
@@ -10504,6 +10971,15 @@ fn verify_bootstrap_volume_head_vectors(
         heads.push(CanonicalBytesV2 {
             bytes: frame.payload_bytes.clone(),
             verified_projection: VolumeHeadAuthorityProjection {
+                scenario_id: payload
+                    .get("scenarioId")
+                    .and_then(Value::as_str)
+                    .expect("closed volume-head schema has scenarioId")
+                    .to_owned(),
+                universe: payload
+                    .get("universe")
+                    .and_then(Value::as_u64)
+                    .expect("closed volume-head schema has universe"),
                 pvc_uid: payload
                     .get("pvcUid")
                     .and_then(Value::as_str)
@@ -10874,9 +11350,28 @@ struct UnverifiedBootstrapEadVectors<'a> {
     hello: Option<&'a AccumulatedBootstrapFrame>,
 }
 
+struct VerifiedEadAdmissionRecord {
+    reference: VerifiedAdmissionRecordRefV2,
+    campaign_lifecycle: Option<
+        CanonicalBytesV2<
+            AdmittedCampaignLifecycleV1TwoEntries,
+            CanonicalJsonV2,
+            CampaignLifecycleAuthorityProjection,
+        >,
+    >,
+}
+
 struct VerifiedBootstrapEadVectors {
-    ead_frames: [CanonicalBytesV2<BootstrapEadFrameV2, CanonicalJsonV2>; 12],
+    ead_frames:
+        [CanonicalBytesV2<BootstrapEadFrameV2, CanonicalJsonV2, VerifiedBootstrapEadFrame>; 12],
     ead_frame_digests: [Sha256; 12],
+    durable_decision: VerifiedAdmissionRecordRefV2,
+    campaign_admitted: VerifiedAdmissionRecordRefV2,
+    campaign_lifecycle: CanonicalBytesV2<
+        AdmittedCampaignLifecycleV1TwoEntries,
+        CanonicalJsonV2,
+        CampaignLifecycleAuthorityProjection,
+    >,
 }
 
 fn ead_value_without_fields(
@@ -11173,9 +11668,9 @@ fn verify_ead_admission_record(
     signer_keys: &BootstrapEadSignerKeys<'_>,
     replay: &VerifiedAdmissionAuthorityReplay,
     hello: Option<&AccumulatedBootstrapFrame>,
-) -> Result<(), BootstrapEadVectorRejection> {
+) -> Result<Option<VerifiedEadAdmissionRecord>, BootstrapEadVectorRejection> {
     let Some((expected_kind, signature_domain, signer_role)) = cut.admission_record() else {
-        return Ok(());
+        return Ok(None);
     };
     let reference = ead_record_ref_value(payloads, cut, hello)?;
     let pointer = ead_record_pointer(reference, cut)?;
@@ -11329,7 +11824,74 @@ fn verify_ead_admission_record(
             format!("{} signed frame is not the receipt payload", cut.label()),
         ));
     }
-    Ok(())
+
+    let campaign_lifecycle = if cut == BootstrapEadCut::T12 {
+        let (lifecycle_bytes, lifecycle) = decode_admission_authority_canonical_json(
+            signed_recipe
+                .get("declaredLifecycle")
+                .unwrap_or(&Value::Null),
+            "chaos.campaign-lifecycle/v1",
+            "CampaignAdmitted declared lifecycle",
+        )
+        .map_err(|error| {
+            ead_vector_rejection(
+                BootstrapEadVectorRejectionCode::AdmissionRecordResolutionInvalid,
+                format!(
+                    "CampaignAdmitted lifecycle was rejected with {:?}",
+                    error.code
+                ),
+            )
+        })?;
+        assert_ead_closed_schema(
+            &lifecycle,
+            ADMITTED_CAMPAIGN_LIFECYCLE_SCHEMA,
+            "CampaignAdmitted lifecycle",
+        )?;
+        let entries = lifecycle
+            .get("entries")
+            .and_then(Value::as_array)
+            .filter(|entries| {
+                entries.len() == 2
+                    && entries[0].get("state").and_then(Value::as_str) == Some("Declared")
+                    && entries[1].get("state").and_then(Value::as_str) == Some("CampaignAdmitted")
+            })
+            .ok_or_else(|| {
+                ead_vector_rejection(
+                    BootstrapEadVectorRejectionCode::AdmissionRecordResolutionInvalid,
+                    "CampaignAdmitted lifecycle must contain Declared then CampaignAdmitted",
+                )
+            })?;
+        let _ = entries;
+        let admission_head_digest = signed_recipe
+            .get("admissionHeadSha256")
+            .and_then(Value::as_str)
+            .filter(|head| {
+                lifecycle.get("admissionHeadSha256").and_then(Value::as_str) == Some(*head)
+            })
+            .and_then(|head| hex::decode(head).ok())
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(Sha256)
+            .ok_or_else(|| {
+                ead_vector_rejection(
+                    BootstrapEadVectorRejectionCode::AdmissionRecordResolutionInvalid,
+                    "CampaignAdmitted lifecycle does not share the verified admission head",
+                )
+            })?;
+        Some(CanonicalBytesV2 {
+            bytes: lifecycle_bytes,
+            verified_projection: CampaignLifecycleAuthorityProjection {
+                admission_head_digest,
+            },
+            binding: PhantomData,
+        })
+    } else {
+        None
+    };
+
+    Ok(Some(VerifiedEadAdmissionRecord {
+        reference: resolved,
+        campaign_lifecycle,
+    }))
 }
 
 fn verify_ead_recipe_digest(
@@ -11633,18 +12195,30 @@ fn verify_bootstrap_ead_vectors(
 
     let mut frames = Vec::with_capacity(12);
     let mut digests = Vec::with_capacity(12);
+    let mut durable_decision = None;
+    let mut campaign_admitted = None;
+    let mut campaign_lifecycle = None;
     for (index, cut) in BootstrapEadCut::ALL.into_iter().enumerate() {
         let payload = &payloads[index];
         verify_no_future_ead_authority_witness(payload, index, &payloads, selected.hello)?;
         verify_detached_ead_signature(payload, cut, signer_keys)?;
-        verify_ead_admission_record(
+        if let Some(verified_record) = verify_ead_admission_record(
             &payloads,
             &all_exact_digests,
             cut,
             signer_keys,
             replay,
             selected.hello,
-        )?;
+        )? {
+            match cut {
+                BootstrapEadCut::T9 => durable_decision = Some(verified_record.reference),
+                BootstrapEadCut::T12 => {
+                    campaign_admitted = Some(verified_record.reference);
+                    campaign_lifecycle = verified_record.campaign_lifecycle;
+                }
+                _ => {}
+            }
+        }
         if cut == BootstrapEadCut::T2 {
             verify_t2_pre_marker_pointer(
                 payload,
@@ -11656,7 +12230,7 @@ fn verify_bootstrap_ead_vectors(
         let frame = selected.frames[index];
         frames.push(CanonicalBytesV2 {
             bytes: frame.payload_bytes.clone(),
-            verified_projection: (),
+            verified_projection: VerifiedBootstrapEadFrame,
             binding: PhantomData,
         });
         digests.push(Sha256(Sha256Hasher::digest(&frame.payload_bytes).into()));
@@ -11673,6 +12247,11 @@ fn verify_bootstrap_ead_vectors(
     Ok(VerifiedBootstrapEadVectors {
         ead_frames,
         ead_frame_digests,
+        durable_decision: durable_decision.expect("the verified twelve-cut EAD vector includes T9"),
+        campaign_admitted: campaign_admitted
+            .expect("the verified twelve-cut EAD vector includes T12"),
+        campaign_lifecycle: campaign_lifecycle
+            .expect("verified T12 carries the admitted lifecycle"),
     })
 }
 
@@ -13935,7 +14514,11 @@ struct UnverifiedBootstrapRuntimeObservations<'a> {
 }
 
 struct VerifiedBootstrapRuntimeObservations {
-    runtime_observations: [CanonicalBytesV2<RuntimeProcessObservationV2, CanonicalJsonV2>; 2],
+    runtime_observations: [CanonicalBytesV2<
+        RuntimeProcessObservationV2,
+        CanonicalJsonV2,
+        VerifiedBootstrapRuntimeObservation,
+    >; 2],
     runner_runtime_observation_sha256: Sha256,
     sidecar_runtime_observation_sha256: Sha256,
 }
@@ -14362,7 +14945,7 @@ fn verify_bootstrap_runtime_observation_vectors(
         ));
         verified.push(CanonicalBytesV2 {
             bytes: frame.payload_bytes.clone(),
-            verified_projection: (),
+            verified_projection: VerifiedBootstrapRuntimeObservation,
             binding: PhantomData,
         });
     }
@@ -14493,7 +15076,11 @@ struct UnverifiedBootstrapBranchWitnesses<'a> {
 }
 
 struct VerifiedBootstrapBranchWitness {
-    branch: CanonicalBytesV2<HostBootstrapBranchWitnessV2, CanonicalJsonV2>,
+    branch: CanonicalBytesV2<
+        HostBootstrapBranchWitnessV2,
+        CanonicalJsonV2,
+        VerifiedBootstrapBranchWitnessProjection,
+    >,
     branch_sha256: Sha256,
 }
 
@@ -15373,7 +15960,7 @@ fn verify_bootstrap_branch_witnesses(
     Ok(VerifiedBootstrapBranchWitness {
         branch: CanonicalBytesV2 {
             bytes: frame.payload_bytes.clone(),
-            verified_projection: (),
+            verified_projection: VerifiedBootstrapBranchWitnessProjection,
             binding: PhantomData,
         },
         branch_sha256: Sha256(
@@ -15488,7 +16075,11 @@ struct PreLockSessionHelloRejection {
 }
 
 struct VerifiedPreLockSessionHello {
-    hello: CanonicalBytesV2<PreLockSessionHelloV2, CanonicalJsonV2>,
+    hello: CanonicalBytesV2<
+        PreLockSessionHelloV2,
+        CanonicalJsonV2,
+        VerifiedPreLockSessionHelloProjection,
+    >,
     volume_head_count: usize,
     volume_head_vector_sha256: Sha256,
     current_volume_head_sha256: Sha256,
@@ -16003,7 +16594,7 @@ fn verify_pre_lock_session_hello_frame(
     Ok(VerifiedPreLockSessionHello {
         hello: CanonicalBytesV2 {
             bytes: frame.payload_bytes.clone(),
-            verified_projection: (),
+            verified_projection: VerifiedPreLockSessionHelloProjection,
             binding: PhantomData,
         },
         volume_head_count: volume_heads.len(),
@@ -16193,41 +16784,27 @@ mod projected_authority_anchors {
         epoch: VerifiedBootstrapEpoch,
         verified_local_marker: VerifiedLocalActiveCampaignMarker,
     ) -> VerifiedAuthorityAnchors {
-        let VerifiedBootstrapEpoch {
-            local_provisioning_anchor: _local_provisioning_anchor,
-            local_provisioning_anchor_descriptor: _local_provisioning_anchor_descriptor,
+        let VerifiedBootstrapEpochAuthorityParts {
             accepted,
-            pre_marker_bundle_frame: _pre_marker_bundle_frame,
-            pre_marker_bundle_frame_sha256: _pre_marker_bundle_frame_sha256,
             pre_marker_bundle,
-            verified_fence: _verified_fence,
-            campaign_declared: _campaign_declared,
-            declared_lifecycle: _declared_lifecycle,
-            final_epoch_manifest_sha256: _final_epoch_manifest_sha256,
             manifest_members,
-            manifest_member_digests: _manifest_member_digests,
-            roster_carriers: _roster_carriers,
-            roster_carrier_digests: _roster_carrier_digests,
             status_carriers,
-            status_carrier_digests: _status_carrier_digests,
-            ead_frames: _ead_frames,
-            ead_frame_digests: _ead_frame_digests,
             volume_heads,
             volume_head_digests,
-            durable_decision: _durable_decision,
-            campaign_admitted: _campaign_admitted,
             campaign_lifecycle,
-            runtime_observations: _runtime_observations,
             hello,
-            branch: _branch,
-        } = epoch;
+        } = epoch.into_authority_parts();
 
         let ManifestAuthorityScope {
             scenario_id,
             universe,
         } = manifest_members
             .into_iter()
-            .find_map(|member| member.verified_projection.0)
+            .find_map(|member| match member.verified_projection {
+                ManifestMemberAuthorityProjection::VerifiedWithScope(scope) => Some(scope),
+                ManifestMemberAuthorityProjection::VerifiedWithoutScope
+                | ManifestMemberAuthorityProjection::SemanticallyDeferred(_) => None,
+            })
             .expect("a verified manifest vector has one authority scenario scope");
         let mut host_witness_enrollment_bytes = None;
         let mut trusted_keys = Vec::new();
@@ -16255,6 +16832,8 @@ mod projected_authority_anchors {
             .next_back()
             .expect("a verified volume-head digest vector is nonempty");
         let VolumeHeadAuthorityProjection {
+            scenario_id: _,
+            universe: _,
             pvc_uid,
             volume_handle,
             volume_generation,
@@ -22660,6 +23239,16 @@ mod tests {
         }
     }
 
+    fn test_verified_admission_record_ref(label: &str, seed: u64) -> VerifiedAdmissionRecordRefV2 {
+        let fixture = admission_authority_test_fixture(
+            label,
+            &[admission_authority_test_fence("Genesis", 1, 1, seed)],
+        );
+        let replay = verified_admission_record_test_replay(&fixture);
+        resolve_admission_record(&admission_record_pointer(&fixture.records[0]), &replay)
+            .expect("test admission reference passes the production resolver")
+    }
+
     fn pre_marker_test_file_identity() -> Value {
         json!({
             "device": "71",
@@ -22793,27 +23382,51 @@ mod tests {
         } = sources;
 
         let marker = active_campaign_marker_test_local(&active_campaign_bytes);
-        let (verified_pre_marker_bundle, verified_fence) =
-            verified_pre_marker_test_artifacts(&marker);
-
+        let (pre_marker_bundle, verified_fence) = verified_pre_marker_test_artifacts(&marker);
         let mut manifest_scope = Some(ManifestAuthorityScope {
-            scenario_id,
+            scenario_id: scenario_id.clone(),
             universe,
         });
-        let manifest_members = std::array::from_fn(|index| {
-            test_canonical_bytes(
-                Vec::new(),
-                ManifestMemberAuthorityProjection(if index == 0 {
-                    manifest_scope.take()
+        let transmitted = std::array::from_fn(|index| {
+            let (kind, projection) = if index < VERIFIED_JSON_MANIFEST_MEMBER_COUNT {
+                let kind = VERIFIED_JSON_MANIFEST_MEMBER_SPECS[index].kind;
+                let projection = if kind == ManifestMemberKind::NetworkCompilerInput {
+                    ManifestMemberAuthorityProjection::VerifiedWithScope(
+                        manifest_scope.take().expect("one manifest scope"),
+                    )
                 } else {
-                    None
-                }),
-            )
+                    ManifestMemberAuthorityProjection::VerifiedWithoutScope
+                };
+                (kind, projection)
+            } else {
+                let deferral =
+                    MANIFEST_MEMBER_DEFERRALS[index - VERIFIED_JSON_MANIFEST_MEMBER_COUNT];
+                (
+                    deferral.kind,
+                    ManifestMemberAuthorityProjection::SemanticallyDeferred(deferral),
+                )
+            };
+            VerifiedManifestMember {
+                kind,
+                exact_bytes: test_canonical_bytes(Vec::new(), projection),
+                sha256: Sha256([0; 32]),
+            }
         });
-        let roster_carriers = test_verified_vector(vec![test_canonical_bytes(
-            b"roster policy carrier bytes".to_vec(),
-            RosterCarrierAuthorityProjection,
-        )]);
+        let manifest = VerifiedJsonManifestMembers {
+            local_marker: marker,
+            transmitted,
+            manifest_member_digests: std::array::from_fn(|_| Sha256([0; 32])),
+        };
+        let roster = VerifiedBootstrapRosterCarrierVectors {
+            roster_carriers: test_verified_vector(vec![test_canonical_bytes(
+                b"roster policy carrier bytes".to_vec(),
+                RosterCarrierAuthorityProjection,
+            )]),
+            roster_carrier_digests: test_verified_vector(vec![Sha256([0; 32])]),
+            final_roster: trust_roster_test_fixture(false)
+                .verify()
+                .expect("verified test roster"),
+        };
         let mut status_values: Vec<_> = trusted_keys
             .into_iter()
             .map(|key| {
@@ -22842,59 +23455,88 @@ mod tests {
                 },
             ));
         }
-        let status_carriers = test_verified_vector(status_values);
-        let volume_heads = test_verified_vector(vec![test_canonical_bytes(
-            current_volume_head_payload_bytes,
-            VolumeHeadAuthorityProjection {
-                pvc_uid,
-                volume_handle,
-                volume_generation,
-            },
-        )]);
-        let volume_head_digests =
-            test_verified_vector(vec![test_sha256(&volume_enrollment_head_digest)]);
-
-        let epoch = VerifiedBootstrapEpoch {
-            local_provisioning_anchor: test_canonical_bytes(Vec::new(), ()),
-            local_provisioning_anchor_descriptor: DescriptorObservationV2 {
-                bytes: Vec::new(),
-                role: PhantomData,
-            },
-            accepted: AcceptedCarrierEpochProjectionV2 {
-                carrier_bytes: Vec::new(),
-                campaign_id,
-                connection_challenge,
-            },
-            pre_marker_bundle_frame: test_canonical_bytes(Vec::new(), ()),
-            pre_marker_bundle_frame_sha256: Sha256([0; 32]),
-            pre_marker_bundle: verified_pre_marker_bundle,
-            verified_fence,
-            campaign_declared: test_record_ref(),
-            declared_lifecycle: test_canonical_bytes(Vec::new(), ()),
-            final_epoch_manifest_sha256: Sha256([0; 32]),
-            manifest_members,
-            manifest_member_digests: std::array::from_fn(|_| Sha256([0; 32])),
-            roster_carriers,
-            roster_carrier_digests: test_verified_vector(vec![Sha256([0; 32])]),
-            status_carriers,
+        let status = VerifiedBootstrapStatusCarrierVectors {
+            status_carriers: test_verified_vector(status_values),
             status_carrier_digests: test_verified_vector((0..6).map(|_| Sha256([0; 32])).collect()),
-            ead_frames: std::array::from_fn(|_| test_canonical_bytes(Vec::new(), ())),
+        };
+        let volume = VerifiedBootstrapVolumeHeadVectors {
+            volume_heads: test_verified_vector(vec![test_canonical_bytes(
+                current_volume_head_payload_bytes,
+                VolumeHeadAuthorityProjection {
+                    scenario_id,
+                    universe,
+                    pvc_uid,
+                    volume_handle,
+                    volume_generation,
+                },
+            )]),
+            volume_head_digests: test_verified_vector(vec![test_sha256(
+                &volume_enrollment_head_digest,
+            )]),
+        };
+        let ead = VerifiedBootstrapEadVectors {
+            ead_frames: std::array::from_fn(|_| {
+                test_canonical_bytes(Vec::new(), VerifiedBootstrapEadFrame)
+            }),
             ead_frame_digests: std::array::from_fn(|_| Sha256([0; 32])),
-            volume_heads,
-            volume_head_digests,
-            durable_decision: test_record_ref(),
-            campaign_admitted: test_record_ref(),
+            durable_decision: test_verified_admission_record_ref("epoch-durable-decision", 0x42),
+            campaign_admitted: test_verified_admission_record_ref("epoch-campaign-admitted", 0x43),
             campaign_lifecycle: test_canonical_bytes(
                 Vec::new(),
                 CampaignLifecycleAuthorityProjection {
                     admission_head_digest: test_sha256(&admission_head_digest),
                 },
             ),
-            runtime_observations: std::array::from_fn(|_| test_canonical_bytes(Vec::new(), ())),
-            hello: test_canonical_bytes(pre_lock_session_hello_bytes, ()),
-            branch: test_canonical_bytes(Vec::new(), ()),
         };
-        (epoch, marker)
+        let runtime = VerifiedBootstrapRuntimeObservations {
+            runtime_observations: std::array::from_fn(|_| {
+                test_canonical_bytes(Vec::new(), VerifiedBootstrapRuntimeObservation)
+            }),
+            runner_runtime_observation_sha256: Sha256([0; 32]),
+            sidecar_runtime_observation_sha256: Sha256([0; 32]),
+        };
+        let hello = VerifiedPreLockSessionHello {
+            hello: test_canonical_bytes(
+                pre_lock_session_hello_bytes,
+                VerifiedPreLockSessionHelloProjection,
+            ),
+            volume_head_count: 1,
+            volume_head_vector_sha256: Sha256([0; 32]),
+            current_volume_head_sha256: Sha256([0; 32]),
+            runner_runtime_observation_sha256: Sha256([0; 32]),
+            sidecar_runtime_observation_sha256: Sha256([0; 32]),
+        };
+        let branch = VerifiedBootstrapBranchWitness {
+            branch: test_canonical_bytes(Vec::new(), VerifiedBootstrapBranchWitnessProjection),
+            branch_sha256: Sha256([0; 32]),
+        };
+        let accumulated = AccumulatedBootstrapEpochFrames {
+            prior_frames: Vec::new(),
+            final_manifest_frame: Vec::new(),
+            final_manifest_payload: Vec::new(),
+            final_manifest_sha256: Sha256([0; 32]),
+        };
+        let accepted = AcceptedCarrierEpochProjectionV2 {
+            carrier_bytes: Vec::new(),
+            campaign_id,
+            connection_challenge,
+        };
+        project_verified_bootstrap_epoch(
+            provisioning_anchor_test_local(0x31),
+            accepted,
+            pre_marker_bundle,
+            verified_fence,
+            test_verified_admission_record_ref("epoch-campaign-declared", 0x41),
+            accumulated,
+            manifest,
+            roster,
+            status,
+            ead,
+            volume,
+            runtime,
+            hello,
+            branch,
+        )
     }
 
     fn test_roots_from_sources(sources: TestAnchorSources) -> VerifiedAuthorityAnchors {
@@ -22953,6 +23595,188 @@ mod tests {
         "hello",
         "branch",
     ];
+
+    struct EpochFieldDerivation {
+        field: &'static str,
+        declared_arity: &'static str,
+        producer: &'static str,
+        producer_output_arity: &'static str,
+    }
+
+    const VERIFIED_BOOTSTRAP_EPOCH_DERIVATION: [EpochFieldDerivation; 26] = [
+        EpochFieldDerivation {
+            field: "local_provisioning_anchor",
+            declared_arity: "1",
+            producer: "verify_opened_local_provisioning_anchor.canonical_bytes",
+            producer_output_arity: "1",
+        },
+        EpochFieldDerivation {
+            field: "local_provisioning_anchor_descriptor",
+            declared_arity: "1",
+            producer: "verify_opened_local_provisioning_anchor.descriptor",
+            producer_output_arity: "1",
+        },
+        EpochFieldDerivation {
+            field: "accepted",
+            declared_arity: "1",
+            producer: "project_accepted_carrier_epoch",
+            producer_output_arity: "1",
+        },
+        EpochFieldDerivation {
+            field: "pre_marker_bundle_frame",
+            declared_arity: "1",
+            producer: "verify_pre_marker_authority_bundle tuple.bundle.verified_epoch_frame",
+            producer_output_arity: "2-tuple",
+        },
+        EpochFieldDerivation {
+            field: "pre_marker_bundle_frame_sha256",
+            declared_arity: "1",
+            producer: "verify_pre_marker_authority_bundle tuple.bundle.verified_epoch_frame_sha256",
+            producer_output_arity: "2-tuple",
+        },
+        EpochFieldDerivation {
+            field: "pre_marker_bundle",
+            declared_arity: "1",
+            producer: "verify_pre_marker_authority_bundle tuple.0",
+            producer_output_arity: "2-tuple",
+        },
+        EpochFieldDerivation {
+            field: "verified_fence",
+            declared_arity: "1",
+            producer: "verify_pre_marker_authority_bundle tuple.1",
+            producer_output_arity: "2-tuple",
+        },
+        EpochFieldDerivation {
+            field: "campaign_declared",
+            declared_arity: "1",
+            producer: "resolve_admission_record(campaignDeclared)",
+            producer_output_arity: "1",
+        },
+        EpochFieldDerivation {
+            field: "declared_lifecycle",
+            declared_arity: "1",
+            producer: "UNVERIFIABLE: no DeclaredCampaignLifecycleV1OneEntry verifier",
+            producer_output_arity: "0",
+        },
+        EpochFieldDerivation {
+            field: "final_epoch_manifest_sha256",
+            declared_arity: "1",
+            producer: "accumulate_bootstrap_epoch_frames.final_manifest_sha256",
+            producer_output_arity: "1",
+        },
+        EpochFieldDerivation {
+            field: "manifest_members",
+            declared_arity: "15",
+            producer: "verify_json_manifest_members.transmitted",
+            producer_output_arity: "15",
+        },
+        EpochFieldDerivation {
+            field: "manifest_member_digests",
+            declared_arity: "16 (15 transmitted + 1 local)",
+            producer: "verify_json_manifest_members.manifest_member_digests",
+            producer_output_arity: "16",
+        },
+        EpochFieldDerivation {
+            field: "roster_carriers",
+            declared_arity: "1..=4",
+            producer: "verify_bootstrap_roster_carriers.roster_carriers",
+            producer_output_arity: "1..=4",
+        },
+        EpochFieldDerivation {
+            field: "roster_carrier_digests",
+            declared_arity: "1..=4",
+            producer: "verify_bootstrap_roster_carriers.roster_carrier_digests",
+            producer_output_arity: "1..=4",
+        },
+        EpochFieldDerivation {
+            field: "status_carriers",
+            declared_arity: "6..=12",
+            producer: "verify_bootstrap_status_carriers.status_carriers",
+            producer_output_arity: "6..=12",
+        },
+        EpochFieldDerivation {
+            field: "status_carrier_digests",
+            declared_arity: "6..=12",
+            producer: "verify_bootstrap_status_carriers.status_carrier_digests",
+            producer_output_arity: "6..=12",
+        },
+        EpochFieldDerivation {
+            field: "ead_frames",
+            declared_arity: "12",
+            producer: "verify_bootstrap_ead_frames.ead_frames",
+            producer_output_arity: "12",
+        },
+        EpochFieldDerivation {
+            field: "ead_frame_digests",
+            declared_arity: "12",
+            producer: "verify_bootstrap_ead_frames.ead_frame_digests",
+            producer_output_arity: "12",
+        },
+        EpochFieldDerivation {
+            field: "volume_heads",
+            declared_arity: "1..=16",
+            producer: "verify_bootstrap_volume_heads.volume_heads",
+            producer_output_arity: "1..=16",
+        },
+        EpochFieldDerivation {
+            field: "volume_head_digests",
+            declared_arity: "1..=16",
+            producer: "verify_bootstrap_volume_heads.volume_head_digests",
+            producer_output_arity: "1..=16",
+        },
+        EpochFieldDerivation {
+            field: "durable_decision",
+            declared_arity: "1",
+            producer: "resolve_admission_record(T9) retained by verify_bootstrap_ead_frames",
+            producer_output_arity: "1",
+        },
+        EpochFieldDerivation {
+            field: "campaign_admitted",
+            declared_arity: "1",
+            producer: "resolve_admission_record(T12) retained by verify_bootstrap_ead_frames",
+            producer_output_arity: "1",
+        },
+        EpochFieldDerivation {
+            field: "campaign_lifecycle",
+            declared_arity: "1",
+            producer: "verify_bootstrap_ead_frames.campaign_lifecycle from verified T12",
+            producer_output_arity: "1",
+        },
+        EpochFieldDerivation {
+            field: "runtime_observations",
+            declared_arity: "2",
+            producer: "verify_bootstrap_runtime_observations.runtime_observations",
+            producer_output_arity: "2 (Runner, Sidecar)",
+        },
+        EpochFieldDerivation {
+            field: "hello",
+            declared_arity: "1",
+            producer: "verify_pre_lock_session_hello.hello",
+            producer_output_arity: "1",
+        },
+        EpochFieldDerivation {
+            field: "branch",
+            declared_arity: "1",
+            producer: "verify_bootstrap_branch_witness.branch",
+            producer_output_arity: "1",
+        },
+    ];
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum VerifiedBootstrapEpochMintVerdict {
+        Accepted,
+        Rejected,
+    }
+
+    fn verified_bootstrap_epoch_mint_contract_verdict(
+        authority_bearing_rows: usize,
+    ) -> VerifiedBootstrapEpochMintVerdict {
+        if authority_bearing_rows == 25 {
+            VerifiedBootstrapEpochMintVerdict::Accepted
+        } else {
+            VerifiedBootstrapEpochMintVerdict::Rejected
+        }
+    }
 
     const AUTHORITY_ANCHOR_SOURCE_TRACE: [(&str, &str); 15] = [
         ("pre_lock_session_hello_bytes", "epoch.hello"),
@@ -23058,6 +23882,41 @@ mod tests {
     const ANCHORS_WITH_UNRESOLVED_V2_SOURCE: [(&str, &str); 0] = [];
 
     #[test]
+    fn verified_bootstrap_epoch_derivation_table_covers_all_fields_and_arities() {
+        assert_eq!(VERIFIED_BOOTSTRAP_EPOCH_DERIVATION.len(), 26);
+        assert_eq!(
+            VERIFIED_BOOTSTRAP_EPOCH_DERIVATION.map(|row| row.field),
+            VERIFIED_BOOTSTRAP_EPOCH_FIELD_INVENTORY,
+        );
+        assert!(VERIFIED_BOOTSTRAP_EPOCH_DERIVATION.iter().all(|row| {
+            !row.declared_arity.is_empty()
+                && !row.producer.is_empty()
+                && !row.producer_output_arity.is_empty()
+        }));
+        let unverified = VERIFIED_BOOTSTRAP_EPOCH_DERIVATION
+            .iter()
+            .filter(|row| row.producer.starts_with("UNVERIFIABLE:"))
+            .collect::<Vec<_>>();
+        assert_eq!(unverified.len(), 1);
+        assert_eq!(unverified[0].field, "declared_lifecycle");
+        assert_eq!(unverified[0].producer_output_arity, "0");
+        assert_eq!(
+            VERIFIED_BOOTSTRAP_EPOCH_DERIVATION
+                .iter()
+                .find(|row| row.field == "manifest_members")
+                .map(|row| (row.declared_arity, row.producer_output_arity)),
+            Some(("15", "15")),
+        );
+        assert_eq!(
+            VERIFIED_BOOTSTRAP_EPOCH_DERIVATION
+                .iter()
+                .find(|row| row.field == "manifest_member_digests")
+                .map(|row| (row.declared_arity, row.producer_output_arity)),
+            Some(("16 (15 transmitted + 1 local)", "16")),
+        );
+    }
+
+    #[test]
     fn verified_bootstrap_epoch_has_the_normative_twenty_six_fields() {
         assert_eq!(
             VERIFIED_BOOTSTRAP_EPOCH_FIELD_INVENTORY,
@@ -23093,56 +23952,215 @@ mod tests {
     }
 
     #[test]
-    fn epoch_shape_binds_normative_schemas_encodings_and_cardinalities() {
-        fn assert_canonical_binding<Schema, Encoding, Projection>(
-            _value: &CanonicalBytesV2<Schema, Encoding, Projection>,
-            schema_id: &str,
-            encoding: &str,
-        ) where
-            Schema: CanonicalSchemaBinding,
-            Encoding: CanonicalEncodingBinding,
-        {
-            assert_eq!(Schema::SCHEMA_ID, schema_id);
-            assert_eq!(Encoding::ENCODING, encoding);
-        }
+    fn bootstrap_epoch_projection_emits_no_rejection_codes() {
+        let module = include_str!("aimock_v3_authority.rs")
+            .split_once("mod verified_bootstrap_epoch {")
+            .and_then(|(_, remainder)| {
+                remainder.split_once("\n}\n\nuse verified_bootstrap_epoch::VerifiedBootstrapEpoch;")
+            })
+            .expect("verified epoch submodule has stable boundaries")
+            .0;
+        assert!(
+            !module.contains("RejectionCode") && !module.contains("rejection("),
+            "the infallible projection must not add hidden rejection emitters",
+        );
+    }
 
-        let (epoch, _marker) = test_epoch(default_test_anchor_sources(Vec::new()));
-        assert_canonical_binding(
-            &epoch.local_provisioning_anchor,
-            "chaos.host-promotion-provisioning-anchor/v2",
-            "CanonicalJson",
+    #[test]
+    fn declared_lifecycle_tripwire_finds_no_verified_lifecycle_type() {
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("tests follow production authority code")
+            .0;
+        let verified_types = production_source
+            .lines()
+            .map(str::trim)
+            .filter_map(|line| {
+                line.strip_prefix("struct Verified")
+                    .or_else(|| line.strip_prefix("enum Verified"))
+                    .and_then(|tail| {
+                        tail.split(|character: char| {
+                            character == '<' || character == ' ' || character == '{'
+                        })
+                        .next()
+                    })
+                    .map(|name| format!("Verified{name}"))
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            !verified_types.is_empty(),
+            "verified type discovery is non-vacuous"
         );
-        assert_canonical_binding(
-            &epoch.pre_marker_bundle_frame,
-            "chaos.pre-marker-authority-bundle/v2",
-            "CanonicalJson",
+        let lifecycle_types = verified_types
+            .iter()
+            .filter(|name| name.to_ascii_lowercase().contains("lifecycle"))
+            .collect::<Vec<_>>();
+        assert!(
+            lifecycle_types.is_empty(),
+            "a lifecycle verifier now exists; upgrade the declared_lifecycle field to carry its projection: {lifecycle_types:?}",
         );
-        assert_canonical_binding(
-            &epoch.declared_lifecycle,
-            "chaos.campaign-lifecycle/v1",
-            "CanonicalJson",
+    }
+
+    #[test]
+    fn verified_bootstrap_epoch_mint_verdict_has_named_both_direction_mutation_survivors() {
+        assert_eq!(
+            verified_bootstrap_epoch_mint_contract_verdict(25),
+            VerifiedBootstrapEpochMintVerdict::Accepted,
         );
-        assert_canonical_binding(
-            &epoch.campaign_lifecycle,
-            "chaos.campaign-lifecycle/v1",
-            "CanonicalJson",
+        assert_eq!(
+            verified_bootstrap_epoch_mint_contract_verdict(24),
+            VerifiedBootstrapEpochMintVerdict::Rejected,
         );
-        fn requires_provisioning_anchor_descriptor(
-            _descriptor: &DescriptorObservationV2<ProvisioningAnchorDescriptorRole>,
-        ) {
+    }
+
+    #[test]
+    fn epoch_shape_binds_normative_schemas_encodings_and_cardinalities() {
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("tests follow production epoch code")
+            .0;
+        let declaration = production_source
+            .split_once("pub(super) struct VerifiedBootstrapEpoch {")
+            .and_then(|(_, remainder)| {
+                remainder.split_once("\n    }\n\n    impl VerifiedBootstrapEpoch")
+            })
+            .expect("verified epoch declaration has a stable boundary")
+            .0;
+        let compact = declaration.split_whitespace().collect::<Vec<_>>().join(" ");
+        for binding in [
+            "HostPromotionProvisioningAnchorV2, CanonicalJsonV2, VerifiedLocalProvisioningAnchorProjection",
+            "PreMarkerAuthorityBundleFrameV2, CanonicalJsonV2, VerifiedPreMarkerAuthorityBundleFrame",
+            "DeclaredCampaignLifecycleV1OneEntry, CanonicalJsonV2",
+            "AdmittedCampaignLifecycleV1TwoEntries, CanonicalJsonV2, CampaignLifecycleAuthorityProjection",
+            "ManifestMemberAuthorityProjection, >; 15]",
+            "manifest_member_digests: [Sha256; 16]",
+            "VerifiedBootstrapEadFrame>; 12]",
+            "ead_frame_digests: [Sha256; 12]",
+            "VerifiedBootstrapRuntimeObservation, >; 2]",
+        ] {
+            assert!(
+                compact.contains(binding),
+                "epoch binding missing: {binding}"
+            );
         }
-        requires_provisioning_anchor_descriptor(&epoch.local_provisioning_anchor_descriptor);
-        assert_eq!(epoch.manifest_members.len(), 15);
-        assert_eq!(epoch.manifest_member_digests.len(), 16);
-        assert!((1..=4).contains(&epoch.roster_carriers.as_slice().len()));
-        assert!((1..=4).contains(&epoch.roster_carrier_digests.as_slice().len()));
-        assert!((6..=12).contains(&epoch.status_carriers.as_slice().len()));
-        assert!((6..=12).contains(&epoch.status_carrier_digests.as_slice().len()));
-        assert_eq!(epoch.ead_frames.len(), 12);
-        assert_eq!(epoch.ead_frame_digests.len(), 12);
-        assert!((1..=16).contains(&epoch.volume_heads.as_slice().len()));
-        assert!((1..=16).contains(&epoch.volume_head_digests.as_slice().len()));
-        assert_eq!(epoch.runtime_observations.len(), 2);
+        assert!(compact.contains("roster_carriers: VerifiedBoundedVector<"));
+        assert!(compact.contains("status_carriers: VerifiedBoundedVector<"));
+        assert!(compact.contains("volume_heads: VerifiedBoundedVector<"));
+    }
+
+    #[test]
+    fn verified_bootstrap_epoch_constructor_is_private_and_has_no_bypass() {
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("tests follow production epoch code")
+            .0;
+        let module = production_source
+            .split_once("mod verified_bootstrap_epoch {")
+            .and_then(|(_, remainder)| {
+                remainder.split_once("\n}\n\nuse verified_bootstrap_epoch::VerifiedBootstrapEpoch;")
+            })
+            .expect("verified epoch submodule has stable boundaries")
+            .0;
+        let public_items = module
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("pub(super)"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            public_items,
+            [
+                "pub(super) struct VerifiedBootstrapEpoch {",
+                "pub(super) fn into_authority_parts(self) -> VerifiedBootstrapEpochAuthorityParts {",
+                "pub(super) fn project_verified_bootstrap_epoch(",
+            ]
+        );
+        assert!(!module.contains("impl From<"));
+        assert!(!module.contains("fn new("));
+        assert!(!module.contains("for_test"));
+        assert!(!module.contains("pub(super) fn from_"));
+        assert_eq!(
+            module.matches("VerifiedBootstrapEpoch {").count(),
+            3,
+            "one declaration, one destructure, and one production literal",
+        );
+        assert_eq!(
+            module
+                .matches("            VerifiedBootstrapEpoch {")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn verified_bootstrap_epoch_private_literal_fails_inside_authority_module_with_e0451() {
+        let source = r#"
+mod authority {
+    mod verified_bootstrap_epoch {
+        pub(super) struct VerifiedBootstrapEpoch { field: () }
+        pub(super) fn project() -> VerifiedBootstrapEpoch {
+            VerifiedBootstrapEpoch { field: () }
+        }
+    }
+    mod sibling {
+        use super::verified_bootstrap_epoch::VerifiedBootstrapEpoch;
+        fn forge() -> VerifiedBootstrapEpoch {
+            VerifiedBootstrapEpoch { field: () }
+        }
+    }
+}
+"#;
+        let (_guard, root, _) = prepared_store("bootstrap-epoch-private-compile-probe");
+        let source_path = root.join("bootstrap_epoch_private_probe.rs");
+        std::fs::write(&source_path, source).expect("write epoch compile probe");
+        let output =
+            std::process::Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+                .arg("--crate-type=lib")
+                .arg("--edition=2024")
+                .arg("--out-dir")
+                .arg(&root)
+                .arg(&source_path)
+                .output()
+                .expect("run epoch compile probe");
+        assert!(!output.status.success(), "in-module epoch forgery compiled");
+        let stderr = String::from_utf8(output.stderr).expect("rustc stderr");
+        assert!(
+            stderr.contains(
+                "error[E0451]: field `field` of struct `VerifiedBootstrapEpoch` is private"
+            ),
+            "expected E0451 private-field rejection, got:\n{stderr}",
+        );
+    }
+
+    #[test]
+    fn unverified_epoch_input_compile_probe_rejects_before_minting() {
+        let source = r#"
+struct Unverified;
+struct Verified;
+struct Epoch;
+fn project(_: Verified) -> Epoch { Epoch }
+fn forge(raw: Unverified) -> Epoch { project(raw) }
+"#;
+        let (_guard, root, _) = prepared_store("bootstrap-epoch-unverified-input-probe");
+        let source_path = root.join("bootstrap_epoch_unverified_probe.rs");
+        std::fs::write(&source_path, source).expect("write unverified input probe");
+        let output =
+            std::process::Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+                .arg("--crate-type=lib")
+                .arg("--edition=2024")
+                .arg("--out-dir")
+                .arg(&root)
+                .arg(&source_path)
+                .output()
+                .expect("run unverified input probe");
+        assert!(
+            !output.status.success(),
+            "unverified input unexpectedly minted an epoch"
+        );
+        let stderr = String::from_utf8(output.stderr).expect("rustc stderr");
+        assert!(
+            stderr.contains("expected `Verified`, found `Unverified`"),
+            "compile probe did not fail at the verifier boundary:\n{stderr}",
+        );
     }
 
     #[test]
@@ -23185,20 +24203,6 @@ mod tests {
         let mut sources = default_test_anchor_sources(vec![status_key]);
         sources.host_witness_enrollment_bytes = b"enrollment/status host witness bytes".to_vec();
         let (epoch, marker) = test_epoch(sources);
-
-        assert_eq!(
-            epoch.roster_carriers.as_slice()[0].bytes,
-            b"roster policy carrier bytes"
-        );
-        assert!(
-            epoch.status_carriers.as_slice().iter().any(|carrier| {
-                carrier
-                    .verified_projection
-                    .carries_host_witness_enrollment()
-                    && carrier.bytes == b"enrollment/status host witness bytes"
-            }),
-            "the host-witness carrier must be represented in the enrollment/status family"
-        );
 
         let roots = project_verified_authority_anchors(epoch, marker);
         assert_eq!(
@@ -28795,16 +29799,66 @@ mod tests {
     }
 
     fn manifest_member_test_frames() -> Vec<AccumulatedBootstrapFrame> {
-        VERIFIED_JSON_MANIFEST_MEMBER_SPECS
+        let mut frames = VERIFIED_JSON_MANIFEST_MEMBER_SPECS
             .iter()
             .copied()
             .map(manifest_member_test_frame)
-            .collect()
+            .collect::<Vec<_>>();
+        frames.extend(MANIFEST_MEMBER_DEFERRALS.map(|deferral| {
+            let (registration_id, schema_id, encoding) = match deferral.kind {
+                ManifestMemberKind::ReviewedBrocaProvenance => (
+                    "manifest-member.reviewed-broca-provenance",
+                    "chaos.reviewed-dependency-provenance/v1",
+                    "CanonicalYaml",
+                ),
+                ManifestMemberKind::CapabilityManifest => (
+                    "manifest-member.capability-manifest",
+                    "chaos.capability-manifest/v1",
+                    "ExactSourceYaml",
+                ),
+                ManifestMemberKind::SelectedValues => (
+                    "manifest-member.selected-values",
+                    "SelectedValuesExactYaml/v2",
+                    "ExactSourceYaml",
+                ),
+                ManifestMemberKind::NetworkAllowlist => (
+                    "manifest-member.network-allowlist",
+                    "chaos.network-allowlist/v1",
+                    "ExactSourceJson",
+                ),
+                ManifestMemberKind::NetworkForbidden => (
+                    "manifest-member.network-forbidden",
+                    "chaos.network-forbidden/v1",
+                    "ExactSourceJson",
+                ),
+                _ => unreachable!("the five deferral rows are closed"),
+            };
+            let payload_bytes =
+                format!("byte-pinned deferred {}", deferral.blocking_surface).into_bytes();
+            AccumulatedBootstrapFrame {
+                frame_kind: "CampaignManifestMember".to_owned(),
+                registration_id: registration_id.to_owned(),
+                schema_id: schema_id.to_owned(),
+                encoding: encoding.to_owned(),
+                frame_bytes: Vec::new(),
+                payload_sha256: digest(&payload_bytes),
+                payload_bytes,
+                payload: Value::Null,
+            }
+        }));
+        frames
     }
 
     fn manifest_member_test_marker() -> VerifiedLocalActiveCampaignMarker {
         let bytes = active_campaign_marker_test_bytes("manifest-member-campaign");
         active_campaign_marker_test_local(&bytes)
+    }
+
+    fn manifest_member_test_scope() -> VerifiedManifestAuthorityScope {
+        VerifiedManifestAuthorityScope(ManifestAuthorityScope {
+            scenario_id: "C01".to_owned(),
+            universe: 1,
+        })
     }
 
     fn manifest_member_test_replace_payload(
@@ -28874,24 +29928,24 @@ mod tests {
     }
 
     #[test]
-    fn manifest_member_verifier_consumes_the_local_marker_and_exact_ten_member_partition() {
+    fn manifest_member_verifier_returns_fifteen_byte_pinned_members_and_sixteen_digests() {
         let expected_marker_digest = manifest_member_test_marker().active_marker_digest;
         let verified = verify_json_manifest_members(
             &manifest_member_test_frames(),
             manifest_member_test_marker(),
+            manifest_member_test_scope(),
         )
         .expect("fully verified JSON manifest partition");
         assert_eq!(
             verified.local_marker.active_marker_digest,
             expected_marker_digest
         );
-        assert_eq!(
-            verified.transmitted.len(),
-            VERIFIED_JSON_MANIFEST_MEMBER_COUNT
-        );
+        assert_eq!(verified.transmitted.len(), 15);
+        assert_eq!(verified.manifest_member_digests.len(), 16);
         for (member, spec) in verified
             .transmitted
             .iter()
+            .take(VERIFIED_JSON_MANIFEST_MEMBER_COUNT)
             .zip(VERIFIED_JSON_MANIFEST_MEMBER_SPECS)
         {
             assert_eq!(member.kind, spec.kind);
@@ -28901,12 +29955,25 @@ mod tests {
                 <[u8; 32]>::from(Sha256Hasher::digest(&member.exact_bytes.bytes))
             );
         }
+        for (member, deferral) in verified
+            .transmitted
+            .iter()
+            .skip(VERIFIED_JSON_MANIFEST_MEMBER_COUNT)
+            .zip(MANIFEST_MEMBER_DEFERRALS)
+        {
+            assert_eq!(member.kind, deferral.kind);
+            assert!(matches!(
+                member.exact_bytes.verified_projection,
+                ManifestMemberAuthorityProjection::SemanticallyDeferred(row)
+                    if row.kind == deferral.kind && row.blocking_surface == deferral.blocking_surface
+            ));
+        }
     }
 
     #[test]
-    fn manifest_member_schema_rejections_are_isolated_per_arm_with_a_ten_arm_denominator() {
+    fn manifest_member_schema_rejections_are_isolated_across_ten_semantic_arms() {
         let frames = manifest_member_test_frames();
-        assert_eq!(frames.len(), VERIFIED_JSON_MANIFEST_MEMBER_COUNT);
+        assert_eq!(frames.len(), 15);
         for (index, spec) in VERIFIED_JSON_MANIFEST_MEMBER_SPECS
             .iter()
             .copied()
@@ -28928,7 +29995,7 @@ mod tests {
             );
             assert_eq!(rejection.member_kind, Some(spec.kind));
 
-            let survivors = frames
+            let survivors = frames[..VERIFIED_JSON_MANIFEST_MEMBER_COUNT]
                 .iter()
                 .enumerate()
                 .filter(|(other, frame)| {
@@ -28956,6 +30023,7 @@ mod tests {
             let rejection = manifest_member_test_rejection(verify_json_manifest_members(
                 &frames,
                 manifest_member_test_marker(),
+                manifest_member_test_scope(),
             ));
             assert_eq!(
                 rejection.code,
@@ -29015,6 +30083,7 @@ mod tests {
             manifest_member_test_code(verify_json_manifest_members(
                 &duplicate,
                 manifest_member_test_marker(),
+                manifest_member_test_scope(),
             )),
             ManifestMemberRejectionCode::DuplicateMemberKind,
         );
@@ -29027,6 +30096,7 @@ mod tests {
             manifest_member_test_code(verify_json_manifest_members(
                 &unknown,
                 manifest_member_test_marker(),
+                manifest_member_test_scope(),
             )),
             ManifestMemberRejectionCode::MemberKindNotClosed,
         );
@@ -29040,6 +30110,7 @@ mod tests {
             manifest_member_test_code(verify_json_manifest_members(
                 &local,
                 manifest_member_test_marker(),
+                manifest_member_test_scope(),
             )),
             ManifestMemberRejectionCode::LocalOnlyFramePresent,
         );
@@ -29265,7 +30336,10 @@ mod tests {
         let (provisioner_key, anchor_digest) =
             verify_local_provisioning_anchor_value(&value).expect("valid local test anchor");
         VerifiedLocalProvisioningAnchor {
-            canonical_bytes: test_canonical_bytes(bytes.clone(), ()),
+            canonical_bytes: test_canonical_bytes(
+                bytes.clone(),
+                VerifiedLocalProvisioningAnchorProjection,
+            ),
             descriptor: DescriptorObservationV2 {
                 bytes,
                 role: PhantomData,
@@ -37885,7 +38959,7 @@ mod authority {
             .map(|frame| frame.payload_sha256.clone())
             .collect();
         let hello_coverage = VerifiedPreLockSessionHello {
-            hello: test_canonical_bytes(Vec::new(), ()),
+            hello: test_canonical_bytes(Vec::new(), VerifiedPreLockSessionHelloProjection),
             volume_head_count: 3,
             volume_head_vector_sha256: Sha256([0; 32]),
             current_volume_head_sha256: Sha256([0; 32]),
@@ -38897,6 +39971,38 @@ mod authority {
                 .position(|candidate| *candidate == cut)
                 .expect("authority cut index");
             let mut recipe = payloads[index].clone();
+            if cut == BootstrapEadCut::T12 {
+                let lifecycle_bytes = BASE64
+                    .decode(
+                        recipe["declaredLifecycle"]["bytesBase64"]
+                            .as_str()
+                            .expect("T12 lifecycle wrapper bytes"),
+                    )
+                    .expect("T12 lifecycle wrapper Base64");
+                let mut lifecycle: Value =
+                    serde_json::from_slice(&lifecycle_bytes).expect("T12 lifecycle wrapper JSON");
+                lifecycle["campaignId"] = recipe["campaign"]["campaignId"].clone();
+                lifecycle["admissionHeadSha256"] = recipe["admissionHeadSha256"].clone();
+                let mut admitted = lifecycle["entries"][0].clone();
+                admitted["state"] = Value::String("CampaignAdmitted".to_owned());
+                admitted["eadEvidenceSha256"] = recipe["eadEvidenceSha256"].clone();
+                admitted["position"]["sequence"] = Value::from(1);
+                admitted["position"]["offset"] = Value::from(1);
+                admitted["position"]["recordSha256"] = Value::String("b".repeat(64));
+                lifecycle["entries"]
+                    .as_array_mut()
+                    .expect("T12 lifecycle entries")
+                    .push(admitted);
+                let lifecycle_bytes = canonical(&lifecycle);
+                recipe["declaredLifecycle"] = json!({
+                    "schemaVersion": "chaos.canonical-bytes/v2",
+                    "schemaId": "chaos.campaign-lifecycle/v1",
+                    "encoding": "CanonicalJson",
+                    "bytesBase64": BASE64.encode(&lifecycle_bytes),
+                    "byteLength": lifecycle_bytes.len(),
+                    "sha256": digest(&lifecycle_bytes),
+                });
+            }
             if matches!(
                 cut,
                 BootstrapEadCut::T4 | BootstrapEadCut::T5 | BootstrapEadCut::T6
@@ -41346,7 +42452,7 @@ mod authority {
             std::array::from_fn(|index| canonical(&json!({"ead": index})));
         let ead_frames = std::array::from_fn(|index| CanonicalBytesV2 {
             bytes: ead_bytes[index].clone(),
-            verified_projection: (),
+            verified_projection: VerifiedBootstrapEadFrame,
             binding: PhantomData,
         });
         let ead_frame_digests =
@@ -41354,6 +42460,20 @@ mod authority {
         let ead = VerifiedBootstrapEadVectors {
             ead_frames,
             ead_frame_digests,
+            durable_decision: test_verified_admission_record_ref(
+                "hello-ead-durable-decision",
+                0x51,
+            ),
+            campaign_admitted: test_verified_admission_record_ref(
+                "hello-ead-campaign-admitted",
+                0x52,
+            ),
+            campaign_lifecycle: test_canonical_bytes(
+                Vec::new(),
+                CampaignLifecycleAuthorityProjection {
+                    admission_head_digest: Sha256([0; 32]),
+                },
+            ),
         };
 
         let volume_heads = vec![
