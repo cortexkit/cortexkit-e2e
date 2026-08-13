@@ -1,9 +1,10 @@
 # Live dead-symbol baseline for the private v3 authority module.
 #
-# `run_sidecar` now reaches bootstrap exchange, epoch minting, anchor projection, and the
-# CampaignDeclared admission join. The lifecycle adapter, production store, and recovery paths do
-# not yet have production consumers, so the module-level dead_code allowance remains truthful while
-# those 102 tracked symbols await later wiring.
+# `run_sidecar` now reaches production local observation and challenge construction, bootstrap
+# exchange, epoch minting, anchor projection, and the CampaignDeclared admission join. The local
+# observation source lives in the private sidecar submodule and does not consume any tracked
+# lifecycle/store/recovery symbol, so this slice has no dead-set departures: the module-level
+# dead_code allowance remains truthful while those 102 tracked symbols await later wiring.
 #
 # scripts/probes/verify-authority-reachability-baseline.ts temporarily removes the module allowance,
 # runs the compiler, derives diagnostics for aimock_v3_authority.rs, and compares the tracked dead set
