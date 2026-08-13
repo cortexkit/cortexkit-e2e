@@ -6469,6 +6469,24 @@ mod verified_pre_marker_authority {
             }
         }
 
+        /// Resolves the bundle's CampaignDeclared pointer against the verified admission replay.
+        ///
+        /// Bundle verification requires this pointer to refer to the seventh record and to match the
+        /// declared campaign lifecycle and active marker. Replay resolution then checks that the
+        /// pointer identifies exact retained record bytes from the verified descriptor snapshot.
+        pub(super) fn verified_campaign_declared(
+            &self,
+            replay: &VerifiedAdmissionAuthorityReplay,
+        ) -> Result<VerifiedAdmissionRecordRefV2, AdmissionRecordResolutionRejection> {
+            let pointer = AdmissionRecordPointerV2 {
+                record_sha256: Sha256(self.campaign_declared.record_sha256.0),
+                receipt: self.campaign_declared.receipt.clone(),
+                head: self.campaign_declared.head.clone(),
+                position: self.campaign_declared.position.clone(),
+            };
+            resolve_admission_record(&pointer, replay)
+        }
+
         #[cfg(test)]
         pub(super) fn ead_pre_marker_pointer(&self, bundle_frame_sha256: &str) -> Value {
             let scope = &self.campaign_declared.position;
@@ -34528,6 +34546,51 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     }
 
     #[test]
+    fn admission_record_resolution_rejection_code_emitter_audit_reports_six_emitters() {
+        const ALL_CODES: [AdmissionRecordResolutionRejectionCode; 6] = [
+            AdmissionRecordResolutionRejectionCode::MissingRecord,
+            AdmissionRecordResolutionRejectionCode::AmbiguousRecord,
+            AdmissionRecordResolutionRejectionCode::RecordDigestMismatch,
+            AdmissionRecordResolutionRejectionCode::ReceiptMismatch,
+            AdmissionRecordResolutionRejectionCode::HeadMismatch,
+            AdmissionRecordResolutionRejectionCode::PositionMismatch,
+        ];
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("test module follows the admission-record resolver")
+            .0;
+        let declaration = production_source
+            .split_once("enum AdmissionRecordResolutionRejectionCode {")
+            .and_then(|(_, remainder)| remainder.split_once("}\n\n#[derive(Debug)]"))
+            .expect("admission-record rejection declaration has a stable boundary")
+            .0;
+        let declared = declaration
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches(','))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            declared.len(),
+            ALL_CODES.len(),
+            "admission-record rejection count drifted"
+        );
+        for code in ALL_CODES {
+            let code_name = format!("{code:?}");
+            assert!(
+                declared.contains(code_name.as_str()),
+                "emitter audit omits {code:?}"
+            );
+            let emitter = format!("AdmissionRecordResolutionRejectionCode::{code:?}");
+            assert_eq!(
+                production_source.matches(&emitter).count(),
+                1,
+                "declared admission-record rejection {code:?} must have one production emitter"
+            );
+        }
+    }
+
+    #[test]
     fn admission_record_resolver_missing_record_vector_isolated() {
         let fixture = admission_authority_test_fixture(
             "admission-record-resolver-missing",
@@ -36653,6 +36716,92 @@ mod authority {
         assert_eq!(
             PreMarkerAuthorityTestFixture::new().verdict(),
             PreMarkerAuthorityTestVerdict::Accepted
+        );
+    }
+
+    #[test]
+    fn pre_marker_campaign_declared_accessor_resolves_the_seventh_record() {
+        let fixture = PreMarkerAuthorityTestFixture::new();
+        let expected_reference = fixture.bundle["campaignDeclared"].clone();
+        let neighbouring_reference = fixture.bundle["networkCompiled"].clone();
+        let (bundle, _) = fixture.verify().expect("valid pre-marker bundle");
+        let expected_record_bytes = BASE64
+            .decode(
+                expected_reference["record"]["bytesBase64"]
+                    .as_str()
+                    .expect("CampaignDeclared exact record bytes"),
+            )
+            .expect("decode CampaignDeclared record bytes");
+        let neighbouring_record_bytes = BASE64
+            .decode(
+                neighbouring_reference["record"]["bytesBase64"]
+                    .as_str()
+                    .expect("NetworkCompiled exact record bytes"),
+            )
+            .expect("decode NetworkCompiled record bytes");
+        let replay_fixture = admission_authority_test_fixture(
+            "pre-marker-campaign-declared-positive",
+            &[
+                admission_authority_test_fence("Genesis", 1, 1, 0),
+                admission_authority_test_record("NetworkCompiled", 2, 1),
+                admission_authority_test_record("CampaignDeclared", 3, 1),
+            ],
+        );
+        let mut replay = verified_admission_record_test_replay(&replay_fixture);
+        replay.retained_records_by_sha256.clear();
+        for (reference, record_bytes) in [
+            (&neighbouring_reference, neighbouring_record_bytes),
+            (&expected_reference, expected_record_bytes.clone()),
+        ] {
+            replay.retained_records_by_sha256.insert(
+                reference["recordSha256"]
+                    .as_str()
+                    .expect("pre-marker record digest")
+                    .to_owned(),
+                vec![RetainedAdmissionAuthorityRecord {
+                    record_bytes,
+                    receipt: reference["receipt"].clone(),
+                    head: reference["head"].clone(),
+                    position: reference["position"].clone(),
+                }],
+            );
+        }
+
+        let resolved = bundle
+            .verified_campaign_declared(&replay)
+            .expect("CampaignDeclared resolves against retained replay bytes");
+        let resolved_record: Value =
+            serde_json::from_slice(resolved.record_bytes()).expect("resolved record JSON");
+        assert_eq!(
+            resolved_record["recordKind"],
+            Value::String("CampaignDeclared".to_owned())
+        );
+        assert_eq!(resolved.record_bytes(), expected_record_bytes);
+        assert_eq!(resolved.position(), &expected_reference["position"]);
+        assert_ne!(resolved.position(), &neighbouring_reference["position"]);
+    }
+
+    #[test]
+    fn pre_marker_authority_falsification_campaign_declared_replay_resolution_rejects_missing_record()
+     {
+        let fixture = PreMarkerAuthorityTestFixture::new();
+        let (bundle, _) = fixture.verify().expect("valid pre-marker bundle");
+        let replay_fixture = admission_authority_test_fixture(
+            "pre-marker-campaign-declared-missing",
+            &[
+                admission_authority_test_fence("Genesis", 1, 1, 0),
+                admission_authority_test_record("NetworkCompiled", 2, 1),
+            ],
+        );
+        let replay = verified_admission_record_test_replay(&replay_fixture);
+
+        let rejection = bundle
+            .verified_campaign_declared(&replay)
+            .err()
+            .expect("CampaignDeclared must be retained by the verified replay");
+        assert_eq!(
+            rejection.code,
+            AdmissionRecordResolutionRejectionCode::MissingRecord
         );
     }
 

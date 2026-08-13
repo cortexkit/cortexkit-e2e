@@ -19,6 +19,7 @@ interface Mutation {
   readonly direction:
     | "bundle rejection-check deletion"
     | "fence rejection-check deletion"
+    | "admission replay pointer substitution"
     | "constant accept"
     | "constant reject";
   readonly replacements: readonly Replacement[];
@@ -35,6 +36,9 @@ const verdictBody = `            match self.verify() {
                 }
                 Err(PreMarkerAuthorityVerificationRejection::HostPromotionAuthority(_)) => {
                     PreMarkerAuthorityTestVerdict::HostAuthorityRejected
+                }
+                Err(PreMarkerAuthorityVerificationRejection::HostPromotionLedgerAcquisition(_)) => {
+                    PreMarkerAuthorityTestVerdict::LedgerAcquisitionRejected
                 }
                 Err(PreMarkerAuthorityVerificationRejection::ActiveCampaignMarker(_)) => {
                     PreMarkerAuthorityTestVerdict::MarkerRejected
@@ -338,6 +342,31 @@ const mutations: readonly Mutation[] = [
     "            let _signature_crypto_guard_deleted = (signature, key, preimage);",
     "pre_marker_authority_falsification_rejects_invalid_fence_signature",
   ),
+  one(
+    "substitute another replay-retained admission pointer",
+    "admission replay pointer substitution",
+    "            resolve_admission_record(&pointer, replay)",
+    `            let (record_sha256, retained) = replay
+                .retained_records_by_sha256
+                .iter()
+                .next()
+                .and_then(|(digest, records)| records.first().map(|record| (digest, record)))
+                .expect("mutant requires one retained record");
+            resolve_admission_record(
+                &AdmissionRecordPointerV2 {
+                    record_sha256: hex::decode(record_sha256)
+                        .ok()
+                        .and_then(|bytes| bytes.try_into().ok())
+                        .map(Sha256)
+                        .expect("mutant retained record digest"),
+                    receipt: retained.receipt.clone(),
+                    head: retained.head.clone(),
+                    position: retained.position.clone(),
+                },
+                replay,
+            )`,
+    "pre_marker_authority_falsification_campaign_declared_replay_resolution_rejects_missing_record",
+  ),
   {
     label: "constant accept verdict",
     direction: "constant accept",
@@ -408,6 +437,7 @@ function runMatrixTests(): {
   readonly passed: string[];
   readonly failed: string[];
   readonly output: string;
+  readonly exitCode: number;
 } {
   const child = Bun.spawnSync(
     [
@@ -431,6 +461,7 @@ function runMatrixTests(): {
   const output = `${child.stdout.toString()}\n${child.stderr.toString()}`;
   return {
     success: child.success,
+    exitCode: child.exitCode,
     passed: resultNames(output, "ok"),
     failed: resultNames(output, "FAILED"),
     output,
@@ -438,13 +469,13 @@ function runMatrixTests(): {
 }
 
 const baseline = runMatrixTests();
-if (!baseline.success || baseline.failed.length !== 0) {
+if (baseline.exitCode !== 0 || !baseline.success || baseline.failed.length !== 0) {
   throw new Error(`PreMarker authority baseline is not green\n${baseline.output}`);
 }
 const baselineTests = baseline.passed;
-if (baselineTests.length !== 26) {
+if (baselineTests.length !== 27) {
   throw new Error(
-    `PreMarker authority baseline discovered ${baselineTests.length} tests, expected 26`,
+    `PreMarker authority baseline discovered ${baselineTests.length} tests, expected 27`,
   );
 }
 
@@ -457,7 +488,10 @@ if (selectedMutations.length === 0) {
   throw new Error(`mutation filter matched no mutation: ${filter}`);
 }
 
+class MutationPatternMiss extends Error {}
+
 let restored = false;
+let patternMiss: MutationPatternMiss | undefined;
 const tableRows: string[] = [];
 console.log("| Direction | Mutation | Red tests | Green tests / named survivors |");
 console.log("| --- | --- | --- | --- |");
@@ -473,12 +507,24 @@ try {
                 : replacement,
             ),
           }
-        : configuredMutation;
+        : process.env.PRE_MARKER_AUTHORITY_MUTATION_COMPILE_FAILURE === "1" && index === 0
+          ? {
+              ...configuredMutation,
+              replacements: configuredMutation.replacements.map((replacement, replacementIndex) =>
+                replacementIndex === 0
+                  ? {
+                      ...replacement,
+                      replacement: `${replacement.replacement}\n${["NON-VACUITY", "BREAK"].join(" ")}`,
+                    }
+                  : replacement,
+              ),
+            }
+          : configuredMutation;
     let mutationText = originalText;
     for (const replacement of mutation.replacements) {
       const matchCount = occurrences(mutationText, replacement.pattern);
       if (matchCount !== 1) {
-        throw new Error(
+        throw new MutationPatternMiss(
           `${mutation.label}: expected exactly one mutation pattern, found ${matchCount}; byte delta -0/+0`,
         );
       }
@@ -490,9 +536,14 @@ try {
     await Bun.write(sourcePath, mutatedBytes);
 
     const result = runMatrixTests();
-    if (result.success || result.failed.length === 0) {
+    if (result.exitCode === 0 || result.success) {
       throw new Error(
-        `${mutation.label}: mutation produced no named red test\n${result.output}`,
+        `${mutation.label}: mutation command stayed green with exit code ${result.exitCode}\n${result.output}`,
+      );
+    }
+    if (result.failed.length === 0) {
+      throw new Error(
+        `${mutation.label}: mutation command exited ${result.exitCode} without a named red test (compile or harness failure)\n${result.output}`,
       );
     }
     const survivors = baselineTests.filter((name) => result.passed.includes(name));
@@ -522,6 +573,9 @@ try {
     console.log(row);
     await Bun.write(sourcePath, originalBytes);
   }
+} catch (error) {
+  if (error instanceof MutationPatternMiss) patternMiss = error;
+  else throw error;
 } finally {
   await Bun.write(sourcePath, originalBytes);
   const restoredBytes = await Bun.file(sourcePath).bytes();
@@ -532,4 +586,8 @@ try {
 }
 
 if (!restored) throw new Error("mutation harness did not restore source bytes");
+if (patternMiss !== undefined) {
+  console.error(patternMiss.message);
+  process.exit(3);
+}
 console.log(`mutation rows completed: ${tableRows.length}`);
