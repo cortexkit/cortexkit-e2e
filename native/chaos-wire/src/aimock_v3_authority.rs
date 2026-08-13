@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::marker::PhantomData;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -33,10 +33,10 @@ use crate::aimock_bootstrap_v2::{
     canonicalize_bootstrap_v2_for_parity, parse_bootstrap_v2_artifact_for_parity,
 };
 use crate::aimock_v3::{
-    AUDIT_JOURNAL_ID, AUTHORITY_JOURNAL_ID, COMMAND_JOURNAL_ID, DescriptorReplaySnapshot,
-    EPISODE_JOURNAL_ID, FILE_TYPE_MASK, NativeStoreJournal, REGULAR_FILE_TYPE, StoreAppendReceipt,
-    SuppliedPublicKey, SuppliedPublicKeyVector, V3Schema, VerifiedStoreDirectory, ZERO_SHA256,
-    canonicalize_v3_bytes, parse_v3_artifact_for_parity,
+    AUDIT_JOURNAL_ID, AUTHORITY_JOURNAL_ID, COMMAND_JOURNAL_ID, DIRECTORY_FILE_TYPE,
+    DescriptorReplaySnapshot, EPISODE_JOURNAL_ID, FILE_TYPE_MASK, NativeStoreJournal,
+    REGULAR_FILE_TYPE, StoreAppendReceipt, SuppliedPublicKey, SuppliedPublicKeyVector, V3Schema,
+    VerifiedStoreDirectory, ZERO_SHA256, canonicalize_v3_bytes, parse_v3_artifact_for_parity,
     verify_dual_signer_envelope_against_supplied_keys,
     verify_single_signer_envelope_against_supplied_keys,
 };
@@ -17886,6 +17886,728 @@ impl Drop for ReceiverLockGuard {
     }
 }
 
+const SIDECAR_SESSION_ANCHOR_ENTRY: &str = "runner-session-anchor.v1.json";
+const SIDECAR_SESSION_ANCHOR_SCHEMA: &str = "chaos.aimock-sidecar-session-anchor/v1";
+const SIDECAR_SESSION_ANCHOR_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-aimock-sidecar-session-anchor/v1";
+const MAX_SIDECAR_SESSION_ANCHOR_BYTES: usize = 16 * 1024;
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum SidecarSessionAnchorRejectionCode {
+    MissingRetainedAnchor,
+    GenesisAlreadyEstablished,
+    CampaignMismatch,
+    CountersignatureInvalid,
+    CorruptAnchorBytes,
+    StorageInvalid,
+    PersistenceFailed,
+    AnchorDoesNotAdvance,
+    SigningAuthorityMismatch,
+    FileIdentityChanged,
+}
+
+#[derive(Debug)]
+struct SidecarSessionAnchorRejection {
+    code: SidecarSessionAnchorRejectionCode,
+    detail: String,
+}
+
+fn sidecar_session_anchor_rejection(
+    code: SidecarSessionAnchorRejectionCode,
+    detail: impl Into<String>,
+) -> SidecarSessionAnchorRejection {
+    SidecarSessionAnchorRejection {
+        code,
+        detail: detail.into(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct SidecarSessionAnchorStoreIdentity {
+    device: u64,
+    inode: u64,
+}
+
+struct SidecarSessionAnchorStore {
+    directory: File,
+    identity: SidecarSessionAnchorStoreIdentity,
+    owner: RequiredStoreOwner,
+}
+
+#[derive(Clone)]
+struct SidecarSessionAnchorAuthority {
+    trusted_key: TrustedBootstrapKey,
+}
+
+struct ExplicitSessionGenesisCeremony {
+    campaign_id: String,
+}
+
+fn sidecar_session_anchor_campaign_id(marker: &VerifiedLocalActiveCampaignMarker) -> String {
+    let value: Value = serde_json::from_slice(&marker.exact_fixed_bytes)
+        .expect("verified local active-campaign marker remains JSON");
+    value
+        .get("campaignId")
+        .and_then(Value::as_str)
+        .expect("verified active-campaign schema requires campaignId")
+        .to_owned()
+}
+
+impl ExplicitSessionGenesisCeremony {
+    fn from_local_marker(marker: &VerifiedLocalActiveCampaignMarker) -> Self {
+        Self {
+            campaign_id: sidecar_session_anchor_campaign_id(marker),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ExplicitSessionGenesisWitness {
+    campaign_id: String,
+    store_identity: SidecarSessionAnchorStoreIdentity,
+}
+
+#[derive(Clone, Debug)]
+struct VerifiedRetainedSessionAnchor {
+    campaign_id: String,
+    runner_session_head: Value,
+    signer_key_id: String,
+    signer_spki_sha256: String,
+    exact_bytes: Vec<u8>,
+    store_identity: SidecarSessionAnchorStoreIdentity,
+}
+
+#[derive(Debug)]
+enum SessionAnchorReplayStart {
+    Genesis(ExplicitSessionGenesisWitness),
+    Retained(VerifiedRetainedSessionAnchor),
+}
+
+#[derive(Debug)]
+struct DurableSessionAnchorAcknowledgement {
+    retained: VerifiedRetainedSessionAnchor,
+}
+
+fn session_anchor_head_parts(
+    head: &Value,
+) -> Result<(&str, u64, u64, &str), SidecarSessionAnchorRejection> {
+    const FIELDS: [&str; 5] = [
+        "ledgerId",
+        "fileIdentitySha256",
+        "sequence",
+        "endOffset",
+        "headSha256",
+    ];
+    if !runner_ledger_exact_fields(head, &FIELDS)
+        || head.get("ledgerId").and_then(Value::as_str) != Some(RunnerLedgerId::Session.as_str())
+    {
+        return Err(sidecar_session_anchor_rejection(
+            SidecarSessionAnchorRejectionCode::CorruptAnchorBytes,
+            "session anchor head is not the closed runner-session head shape",
+        ));
+    }
+    let file_identity_sha256 = head
+        .get("fileIdentitySha256")
+        .and_then(Value::as_str)
+        .filter(|value| is_lower_hex_64(value))
+        .ok_or_else(|| {
+            sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::CorruptAnchorBytes,
+                "session anchor file identity digest is not lowercase SHA-256",
+            )
+        })?;
+    let sequence = head
+        .get("sequence")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| {
+            sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::CorruptAnchorBytes,
+                "session anchor sequence is not u64",
+            )
+        })?;
+    let end_offset = head
+        .get("endOffset")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| {
+            sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::CorruptAnchorBytes,
+                "session anchor end offset is not u64",
+            )
+        })?;
+    let head_sha256 = head
+        .get("headSha256")
+        .and_then(Value::as_str)
+        .filter(|value| is_lower_hex_64(value))
+        .ok_or_else(|| {
+            sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::CorruptAnchorBytes,
+                "session anchor head digest is not lowercase SHA-256",
+            )
+        })?;
+    Ok((file_identity_sha256, sequence, end_offset, head_sha256))
+}
+
+fn session_anchor_signature_preimage(
+    unsigned_anchor: &Value,
+) -> Result<Vec<u8>, SidecarSessionAnchorRejection> {
+    let payload = canonical(unsigned_anchor);
+    let length = u32::try_from(payload.len()).map_err(|_| {
+        sidecar_session_anchor_rejection(
+            SidecarSessionAnchorRejectionCode::CorruptAnchorBytes,
+            "session anchor signature payload exceeds u32",
+        )
+    })?;
+    let mut preimage = SIDECAR_SESSION_ANCHOR_SIGNATURE_DOMAIN.as_bytes().to_vec();
+    preimage.push(0);
+    preimage.extend_from_slice(&length.to_be_bytes());
+    preimage.extend_from_slice(&payload);
+    Ok(preimage)
+}
+
+impl SidecarSessionAnchorStore {
+    fn under_receiver_lock(
+        receiver_lock: &ReceiverLockGuard,
+    ) -> Result<Self, SidecarSessionAnchorRejection> {
+        receiver_lock
+            .assert_identity_and_locks_held()
+            .map_err(|error| {
+                sidecar_session_anchor_rejection(
+                    SidecarSessionAnchorRejectionCode::StorageInvalid,
+                    format!("receiver lock is not live while opening anchor storage: {error}"),
+                )
+            })?;
+        let directory = receiver_lock.root_directory.try_clone().map_err(|error| {
+            sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::StorageInvalid,
+                format!("could not duplicate locked Store directory: {error}"),
+            )
+        })?;
+        assert_descriptor_cloexec(&directory, "session-anchor Store directory").map_err(
+            |error| {
+                sidecar_session_anchor_rejection(
+                    SidecarSessionAnchorRejectionCode::StorageInvalid,
+                    error.0,
+                )
+            },
+        )?;
+        let metadata = directory.metadata().map_err(|error| {
+            sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::StorageInvalid,
+                format!("could not inspect session-anchor Store directory: {error}"),
+            )
+        })?;
+        if metadata.mode() & FILE_TYPE_MASK != DIRECTORY_FILE_TYPE
+            || metadata.mode() & 0o7777 != 0o750
+            || metadata.uid() != receiver_lock.owner.uid
+            || metadata.gid() != receiver_lock.owner.gid
+        {
+            return Err(sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::StorageInvalid,
+                "session-anchor Store directory type, mode, or owner drifted",
+            ));
+        }
+        Ok(Self {
+            identity: SidecarSessionAnchorStoreIdentity {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+            },
+            directory,
+            owner: receiver_lock.owner,
+        })
+    }
+
+    fn begin_explicit_genesis(
+        &self,
+        ceremony: ExplicitSessionGenesisCeremony,
+    ) -> Result<SessionAnchorReplayStart, SidecarSessionAnchorRejection> {
+        let name = CString::new(SIDECAR_SESSION_ANCHOR_ENTRY)
+            .expect("fixed session-anchor entry contains no NUL");
+        let mut metadata = std::mem::MaybeUninit::<libc::stat>::uninit();
+        let result = unsafe {
+            libc::fstatat(
+                self.directory.as_raw_fd(),
+                name.as_ptr(),
+                metadata.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if result == 0 {
+            return Err(sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::GenesisAlreadyEstablished,
+                "explicit genesis refused because retained anchor state already exists",
+            ));
+        }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ENOENT) {
+            return Err(sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::StorageInvalid,
+                format!("could not inspect session-anchor genesis slot: {error}"),
+            ));
+        }
+        Ok(SessionAnchorReplayStart::Genesis(
+            ExplicitSessionGenesisWitness {
+                campaign_id: ceremony.campaign_id,
+                store_identity: self.identity,
+            },
+        ))
+    }
+
+    fn load_retained(
+        &self,
+        local_marker: &VerifiedLocalActiveCampaignMarker,
+        authority: &SidecarSessionAnchorAuthority,
+    ) -> Result<SessionAnchorReplayStart, SidecarSessionAnchorRejection> {
+        self.read_retained(&sidecar_session_anchor_campaign_id(local_marker), authority)
+            .map(SessionAnchorReplayStart::Retained)
+    }
+
+    fn read_anchor_bytes(&self) -> Result<Vec<u8>, SidecarSessionAnchorRejection> {
+        let name = CString::new(SIDECAR_SESSION_ANCHOR_ENTRY)
+            .expect("fixed session-anchor entry contains no NUL");
+        let descriptor = unsafe {
+            libc::openat(
+                self.directory.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if descriptor < 0 {
+            let error = std::io::Error::last_os_error();
+            let code = if error.raw_os_error() == Some(libc::ENOENT) {
+                SidecarSessionAnchorRejectionCode::MissingRetainedAnchor
+            } else {
+                SidecarSessionAnchorRejectionCode::StorageInvalid
+            };
+            return Err(sidecar_session_anchor_rejection(
+                code,
+                format!("could not open required retained session anchor: {error}"),
+            ));
+        }
+        let mut file = unsafe { File::from_raw_fd(descriptor) };
+        let status_flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        let descriptor_flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+        if status_flags < 0
+            || descriptor_flags < 0
+            || status_flags & libc::O_ACCMODE != libc::O_RDONLY
+            || descriptor_flags & libc::FD_CLOEXEC == 0
+        {
+            return Err(sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::StorageInvalid,
+                "retained session-anchor descriptor flags drifted",
+            ));
+        }
+        let before = file.metadata().map_err(|error| {
+            sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::StorageInvalid,
+                format!("could not inspect retained session anchor: {error}"),
+            )
+        })?;
+        if before.mode() & FILE_TYPE_MASK != REGULAR_FILE_TYPE
+            || before.mode() & 0o7777 != 0o640
+            || before.nlink() != 1
+            || before.uid() != self.owner.uid
+            || before.gid() != self.owner.gid
+            || before.size() > MAX_SIDECAR_SESSION_ANCHOR_BYTES as u64
+        {
+            return Err(sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::StorageInvalid,
+                "retained session-anchor type, link count, mode, owner, or size drifted",
+            ));
+        }
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take((MAX_SIDECAR_SESSION_ANCHOR_BYTES as u64).saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|error| {
+                sidecar_session_anchor_rejection(
+                    SidecarSessionAnchorRejectionCode::StorageInvalid,
+                    format!("could not read retained session anchor: {error}"),
+                )
+            })?;
+        let after = file.metadata().map_err(|error| {
+            sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::StorageInvalid,
+                format!("could not re-inspect retained session anchor: {error}"),
+            )
+        })?;
+        if before.dev() != after.dev()
+            || before.ino() != after.ino()
+            || before.size() != after.size()
+            || before.mtime() != after.mtime()
+            || before.mtime_nsec() != after.mtime_nsec()
+            || bytes.len() > MAX_SIDECAR_SESSION_ANCHOR_BYTES
+            || u64::try_from(bytes.len()).ok() != Some(before.size())
+        {
+            return Err(sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::StorageInvalid,
+                "retained session-anchor metadata changed across its bounded read",
+            ));
+        }
+        Ok(bytes)
+    }
+
+    fn read_retained(
+        &self,
+        expected_campaign_id: &str,
+        authority: &SidecarSessionAnchorAuthority,
+    ) -> Result<VerifiedRetainedSessionAnchor, SidecarSessionAnchorRejection> {
+        const FIELDS: [&str; 7] = [
+            "schemaVersion",
+            "tag",
+            "campaignId",
+            "runnerSessionHead",
+            "signerKeyId",
+            "signerSpkiSha256",
+            "countersignatureBase64",
+        ];
+        let bytes = self.read_anchor_bytes()?;
+        let value: Value = serde_json::from_slice(&bytes).map_err(|_| {
+            sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::CorruptAnchorBytes,
+                "retained session anchor is not JSON",
+            )
+        })?;
+        if canonical(&value) != bytes || !runner_ledger_exact_fields(&value, &FIELDS) {
+            return Err(sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::CorruptAnchorBytes,
+                "retained session anchor is not exact canonical JSON with its closed fields",
+            ));
+        }
+        let campaign_id = value
+            .get("campaignId")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                sidecar_session_anchor_rejection(
+                    SidecarSessionAnchorRejectionCode::CorruptAnchorBytes,
+                    "retained session anchor has no campaign id",
+                )
+            })?;
+        if campaign_id != expected_campaign_id {
+            return Err(sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::CampaignMismatch,
+                "retained session anchor belongs to another campaign",
+            ));
+        }
+        if value.get("schemaVersion").and_then(Value::as_str) != Some(SIDECAR_SESSION_ANCHOR_SCHEMA)
+            || value.get("tag").and_then(Value::as_str) != Some("SidecarSessionAnchor")
+        {
+            return Err(sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::CorruptAnchorBytes,
+                "retained session anchor has the wrong schema or tag",
+            ));
+        }
+        let runner_session_head = value.get("runnerSessionHead").cloned().ok_or_else(|| {
+            sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::CorruptAnchorBytes,
+                "retained session anchor omits its runner head",
+            )
+        })?;
+        let _ = session_anchor_head_parts(&runner_session_head)?;
+        let signer_key_id = value
+            .get("signerKeyId")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let signer_spki_sha256 = value
+            .get("signerSpkiSha256")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let trusted_receiver_key = &authority.trusted_key;
+        if trusted_receiver_key.role != "authority-sidecar"
+            || trusted_receiver_key.algorithm != "Ed25519"
+            || signer_key_id != trusted_receiver_key.key_id
+            || signer_spki_sha256 != trusted_receiver_key.spki_sha256
+        {
+            return Err(sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::CountersignatureInvalid,
+                "retained session anchor signer does not match the trusted receiver enrollment",
+            ));
+        }
+        let encoded_signature = value
+            .get("countersignatureBase64")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                sidecar_session_anchor_rejection(
+                    SidecarSessionAnchorRejectionCode::CorruptAnchorBytes,
+                    "retained session anchor omits its countersignature",
+                )
+            })?;
+        let signature = BASE64.decode(encoded_signature).map_err(|_| {
+            sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::CorruptAnchorBytes,
+                "retained session anchor countersignature is not base64",
+            )
+        })?;
+        if signature.len() != 64 || BASE64.encode(&signature) != encoded_signature {
+            return Err(sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::CorruptAnchorBytes,
+                "retained session anchor countersignature is not canonical Ed25519",
+            ));
+        }
+        let mut unsigned = value
+            .as_object()
+            .expect("closed session-anchor fields require object")
+            .clone();
+        unsigned.remove("countersignatureBase64");
+        let preimage = session_anchor_signature_preimage(&Value::Object(unsigned))?;
+        verify_trusted_bootstrap_signature(trusted_receiver_key, &preimage, &signature).map_err(
+            |error| {
+                sidecar_session_anchor_rejection(
+                    SidecarSessionAnchorRejectionCode::CountersignatureInvalid,
+                    format!("retained session anchor countersignature failed: {error:?}"),
+                )
+            },
+        )?;
+        Ok(VerifiedRetainedSessionAnchor {
+            campaign_id: campaign_id.to_owned(),
+            runner_session_head,
+            signer_key_id: signer_key_id.to_owned(),
+            signer_spki_sha256: signer_spki_sha256.to_owned(),
+            exact_bytes: bytes,
+            store_identity: self.identity,
+        })
+    }
+
+    fn persist_anchor_bytes(
+        &self,
+        bytes: &[u8],
+        interrupt_before_rename: bool,
+    ) -> Result<(), SidecarSessionAnchorRejection> {
+        if bytes.len() > MAX_SIDECAR_SESSION_ANCHOR_BYTES {
+            return Err(sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::PersistenceFailed,
+                "minted session anchor exceeds its exact byte cap",
+            ));
+        }
+        let mut nonce = [0_u8; 8];
+        getrandom::fill(&mut nonce).map_err(|error| {
+            sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::PersistenceFailed,
+                format!("session-anchor temporary-name entropy failed: {error}"),
+            )
+        })?;
+        let temporary_name = format!(
+            ".runner-session-anchor.{}.{}.tmp",
+            std::process::id(),
+            hex::encode(nonce)
+        );
+        let temporary = CString::new(temporary_name)
+            .expect("generated session-anchor temporary name contains no NUL");
+        let anchor = CString::new(SIDECAR_SESSION_ANCHOR_ENTRY)
+            .expect("fixed session-anchor entry contains no NUL");
+        let descriptor = unsafe {
+            libc::openat(
+                self.directory.as_raw_fd(),
+                temporary.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o640,
+            )
+        };
+        if descriptor < 0 {
+            return Err(sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::PersistenceFailed,
+                format!(
+                    "could not create session-anchor temporary file: {}",
+                    std::io::Error::last_os_error()
+                ),
+            ));
+        }
+        let mut file = unsafe { File::from_raw_fd(descriptor) };
+        let result = (|| {
+            if unsafe { libc::fchmod(file.as_raw_fd(), 0o640) } != 0 {
+                return Err(sidecar_session_anchor_rejection(
+                    SidecarSessionAnchorRejectionCode::PersistenceFailed,
+                    format!(
+                        "could not set session-anchor temporary mode: {}",
+                        std::io::Error::last_os_error()
+                    ),
+                ));
+            }
+            file.write_all(bytes).map_err(|error| {
+                sidecar_session_anchor_rejection(
+                    SidecarSessionAnchorRejectionCode::PersistenceFailed,
+                    format!("could not write session-anchor temporary file: {error}"),
+                )
+            })?;
+            file.sync_all().map_err(|error| {
+                sidecar_session_anchor_rejection(
+                    SidecarSessionAnchorRejectionCode::PersistenceFailed,
+                    format!("could not fsync session-anchor temporary file: {error}"),
+                )
+            })?;
+            let metadata = file.metadata().map_err(|error| {
+                sidecar_session_anchor_rejection(
+                    SidecarSessionAnchorRejectionCode::PersistenceFailed,
+                    format!("could not inspect session-anchor temporary file: {error}"),
+                )
+            })?;
+            if metadata.mode() & FILE_TYPE_MASK != REGULAR_FILE_TYPE
+                || metadata.mode() & 0o7777 != 0o640
+                || metadata.nlink() != 1
+                || metadata.uid() != self.owner.uid
+                || metadata.gid() != self.owner.gid
+                || metadata.size() != u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+            {
+                return Err(sidecar_session_anchor_rejection(
+                    SidecarSessionAnchorRejectionCode::PersistenceFailed,
+                    "session-anchor temporary file metadata drifted",
+                ));
+            }
+            if interrupt_before_rename {
+                return Err(sidecar_session_anchor_rejection(
+                    SidecarSessionAnchorRejectionCode::PersistenceFailed,
+                    "session ended before anchor durability; completion acknowledgement withheld",
+                ));
+            }
+            if unsafe {
+                libc::renameat(
+                    self.directory.as_raw_fd(),
+                    temporary.as_ptr(),
+                    self.directory.as_raw_fd(),
+                    anchor.as_ptr(),
+                )
+            } != 0
+            {
+                return Err(sidecar_session_anchor_rejection(
+                    SidecarSessionAnchorRejectionCode::PersistenceFailed,
+                    format!(
+                        "could not atomically install session anchor: {}",
+                        std::io::Error::last_os_error()
+                    ),
+                ));
+            }
+            self.directory.sync_all().map_err(|error| {
+                sidecar_session_anchor_rejection(
+                    SidecarSessionAnchorRejectionCode::PersistenceFailed,
+                    format!("could not fsync session-anchor directory: {error}"),
+                )
+            })?;
+            Ok(())
+        })();
+        drop(file);
+        if result.is_err() {
+            unsafe {
+                libc::unlinkat(self.directory.as_raw_fd(), temporary.as_ptr(), 0);
+            }
+        }
+        result
+    }
+
+    fn retain_verified_session(
+        &self,
+        start: SessionAnchorReplayStart,
+        replay: &VerifiedRunnerLedgerReplay,
+        receiver_secret: &ReceiverSecret,
+    ) -> Result<DurableSessionAnchorAcknowledgement, SidecarSessionAnchorRejection> {
+        self.retain_verified_session_inner(start, replay, receiver_secret, false)
+    }
+
+    #[cfg(test)]
+    fn retain_verified_session_with_interruption(
+        &self,
+        start: SessionAnchorReplayStart,
+        replay: &VerifiedRunnerLedgerReplay,
+        receiver_secret: &ReceiverSecret,
+    ) -> Result<DurableSessionAnchorAcknowledgement, SidecarSessionAnchorRejection> {
+        self.retain_verified_session_inner(start, replay, receiver_secret, true)
+    }
+
+    fn retain_verified_session_inner(
+        &self,
+        start: SessionAnchorReplayStart,
+        replay: &VerifiedRunnerLedgerReplay,
+        receiver_secret: &ReceiverSecret,
+        interrupt_before_rename: bool,
+    ) -> Result<DurableSessionAnchorAcknowledgement, SidecarSessionAnchorRejection> {
+        let (campaign_id, previous) = match start {
+            SessionAnchorReplayStart::Genesis(witness) => {
+                if witness.store_identity != self.identity {
+                    return Err(sidecar_session_anchor_rejection(
+                        SidecarSessionAnchorRejectionCode::StorageInvalid,
+                        "explicit genesis witness belongs to another anchor store",
+                    ));
+                }
+                (witness.campaign_id, None)
+            }
+            SessionAnchorReplayStart::Retained(anchor) => {
+                if anchor.store_identity != self.identity {
+                    return Err(sidecar_session_anchor_rejection(
+                        SidecarSessionAnchorRejectionCode::StorageInvalid,
+                        "retained anchor witness belongs to another anchor store",
+                    ));
+                }
+                let signer = receiver_secret.trusted_public();
+                if anchor.signer_key_id != signer.key_id
+                    || anchor.signer_spki_sha256 != signer.spki_sha256
+                {
+                    return Err(sidecar_session_anchor_rejection(
+                        SidecarSessionAnchorRejectionCode::SigningAuthorityMismatch,
+                        "live sidecar signing key differs from the retained anchor authority",
+                    ));
+                }
+                (anchor.campaign_id.clone(), Some(anchor))
+            }
+        };
+        let (file_identity, sequence, end_offset, _) =
+            session_anchor_head_parts(&replay.current_head)?;
+        if sequence == 0 {
+            return Err(sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::AnchorDoesNotAdvance,
+                "a completed session cannot retain the runner genesis head",
+            ));
+        }
+        if let Some(previous) = &previous {
+            let (previous_identity, previous_sequence, previous_end_offset, _) =
+                session_anchor_head_parts(&previous.runner_session_head)?;
+            if previous_identity != file_identity {
+                return Err(sidecar_session_anchor_rejection(
+                    SidecarSessionAnchorRejectionCode::FileIdentityChanged,
+                    "new verified session head names another runner-ledger file identity",
+                ));
+            }
+            if sequence <= previous_sequence || end_offset <= previous_end_offset {
+                return Err(sidecar_session_anchor_rejection(
+                    SidecarSessionAnchorRejectionCode::AnchorDoesNotAdvance,
+                    "new verified session head does not strictly extend the retained anchor",
+                ));
+            }
+        }
+        let signer = receiver_secret.trusted_public();
+        let unsigned = json!({
+            "schemaVersion": SIDECAR_SESSION_ANCHOR_SCHEMA,
+            "tag": "SidecarSessionAnchor",
+            "campaignId": campaign_id,
+            "runnerSessionHead": replay.current_head,
+            "signerKeyId": signer.key_id,
+            "signerSpkiSha256": signer.spki_sha256,
+        });
+        let signature = receiver_secret.sign_session_anchor(&unsigned)?;
+        let mut signed = unsigned
+            .as_object()
+            .expect("session anchor unsigned payload is object")
+            .clone();
+        signed.insert(
+            "countersignatureBase64".to_owned(),
+            Value::String(BASE64.encode(signature)),
+        );
+        let bytes = canonical(&Value::Object(signed));
+        self.persist_anchor_bytes(&bytes, interrupt_before_rename)?;
+        let retained = self.read_retained(
+            &campaign_id,
+            &SidecarSessionAnchorAuthority {
+                trusted_key: signer,
+            },
+        )?;
+        if retained.exact_bytes != bytes || retained.runner_session_head != replay.current_head {
+            return Err(sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::PersistenceFailed,
+                "durable session-anchor readback differs from the countersigned verified head",
+            ));
+        }
+        Ok(DurableSessionAnchorAcknowledgement { retained })
+    }
+}
+
 fn whole_file_fcntl_lock(lock_type: libc::c_short) -> libc::flock {
     let mut lock = unsafe { std::mem::zeroed::<libc::flock>() };
     lock.l_type = lock_type;
@@ -19193,6 +19915,18 @@ impl ReplayedLifecycle {
             readiness: None,
             revoked: false,
         }
+    }
+
+    fn session_anchor_authority(
+        &self,
+    ) -> Result<SidecarSessionAnchorAuthority, SidecarSessionAnchorRejection> {
+        let trusted_key = self.receiver_key.clone().ok_or_else(|| {
+            sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::SigningAuthorityMismatch,
+                "retained authority lifecycle has no verified receiver enrollment key",
+            )
+        })?;
+        Ok(SidecarSessionAnchorAuthority { trusted_key })
     }
 }
 
@@ -21589,11 +22323,27 @@ impl ReceiverSecret {
         .expect("generated receiver key is valid Ed25519")
     }
 
+    fn session_anchor_authority(&self) -> SidecarSessionAnchorAuthority {
+        SidecarSessionAnchorAuthority {
+            trusted_key: self.trusted_public(),
+        }
+    }
+
     fn spki_base64(&self) -> String {
         let signing_key = SigningKey::from_bytes(&self.seed);
         let mut spki = SPKI_PREFIX.to_vec();
         spki.extend_from_slice(signing_key.verifying_key().as_bytes());
         BASE64.encode(spki)
+    }
+
+    fn sign_session_anchor(
+        &self,
+        unsigned_anchor: &Value,
+    ) -> Result<[u8; 64], SidecarSessionAnchorRejection> {
+        let preimage = session_anchor_signature_preimage(unsigned_anchor)?;
+        Ok(SigningKey::from_bytes(&self.seed)
+            .sign(&preimage)
+            .to_bytes())
     }
 
     fn sign_envelope(
@@ -23125,6 +23875,357 @@ mod tests {
             gid: unsafe { libc::getegid() },
         };
         (TempStore(root.clone()), root, owner)
+    }
+
+    fn session_anchor_fixture(
+        label: &str,
+    ) -> (
+        TempStore,
+        PathBuf,
+        ReceiverLockGuard,
+        SidecarSessionAnchorStore,
+        ReceiverSecret,
+    ) {
+        let (temporary, root, owner) = prepared_store(label);
+        let directory = VerifiedStoreDirectory::open(&root).expect("open anchor Store root");
+        let guard = ReceiverLockGuard::acquire(&directory, owner).expect("acquire receiver lock");
+        let store = SidecarSessionAnchorStore::under_receiver_lock(&guard)
+            .expect("construct anchor store only under receiver lock");
+        let secret = ReceiverSecret::generate().expect("generate receiver secret");
+        (temporary, root, guard, store, secret)
+    }
+
+    fn session_anchor_replay(sequence: u64, end_offset: u64) -> VerifiedRunnerLedgerReplay {
+        VerifiedRunnerLedgerReplay {
+            current_head: json!({
+                "ledgerId": RunnerLedgerId::Session.as_str(),
+                "fileIdentitySha256": "11".repeat(32),
+                "sequence": sequence,
+                "endOffset": end_offset,
+                "headSha256": format!("{sequence:064x}"),
+            }),
+            first_accepted_challenges: BTreeMap::new(),
+            retained_carriers_by_sha256: BTreeMap::new(),
+        }
+    }
+
+    fn session_anchor_marker(campaign_id: &str) -> VerifiedLocalActiveCampaignMarker {
+        active_campaign_marker_test_local(&active_campaign_marker_test_bytes(campaign_id))
+    }
+
+    fn explicit_session_anchor_genesis(
+        store: &SidecarSessionAnchorStore,
+        campaign_id: &str,
+    ) -> SessionAnchorReplayStart {
+        let marker = session_anchor_marker(campaign_id);
+        store
+            .begin_explicit_genesis(ExplicitSessionGenesisCeremony::from_local_marker(&marker))
+            .expect("empty anchor slot accepts explicit genesis")
+    }
+
+    fn retain_first_session_anchor(
+        store: &SidecarSessionAnchorStore,
+        secret: &ReceiverSecret,
+        campaign_id: &str,
+    ) -> DurableSessionAnchorAcknowledgement {
+        store
+            .retain_verified_session(
+                explicit_session_anchor_genesis(store, campaign_id),
+                &session_anchor_replay(1, 128),
+                secret,
+            )
+            .expect("verified first session is retained durably")
+    }
+
+    #[test]
+    fn sidecar_session_anchor_mints_countersigned_head_and_loads_only_as_retained_witness() {
+        let (_temporary, _root, _guard, store, secret) = session_anchor_fixture("anchor-mint-load");
+        let acknowledgement = retain_first_session_anchor(&store, &secret, "campaign-anchor");
+        assert_eq!(
+            acknowledgement.retained.runner_session_head,
+            session_anchor_replay(1, 128).current_head
+        );
+        assert_eq!(acknowledgement.retained.signer_key_id, secret.key_id);
+        assert_eq!(
+            acknowledgement.retained.signer_spki_sha256,
+            secret.spki_sha256
+        );
+        let mut replayed_lifecycle = ReplayedLifecycle::empty();
+        replayed_lifecycle.receiver_key = Some(secret.trusted_public());
+        let authority = replayed_lifecycle
+            .session_anchor_authority()
+            .expect("verified receiver enrollment reconstructs anchor authority");
+        assert!(matches!(
+            store
+                .load_retained(&session_anchor_marker("campaign-anchor"), &authority)
+                .expect("retained anchor verifies"),
+            SessionAnchorReplayStart::Retained(_)
+        ));
+    }
+
+    #[test]
+    fn sidecar_session_anchor_deleted_after_connection_one_is_named_missing_refusal_not_genesis() {
+        let (_temporary, root, _guard, store, secret) =
+            session_anchor_fixture("anchor-delete-downgrade");
+        let _acknowledgement = retain_first_session_anchor(&store, &secret, "campaign-anchor");
+        std::fs::remove_file(root.join(SIDECAR_SESSION_ANCHOR_ENTRY))
+            .expect("delete retained anchor to model downgrade");
+
+        let error = store
+            .load_retained(
+                &session_anchor_marker("campaign-anchor"),
+                &secret.session_anchor_authority(),
+            )
+            .expect_err("continued connection cannot infer genesis from absence");
+        assert_eq!(
+            error.code,
+            SidecarSessionAnchorRejectionCode::MissingRetainedAnchor
+        );
+    }
+
+    #[test]
+    fn sidecar_session_anchor_from_different_campaign_is_rejected() {
+        let (_temporary, _root, _guard, store, secret) =
+            session_anchor_fixture("anchor-campaign-mismatch");
+        let _acknowledgement = retain_first_session_anchor(&store, &secret, "campaign-a");
+        let error = store
+            .load_retained(
+                &session_anchor_marker("campaign-b"),
+                &secret.session_anchor_authority(),
+            )
+            .expect_err("cross-campaign anchor must reject");
+        assert_eq!(
+            error.code,
+            SidecarSessionAnchorRejectionCode::CampaignMismatch
+        );
+    }
+
+    #[test]
+    fn sidecar_session_anchor_with_failed_countersignature_is_rejected() {
+        let (_temporary, root, _guard, store, secret) =
+            session_anchor_fixture("anchor-bad-signature");
+        let _acknowledgement = retain_first_session_anchor(&store, &secret, "campaign-anchor");
+        let path = root.join(SIDECAR_SESSION_ANCHOR_ENTRY);
+        let mut anchor: Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("read countersigned anchor"))
+                .expect("decode countersigned anchor");
+        anchor["countersignatureBase64"] = Value::String(BASE64.encode([0_u8; 64]));
+        std::fs::write(&path, canonical(&anchor)).expect("forge anchor countersignature");
+
+        let error = store
+            .load_retained(
+                &session_anchor_marker("campaign-anchor"),
+                &secret.session_anchor_authority(),
+            )
+            .expect_err("runner cannot forge the sidecar countersignature");
+        assert_eq!(
+            error.code,
+            SidecarSessionAnchorRejectionCode::CountersignatureInvalid
+        );
+    }
+
+    #[test]
+    fn sidecar_session_anchor_corrupt_bytes_are_rejected() {
+        let (_temporary, root, _guard, store, secret) = session_anchor_fixture("anchor-corrupt");
+        let _acknowledgement = retain_first_session_anchor(&store, &secret, "campaign-anchor");
+        std::fs::write(root.join(SIDECAR_SESSION_ANCHOR_ENTRY), b"not-json")
+            .expect("replace anchor with corrupt bytes");
+        let error = store
+            .load_retained(
+                &session_anchor_marker("campaign-anchor"),
+                &secret.session_anchor_authority(),
+            )
+            .expect_err("corrupt anchor must reject");
+        assert_eq!(
+            error.code,
+            SidecarSessionAnchorRejectionCode::CorruptAnchorBytes
+        );
+    }
+
+    #[test]
+    fn sidecar_session_anchor_genesis_is_explicit_and_refuses_existing_state() {
+        let (_temporary, _root, _guard, store, secret) =
+            session_anchor_fixture("anchor-explicit-genesis");
+        let _acknowledgement = retain_first_session_anchor(&store, &secret, "campaign-anchor");
+        let error = store
+            .begin_explicit_genesis(ExplicitSessionGenesisCeremony::from_local_marker(
+                &session_anchor_marker("campaign-anchor"),
+            ))
+            .expect_err("genesis ceremony cannot overwrite retained state");
+        assert_eq!(
+            error.code,
+            SidecarSessionAnchorRejectionCode::GenesisAlreadyEstablished
+        );
+    }
+
+    #[test]
+    fn sidecar_session_anchor_invalid_storage_metadata_is_rejected() {
+        let (_temporary, root, _guard, store, secret) =
+            session_anchor_fixture("anchor-storage-invalid");
+        let _acknowledgement = retain_first_session_anchor(&store, &secret, "campaign-anchor");
+        std::fs::set_permissions(
+            root.join(SIDECAR_SESSION_ANCHOR_ENTRY),
+            Permissions::from_mode(0o600),
+        )
+        .expect("weaken anchor mode");
+        let error = store
+            .load_retained(
+                &session_anchor_marker("campaign-anchor"),
+                &secret.session_anchor_authority(),
+            )
+            .expect_err("anchor metadata drift must reject");
+        assert_eq!(
+            error.code,
+            SidecarSessionAnchorRejectionCode::StorageInvalid
+        );
+    }
+
+    #[test]
+    fn sidecar_session_anchor_rejects_rewritten_runner_ledger_identity() {
+        let (_temporary, _root, _guard, store, secret) =
+            session_anchor_fixture("anchor-rewritten-ledger");
+        let _acknowledgement = retain_first_session_anchor(&store, &secret, "campaign-anchor");
+        let retained = store
+            .load_retained(
+                &session_anchor_marker("campaign-anchor"),
+                &secret.session_anchor_authority(),
+            )
+            .expect("load retained first session");
+        let mut rewritten = session_anchor_replay(2, 256);
+        rewritten.current_head["fileIdentitySha256"] = Value::String("22".repeat(32));
+        let error = store
+            .retain_verified_session(retained, &rewritten, &secret)
+            .expect_err("rewritten ledger identity cannot extend the retained anchor");
+        assert_eq!(
+            error.code,
+            SidecarSessionAnchorRejectionCode::FileIdentityChanged
+        );
+    }
+
+    #[test]
+    fn sidecar_session_anchor_refuses_rotation_to_an_untrusted_live_signer() {
+        let (_temporary, _root, _guard, store, secret) =
+            session_anchor_fixture("anchor-live-signer-mismatch");
+        let _acknowledgement = retain_first_session_anchor(&store, &secret, "campaign-anchor");
+        let retained = store
+            .load_retained(
+                &session_anchor_marker("campaign-anchor"),
+                &secret.session_anchor_authority(),
+            )
+            .expect("load retained first session");
+        let other_secret = ReceiverSecret::generate().expect("generate unrelated live signer");
+        let error = store
+            .retain_verified_session(retained, &session_anchor_replay(2, 256), &other_secret)
+            .expect_err("untrusted live signer cannot mint the successor anchor");
+        assert_eq!(
+            error.code,
+            SidecarSessionAnchorRejectionCode::SigningAuthorityMismatch
+        );
+    }
+
+    #[test]
+    fn sidecar_session_anchor_must_strictly_advance_the_verified_head() {
+        let (_temporary, _root, _guard, store, secret) =
+            session_anchor_fixture("anchor-does-not-advance");
+        let _acknowledgement = retain_first_session_anchor(&store, &secret, "campaign-anchor");
+        let retained = store
+            .load_retained(
+                &session_anchor_marker("campaign-anchor"),
+                &secret.session_anchor_authority(),
+            )
+            .expect("load retained first session");
+        let error = store
+            .retain_verified_session(retained, &session_anchor_replay(1, 128), &secret)
+            .expect_err("same head cannot close another session");
+        assert_eq!(
+            error.code,
+            SidecarSessionAnchorRejectionCode::AnchorDoesNotAdvance
+        );
+    }
+
+    #[test]
+    fn sidecar_session_anchor_write_then_ack_closes_the_crash_window() {
+        let (_temporary, _root, _guard, store, secret) =
+            session_anchor_fixture("anchor-crash-window");
+        let first = retain_first_session_anchor(&store, &secret, "campaign-anchor");
+        let retained = store
+            .load_retained(
+                &session_anchor_marker("campaign-anchor"),
+                &secret.session_anchor_authority(),
+            )
+            .expect("load first durable anchor");
+
+        let error = store
+            .retain_verified_session_with_interruption(
+                retained,
+                &session_anchor_replay(2, 256),
+                &secret,
+            )
+            .expect_err("interruption before rename must withhold completion acknowledgement");
+        assert_eq!(
+            error.code,
+            SidecarSessionAnchorRejectionCode::PersistenceFailed
+        );
+
+        let recovered = store
+            .load_retained(
+                &session_anchor_marker("campaign-anchor"),
+                &secret.session_anchor_authority(),
+            )
+            .expect("old durable anchor remains a recoverable replay start");
+        let SessionAnchorReplayStart::Retained(recovered) = recovered else {
+            panic!("continued connection cannot become genesis");
+        };
+        assert_eq!(recovered.exact_bytes, first.retained.exact_bytes);
+        assert_eq!(
+            recovered.runner_session_head,
+            session_anchor_replay(1, 128).current_head
+        );
+        assert_ne!(
+            recovered.runner_session_head,
+            session_anchor_replay(2, 256).current_head
+        );
+    }
+
+    #[test]
+    fn sidecar_session_anchor_rejection_code_emitter_audit_is_complete() {
+        let source = include_str!("aimock_v3_authority.rs");
+        let production = source
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production source precedes tests");
+        for code in [
+            "MissingRetainedAnchor",
+            "GenesisAlreadyEstablished",
+            "CampaignMismatch",
+            "CountersignatureInvalid",
+            "CorruptAnchorBytes",
+            "StorageInvalid",
+            "PersistenceFailed",
+            "AnchorDoesNotAdvance",
+            "SigningAuthorityMismatch",
+            "FileIdentityChanged",
+        ] {
+            assert!(
+                production.contains(&format!("SidecarSessionAnchorRejectionCode::{code}")),
+                "declared session-anchor rejection code {code} has no production emitter"
+            );
+        }
+    }
+
+    #[test]
+    fn sidecar_session_anchor_api_has_no_optional_missing_file_downgrade() {
+        let source = include_str!("aimock_v3_authority.rs");
+        let production = source
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production source precedes tests");
+        assert!(production.contains("fn begin_explicit_genesis("));
+        assert!(production.contains("fn load_retained("));
+        assert!(!production.contains("fn load_or_genesis("));
+        assert!(!production.contains("fn for_campaign("));
+        assert!(!production.contains("Option<SessionAnchorReplayStart>"));
+        assert!(production.contains("replay: &VerifiedRunnerLedgerReplay"));
     }
 
     fn test_catalog() -> &'static Value {
