@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -746,11 +747,21 @@ test("every probe is covered by the foundation typecheck config", () => {
     .sort();
   expect(onDisk.length).toBeGreaterThan(0);
 
-  const config = JSON.parse(
-    readFileSync("tsconfig.chaos-foundation.json", "utf8").replace(/^\s*\/\/.*$/gm, ""),
-  ) as { include?: string[] };
-  const included = new Set(config.include ?? []);
-  const missing = onDisk.filter((probe) => !included.has(probe));
+    // Ask tsc what it RESOLVES rather than reading the config's include strings. The config globs
+    // scripts/probes/*.ts, so string membership would report every probe as missing while the
+    // typecheck covers them all. The resolved set is the thing the gate actually compiles.
+    const resolved = JSON.parse(
+      execFileSync(
+        "bun",
+        ["x", "tsc", "-p", "tsconfig.chaos-foundation.json", "--showConfig"],
+        { encoding: "utf8" },
+      ),
+    ) as { files?: string[] };
+    const included = new Set(
+      (resolved.files ?? []).map((file) => file.replace(/^\.\//, "")),
+    );
+    expect(included.size).toBeGreaterThan(0);
+    const missing = onDisk.filter((probe) => !included.has(probe));
 
   expect(missing).toEqual([]);
 });
