@@ -40,6 +40,14 @@ pub const MAX_RESPONSE_SCRIPT_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_RESULT_BYTES: usize = 1024 * 1024;
 pub const MAX_BOOTSTRAP_EPOCH_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_AGGREGATE_CONNECTION_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_BOOTSTRAP_CHALLENGE_V1_BYTES: usize = 4 * 1024;
+pub const MAX_BOOTSTRAP_CHALLENGE_V2_BYTES: usize = 32 * 1024;
+// The accepted bootstrap response contains two separately capped 16 KiB observation payloads;
+// base64 encoding their combined contents requires a larger response-size limit.
+pub const MAX_BOOTSTRAP_ACCEPTANCE_RESPONSE_BYTES: usize = 128 * 1024;
+// A refusal response also contains the complete prior accepted bootstrap response; base64
+// encoding that nested response makes the terminal refusal limit larger.
+pub const MAX_BOOTSTRAP_REFUSAL_RESPONSE_BYTES: usize = 512 * 1024;
 pub const MAX_IDENTITY_BYTES: usize = 256;
 pub const MAX_DIAGNOSTIC_DETAIL_BYTES: usize = 512;
 
@@ -67,6 +75,10 @@ pub enum V3CapClass {
     Operation64,
     Operation128,
     Operation256,
+    BootstrapChallengeV1,
+    BootstrapChallengeV2,
+    BootstrapAcceptanceResponse,
+    BootstrapRefusalResponse,
     Result,
     BootstrapEpoch,
     AggregateConnection,
@@ -85,6 +97,10 @@ impl V3CapClass {
             Self::Operation64 => 64 * 1024,
             Self::Operation128 => 128 * 1024,
             Self::Operation256 => 256 * 1024,
+            Self::BootstrapChallengeV1 => MAX_BOOTSTRAP_CHALLENGE_V1_BYTES,
+            Self::BootstrapChallengeV2 => MAX_BOOTSTRAP_CHALLENGE_V2_BYTES,
+            Self::BootstrapAcceptanceResponse => MAX_BOOTSTRAP_ACCEPTANCE_RESPONSE_BYTES,
+            Self::BootstrapRefusalResponse => MAX_BOOTSTRAP_REFUSAL_RESPONSE_BYTES,
             Self::Result => MAX_RESULT_BYTES,
             Self::BootstrapEpoch => MAX_BOOTSTRAP_EPOCH_BYTES,
             Self::AggregateConnection => MAX_AGGREGATE_CONNECTION_BYTES,

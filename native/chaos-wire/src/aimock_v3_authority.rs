@@ -4240,6 +4240,7 @@ enum RunnerLedgerRejectionCode {
     SequenceRegression,
     LedgerIdMismatch,
     UnknownRecordKind,
+    DuplicateAcceptance,
 }
 
 #[derive(Debug)]
@@ -4866,14 +4867,21 @@ fn verify_runner_ledger(
             let bootstrap_epoch_id = runner_ledger_text(&recipe, "bootstrapEpochId")?.to_owned();
             // Capture the receipt and head already verified for this record before the replay cursor
             // advances. Re-reading them from a later pointer would make the pointer its own witness.
-            first_accepted_challenges
-                .entry(key)
-                .or_insert_with(|| FirstAcceptedRunnerChallenge {
+            if first_accepted_challenges.contains_key(&key) {
+                return Err(runner_ledger_rejection(
+                    RunnerLedgerRejectionCode::DuplicateAcceptance,
+                    "runner session ledger contains a second accepted carrier for one challenge uniqueness key",
+                ));
+            }
+            first_accepted_challenges.insert(
+                key,
+                FirstAcceptedRunnerChallenge {
                     bootstrap_epoch_id,
                     carrier_bytes,
                     receipt: retained_receipt,
                     head: retained_head,
-                });
+                },
+            );
         }
         previous_head = resulting_head.clone();
         previous_receipt = Some(receipt.clone());
@@ -8933,6 +8941,7 @@ struct ActiveCampaignMarkerV1SchemaAttestation;
 struct VerifiedLocalActiveCampaignMarker {
     exact_fixed_bytes: Vec<u8>,
     active_marker_digest: String,
+    descriptor_observation: Value,
     strict_exact_json: StrictExactJsonV2Attestation,
     active_campaign_marker_v1_schema: ActiveCampaignMarkerV1SchemaAttestation,
 }
@@ -9110,6 +9119,37 @@ fn assert_active_campaign_marker_metadata_stable(
     Ok(())
 }
 
+fn active_campaign_marker_file_observation(metadata: &ActiveCampaignMarkerMetadata) -> Value {
+    json!({
+        "stableIdentity": {
+            "device": metadata.device.to_string(),
+            "inode": metadata.inode.to_string(),
+            "nodeType": "Regular",
+            "uid": metadata.uid,
+            "gid": metadata.gid,
+            "mode": format!("{:04o}", metadata.permissions),
+            "nlink": metadata.nlink,
+        },
+        "size": metadata.size.to_string(),
+    })
+}
+
+fn active_campaign_marker_descriptor_observation(
+    before: &ActiveCampaignMarkerMetadata,
+    after: &ActiveCampaignMarkerMetadata,
+) -> Value {
+    json!({
+        "role": "Marker",
+        "path": BASE64.encode(LOCAL_ACTIVE_CAMPAIGN_MARKER_PATH.as_bytes()),
+        "openFlags": ["O_RDONLY", "O_NOFOLLOW", "O_CLOEXEC"],
+        "resolveFlags": [],
+        "before": active_campaign_marker_file_observation(before),
+        "after": active_campaign_marker_file_observation(after),
+        "stableIdentityEqual": true,
+        "sizePolicy": "MustEqual",
+    })
+}
+
 fn read_active_campaign_marker_descriptor_bytes(
     file: &mut File,
 ) -> Result<Vec<u8>, ActiveCampaignMarkerRejection> {
@@ -9215,9 +9255,11 @@ fn verify_opened_local_active_campaign_marker(
     let value = strict_active_campaign_marker_json(&exact_fixed_bytes)?;
     assert_active_campaign_marker_schema(&value)?;
     let active_marker_digest = digest(&exact_fixed_bytes);
+    let descriptor_observation = active_campaign_marker_descriptor_observation(&before, &after);
     Ok(VerifiedLocalActiveCampaignMarker {
         exact_fixed_bytes,
         active_marker_digest,
+        descriptor_observation,
         strict_exact_json: StrictExactJsonV2Attestation,
         active_campaign_marker_v1_schema: ActiveCampaignMarkerV1SchemaAttestation,
     })
@@ -9870,6 +9912,8 @@ fn verify_json_manifest_members(
         manifest_member_digests,
     })
 }
+
+mod sidecar_bootstrap_exchange;
 
 mod verified_acceptance_artifacts {
     use super::*;
@@ -33782,6 +33826,43 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     }
 
     #[test]
+    fn admission_authority_replay_refuses_empty_public_record_source_separately() {
+        let fixture = admission_authority_test_fixture(
+            "admission-replay-empty-record-source",
+            &[admission_authority_test_fence("Genesis", 1, 1, 0)],
+        );
+        assert_admission_authority_test_rejection(
+            &fixture,
+            &[],
+            AdmissionAuthorityReplayRejectionCode::EmptySource,
+        );
+    }
+
+    #[test]
+    fn admission_authority_replay_rejects_records_that_disagree_with_the_opened_descriptor() {
+        let configured = [admission_authority_test_fence("Genesis", 1, 1, 0)];
+        let file_source =
+            admission_authority_test_fixture("admission-replay-file-source", &configured);
+        let runner_source =
+            admission_authority_test_fixture("admission-replay-public-record-source", &configured);
+        let file = open_admission_authority_test_descriptor(&file_source.path)
+            .expect("open admission descriptor source");
+        let result = verify_opened_admission_authority_stream(
+            file,
+            file_source.uid,
+            file_source.gid,
+            &runner_source.records,
+            &file_source.observed_head,
+        );
+        assert_eq!(
+            admission_authority_result_verdict(&result),
+            AdmissionAuthorityTestVerdict::Rejected(
+                AdmissionAuthorityReplayRejectionCode::FileIdentityMismatch
+            ),
+        );
+    }
+
+    #[test]
     fn admission_authority_replay_refuses_descriptor_eof_different_from_head() {
         let fixture = admission_authority_test_fixture(
             "admission-replay-eof",
@@ -34947,6 +35028,41 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     }
 
     #[test]
+    fn runner_session_ledger_rejects_runner_records_that_disagree_with_the_opened_file() {
+        let configured = [runner_ledger_test_record(
+            "ChallengeAccepted",
+            RunnerRecordKind::ChallengeAccepted,
+            1,
+            0x31,
+            0x32,
+        )];
+        let file_source = runner_ledger_test_fixture(
+            "runner-ledger-file-source",
+            RunnerLedgerId::Session,
+            &configured,
+            false,
+        );
+        let runner_source = runner_ledger_test_fixture(
+            "runner-ledger-public-record-source",
+            RunnerLedgerId::Session,
+            &configured,
+            false,
+        );
+        let result = verify_runner_ledger(
+            &file_source.path,
+            file_source.ledger_id,
+            &runner_source.records,
+            &file_source.observed_head,
+        );
+        assert_eq!(
+            result
+                .expect_err("independent file and runner records must disagree")
+                .code,
+            RunnerLedgerRejectionCode::FileIdentityMismatch,
+        );
+    }
+
+    #[test]
     fn runner_session_ledger_positive_multi_record_accepted_refused_pair_replays() {
         let records = [
             runner_ledger_test_record(
@@ -34992,7 +35108,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     }
 
     #[test]
-    fn runner_session_ledger_first_accepted_epoch_wins_over_latest_for_same_key() {
+    fn runner_session_ledger_rejects_second_acceptance_for_same_uniqueness_key() {
         let records = [
             runner_ledger_test_record(
                 "ChallengeAccepted",
@@ -35015,25 +35131,10 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             &records,
             false,
         );
-        let replay = verify_runner_ledger(
-            &fixture.path,
-            fixture.ledger_id,
-            &fixture.records,
-            &fixture.observed_head,
-        )
-        .expect("duplicate-key history replays");
-        let accepted = replay
-            .first_accepted_challenges
-            .get(&records[0].uniqueness_key)
-            .expect("accepted key");
-        assert_eq!(accepted.bootstrap_epoch_id, records[0].bootstrap_epoch_id);
-        assert_ne!(accepted.bootstrap_epoch_id, records[1].bootstrap_epoch_id);
-        assert_eq!(accepted.carrier_bytes, canonical(&fixture.records[0]));
-        assert_ne!(accepted.carrier_bytes, canonical(&fixture.records[1]));
-        assert_eq!(accepted.receipt.0, fixture.records[0]["receipt"]);
-        assert_ne!(accepted.receipt.0, fixture.records[1]["receipt"]);
-        assert_eq!(accepted.head.0, fixture.records[0]["resultingHead"]);
-        assert_ne!(accepted.head.0, fixture.records[1]["resultingHead"]);
+        assert_runner_session_ledger_rejection(
+            &fixture,
+            RunnerLedgerRejectionCode::DuplicateAcceptance,
+        );
     }
 
     #[test]
@@ -35252,7 +35353,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     }
 
     #[test]
-    fn runner_carrier_resolver_evidence_retention_keeps_both_same_subject_carriers() {
+    fn runner_carrier_resolver_evidence_retention_keeps_distinct_accepted_carriers() {
         let records = [
             runner_ledger_test_record(
                 "ChallengeAccepted",
@@ -35265,7 +35366,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
                 "ChallengeAccepted",
                 RunnerRecordKind::ChallengeAccepted,
                 2,
-                0x79,
+                0x7a,
                 0x8a,
             ),
         ];
@@ -35281,7 +35382,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             &fixture.records,
             &fixture.observed_head,
         )
-        .expect("same-subject history replays");
+        .expect("distinct accepted challenges replay");
         let first_pointer = runner_carrier_pointer(&fixture.records[0]);
         let second_pointer = runner_carrier_pointer(&fixture.records[1]);
         assert_ne!(
@@ -35572,8 +35673,8 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     }
 
     #[test]
-    fn runner_session_ledger_rejection_code_emitter_audit_reports_fourteen_emitters() {
-        const ALL_CODES: [RunnerLedgerRejectionCode; 14] = [
+    fn runner_session_ledger_rejection_code_emitter_audit_reports_fifteen_emitters() {
+        const ALL_CODES: [RunnerLedgerRejectionCode; 15] = [
             RunnerLedgerRejectionCode::OpenFailed,
             RunnerLedgerRejectionCode::DescriptorInvalid,
             RunnerLedgerRejectionCode::RegularFileRequired,
@@ -35588,6 +35689,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             RunnerLedgerRejectionCode::SequenceRegression,
             RunnerLedgerRejectionCode::LedgerIdMismatch,
             RunnerLedgerRejectionCode::UnknownRecordKind,
+            RunnerLedgerRejectionCode::DuplicateAcceptance,
         ];
         let production_source = include_str!("aimock_v3_authority.rs")
             .split_once("struct AcceptedCarrierEpochProjectionV2 {")
@@ -35604,7 +35706,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             .filter(|line| !line.is_empty())
             .map(|line| line.trim_end_matches(','))
             .collect::<BTreeSet<_>>();
-        assert_eq!(declared.len(), 14, "runner-ledger rejection count drifted");
+        assert_eq!(declared.len(), 15, "runner-ledger rejection count drifted");
         for code in ALL_CODES {
             let code_name = format!("{code:?}");
             assert!(
@@ -45926,6 +46028,574 @@ mod authority {
         );
     }
 
+    struct ScriptedBootstrapEntropy {
+        calls: Vec<Result<Vec<u8>, sidecar_bootstrap_exchange::EntropyCallFailure>>,
+        index: usize,
+    }
+
+    impl sidecar_bootstrap_exchange::BootstrapEntropySource for ScriptedBootstrapEntropy {
+        fn fill_once(
+            &mut self,
+            destination: &mut [u8; 32],
+        ) -> Result<usize, sidecar_bootstrap_exchange::EntropyCallFailure> {
+            let result = self.calls[self.index].clone();
+            self.index += 1;
+            let bytes = result?;
+            let copied = bytes.len().min(destination.len());
+            destination[..copied].copy_from_slice(&bytes[..copied]);
+            Ok(bytes.len())
+        }
+    }
+
+    struct ScriptedBootstrapClock {
+        values: Vec<Result<u64, ()>>,
+        index: usize,
+    }
+
+    impl sidecar_bootstrap_exchange::BootstrapBoottimeClock for ScriptedBootstrapClock {
+        fn now_boottime_ns(&mut self) -> Result<u64, ()> {
+            let value = self.values[self.index];
+            self.index += 1;
+            value
+        }
+    }
+
+    struct FixtureSidecarObservationSource {
+        observation: Value,
+    }
+
+    impl sidecar_bootstrap_exchange::SidecarLocalObservationSource for FixtureSidecarObservationSource {
+        fn observe(
+            &mut self,
+        ) -> Result<sidecar_bootstrap_exchange::SidecarLocalObservationInputs, ()> {
+            Ok(sidecar_bootstrap_exchange::SidecarLocalObservationInputs {
+                socket_parent_descriptor: self.observation["socketParentDescriptor"].clone(),
+                socket_node_descriptor: self.observation["socketNodeDescriptor"].clone(),
+                peer_uid: self.observation["peerUid"].as_u64().expect("peer uid") as u32,
+                peer_gid: self.observation["peerGid"].as_u64().expect("peer gid") as u32,
+                process: self.observation["process"].clone(),
+            })
+        }
+    }
+
+    fn bootstrap_exchange_entropy(
+        calls: Vec<Result<Vec<u8>, sidecar_bootstrap_exchange::EntropyCallFailure>>,
+    ) -> ScriptedBootstrapEntropy {
+        ScriptedBootstrapEntropy { calls, index: 0 }
+    }
+
+    fn bootstrap_exchange_clock(values: Vec<Result<u64, ()>>) -> ScriptedBootstrapClock {
+        ScriptedBootstrapClock { values, index: 0 }
+    }
+
+    fn bootstrap_exchange_observation_source() -> FixtureSidecarObservationSource {
+        FixtureSidecarObservationSource {
+            observation: serde_json::from_str(include_str!(
+                "../../../fixtures/chaos-wire/bootstrap-v2-schema/sidecar-local-observation.v2.valid.json"
+            ))
+            .expect("sidecar observation fixture"),
+        }
+    }
+
+    fn bootstrap_exchange_emit(
+        marker: &VerifiedLocalActiveCampaignMarker,
+        entropy: &mut dyn sidecar_bootstrap_exchange::BootstrapEntropySource,
+        clock: &mut dyn sidecar_bootstrap_exchange::BootstrapBoottimeClock,
+    ) -> Result<
+        sidecar_bootstrap_exchange::VerifiedSidecarBootstrapChallenge,
+        sidecar_bootstrap_exchange::SidecarBootstrapExchangeRejection,
+    > {
+        sidecar_bootstrap_exchange::emit_sidecar_bootstrap_challenge(
+            marker,
+            &mut bootstrap_exchange_observation_source(),
+            entropy,
+            clock,
+        )
+    }
+
+    #[test]
+    fn bootstrap_exchange_emits_exact_length_prefixed_v2_challenge_from_two_entropy_calls() {
+        let marker = active_campaign_marker_test_local(&active_campaign_marker_test_bytes(
+            "bootstrap-exchange-positive",
+        ));
+        let mut entropy = bootstrap_exchange_entropy(vec![Ok(vec![0x21; 32]), Ok(vec![0x31; 32])]);
+        let mut clock = bootstrap_exchange_clock(vec![Ok(7_000_000_000)]);
+        let challenge = bootstrap_exchange_emit(&marker, &mut entropy, &mut clock)
+            .expect("emit sidecar challenge");
+        assert_eq!(entropy.index, 2, "entropy operations remain independent");
+        let framed = challenge.framed_bytes();
+        assert_eq!(
+            u64::from_be_bytes(framed[..8].try_into().expect("length prefix")) as usize,
+            challenge.payload_bytes().len(),
+        );
+        assert_eq!(&framed[8..], challenge.payload_bytes());
+        let value = sidecar_bootstrap_exchange::verify_challenge_frame_for_protocol(
+            challenge.payload_bytes(),
+            sidecar_bootstrap_exchange::SidecarBootstrapProtocol::V2,
+        )
+        .expect("exact v2 challenge verifies");
+        assert_eq!(value["connectionAttemptId"], Value::String("21".repeat(32)));
+        assert_eq!(
+            value["challengeBase64"],
+            Value::String(BASE64.encode([0x31; 32]))
+        );
+        assert_eq!(
+            value["expiresAtBoottime"],
+            Value::String("12000000000".to_owned())
+        );
+        assert!(value["sidecarLocalObservation"].is_object());
+    }
+
+    fn bootstrap_exchange_assert_entropy_rejection(
+        calls: Vec<Result<Vec<u8>, sidecar_bootstrap_exchange::EntropyCallFailure>>,
+        expected: sidecar_bootstrap_exchange::SidecarBootstrapExchangeRejectionCode,
+    ) {
+        let marker = active_campaign_marker_test_local(&active_campaign_marker_test_bytes(
+            "bootstrap-exchange-entropy",
+        ));
+        let mut entropy = bootstrap_exchange_entropy(calls);
+        let mut clock = bootstrap_exchange_clock(vec![Ok(1)]);
+        assert_eq!(
+            bootstrap_exchange_emit(&marker, &mut entropy, &mut clock)
+                .expect_err("entropy fault must reject")
+                .code,
+            expected,
+        );
+    }
+
+    #[test]
+    fn bootstrap_exchange_rejects_short_interrupted_errored_and_all_zero_entropy() {
+        use sidecar_bootstrap_exchange::{
+            EntropyCallFailure, SidecarBootstrapExchangeRejectionCode as Code,
+        };
+        let cases = [
+            (vec![Ok(vec![1; 31])], Code::EntropyShort),
+            (
+                vec![Err(EntropyCallFailure::Interrupted)],
+                Code::EntropyInterrupted,
+            ),
+            (vec![Err(EntropyCallFailure::Failed)], Code::EntropyFailed),
+            (vec![Ok(vec![0; 32])], Code::EntropyAllZero),
+            (vec![Ok(vec![1; 32]), Ok(vec![2; 31])], Code::EntropyShort),
+            (
+                vec![Ok(vec![1; 32]), Err(EntropyCallFailure::Interrupted)],
+                Code::EntropyInterrupted,
+            ),
+            (
+                vec![Ok(vec![1; 32]), Err(EntropyCallFailure::Failed)],
+                Code::EntropyFailed,
+            ),
+            (vec![Ok(vec![1; 32]), Ok(vec![0; 32])], Code::EntropyAllZero),
+        ];
+        assert_eq!(cases.len(), 8, "both entropy-call positions are covered");
+        for (calls, expected) in cases {
+            bootstrap_exchange_assert_entropy_rejection(calls, expected);
+        }
+    }
+
+    #[test]
+    fn bootstrap_exchange_cap_boundaries_and_v1_rejection_are_exact() {
+        use sidecar_bootstrap_exchange::{
+            SidecarBootstrapExchangeRejectionCode as Code, SidecarBootstrapProtocol as Protocol,
+        };
+        assert!(
+            sidecar_bootstrap_exchange::enforce_challenge_payload_cap(4096, Protocol::V1).is_ok()
+        );
+        assert_eq!(
+            sidecar_bootstrap_exchange::enforce_challenge_payload_cap(4097, Protocol::V1)
+                .expect_err("v1 plus-one")
+                .code,
+            Code::OutboundChallengeLimitExceeded,
+        );
+        assert!(
+            sidecar_bootstrap_exchange::enforce_challenge_payload_cap(32768, Protocol::V2).is_ok()
+        );
+        assert!(sidecar_bootstrap_exchange::enforce_observation_cap(16384).is_ok());
+        assert_eq!(
+            sidecar_bootstrap_exchange::enforce_observation_cap(16385)
+                .expect_err("observation plus-one")
+                .code,
+            Code::ObservationLimitExceeded,
+        );
+        assert!(sidecar_bootstrap_exchange::enforce_generated_challenge_cap(24576).is_ok());
+        assert_eq!(
+            sidecar_bootstrap_exchange::enforce_generated_challenge_cap(24577)
+                .expect_err("generated plus-one")
+                .code,
+            Code::GeneratedChallengeLimitExceeded,
+        );
+        assert_eq!(
+            sidecar_bootstrap_exchange::enforce_challenge_payload_cap(32769, Protocol::V2)
+                .expect_err("v2 plus-one")
+                .code,
+            Code::OutboundChallengeLimitExceeded,
+        );
+        let marker = active_campaign_marker_test_local(&active_campaign_marker_test_bytes(
+            "bootstrap-exchange-v1",
+        ));
+        let mut entropy = bootstrap_exchange_entropy(vec![Ok(vec![1; 32]), Ok(vec![2; 32])]);
+        let mut clock = bootstrap_exchange_clock(vec![Ok(1)]);
+        let challenge =
+            bootstrap_exchange_emit(&marker, &mut entropy, &mut clock).expect("emit v2 challenge");
+        assert_eq!(
+            sidecar_bootstrap_exchange::verify_challenge_frame_for_protocol(
+                challenge.payload_bytes(),
+                Protocol::V1,
+            )
+            .expect_err("v1 must not consume v2")
+            .code,
+            Code::V1ProtocolRejected,
+        );
+    }
+
+    #[test]
+    fn bootstrap_exchange_rejects_digest_only_and_digest_disagreeing_observations() {
+        use sidecar_bootstrap_exchange::{
+            SidecarBootstrapExchangeRejectionCode as Code, SidecarBootstrapProtocol as Protocol,
+        };
+        let marker = active_campaign_marker_test_local(&active_campaign_marker_test_bytes(
+            "bootstrap-exchange-observation",
+        ));
+        let mut entropy = bootstrap_exchange_entropy(vec![Ok(vec![1; 32]), Ok(vec![2; 32])]);
+        let mut clock = bootstrap_exchange_clock(vec![Ok(1)]);
+        let challenge =
+            bootstrap_exchange_emit(&marker, &mut entropy, &mut clock).expect("emit v2 challenge");
+        let mut value: Value =
+            serde_json::from_slice(challenge.payload_bytes()).expect("challenge");
+        value["sidecarLocalObservationSha256"] = Value::String("f1".repeat(32));
+        assert_eq!(
+            sidecar_bootstrap_exchange::verify_challenge_frame_for_protocol(
+                &canonical(&value),
+                Protocol::V2,
+            )
+            .expect_err("outer digest drift")
+            .code,
+            Code::ResponseObservationMismatch,
+        );
+        value
+            .as_object_mut()
+            .expect("challenge object")
+            .remove("sidecarLocalObservation");
+        assert_eq!(
+            sidecar_bootstrap_exchange::verify_challenge_frame_for_protocol(
+                &canonical(&value),
+                Protocol::V2,
+            )
+            .expect_err("digest-only observation")
+            .code,
+            Code::InvalidChallengeFrame,
+        );
+    }
+
+    #[test]
+    fn bootstrap_exchange_response_cap_constants_keep_their_derived_boundaries() {
+        use crate::aimock_v3::{
+            MAX_BOOTSTRAP_ACCEPTANCE_RESPONSE_BYTES, MAX_BOOTSTRAP_REFUSAL_RESPONSE_BYTES,
+        };
+        use sidecar_bootstrap_exchange::SidecarBootstrapExchangeRejectionCode as Code;
+
+        assert_eq!(MAX_BOOTSTRAP_ACCEPTANCE_RESPONSE_BYTES, 128 * 1024);
+        assert_eq!(MAX_BOOTSTRAP_REFUSAL_RESPONSE_BYTES, 512 * 1024);
+        const {
+            assert!(
+                MAX_BOOTSTRAP_ACCEPTANCE_RESPONSE_BYTES
+                    > 2 * sidecar_bootstrap_exchange::MAX_SIDECAR_OBSERVATION_BYTES
+            );
+            assert!(MAX_BOOTSTRAP_REFUSAL_RESPONSE_BYTES > MAX_BOOTSTRAP_ACCEPTANCE_RESPONSE_BYTES);
+        }
+
+        let accepted = json!({ "schemaVersion": "chaos.bootstrap-challenge-acceptance-recipe/v2" });
+        let accepted_boundary = vec![0; MAX_BOOTSTRAP_ACCEPTANCE_RESPONSE_BYTES];
+        assert!(
+            sidecar_bootstrap_exchange::enforce_response_cap(&accepted_boundary, &accepted).is_ok()
+        );
+        let accepted_plus_one = vec![0; MAX_BOOTSTRAP_ACCEPTANCE_RESPONSE_BYTES + 1];
+        assert_eq!(
+            sidecar_bootstrap_exchange::enforce_response_cap(&accepted_plus_one, &accepted)
+                .expect_err("acceptance plus-one")
+                .code,
+            Code::AcceptanceResponseLimitExceeded,
+        );
+
+        let refused = json!({ "schemaVersion": "chaos.bootstrap-challenge-refusal-recipe/v2" });
+        let refusal_boundary = vec![0; MAX_BOOTSTRAP_REFUSAL_RESPONSE_BYTES];
+        assert!(
+            sidecar_bootstrap_exchange::enforce_response_cap(&refusal_boundary, &refused).is_ok()
+        );
+        let refusal_plus_one = vec![0; MAX_BOOTSTRAP_REFUSAL_RESPONSE_BYTES + 1];
+        assert_eq!(
+            sidecar_bootstrap_exchange::enforce_response_cap(&refusal_plus_one, &refused)
+                .expect_err("refusal plus-one")
+                .code,
+            Code::RefusalResponseLimitExceeded,
+        );
+    }
+
+    #[test]
+    fn sidecar_bootstrap_exchange_rejection_code_emitter_audit_is_complete() {
+        use sidecar_bootstrap_exchange::SidecarBootstrapExchangeRejectionCode as Code;
+        const ALL_CODES: [Code; 24] = [
+            Code::EntropyShort,
+            Code::EntropyInterrupted,
+            Code::EntropyFailed,
+            Code::EntropyAllZero,
+            Code::ClockUnavailable,
+            Code::ObservationUnavailable,
+            Code::ObservationLimitExceeded,
+            Code::ObservationSchemaViolation,
+            Code::GeneratedChallengeLimitExceeded,
+            Code::OutboundChallengeLimitExceeded,
+            Code::V1ProtocolRejected,
+            Code::InvalidChallengeFrame,
+            Code::ChallengeExpired,
+            Code::AcceptanceResponseLimitExceeded,
+            Code::RefusalResponseLimitExceeded,
+            Code::ResponseChallengeMismatch,
+            Code::ResponseObservationMismatch,
+            Code::ResponseTimeMismatch,
+            Code::RunnerLedgerRejected,
+            Code::AdmissionStreamRejected,
+            Code::CarrierShapeRejected,
+            Code::CarrierResolutionRejected,
+            Code::CarrierNotLatest,
+            Code::AcceptanceArtifactsRejected,
+        ];
+        let production_source = include_str!("aimock_v3_authority/sidecar_bootstrap_exchange.rs");
+        let declaration = production_source
+            .split_once("pub(super) enum SidecarBootstrapExchangeRejectionCode {")
+            .and_then(|(_, remainder)| remainder.split_once("}\n\n#[derive(Debug)]"))
+            .expect("exchange rejection declaration boundary")
+            .0;
+        let declared = declaration
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches(','))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(declared.len(), ALL_CODES.len());
+        for code in ALL_CODES {
+            let name = format!("{code:?}");
+            assert!(declared.contains(name.as_str()), "audit omits {code:?}");
+            assert!(
+                production_source
+                    .contains(&format!("SidecarBootstrapExchangeRejectionCode::{code:?}")),
+                "declared exchange rejection {code:?} has no production emitter",
+            );
+        }
+    }
+
+    #[test]
+    fn bootstrap_exchange_rejects_expired_response() {
+        let fixture = acceptance_artifacts_test_acceptance_fixture("bootstrap-exchange-expired");
+        let challenge_value =
+            acceptance_test_observation(&fixture.recipe, "sidecarLocalObservation");
+        let challenge_bytes = canonical(&challenge_value);
+        let challenge =
+            sidecar_bootstrap_exchange::VerifiedSidecarBootstrapChallenge::from_test_parts(
+                sidecar_bootstrap_exchange::SidecarBootstrapChallengeTestParts {
+                    connection_attempt_id: fixture.recipe["connectionAttemptId"]
+                        .as_str()
+                        .expect("connection attempt")
+                        .to_owned(),
+                    active_marker_digest: fixture.marker.active_marker_digest.clone(),
+                    observation_bytes: challenge_bytes,
+                    observation_digest: fixture.recipe["sidecarLocalObservationSha256"]
+                        .as_str()
+                        .expect("observation digest")
+                        .to_owned(),
+                    challenge_base64: fixture.recipe["challengeBase64"]
+                        .as_str()
+                        .expect("challenge base64")
+                        .to_owned(),
+                    challenge_sha256: fixture.recipe["challengeSha256"]
+                        .as_str()
+                        .expect("challenge digest")
+                        .to_owned(),
+                    issued_at_boottime: 10,
+                    expires_at_boottime: 20,
+                },
+            );
+        let mut clock = bootstrap_exchange_clock(vec![Ok(20)]);
+        let result = challenge.verify_response_and_project(
+            &canonical(&fixture.recipe),
+            &fixture.replay,
+            &fixture.marker,
+            &mut clock,
+        );
+        assert_eq!(
+            result
+                .err()
+                .expect("challenge expires at the exclusive boundary")
+                .code,
+            sidecar_bootstrap_exchange::SidecarBootstrapExchangeRejectionCode::ChallengeExpired,
+        );
+    }
+
+    #[test]
+    fn bootstrap_exchange_rejects_response_with_other_sidecar_observation() {
+        let mut fixture =
+            acceptance_artifacts_test_acceptance_fixture("bootstrap-exchange-observation-return");
+        let emitted_observation =
+            acceptance_test_observation(&fixture.recipe, "sidecarLocalObservation");
+        let emitted_bytes = canonical(&emitted_observation);
+        let emitted_digest = fixture.recipe["sidecarLocalObservationSha256"]
+            .as_str()
+            .expect("emitted digest")
+            .to_owned();
+        let mut returned_observation = emitted_observation;
+        returned_observation["observedAtBoottime"] = Value::String("11".to_owned());
+        acceptance_test_refresh_observation_digest(
+            &mut returned_observation,
+            "sidecarLocalObservationSha256",
+            "cortexkit-chaos-aimock-sidecar-local-observation-digest/v2",
+        );
+        acceptance_test_reinstall_sidecar(&mut fixture, &returned_observation);
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        let challenge =
+            sidecar_bootstrap_exchange::VerifiedSidecarBootstrapChallenge::from_test_parts(
+                sidecar_bootstrap_exchange::SidecarBootstrapChallengeTestParts {
+                    connection_attempt_id: fixture.recipe["connectionAttemptId"]
+                        .as_str()
+                        .expect("connection attempt")
+                        .to_owned(),
+                    active_marker_digest: fixture.marker.active_marker_digest.clone(),
+                    observation_bytes: emitted_bytes,
+                    observation_digest: emitted_digest,
+                    challenge_base64: fixture.recipe["challengeBase64"]
+                        .as_str()
+                        .expect("challenge base64")
+                        .to_owned(),
+                    challenge_sha256: fixture.recipe["challengeSha256"]
+                        .as_str()
+                        .expect("challenge digest")
+                        .to_owned(),
+                    issued_at_boottime: 10,
+                    expires_at_boottime: 20,
+                },
+            );
+        let mut clock = bootstrap_exchange_clock(vec![Ok(12)]);
+        let result = challenge.verify_response_and_project(
+            &canonical(&fixture.recipe),
+            &fixture.replay,
+            &fixture.marker,
+            &mut clock,
+        );
+        assert_eq!(
+            result.err().expect("runner cannot replace sidecar observation").code,
+            sidecar_bootstrap_exchange::SidecarBootstrapExchangeRejectionCode::ResponseObservationMismatch,
+        );
+    }
+
+    #[test]
+    fn bootstrap_exchange_verifies_full_accepted_carrier_and_projects_its_exact_bytes() {
+        let base = acceptance_artifacts_test_acceptance_fixture("bootstrap-exchange-carrier-base");
+        let mut recipe = base.recipe.clone();
+        let ledger = acceptance_test_ledger_with_first_recipe(
+            &mut recipe,
+            &base.runner_signing_key,
+            &base.host_signing_key,
+        );
+        let replay = verify_runner_ledger(
+            &ledger.path,
+            ledger.ledger_id,
+            &ledger.records,
+            &ledger.observed_head,
+        )
+        .expect("complete post-append replay");
+        let carrier_ref = acceptance_test_first_carrier(&ledger.records[0]);
+        let observation = acceptance_test_observation(&recipe, "sidecarLocalObservation");
+        let challenge =
+            sidecar_bootstrap_exchange::VerifiedSidecarBootstrapChallenge::from_test_parts(
+                sidecar_bootstrap_exchange::SidecarBootstrapChallengeTestParts {
+                    connection_attempt_id: recipe["connectionAttemptId"]
+                        .as_str()
+                        .expect("connection attempt")
+                        .to_owned(),
+                    active_marker_digest: base.marker.active_marker_digest.clone(),
+                    observation_bytes: canonical(&observation),
+                    observation_digest: recipe["sidecarLocalObservationSha256"]
+                        .as_str()
+                        .expect("observation digest")
+                        .to_owned(),
+                    challenge_base64: recipe["challengeBase64"]
+                        .as_str()
+                        .expect("challenge base64")
+                        .to_owned(),
+                    challenge_sha256: recipe["challengeSha256"]
+                        .as_str()
+                        .expect("challenge digest")
+                        .to_owned(),
+                    issued_at_boottime: 10,
+                    expires_at_boottime: 20,
+                },
+            );
+        let mut clock = bootstrap_exchange_clock(vec![Ok(12)]);
+        let projection = sidecar_bootstrap_exchange::verify_response_carrier(
+            challenge,
+            &carrier_ref,
+            &replay,
+            &base.marker,
+            &mut clock,
+        )
+        .expect("full accepted carrier verifies")
+        .expect("acceptance projects an epoch");
+        assert_eq!(projection.carrier_bytes, canonical(&ledger.records[0]));
+    }
+
+    #[test]
+    fn bootstrap_exchange_verifies_terminal_refusal_without_projecting_an_epoch() {
+        let (mut fixture, _) = acceptance_artifacts_test_refusal_fixture();
+        let refusal_record = acceptance_test_append_recipe(&mut fixture._ledger, &fixture.recipe);
+        let replay = verify_runner_ledger(
+            &fixture._ledger.path,
+            fixture._ledger.ledger_id,
+            &fixture._ledger.records,
+            &fixture._ledger.observed_head,
+        )
+        .expect("complete refusal replay");
+        let carrier_ref = acceptance_test_first_carrier(&refusal_record);
+        let observation = acceptance_test_observation(&fixture.recipe, "sidecarLocalObservation");
+        let challenge =
+            sidecar_bootstrap_exchange::VerifiedSidecarBootstrapChallenge::from_test_parts(
+                sidecar_bootstrap_exchange::SidecarBootstrapChallengeTestParts {
+                    connection_attempt_id: fixture.recipe["connectionAttemptId"]
+                        .as_str()
+                        .expect("connection attempt")
+                        .to_owned(),
+                    active_marker_digest: fixture.marker.active_marker_digest.clone(),
+                    observation_bytes: canonical(&observation),
+                    observation_digest: fixture.recipe["sidecarLocalObservationSha256"]
+                        .as_str()
+                        .expect("observation digest")
+                        .to_owned(),
+                    challenge_base64: fixture.recipe["challengeBase64"]
+                        .as_str()
+                        .expect("challenge base64")
+                        .to_owned(),
+                    challenge_sha256: fixture.recipe["challengeSha256"]
+                        .as_str()
+                        .expect("challenge digest")
+                        .to_owned(),
+                    issued_at_boottime: 10,
+                    expires_at_boottime: 5_000_000_010,
+                },
+            );
+        let mut clock = bootstrap_exchange_clock(vec![Ok(31)]);
+        let projection = sidecar_bootstrap_exchange::verify_response_carrier(
+            challenge,
+            &carrier_ref,
+            &replay,
+            &fixture.marker,
+            &mut clock,
+        )
+        .expect("full refusal carrier verifies");
+        assert!(projection.is_none(), "a refusal cannot start an epoch");
+    }
+
     struct AcceptanceArtifactsTestFixture {
         recipe: Value,
         runner_signing_key: SigningKey,
@@ -46307,6 +46977,82 @@ mod authority {
         }
     }
 
+    fn acceptance_test_append_recipe(
+        ledger: &mut RunnerLedgerTestFixture,
+        recipe: &Value,
+    ) -> Value {
+        let recipe_bytes = canonical(recipe);
+        let mut framed_bytes = recipe_bytes.clone();
+        framed_bytes.push(b'\n');
+        let previous_head = ledger.observed_head.clone();
+        let previous_sequence = previous_head["sequence"]
+            .as_u64()
+            .expect("previous sequence");
+        let sequence = previous_sequence + 1;
+        let start_offset = previous_head["endOffset"].as_u64().expect("start offset");
+        let framed_length = u64::try_from(framed_bytes.len()).expect("framed length");
+        let end_offset = start_offset + framed_length;
+        let identity = ledger.records[0]["receipt"]["fileIdentity"].clone();
+        let mut receipt = json!({
+            "schemaVersion": "chaos.runner-ledger-receipt/v2",
+            "ledgerId": RunnerLedgerId::Session.as_str(),
+            "fileIdentity": identity,
+            "fileObservationBefore": {
+                "stableIdentity": identity,
+                "size": start_offset.to_string(),
+            },
+            "fileObservationAfter": {
+                "stableIdentity": identity,
+                "size": end_offset.to_string(),
+            },
+            "sequence": sequence,
+            "startOffset": start_offset,
+            "endOffset": end_offset,
+            "framedLength": framed_length,
+            "previousHeadSha256": previous_head["headSha256"],
+            "payloadSha256": digest(&recipe_bytes),
+            "frameSha256": digest(&framed_bytes),
+            "headSha256": ZERO_SHA256,
+        });
+        let mut receipt_preimage = receipt.as_object().expect("response receipt").clone();
+        receipt_preimage.remove("headSha256");
+        receipt["headSha256"] = Value::String(
+            domain_digest(
+                RUNNER_LEDGER_HEAD_DIGEST_DOMAIN,
+                &Value::Object(receipt_preimage),
+            )
+            .expect("response receipt head"),
+        );
+        let resulting_head = json!({
+            "ledgerId": RunnerLedgerId::Session.as_str(),
+            "fileIdentitySha256": previous_head["fileIdentitySha256"],
+            "sequence": sequence,
+            "endOffset": end_offset,
+            "headSha256": receipt["headSha256"],
+        });
+        let refused = recipe["schemaVersion"] == "chaos.bootstrap-challenge-refusal-recipe/v2";
+        let kind = if refused {
+            RunnerRecordKind::ChallengeRefused
+        } else {
+            RunnerRecordKind::ChallengeAccepted
+        };
+        let mut record = json!({
+            "schemaVersion": "chaos.runner-durable-record/v2",
+            "recordKind": if refused { "ChallengeRefused" } else { "ChallengeAccepted" },
+            "signedRecipe": runner_ledger_test_wrapper(kind.recipe_schema(), &recipe_bytes),
+            "receipt": receipt,
+            "resultingHead": resulting_head,
+            "recordSha256": ZERO_SHA256,
+        });
+        refresh_runner_ledger_test_record_digest(&mut record);
+        let mut physical_bytes = std::fs::read(&ledger.path).expect("read prior ledger");
+        physical_bytes.extend_from_slice(&framed_bytes);
+        std::fs::write(&ledger.path, physical_bytes).expect("append response ledger frame");
+        ledger.observed_head = resulting_head;
+        ledger.records.push(record.clone());
+        record
+    }
+
     fn acceptance_artifacts_test_refusal_fixture() -> (AcceptanceArtifactsTestFixture, Value) {
         let first = acceptance_artifacts_test_acceptance_fixture("acceptance-first-genesis");
         let first_recipe = first.recipe.clone();
@@ -46470,6 +47216,39 @@ mod authority {
         assert_eq!(
             acceptance_artifacts_test_verdict(&fixture),
             AcceptanceArtifactsTestVerdict::Accepted
+        );
+        let verified = verified_acceptance_artifacts::verify_acceptance_artifacts(
+            &canonical(&fixture.recipe),
+            &fixture.replay,
+            &fixture.marker,
+        )
+        .expect("duplicate refusal verifies as first-class evidence");
+        assert!(
+            verified_acceptance_artifacts::project_accepted_carrier_epoch(verified).is_none(),
+            "a verified refusal cannot start an epoch",
+        );
+    }
+
+    #[test]
+    fn acceptance_artifacts_recomputes_uniqueness_from_runner_authority_and_exact_challenge() {
+        let mut fixture =
+            acceptance_artifacts_test_acceptance_fixture("acceptance-non-recomputing-digest");
+        let carried_uniqueness = fixture.recipe["challengeUniquenessKey"].clone();
+        fixture.recipe["runnerAuthority"]["subject"]["machineIdSha256"] =
+            Value::String("a7".repeat(32));
+        assert_eq!(
+            fixture.recipe["challengeUniquenessKey"], carried_uniqueness,
+            "the forged response keeps an internally consistent carried digest"
+        );
+        acceptance_test_refresh_epoch(&mut fixture.recipe);
+        acceptance_test_refresh_recipe(
+            &mut fixture.recipe,
+            &fixture.runner_signing_key,
+            &fixture.host_signing_key,
+        );
+        assert_acceptance_artifacts_rejection(
+            &fixture,
+            verified_acceptance_artifacts::AcceptanceArtifactsRejectionCode::ChallengeUniquenessKeyMismatch,
         );
     }
 
@@ -46864,9 +47643,31 @@ mod authority {
     }
 
     #[test]
-    fn acceptance_artifacts_falsification_rejects_observed_replay_head() {
+    fn acceptance_artifacts_falsification_rejects_post_append_head_as_observed_prior() {
         let mut fixture = acceptance_artifacts_test_acceptance_fixture("acceptance-replay-head");
-        fixture.recipe["observedPriorSessionHead"]["headSha256"] = Value::String("9a".repeat(32));
+        let appended = runner_ledger_test_fixture(
+            "acceptance-post-append-head",
+            RunnerLedgerId::Session,
+            &[runner_ledger_test_record(
+                "ChallengeAccepted",
+                RunnerRecordKind::ChallengeAccepted,
+                1,
+                0x92,
+                0x93,
+            )],
+            false,
+        );
+        assert_eq!(
+            appended.observed_head["sequence"],
+            json!(1),
+            "the substituted head is a verified post-append shape",
+        );
+        assert_eq!(
+            fixture.replay.current_head["sequence"],
+            json!(0),
+            "acceptance must bind the complete replay cut before response append",
+        );
+        fixture.recipe["observedPriorSessionHead"] = appended.observed_head.clone();
         acceptance_test_refresh_epoch(&mut fixture.recipe);
         acceptance_test_refresh_recipe(
             &mut fixture.recipe,
@@ -47347,38 +48148,56 @@ mod authority {
     }
 
     #[test]
-    fn acceptance_artifacts_zero_caller_tripwire_enforces_sole_production_constructor() {
+    fn acceptance_artifacts_exchange_caller_tripwire_keeps_sole_constructor() {
         let production_source = include_str!("aimock_v3_authority.rs")
             .split_once("#[cfg(test)]\nmod tests {")
             .expect("test module follows production acceptance verifier")
             .0;
+        let exchange_source = include_str!("aimock_v3_authority/sidecar_bootstrap_exchange.rs");
         assert_eq!(
             production_source
                 .matches("verify_acceptance_artifacts(")
                 .count(),
             1,
-            "VerifiedAcceptanceArtifacts must have zero production callers outside its verifier module"
+            "the acceptance verifier keeps one function definition",
         );
+        assert_eq!(
+            exchange_source
+                .matches("::verify_acceptance_artifacts(")
+                .count(),
+            1,
+            "the sidecar exchange is the sole production caller",
+        );
+        for verifier_call in [
+            "verify_runner_ledger(",
+            "verify_admission_authority_stream(",
+            "::verify_acceptance_artifacts(",
+        ] {
+            assert!(
+                exchange_source.contains(verifier_call),
+                "the sidecar exchange omits production verifier call {verifier_call}",
+            );
+        }
         assert_eq!(
             production_source
                 .matches("struct VerifiedAcceptanceArtifacts {")
                 .count(),
             1,
-            "VerifiedAcceptanceArtifacts declaration must remain unique"
+            "VerifiedAcceptanceArtifacts declaration must remain unique",
         );
         assert_eq!(
             production_source
                 .matches("Ok(VerifiedAcceptanceArtifacts {")
                 .count(),
             1,
-            "VerifiedAcceptanceArtifacts must have exactly one production constructor inside its verifier module"
+            "VerifiedAcceptanceArtifacts must have exactly one production constructor inside its verifier module",
         );
         assert_eq!(
             production_source
                 .matches("VerifiedAcceptanceArtifacts {")
                 .count(),
             2,
-            "VerifiedAcceptanceArtifacts must not gain a struct-literal constructor outside its verifier"
+            "VerifiedAcceptanceArtifacts must not gain a struct-literal constructor outside its verifier",
         );
     }
 

@@ -18,6 +18,7 @@ interface Mutation {
   readonly pattern: string;
   readonly replacement: string;
   readonly expectedSoleFailure?: string;
+  readonly expectedFailures?: readonly string[];
 }
 
 const verdictBody = `        match verify_runner_ledger(
@@ -71,16 +72,24 @@ const mutations: readonly Mutation[] = [
   {
     label: "delete duplicate-sequence guard",
     direction: "rejection-check deletion",
-    pattern: "        if sequence == previous_sequence {",
-    replacement: "        if false {",
+    pattern: `        if sequence == previous_sequence {
+            return Err(runner_ledger_rejection(
+                RunnerLedgerRejectionCode::SequenceDuplicate,`,
+    replacement: `        if false {
+            return Err(runner_ledger_rejection(
+                RunnerLedgerRejectionCode::SequenceDuplicate,`,
     expectedSoleFailure:
       "runner_session_ledger_falsification_rejects_sequence_duplicate",
   },
   {
     label: "delete sequence-regression guard",
     direction: "rejection-check deletion",
-    pattern: "        if sequence < previous_sequence {",
-    replacement: "        if false {",
+    pattern: `        if sequence < previous_sequence {
+            return Err(runner_ledger_rejection(
+                RunnerLedgerRejectionCode::SequenceRegression,`,
+    replacement: `        if false {
+            return Err(runner_ledger_rejection(
+                RunnerLedgerRejectionCode::SequenceRegression,`,
     expectedSoleFailure:
       "runner_session_ledger_falsification_rejects_sequence_regression",
   },
@@ -105,8 +114,10 @@ const mutations: readonly Mutation[] = [
                 != Some(&actual_file_identity)
         {`,
     replacement: "        if false {",
-    expectedSoleFailure:
+    expectedFailures: [
       "runner_session_ledger_falsification_rejects_opened_file_identity_mismatch",
+      "runner_session_ledger_rejects_runner_records_that_disagree_with_the_opened_file",
+    ],
   },
   {
     label: "delete closed record-kind guard",
@@ -214,9 +225,9 @@ if (!baseline.success || baseline.failed.length !== 0) {
   throw new Error(`runner-session-ledger baseline is not green\n${baseline.output}`);
 }
 const baselineTests = baseline.passed;
-if (baselineTests.length !== 13) {
+if (baselineTests.length !== 14) {
   throw new Error(
-    `runner-session-ledger baseline discovered ${baselineTests.length} tests, expected 13`,
+    `runner-session-ledger baseline discovered ${baselineTests.length} tests, expected 14`,
   );
 }
 
@@ -261,7 +272,18 @@ try {
       );
     }
     const survivors = baselineTests.filter((name) => result.passed.includes(name));
-    if (mutation.expectedSoleFailure !== undefined) {
+    if (mutation.expectedFailures !== undefined) {
+      const expected = [...mutation.expectedFailures].sort();
+      const observed = [...result.failed].sort();
+      if (
+        expected.length !== observed.length ||
+        expected.some((name, failureIndex) => name !== observed[failureIndex])
+      ) {
+        throw new Error(
+          `${mutation.label}: expected red tests ${expected.join(", ")}; observed ${observed.join(", ")}\n${result.output}`,
+        );
+      }
+    } else if (mutation.expectedSoleFailure !== undefined) {
       if (
         result.failed.length !== 1 ||
         result.failed[0] !== mutation.expectedSoleFailure

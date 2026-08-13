@@ -262,7 +262,32 @@ const mutations: readonly Mutation[] = [
       '        if recipe.get("observedPriorSessionHead") != Some(&replay.current_head) {',
     replacement: "        if false {",
     expectedFailures: [
-      "acceptance_artifacts_falsification_rejects_observed_replay_head",
+      "acceptance_artifacts_falsification_rejects_post_append_head_as_observed_prior",
+    ],
+  },
+  {
+    label: "trust caller-carried uniqueness digest",
+    direction: "rejection-check deletion",
+    pattern: `        let stable_binding = runner_stable_binding(&recipe)?;
+        let uniqueness_key =
+            expected_uniqueness_key(local_marker_digest, &stable_binding, &challenge_sha256)?;
+        if recipe.get("challengeUniquenessKey").and_then(Value::as_str)
+            != Some(uniqueness_key.as_str())
+        {
+            return Err(rejection(
+                AcceptanceArtifactsRejectionCode::ChallengeUniquenessKeyMismatch,
+                "challengeUniquenessKey is not recomputed from marker, stable Runner binding, and challenge",
+            ));
+        }`,
+    replacement: `        let uniqueness_key = recipe
+            .get("challengeUniquenessKey")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();`,
+    expectedFailures: [
+      "acceptance_artifacts_falsification_rejects_challenge_uniqueness_key",
+      "acceptance_artifacts_recomputes_uniqueness_from_runner_authority_and_exact_challenge",
+      "acceptance_artifacts_falsification_rejects_stable_subject_change_without_new_key",
     ],
   },
   {
@@ -275,6 +300,7 @@ const mutations: readonly Mutation[] = [
     expectedFailures: [
       "acceptance_artifacts_falsification_rejects_challenge_uniqueness_key",
       "acceptance_artifacts_falsification_rejects_stable_subject_change_without_new_key",
+      "acceptance_artifacts_recomputes_uniqueness_from_runner_authority_and_exact_challenge",
     ],
   },
   {
@@ -323,7 +349,7 @@ const mutations: readonly Mutation[] = [
     label: "delete exact first-accepted carrier citation guard",
     direction: "rejection-check deletion",
     pattern:
-      '                if recipe.get("priorAccepted") != Some(&expected_prior_accepted(first)?) {',
+      '                if recipe.get("priorAccepted") != Some(&expected_prior_accepted(first)) {',
     replacement: "                if false {",
     expectedFailures: [
       "acceptance_artifacts_falsification_rejects_wrong_first_carrier_citation",
@@ -459,9 +485,9 @@ if (!baseline.success || baseline.failed.length !== 0) {
   throw new Error(`acceptance-artifacts baseline is not green\n${baseline.output}`);
 }
 const baselineTests = baseline.passed;
-if (baselineTests.length !== 40) {
+if (baselineTests.length !== 41) {
   throw new Error(
-    `acceptance-artifacts baseline discovered ${baselineTests.length} tests, expected 40`,
+    `acceptance-artifacts baseline discovered ${baselineTests.length} tests, expected 41`,
   );
 }
 
