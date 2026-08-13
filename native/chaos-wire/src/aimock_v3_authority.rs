@@ -338,6 +338,10 @@ const RUNTIME_PROCESS_OBSERVATION_SCHEMA: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../src/chaos/schema/aimock-bootstrap-v2/runtime-process-observation.v2.schema.json"
 ));
+const HOST_BOOTSTRAP_BRANCH_WITNESS_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/host-bootstrap-branch-witness.v2.schema.json"
+));
 
 fn failure(message: impl Into<String>) -> WireError {
     WireError(message.into())
@@ -4529,20 +4533,22 @@ mod verified_runner_carrier_ref {
         })
     }
 
-    #[cfg(test)]
     impl RunnerCarrierRefV2 {
         pub(super) fn carrier_bytes(&self) -> &[u8] {
             &self.carrier.bytes
         }
 
+        #[cfg(test)]
         pub(super) fn carrier_sha256(&self) -> &Sha256 {
             &self.carrier_sha256
         }
 
+        #[cfg(test)]
         pub(super) fn receipt(&self) -> &RunnerLedgerReceiptV2 {
             &self.receipt
         }
 
+        #[cfg(test)]
         pub(super) fn head(&self) -> &RunnerLedgerHeadV2 {
             &self.head
         }
@@ -4550,7 +4556,8 @@ mod verified_runner_carrier_ref {
 }
 
 #[cfg(test)]
-use verified_runner_carrier_ref::{RunnerCarrierRefV2, resolve_runner_carrier};
+use verified_runner_carrier_ref::RunnerCarrierRefV2;
+use verified_runner_carrier_ref::resolve_runner_carrier;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum AdmissionAuthorityReplayRejectionCode {
@@ -7357,6 +7364,13 @@ const RUNNER_RUNTIME_OBSERVATION_SIGNATURE_DOMAIN: &str =
 const SIDECAR_RUNTIME_OBSERVATION_SIGNATURE_DOMAIN: &str =
     "cortexkit-chaos-authority-sidecar-runtime-observation/v2";
 const MAX_RUNTIME_PROCESS_OBSERVATION_BYTES: usize = 64 * 1024;
+const HOST_BOOTSTRAP_BRANCH_WITNESS_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-bootstrap-branch-witness-digest/v2";
+const HOST_BOOTSTRAP_BRANCH_WITNESS_RUNNER_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-bootstrap-branch-witness-runner/v2";
+const HOST_BOOTSTRAP_BRANCH_WITNESS_HOST_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-bootstrap-branch-witness-host-witness/v2";
+const MAX_HOST_BOOTSTRAP_BRANCH_WITNESS_BYTES: usize = 192 * 1024;
 const PRE_LOCK_SESSION_HELLO_DIGEST_DOMAIN: &str =
     "cortexkit-chaos-aimock-pre-lock-session-hello-digest/v2";
 const PRE_LOCK_SESSION_HELLO_RUNNER_SIGNATURE_DOMAIN: &str =
@@ -14412,6 +14426,1031 @@ fn bootstrap_runtime_observation_verdict(
     match verify_bootstrap_runtime_observation_vectors(selected, status) {
         Ok(_) => BootstrapRuntimeObservationVerdict::Accepted,
         Err(error) => BootstrapRuntimeObservationVerdict::Rejected(error.code),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BootstrapBranchKind {
+    Genesis,
+    Supersession,
+}
+
+impl BootstrapBranchKind {
+    fn from_value(value: &Value) -> Option<Self> {
+        match value.get("branchKind").and_then(Value::as_str) {
+            Some("Genesis") => Some(Self::Genesis),
+            Some("Supersession") => Some(Self::Supersession),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum BootstrapBranchWitnessRejectionCode {
+    CardinalityBelowMinimum,
+    CardinalityAboveMaximum,
+    VectorLengthMismatch,
+    FrameKindMismatch,
+    SchemaRouteMismatch,
+    EncodingMismatch,
+    CapExceeded,
+    NonCanonicalPayload,
+    ElementDigestMismatch,
+    BranchKindInvalid,
+    MissingRequiredField,
+    UnknownProperty,
+    SchemaViolation,
+    BranchDigestMismatch,
+    RunnerKeyNotEnrolledOrWrongRole,
+    HostWitnessKeyNotEnrolledOrWrongRole,
+    RunnerSignatureInvalid,
+    HostWitnessSignatureInvalid,
+    EnrollmentStatusResolutionInvalid,
+    AdmissionRecordResolutionInvalid,
+    AdmissionRecordSignatureInvalid,
+    BranchAuthorityMismatch,
+}
+
+#[derive(Debug)]
+struct BootstrapBranchWitnessRejection {
+    code: BootstrapBranchWitnessRejectionCode,
+    detail: String,
+}
+
+fn branch_witness_rejection(
+    code: BootstrapBranchWitnessRejectionCode,
+    detail: impl Into<String>,
+) -> BootstrapBranchWitnessRejection {
+    BootstrapBranchWitnessRejection {
+        code,
+        detail: detail.into(),
+    }
+}
+
+struct UnverifiedBootstrapBranchWitnesses<'a> {
+    frames: Vec<&'a AccumulatedBootstrapFrame>,
+    payload_digests: Vec<String>,
+}
+
+struct VerifiedBootstrapBranchWitness {
+    branch: CanonicalBytesV2<HostBootstrapBranchWitnessV2, CanonicalJsonV2>,
+    branch_sha256: Sha256,
+}
+
+struct ResolvedBranchStatusAuthority {
+    subject_role: String,
+    subject: Value,
+    subject_key: Value,
+    enrollment_id: Value,
+    campaign: Value,
+    enrollment_pointer: Value,
+    enrollment: Value,
+    status: Value,
+}
+
+struct ResolvedBranchAdmission {
+    record: Value,
+    action: Value,
+}
+
+fn branch_value_without_fields(
+    value: &Value,
+    fields: &[&str],
+    code: BootstrapBranchWitnessRejectionCode,
+    label: &str,
+) -> Result<Value, BootstrapBranchWitnessRejection> {
+    let mut object = value
+        .as_object()
+        .cloned()
+        .ok_or_else(|| branch_witness_rejection(code, format!("{label} is not a JSON object")))?;
+    for field in fields {
+        object.remove(*field);
+    }
+    Ok(Value::Object(object))
+}
+
+fn branch_signature_preimage(
+    branch: &Value,
+    domain: &str,
+    code: BootstrapBranchWitnessRejectionCode,
+) -> Result<Vec<u8>, BootstrapBranchWitnessRejection> {
+    // Both role signatures cover the selected arm and terminal digest. Excluding both signatures
+    // avoids a circular preimage while keeping either signature independently replaceable.
+    let signed = branch_value_without_fields(
+        branch,
+        &["runnerSignature", "hostWitnessSignature"],
+        code,
+        "branch signature preimage",
+    )?;
+    let bytes = canonical(&signed);
+    let length = u32::try_from(bytes.len())
+        .map_err(|_| branch_witness_rejection(code, "branch signature preimage exceeds u32"))?;
+    let mut preimage = domain.as_bytes().to_vec();
+    preimage.push(0);
+    preimage.extend_from_slice(&length.to_be_bytes());
+    preimage.extend_from_slice(&bytes);
+    Ok(preimage)
+}
+
+fn branch_signer_key<'a>(
+    signature: &Value,
+    status: &'a VerifiedBootstrapStatusCarrierVectors,
+    role: &str,
+    code: BootstrapBranchWitnessRejectionCode,
+) -> Result<&'a TrustedBootstrapKey, BootstrapBranchWitnessRejection> {
+    let matches = status
+        .status_carriers
+        .as_slice()
+        .iter()
+        .filter_map(|carrier| carrier.verified_projection.active_trusted_key.as_ref())
+        .filter(|key| {
+            key.role == role
+                && signature.get("role").and_then(Value::as_str) == Some(role)
+                && authority_signature_joins_enrolled_key(signature, key)
+        })
+        .collect::<Vec<_>>();
+    match matches.as_slice() {
+        [key] => Ok(*key),
+        _ => Err(branch_witness_rejection(
+            code,
+            format!(
+                "{role} branch signature does not select exactly one active key from the verified enrollment/status vector"
+            ),
+        )),
+    }
+}
+
+fn verify_branch_role_signature(
+    branch: &Value,
+    status: &VerifiedBootstrapStatusCarrierVectors,
+    field_name: &str,
+    role: &str,
+    domain: &str,
+    key_code: BootstrapBranchWitnessRejectionCode,
+    signature_code: BootstrapBranchWitnessRejectionCode,
+) -> Result<(), BootstrapBranchWitnessRejection> {
+    let signature = branch.get(field_name).ok_or_else(|| {
+        branch_witness_rejection(signature_code, format!("{field_name} is missing"))
+    })?;
+    let key = branch_signer_key(signature, status, role, key_code)?;
+    let encoded = signature
+        .get("signatureBase64")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            branch_witness_rejection(
+                signature_code,
+                format!("{field_name} omits signatureBase64"),
+            )
+        })?;
+    let signature_bytes = BASE64.decode(encoded).map_err(|_| {
+        branch_witness_rejection(signature_code, format!("{field_name} is not base64"))
+    })?;
+    if BASE64.encode(&signature_bytes) != encoded {
+        return Err(branch_witness_rejection(
+            signature_code,
+            format!("{field_name} is not canonical base64"),
+        ));
+    }
+    let preimage = branch_signature_preimage(branch, domain, signature_code)?;
+    verify_trusted_bootstrap_signature(key, &preimage, &signature_bytes).map_err(|rejection| {
+        branch_witness_rejection(
+            signature_code,
+            format!("{field_name} was rejected by the {rejection:?} arm"),
+        )
+    })
+}
+
+fn branch_runner_carrier_pointer(
+    value: &Value,
+    label: &str,
+) -> Result<RunnerCarrierPointerV2, BootstrapBranchWitnessRejection> {
+    let carrier_sha256 = value
+        .get("carrierSha256")
+        .and_then(Value::as_str)
+        .and_then(|value| hex::decode(value).ok())
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(Sha256)
+        .ok_or_else(|| {
+            branch_witness_rejection(
+                BootstrapBranchWitnessRejectionCode::EnrollmentStatusResolutionInvalid,
+                format!("{label} has no SHA-256 carrier digest"),
+            )
+        })?;
+    Ok(RunnerCarrierPointerV2 {
+        carrier_sha256,
+        receipt: RunnerLedgerReceiptV2(value.get("receipt").cloned().unwrap_or(Value::Null)),
+        head: RunnerLedgerHeadV2(value.get("head").cloned().unwrap_or(Value::Null)),
+    })
+}
+
+fn resolve_branch_status_carrier(
+    pointer: &Value,
+    status: &VerifiedBootstrapStatusCarrierVectors,
+    replay: &VerifiedRunnerLedgerReplay,
+    label: &str,
+) -> Result<Value, BootstrapBranchWitnessRejection> {
+    let pointer = branch_runner_carrier_pointer(pointer, label)?;
+    let resolved = resolve_runner_carrier(&pointer, replay).map_err(|error| {
+        branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::EnrollmentStatusResolutionInvalid,
+            format!("{label} resolver rejected with {:?}", error.code),
+        )
+    })?;
+    let record: Value = serde_json::from_slice(resolved.carrier_bytes()).map_err(|error| {
+        branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::EnrollmentStatusResolutionInvalid,
+            format!("{label} resolved carrier cannot parse: {error}"),
+        )
+    })?;
+    let record_kind = record
+        .get("recordKind")
+        .and_then(Value::as_str)
+        .and_then(RunnerRecordKind::from_name)
+        .filter(|kind| kind.ledger_id() == RunnerLedgerId::Status)
+        .ok_or_else(|| {
+            branch_witness_rejection(
+                BootstrapBranchWitnessRejectionCode::EnrollmentStatusResolutionInvalid,
+                format!("{label} resolves another runner-ledger family"),
+            )
+        })?;
+    let (recipe_bytes, recipe) = runner_ledger_recipe_bytes(
+        record.get("signedRecipe").unwrap_or(&Value::Null),
+        record_kind,
+    )
+    .map_err(|error| {
+        branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::EnrollmentStatusResolutionInvalid,
+            format!("{label} signed recipe was rejected with {:?}", error.code),
+        )
+    })?;
+    // The pointer resolves the full durable runner record, while the epoch transports its exact
+    // signed recipe as the EnrollmentStatusRecord payload. Both verified sources must converge.
+    if !status
+        .status_carriers
+        .as_slice()
+        .iter()
+        .any(|carrier| carrier.bytes == recipe_bytes)
+    {
+        return Err(branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::EnrollmentStatusResolutionInvalid,
+            format!("{label} signed recipe is absent from the verified enrollment/status vector"),
+        ));
+    }
+    Ok(recipe)
+}
+
+fn resolve_branch_enrollment_status_authority(
+    pointer: &Value,
+    status_vectors: &VerifiedBootstrapStatusCarrierVectors,
+    status_replay: &VerifiedRunnerLedgerReplay,
+    label: &str,
+) -> Result<ResolvedBranchStatusAuthority, BootstrapBranchWitnessRejection> {
+    let subject_role = pointer
+        .get("subjectRole")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let enrollment_schema = match subject_role {
+        "Runner" => "chaos.bootstrap-runner-enrollment-recipe/v2",
+        "HostWitness" => "chaos.bootstrap-host-witness-enrollment-recipe/v2",
+        "ExecutorAdmissionVerifier" => {
+            "chaos.bootstrap-executor-admission-verifier-enrollment-recipe/v2"
+        }
+        _ => {
+            return Err(branch_witness_rejection(
+                BootstrapBranchWitnessRejectionCode::EnrollmentStatusResolutionInvalid,
+                format!("{label} selects a non-enrollable subject role"),
+            ));
+        }
+    };
+    let enrollment_pointer = pointer.get("enrollment").cloned().unwrap_or(Value::Null);
+    let enrollment = resolve_branch_status_carrier(
+        &enrollment_pointer,
+        status_vectors,
+        status_replay,
+        &format!("{label}.enrollment"),
+    )?;
+    let status = resolve_branch_status_carrier(
+        pointer.get("status").unwrap_or(&Value::Null),
+        status_vectors,
+        status_replay,
+        &format!("{label}.status"),
+    )?;
+    let subject = pointer.get("subject").cloned().unwrap_or(Value::Null);
+    let subject_key = pointer.get("subjectKey").cloned().unwrap_or(Value::Null);
+    let enrollment_id = enrollment
+        .get("enrollmentId")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let campaign = enrollment.get("campaign").cloned().unwrap_or(Value::Null);
+    if enrollment.get("schemaVersion").and_then(Value::as_str) != Some(enrollment_schema)
+        || status.get("schemaVersion").and_then(Value::as_str)
+            != Some("chaos.bootstrap-trust-status-recipe/v2")
+        || enrollment.pointer("/subject/role").and_then(Value::as_str) != Some(subject_role)
+        || enrollment
+            .pointer("/subjectKey/role")
+            .and_then(Value::as_str)
+            != Some(subject_role)
+        || status.pointer("/subject/role").and_then(Value::as_str) != Some(subject_role)
+        || status.pointer("/subjectKey/role").and_then(Value::as_str) != Some(subject_role)
+        || pointer.get("subject") != enrollment.get("subject")
+        || pointer.get("subject") != status.get("subject")
+        || pointer.get("subjectKey") != enrollment.get("subjectKey")
+        || pointer.get("subjectKey") != status.get("subjectKey")
+        || status.get("enrollmentId") != Some(&enrollment_id)
+        || status.get("campaign") != Some(&campaign)
+    {
+        return Err(branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::EnrollmentStatusResolutionInvalid,
+            format!("{label} does not cross-join its verified enrollment and status carriers"),
+        ));
+    }
+    let status_enrollment_pointer = match status.get("statusKind").and_then(Value::as_str) {
+        Some("Active") => status.get("activationEnrollment"),
+        Some("Replaced") => status.get("oldEnrollment"),
+        _ => None,
+    };
+    if status_enrollment_pointer != Some(&enrollment_pointer) {
+        return Err(branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::EnrollmentStatusResolutionInvalid,
+            format!("{label} status does not select its resolved enrollment carrier"),
+        ));
+    }
+    Ok(ResolvedBranchStatusAuthority {
+        subject_role: subject_role.to_owned(),
+        subject,
+        subject_key,
+        enrollment_id,
+        campaign,
+        enrollment_pointer,
+        enrollment,
+        status,
+    })
+}
+
+fn branch_admission_record_pointer(
+    value: &Value,
+    label: &str,
+) -> Result<AdmissionRecordPointerV2, BootstrapBranchWitnessRejection> {
+    let record_sha256 = value
+        .get("recordSha256")
+        .and_then(Value::as_str)
+        .and_then(|value| hex::decode(value).ok())
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(Sha256)
+        .ok_or_else(|| {
+            branch_witness_rejection(
+                BootstrapBranchWitnessRejectionCode::AdmissionRecordResolutionInvalid,
+                format!("{label} has no SHA-256 record digest"),
+            )
+        })?;
+    Ok(AdmissionRecordPointerV2 {
+        record_sha256,
+        receipt: value.get("receipt").cloned().unwrap_or(Value::Null),
+        head: value.get("head").cloned().unwrap_or(Value::Null),
+        position: value.get("position").cloned().unwrap_or(Value::Null),
+    })
+}
+
+fn branch_admission_pointer_aliases_equal(left: &Value, right: &Value) -> bool {
+    ["recordSha256", "receipt", "head", "position"]
+        .iter()
+        .all(|field| left.get(*field) == right.get(*field))
+}
+
+fn resolve_branch_admission_record(
+    reference: &Value,
+    replay: &VerifiedAdmissionAuthorityReplay,
+    expected_kind: &str,
+    require_full_reference: bool,
+    label: &str,
+) -> Result<ResolvedBranchAdmission, BootstrapBranchWitnessRejection> {
+    let pointer = branch_admission_record_pointer(reference, label)?;
+    let resolved = resolve_admission_record(&pointer, replay).map_err(|error| {
+        branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::AdmissionRecordResolutionInvalid,
+            format!("{label} resolver rejected with {:?}", error.code),
+        )
+    })?;
+    let record: Value = serde_json::from_slice(resolved.record_bytes()).map_err(|error| {
+        branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::AdmissionRecordResolutionInvalid,
+            format!("{label} resolved record cannot parse: {error}"),
+        )
+    })?;
+    if record.get("recordKind").and_then(Value::as_str) != Some(expected_kind) {
+        return Err(branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::BranchAuthorityMismatch,
+            format!("{label} resolves another admission record kind"),
+        ));
+    }
+    match reference.get("record") {
+        Some(wrapper) => {
+            let (record_bytes, carried_record) = decode_admission_authority_canonical_json(
+                wrapper,
+                "chaos.admission-authority-record/v2",
+                label,
+            )
+            .map_err(|error| {
+                branch_witness_rejection(
+                    BootstrapBranchWitnessRejectionCode::AdmissionRecordResolutionInvalid,
+                    format!("{label} full record was rejected with {:?}", error.code),
+                )
+            })?;
+            if record_bytes != resolved.record_bytes() || carried_record != record {
+                return Err(branch_witness_rejection(
+                    BootstrapBranchWitnessRejectionCode::AdmissionRecordResolutionInvalid,
+                    format!("{label} carried record differs from verified replay"),
+                ));
+            }
+        }
+        None if require_full_reference => {
+            return Err(branch_witness_rejection(
+                BootstrapBranchWitnessRejectionCode::AdmissionRecordResolutionInvalid,
+                format!("{label} omits its required full record witness"),
+            ));
+        }
+        None => {}
+    }
+    let (_, signed_frame) = decode_admission_authority_canonical_json(
+        record.get("signedFrame").unwrap_or(&Value::Null),
+        "chaos.admission-authority-signed-frame/v2",
+        &format!("{label} signed frame"),
+    )
+    .map_err(|error| {
+        branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::AdmissionRecordResolutionInvalid,
+            format!("{label} signed frame was rejected with {:?}", error.code),
+        )
+    })?;
+    let (_, action) = decode_admission_authority_canonical_json(
+        signed_frame.get("signedRecipe").unwrap_or(&Value::Null),
+        "chaos.admission-control-action-recipe/v2",
+        &format!("{label} action"),
+    )
+    .map_err(|error| {
+        branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::AdmissionRecordResolutionInvalid,
+            format!("{label} action was rejected with {:?}", error.code),
+        )
+    })?;
+    assert_status_closed_schema(
+        &action,
+        ADMISSION_CONTROL_ACTION_RECIPE_SCHEMA,
+        BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+        &format!("{label} action"),
+    )
+    .map_err(|error| {
+        branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::AdmissionRecordResolutionInvalid,
+            error.detail,
+        )
+    })?;
+    let action_preimage = status_value_without_fields(
+        &action,
+        &["actionRecipeSha256"],
+        BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+        &format!("{label} action"),
+    )
+    .map_err(|error| {
+        branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::AdmissionRecordResolutionInvalid,
+            error.detail,
+        )
+    })?;
+    let expected_action_digest = domain_digest(
+        ADMISSION_CONTROL_ACTION_RECIPE_DIGEST_DOMAIN,
+        &action_preimage,
+    )
+    .map_err(|error| {
+        branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::AdmissionRecordResolutionInvalid,
+            error.0,
+        )
+    })?;
+    if action.get("actionRecipeSha256").and_then(Value::as_str)
+        != Some(expected_action_digest.as_str())
+    {
+        return Err(branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::AdmissionRecordResolutionInvalid,
+            format!("{label} action digest does not cover its selected closed arm"),
+        ));
+    }
+    Ok(ResolvedBranchAdmission { record, action })
+}
+
+fn verify_branch_admission_action_signature(
+    admission: &ResolvedBranchAdmission,
+    roster: &VerifiedBootstrapTrustRoster,
+) -> Result<(), BootstrapBranchWitnessRejection> {
+    let (_, signed_frame) = decode_admission_authority_canonical_json(
+        admission.record.get("signedFrame").unwrap_or(&Value::Null),
+        "chaos.admission-authority-signed-frame/v2",
+        "branch authority signed frame",
+    )
+    .map_err(|error| {
+        branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::AdmissionRecordSignatureInvalid,
+            format!(
+                "branch authority signed frame was rejected with {:?}",
+                error.code
+            ),
+        )
+    })?;
+    let signatures = signed_frame
+        .get("signatures")
+        .and_then(Value::as_array)
+        .filter(|signatures| signatures.len() == 1)
+        .ok_or_else(|| {
+            branch_witness_rejection(
+                BootstrapBranchWitnessRejectionCode::AdmissionRecordSignatureInvalid,
+                "branch authority signed frame must carry one admission-root signature",
+            )
+        })?;
+    let signature = &signatures[0];
+    let root = status_admission_root_for_signature(signature, &roster.admission_roots).ok_or_else(
+        || {
+            branch_witness_rejection(
+                BootstrapBranchWitnessRejectionCode::AdmissionRecordSignatureInvalid,
+                "branch authority signature does not join a verified roster admission root",
+            )
+        },
+    )?;
+    let preimage = status_signature_preimage(
+        "cortexkit-chaos-admission-control-action-recipe/v2",
+        &admission.action,
+        BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+        "branch authority action",
+    )
+    .map_err(|error| {
+        branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::AdmissionRecordSignatureInvalid,
+            error.detail,
+        )
+    })?;
+    verify_status_signature_metadata_and_crypto(
+        signature,
+        &root.key,
+        &preimage,
+        BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
+        "branch authority action signature",
+    )
+    .map_err(|error| {
+        branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::AdmissionRecordSignatureInvalid,
+            error.detail,
+        )
+    })
+}
+
+fn assert_genesis_branch_authority(
+    branch: &Value,
+    status: &VerifiedBootstrapStatusCarrierVectors,
+    status_replay: &VerifiedRunnerLedgerReplay,
+    admission_replay: &VerifiedAdmissionAuthorityReplay,
+    roster: &VerifiedBootstrapTrustRoster,
+) -> Result<(), BootstrapBranchWitnessRejection> {
+    let subject = resolve_branch_enrollment_status_authority(
+        branch.get("subjectAuthority").unwrap_or(&Value::Null),
+        status,
+        status_replay,
+        "subjectAuthority",
+    )?;
+    if subject.status.get("statusKind").and_then(Value::as_str) != Some("Active")
+        || !subject
+            .status
+            .get("priorStatusCarrierSha256")
+            .is_some_and(Value::is_null)
+        || !subject
+            .status
+            .get("observedPriorStatusReceipt")
+            .is_some_and(Value::is_null)
+    {
+        return Err(branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::BranchAuthorityMismatch,
+            "Genesis subjectAuthority is not the first Active status",
+        ));
+    }
+    let activation_reference = branch.get("activationAuthority").unwrap_or(&Value::Null);
+    let admission = resolve_branch_admission_record(
+        activation_reference,
+        admission_replay,
+        "EnrollmentActivated",
+        false,
+        "activationAuthority",
+    )?;
+    verify_branch_admission_action_signature(&admission, roster)?;
+    if !branch_admission_pointer_aliases_equal(
+        activation_reference,
+        subject
+            .status
+            .get("activationAuthority")
+            .unwrap_or(&Value::Null),
+    ) || !branch_admission_pointer_aliases_equal(
+        activation_reference,
+        subject
+            .enrollment
+            .get("activationAuthority")
+            .unwrap_or(&Value::Null),
+    ) || admission.action.get("actionKind").and_then(Value::as_str)
+        != Some("EnrollmentActivated")
+        || admission.action.get("campaign") != Some(&subject.campaign)
+        || admission.action.get("subjectAfter") != Some(&subject.subject)
+        || admission.action.get("subjectKeyAfter") != Some(&subject.subject_key)
+        || admission.action.get("enrollmentIdAfter") != Some(&subject.enrollment_id)
+    {
+        return Err(branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::BranchAuthorityMismatch,
+            "Genesis activation authority does not establish its exact first Active subject",
+        ));
+    }
+    Ok(())
+}
+
+fn assert_supersession_branch_authority(
+    branch: &Value,
+    status: &VerifiedBootstrapStatusCarrierVectors,
+    status_replay: &VerifiedRunnerLedgerReplay,
+    admission_replay: &VerifiedAdmissionAuthorityReplay,
+    roster: &VerifiedBootstrapTrustRoster,
+) -> Result<(), BootstrapBranchWitnessRejection> {
+    let predecessor = resolve_branch_enrollment_status_authority(
+        branch.get("predecessorAuthority").unwrap_or(&Value::Null),
+        status,
+        status_replay,
+        "predecessorAuthority",
+    )?;
+    let replacement = resolve_branch_enrollment_status_authority(
+        branch.get("replacementAuthority").unwrap_or(&Value::Null),
+        status,
+        status_replay,
+        "replacementAuthority",
+    )?;
+    let supersession_reference = branch.get("supersessionAuthority").unwrap_or(&Value::Null);
+    let admission = resolve_branch_admission_record(
+        supersession_reference,
+        admission_replay,
+        "SubjectReplaced",
+        true,
+        "supersessionAuthority",
+    )?;
+    verify_branch_admission_action_signature(&admission, roster)?;
+    if predecessor.status.get("statusKind").and_then(Value::as_str) != Some("Replaced")
+        || replacement.status.get("statusKind").and_then(Value::as_str) != Some("Active")
+        || predecessor.subject_role != replacement.subject_role
+        || predecessor.campaign != replacement.campaign
+        || predecessor.status.get("newEnrollment") != Some(&replacement.enrollment_pointer)
+        || !branch_admission_pointer_aliases_equal(
+            supersession_reference,
+            predecessor
+                .status
+                .get("replacementAuthority")
+                .unwrap_or(&Value::Null),
+        )
+        || !branch_admission_pointer_aliases_equal(
+            supersession_reference,
+            replacement
+                .status
+                .get("activationAuthority")
+                .unwrap_or(&Value::Null),
+        )
+        || admission.action.get("actionKind").and_then(Value::as_str) != Some("SubjectReplaced")
+        || admission.action.get("campaign") != Some(&predecessor.campaign)
+        || admission.action.get("subjectBefore") != Some(&predecessor.subject)
+        || admission.action.get("subjectAfter") != Some(&replacement.subject)
+        || admission.action.get("subjectKeyBefore") != Some(&predecessor.subject_key)
+        || admission.action.get("subjectKeyAfter") != Some(&replacement.subject_key)
+        || admission.action.get("enrollmentIdBefore") != Some(&predecessor.enrollment_id)
+        || admission.action.get("enrollmentIdAfter") != Some(&replacement.enrollment_id)
+    {
+        return Err(branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::BranchAuthorityMismatch,
+            "Supersession authority does not reproduce the replaced and new Active subjects",
+        ));
+    }
+    Ok(())
+}
+
+fn exact_branch_payload(
+    frame: &AccumulatedBootstrapFrame,
+    index: usize,
+) -> Result<(Value, BootstrapBranchKind), BootstrapBranchWitnessRejection> {
+    let value = match canonicalize_bootstrap_v2_for_parity(
+        &frame.payload_bytes,
+        BootstrapV2SourceFormatForParity::CanonicalJson,
+    ) {
+        BootstrapV2CanonicalizationResultForParity::Canonicalized {
+            canonical_bytes, ..
+        } if canonical_bytes == frame.payload_bytes => {
+            serde_json::from_slice::<Value>(&frame.payload_bytes).ok()
+        }
+        BootstrapV2CanonicalizationResultForParity::Canonicalized { .. }
+        | BootstrapV2CanonicalizationResultForParity::Rejected { .. } => None,
+    }
+    .filter(|value| value == &frame.payload)
+    .ok_or_else(|| {
+        branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::NonCanonicalPayload,
+            format!("branch witness {index} is not its exact CanonicalJson payload"),
+        )
+    })?;
+    let kind = BootstrapBranchKind::from_value(&value).ok_or_else(|| {
+        branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::BranchKindInvalid,
+            format!("branch witness {index} does not select Genesis or Supersession"),
+        )
+    })?;
+    let required: &[&str] = match kind {
+        BootstrapBranchKind::Genesis => &[
+            "schemaVersion",
+            "tag",
+            "branchKind",
+            "subjectAuthority",
+            "activationAuthority",
+            "branchSha256",
+            "runnerSignature",
+            "hostWitnessSignature",
+        ],
+        BootstrapBranchKind::Supersession => &[
+            "schemaVersion",
+            "tag",
+            "branchKind",
+            "predecessorAuthority",
+            "replacementAuthority",
+            "supersessionAuthority",
+            "branchSha256",
+            "runnerSignature",
+            "hostWitnessSignature",
+        ],
+    };
+    let object = value.as_object().ok_or_else(|| {
+        branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::SchemaViolation,
+            format!("branch witness {index} is not an object"),
+        )
+    })?;
+    if let Some(field) = required.iter().find(|field| !object.contains_key(**field)) {
+        let code = match *field {
+            "runnerSignature" => BootstrapBranchWitnessRejectionCode::RunnerSignatureInvalid,
+            "hostWitnessSignature" => {
+                BootstrapBranchWitnessRejectionCode::HostWitnessSignatureInvalid
+            }
+            _ => BootstrapBranchWitnessRejectionCode::MissingRequiredField,
+        };
+        return Err(branch_witness_rejection(
+            code,
+            format!("branch witness {index} omits required field {field}"),
+        ));
+    }
+    if let Some(field) = object
+        .keys()
+        .find(|field| !required.contains(&field.as_str()))
+    {
+        return Err(branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::UnknownProperty,
+            format!("branch witness {index} contains arm-incompatible or unknown property {field}"),
+        ));
+    }
+    let schema: Value =
+        serde_json::from_str(HOST_BOOTSTRAP_BRANCH_WITNESS_SCHEMA).map_err(|error| {
+            branch_witness_rejection(
+                BootstrapBranchWitnessRejectionCode::SchemaViolation,
+                format!("branch witness schema cannot parse: {error}"),
+            )
+        })?;
+    let validator = jsonschema::draft7::new(&schema).map_err(|error| {
+        branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::SchemaViolation,
+            format!("branch witness schema cannot compile: {error}"),
+        )
+    })?;
+    let errors = validator
+        .iter_errors(&value)
+        .map(|error| format!("{} {error}", error.instance_path()))
+        .collect::<Vec<_>>();
+    if !errors.is_empty() {
+        return Err(branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::SchemaViolation,
+            format!(
+                "branch witness {index} violates its selected closed arm: {}",
+                errors.join("; ")
+            ),
+        ));
+    }
+    Ok((value, kind))
+}
+
+fn verify_bootstrap_branch_witnesses(
+    selected: UnverifiedBootstrapBranchWitnesses<'_>,
+    status: &VerifiedBootstrapStatusCarrierVectors,
+    status_replay: &VerifiedRunnerLedgerReplay,
+    admission_replay: &VerifiedAdmissionAuthorityReplay,
+    roster: &VerifiedBootstrapTrustRoster,
+) -> Result<VerifiedBootstrapBranchWitness, BootstrapBranchWitnessRejection> {
+    if selected.frames.len() != selected.payload_digests.len() {
+        return Err(branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::VectorLengthMismatch,
+            format!(
+                "branch byte vector has {} elements but its digest vector has {}",
+                selected.frames.len(),
+                selected.payload_digests.len()
+            ),
+        ));
+    }
+    if selected.frames.is_empty() {
+        return Err(branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::CardinalityBelowMinimum,
+            "bootstrap epoch contains no branch witness",
+        ));
+    }
+    if selected.frames.len() > 1 {
+        return Err(branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::CardinalityAboveMaximum,
+            format!(
+                "bootstrap epoch contains {} branch witnesses",
+                selected.frames.len()
+            ),
+        ));
+    }
+    let frame = selected.frames[0];
+    if frame.frame_kind != "HostBootstrapBranchWitness" {
+        return Err(branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::FrameKindMismatch,
+            format!("branch slot contains {}", frame.frame_kind),
+        ));
+    }
+    if frame.registration_id != "schema.host-bootstrap-branch-witness"
+        || frame.schema_id != "chaos.host-bootstrap-branch-witness/v2"
+    {
+        return Err(branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::SchemaRouteMismatch,
+            "branch witness is outside its single catalog route",
+        ));
+    }
+    if frame.encoding != "CanonicalJson" {
+        return Err(branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::EncodingMismatch,
+            "branch witness is not CanonicalJson",
+        ));
+    }
+    if frame.payload_bytes.len() > MAX_HOST_BOOTSTRAP_BRANCH_WITNESS_BYTES {
+        return Err(branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::CapExceeded,
+            format!(
+                "branch witness has {} bytes; its inclusive cap is {}",
+                frame.payload_bytes.len(),
+                MAX_HOST_BOOTSTRAP_BRANCH_WITNESS_BYTES
+            ),
+        ));
+    }
+    let exact_payload_digest = digest(&frame.payload_bytes);
+    if frame.payload_sha256 != exact_payload_digest
+        || selected.payload_digests[0] != exact_payload_digest
+    {
+        return Err(branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::ElementDigestMismatch,
+            "branch witness payload digest claims do not hash its exact bytes",
+        ));
+    }
+    let (branch, kind) = exact_branch_payload(frame, 0)?;
+    // The terminal digest covers only the selected arm fields before it. Both signatures cover this
+    // digest separately, so including either signature here would introduce a fixed point.
+    let digest_preimage = branch_value_without_fields(
+        &branch,
+        &["branchSha256", "runnerSignature", "hostWitnessSignature"],
+        BootstrapBranchWitnessRejectionCode::BranchDigestMismatch,
+        "branch digest preimage",
+    )?;
+    let expected_digest = domain_digest(
+        HOST_BOOTSTRAP_BRANCH_WITNESS_DIGEST_DOMAIN,
+        &digest_preimage,
+    )
+    .map_err(|error| {
+        branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::BranchDigestMismatch,
+            error.0,
+        )
+    })?;
+    if branch.get("branchSha256").and_then(Value::as_str) != Some(expected_digest.as_str()) {
+        return Err(branch_witness_rejection(
+            BootstrapBranchWitnessRejectionCode::BranchDigestMismatch,
+            "branchSha256 does not cover every field in the selected arm before the digest",
+        ));
+    }
+    verify_branch_role_signature(
+        &branch,
+        status,
+        "runnerSignature",
+        "Runner",
+        HOST_BOOTSTRAP_BRANCH_WITNESS_RUNNER_SIGNATURE_DOMAIN,
+        BootstrapBranchWitnessRejectionCode::RunnerKeyNotEnrolledOrWrongRole,
+        BootstrapBranchWitnessRejectionCode::RunnerSignatureInvalid,
+    )?;
+    verify_branch_role_signature(
+        &branch,
+        status,
+        "hostWitnessSignature",
+        "HostWitness",
+        HOST_BOOTSTRAP_BRANCH_WITNESS_HOST_SIGNATURE_DOMAIN,
+        BootstrapBranchWitnessRejectionCode::HostWitnessKeyNotEnrolledOrWrongRole,
+        BootstrapBranchWitnessRejectionCode::HostWitnessSignatureInvalid,
+    )?;
+    match kind {
+        BootstrapBranchKind::Genesis => assert_genesis_branch_authority(
+            &branch,
+            status,
+            status_replay,
+            admission_replay,
+            roster,
+        )?,
+        BootstrapBranchKind::Supersession => assert_supersession_branch_authority(
+            &branch,
+            status,
+            status_replay,
+            admission_replay,
+            roster,
+        )?,
+    }
+    Ok(VerifiedBootstrapBranchWitness {
+        branch: CanonicalBytesV2 {
+            bytes: frame.payload_bytes.clone(),
+            verified_projection: (),
+            binding: PhantomData,
+        },
+        branch_sha256: Sha256(
+            hex::decode(expected_digest)
+                .expect("domain digest is hexadecimal SHA-256")
+                .try_into()
+                .expect("SHA-256 is 32 bytes"),
+        ),
+    })
+}
+
+fn selected_bootstrap_branch_witnesses(
+    accumulated: &AccumulatedBootstrapEpochFrames,
+) -> UnverifiedBootstrapBranchWitnesses<'_> {
+    let frames = accumulated
+        .prior_frames
+        .iter()
+        .filter(|frame| frame.frame_kind == "HostBootstrapBranchWitness")
+        .collect::<Vec<_>>();
+    let payload_digests = frames
+        .iter()
+        .map(|frame| frame.payload_sha256.clone())
+        .collect();
+    UnverifiedBootstrapBranchWitnesses {
+        frames,
+        payload_digests,
+    }
+}
+
+fn verify_bootstrap_branch_witness(
+    accumulated: &AccumulatedBootstrapEpochFrames,
+    status: &VerifiedBootstrapStatusCarrierVectors,
+    status_replay: &VerifiedRunnerLedgerReplay,
+    admission_replay: &VerifiedAdmissionAuthorityReplay,
+    roster: &VerifiedBootstrapTrustRoster,
+) -> Result<VerifiedBootstrapBranchWitness, BootstrapBranchWitnessRejection> {
+    // The epoch accumulator guarantees exactly one Branch, so zero-Branch and multiple-Branch
+    // rejections cannot be reached through accumulated epoch data. Generated validation already
+    // enforces dispatch, size, payload hashing, canonical encoding, and the closed oneOf; direct test
+    // inputs keep those lower-level errors observable.
+    //
+    // The Hello frame authenticates roster, status, EAD, volume, and runtime digests. This verifier
+    // selects the branch and resolves its authorities. The later epoch-minting step must compare this
+    // recomputed branch digest with the terminal manifest instead of repeating either verifier.
+    verify_bootstrap_branch_witnesses(
+        selected_bootstrap_branch_witnesses(accumulated),
+        status,
+        status_replay,
+        admission_replay,
+        roster,
+    )
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BootstrapBranchWitnessVerdict {
+    Accepted,
+    Rejected(BootstrapBranchWitnessRejectionCode),
+}
+
+#[cfg(test)]
+fn bootstrap_branch_witness_verdict(
+    selected: UnverifiedBootstrapBranchWitnesses<'_>,
+    status: &VerifiedBootstrapStatusCarrierVectors,
+    status_replay: &VerifiedRunnerLedgerReplay,
+    admission_replay: &VerifiedAdmissionAuthorityReplay,
+    roster: &VerifiedBootstrapTrustRoster,
+) -> BootstrapBranchWitnessVerdict {
+    match verify_bootstrap_branch_witnesses(
+        selected,
+        status,
+        status_replay,
+        admission_replay,
+        roster,
+    ) {
+        Ok(_) => BootstrapBranchWitnessVerdict::Accepted,
+        Err(error) => BootstrapBranchWitnessVerdict::Rejected(error.code),
     }
 }
 
@@ -32745,7 +33784,7 @@ mod tests {
     }
 
     #[test]
-    fn runner_carrier_ref_has_one_constructor_and_zero_production_callers() {
+    fn runner_carrier_ref_has_one_constructor_and_one_branch_production_caller() {
         let production_source = include_str!("aimock_v3_authority.rs")
             .split_once("#[cfg(test)]\nmod tests {")
             .expect("production source precedes tests")
@@ -32780,8 +33819,8 @@ mod tests {
         );
         assert_eq!(
             production_source.matches("resolve_runner_carrier(").count(),
-            1,
-            "resolve_runner_carrier must have zero production callers in this slice"
+            2,
+            "resolve_runner_carrier has one declaration and one branch-witness caller"
         );
         assert!(
             !resolver_module.contains("impl From<")
@@ -38949,6 +39988,1159 @@ mod authority {
         assert!(std::ptr::fn_addr_eq(
             verifier,
             verify_bootstrap_runtime_observations as RuntimeVerifier,
+        ));
+    }
+
+    struct BootstrapBranchWitnessTestFixture {
+        frames: Vec<AccumulatedBootstrapFrame>,
+        status: VerifiedBootstrapStatusCarrierVectors,
+        status_replay: VerifiedRunnerLedgerReplay,
+        admission_replay: VerifiedAdmissionAuthorityReplay,
+        roster: VerifiedBootstrapTrustRoster,
+        runner_signing_key: SigningKey,
+        host_witness_signing_key: SigningKey,
+    }
+
+    impl BootstrapBranchWitnessTestFixture {
+        fn selected(&self) -> UnverifiedBootstrapBranchWitnesses<'_> {
+            UnverifiedBootstrapBranchWitnesses {
+                frames: self.frames.iter().collect(),
+                payload_digests: self
+                    .frames
+                    .iter()
+                    .map(|frame| frame.payload_sha256.clone())
+                    .collect(),
+            }
+        }
+
+        fn verdict(&self) -> BootstrapBranchWitnessVerdict {
+            bootstrap_branch_witness_verdict(
+                self.selected(),
+                &self.status,
+                &self.status_replay,
+                &self.admission_replay,
+                &self.roster,
+            )
+        }
+
+        fn sync(&mut self) {
+            let frame = &mut self.frames[0];
+            frame.payload_bytes = canonical(&frame.payload);
+            frame.payload_sha256 = digest(&frame.payload_bytes);
+        }
+
+        fn resign(&mut self) {
+            let mut branch = self.frames[0].payload.clone();
+            let digest_preimage = branch_value_without_fields(
+                &branch,
+                &["branchSha256", "runnerSignature", "hostWitnessSignature"],
+                BootstrapBranchWitnessRejectionCode::BranchDigestMismatch,
+                "test branch digest",
+            )
+            .expect("test branch digest preimage");
+            branch["branchSha256"] = domain_digest(
+                HOST_BOOTSTRAP_BRANCH_WITNESS_DIGEST_DOMAIN,
+                &digest_preimage,
+            )
+            .expect("test branch digest")
+            .into();
+            branch["runnerSignature"] = branch_test_signature(
+                &branch,
+                &self.runner_signing_key,
+                self.status
+                    .status_carriers
+                    .as_slice()
+                    .iter()
+                    .filter_map(|carrier| carrier.verified_projection.active_trusted_key.as_ref())
+                    .find(|key| key.role == "Runner")
+                    .expect("test Runner key"),
+                HOST_BOOTSTRAP_BRANCH_WITNESS_RUNNER_SIGNATURE_DOMAIN,
+                BootstrapBranchWitnessRejectionCode::RunnerSignatureInvalid,
+            );
+            branch["hostWitnessSignature"] = branch_test_signature(
+                &branch,
+                &self.host_witness_signing_key,
+                self.status
+                    .status_carriers
+                    .as_slice()
+                    .iter()
+                    .filter_map(|carrier| carrier.verified_projection.active_trusted_key.as_ref())
+                    .find(|key| key.role == "HostWitness")
+                    .expect("test HostWitness key"),
+                HOST_BOOTSTRAP_BRANCH_WITNESS_HOST_SIGNATURE_DOMAIN,
+                BootstrapBranchWitnessRejectionCode::HostWitnessSignatureInvalid,
+            );
+            self.frames[0].payload = branch;
+            self.sync();
+        }
+
+        fn verify(
+            &self,
+        ) -> Result<VerifiedBootstrapBranchWitness, BootstrapBranchWitnessRejection> {
+            verify_bootstrap_branch_witnesses(
+                self.selected(),
+                &self.status,
+                &self.status_replay,
+                &self.admission_replay,
+                &self.roster,
+            )
+        }
+    }
+
+    fn branch_test_sample() -> Value {
+        serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/chaos-wire/bootstrap-v2-schema/host-bootstrap-branch-witness.v2.valid.json"
+        )))
+        .expect("branch witness schema fixture parses")
+    }
+
+    fn branch_test_signature(
+        branch: &Value,
+        signing_key: &SigningKey,
+        key: &TrustedBootstrapKey,
+        domain: &str,
+        code: BootstrapBranchWitnessRejectionCode,
+    ) -> Value {
+        let preimage = branch_signature_preimage(branch, domain, code)
+            .expect("branch test signature preimage");
+        json!({
+            "keyId": key.key_id,
+            "role": key.role,
+            "spkiDerBase64": BASE64.encode(&key.spki_der),
+            "spkiSha256": key.spki_sha256,
+            "algorithm": key.algorithm,
+            "signatureBase64": BASE64.encode(signing_key.sign(&preimage).to_bytes()),
+        })
+    }
+
+    fn branch_test_durable_carrier(template: &Value, record_kind: &str, recipe: &Value) -> Value {
+        let mut record = json!({
+            "schemaVersion": "chaos.runner-durable-record/v2",
+            "recordKind": record_kind,
+            "signedRecipe": status_test_wrapper(
+                recipe["schemaVersion"]
+                    .as_str()
+                    .expect("branch recipe schemaVersion"),
+                recipe,
+            ),
+            "receipt": template["receipt"],
+            "resultingHead": template["head"],
+            "recordSha256": ZERO_SHA256,
+        });
+        let preimage = branch_value_without_fields(
+            &record,
+            &["recordSha256"],
+            BootstrapBranchWitnessRejectionCode::EnrollmentStatusResolutionInvalid,
+            "test runner durable record",
+        )
+        .expect("test runner record preimage");
+        record["recordSha256"] = domain_digest(RUNNER_DURABLE_RECORD_DIGEST_DOMAIN, &preimage)
+            .expect("test runner record digest")
+            .into();
+        record
+    }
+
+    fn branch_test_pointer(template: &Value, durable_carrier: &Value) -> Value {
+        json!({
+            "carrierSha256": digest(&canonical(durable_carrier)),
+            "receipt": template["receipt"],
+            "head": template["head"],
+        })
+    }
+
+    fn branch_test_admission_alias(template: &Value, record_sha256: &str) -> Value {
+        json!({
+            "recordSha256": record_sha256,
+            "receipt": template["receipt"],
+            "head": template["head"],
+            "position": template["position"],
+        })
+    }
+
+    fn branch_test_finish_action(mut action: Value) -> Value {
+        let preimage = branch_value_without_fields(
+            &action,
+            &["actionRecipeSha256"],
+            BootstrapBranchWitnessRejectionCode::AdmissionRecordResolutionInvalid,
+            "test branch action",
+        )
+        .expect("test branch action preimage");
+        action["actionRecipeSha256"] =
+            domain_digest(ADMISSION_CONTROL_ACTION_RECIPE_DIGEST_DOMAIN, &preimage)
+                .expect("test branch action digest")
+                .into();
+        action
+    }
+
+    fn branch_test_action_signature(
+        action: &Value,
+        admission_signer: &SigningKey,
+        admission_root: &VerifiedBootstrapControlRoot,
+    ) -> Value {
+        status_test_signature(
+            admission_signer,
+            &admission_root.key,
+            "cortexkit-chaos-admission-control-action-recipe/v2",
+            action,
+        )
+    }
+
+    fn branch_test_admission_record(
+        kind: &str,
+        action: &Value,
+        template: &Value,
+        admission_signer: &SigningKey,
+        admission_root: &VerifiedBootstrapControlRoot,
+    ) -> (Value, Value) {
+        let signed_frame = json!({
+            "schemaVersion": "chaos.admission-authority-signed-frame/v2",
+            "recordKind": kind,
+            "signedRecipe": status_test_wrapper(
+                "chaos.admission-control-action-recipe/v2",
+                action,
+            ),
+            "signatures": [branch_test_action_signature(
+                action,
+                admission_signer,
+                admission_root,
+            )],
+        });
+        let mut record = json!({
+            "schemaVersion": "chaos.admission-authority-record/v2",
+            "recordKind": kind,
+            "signedFrame": status_test_wrapper(
+                "chaos.admission-authority-signed-frame/v2",
+                &signed_frame,
+            ),
+            "receipt": template["receipt"],
+            "resultingHead": template["head"],
+            "recordSha256": ZERO_SHA256,
+        });
+        let preimage = branch_value_without_fields(
+            &record,
+            &["recordSha256"],
+            BootstrapBranchWitnessRejectionCode::AdmissionRecordResolutionInvalid,
+            "test admission record",
+        )
+        .expect("test admission record preimage");
+        let record_sha256 = domain_digest(ADMISSION_AUTHORITY_RECORD_DIGEST_DOMAIN, &preimage)
+            .expect("test admission record digest");
+        record["recordSha256"] = record_sha256.clone().into();
+        let mut reference = branch_test_admission_alias(template, &record_sha256);
+        reference["record"] = status_test_wrapper("chaos.admission-authority-record/v2", &record);
+        (record, reference)
+    }
+
+    fn branch_test_replay_carrier(
+        replay: &mut VerifiedRunnerLedgerReplay,
+        pointer: &Value,
+        carrier: &Value,
+    ) {
+        replay
+            .retained_carriers_by_sha256
+            .entry(
+                pointer["carrierSha256"]
+                    .as_str()
+                    .expect("test carrier digest")
+                    .to_owned(),
+            )
+            .or_default()
+            .push(RetainedRunnerCarrier {
+                carrier_bytes: canonical(carrier),
+                receipt: RunnerLedgerReceiptV2(pointer["receipt"].clone()),
+                head: RunnerLedgerHeadV2(pointer["head"].clone()),
+            });
+    }
+
+    fn branch_test_replay_admission(
+        replay: &mut VerifiedAdmissionAuthorityReplay,
+        reference: &Value,
+        record: &Value,
+    ) {
+        replay
+            .retained_records_by_sha256
+            .entry(
+                reference["recordSha256"]
+                    .as_str()
+                    .expect("test record digest")
+                    .to_owned(),
+            )
+            .or_default()
+            .push(RetainedAdmissionAuthorityRecord {
+                record_bytes: canonical(record),
+                receipt: reference["receipt"].clone(),
+                head: reference["head"].clone(),
+                position: reference["position"].clone(),
+            });
+    }
+
+    fn branch_test_status_capability(
+        carriers: Vec<Value>,
+        runner_key: &TrustedBootstrapKey,
+        host_witness_key: &TrustedBootstrapKey,
+    ) -> VerifiedBootstrapStatusCarrierVectors {
+        let mut carrier_values = carriers;
+        while carrier_values.len() < 6 {
+            carrier_values.push(json!({"padding": carrier_values.len()}));
+        }
+        let mut digests = Vec::new();
+        let carriers = carrier_values
+            .into_iter()
+            .enumerate()
+            .map(|(index, value)| {
+                let bytes = canonical(&value);
+                digests.push(Sha256(Sha256Hasher::digest(&bytes).into()));
+                CanonicalBytesV2 {
+                    bytes,
+                    verified_projection: StatusCarrierAuthorityProjection {
+                        active_trusted_key: match index {
+                            0 => Some(runner_key.clone()),
+                            1 => Some(host_witness_key.clone()),
+                            _ => None,
+                        },
+                        host_witness_enrollment: index == 1,
+                    },
+                    binding: PhantomData,
+                }
+            })
+            .collect();
+        VerifiedBootstrapStatusCarrierVectors {
+            status_carriers: VerifiedBoundedVector::try_new(carriers)
+                .expect("branch fixture has at least six status carriers"),
+            status_carrier_digests: VerifiedBoundedVector::try_new(digests)
+                .expect("branch fixture has at least six status digests"),
+        }
+    }
+
+    fn branch_test_roster(
+        admission_signer: &SigningKey,
+    ) -> (VerifiedBootstrapTrustRoster, VerifiedBootstrapControlRoot) {
+        let admission_root = hello_test_control_root(trusted_key(
+            "AdmissionSigner",
+            "branch-admission-signer",
+            admission_signer,
+        ));
+        let campaign_ca = hello_test_control_root(trusted_key(
+            "CampaignCa",
+            "branch-campaign-ca",
+            &test_signing_key(203),
+        ));
+        (
+            VerifiedBootstrapTrustRoster {
+                roster_version: 1,
+                active_marker_digest: "31".repeat(32),
+                roster_sha256: "32".repeat(32),
+                campaign_ca,
+                admission_signer: admission_root.clone(),
+                admission_roots: vec![admission_root.clone()],
+                carrier_sha256: "33".repeat(32),
+            },
+            admission_root,
+        )
+    }
+
+    fn branch_test_empty_status_replay() -> VerifiedRunnerLedgerReplay {
+        VerifiedRunnerLedgerReplay {
+            current_head: Value::Null,
+            first_accepted_challenges: BTreeMap::new(),
+            retained_carriers_by_sha256: BTreeMap::new(),
+        }
+    }
+
+    fn branch_test_empty_admission_replay() -> VerifiedAdmissionAuthorityReplay {
+        VerifiedAdmissionAuthorityReplay {
+            current_receipt: Value::Null,
+            current_head: Value::Null,
+            latest_fence_term: 0,
+            retained_records_by_sha256: BTreeMap::new(),
+        }
+    }
+
+    fn branch_test_enrollment(
+        schema_version: &str,
+        campaign: &Value,
+        subject: &Value,
+        subject_key: &Value,
+        enrollment_id: &str,
+        activation_reference: &Value,
+    ) -> Value {
+        json!({
+            "schemaVersion": schema_version,
+            "campaign": campaign,
+            "subject": subject,
+            "subjectKey": subject_key,
+            "enrollmentId": enrollment_id,
+            "activationAuthority": activation_reference,
+        })
+    }
+
+    fn branch_test_active_status(
+        campaign: &Value,
+        subject: &Value,
+        subject_key: &Value,
+        enrollment_id: &str,
+        enrollment_pointer: &Value,
+        activation_reference: &Value,
+        first_active: bool,
+    ) -> Value {
+        json!({
+            "schemaVersion": "chaos.bootstrap-trust-status-recipe/v2",
+            "campaign": campaign,
+            "subject": subject,
+            "subjectKey": subject_key,
+            "enrollmentId": enrollment_id,
+            "statusKind": "Active",
+            "priorStatusCarrierSha256": if first_active {
+                Value::Null
+            } else {
+                Value::String("34".repeat(32))
+            },
+            "observedPriorStatusReceipt": if first_active {
+                Value::Null
+            } else {
+                json!({"prior": true})
+            },
+            "activationEnrollment": enrollment_pointer,
+            "activationAuthority": activation_reference,
+        })
+    }
+
+    fn bootstrap_branch_witness_genesis_fixture() -> BootstrapBranchWitnessTestFixture {
+        let runner_signing_key = test_signing_key(191);
+        let host_witness_signing_key = test_signing_key(192);
+        let admission_signer = test_signing_key(193);
+        let runner_key = trusted_key("Runner", "branch-runner", &runner_signing_key);
+        let host_witness_key = trusted_key(
+            "HostWitness",
+            "branch-host-witness",
+            &host_witness_signing_key,
+        );
+        let (roster, admission_root) = branch_test_roster(&admission_signer);
+        let mut branch = branch_test_sample();
+        let subject = branch["subjectAuthority"]["subject"].clone();
+        let subject_key = json!({
+            "role": "Runner",
+            "keyId": runner_key.key_id,
+            "spkiDerBase64": BASE64.encode(&runner_key.spki_der),
+            "spkiSha256": runner_key.spki_sha256,
+            "algorithm": runner_key.algorithm,
+        });
+        let mut campaign = status_test_sample("status")["campaign"].clone();
+        campaign["campaignId"] = "branch-genesis".into();
+        let enrollment_id = "41".repeat(32);
+        let mut action = status_test_sample("action");
+        action["campaign"] = campaign.clone();
+        action["subjectAfter"] = subject.clone();
+        action["subjectKeyAfter"] = subject_key.clone();
+        action["enrollmentIdAfter"] = enrollment_id.clone().into();
+        let action = branch_test_finish_action(action);
+        let admission_template = branch["activationAuthority"].clone();
+        let (record, full_reference) = branch_test_admission_record(
+            "EnrollmentActivated",
+            &action,
+            &admission_template,
+            &admission_signer,
+            &admission_root,
+        );
+        let activation_pointer = branch_test_admission_alias(
+            &admission_template,
+            full_reference["recordSha256"]
+                .as_str()
+                .expect("activation digest"),
+        );
+        let enrollment = branch_test_enrollment(
+            "chaos.bootstrap-runner-enrollment-recipe/v2",
+            &campaign,
+            &subject,
+            &subject_key,
+            &enrollment_id,
+            &full_reference,
+        );
+        let pointer_template = branch["subjectAuthority"]["enrollment"].clone();
+        let enrollment_record =
+            branch_test_durable_carrier(&pointer_template, "RunnerEnrollment", &enrollment);
+        let enrollment_pointer = branch_test_pointer(&pointer_template, &enrollment_record);
+        let active_status = branch_test_active_status(
+            &campaign,
+            &subject,
+            &subject_key,
+            &enrollment_id,
+            &enrollment_pointer,
+            &activation_pointer,
+            true,
+        );
+        let status_record =
+            branch_test_durable_carrier(&pointer_template, "TrustStatus", &active_status);
+        let status_pointer = branch_test_pointer(&pointer_template, &status_record);
+        branch["subjectAuthority"] = json!({
+            "subjectRole": "Runner",
+            "subject": subject,
+            "subjectKey": subject_key,
+            "enrollment": enrollment_pointer,
+            "status": status_pointer,
+        });
+        branch["activationAuthority"] = activation_pointer;
+        let status = branch_test_status_capability(
+            vec![enrollment.clone(), active_status.clone()],
+            &runner_key,
+            &host_witness_key,
+        );
+        let mut status_replay = branch_test_empty_status_replay();
+        branch_test_replay_carrier(
+            &mut status_replay,
+            &branch["subjectAuthority"]["enrollment"],
+            &enrollment_record,
+        );
+        branch_test_replay_carrier(
+            &mut status_replay,
+            &branch["subjectAuthority"]["status"],
+            &status_record,
+        );
+        let mut admission_replay = branch_test_empty_admission_replay();
+        branch_test_replay_admission(&mut admission_replay, &full_reference, &record);
+        let payload_bytes = canonical(&branch);
+        let frame = AccumulatedBootstrapFrame {
+            frame_kind: "HostBootstrapBranchWitness".to_owned(),
+            registration_id: "schema.host-bootstrap-branch-witness".to_owned(),
+            schema_id: "chaos.host-bootstrap-branch-witness/v2".to_owned(),
+            encoding: "CanonicalJson".to_owned(),
+            frame_bytes: Vec::new(),
+            payload_sha256: digest(&payload_bytes),
+            payload_bytes,
+            payload: branch,
+        };
+        let mut fixture = BootstrapBranchWitnessTestFixture {
+            frames: vec![frame],
+            status,
+            status_replay,
+            admission_replay,
+            roster,
+            runner_signing_key,
+            host_witness_signing_key,
+        };
+        fixture.resign();
+        fixture
+    }
+
+    fn bootstrap_branch_witness_supersession_fixture() -> BootstrapBranchWitnessTestFixture {
+        let runner_signing_key = test_signing_key(194);
+        let host_witness_signing_key = test_signing_key(195);
+        let admission_signer = test_signing_key(196);
+        let runner_key = trusted_key("Runner", "branch-runner", &runner_signing_key);
+        let host_witness_key = trusted_key(
+            "HostWitness",
+            "branch-host-witness",
+            &host_witness_signing_key,
+        );
+        let predecessor_key = trusted_key("Runner", "branch-predecessor", &test_signing_key(197));
+        let replacement_key = trusted_key("Runner", "branch-replacement", &test_signing_key(198));
+        let (roster, admission_root) = branch_test_roster(&admission_signer);
+        let sample = branch_test_sample();
+        let mut branch = sample.clone();
+        let object = branch.as_object_mut().expect("branch object");
+        object.remove("subjectAuthority");
+        object.remove("activationAuthority");
+        object.insert("branchKind".to_owned(), "Supersession".into());
+        let mut predecessor_subject = sample["subjectAuthority"]["subject"].clone();
+        predecessor_subject["bootId"] = "predecessor-boot".into();
+        let mut replacement_subject = sample["subjectAuthority"]["subject"].clone();
+        replacement_subject["bootId"] = "replacement-boot".into();
+        let predecessor_key_value = json!({
+            "role": "Runner",
+            "keyId": predecessor_key.key_id,
+            "spkiDerBase64": BASE64.encode(&predecessor_key.spki_der),
+            "spkiSha256": predecessor_key.spki_sha256,
+            "algorithm": predecessor_key.algorithm,
+        });
+        let replacement_key_value = json!({
+            "role": "Runner",
+            "keyId": replacement_key.key_id,
+            "spkiDerBase64": BASE64.encode(&replacement_key.spki_der),
+            "spkiSha256": replacement_key.spki_sha256,
+            "algorithm": replacement_key.algorithm,
+        });
+        let mut campaign = status_test_sample("status")["campaign"].clone();
+        campaign["campaignId"] = "branch-supersession".into();
+        let predecessor_enrollment_id = "51".repeat(32);
+        let replacement_enrollment_id = "52".repeat(32);
+        let mut action = status_test_sample("action");
+        action["actionKind"] = "SubjectReplaced".into();
+        action["campaign"] = campaign.clone();
+        action["subjectBefore"] = predecessor_subject.clone();
+        action["subjectAfter"] = replacement_subject.clone();
+        action["subjectKeyBefore"] = predecessor_key_value.clone();
+        action["subjectKeyAfter"] = replacement_key_value.clone();
+        action["enrollmentIdBefore"] = predecessor_enrollment_id.clone().into();
+        action["enrollmentIdAfter"] = replacement_enrollment_id.clone().into();
+        action["evidence"] = status_test_wrapper("chaos.revocation-source-report/v2", &json!({}));
+        let action = branch_test_finish_action(action);
+        let admission_template = sample["activationAuthority"].clone();
+        let (record, supersession_reference) = branch_test_admission_record(
+            "SubjectReplaced",
+            &action,
+            &admission_template,
+            &admission_signer,
+            &admission_root,
+        );
+        let predecessor_enrollment = branch_test_enrollment(
+            "chaos.bootstrap-runner-enrollment-recipe/v2",
+            &campaign,
+            &predecessor_subject,
+            &predecessor_key_value,
+            &predecessor_enrollment_id,
+            &supersession_reference,
+        );
+        let replacement_enrollment = branch_test_enrollment(
+            "chaos.bootstrap-runner-enrollment-recipe/v2",
+            &campaign,
+            &replacement_subject,
+            &replacement_key_value,
+            &replacement_enrollment_id,
+            &supersession_reference,
+        );
+        let pointer_template = sample["subjectAuthority"]["enrollment"].clone();
+        let predecessor_enrollment_record = branch_test_durable_carrier(
+            &pointer_template,
+            "RunnerEnrollment",
+            &predecessor_enrollment,
+        );
+        let replacement_enrollment_record = branch_test_durable_carrier(
+            &pointer_template,
+            "RunnerEnrollment",
+            &replacement_enrollment,
+        );
+        let predecessor_enrollment_pointer =
+            branch_test_pointer(&pointer_template, &predecessor_enrollment_record);
+        let replacement_enrollment_pointer =
+            branch_test_pointer(&pointer_template, &replacement_enrollment_record);
+        let predecessor_status = json!({
+            "schemaVersion": "chaos.bootstrap-trust-status-recipe/v2",
+            "campaign": campaign,
+            "subject": predecessor_subject,
+            "subjectKey": predecessor_key_value,
+            "enrollmentId": predecessor_enrollment_id,
+            "statusKind": "Replaced",
+            "oldEnrollment": predecessor_enrollment_pointer,
+            "newEnrollment": replacement_enrollment_pointer,
+            "replacementAuthority": supersession_reference,
+        });
+        let replacement_status = branch_test_active_status(
+            &campaign,
+            &replacement_subject,
+            &replacement_key_value,
+            &replacement_enrollment_id,
+            &replacement_enrollment_pointer,
+            &supersession_reference,
+            false,
+        );
+        let predecessor_status_record =
+            branch_test_durable_carrier(&pointer_template, "TrustStatus", &predecessor_status);
+        let replacement_status_record =
+            branch_test_durable_carrier(&pointer_template, "TrustStatus", &replacement_status);
+        let predecessor_status_pointer =
+            branch_test_pointer(&pointer_template, &predecessor_status_record);
+        let replacement_status_pointer =
+            branch_test_pointer(&pointer_template, &replacement_status_record);
+        branch["predecessorAuthority"] = json!({
+            "subjectRole": "Runner",
+            "subject": predecessor_subject,
+            "subjectKey": predecessor_key_value,
+            "enrollment": predecessor_enrollment_pointer,
+            "status": predecessor_status_pointer,
+        });
+        branch["replacementAuthority"] = json!({
+            "subjectRole": "Runner",
+            "subject": replacement_subject,
+            "subjectKey": replacement_key_value,
+            "enrollment": replacement_enrollment_pointer,
+            "status": replacement_status_pointer,
+        });
+        branch["supersessionAuthority"] = supersession_reference.clone();
+        let carriers = vec![
+            predecessor_enrollment.clone(),
+            replacement_enrollment.clone(),
+            predecessor_status.clone(),
+            replacement_status.clone(),
+        ];
+        let status = branch_test_status_capability(carriers, &runner_key, &host_witness_key);
+        let mut status_replay = branch_test_empty_status_replay();
+        for (pointer, carrier) in [
+            (
+                &branch["predecessorAuthority"]["enrollment"],
+                &predecessor_enrollment_record,
+            ),
+            (
+                &branch["predecessorAuthority"]["status"],
+                &predecessor_status_record,
+            ),
+            (
+                &branch["replacementAuthority"]["enrollment"],
+                &replacement_enrollment_record,
+            ),
+            (
+                &branch["replacementAuthority"]["status"],
+                &replacement_status_record,
+            ),
+        ] {
+            branch_test_replay_carrier(&mut status_replay, pointer, carrier);
+        }
+        let mut admission_replay = branch_test_empty_admission_replay();
+        branch_test_replay_admission(&mut admission_replay, &supersession_reference, &record);
+        let payload_bytes = canonical(&branch);
+        let frame = AccumulatedBootstrapFrame {
+            frame_kind: "HostBootstrapBranchWitness".to_owned(),
+            registration_id: "schema.host-bootstrap-branch-witness".to_owned(),
+            schema_id: "chaos.host-bootstrap-branch-witness/v2".to_owned(),
+            encoding: "CanonicalJson".to_owned(),
+            frame_bytes: Vec::new(),
+            payload_sha256: digest(&payload_bytes),
+            payload_bytes,
+            payload: branch,
+        };
+        let mut fixture = BootstrapBranchWitnessTestFixture {
+            frames: vec![frame],
+            status,
+            status_replay,
+            admission_replay,
+            roster,
+            runner_signing_key,
+            host_witness_signing_key,
+        };
+        fixture.resign();
+        fixture
+    }
+
+    fn assert_branch_witness_rejected(
+        fixture: &BootstrapBranchWitnessTestFixture,
+        expected: BootstrapBranchWitnessRejectionCode,
+    ) {
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapBranchWitnessVerdict::Rejected(expected)
+        );
+    }
+
+    #[test]
+    fn branch_witness_genesis_positive_vector() {
+        let fixture = bootstrap_branch_witness_genesis_fixture();
+        let verified = fixture
+            .verify()
+            .unwrap_or_else(|error| panic!("Genesis branch rejected: {error:?}"));
+        assert_eq!(verified.branch.bytes, fixture.frames[0].payload_bytes);
+        assert_eq!(
+            verified.branch_sha256.to_hex(),
+            fixture.frames[0].payload["branchSha256"]
+                .as_str()
+                .expect("branch digest")
+        );
+    }
+
+    #[test]
+    fn branch_witness_supersession_positive_vector() {
+        assert_eq!(
+            bootstrap_branch_witness_supersession_fixture().verdict(),
+            BootstrapBranchWitnessVerdict::Accepted
+        );
+    }
+
+    #[test]
+    fn branch_witness_rejects_zero_and_multiple_with_separate_codes() {
+        let fixture = bootstrap_branch_witness_genesis_fixture();
+        assert_eq!(
+            bootstrap_branch_witness_verdict(
+                UnverifiedBootstrapBranchWitnesses {
+                    frames: Vec::new(),
+                    payload_digests: Vec::new(),
+                },
+                &fixture.status,
+                &fixture.status_replay,
+                &fixture.admission_replay,
+                &fixture.roster,
+            ),
+            BootstrapBranchWitnessVerdict::Rejected(
+                BootstrapBranchWitnessRejectionCode::CardinalityBelowMinimum
+            )
+        );
+        let frame = &fixture.frames[0];
+        assert_eq!(
+            bootstrap_branch_witness_verdict(
+                UnverifiedBootstrapBranchWitnesses {
+                    frames: vec![frame, frame],
+                    payload_digests: vec![frame.payload_sha256.clone(); 2],
+                },
+                &fixture.status,
+                &fixture.status_replay,
+                &fixture.admission_replay,
+                &fixture.roster,
+            ),
+            BootstrapBranchWitnessVerdict::Rejected(
+                BootstrapBranchWitnessRejectionCode::CardinalityAboveMaximum
+            )
+        );
+    }
+
+    #[test]
+    fn branch_witness_rejects_vector_length_mismatch() {
+        let fixture = bootstrap_branch_witness_genesis_fixture();
+        assert_eq!(
+            bootstrap_branch_witness_verdict(
+                UnverifiedBootstrapBranchWitnesses {
+                    frames: vec![&fixture.frames[0]],
+                    payload_digests: Vec::new(),
+                },
+                &fixture.status,
+                &fixture.status_replay,
+                &fixture.admission_replay,
+                &fixture.roster,
+            ),
+            BootstrapBranchWitnessVerdict::Rejected(
+                BootstrapBranchWitnessRejectionCode::VectorLengthMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn branch_witness_genesis_forbids_supersession_fields() {
+        let mut fixture = bootstrap_branch_witness_genesis_fixture();
+        fixture.frames[0].payload["predecessorAuthority"] =
+            fixture.frames[0].payload["subjectAuthority"].clone();
+        fixture.resign();
+        assert_branch_witness_rejected(
+            &fixture,
+            BootstrapBranchWitnessRejectionCode::UnknownProperty,
+        );
+    }
+
+    #[test]
+    fn branch_witness_supersession_forbids_genesis_fields() {
+        let mut fixture = bootstrap_branch_witness_supersession_fixture();
+        fixture.frames[0].payload["subjectAuthority"] =
+            fixture.frames[0].payload["predecessorAuthority"].clone();
+        fixture.resign();
+        assert_branch_witness_rejected(
+            &fixture,
+            BootstrapBranchWitnessRejectionCode::UnknownProperty,
+        );
+    }
+
+    #[test]
+    fn branch_witness_closed_schema_rejects_unnamed_branch_fact() {
+        let mut fixture = bootstrap_branch_witness_genesis_fixture();
+        fixture.frames[0].payload["unnamedBranchFact"] = "forbidden".into();
+        fixture.resign();
+        assert_branch_witness_rejected(
+            &fixture,
+            BootstrapBranchWitnessRejectionCode::UnknownProperty,
+        );
+    }
+
+    #[test]
+    fn branch_witness_runner_signature_deletion_is_independently_observable() {
+        let mut fixture = bootstrap_branch_witness_genesis_fixture();
+        fixture.frames[0]
+            .payload
+            .as_object_mut()
+            .expect("branch object")
+            .remove("runnerSignature");
+        fixture.sync();
+        assert_branch_witness_rejected(
+            &fixture,
+            BootstrapBranchWitnessRejectionCode::RunnerSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn branch_witness_host_signature_deletion_is_independently_observable() {
+        let mut fixture = bootstrap_branch_witness_genesis_fixture();
+        fixture.frames[0]
+            .payload
+            .as_object_mut()
+            .expect("branch object")
+            .remove("hostWitnessSignature");
+        fixture.sync();
+        assert_branch_witness_rejected(
+            &fixture,
+            BootstrapBranchWitnessRejectionCode::HostWitnessSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn branch_witness_signature_isolation_denominator_names_both_arms() {
+        const SIGNATURE_VECTORS: [&str; 2] = [
+            "branch_witness_runner_signature_deletion_is_independently_observable",
+            "branch_witness_host_signature_deletion_is_independently_observable",
+        ];
+        assert_eq!(SIGNATURE_VECTORS.len(), 2);
+        let source = include_str!("aimock_v3_authority.rs");
+        for vector in SIGNATURE_VECTORS {
+            assert!(source.contains(vector), "missing signature vector {vector}");
+        }
+    }
+
+    #[test]
+    fn branch_witness_rejects_frame_nominated_unenrolled_runner_key() {
+        let mut fixture = bootstrap_branch_witness_genesis_fixture();
+        let alien_signing_key = test_signing_key(204);
+        let alien_key = trusted_key("Runner", "alien-branch-runner", &alien_signing_key);
+        fixture.frames[0].payload["runnerSignature"] = branch_test_signature(
+            &fixture.frames[0].payload,
+            &alien_signing_key,
+            &alien_key,
+            HOST_BOOTSTRAP_BRANCH_WITNESS_RUNNER_SIGNATURE_DOMAIN,
+            BootstrapBranchWitnessRejectionCode::RunnerSignatureInvalid,
+        );
+        fixture.sync();
+        assert_branch_witness_rejected(
+            &fixture,
+            BootstrapBranchWitnessRejectionCode::RunnerKeyNotEnrolledOrWrongRole,
+        );
+    }
+
+    #[test]
+    fn branch_witness_digest_excludes_both_signatures_without_weakening_them() {
+        let mut fixture = bootstrap_branch_witness_genesis_fixture();
+        let digest_before = fixture.frames[0].payload["branchSha256"].clone();
+        fixture.frames[0].payload["runnerSignature"]["signatureBase64"] =
+            BASE64.encode([7_u8; 64]).into();
+        fixture.frames[0].payload["hostWitnessSignature"]["signatureBase64"] =
+            BASE64.encode([8_u8; 64]).into();
+        let preimage = branch_value_without_fields(
+            &fixture.frames[0].payload,
+            &["branchSha256", "runnerSignature", "hostWitnessSignature"],
+            BootstrapBranchWitnessRejectionCode::BranchDigestMismatch,
+            "branch digest independence test",
+        )
+        .expect("digest preimage");
+        assert_eq!(
+            digest_before.as_str(),
+            Some(
+                domain_digest(HOST_BOOTSTRAP_BRANCH_WITNESS_DIGEST_DOMAIN, &preimage)
+                    .expect("digest excludes signatures")
+                    .as_str()
+            )
+        );
+        fixture.sync();
+        assert_branch_witness_rejected(
+            &fixture,
+            BootstrapBranchWitnessRejectionCode::RunnerSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn branch_witness_resolves_status_only_through_verified_replay_and_vector() {
+        let mut fixture = bootstrap_branch_witness_genesis_fixture();
+        fixture.status_replay.retained_carriers_by_sha256.clear();
+        assert_branch_witness_rejected(
+            &fixture,
+            BootstrapBranchWitnessRejectionCode::EnrollmentStatusResolutionInvalid,
+        );
+    }
+
+    #[test]
+    fn branch_witness_resolves_admission_only_through_verified_replay() {
+        let mut fixture = bootstrap_branch_witness_genesis_fixture();
+        fixture.admission_replay.retained_records_by_sha256.clear();
+        assert_branch_witness_rejected(
+            &fixture,
+            BootstrapBranchWitnessRejectionCode::AdmissionRecordResolutionInvalid,
+        );
+    }
+
+    #[test]
+    fn branch_witness_genesis_arm_isolated_among_2() {
+        assert_eq!(
+            bootstrap_branch_witness_supersession_fixture().verdict(),
+            BootstrapBranchWitnessVerdict::Accepted,
+            "Supersession denominator starts green"
+        );
+        let mut fixture = bootstrap_branch_witness_genesis_fixture();
+        fixture.frames[0].payload["activationAuthority"]["recordSha256"] = "61".repeat(32).into();
+        fixture.resign();
+        assert_branch_witness_rejected(
+            &fixture,
+            BootstrapBranchWitnessRejectionCode::AdmissionRecordResolutionInvalid,
+        );
+    }
+
+    #[test]
+    fn branch_witness_supersession_arm_isolated_among_2() {
+        assert_eq!(
+            bootstrap_branch_witness_genesis_fixture().verdict(),
+            BootstrapBranchWitnessVerdict::Accepted,
+            "Genesis denominator starts green"
+        );
+        let mut fixture = bootstrap_branch_witness_supersession_fixture();
+        fixture.frames[0].payload["supersessionAuthority"]["recordSha256"] = "62".repeat(32).into();
+        fixture.resign();
+        assert_branch_witness_rejected(
+            &fixture,
+            BootstrapBranchWitnessRejectionCode::AdmissionRecordResolutionInvalid,
+        );
+    }
+
+    #[test]
+    fn branch_witness_per_arm_isolation_denominator_names_two_vectors() {
+        const ARM_VECTORS: [&str; 2] = [
+            "branch_witness_genesis_arm_isolated_among_2",
+            "branch_witness_supersession_arm_isolated_among_2",
+        ];
+        assert_eq!(ARM_VECTORS.len(), 2);
+        let source = include_str!("aimock_v3_authority.rs");
+        for vector in ARM_VECTORS {
+            assert!(
+                source.contains(vector),
+                "missing branch arm vector {vector}"
+            );
+        }
+    }
+
+    #[test]
+    fn branch_witness_rejection_code_emitter_audit_reports_twenty_two_emitters() {
+        const ALL_CODES: [BootstrapBranchWitnessRejectionCode; 22] = [
+            BootstrapBranchWitnessRejectionCode::CardinalityBelowMinimum,
+            BootstrapBranchWitnessRejectionCode::CardinalityAboveMaximum,
+            BootstrapBranchWitnessRejectionCode::VectorLengthMismatch,
+            BootstrapBranchWitnessRejectionCode::FrameKindMismatch,
+            BootstrapBranchWitnessRejectionCode::SchemaRouteMismatch,
+            BootstrapBranchWitnessRejectionCode::EncodingMismatch,
+            BootstrapBranchWitnessRejectionCode::CapExceeded,
+            BootstrapBranchWitnessRejectionCode::NonCanonicalPayload,
+            BootstrapBranchWitnessRejectionCode::ElementDigestMismatch,
+            BootstrapBranchWitnessRejectionCode::BranchKindInvalid,
+            BootstrapBranchWitnessRejectionCode::MissingRequiredField,
+            BootstrapBranchWitnessRejectionCode::UnknownProperty,
+            BootstrapBranchWitnessRejectionCode::SchemaViolation,
+            BootstrapBranchWitnessRejectionCode::BranchDigestMismatch,
+            BootstrapBranchWitnessRejectionCode::RunnerKeyNotEnrolledOrWrongRole,
+            BootstrapBranchWitnessRejectionCode::HostWitnessKeyNotEnrolledOrWrongRole,
+            BootstrapBranchWitnessRejectionCode::RunnerSignatureInvalid,
+            BootstrapBranchWitnessRejectionCode::HostWitnessSignatureInvalid,
+            BootstrapBranchWitnessRejectionCode::EnrollmentStatusResolutionInvalid,
+            BootstrapBranchWitnessRejectionCode::AdmissionRecordResolutionInvalid,
+            BootstrapBranchWitnessRejectionCode::AdmissionRecordSignatureInvalid,
+            BootstrapBranchWitnessRejectionCode::BranchAuthorityMismatch,
+        ];
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\n#[derive(Clone, Copy, Debug, Eq, PartialEq)]\nenum BootstrapBranchWitnessVerdict")
+            .expect("branch test verdict follows production verifier")
+            .0;
+        let (declaration, emitter_source) = production_source
+            .split_once("enum BootstrapBranchWitnessRejectionCode {")
+            .and_then(|(_, remainder)| {
+                remainder
+                    .split_once("}\n\n#[derive(Debug)]\nstruct BootstrapBranchWitnessRejection")
+            })
+            .expect("branch rejection declaration has a stable boundary");
+        let declared = declaration
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches(','))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            declared.len(),
+            ALL_CODES.len(),
+            "branch emitter denominator"
+        );
+        for code in ALL_CODES {
+            let name = format!("{code:?}");
+            assert!(declared.contains(name.as_str()));
+            assert!(
+                emitter_source.contains(&format!("BootstrapBranchWitnessRejectionCode::{code:?}")),
+                "declared branch rejection {code:?} has no production emitter"
+            );
+        }
+    }
+
+    #[test]
+    fn branch_witness_mutation_vector_accepts_genesis() {
+        assert_eq!(
+            bootstrap_branch_witness_genesis_fixture().verdict(),
+            BootstrapBranchWitnessVerdict::Accepted
+        );
+    }
+
+    #[test]
+    fn branch_witness_mutation_vector_accepts_supersession() {
+        assert_eq!(
+            bootstrap_branch_witness_supersession_fixture().verdict(),
+            BootstrapBranchWitnessVerdict::Accepted
+        );
+    }
+
+    #[test]
+    fn branch_witness_mutation_vector_digest_recomputation_reddens_alone() {
+        let mut fixture = bootstrap_branch_witness_genesis_fixture();
+        fixture.frames[0].payload["branchSha256"] = "71".repeat(32).into();
+        fixture.sync();
+        assert_branch_witness_rejected(
+            &fixture,
+            BootstrapBranchWitnessRejectionCode::BranchDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn branch_witness_mutation_vector_runner_signature_reddens_alone() {
+        let mut fixture = bootstrap_branch_witness_genesis_fixture();
+        fixture.frames[0].payload["runnerSignature"]["signatureBase64"] =
+            BASE64.encode([9_u8; 64]).into();
+        fixture.sync();
+        assert_branch_witness_rejected(
+            &fixture,
+            BootstrapBranchWitnessRejectionCode::RunnerSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn branch_witness_mutation_vector_host_signature_reddens_alone() {
+        let mut fixture = bootstrap_branch_witness_genesis_fixture();
+        fixture.frames[0].payload["hostWitnessSignature"]["signatureBase64"] =
+            BASE64.encode([10_u8; 64]).into();
+        fixture.sync();
+        assert_branch_witness_rejected(
+            &fixture,
+            BootstrapBranchWitnessRejectionCode::HostWitnessSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn branch_witness_mutation_vector_authority_resolution_reddens_alone() {
+        let mut fixture = bootstrap_branch_witness_genesis_fixture();
+        fixture.status_replay.retained_carriers_by_sha256.clear();
+        assert_branch_witness_rejected(
+            &fixture,
+            BootstrapBranchWitnessRejectionCode::EnrollmentStatusResolutionInvalid,
+        );
+    }
+
+    #[test]
+    fn branch_witness_mutation_harness_contract_is_file_based() {
+        let source = include_str!("../../../scripts/probes/verify-branch-witness-mutations.ts");
+        assert!(source.contains("process.exit(3)"));
+        assert!(source.contains("byte delta"));
+        assert!(source.contains("a compile failure is not a red test"));
+        assert!(source.contains("constant accept verdict"));
+        assert!(source.contains("constant reject verdict"));
+        assert!(source.contains("emitter deletion mutation"));
+        assert!(source.contains("source restored byte-identical"));
+    }
+
+    #[test]
+    fn branch_witness_production_verifier_requires_verified_capabilities() {
+        type BranchVerifier =
+            for<'a> fn(
+                &'a AccumulatedBootstrapEpochFrames,
+                &'a VerifiedBootstrapStatusCarrierVectors,
+                &'a VerifiedRunnerLedgerReplay,
+                &'a VerifiedAdmissionAuthorityReplay,
+                &'a VerifiedBootstrapTrustRoster,
+            )
+                -> Result<VerifiedBootstrapBranchWitness, BootstrapBranchWitnessRejection>;
+        let verifier: BranchVerifier = verify_bootstrap_branch_witness;
+        assert!(std::ptr::fn_addr_eq(
+            verifier,
+            verify_bootstrap_branch_witness as BranchVerifier,
         ));
     }
 
