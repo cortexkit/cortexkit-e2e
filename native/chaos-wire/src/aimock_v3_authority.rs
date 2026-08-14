@@ -1146,6 +1146,16 @@ struct VerifiedLocalProvisioningAnchor {
     anchor_digest: String,
 }
 
+impl VerifiedLocalProvisioningAnchor {
+    fn sidecar_signing_key_enrollment_public_keys(&self) -> SidecarSigningKeyEnrollmentPublicKeys {
+        SidecarSigningKeyEnrollmentPublicKeys {
+            provisioner_key: self.provisioner_key.clone(),
+            runner_key: None,
+            host_witness_key: None,
+        }
+    }
+}
+
 fn verify_opened_local_provisioning_anchor(
     mut file: File,
     required_owner: (u32, u32),
@@ -2417,16 +2427,16 @@ fn verify_long_lived_enrollment_recipes(
 #[derive(Clone)]
 struct SidecarSigningKeyEnrollmentPublicKeys {
     provisioner_key: TrustedBootstrapKey,
-    runner_key: TrustedBootstrapKey,
-    host_witness_key: TrustedBootstrapKey,
+    runner_key: Option<TrustedBootstrapKey>,
+    host_witness_key: Option<TrustedBootstrapKey>,
 }
 
 impl VerifiedLongLivedEnrollmentRecipes {
     fn sidecar_signing_key_enrollment_public_keys(&self) -> SidecarSigningKeyEnrollmentPublicKeys {
         SidecarSigningKeyEnrollmentPublicKeys {
             provisioner_key: self.root.local_anchor.provisioner_key.clone(),
-            runner_key: self.runner_key.clone(),
-            host_witness_key: self.host_witness_key.clone(),
+            runner_key: Some(self.runner_key.clone()),
+            host_witness_key: Some(self.host_witness_key.clone()),
         }
     }
 }
@@ -2608,8 +2618,14 @@ fn verify_sidecar_signing_key_issuer(
 ) -> Result<(), SidecarSigningKeyRejection> {
     let signature = bundle.get("provisionerSignature").unwrap_or(&Value::Null);
     if signature.get("role").and_then(Value::as_str) != Some("HostPromotionProvisioner") {
-        let enrolled_non_issuer = signing_metadata_matches_key(signature, &enrollment.runner_key)
-            || signing_metadata_matches_key(signature, &enrollment.host_witness_key);
+        let enrolled_non_issuer = enrollment
+            .runner_key
+            .as_ref()
+            .is_some_and(|key| signing_metadata_matches_key(signature, key))
+            || enrollment
+                .host_witness_key
+                .as_ref()
+                .is_some_and(|key| signing_metadata_matches_key(signature, key));
         return Err(sidecar_signing_key_rejection(
             SidecarSigningKeyRejectionCode::WrongSignerClass,
             if enrolled_non_issuer {
@@ -18471,6 +18487,7 @@ struct ReceiverLockGuard {
     device: u64,
     inode: u64,
     owner: RequiredStoreOwner,
+    created: bool,
 }
 
 impl ReceiverLockGuard {
@@ -18567,6 +18584,7 @@ impl ReceiverLockGuard {
             descriptor,
             root_directory: root_descriptor,
             owner,
+            created,
         })
     }
 
@@ -19483,17 +19501,29 @@ fn whole_file_fcntl_lock(lock_type: libc::c_short) -> libc::flock {
     lock
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReceiverConnectionHistory {
+    FirstConnection,
+    Established,
+}
+
 struct PreBootstrapReceiverStore {
     store_root: VerifiedStoreDirectory,
     receiver_lock: ReceiverLockGuard,
     session_anchor_store: SidecarSessionAnchorStore,
     owner: RequiredStoreOwner,
+    connection_history: ReceiverConnectionHistory,
 }
 
 impl PreBootstrapReceiverStore {
     fn acquire(path: &Path, owner: RequiredStoreOwner) -> Result<Self, WireError> {
         let store_root = VerifiedStoreDirectory::open(path)?;
         let receiver_lock = ReceiverLockGuard::acquire(&store_root, owner)?;
+        let connection_history = if receiver_lock.created {
+            ReceiverConnectionHistory::FirstConnection
+        } else {
+            ReceiverConnectionHistory::Established
+        };
         let session_anchor_store = SidecarSessionAnchorStore::under_receiver_lock(&receiver_lock)
             .map_err(|error| {
             failure(format!(
@@ -19506,7 +19536,35 @@ impl PreBootstrapReceiverStore {
             receiver_lock,
             session_anchor_store,
             owner,
+            connection_history,
         })
+    }
+
+    fn select_session_anchor_replay_start(
+        &self,
+        local_marker: &VerifiedLocalActiveCampaignMarker,
+        authority: &SidecarSessionAnchorAuthority,
+    ) -> Result<SessionAnchorReplayStart, SidecarSessionAnchorRejection> {
+        self.receiver_lock
+            .assert_identity_and_locks_held()
+            .map_err(|error| {
+                sidecar_session_anchor_rejection(
+                    SidecarSessionAnchorRejectionCode::StorageInvalid,
+                    format!("receiver lock is not live while selecting replay start: {error}"),
+                )
+            })?;
+        match self.connection_history {
+            // Durably creating receiver.lock marks the one allowed first-connection ceremony.
+            // On every later connection, a missing session anchor is an error, not permission to repeat genesis.
+            ReceiverConnectionHistory::FirstConnection => {
+                self.session_anchor_store.begin_explicit_genesis(
+                    ExplicitSessionGenesisCeremony::from_local_marker(local_marker),
+                )
+            }
+            ReceiverConnectionHistory::Established => self
+                .session_anchor_store
+                .load_retained(local_marker, authority),
+        }
     }
 }
 
@@ -23460,6 +23518,7 @@ impl AuthorityLifecycleAdapter {
             receiver_lock,
             session_anchor_store: _session_anchor_store,
             owner,
+            connection_history: _connection_history,
         } = pre_bootstrap;
         let hello = parse_v3_artifact_for_parity(
             roots.pre_lock_session_hello_bytes(),
@@ -24654,10 +24713,13 @@ mod tests {
             boot: "sidecar-authority-end-to-end".to_owned(),
             now: 1,
         };
+        let signing_key =
+            verified_sidecar_signing_key_for_test("sidecar-authority-end-to-end", 81, &[], &[]);
         let result = sidecar_authority::verify_sidecar_bootstrap_authority(
             pre_marker_anchor,
             mint_anchor,
             local_marker,
+            signing_key,
             &frame_bytes,
             challenge,
             &session_ledger,
@@ -24951,7 +25013,9 @@ mod tests {
             .env("CKE2E_SESSION_ANCHOR_PROCESS", role)
             .env("CKE2E_SESSION_ANCHOR_STORE", root)
             .env("CKE2E_SESSION_ANCHOR_KEY_DIRECTORY", key_directory)
-            .stdin(Stdio::null());
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         command
     }
 
@@ -24993,20 +25057,27 @@ mod tests {
             "campaign-cross-process",
         )
         .expect("process reads its provisioned signing key independently");
-        let guard = ReceiverLockGuard::acquire(&directory, owner)
-            .expect("process acquires receiver lock independently");
-        let store = SidecarSessionAnchorStore::under_receiver_lock(&guard)
-            .expect("process opens anchor storage under its own lock");
+        let pre_bootstrap = PreBootstrapReceiverStore::acquire(&root, owner)
+            .expect("process acquires the pre-bootstrap receiver Store independently");
+        let replay_start = pre_bootstrap.select_session_anchor_replay_start(
+            &session_anchor_marker("campaign-cross-process"),
+            &signing_key.session_anchor_authority(),
+        );
         match role.as_str() {
-            "write" => {
-                let _ = retain_first_session_anchor(&store, &signing_key, "campaign-cross-process");
-            }
-            "read" => {
-                let retained = store
-                    .load_retained(
-                        &session_anchor_marker("campaign-cross-process"),
-                        &signing_key.session_anchor_authority(),
+            "select-genesis-and-write" => {
+                let replay_start = replay_start.expect("process A selects explicit genesis");
+                assert!(matches!(replay_start, SessionAnchorReplayStart::Genesis(_)));
+                pre_bootstrap
+                    .session_anchor_store
+                    .retain_verified_session(
+                        replay_start,
+                        &session_anchor_replay(1, 128),
+                        &signing_key,
                     )
+                    .expect("process A retains its verified first session");
+            }
+            "select-retained" => {
+                let retained = replay_start
                     .expect("process B loads the anchor written before process A exited");
                 let SessionAnchorReplayStart::Retained(retained) = retained else {
                     panic!("process B cannot infer genesis from retained state");
@@ -25014,6 +25085,14 @@ mod tests {
                 assert_eq!(
                     retained.signer_disposition,
                     SidecarSigningKeyDisposition::SupersededWithProvenance
+                );
+            }
+            "select-missing" => {
+                let error = replay_start
+                    .expect_err("process B must refuse an anchor deleted after connection one");
+                assert_eq!(
+                    error.code,
+                    SidecarSessionAnchorRejectionCode::MissingRetainedAnchor
                 );
             }
             _ => panic!("unknown session-anchor process role {role}"),
@@ -25039,21 +25118,22 @@ mod tests {
     }
 
     #[test]
-    fn sidecar_session_anchor_retained_branch_survives_a_real_process_restart() {
+    fn sidecar_session_anchor_production_selection_names_genesis_then_retained_across_processes() {
         let (_temporary, root, _owner) = prepared_store("anchor-cross-process");
         let key_directory = root.join("sidecar-signing-key");
         let (_, old_bundle, old_secret) =
             sidecar_signing_key_test_delivery("campaign-cross-process", 91, &[], &[]);
         write_sidecar_signing_key_test_delivery(&key_directory, &old_bundle, &old_secret);
-        let writer = session_anchor_process_command("write", &root, &key_directory)
-            .status()
-            .expect("launch process A");
+        let writer =
+            session_anchor_process_command("select-genesis-and-write", &root, &key_directory)
+                .status()
+                .expect("launch process A");
         assert!(writer.success(), "process A writes the durable anchor");
 
         let (_, rotated_bundle, rotated_secret) =
             sidecar_signing_key_test_delivery("campaign-cross-process", 92, &[91], &[]);
         write_sidecar_signing_key_test_delivery(&key_directory, &rotated_bundle, &rotated_secret);
-        let reader = session_anchor_process_command("read", &root, &key_directory)
+        let reader = session_anchor_process_command("select-retained", &root, &key_directory)
             .status()
             .expect("launch process B after process A exits");
         assert!(reader.success(), "process B loads the retained anchor");
@@ -25067,7 +25147,10 @@ mod tests {
         sidecar_signing_key_test_resign_bundle(
             &mut bundle,
             &test_signing_key(72),
-            &enrollment.runner_key,
+            enrollment
+                .runner_key
+                .as_ref()
+                .expect("test enrollment includes Runner"),
         );
         let error = verify_sidecar_signing_key_delivery(
             &enrollment,
@@ -25241,21 +25324,25 @@ mod tests {
 
     #[test]
     fn sidecar_session_anchor_deleted_after_connection_one_is_named_missing_refusal_not_genesis() {
-        let (_temporary, root, _guard, store, secret) =
-            session_anchor_fixture("anchor-delete-downgrade");
-        let _acknowledgement = retain_first_session_anchor(&store, &secret, "campaign-anchor");
+        let (_temporary, root, _owner) = prepared_store("anchor-delete-downgrade");
+        let key_directory = root.join("sidecar-signing-key");
+        let (_, bundle, secret) =
+            sidecar_signing_key_test_delivery("campaign-cross-process", 91, &[], &[]);
+        write_sidecar_signing_key_test_delivery(&key_directory, &bundle, &secret);
+        let writer =
+            session_anchor_process_command("select-genesis-and-write", &root, &key_directory)
+                .status()
+                .expect("launch connection-one process");
+        assert!(writer.success(), "connection one writes the durable anchor");
         std::fs::remove_file(root.join(SIDECAR_SESSION_ANCHOR_ENTRY))
-            .expect("delete retained anchor to model downgrade");
+            .expect("delete retained anchor after connection one exits");
 
-        let error = store
-            .load_retained(
-                &session_anchor_marker("campaign-anchor"),
-                &secret.session_anchor_authority(),
-            )
-            .expect_err("continued connection cannot infer genesis from absence");
-        assert_eq!(
-            error.code,
-            SidecarSessionAnchorRejectionCode::MissingRetainedAnchor
+        let reader = session_anchor_process_command("select-missing", &root, &key_directory)
+            .status()
+            .expect("launch later connection process");
+        assert!(
+            reader.success(),
+            "later process names MissingRetainedAnchor instead of selecting genesis"
         );
     }
 
@@ -25457,6 +25544,40 @@ mod tests {
                 &session_anchor_marker("campaign-anchor"),
             ))
             .expect_err("genesis ceremony cannot overwrite retained state");
+        assert_eq!(
+            error.code,
+            SidecarSessionAnchorRejectionCode::GenesisAlreadyEstablished
+        );
+    }
+
+    #[test]
+    fn sidecar_session_anchor_production_selection_names_genesis_already_established() {
+        let (_temporary, root, owner) = prepared_store("anchor-selection-genesis-established");
+        let signing_key = verified_sidecar_signing_key_for_test("campaign-anchor", 81, &[], &[]);
+        let first = PreBootstrapReceiverStore::acquire(&root, owner)
+            .expect("first connection acquires receiver Store");
+        let replay_start = first
+            .select_session_anchor_replay_start(
+                &session_anchor_marker("campaign-anchor"),
+                &signing_key.session_anchor_authority(),
+            )
+            .expect("first connection selects explicit genesis");
+        first
+            .session_anchor_store
+            .retain_verified_session(replay_start, &session_anchor_replay(1, 128), &signing_key)
+            .expect("first connection retains an anchor");
+        drop(first);
+        std::fs::remove_file(root.join(RECEIVER_LOCK_ENTRY))
+            .expect("remove connection-history witness for rejection vector");
+
+        let recreated = PreBootstrapReceiverStore::acquire(&root, owner)
+            .expect("recreate receiver Store witness");
+        let error = recreated
+            .select_session_anchor_replay_start(
+                &session_anchor_marker("campaign-anchor"),
+                &signing_key.session_anchor_authority(),
+            )
+            .expect_err("explicit genesis cannot coexist with retained anchor state");
         assert_eq!(
             error.code,
             SidecarSessionAnchorRejectionCode::GenesisAlreadyEstablished
@@ -27940,8 +28061,8 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             .find("read_local_provisioning_anchor_before_promotion()")
             .expect("production sidecar reads provisioning anchors");
         let runner_channel_store = wiring
-            .find("&pre_bootstrap.session_anchor_store")
-            .expect("runner-channel acquisition receives the locked anchor store");
+            .find("acquire_runner_channel_inputs(&local_marker, &pre_bootstrap, &signing_key)")
+            .expect("runner-channel acquisition receives the locked pre-bootstrap Store");
         assert!(acquisition < first_anchor);
         assert!(acquisition < runner_channel_store);
     }

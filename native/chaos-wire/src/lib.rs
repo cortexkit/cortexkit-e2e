@@ -1,9 +1,9 @@
 pub mod aimock_bootstrap_v2;
 pub mod aimock_v3;
-/// This module is only partially used in production, so the compiler still flags 102 items in its
-/// lifecycle, store, and recovery paths as unused. `authority-reachability-baseline.txt` tracks that
-/// compiler-derived set and fails on drift. Remove this allowance when every tracked item has a
-/// production caller.
+/// This module is only partially used in production, so the compiler still flags 97 tracked items
+/// in its lifecycle, store, and recovery paths as unused. `authority-reachability-baseline.txt`
+/// tracks that compiler-derived set and fails on drift. Remove this allowance when every tracked
+/// item has a production caller.
 #[allow(dead_code)]
 mod aimock_v3_authority;
 #[cfg(test)]

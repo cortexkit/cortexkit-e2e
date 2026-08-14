@@ -52,9 +52,9 @@ const mutations: readonly Mutation[] = [
   {
     label: "admit a non-provisioner issuer role",
     pattern: `if signature.get("role").and_then(Value::as_str) != Some("HostPromotionProvisioner") {
-        let enrolled_non_issuer = signing_metadata_matches_key(signature, &enrollment.runner_key)`,
+        let enrolled_non_issuer = enrollment`,
     replacement: `if signature.get("role").and_then(Value::as_str) == Some("HostPromotionProvisioner") {
-        let enrolled_non_issuer = signing_metadata_matches_key(signature, &enrollment.runner_key)`,
+        let enrolled_non_issuer = enrollment`,
     test: "sidecar_signing_key_refuses_an_enrolled_key_from_the_wrong_signer_class",
   },
 ];

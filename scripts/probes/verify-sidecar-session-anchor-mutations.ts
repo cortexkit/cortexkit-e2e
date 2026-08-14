@@ -16,6 +16,20 @@ interface Mutation {
 
 const mutations: readonly Mutation[] = [
   {
+    label: "downgrade established connection to genesis",
+    pattern: `            ReceiverConnectionHistory::Established => self
+                .session_anchor_store
+                .load_retained(local_marker, authority),`,
+    replacement: `            ReceiverConnectionHistory::Established => {
+                let _ = authority;
+                self.session_anchor_store.begin_explicit_genesis(
+                    ExplicitSessionGenesisCeremony::from_local_marker(local_marker),
+                )
+            }`,
+    expectedFailure:
+      "sidecar_session_anchor_deleted_after_connection_one_is_named_missing_refusal_not_genesis",
+  },
+  {
     label: "rename missing retained anchor refusal",
     pattern: `            let code = if error.raw_os_error() == Some(libc::ENOENT) {
                 SidecarSessionAnchorRejectionCode::MissingRetainedAnchor
@@ -37,7 +51,7 @@ const mutations: readonly Mutation[] = [
   },
   {
     label: "delete anchor countersignature verification",
-    pattern: `        verify_trusted_bootstrap_signature(trusted_receiver_key, &preimage, &signature).map_err(
+    pattern: `        verify_trusted_bootstrap_signature(trusted_signing_key, &preimage, &signature).map_err(
             |error| {
                 sidecar_session_anchor_rejection(
                     SidecarSessionAnchorRejectionCode::CountersignatureInvalid,
@@ -45,7 +59,7 @@ const mutations: readonly Mutation[] = [
                 )
             },
         )?;`,
-    replacement: `        let _ = (trusted_receiver_key, &preimage, &signature);`,
+    replacement: `        let _ = (trusted_signing_key, &preimage, &signature);`,
     expectedFailure:
       "sidecar_session_anchor_with_failed_countersignature_is_rejected",
   },
@@ -92,9 +106,13 @@ function byteDelta(
 
 function resultNames(output: string, result: "ok" | "FAILED"): string[] {
   const expression = new RegExp(`^test (.+) \\.\\.\\. ${result}$`, "gm");
-  return [...output.matchAll(expression)]
-    .map((match) => match[1]?.split("::").at(-1) ?? "")
-    .filter((name) => name.startsWith("sidecar_session_anchor_"));
+  return [
+    ...new Set(
+      [...output.matchAll(expression)]
+        .map((match) => match[1]?.split("::").at(-1) ?? "")
+        .filter((name) => name.startsWith("sidecar_session_anchor_")),
+    ),
+  ];
 }
 
 function runTests(): {
@@ -136,9 +154,9 @@ function runTests(): {
 const originalBytes = await Bun.file(sourcePath).bytes();
 const originalText = new TextDecoder().decode(originalBytes);
 const baseline = runTests();
-if (!baseline.success || baseline.failed.length !== 0 || baseline.passed.length !== 13) {
+if (!baseline.success || baseline.failed.length !== 0 || baseline.passed.length !== 22) {
   throw new Error(
-    `sidecar session-anchor baseline is not exactly thirteen green tests\n${baseline.output}`,
+    `sidecar session-anchor baseline is not exactly twenty-two green tests\n${baseline.output}`,
   );
 }
 

@@ -1,20 +1,21 @@
 # Live dead-symbol baseline for the private v3 authority module.
 #
-# `run_sidecar` now acquires the receiver lock and opens the session-anchor Store before reading
-# authority anchors, then reaches production local observation and challenge construction, bootstrap
-# exchange, epoch minting, anchor projection, the CampaignDeclared admission join, and the fixed-path
-# verifier for the provisioner-signed public bundle plus sidecar-custodied secret. Runner-channel
-# session completion is still unbuilt, so `run_sidecar` does not yet call the retained-anchor
-# read/write primitive. Symbols leaving the historical dead set in this slice: RECEIVER_LOCK_ENTRY,
-# ReceiverLockGuard, RequiredStoreOwner, and STORE_ROOT. `under_receiver_lock` also gained its first
-# production caller but postdates the frozen 116-symbol universe. The measured historical set is now
-# 98 dead / 18 reachable.
+# `run_sidecar` acquires the receiver lock and opens the session-anchor Store before reading authority
+# anchors. It verifies the provisioner-issued sidecar signing key, then selects explicit genesis only
+# when receiver.lock was durably created for the first connection; every established connection loads
+# and verifies the retained anchor. It constructs the challenge from that selected start. Runner-channel
+# send/receive and session-anchor writeback remain
+# unbuilt. `is_lower_hex_64` leaves the historical dead set in this slice. `begin_explicit_genesis`
+# and `load_retained` also gain their first production callers but postdate the frozen 116-symbol
+# universe. The prior receiver-store slice made RECEIVER_LOCK_ENTRY, ReceiverLockGuard,
+# RequiredStoreOwner, and STORE_ROOT reachable; `under_receiver_lock` also postdates the frozen
+# universe. The measured historical set is now 97 dead / 19 reachable.
 #
 # scripts/probes/verify-authority-reachability-baseline.ts temporarily removes the module allowance,
 # runs the compiler, derives diagnostics for aimock_v3_authority.rs, and compares the tracked dead set
 # below. The blanket allowance comes off when this list reaches zero.
 #
-# The original tracked universe contained 116 symbols across 130 warning sites. These 18 departures
+# The original tracked universe contained 116 symbols across 130 warning sites. These 19 departures
 # are now required to stay reachable; the drift probe fails if any returns to the compiler's dead set.
 # reachable DescriptorReplayFrame
 # reachable DescriptorReplaySnapshot
@@ -32,10 +33,11 @@
 # reachable digest
 # reachable domain_digest
 # reachable failure
+# reachable is_lower_hex_64
 # reachable path
 # reachable supplied_keys
 #
-# 98 tracked dead symbols at 98 tracked warning sites in aimock_v3_authority.rs.
+# 97 tracked dead symbols at 97 tracked warning sites in aimock_v3_authority.rs.
 
 AUTHORITY_RECORD_SCHEMA
 AuthorityContext
@@ -87,7 +89,6 @@ filesystem_entry_sort_key
 fixed_journal_id
 frame_for_receipt
 inventory_item_key
-is_lower_hex_64
 journal_replay
 latest_receipt
 native_fsync_evidence
