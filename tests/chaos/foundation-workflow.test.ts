@@ -241,12 +241,11 @@ test("the foundation job gates the bootstrap-v2 runtime invariants", () => {
   const steps = validation.steps as Array<Record<string, unknown>>;
   const invariants = steps.find((step) => step.name === "Verify bootstrap-v2 runtime invariants");
   expect(invariants).toMatchObject({ run: "bun run chaos:verify-bootstrap-v2-invariants" });
-  // --mode invariants specifically: the campaign mode fails by design on any
-  // commit made since the campaign closed, so wiring the wrong one turns this
-  // job permanently red and the first fix would be to remove it again.
+  // The verifier no longer supports comparisons against frozen historical
+  // baselines, so the package entry point is pinned without CLI mode flags.
   const scripts = record(JSON.parse(readFileSync("package.json", "utf8")) as Record<string, unknown>, "package.json").scripts;
   expect(record(scripts, "scripts")["chaos:verify-bootstrap-v2-invariants"]).toBe(
-    "bun scripts/verify-chaos-aimock-bootstrap-v2-contract-foundation.ts --mode invariants",
+    "bun scripts/verify-chaos-aimock-bootstrap-v2-contract-foundation.ts",
   );
 });
 

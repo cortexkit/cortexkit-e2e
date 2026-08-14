@@ -1,46 +1,29 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
 
-// Two modes, because the seven rules are not all the same kind of thing.
-//
-// "campaign" runs all seven and answers a question about a FINISHED project:
-// did the bootstrap-v2 contract-foundation campaign stay inside its declared
-// scope? Rules 1, 2 and the lib.rs arm of rule 3 all compare the working tree
-// against commits frozen when that campaign closed, so they report every commit
-// made since as a violation. That is correct for their question and useless as a
-// standing gate.
-//
-// "invariants" runs the subset that is permanently true of the shipped parser:
-// its public API matches the pinned ABI, it has no unreachable code, it performs
-// no I/O at runtime, the generators write only where they declare, and the
-// capability rules are AST-based rather than text searches. Nothing else in the
-// repository checks any of these, so this mode is what CI gates on.
-//
-// Rules 2 and 3-lib.rs look permanent because they pass today. They pass because
-// nothing has touched Cargo.lock or the crate manifest since the campaign base
-// (0 of the 64 commits since; 1 touched lib.rs), not because they hold in
-// general -- appending a comment to Cargo.lock or adding an unrelated public
-// function to lib.rs makes both fire.
-type Mode = "campaign" | "invariants";
+// This verifier keeps only checks that enforce current repository properties.
+// The removed path-ownership rule answered whether commits in the Bootstrap-v2
+// contract-foundation campaign stayed inside that campaign's frozen path list.
+// That ownership question ended with the campaign; moving its baseline to HEAD
+// would merely manufacture a zero that remained zero until another freeze. The
+// Cargo lock-byte, new-declaration, and lib.rs comparisons also used frozen
+// snapshots and retired for the same reason. The remaining dependency check,
+// reported as R2, compares every declaration with live Cargo resolution and
+// resolves workspace-inherited dependencies through the root manifest.
 
-const SOURCE_BASELINE = "3cd333305918da3cffb5def7e10ea9756b589f72";
-const CAMPAIGN_START = "f6b05ea135e3c3c2cecf6fd23c2ea74cf7419ab9";
 const VERIFIER_PATH = "scripts/verify-chaos-aimock-bootstrap-v2-contract-foundation.ts";
 const TS_RUNTIME_PATH = "src/chaos/aimock-bootstrap-v2-schema.ts";
 const RUST_RUNTIME_PATH = "native/chaos-wire/src/aimock_bootstrap_v2.rs";
-const RUST_LIB_PATH = "native/chaos-wire/src/lib.rs";
 const CARGO_PATH = "native/chaos-wire/Cargo.toml";
+const WORKSPACE_CARGO_PATH = "Cargo.toml";
 const CARGO_LOCK_PATH = "Cargo.lock";
 
-type Rule = 1 | 2 | 3 | 4 | 5 | 6 | 7;
+type Rule = 2 | 3 | 4 | 5 | 6 | 7;
 type Failure = Readonly<{ rule: Rule; path: string; item: string; detail: string }>;
-type Owner = "PreF0" | "F0" | "F1" | "F2";
-type OwnedPath = Readonly<{ pattern: string; owner: Owner; count?: number }>;
-type GitChange = Readonly<{ status: string; path: string }>;
 type TsFunction = Readonly<{ id: string; name: string; node: ts.FunctionLikeDeclaration; exported: boolean }>;
 type TsAnalysis = Readonly<{
   sourceFile: ts.SourceFile;
@@ -67,165 +50,19 @@ function command(root: string, args: readonly string[]): string {
   return execFileSync("git", [...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 }
 
-function commandBytes(root: string, args: readonly string[]): Buffer {
-  return execFileSync("git", [...args], { cwd: root, encoding: "buffer", stdio: ["ignore", "pipe", "pipe"] });
-}
-
-function normalizeRepositoryPath(path: string): string {
-  return path.replaceAll("\\", "/").replace(/^\.\//, "");
-}
-
 function rootFromArguments(): string {
-  const rootFlag = process.argv.indexOf("--root");
-  if (rootFlag >= 0) {
-    const value = process.argv[rootFlag + 1];
-    if (!value) throw new Error("--root requires a repository path");
-    return resolve(value);
+  const args = process.argv.slice(2);
+  if (args.length === 0) return resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  if (args.length !== 2 || args[0] !== "--root" || !args[1]) {
+    throw new Error("the verifier accepts only an optional '--root <repository path>' argument");
   }
-  return resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  return resolve(args[1]);
 }
 
 function sourcePath(root: string, path: string): string {
   return resolve(root, path);
 }
 
-function gitFile(root: string, revision: string, path: string): Buffer {
-  return commandBytes(root, ["show", `${revision}:${path}`]);
-}
-
-function diffChanges(root: string, base: string, candidate: string): readonly GitChange[] {
-  const fields = commandBytes(root, ["diff", "--name-status", "-z", "--no-renames", base, candidate])
-    .toString("utf8")
-    .split("\0");
-  const changes: GitChange[] = [];
-  for (let index = 0; index + 1 < fields.length; index += 2) {
-    const status = fields[index];
-    const path = fields[index + 1];
-    if (!status || !path) continue;
-    changes.push({ status, path: normalizeRepositoryPath(path) });
-  }
-  return changes;
-}
-
-function treeModes(root: string, revision: string): ReadonlyMap<string, string> {
-  const fields = commandBytes(root, ["ls-tree", "-r", "-z", revision]).toString("utf8").split("\0");
-  const modes = new Map<string, string>();
-  for (const field of fields) {
-    if (!field) continue;
-    const tab = field.indexOf("\t");
-    if (tab < 0) throw new Error(`could not parse git tree record ${JSON.stringify(field)}`);
-    const metadata = field.slice(0, tab).split(" ");
-    const path = normalizeRepositoryPath(field.slice(tab + 1));
-    const mode = metadata[0];
-    if (!mode) throw new Error(`missing mode for ${path}`);
-    modes.set(path, mode);
-  }
-  return modes;
-}
-
-function markdownSection(markdown: string, heading: string, nextHeadingPrefix: string): readonly string[] {
-  const lines = markdown.split("\n");
-  const start = lines.findIndex((line) => line.trim() === heading);
-  if (start < 0) throw new Error(`missing required heading ${heading}`);
-  const result: string[] = [];
-  for (let index = start + 1; index < lines.length; index += 1) {
-    const line = lines[index]!;
-    if (line.startsWith(nextHeadingPrefix)) break;
-    result.push(line);
-  }
-  return result;
-}
-
-function markdownPaths(lines: readonly string[]): readonly OwnedPath[] {
-  const paths: OwnedPath[] = [];
-  for (const line of lines) {
-    const match = /^\s*-\s+`([^`]+)`(?:\s+\((\d+) paths\))?(?:\s+\([^)]*\))?\s*$/.exec(line);
-    if (!match) continue;
-    const pattern = match[1];
-    if (!pattern) throw new Error(`empty markdown path in ${line}`);
-    const count = match[2] === undefined ? undefined : Number(match[2]);
-    if (count !== undefined && (!Number.isSafeInteger(count) || count <= 0)) throw new Error(`invalid markdown path count ${line}`);
-    paths.push({ pattern, owner: "F2", count });
-  }
-  if (paths.length === 0) throw new Error("required markdown path list is empty");
-  return paths;
-}
-
-function ownedDraftPaths(markdown: string, owner: Owner): readonly OwnedPath[] {
-  const heading = `#### ${owner} owned paths`;
-  const rows = markdownPaths(markdownSection(markdown, heading, "#### "));
-  return rows.map((row) => ({ ...row, owner }));
-}
-
-function preF0Paths(markdown: string): readonly string[] {
-  const rows = markdownPaths(markdownSection(markdown, "## Unchanged: the seven pre-F0 rows", "## "));
-  const exact = rows.map((row) => row.pattern);
-  if (exact.length !== 7 || exact.some((path) => path.endsWith("/**"))) {
-    throw new Error("the amendment did not provide exactly seven concrete pre-F0 paths");
-  }
-  return exact;
-}
-
-function amendmentPaths(markdown: string): readonly OwnedPath[] {
-  const rows = markdownPaths(markdownSection(markdown, "## Amended additions", "## Verification"));
-  return rows.map((row) => ({ ...row, owner: "F2" }));
-}
-
-function matchesOwnedPath(path: string, owned: OwnedPath): boolean {
-  if (!owned.pattern.endsWith("/**")) return path === owned.pattern;
-  return path.startsWith(owned.pattern.slice(0, -2));
-}
-
-function checkInventory(root: string, candidate: string): readonly Failure[] {
-  const draftPath = ".cortexkit/alfonso/drafts/2026-07-22-bootstrap-v2-contract-foundation.md";
-  const amendmentPath = "docs/chaos-aimock-bootstrap-v2-ownership-amendment.md";
-  try {
-    const draft = readFileSync(sourcePath(root, draftPath), "utf8");
-    const amendment = readFileSync(sourcePath(root, amendmentPath), "utf8");
-    const expectedPreF0 = preF0Paths(amendment);
-    const observedPreF0 = diffChanges(root, SOURCE_BASELINE, CAMPAIGN_START).map((change) => change.path).sort();
-    if (observedPreF0.length !== 7 || observedPreF0.join("\n") !== [...expectedPreF0].sort().join("\n")) {
-      return [failure(1, amendmentPath, "pre-F0 inventory", "SourceBaseline..CampaignStart is not the seven paths stated by the amendment")];
-    }
-
-    const owned: OwnedPath[] = [
-      ...expectedPreF0.map((pattern) => ({ pattern, owner: "PreF0" as const })),
-      ...ownedDraftPaths(draft, "F0"),
-      ...ownedDraftPaths(draft, "F1"),
-      ...ownedDraftPaths(draft, "F2"),
-      ...amendmentPaths(amendment),
-    ];
-    const changes = diffChanges(root, SOURCE_BASELINE, candidate);
-    if (changes.length === 0) return [failure(1, ".", "candidate inventory", "SourceBaseline..C is empty and cannot be evaluated")];
-    const modes = treeModes(root, candidate);
-    const failures: Failure[] = [];
-    for (const change of changes) {
-      if (change.status.startsWith("D")) {
-        failures.push(failure(1, change.path, "deletion", "deletions are forbidden"));
-        continue;
-      }
-      const owners = owned.filter((entry) => matchesOwnedPath(change.path, entry));
-      if (owners.length === 0) {
-        failures.push(failure(1, change.path, "unauthorized path", "the path is absent from pre-F0, slice, and amendment ownership sources"));
-        continue;
-      }
-      const mode = modes.get(change.path);
-      if (mode !== "100644" && mode !== "100755") {
-        failures.push(failure(1, change.path, `mode ${mode ?? "missing"}`, "candidate mode is outside the closed inventory mode vocabulary"));
-      }
-    }
-    for (const entry of amendmentPaths(amendment)) {
-      if (entry.count === undefined) continue;
-      const count = changes.filter((change) => !change.status.startsWith("D") && matchesOwnedPath(change.path, entry)).length;
-      if (count !== entry.count) {
-        failures.push(failure(1, entry.pattern, `expected ${entry.count} paths, found ${count}`, "the amendment's bounded glob is not exact"));
-      }
-    }
-    return failures;
-  } catch (error) {
-    return [failure(1, draftPath, "inventory evaluation", error instanceof Error ? error.message : String(error))];
-  }
-}
 
 type TomlAssignment = Readonly<{ table: string; key: string; value: string; line: number }>;
 type TomlAst = Readonly<{ tables: readonly Readonly<{ name: string; array: boolean; line: number }>[]; assignments: readonly TomlAssignment[] }>;
@@ -315,70 +152,86 @@ function parseCargoTomlAst(source: string, path: string): TomlAst {
   return { tables, assignments };
 }
 
-function tomlDeclarationCounts(ast: TomlAst): ReadonlyMap<string, number> {
-  const declarations = new Map<string, number>();
-  const add = (key: string): void => {
-    declarations.set(key, (declarations.get(key) ?? 0) + 1);
+type CargoDependency = Readonly<{ name: string; version: string }>;
+type CargoResolution = Readonly<{ packages: ReadonlySet<string>; metadataError?: string }>;
+
+function cargoDependency(alias: string, value: string): CargoDependency {
+  const packageMatch = /package\s*=\s*"([A-Za-z0-9_-]+)"/.exec(value);
+  const versionMatch = /version\s*=\s*"=([^"\s]+)"/.exec(value) ?? /^"=([^"\s]+)"$/.exec(value);
+  return {
+    name: packageMatch?.[1] ?? alias,
+    version: versionMatch?.[1] ?? `non-exact:${value}`,
   };
-  for (const table of ast.tables) {
-    const root = table.name.split(".")[0];
-    if (["bin", "example", "bench", "features", "workspace", "package", "target"].includes(root ?? "")) {
-      add(`table:${table.array ? "array:" : ""}${table.name}`);
-    }
-  }
-  for (const assignment of ast.assignments) {
-    if (assignment.table === "package" && (assignment.key === "build" || assignment.key === "build-script")) {
-      add(`assignment:package.${assignment.key}`);
-    }
-  }
-  return declarations;
 }
 
-function cargoDependencies(ast: TomlAst): ReadonlyMap<string, string> {
-  const dependencies = new Map<string, string>();
+function workspaceDependencies(ast: TomlAst): ReadonlyMap<string, CargoDependency> {
+  const dependencies = new Map<string, CargoDependency>();
   for (const assignment of ast.assignments) {
-    const isDependencyTable = assignment.table === "dependencies" || assignment.table === "dev-dependencies" || assignment.table.endsWith(".dependencies");
-    if (!isDependencyTable) continue;
-    const packageMatch = /package\s*=\s*"([A-Za-z0-9_-]+)"/.exec(assignment.value);
-    const versionMatch = /version\s*=\s*"=([^"\s]+)"/.exec(assignment.value) ?? /^"=([^"\s]+)"$/.exec(assignment.value);
-    const packageName = packageMatch?.[1] ?? assignment.key;
-    dependencies.set(packageName, versionMatch?.[1] ?? `non-exact:${assignment.value}`);
+    if (assignment.table !== "workspace.dependencies") continue;
+    dependencies.set(assignment.key, cargoDependency(assignment.key, assignment.value));
   }
   return dependencies;
 }
 
-function cargoLockPackages(root: string): ReadonlySet<string> {
-  const metadata = JSON.parse(execFileSync("cargo", ["metadata", "--locked", "--format-version", "1", "--manifest-path", CARGO_PATH], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })) as {
-    packages?: readonly { name?: string; version?: string }[];
-  };
-  if (!Array.isArray(metadata.packages)) throw new Error("cargo metadata did not return a package list");
-  return new Set(metadata.packages.flatMap((pkg) => (typeof pkg.name === "string" && typeof pkg.version === "string" ? [`${pkg.name}@${pkg.version}`] : [])));
+function cargoDependencies(ast: TomlAst, workspaceAst: TomlAst): readonly CargoDependency[] {
+  const inheritedDependencies = workspaceDependencies(workspaceAst);
+  const dependencies: CargoDependency[] = [];
+  for (const assignment of ast.assignments) {
+    const isDependencyTable = assignment.table === "dependencies" || assignment.table === "dev-dependencies" || assignment.table.endsWith(".dependencies");
+    if (!isDependencyTable) continue;
+    const dottedWorkspace = /^(.+)\.workspace$/.exec(assignment.key);
+    const alias = dottedWorkspace?.[1] ?? assignment.key;
+    const inheritsWorkspace = (dottedWorkspace !== null && assignment.value === "true") || /(?:^|[{,]\s*)workspace\s*=\s*true(?:\s*[,}]|$)/.test(assignment.value);
+    if (inheritsWorkspace) {
+      dependencies.push(inheritedDependencies.get(alias) ?? { name: alias, version: `workspace-dependency-missing:${assignment.value}` });
+      continue;
+    }
+    dependencies.push(cargoDependency(alias, assignment.value));
+  }
+  return dependencies;
 }
 
-function checkCargo(root: string, candidate: string): readonly Failure[] {
-  try {
-    const baseline = parseCargoTomlAst(gitFile(root, SOURCE_BASELINE, CARGO_PATH).toString("utf8"), `${SOURCE_BASELINE}:${CARGO_PATH}`);
-    const current = parseCargoTomlAst(readFileSync(sourcePath(root, CARGO_PATH), "utf8"), CARGO_PATH);
-    const baselineDeclarations = tomlDeclarationCounts(baseline);
-    const currentDeclarations = tomlDeclarationCounts(current);
-    const failures: Failure[] = [];
-    for (const [declaration, count] of currentDeclarations) {
-      const priorCount = baselineDeclarations.get(declaration) ?? 0;
-      for (let occurrence = priorCount; occurrence < count; occurrence += 1) {
-        failures.push(failure(2, CARGO_PATH, declaration, "new Cargo declaration is forbidden"));
-      }
-    }
-    const baselineLock = gitFile(root, SOURCE_BASELINE, CARGO_LOCK_PATH);
-    const currentLock = readFileSync(sourcePath(root, CARGO_LOCK_PATH));
-    if (!baselineLock.equals(currentLock)) failures.push(failure(2, CARGO_LOCK_PATH, "byte hash changed", "Cargo.lock must remain byte-identical to SourceBaseline"));
+function cargoLockFilePackages(root: string): ReadonlySet<string> {
+  const source = readFileSync(sourcePath(root, CARGO_LOCK_PATH), "utf8");
+  const packages = new Set<string>();
+  for (const block of source.split(/^\[\[package\]\]\s*$/m).slice(1)) {
+    const name = /^name\s*=\s*"([^"]+)"\s*$/m.exec(block)?.[1];
+    const version = /^version\s*=\s*"([^"]+)"\s*$/m.exec(block)?.[1];
+    if (name && version) packages.add(`${name}@${version}`);
+  }
+  return packages;
+}
 
-    const beforeDependencies = cargoDependencies(baseline);
-    const currentDependencies = cargoDependencies(current);
-    const lockPackages = cargoLockPackages(root);
-    for (const [name, version] of currentDependencies) {
-      if (beforeDependencies.get(name) === version) continue;
-      if (!lockPackages.has(`${name}@${version}`)) {
-        failures.push(failure(2, CARGO_PATH, `${name}@${version}`, "dependency does not resolve to an exact unchanged Cargo.lock package"));
+function cargoMetadataPackages(root: string): CargoResolution {
+  const result = spawnSync("cargo", ["metadata", "--locked", "--format-version", "1", "--manifest-path", CARGO_PATH], {
+    cwd: root,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (result.status !== 0) {
+    const detail = (result.stderr || result.stdout || `cargo metadata exited with status ${result.status ?? "unknown"}`).trim();
+    return { packages: cargoLockFilePackages(root), metadataError: detail };
+  }
+  const metadata = JSON.parse(result.stdout) as { packages?: readonly { name?: string; version?: string }[] };
+  if (!Array.isArray(metadata.packages)) throw new Error("cargo metadata did not return a package list");
+  return {
+    packages: new Set(metadata.packages.flatMap((pkg) => (typeof pkg.name === "string" && typeof pkg.version === "string" ? [`${pkg.name}@${pkg.version}`] : []))),
+  };
+}
+
+function checkCargo(root: string): readonly Failure[] {
+  try {
+    const current = parseCargoTomlAst(readFileSync(sourcePath(root, CARGO_PATH), "utf8"), CARGO_PATH);
+    const workspace = parseCargoTomlAst(readFileSync(sourcePath(root, WORKSPACE_CARGO_PATH), "utf8"), WORKSPACE_CARGO_PATH);
+    const currentDependencies = cargoDependencies(current, workspace);
+    const resolution = cargoMetadataPackages(root);
+    const failures: Failure[] = [];
+    if (resolution.metadataError) {
+      failures.push(failure(2, CARGO_PATH, "cargo metadata --locked", resolution.metadataError));
+    }
+    for (const dependency of currentDependencies) {
+      if (!resolution.packages.has(`${dependency.name}@${dependency.version}`)) {
+        failures.push(failure(2, CARGO_PATH, `${dependency.name}@${dependency.version}`, "dependency does not resolve to an exact live Cargo metadata package"));
       }
     }
     return failures;
@@ -596,7 +449,7 @@ function derivedParityAbi(root: string): Readonly<{ typescript: ReadonlySet<stri
   return { typescript, rust };
 }
 
-function checkExports(root: string, tsAnalysis: TsAnalysis, rustAnalysis: RustAnalysis, currentLib: RustAnalysis, baselineLib: RustAnalysis, mode: Mode): readonly Failure[] {
+function checkExports(root: string, tsAnalysis: TsAnalysis, rustAnalysis: RustAnalysis): readonly Failure[] {
   const abiPath = "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json";
   let allowlists: Readonly<{ typescript: ReadonlySet<string>; rust: ReadonlySet<string> }>;
   try {
@@ -617,17 +470,6 @@ function checkExports(root: string, tsAnalysis: TsAnalysis, rustAnalysis: RustAn
   }
   for (const item of allowlists.rust) {
     if (!rustAnalysis.publicItems.includes(item)) failures.push(failure(3, RUST_RUNTIME_PATH, item, "required normative parity ABI item is absent"));
-  }
-  // Campaign-scoped arm: any public item lib.rs gained since the campaign base,
-  // regardless of what it is for. Excluded from invariants mode because an
-  // unrelated future export is legitimate and would fail this comparison.
-  if (mode === "campaign") {
-    const addedLibItems = currentLib.publicItems.filter((item) => !baselineLib.publicItems.includes(item));
-    for (const item of addedLibItems) {
-      if (item !== "mod:aimock_bootstrap_v2") failures.push(failure(3, RUST_LIB_PATH, item, "lib.rs exposes an unapproved public item"));
-    }
-    const addedPublicUses = currentLib.publicUses.filter((item) => !baselineLib.publicUses.includes(item));
-    for (const item of addedPublicUses) failures.push(failure(3, RUST_LIB_PATH, item, "lib.rs adds a public re-export"));
   }
   for (const statement of tsAnalysis.sourceFile.statements) {
     if (!ts.isImportDeclaration(statement)) continue;
@@ -888,16 +730,12 @@ function checkRustEffects(rust: RustAnalysis): readonly Failure[] {
   return failures;
 }
 
-function checkReachabilityAndEffects(root: string): Readonly<{ failures: readonly Failure[]; tsAnalysis: TsAnalysis; rustAnalysis: RustAnalysis; currentLib: RustAnalysis; baselineLib: RustAnalysis }> {
+function checkReachabilityAndEffects(root: string): Readonly<{ failures: readonly Failure[]; tsAnalysis: TsAnalysis; rustAnalysis: RustAnalysis }> {
   const tsAnalysis = collectTsAnalysis(root);
   const rustSource = readFileSync(sourcePath(root, RUST_RUNTIME_PATH), "utf8");
-  const rustLibSource = readFileSync(sourcePath(root, RUST_LIB_PATH), "utf8");
-  const baselineLibSource = gitFile(root, SOURCE_BASELINE, RUST_LIB_PATH).toString("utf8");
   const rustAnalysis = rustAnalyzer(root, rustSource, "aimock_bootstrap_v2.rs");
-  const currentLib = rustAnalyzer(root, rustLibSource, "current_lib.rs");
-  const baselineLib = rustAnalyzer(root, baselineLibSource, "baseline_lib.rs");
   const failures = [...checkTsReachability(tsAnalysis), ...checkRustReachability(rustAnalysis), ...checkEffects(tsAnalysis), ...checkRustEffects(rustAnalysis)];
-  return { failures, tsAnalysis, rustAnalysis, currentLib, baselineLib };
+  return { failures, tsAnalysis, rustAnalysis };
 }
 
 function staticWriteCalls(sourceFile: ts.SourceFile, checker: ts.TypeChecker): readonly Readonly<{ node: ts.CallExpression; name: string }> [] {
@@ -1016,60 +854,31 @@ function snapshot(root: string): string {
   return `${head}\n${tree}\n${status}`;
 }
 
-function report(failures: readonly Failure[], mode: Mode): void {
-  // Name the rules actually evaluated. "PASS (rules 1-7)" from a run that
-  // skipped three of them is the shape this whole split exists to avoid.
-  const scope = mode === "campaign" ? "rules 1-7 checked" : "rules 3-7 checked; 1, 2 and the lib.rs arm of 3 are campaign-scoped";
+function report(failures: readonly Failure[]): void {
+  const scope = "rules 2-7 checked; rule 1 retired with the campaign";
   if (failures.length === 0) {
-    console.log(`bootstrap-v2 contract foundation (${mode}): PASS (${scope})`);
+    console.log(`bootstrap-v2 contract foundation: PASS (${scope})`);
     return;
   }
   for (const item of failures) console.error(`R${item.rule} ${item.path}: ${item.item} — ${item.detail}`);
-  console.error(`bootstrap-v2 contract foundation (${mode}): FAIL (${failures.length} finding${failures.length === 1 ? "" : "s"}, ${scope})`);
-}
-
-function modeFromArguments(): Mode {
-  const flag = process.argv.indexOf("--mode");
-  if (flag < 0) return "campaign";
-  const value = process.argv[flag + 1];
-  if (value !== "campaign" && value !== "invariants") throw new Error("--mode requires 'campaign' or 'invariants'");
-  return value;
+  console.error(`bootstrap-v2 contract foundation: FAIL (${failures.length} finding${failures.length === 1 ? "" : "s"}, ${scope})`);
 }
 
 async function main(): Promise<void> {
   const root = rootFromArguments();
-  const mode = modeFromArguments();
   const before = snapshot(root);
-  const failures: Failure[] = [];
-  // Campaign mode additionally requires a clean tree up front, because its
-  // question is about a specific candidate commit and a dirty tree means the
-  // thing being judged is not the thing on disk. Invariants mode does not need
-  // it: the non-mutation proof is the before/after comparison below, which holds
-  // whatever the starting state, and demanding a clean tree would make the rule
-  // unrunnable on work in progress -- which is how a check stops being run.
-  if (mode === "campaign" && before.split("\n").slice(2).join("\n") !== "") {
-    failures.push(failure(6, ".", "pre-run worktree mutation", "verifier requires a clean C snapshot before it can prove non-mutation"));
-  }
-  if (mode === "campaign") {
-    let candidate = "";
-    try {
-      candidate = command(root, ["rev-parse", "HEAD"]).trim();
-    } catch (error) {
-      failures.push(failure(1, ".", "candidate commit", error instanceof Error ? error.message : String(error)));
-    }
-    if (candidate) failures.push(...checkInventory(root, candidate), ...checkCargo(root, candidate));
-  }
+  const failures: Failure[] = [...checkCargo(root)];
   try {
     const analysis = checkReachabilityAndEffects(root);
-    failures.push(...checkExports(root, analysis.tsAnalysis, analysis.rustAnalysis, analysis.currentLib, analysis.baselineLib, mode), ...analysis.failures);
+    failures.push(...checkExports(root, analysis.tsAnalysis, analysis.rustAnalysis), ...analysis.failures);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     failures.push(failure(3, TS_RUNTIME_PATH, "AST analysis", detail), failure(4, RUST_RUNTIME_PATH, "AST analysis", detail), failure(5, TS_RUNTIME_PATH, "AST analysis", detail));
   }
   failures.push(...checkMutationScope(root), ...checkAstImplementation(root));
   const after = snapshot(root);
-  if (after !== before) failures.push(failure(6, ".", "repository snapshot changed", "verifier or a child process mutated C during verification"));
-  report(failures, mode);
+  if (after !== before) failures.push(failure(6, ".", "repository snapshot changed", "verifier or a child process mutated the repository during verification"));
+  report(failures);
   if (failures.length > 0) process.exitCode = 1;
 }
 
