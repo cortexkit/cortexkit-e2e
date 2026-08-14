@@ -3,10 +3,11 @@
 # `run_sidecar` acquires the receiver lock and opens the session-anchor Store before reading authority
 # anchors. It verifies the provisioner-issued sidecar signing key, then selects explicit genesis only
 # when receiver.lock was durably created for the first connection; every established connection loads
-# and verifies the retained anchor. It constructs the challenge from that selected start. Runner-channel
-# send/receive and session-anchor writeback remain
-# unbuilt. `is_lower_hex_64` leaves the historical dead set in this slice. `begin_explicit_genesis`
-# and `load_retained` also gain their first production callers but postdate the frozen 116-symbol
+# and verifies the retained anchor. It constructs the challenge from that selected start and binds a
+# transport channel to the corresponding genesis/retained frame-sequence mode. Runner-channel
+# send/receive and session-anchor writeback remain unbuilt. `is_lower_hex_64` is reachable through
+# retained-checkpoint validation. `begin_explicit_genesis` and `load_retained` also have their first
+# production callers but postdate the frozen 116-symbol
 # universe. The prior receiver-store slice made RECEIVER_LOCK_ENTRY, ReceiverLockGuard,
 # RequiredStoreOwner, and STORE_ROOT reachable; `under_receiver_lock` also postdates the frozen
 # universe. The measured historical set is now 97 dead / 19 reachable.

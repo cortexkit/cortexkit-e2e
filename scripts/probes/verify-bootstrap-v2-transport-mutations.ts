@@ -28,10 +28,36 @@ const mutations: readonly Mutation[] = [
     expectedFailure: "every_v2_dispatch_class_accepts_its_cap_and_rejects_cap_plus_one",
   },
   {
-    label: "widen maximum inbound frame count",
-    pattern: "const BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES: usize = 66;",
-    replacement: "const BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES: usize = 67;",
-    expectedFailure: "v2_connection_frame_count_accepts_42_and_66_and_rejects_outside",
+    label: "restore stale maximum inbound frame count",
+    pattern: "const BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES: usize = 67;",
+    replacement: "const BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES: usize = 66;",
+    expectedFailure: "v2_67_frame_connection_succeeds",
+  },
+  {
+    label: "admit predecessor on genesis connection",
+    pattern: "if self.replay_mode != BootstrapV2ReplayMode::Retained {",
+    replacement: "if self.replay_mode != BootstrapV2ReplayMode::Retained && false {",
+    expectedFailure: "v2_genesis_mode_refuses_predecessor_carrier",
+  },
+  {
+    label: "admit duplicate predecessor carrier",
+    pattern: "if self.predecessor_seen {",
+    replacement: "if self.predecessor_seen && false {",
+    expectedFailure: "v2_retained_mode_accepts_predecessor_then_current_handshake",
+  },
+  {
+    label: "erase predecessor wire discriminant",
+    pattern:
+      "BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND => BootstrapV2IngressKind::PredecessorCarrier,",
+    replacement:
+      "BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND => BootstrapV2IngressKind::ChallengeAccepted,",
+    expectedFailure: "v2_retained_mode_accepts_predecessor_then_current_handshake",
+  },
+  {
+    label: "ignore replay mode challenge contradiction",
+    pattern: "if !checkpoint_matches_mode {",
+    replacement: "if !checkpoint_matches_mode && false {",
+    expectedFailure: "v2_channel_mode_and_challenge_checkpoint_must_agree",
   },
   {
     label: "raise unchanged v1 connection cap",
@@ -115,8 +141,8 @@ function runTests(): {
 }
 
 const baseline = runTests();
-if (!baseline.success || baseline.failed.length !== 0 || baseline.passed.length !== 6) {
-  throw new Error(`bootstrap-v2 transport baseline is not exactly six green tests\n${baseline.output}`);
+if (!baseline.success || baseline.failed.length !== 0 || baseline.passed.length !== 10) {
+  throw new Error(`bootstrap-v2 transport baseline is not exactly ten green tests\n${baseline.output}`);
 }
 
 const filter = process.env.BOOTSTRAP_V2_TRANSPORT_MUTATION_FILTER;

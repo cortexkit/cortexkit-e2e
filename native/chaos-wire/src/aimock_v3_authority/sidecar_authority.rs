@@ -31,7 +31,7 @@ use sha2::{Digest, Sha256};
 #[cfg(target_os = "linux")]
 use crate::aimock_v3_transport::RUNNER_AUTHORITY_SOCKET;
 use crate::aimock_v3_transport::{
-    UnixFrameTransport, connect_runner_channel, harden_process_entry,
+    BootstrapV2FrameChannel, UnixFrameTransport, connect_runner_channel, harden_process_entry,
 };
 
 use super::sidecar_bootstrap_exchange::{
@@ -906,6 +906,7 @@ fn acquire_runner_channel_inputs<'a>(
     let replay_start = pre_bootstrap
         .select_session_anchor_replay_start(local_marker, &signing_key.session_anchor_authority())
         .map_err(SidecarAuthorityRejection::SessionAnchor)?;
+    let replay_mode = replay_start.bootstrap_v2_replay_mode();
     let mut hardened =
         harden_process_entry().map_err(SidecarAuthorityRejection::RunnerTransport)?;
     let transport = connect_runner_channel(&mut hardened)
@@ -920,6 +921,9 @@ fn acquire_runner_channel_inputs<'a>(
         &mut SystemBootstrapBoottimeClock,
     )
     .map_err(SidecarAuthorityRejection::BootstrapExchange)?;
+    // Bind the channel to replay mode before any frame can be sent or received. This function still
+    // returns RunnerChannelUnbuilt because it cannot yet collect frame bytes and public ledger evidence.
+    let _channel = BootstrapV2FrameChannel::new(transport, replay_mode);
     Err(SidecarAuthorityRejection::RunnerChannelUnbuilt)
 }
 

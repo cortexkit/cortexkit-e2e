@@ -35,7 +35,14 @@ const BOOTSTRAP_V2_AGGREGATE_CONNECTION_LIMIT: usize = 24 * 1024 * 1024;
 const BOOTSTRAP_V2_FRAME_METADATA_LIMIT: usize = 971;
 const BOOTSTRAP_V2_CHALLENGE_PAYLOAD_LIMIT: usize = 32 * 1024;
 const BOOTSTRAP_V2_MIN_CONNECTION_INBOUND_FRAMES: usize = 42;
-const BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES: usize = 66;
+const BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES: usize = 67;
+const BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND: &str = "PredecessorCarrier";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BootstrapV2ReplayMode {
+    Genesis,
+    Retained,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PeerCredentials {
@@ -215,6 +222,8 @@ pub fn harden_process_entry() -> Result<HardenedProcess, TransportError> {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) use platform::BootstrapV2FrameChannel;
+#[cfg(target_os = "linux")]
 pub use platform::{AuthenticatedUnixSession, SecureBunListener, UnixFrameTransport};
 
 #[cfg(target_os = "linux")]
@@ -251,6 +260,24 @@ pub struct UnixFrameTransport {
 #[cfg(not(target_os = "linux"))]
 pub struct AuthenticatedUnixSession {
     _private: (),
+}
+
+#[cfg(not(target_os = "linux"))]
+#[allow(dead_code)]
+pub(crate) struct BootstrapV2FrameChannel {
+    _transport: UnixFrameTransport,
+    _replay_mode: BootstrapV2ReplayMode,
+}
+
+#[cfg(not(target_os = "linux"))]
+#[allow(dead_code)]
+impl BootstrapV2FrameChannel {
+    pub(crate) fn new(transport: UnixFrameTransport, replay_mode: BootstrapV2ReplayMode) -> Self {
+        Self {
+            _transport: transport,
+            _replay_mode: replay_mode,
+        }
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -315,6 +342,7 @@ fn bootstrap_v2_transport_rejection(
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum BootstrapV2IngressKind {
+    PredecessorCarrier,
     ChallengeAccepted,
     ChallengeRefused,
     EpochFrame,
@@ -397,15 +425,19 @@ impl BootstrapV2ConnectionBudget {
 struct BootstrapV2ConnectionAccounting {
     budget: BootstrapV2ConnectionBudget,
     state: BootstrapV2ConnectionState,
+    replay_mode: BootstrapV2ReplayMode,
+    predecessor_seen: bool,
     inbound_frame_count: usize,
 }
 
 #[allow(dead_code)]
 impl BootstrapV2ConnectionAccounting {
-    fn new() -> Self {
+    fn new(replay_mode: BootstrapV2ReplayMode) -> Self {
         Self {
             budget: BootstrapV2ConnectionBudget::new(),
             state: BootstrapV2ConnectionState::AwaitingChallenge,
+            replay_mode,
+            predecessor_seen: false,
             inbound_frame_count: 0,
         }
     }
@@ -456,17 +488,37 @@ impl BootstrapV2ConnectionAccounting {
                 "bootstrap-v2 received a response before sending its challenge",
             )),
             BootstrapV2ConnectionState::AwaitingHandshakeResponse => match ingress_kind {
-                BootstrapV2IngressKind::ChallengeAccepted => Ok(()),
-                BootstrapV2IngressKind::ChallengeRefused => Ok(()),
+                BootstrapV2IngressKind::PredecessorCarrier => {
+                    // This check belongs at the protocol boundary rather than in the sidecar caller:
+                    // a genesis channel must fail closed even when its own caller is confused.
+                    if self.replay_mode != BootstrapV2ReplayMode::Retained {
+                        return Err(bootstrap_v2_transport_rejection(
+                            BootstrapV2TransportRejectionCode::UnexpectedHandshakeFrame,
+                            "bootstrap-v2 genesis connection cannot carry a predecessor",
+                        ));
+                    }
+                    if self.predecessor_seen {
+                        return Err(bootstrap_v2_transport_rejection(
+                            BootstrapV2TransportRejectionCode::UnexpectedHandshakeFrame,
+                            "bootstrap-v2 permits at most one predecessor carrier",
+                        ));
+                    }
+                    Ok(())
+                }
+                BootstrapV2IngressKind::ChallengeAccepted
+                | BootstrapV2IngressKind::ChallengeRefused => Ok(()),
                 BootstrapV2IngressKind::EpochFrame | BootstrapV2IngressKind::EpochManifest => {
                     Err(bootstrap_v2_transport_rejection(
                         BootstrapV2TransportRejectionCode::UnexpectedHandshakeFrame,
-                        "bootstrap-v2 handshake did not start with an accepted or refused carrier",
+                        "bootstrap-v2 handshake did not start with an accepted or refused current carrier",
                     ))
                 }
             },
             BootstrapV2ConnectionState::ReceivingEpoch => match ingress_kind {
-                BootstrapV2IngressKind::ChallengeAccepted
+                // Keeping predecessor and current carriers as separate kinds makes a second current
+                // acceptance unconditionally illegal instead of relying on frame position or count.
+                BootstrapV2IngressKind::PredecessorCarrier
+                | BootstrapV2IngressKind::ChallengeAccepted
                 | BootstrapV2IngressKind::ChallengeRefused => {
                     Err(bootstrap_v2_transport_rejection(
                         BootstrapV2TransportRejectionCode::UnexpectedEpochFrame,
@@ -480,8 +532,8 @@ impl BootstrapV2ConnectionAccounting {
                             "bootstrap-v2 inbound frame count overflowed usize",
                         )
                     })?;
-                    // A nonterminal frame in slot 66 would force the terminal manifest outside the
-                    // inclusive 42..=66 connection-inbound range.
+                    // A nonterminal frame in slot 67 would force the terminal manifest outside the
+                    // inclusive 42..=67 connection-inbound range.
                     if next >= BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES {
                         return Err(bootstrap_v2_transport_rejection(
                             BootstrapV2TransportRejectionCode::FrameCountAboveMaximum,
@@ -536,6 +588,9 @@ impl BootstrapV2ConnectionAccounting {
         self.budget.admit_payload(frame_payload_bytes)?;
         self.inbound_frame_count += 1;
         match ingress_kind {
+            BootstrapV2IngressKind::PredecessorCarrier => {
+                self.predecessor_seen = true;
+            }
             BootstrapV2IngressKind::ChallengeAccepted => {
                 self.state = BootstrapV2ConnectionState::ReceivingEpoch;
             }
@@ -596,7 +651,10 @@ fn enforce_bootstrap_v2_metadata_limit(
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn validate_bootstrap_v2_challenge(bytes: &[u8]) -> Result<(), BootstrapV2TransportRejection> {
+fn validate_bootstrap_v2_challenge(
+    bytes: &[u8],
+    replay_mode: BootstrapV2ReplayMode,
+) -> Result<(), BootstrapV2TransportRejection> {
     enforce_bootstrap_v2_challenge_limit(bytes.len())?;
     let canonical = crate::aimock_v3::canonicalize_v3_bytes(bytes).map_err(|_| {
         bootstrap_v2_transport_rejection(
@@ -624,6 +682,21 @@ fn validate_bootstrap_v2_challenge(bytes: &[u8]) -> Result<(), BootstrapV2Transp
         return Err(bootstrap_v2_transport_rejection(
             BootstrapV2TransportRejectionCode::InvalidChallengeFrame,
             "bootstrap-v2 challenge discriminator fields do not select protocol version 2",
+        ));
+    }
+
+    // Replay mode was chosen from the retained anchor before this function runs. Check that
+    // sessionCheckpoint is null for genesis and non-null for retained without using the challenge
+    // value to choose the transport mode.
+    let checkpoint_matches_mode = match (replay_mode, value.get("sessionCheckpoint")) {
+        (BootstrapV2ReplayMode::Genesis, Some(Value::Null)) => true,
+        (BootstrapV2ReplayMode::Retained, Some(checkpoint)) if !checkpoint.is_null() => true,
+        _ => false,
+    };
+    if !checkpoint_matches_mode {
+        return Err(bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::InvalidChallengeFrame,
+            format!("bootstrap-v2 {replay_mode:?} channel contradicts challenge sessionCheckpoint"),
         ));
     }
     Ok(())
@@ -873,8 +946,15 @@ fn inspect_bootstrap_v2_frame(
         ));
     }
 
+    // PredecessorCarrier is a transport-sequencing discriminant over the already registered
+    // accepted-carrier payload. Reusing that payload route preserves its schema and cap while the
+    // distinct outer kind prevents a predecessor from being mistaken for another current carrier.
+    let catalog_frame_kind = match frame_kind {
+        BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND => "ChallengeAccepted",
+        _ => frame_kind,
+    };
     let (registration_id, decoded_payload_limit) =
-        bootstrap_v2_route_limit(frame_kind, schema_id, encoding)?;
+        bootstrap_v2_route_limit(catalog_frame_kind, schema_id, encoding)?;
     if payload.len() > decoded_payload_limit {
         return Err(bootstrap_v2_transport_rejection(
             BootstrapV2TransportRejectionCode::FramePayloadLimitExceeded,
@@ -885,6 +965,7 @@ fn inspect_bootstrap_v2_frame(
         ));
     }
     let ingress_kind = match frame_kind {
+        BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND => BootstrapV2IngressKind::PredecessorCarrier,
         "ChallengeAccepted" => BootstrapV2IngressKind::ChallengeAccepted,
         "ChallengeRefused" => BootstrapV2IngressKind::ChallengeRefused,
         "BootstrapEpochManifest" => BootstrapV2IngressKind::EpochManifest,
@@ -950,13 +1031,12 @@ mod platform {
     use super::{
         AUTHORITY_DIRECTORY_BIRTH_MODE, AUTHORITY_DIRECTORY_STEADY_MODE, AUTHORITY_SOCKET_MODE,
         BUN_AUTHORITY_DIRECTORY, BUN_GID, BUN_UID, BootstrapV2ConnectionAccounting,
-        BootstrapV2ConnectionState, BootstrapV2FrameDispatch, BootstrapV2IngressKind,
-        BootstrapV2TransportRejection, BootstrapV2TransportRejectionCode, FRAME_PREFIX_BYTES,
-        PeerCredentials, READ_PROGRESS_DEADLINE_SECONDS, RUNNER_AUTHORITY_SOCKET, SIDECAR_GID,
-        SIDECAR_UID, SIDECAR_UMASK, StaleSocketName, TransportError, V3CapClass,
-        VerifiedStaleSocketCleanup, VerifiedTransportSession, WireError,
-        bootstrap_v2_transport_rejection, frame_limit, inspect_bootstrap_v2_frame,
-        v1_connection_buffer_after, validate_bootstrap_v2_challenge,
+        BootstrapV2FrameDispatch, BootstrapV2ReplayMode, BootstrapV2TransportRejection,
+        BootstrapV2TransportRejectionCode, FRAME_PREFIX_BYTES, PeerCredentials,
+        READ_PROGRESS_DEADLINE_SECONDS, RUNNER_AUTHORITY_SOCKET, SIDECAR_GID, SIDECAR_UID,
+        SIDECAR_UMASK, StaleSocketName, TransportError, V3CapClass, VerifiedStaleSocketCleanup,
+        VerifiedTransportSession, WireError, bootstrap_v2_transport_rejection, frame_limit,
+        inspect_bootstrap_v2_frame, v1_connection_buffer_after, validate_bootstrap_v2_challenge,
     };
     // Only this module's own test submodule reads the v1 cap directly; production code reaches it
     // through v1_connection_buffer_after. An ungated import is an unused-import error in the lib
@@ -1005,17 +1085,20 @@ mod platform {
     /// Dedicated v2 framing owns its 24 MiB wire budget and terminal frame count, while the wrapped
     /// transport continues to apply the unchanged v1 behavior for all generic callers.
     #[allow(dead_code)]
-    struct BootstrapV2FrameChannel {
+    pub(crate) struct BootstrapV2FrameChannel {
         transport: UnixFrameTransport,
         accounting: BootstrapV2ConnectionAccounting,
     }
 
     #[allow(dead_code)]
     impl BootstrapV2FrameChannel {
-        fn new(transport: UnixFrameTransport) -> Self {
+        pub(crate) fn new(
+            transport: UnixFrameTransport,
+            replay_mode: BootstrapV2ReplayMode,
+        ) -> Self {
             Self {
                 transport,
-                accounting: BootstrapV2ConnectionAccounting::new(),
+                accounting: BootstrapV2ConnectionAccounting::new(replay_mode),
             }
         }
 
@@ -1028,7 +1111,7 @@ mod platform {
             canonical_challenge: &[u8],
         ) -> Result<(), BootstrapV2TransportRejection> {
             let result = (|| {
-                validate_bootstrap_v2_challenge(canonical_challenge)?;
+                validate_bootstrap_v2_challenge(canonical_challenge, self.accounting.replay_mode)?;
                 self.accounting
                     .ensure_challenge(canonical_challenge.len())?;
                 self.transport
@@ -1057,21 +1140,7 @@ mod platform {
                     .receive_bootstrap_v2_frame(self.accounting.budget.remaining_wire_bytes())?;
                 let dispatch = inspect_bootstrap_v2_frame(&frame)?;
                 self.accounting
-                    .ensure_inbound_frame(dispatch.ingress_kind, frame.len())?;
-                self.accounting.budget.admit_payload(frame.len())?;
-                self.accounting.inbound_frame_count += 1;
-                match dispatch.ingress_kind {
-                    BootstrapV2IngressKind::ChallengeAccepted => {
-                        self.accounting.state = BootstrapV2ConnectionState::ReceivingEpoch;
-                    }
-                    BootstrapV2IngressKind::ChallengeRefused => {
-                        self.accounting.state = BootstrapV2ConnectionState::Refused;
-                    }
-                    BootstrapV2IngressKind::EpochManifest => {
-                        self.accounting.state = BootstrapV2ConnectionState::Complete;
-                    }
-                    BootstrapV2IngressKind::EpochFrame => {}
-                }
+                    .record_inbound_frame(dispatch.ingress_kind, frame.len())?;
                 Ok((frame, dispatch))
             })();
             if result.is_err() {
@@ -4177,12 +4246,12 @@ mod bootstrap_v2_transport_tests {
         payload
     }
 
-    fn boundary_frame(route: &Value, payload_length: usize) -> Vec<u8> {
+    fn boundary_frame_with_kind(route: &Value, frame_kind: &str, payload_length: usize) -> Vec<u8> {
         let payload = canonical_payload(payload_length);
         let frame = json!({
             "schemaVersion": "chaos.bootstrap-frame/v2",
             "tag": "BootstrapFrame",
-            "frameKind": route["frameKind"],
+            "frameKind": frame_kind,
             "schemaId": route["schemaId"],
             "encoding": route["encoding"],
             "payloadBase64": BASE64.encode(&payload),
@@ -4190,6 +4259,24 @@ mod bootstrap_v2_transport_tests {
             "payloadSha256": hex::encode(Sha256::digest(&payload)),
         });
         crate::canonical_value(&frame).into_bytes()
+    }
+
+    fn boundary_frame(route: &Value, payload_length: usize) -> Vec<u8> {
+        boundary_frame_with_kind(
+            route,
+            route["frameKind"].as_str().expect("route frame kind"),
+            payload_length,
+        )
+    }
+
+    fn challenge_with_checkpoint(session_checkpoint: Value) -> Vec<u8> {
+        crate::canonical_value(&json!({
+            "schemaVersion": "chaos.aimock-sidecar-bootstrap-challenge/v2",
+            "tag": "SidecarBootstrapChallenge",
+            "protocolVersion": 2,
+            "sessionCheckpoint": session_checkpoint,
+        }))
+        .into_bytes()
     }
 
     fn dispatch_routes() -> &'static Vec<Value> {
@@ -4201,7 +4288,7 @@ mod bootstrap_v2_transport_tests {
     }
 
     fn complete_connection_at_count(target: usize) -> BootstrapV2ConnectionAccounting {
-        let mut connection = BootstrapV2ConnectionAccounting::new();
+        let mut connection = BootstrapV2ConnectionAccounting::new(BootstrapV2ReplayMode::Genesis);
         connection.record_challenge(1).expect("record challenge");
         connection
             .record_inbound_frame(BootstrapV2IngressKind::ChallengeAccepted, 1)
@@ -4325,17 +4412,23 @@ mod bootstrap_v2_transport_tests {
     }
 
     #[test]
-    fn v2_connection_frame_count_accepts_42_and_66_and_rejects_outside() {
-        for target in [
-            BOOTSTRAP_V2_MIN_CONNECTION_INBOUND_FRAMES,
-            BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES,
-        ] {
+    fn v2_67_frame_connection_succeeds() {
+        let connection = complete_connection_at_count(67);
+        assert_eq!(connection.inbound_frame_count, 67);
+        assert_eq!(connection.state, BootstrapV2ConnectionState::Complete);
+    }
+
+    #[test]
+    fn v2_terminal_slots_42_through_67_are_accepted_but_nonterminal_67_is_rejected() {
+        for target in
+            BOOTSTRAP_V2_MIN_CONNECTION_INBOUND_FRAMES..=BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES
+        {
             let connection = complete_connection_at_count(target);
             assert_eq!(connection.inbound_frame_count, target);
             assert_eq!(connection.state, BootstrapV2ConnectionState::Complete);
         }
 
-        let mut below = BootstrapV2ConnectionAccounting::new();
+        let mut below = BootstrapV2ConnectionAccounting::new(BootstrapV2ReplayMode::Genesis);
         below.record_challenge(1).expect("challenge");
         below
             .record_inbound_frame(BootstrapV2IngressKind::ChallengeAccepted, 1)
@@ -4353,24 +4446,115 @@ mod bootstrap_v2_transport_tests {
             BootstrapV2TransportRejectionCode::FrameCountBelowMinimum,
         );
 
-        let mut above = BootstrapV2ConnectionAccounting::new();
-        above.record_challenge(1).expect("challenge");
-        above
+        let mut nonterminal = BootstrapV2ConnectionAccounting::new(BootstrapV2ReplayMode::Genesis);
+        nonterminal.record_challenge(1).expect("challenge");
+        nonterminal
             .record_inbound_frame(BootstrapV2IngressKind::ChallengeAccepted, 1)
             .expect("acceptance");
         for _ in 0..BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES - 2 {
-            above
+            nonterminal
                 .record_inbound_frame(BootstrapV2IngressKind::EpochFrame, 1)
                 .expect("maximum prior frame");
         }
-        assert_eq!(above.inbound_frame_count, 65);
+        assert_eq!(nonterminal.inbound_frame_count, 66);
         assert_eq!(
-            above
+            nonterminal
                 .record_inbound_frame(BootstrapV2IngressKind::EpochFrame, 1)
-                .expect_err("a nonterminal slot 66 forces a 67th terminal frame")
+                .expect_err("a nonterminal slot 67 forces a 68th terminal frame")
                 .code,
             BootstrapV2TransportRejectionCode::FrameCountAboveMaximum,
         );
+    }
+
+    #[test]
+    fn v2_retained_mode_accepts_predecessor_then_current_handshake() {
+        let accepted_route = dispatch_routes()
+            .iter()
+            .find(|route| route["frameKind"] == "ChallengeAccepted")
+            .expect("accepted-carrier route");
+        let predecessor_frame =
+            boundary_frame_with_kind(accepted_route, BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND, 8);
+        let predecessor =
+            inspect_bootstrap_v2_frame(&predecessor_frame).expect("typed predecessor dispatch");
+        assert_eq!(
+            predecessor.ingress_kind,
+            BootstrapV2IngressKind::PredecessorCarrier
+        );
+
+        let mut retained = BootstrapV2ConnectionAccounting::new(BootstrapV2ReplayMode::Retained);
+        retained.record_challenge(1).expect("challenge");
+        retained
+            .record_inbound_frame(predecessor.ingress_kind, predecessor_frame.len())
+            .expect("predecessor carrier");
+        retained
+            .record_inbound_frame(BootstrapV2IngressKind::ChallengeAccepted, 1)
+            .expect("current carrier");
+        assert_eq!(retained.state, BootstrapV2ConnectionState::ReceivingEpoch);
+        assert_eq!(retained.inbound_frame_count, 2);
+
+        assert_eq!(
+            retained
+                .record_inbound_frame(BootstrapV2IngressKind::ChallengeAccepted, 1)
+                .expect_err("a second current carrier must always reject")
+                .code,
+            BootstrapV2TransportRejectionCode::UnexpectedEpochFrame,
+        );
+
+        let mut duplicate_predecessor =
+            BootstrapV2ConnectionAccounting::new(BootstrapV2ReplayMode::Retained);
+        duplicate_predecessor
+            .record_challenge(1)
+            .expect("challenge");
+        duplicate_predecessor
+            .record_inbound_frame(BootstrapV2IngressKind::PredecessorCarrier, 1)
+            .expect("first predecessor");
+        assert_eq!(
+            duplicate_predecessor
+                .record_inbound_frame(BootstrapV2IngressKind::PredecessorCarrier, 1)
+                .expect_err("a second predecessor must reject")
+                .code,
+            BootstrapV2TransportRejectionCode::UnexpectedHandshakeFrame,
+        );
+    }
+
+    #[test]
+    fn v2_genesis_mode_refuses_predecessor_carrier() {
+        let mut genesis = BootstrapV2ConnectionAccounting::new(BootstrapV2ReplayMode::Genesis);
+        genesis.record_challenge(1).expect("challenge");
+        let rejection = genesis
+            .record_inbound_frame(BootstrapV2IngressKind::PredecessorCarrier, 1)
+            .expect_err("genesis has no predecessor to recover");
+        assert_eq!(
+            rejection.code,
+            BootstrapV2TransportRejectionCode::UnexpectedHandshakeFrame
+        );
+        assert!(rejection.detail.contains("genesis"));
+    }
+
+    #[test]
+    fn v2_channel_mode_and_challenge_checkpoint_must_agree() {
+        let genesis = challenge_with_checkpoint(Value::Null);
+        let retained = challenge_with_checkpoint(json!({
+            "schemaVersion": "chaos.aimock-sidecar-session-checkpoint/v2",
+            "tag": "SidecarSessionCheckpoint",
+        }));
+
+        validate_bootstrap_v2_challenge(&genesis, BootstrapV2ReplayMode::Genesis)
+            .expect("genesis mode and null checkpoint agree");
+        validate_bootstrap_v2_challenge(&retained, BootstrapV2ReplayMode::Retained)
+            .expect("retained mode and checkpoint agree");
+        for (mode, challenge) in [
+            (BootstrapV2ReplayMode::Genesis, retained.as_slice()),
+            (BootstrapV2ReplayMode::Retained, genesis.as_slice()),
+        ] {
+            let rejection = validate_bootstrap_v2_challenge(challenge, mode)
+                .expect_err("construction mode and challenge payload contradict");
+            assert_eq!(
+                rejection.code,
+                BootstrapV2TransportRejectionCode::InvalidChallengeFrame
+            );
+            assert!(rejection.detail.contains("sessionCheckpoint"));
+        }
     }
 
     #[test]

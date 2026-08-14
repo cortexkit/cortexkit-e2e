@@ -18848,6 +18848,15 @@ enum SessionAnchorReplayStart {
     Retained(VerifiedRetainedSessionAnchor),
 }
 
+impl SessionAnchorReplayStart {
+    fn bootstrap_v2_replay_mode(&self) -> crate::aimock_v3_transport::BootstrapV2ReplayMode {
+        match self {
+            Self::Genesis(_) => crate::aimock_v3_transport::BootstrapV2ReplayMode::Genesis,
+            Self::Retained(_) => crate::aimock_v3_transport::BootstrapV2ReplayMode::Retained,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct DurableSessionAnchorAcknowledgement {
     retained: VerifiedRetainedSessionAnchor,
