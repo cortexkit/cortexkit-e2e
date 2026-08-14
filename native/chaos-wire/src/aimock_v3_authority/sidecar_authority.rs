@@ -21,9 +21,7 @@ use std::os::unix::fs::MetadataExt;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
 
-#[cfg(target_os = "linux")]
 use base64::Engine;
-#[cfg(target_os = "linux")]
 use serde_json::{Value, json};
 #[cfg(target_os = "linux")]
 use sha2::{Digest, Sha256};
@@ -31,7 +29,9 @@ use sha2::{Digest, Sha256};
 #[cfg(target_os = "linux")]
 use crate::aimock_v3_transport::RUNNER_AUTHORITY_SOCKET;
 use crate::aimock_v3_transport::{
-    BootstrapV2FrameChannel, UnixFrameTransport, connect_runner_channel, harden_process_entry,
+    BootstrapV2FrameChannel, BootstrapV2IngressKind, BootstrapV2PredecessorArm,
+    BootstrapV2TransportRejection, UnixFrameTransport, connect_runner_channel,
+    harden_process_entry,
 };
 
 use super::sidecar_bootstrap_exchange::{
@@ -51,8 +51,8 @@ use super::{
     SidecarSigningKeyRejection, TrustedMonotonicClock, VerifiedAuthorityAnchors,
     VerifiedLocalActiveCampaignMarker, VerifiedLocalProvisioningAnchor, VerifiedSidecarSigningKey,
     accumulate_bootstrap_epoch_frames, bootstrap_ead_signer_keys, bootstrap_epoch_frame_class,
-    project_verified_authority_anchors, project_verified_bootstrap_epoch,
-    read_local_active_campaign_marker_before_bootstrap,
+    canonical, canonical_bytes, digest, field, object, project_verified_authority_anchors,
+    project_verified_bootstrap_epoch, read_local_active_campaign_marker_before_bootstrap,
     read_local_provisioning_anchor_before_promotion,
     read_verified_sidecar_signing_key_before_bootstrap, sidecar_session_anchor_campaign_id,
     verify_bootstrap_branch_witness, verify_bootstrap_ead_frames, verify_bootstrap_roster_carriers,
@@ -760,6 +760,46 @@ fn observe_sidecar_process(
     }))
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RunnerChannelRejectionCode {
+    ChallengeSend,
+    FrameReceive,
+    FramePayloadInvalid,
+    SessionEvidenceInvalid,
+    AdmissionCarrierInvalid,
+    AdmissionEvidenceMissing,
+    AdmissionEvidenceInvalid,
+    AdmissionRecordDisagreement,
+}
+
+#[derive(Debug)]
+pub(super) struct RunnerChannelRejection {
+    code: RunnerChannelRejectionCode,
+    detail: String,
+}
+
+fn runner_channel_rejection(
+    code: RunnerChannelRejectionCode,
+    detail: impl Into<String>,
+) -> RunnerChannelRejection {
+    RunnerChannelRejection {
+        code,
+        detail: detail.into(),
+    }
+}
+
+#[derive(Debug)]
+struct RunnerChannelInputs {
+    frame_bytes: Vec<Vec<u8>>,
+    challenge: VerifiedSidecarBootstrapChallenge,
+    session_records: Vec<Value>,
+    session_observed_head: Value,
+    admission_records: Vec<Value>,
+    admission_observed_head: Value,
+    response_carrier: Value,
+    response_post_append_carrier: Value,
+}
+
 #[derive(Debug)]
 pub(crate) enum SidecarAuthorityRejection {
     ProvisioningAnchor(ProvisioningAnchorRejection),
@@ -782,9 +822,7 @@ pub(crate) enum SidecarAuthorityRejection {
     SessionAnchor(SidecarSessionAnchorRejection),
     ReceiverStore(crate::WireError),
     RunnerTransport(crate::aimock_v3_transport::TransportError),
-    /// Challenge construction works, but the channel cannot yet send it or collect the epoch
-    /// frames and ledger evidence required by verification.
-    RunnerChannelUnbuilt,
+    RunnerChannel(RunnerChannelRejection),
 }
 
 impl Display for SidecarAuthorityRejection {
@@ -836,8 +874,10 @@ impl Display for SidecarAuthorityRejection {
                 write!(formatter, "pre-bootstrap receiver Store rejected: {error}")
             }
             Self::RunnerTransport(error) => write!(formatter, "runner transport rejected: {error}"),
-            Self::RunnerChannelUnbuilt => formatter.write_str(
-                "runner-channel acquisition of bootstrap frames and public evidence is not implemented",
+            Self::RunnerChannel(error) => write!(
+                formatter,
+                "runner channel rejected with {:?}: {}",
+                error.code, error.detail
             ),
         }
     }
@@ -875,8 +915,24 @@ fn run_sidecar_inner()
         &sidecar_session_anchor_campaign_id(&local_marker),
     )
     .map_err(SidecarAuthorityRejection::SigningKey)?;
-    let (frame_bytes, challenge, runner_evidence) =
-        acquire_runner_channel_inputs(&local_marker, &pre_bootstrap, &signing_key)?;
+    let RunnerChannelInputs {
+        frame_bytes,
+        challenge,
+        session_records,
+        session_observed_head,
+        admission_records,
+        admission_observed_head,
+        response_carrier,
+        response_post_append_carrier,
+    } = acquire_runner_channel_inputs(&local_marker, &pre_bootstrap, &signing_key)?;
+    let runner_evidence = RunnerBootstrapPublicEvidence {
+        session_records: &session_records,
+        session_observed_head: &session_observed_head,
+        admission_records: &admission_records,
+        admission_observed_head: &admission_observed_head,
+        response_carrier: &response_carrier,
+        response_post_append_carrier: &response_post_append_carrier,
+    };
     verify_sidecar_bootstrap_authority(
         pre_marker_anchor,
         mint_anchor,
@@ -891,18 +947,523 @@ fn run_sidecar_inner()
     )
 }
 
-fn acquire_runner_channel_inputs<'a>(
+struct PendingAdmissionRecord {
+    record_kind: &'static str,
+    wire_recipe: Value,
+    signed_frame_bytes: Option<Vec<u8>>,
+}
+
+#[derive(Default)]
+struct AdmissionEvidenceFrames {
+    pre_marker_bundle: Option<Value>,
+    pre_lease_evidence: Option<Value>,
+    credential_issued: Option<Value>,
+    credential_consumed: Option<Value>,
+    credential_released: Option<Value>,
+    admission_proof: Option<Value>,
+    hello: Option<Value>,
+}
+
+impl AdmissionEvidenceFrames {
+    fn observe(&mut self, frame_kind: &str, payload: &Value) -> Result<(), RunnerChannelRejection> {
+        let (slot, label) = match frame_kind {
+            "PreMarkerAuthorityBundle" => (&mut self.pre_marker_bundle, "pre-marker bundle"),
+            "PreLeaseEvidence" => (&mut self.pre_lease_evidence, "pre-lease evidence"),
+            "CredentialLeaseIssued" => (&mut self.credential_issued, "credential issue"),
+            "CredentialLeaseConsumed" => (&mut self.credential_consumed, "credential consumption"),
+            "CredentialReceiveReleased" => (&mut self.credential_released, "credential release"),
+            "ExecutorAdmissionProof" => (&mut self.admission_proof, "admission proof"),
+            "PreLockSessionHello" => (&mut self.hello, "pre-lock hello"),
+            _ => return Ok(()),
+        };
+        if slot.replace(payload.clone()).is_some() {
+            return Err(runner_channel_rejection(
+                RunnerChannelRejectionCode::AdmissionEvidenceInvalid,
+                format!("runner sent more than one {label} evidence source"),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn channel_payload_value(payload_bytes: &[u8]) -> Result<Value, RunnerChannelRejection> {
+    serde_json::from_slice(payload_bytes).map_err(|error| {
+        runner_channel_rejection(
+            RunnerChannelRejectionCode::FramePayloadInvalid,
+            format!("bootstrap-v2 frame payload is not JSON: {error}"),
+        )
+    })
+}
+
+fn validate_session_record(
+    payload_bytes: &[u8],
+    record: Value,
+    expected_kind: &str,
+) -> Result<Value, RunnerChannelRejection> {
+    let record_object = object(&record, "runner session record").map_err(|error| {
+        runner_channel_rejection(
+            RunnerChannelRejectionCode::SessionEvidenceInvalid,
+            error.to_string(),
+        )
+    })?;
+    if canonical(&record) != payload_bytes
+        || record_object.get("schemaVersion").and_then(Value::as_str)
+            != Some("chaos.runner-durable-record/v2")
+        || record_object.get("recordKind").and_then(Value::as_str) != Some(expected_kind)
+    {
+        return Err(runner_channel_rejection(
+            RunnerChannelRejectionCode::SessionEvidenceInvalid,
+            format!("{expected_kind} frame does not carry its exact canonical runner record"),
+        ));
+    }
+    for name in ["signedRecipe", "receipt", "resultingHead", "recordSha256"] {
+        field(&record, name).map_err(|error| {
+            runner_channel_rejection(
+                RunnerChannelRejectionCode::SessionEvidenceInvalid,
+                error.to_string(),
+            )
+        })?;
+    }
+    Ok(record)
+}
+
+fn runner_record_carrier(record: &Value) -> Result<Value, RunnerChannelRejection> {
+    let receipt = field(record, "receipt").map_err(|error| {
+        runner_channel_rejection(
+            RunnerChannelRejectionCode::SessionEvidenceInvalid,
+            error.to_string(),
+        )
+    })?;
+    let head = field(record, "resultingHead").map_err(|error| {
+        runner_channel_rejection(
+            RunnerChannelRejectionCode::SessionEvidenceInvalid,
+            error.to_string(),
+        )
+    })?;
+    let bytes = canonical(record);
+    let carrier_sha256 = digest(&bytes);
+    Ok(json!({
+        "carrier": {
+            "schemaVersion": "chaos.canonical-bytes/v2",
+            "schemaId": "chaos.runner-durable-record/v2",
+            "encoding": "CanonicalJson",
+            "bytesBase64": super::BASE64.encode(&bytes),
+            "byteLength": bytes.len(),
+            "sha256": carrier_sha256,
+        },
+        "carrierSha256": carrier_sha256,
+        "receipt": receipt,
+        "head": head,
+    }))
+}
+
+fn admission_record_kind(frame_kind: &str) -> Option<&'static str> {
+    match frame_kind {
+        "ExecutorEpochAdmission" => Some("ExecutorEpochAdmission"),
+        "EadDurableDecision" => Some("EadDurableDecision"),
+        "CampaignAdmitted" => Some("CampaignAdmitted"),
+        _ => None,
+    }
+}
+
+fn admission_signed_frame_from_carrier(
+    carrier: &Value,
+    wire_recipe: &Value,
+    expected_kind: &str,
+) -> Result<Vec<u8>, RunnerChannelRejection> {
+    let framed_bytes = canonical_bytes(carrier).map_err(|error| {
+        runner_channel_rejection(
+            RunnerChannelRejectionCode::AdmissionCarrierInvalid,
+            format!("{expected_kind} post-append carrier bytes rejected: {error}"),
+        )
+    })?;
+    let signed_frame_bytes = framed_bytes.strip_suffix(b"\n").ok_or_else(|| {
+        runner_channel_rejection(
+            RunnerChannelRejectionCode::AdmissionCarrierInvalid,
+            format!("{expected_kind} post-append carrier omits its ledger newline"),
+        )
+    })?;
+    let signed_frame: Value = serde_json::from_slice(signed_frame_bytes).map_err(|error| {
+        runner_channel_rejection(
+            RunnerChannelRejectionCode::AdmissionCarrierInvalid,
+            format!("{expected_kind} signed frame is not JSON: {error}"),
+        )
+    })?;
+    if canonical(&signed_frame) != signed_frame_bytes
+        || signed_frame.get("recordKind").and_then(Value::as_str) != Some(expected_kind)
+    {
+        return Err(runner_channel_rejection(
+            RunnerChannelRejectionCode::AdmissionCarrierInvalid,
+            format!("{expected_kind} post-append bytes are not its exact signed frame"),
+        ));
+    }
+    let signed_recipe = field(&signed_frame, "signedRecipe")
+        .and_then(canonical_bytes)
+        .map_err(|error| {
+            runner_channel_rejection(
+                RunnerChannelRejectionCode::AdmissionCarrierInvalid,
+                format!("{expected_kind} signed recipe carrier rejected: {error}"),
+            )
+        })?;
+    if signed_recipe != canonical(wire_recipe) {
+        return Err(runner_channel_rejection(
+            RunnerChannelRejectionCode::AdmissionRecordDisagreement,
+            format!("{expected_kind} wire recipe differs from its post-append signed-frame recipe"),
+        ));
+    }
+    Ok(signed_frame_bytes.to_vec())
+}
+
+fn required_admission_value<'a>(
+    value: Option<&'a Value>,
+    label: &str,
+) -> Result<&'a Value, RunnerChannelRejection> {
+    value.ok_or_else(|| {
+        runner_channel_rejection(
+            RunnerChannelRejectionCode::AdmissionEvidenceMissing,
+            format!("runner channel omitted {label}"),
+        )
+    })
+}
+
+fn decode_admission_record_wrapper(
+    wrapper: &Value,
+    label: &str,
+) -> Result<Value, RunnerChannelRejection> {
+    let bytes = canonical_bytes(wrapper).map_err(|error| {
+        runner_channel_rejection(
+            RunnerChannelRejectionCode::AdmissionEvidenceInvalid,
+            format!("{label} record bytes rejected: {error}"),
+        )
+    })?;
+    let record: Value = serde_json::from_slice(&bytes).map_err(|error| {
+        runner_channel_rejection(
+            RunnerChannelRejectionCode::AdmissionEvidenceInvalid,
+            format!("{label} record is not JSON: {error}"),
+        )
+    })?;
+    if canonical(&record) != bytes {
+        return Err(runner_channel_rejection(
+            RunnerChannelRejectionCode::AdmissionEvidenceInvalid,
+            format!("{label} record bytes are not exact canonical JSON"),
+        ));
+    }
+    Ok(record)
+}
+
+fn admission_record_from_pointer(
+    pending: &PendingAdmissionRecord,
+    pointer: &Value,
+) -> Result<Value, RunnerChannelRejection> {
+    let signed_frame_bytes = pending.signed_frame_bytes.as_deref().ok_or_else(|| {
+        runner_channel_rejection(
+            RunnerChannelRejectionCode::AdmissionEvidenceMissing,
+            format!("{} has no post-append signed frame", pending.record_kind),
+        )
+    })?;
+    let pointer = object(pointer, "admission record pointer").map_err(|error| {
+        runner_channel_rejection(
+            RunnerChannelRejectionCode::AdmissionEvidenceInvalid,
+            error.to_string(),
+        )
+    })?;
+    for name in ["recordSha256", "receipt", "head", "position"] {
+        if !pointer.contains_key(name) {
+            return Err(runner_channel_rejection(
+                RunnerChannelRejectionCode::AdmissionEvidenceInvalid,
+                format!("{} pointer omits {name}", pending.record_kind),
+            ));
+        }
+    }
+    let signed_frame_sha256 = digest(signed_frame_bytes);
+    Ok(json!({
+        "schemaVersion": "chaos.admission-authority-record/v2",
+        "recordKind": pending.record_kind,
+        "signedFrame": {
+            "schemaVersion": "chaos.canonical-bytes/v2",
+            "schemaId": "chaos.admission-authority-signed-frame/v2",
+            "encoding": "CanonicalJson",
+            "bytesBase64": super::BASE64.encode(signed_frame_bytes),
+            "byteLength": signed_frame_bytes.len(),
+            "sha256": signed_frame_sha256,
+        },
+        "receipt": pointer["receipt"].clone(),
+        "resultingHead": pointer["head"].clone(),
+        "recordSha256": pointer["recordSha256"].clone(),
+    }))
+}
+
+fn assemble_admission_records(
+    evidence: AdmissionEvidenceFrames,
+    pending: &[PendingAdmissionRecord],
+) -> Result<(Vec<Value>, Value), RunnerChannelRejection> {
+    if pending.len() != 3 {
+        return Err(runner_channel_rejection(
+            RunnerChannelRejectionCode::AdmissionEvidenceMissing,
+            format!(
+                "accepted bootstrap carried {} of three admission appends",
+                pending.len()
+            ),
+        ));
+    }
+    let expected_kinds = [
+        "ExecutorEpochAdmission",
+        "EadDurableDecision",
+        "CampaignAdmitted",
+    ];
+    if pending
+        .iter()
+        .map(|record| record.record_kind)
+        .ne(expected_kinds)
+    {
+        return Err(runner_channel_rejection(
+            RunnerChannelRejectionCode::AdmissionRecordDisagreement,
+            "admission appends did not arrive as T2, T9, then T12",
+        ));
+    }
+
+    let pre_marker = required_admission_value(
+        evidence.pre_marker_bundle.as_ref(),
+        "the pre-marker admission records",
+    )?;
+    let mut records = Vec::with_capacity(13);
+    for (field_name, label) in [
+        ("fence", "FenceAcquisition"),
+        ("hostLeaseAcquired", "HostLeaseAcquired"),
+        ("campaignCaCreated", "CampaignCaCreated"),
+        ("admissionSignerCreated", "AdmissionSignerCreated"),
+        ("capabilityEvaluated", "CapabilityEvaluated"),
+        ("networkCompiled", "NetworkCompiled"),
+        ("campaignDeclared", "CampaignDeclared"),
+    ] {
+        let wrapper = pre_marker
+            .get(field_name)
+            .and_then(|reference| reference.get("record"));
+        records.push(decode_admission_record_wrapper(
+            required_admission_value(wrapper, label)?,
+            label,
+        )?);
+    }
+
+    let pre_lease = required_admission_value(
+        evidence.pre_lease_evidence.as_ref(),
+        "T3 pre-lease evidence",
+    )?;
+    records.push(admission_record_from_pointer(
+        &pending[0],
+        required_admission_value(pre_lease.get("epochAdmission"), "T2 record pointer")?,
+    )?);
+
+    for (payload, label) in [
+        (evidence.credential_issued.as_ref(), "T4 credential issue"),
+        (
+            evidence.credential_consumed.as_ref(),
+            "T5 credential consumption",
+        ),
+        (
+            evidence.credential_released.as_ref(),
+            "T6 credential release",
+        ),
+    ] {
+        let record = required_admission_value(
+            required_admission_value(payload, label)?.get("authorityRecord"),
+            label,
+        )?;
+        records.push(record.clone());
+    }
+
+    let admission_proof =
+        required_admission_value(evidence.admission_proof.as_ref(), "T11 admission proof")?;
+    records.push(admission_record_from_pointer(
+        &pending[1],
+        required_admission_value(admission_proof.get("durableDecision"), "T9 record pointer")?,
+    )?);
+    let hello = required_admission_value(evidence.hello.as_ref(), "pre-lock hello")?;
+    records.push(admission_record_from_pointer(
+        &pending[2],
+        required_admission_value(hello.get("campaignAdmitted"), "T12 record pointer")?,
+    )?);
+    let observed_head = field(
+        records
+            .last()
+            .expect("assembled admission evidence is non-empty"),
+        "resultingHead",
+    )
+    .map_err(|error| {
+        runner_channel_rejection(
+            RunnerChannelRejectionCode::AdmissionEvidenceInvalid,
+            error.to_string(),
+        )
+    })?
+    .clone();
+    Ok((records, observed_head))
+}
+
+fn receive_runner_channel_inputs(
+    channel: &mut BootstrapV2FrameChannel,
+    challenge: VerifiedSidecarBootstrapChallenge,
+) -> Result<RunnerChannelInputs, RunnerChannelRejection> {
+    channel
+        .send_challenge(challenge.payload_bytes())
+        .map_err(|error| {
+            runner_channel_rejection(
+                RunnerChannelRejectionCode::ChallengeSend,
+                format!("{:?}: {}", error.code, error.detail),
+            )
+        })?;
+
+    let mut frame_bytes = Vec::new();
+    let mut session_records = Vec::new();
+    let mut current_response = None;
+    let mut response_post_append_carrier = None;
+    let mut pending_admission: Vec<PendingAdmissionRecord> = Vec::new();
+    let mut admission_evidence = AdmissionEvidenceFrames::default();
+    let refused;
+
+    loop {
+        let (frame, dispatch) =
+            channel
+                .receive_frame()
+                .map_err(|BootstrapV2TransportRejection { code, detail }| {
+                    runner_channel_rejection(
+                        RunnerChannelRejectionCode::FrameReceive,
+                        format!("{code:?}: {detail}"),
+                    )
+                })?;
+        let payload = channel_payload_value(&dispatch.payload_bytes)?;
+        match dispatch.ingress_kind {
+            BootstrapV2IngressKind::Predecessor(arm) => {
+                let expected_kind = match arm {
+                    BootstrapV2PredecessorArm::Accepted => "ChallengeAccepted",
+                    BootstrapV2PredecessorArm::Refused => "ChallengeRefused",
+                };
+                session_records.push(validate_session_record(
+                    &dispatch.payload_bytes,
+                    payload,
+                    expected_kind,
+                )?);
+            }
+            BootstrapV2IngressKind::ChallengeAccepted => {
+                let record =
+                    validate_session_record(&dispatch.payload_bytes, payload, "ChallengeAccepted")?;
+                session_records.push(record.clone());
+                current_response = Some(record);
+            }
+            BootstrapV2IngressKind::ChallengeRefused => {
+                let record =
+                    validate_session_record(&dispatch.payload_bytes, payload, "ChallengeRefused")?;
+                session_records.push(record.clone());
+                current_response = Some(record);
+            }
+            BootstrapV2IngressKind::PostAppendRefusalCarrier => {
+                response_post_append_carrier = Some(payload);
+                refused = true;
+                break;
+            }
+            BootstrapV2IngressKind::PostAppendAcceptanceCarrier => {
+                if response_post_append_carrier.is_none() {
+                    response_post_append_carrier = Some(payload);
+                } else {
+                    let pending = pending_admission.last_mut().ok_or_else(|| {
+                        runner_channel_rejection(
+                            RunnerChannelRejectionCode::AdmissionCarrierInvalid,
+                            "admission post-append carrier has no preceding admission recipe",
+                        )
+                    })?;
+                    if pending.signed_frame_bytes.is_some() {
+                        return Err(runner_channel_rejection(
+                            RunnerChannelRejectionCode::AdmissionCarrierInvalid,
+                            format!(
+                                "{} has more than one post-append carrier",
+                                pending.record_kind
+                            ),
+                        ));
+                    }
+                    pending.signed_frame_bytes = Some(admission_signed_frame_from_carrier(
+                        &payload,
+                        &pending.wire_recipe,
+                        pending.record_kind,
+                    )?);
+                    frame_bytes.push(frame);
+                }
+            }
+            BootstrapV2IngressKind::AdmissionAppend => {
+                let record_kind = admission_record_kind(&dispatch.frame_kind).ok_or_else(|| {
+                    runner_channel_rejection(
+                        RunnerChannelRejectionCode::AdmissionEvidenceInvalid,
+                        format!(
+                            "{} was classified as an admission append without a record kind",
+                            dispatch.frame_kind
+                        ),
+                    )
+                })?;
+                pending_admission.push(PendingAdmissionRecord {
+                    record_kind,
+                    wire_recipe: payload.clone(),
+                    signed_frame_bytes: None,
+                });
+                admission_evidence.observe(&dispatch.frame_kind, &payload)?;
+                frame_bytes.push(frame);
+            }
+            BootstrapV2IngressKind::EpochFrame => {
+                admission_evidence.observe(&dispatch.frame_kind, &payload)?;
+                frame_bytes.push(frame);
+            }
+            BootstrapV2IngressKind::EpochManifest => {
+                admission_evidence.observe(&dispatch.frame_kind, &payload)?;
+                frame_bytes.push(frame);
+                refused = false;
+                break;
+            }
+        }
+    }
+
+    let current_response = current_response.ok_or_else(|| {
+        runner_channel_rejection(
+            RunnerChannelRejectionCode::SessionEvidenceInvalid,
+            "terminal connection omitted its current session response record",
+        )
+    })?;
+    let session_observed_head = field(&current_response, "resultingHead")
+        .map_err(|error| {
+            runner_channel_rejection(
+                RunnerChannelRejectionCode::SessionEvidenceInvalid,
+                error.to_string(),
+            )
+        })?
+        .clone();
+    let response_carrier = runner_record_carrier(&current_response)?;
+    let response_post_append_carrier = response_post_append_carrier.ok_or_else(|| {
+        runner_channel_rejection(
+            RunnerChannelRejectionCode::SessionEvidenceInvalid,
+            "terminal connection omitted current response post-append evidence",
+        )
+    })?;
+
+    let (admission_records, admission_observed_head) = if refused {
+        // A refusal is final only after its post-append carrier. It never enters epoch
+        // collection, so no admission record or head can follow.
+        (Vec::new(), Value::Null)
+    } else {
+        assemble_admission_records(admission_evidence, &pending_admission)?
+    };
+    Ok(RunnerChannelInputs {
+        frame_bytes,
+        challenge,
+        session_records,
+        session_observed_head,
+        admission_records,
+        admission_observed_head,
+        response_carrier,
+        response_post_append_carrier,
+    })
+}
+
+fn acquire_runner_channel_inputs(
     local_marker: &VerifiedLocalActiveCampaignMarker,
     pre_bootstrap: &PreBootstrapReceiverStore,
     signing_key: &VerifiedSidecarSigningKey,
-) -> Result<
-    (
-        Vec<Vec<u8>>,
-        VerifiedSidecarBootstrapChallenge,
-        RunnerBootstrapPublicEvidence<'a>,
-    ),
-    SidecarAuthorityRejection,
-> {
+) -> Result<RunnerChannelInputs, SidecarAuthorityRejection> {
     let replay_start = pre_bootstrap
         .select_session_anchor_replay_start(local_marker, &signing_key.session_anchor_authority())
         .map_err(SidecarAuthorityRejection::SessionAnchor)?;
@@ -913,7 +1474,7 @@ fn acquire_runner_channel_inputs<'a>(
         .map_err(SidecarAuthorityRejection::RunnerTransport)?;
     let mut observation_source =
         ProductionSidecarLocalObservationSource::from_transport(&transport);
-    let _challenge = emit_sidecar_bootstrap_challenge(
+    let challenge = emit_sidecar_bootstrap_challenge(
         local_marker,
         &replay_start,
         &mut observation_source,
@@ -921,10 +1482,9 @@ fn acquire_runner_channel_inputs<'a>(
         &mut SystemBootstrapBoottimeClock,
     )
     .map_err(SidecarAuthorityRejection::BootstrapExchange)?;
-    // Bind the channel to replay mode before any frame can be sent or received. This function still
-    // returns RunnerChannelUnbuilt because it cannot yet collect frame bytes and public ledger evidence.
-    let _channel = BootstrapV2FrameChannel::new(transport, replay_mode);
-    Err(SidecarAuthorityRejection::RunnerChannelUnbuilt)
+    let mut channel = BootstrapV2FrameChannel::new(transport, replay_mode);
+    receive_runner_channel_inputs(&mut channel, challenge)
+        .map_err(SidecarAuthorityRejection::RunnerChannel)
 }
 
 /// Runs every mint producer in dependency order, then projects authority anchors.
@@ -1054,6 +1614,528 @@ pub(super) fn verify_sidecar_bootstrap_authority(
         project_verified_authority_anchors(epoch, verified_local_marker),
         signing_key,
     ))
+}
+
+#[cfg(test)]
+mod runner_channel_tests {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::thread;
+
+    use super::super::{
+        ActiveCampaignMarkerV1SchemaAttestation, ExplicitSessionGenesisWitness,
+        SessionAnchorReplayStart, SidecarSessionAnchorStoreIdentity, StrictExactJsonV2Attestation,
+    };
+    use super::*;
+    use crate::aimock_v3_authority::sidecar_bootstrap_exchange::{
+        BootstrapEntropySource, EntropyCallFailure, SidecarBootstrapChallengeTestParts,
+        SidecarLocalObservationSource,
+    };
+    use crate::aimock_v3_transport::{BootstrapV2ReplayMode, BootstrapV2TransportRejectionCode};
+
+    struct FixedEntropy(u8);
+
+    impl BootstrapEntropySource for FixedEntropy {
+        fn fill_once(&mut self, destination: &mut [u8; 32]) -> Result<usize, EntropyCallFailure> {
+            destination.fill(self.0);
+            self.0 = self.0.wrapping_add(1);
+            Ok(destination.len())
+        }
+    }
+
+    struct FixedClock;
+
+    impl BootstrapBoottimeClock for FixedClock {
+        fn now_boottime_ns(&mut self) -> Result<u64, ()> {
+            Ok(10)
+        }
+    }
+
+    struct FixtureObservationSource;
+
+    impl SidecarLocalObservationSource for FixtureObservationSource {
+        fn observe(&mut self) -> Result<SidecarLocalObservationInputs, ()> {
+            let fixture: Value = serde_json::from_str(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/chaos-wire/bootstrap-v2-schema/sidecar-local-observation.v2.valid.json"
+            )))
+            .expect("sidecar observation fixture");
+            Ok(SidecarLocalObservationInputs {
+                socket_parent_descriptor: fixture["socketParentDescriptor"].clone(),
+                socket_node_descriptor: fixture["socketNodeDescriptor"].clone(),
+                peer_uid: 0,
+                peer_gid: 0,
+                process: fixture["process"].clone(),
+            })
+        }
+    }
+
+    fn marker_fixture() -> VerifiedLocalActiveCampaignMarker {
+        let fixture: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/chaos-wire/bootstrap-v2-schema/sidecar-local-observation.v2.valid.json"
+        )))
+        .expect("sidecar observation fixture");
+        VerifiedLocalActiveCampaignMarker {
+            exact_fixed_bytes: Vec::new(),
+            active_marker_digest: "00".repeat(32),
+            descriptor_observation: fixture["markerDescriptor"].clone(),
+            strict_exact_json: StrictExactJsonV2Attestation,
+            active_campaign_marker_v1_schema: ActiveCampaignMarkerV1SchemaAttestation,
+        }
+    }
+
+    fn challenge() -> VerifiedSidecarBootstrapChallenge {
+        emit_sidecar_bootstrap_challenge(
+            &marker_fixture(),
+            &SessionAnchorReplayStart::Genesis(ExplicitSessionGenesisWitness {
+                campaign_id: "runner-channel-test".to_owned(),
+                store_identity: SidecarSessionAnchorStoreIdentity {
+                    device: 1,
+                    inode: 2,
+                },
+            }),
+            &mut FixtureObservationSource,
+            &mut FixedEntropy(1),
+            &mut FixedClock,
+        )
+        .expect("runner-channel challenge fixture")
+    }
+
+    fn invalid_challenge() -> VerifiedSidecarBootstrapChallenge {
+        VerifiedSidecarBootstrapChallenge::from_test_parts(SidecarBootstrapChallengeTestParts {
+            connection_attempt_id: "00".repeat(32),
+            active_marker_digest: "00".repeat(32),
+            observation_bytes: Vec::new(),
+            observation_digest: "00".repeat(32),
+            challenge_base64: super::super::BASE64.encode([0_u8; 32]),
+            challenge_sha256: "00".repeat(32),
+            issued_at_boottime: 0,
+            expires_at_boottime: 5_000_000_000,
+        })
+    }
+
+    fn canonical_wrapper(schema_id: &str, bytes: &[u8]) -> Value {
+        json!({
+            "schemaVersion": "chaos.canonical-bytes/v2",
+            "schemaId": schema_id,
+            "encoding": "CanonicalJson",
+            "bytesBase64": super::super::BASE64.encode(bytes),
+            "byteLength": bytes.len(),
+            "sha256": digest(bytes),
+        })
+    }
+
+    fn session_record(record_kind: &str) -> Value {
+        json!({
+            "schemaVersion": "chaos.runner-durable-record/v2",
+            "recordKind": record_kind,
+            "signedRecipe": canonical_wrapper("test.runner-recipe/v2", b"{}"),
+            "receipt": {"testReceipt": record_kind},
+            "resultingHead": {"testHead": record_kind},
+            "recordSha256": "11".repeat(32),
+        })
+    }
+
+    fn frame_with_payload_bytes(frame_kind: &str, schema_id: &str, payload: &[u8]) -> Vec<u8> {
+        canonical(&json!({
+            "schemaVersion": "chaos.bootstrap-frame/v2",
+            "tag": "BootstrapFrame",
+            "frameKind": frame_kind,
+            "schemaId": schema_id,
+            "encoding": "CanonicalJson",
+            "payloadBase64": super::super::BASE64.encode(payload),
+            "decodedLength": payload.len(),
+            "payloadSha256": digest(payload),
+        }))
+    }
+
+    fn frame(frame_kind: &str, schema_id: &str, payload: &Value) -> Vec<u8> {
+        frame_with_payload_bytes(frame_kind, schema_id, &canonical(payload))
+    }
+
+    fn write_frame(peer: &mut UnixStream, frame: &[u8]) -> std::io::Result<()> {
+        peer.write_all(&(frame.len() as u64).to_be_bytes())?;
+        peer.write_all(frame)
+    }
+
+    fn read_challenge(peer: &mut UnixStream) -> Vec<u8> {
+        let mut prefix = [0_u8; 8];
+        peer.read_exact(&mut prefix).expect("read challenge prefix");
+        let mut payload = vec![0_u8; u64::from_be_bytes(prefix) as usize];
+        peer.read_exact(&mut payload)
+            .expect("read challenge payload");
+        payload
+    }
+
+    fn channel_pair() -> (BootstrapV2FrameChannel, UnixStream) {
+        let (sidecar, runner) = UnixStream::pair().expect("runner-channel socketpair");
+        (
+            BootstrapV2FrameChannel::from_test_stream(sidecar, BootstrapV2ReplayMode::Genesis),
+            runner,
+        )
+    }
+
+    fn admission_pointer(label: &str) -> Value {
+        json!({
+            "recordSha256": "22".repeat(32),
+            "receipt": {"testReceipt": label},
+            "head": {"testAdmissionHead": label},
+            "position": {"testPosition": label},
+        })
+    }
+
+    fn admission_signed_frame(record_kind: &str, recipe: &Value) -> Vec<u8> {
+        canonical(&json!({
+            "schemaVersion": "chaos.admission-authority-signed-frame/v2",
+            "recordKind": record_kind,
+            "signedRecipe": canonical_wrapper("test.admission-recipe/v2", &canonical(recipe)),
+            "signatures": [],
+        }))
+    }
+
+    fn admission_post_append_carrier(record_kind: &str, recipe: &Value) -> Value {
+        let mut bytes = admission_signed_frame(record_kind, recipe);
+        bytes.push(b'\n');
+        canonical_wrapper("chaos.admission-authority-record/v2", &bytes)
+    }
+
+    fn pre_marker_bundle() -> Value {
+        let mut bundle = serde_json::Map::new();
+        for (field_name, record_kind) in [
+            ("fence", "FenceAcquisition"),
+            ("hostLeaseAcquired", "HostLeaseAcquired"),
+            ("campaignCaCreated", "CampaignCaCreated"),
+            ("admissionSignerCreated", "AdmissionSignerCreated"),
+            ("capabilityEvaluated", "CapabilityEvaluated"),
+            ("networkCompiled", "NetworkCompiled"),
+            ("campaignDeclared", "CampaignDeclared"),
+        ] {
+            let record = json!({
+                "schemaVersion": "chaos.admission-authority-record/v2",
+                "recordKind": record_kind,
+                "signedFrame": canonical_wrapper("test.signed-frame/v2", b"{}"),
+                "receipt": {},
+                "resultingHead": {},
+                "recordSha256": "33".repeat(32),
+            });
+            bundle.insert(
+                field_name.to_owned(),
+                json!({"record": canonical_wrapper("chaos.admission-authority-record/v2", &canonical(&record))}),
+            );
+        }
+        Value::Object(bundle)
+    }
+
+    fn acceptance_inbound_frames() -> Vec<Vec<u8>> {
+        let mut frames = vec![
+            frame(
+                "ChallengeAccepted",
+                "chaos.bootstrap-challenge-acceptance-recipe/v2",
+                &session_record("ChallengeAccepted"),
+            ),
+            frame(
+                "PostAppendAcceptanceCarrier",
+                "chaos.canonical-bytes/v2",
+                &json!({}),
+            ),
+            frame(
+                "PreMarkerAuthorityBundle",
+                "chaos.pre-marker-authority-bundle/v2",
+                &pre_marker_bundle(),
+            ),
+        ];
+        let t2 = json!({"wireRecipe": "T2"});
+        frames.push(frame(
+            "ExecutorEpochAdmission",
+            "chaos.executor-epoch-admission-recipe/v2",
+            &t2,
+        ));
+        frames.push(frame(
+            "PostAppendAcceptanceCarrier",
+            "chaos.canonical-bytes/v2",
+            &admission_post_append_carrier("ExecutorEpochAdmission", &t2),
+        ));
+        frames.push(frame(
+            "PreLeaseEvidence",
+            "chaos.executor-pre-lease-admission-evidence/v2",
+            &json!({"epochAdmission": admission_pointer("T2")}),
+        ));
+        for (frame_kind, schema_id, label) in [
+            (
+                "CredentialLeaseIssued",
+                "chaos.credential-unseal-lease-issued/v2",
+                "T4",
+            ),
+            (
+                "CredentialLeaseConsumed",
+                "chaos.credential-unseal-lease-consumed/v2",
+                "T5",
+            ),
+            (
+                "CredentialReceiveReleased",
+                "chaos.credential-receive-released/v2",
+                "T6",
+            ),
+        ] {
+            frames.push(frame(
+                frame_kind,
+                schema_id,
+                &json!({"authorityRecord": {"recordKind": label}}),
+            ));
+        }
+        let t9 = json!({"wireRecipe": "T9"});
+        frames.push(frame(
+            "EadDurableDecision",
+            "chaos.ead-durable-decision-recipe/v2",
+            &t9,
+        ));
+        frames.push(frame(
+            "PostAppendAcceptanceCarrier",
+            "chaos.canonical-bytes/v2",
+            &admission_post_append_carrier("EadDurableDecision", &t9),
+        ));
+        frames.push(frame(
+            "ExecutorAdmissionProof",
+            "chaos.executor-admission-proof/v2",
+            &json!({"durableDecision": admission_pointer("T9")}),
+        ));
+        let t12 = json!({"wireRecipe": "T12"});
+        frames.push(frame(
+            "CampaignAdmitted",
+            "chaos.campaign-admitted-recipe/v2",
+            &t12,
+        ));
+        frames.push(frame(
+            "PostAppendAcceptanceCarrier",
+            "chaos.canonical-bytes/v2",
+            &admission_post_append_carrier("CampaignAdmitted", &t12),
+        ));
+        frames.push(frame(
+            "PreLockSessionHello",
+            "chaos.pre-lock-session-hello/v2",
+            &json!({"campaignAdmitted": admission_pointer("T12")}),
+        ));
+        while frames.len() < 45 {
+            frames.push(frame(
+                "RuntimeObservation",
+                "chaos.runtime-process-observation/v2",
+                &json!({"filler": frames.len()}),
+            ));
+        }
+        frames.push(frame(
+            "BootstrapEpochManifest",
+            "chaos.bootstrap-epoch-manifest/v2",
+            &json!({}),
+        ));
+        frames
+    }
+
+    #[test]
+    fn sidecar_runner_channel_refusal_is_terminal_after_post_append_evidence() {
+        let expected_challenge = challenge();
+        let expected_payload = expected_challenge.payload_bytes().to_vec();
+        let (mut channel, mut peer) = channel_pair();
+        let runner = thread::spawn(move || {
+            assert_eq!(read_challenge(&mut peer), expected_payload);
+            write_frame(
+                &mut peer,
+                &frame(
+                    "ChallengeRefused",
+                    "chaos.bootstrap-challenge-refusal-recipe/v2",
+                    &session_record("ChallengeRefused"),
+                ),
+            )
+            .expect("send refusal record");
+            write_frame(
+                &mut peer,
+                &frame(
+                    "PostAppendRefusalCarrier",
+                    "chaos.canonical-bytes/v2",
+                    &json!({"refusalPostAppend": true}),
+                ),
+            )
+            .expect("send refusal post-append carrier");
+        });
+
+        let collected = receive_runner_channel_inputs(&mut channel, expected_challenge)
+            .expect("refusal connection is collected");
+        runner.join().expect("runner thread");
+        assert!(collected.frame_bytes.is_empty());
+        assert_eq!(collected.session_records.len(), 1);
+        assert!(collected.admission_records.is_empty());
+        assert_eq!(collected.admission_observed_head, Value::Null);
+        assert_eq!(
+            channel
+                .receive_frame()
+                .expect_err("refusal carrier closes the channel")
+                .code,
+            BootstrapV2TransportRejectionCode::SuccessorFrame,
+        );
+    }
+
+    #[test]
+    fn sidecar_runner_channel_acceptance_continues_through_the_epoch_manifest() {
+        let expected_challenge = challenge();
+        let expected_payload = expected_challenge.payload_bytes().to_vec();
+        let inbound = acceptance_inbound_frames();
+        assert_eq!(inbound.len(), 46, "minimum accepted connection frame count");
+        let (mut channel, mut peer) = channel_pair();
+        let runner = thread::spawn(move || {
+            assert_eq!(read_challenge(&mut peer), expected_payload);
+            for frame in inbound {
+                write_frame(&mut peer, &frame).expect("send accepted bootstrap frame");
+            }
+        });
+
+        let collected = receive_runner_channel_inputs(&mut channel, expected_challenge)
+            .expect("accepted connection is collected through its manifest");
+        runner.join().expect("runner thread");
+        assert_eq!(collected.frame_bytes.len(), 44);
+        assert_eq!(collected.session_records.len(), 1);
+        assert_eq!(collected.admission_records.len(), 13);
+        assert_eq!(
+            collected.admission_observed_head,
+            json!({"testAdmissionHead": "T12"})
+        );
+    }
+
+    #[test]
+    fn runner_channel_challenge_send_failure_is_distinguishable() {
+        let (mut channel, _peer) = channel_pair();
+        let rejection = receive_runner_channel_inputs(&mut channel, invalid_challenge())
+            .expect_err("invalid challenge must fail at send");
+        assert_eq!(rejection.code, RunnerChannelRejectionCode::ChallengeSend);
+    }
+
+    #[test]
+    fn runner_channel_frame_receive_failure_is_distinguishable() {
+        let expected_challenge = challenge();
+        let (mut channel, mut peer) = channel_pair();
+        let runner = thread::spawn(move || {
+            let _ = read_challenge(&mut peer);
+        });
+        let rejection = receive_runner_channel_inputs(&mut channel, expected_challenge)
+            .expect_err("closed runner must fail receive");
+        runner.join().expect("runner thread");
+        assert_eq!(rejection.code, RunnerChannelRejectionCode::FrameReceive);
+    }
+
+    #[test]
+    fn runner_channel_frame_payload_failure_is_distinguishable() {
+        let expected_challenge = challenge();
+        let (mut channel, mut peer) = channel_pair();
+        let runner = thread::spawn(move || {
+            let _ = read_challenge(&mut peer);
+            let invalid_payload = frame_with_payload_bytes(
+                "ChallengeRefused",
+                "chaos.bootstrap-challenge-refusal-recipe/v2",
+                b"not-json",
+            );
+            let _ = write_frame(&mut peer, &invalid_payload);
+        });
+        let rejection = receive_runner_channel_inputs(&mut channel, expected_challenge)
+            .expect_err("non-JSON payload must reject");
+        runner.join().expect("runner thread");
+        assert_eq!(
+            rejection.code,
+            RunnerChannelRejectionCode::FramePayloadInvalid
+        );
+    }
+
+    #[test]
+    fn runner_channel_session_evidence_failure_is_distinguishable() {
+        let expected_challenge = challenge();
+        let (mut channel, mut peer) = channel_pair();
+        let runner = thread::spawn(move || {
+            let _ = read_challenge(&mut peer);
+            let _ = write_frame(
+                &mut peer,
+                &frame(
+                    "ChallengeRefused",
+                    "chaos.bootstrap-challenge-refusal-recipe/v2",
+                    &json!({}),
+                ),
+            );
+        });
+        let rejection = receive_runner_channel_inputs(&mut channel, expected_challenge)
+            .expect_err("non-record handshake payload must reject");
+        runner.join().expect("runner thread");
+        assert_eq!(
+            rejection.code,
+            RunnerChannelRejectionCode::SessionEvidenceInvalid
+        );
+    }
+
+    #[test]
+    fn runner_channel_admission_carrier_failure_is_distinguishable() {
+        let rejection =
+            admission_signed_frame_from_carrier(&json!({}), &json!({}), "ExecutorEpochAdmission")
+                .expect_err("missing carrier bytes must reject");
+        assert_eq!(
+            rejection.code,
+            RunnerChannelRejectionCode::AdmissionCarrierInvalid
+        );
+    }
+
+    #[test]
+    fn runner_channel_missing_admission_evidence_is_distinguishable() {
+        let rejection = assemble_admission_records(AdmissionEvidenceFrames::default(), &[])
+            .expect_err("missing acceptance evidence must reject");
+        assert_eq!(
+            rejection.code,
+            RunnerChannelRejectionCode::AdmissionEvidenceMissing
+        );
+    }
+
+    #[test]
+    fn runner_channel_invalid_admission_evidence_is_distinguishable() {
+        let rejection = decode_admission_record_wrapper(&json!({}), "invalid")
+            .expect_err("invalid record wrapper must reject");
+        assert_eq!(
+            rejection.code,
+            RunnerChannelRejectionCode::AdmissionEvidenceInvalid
+        );
+    }
+
+    #[test]
+    fn runner_channel_admission_disagreement_is_distinguishable() {
+        let carrier =
+            admission_post_append_carrier("ExecutorEpochAdmission", &json!({"recipe": "signed"}));
+        let rejection = admission_signed_frame_from_carrier(
+            &carrier,
+            &json!({"recipe": "wire"}),
+            "ExecutorEpochAdmission",
+        )
+        .expect_err("wire and signed recipes must not be reconciled");
+        assert_eq!(
+            rejection.code,
+            RunnerChannelRejectionCode::AdmissionRecordDisagreement
+        );
+    }
+
+    #[test]
+    fn runner_channel_rejection_code_emitter_audit_is_complete() {
+        use RunnerChannelRejectionCode as Code;
+        const ALL_CODES: [Code; 8] = [
+            Code::ChallengeSend,
+            Code::FrameReceive,
+            Code::FramePayloadInvalid,
+            Code::SessionEvidenceInvalid,
+            Code::AdmissionCarrierInvalid,
+            Code::AdmissionEvidenceMissing,
+            Code::AdmissionEvidenceInvalid,
+            Code::AdmissionRecordDisagreement,
+        ];
+        let source = include_str!("sidecar_authority.rs");
+        for code in ALL_CODES {
+            let name = format!("{code:?}");
+            assert!(
+                source.matches(&name).count() >= 2,
+                "declared runner-channel rejection {name} has no production emitter"
+            );
+        }
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

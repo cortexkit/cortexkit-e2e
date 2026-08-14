@@ -264,14 +264,14 @@ pub struct AuthenticatedUnixSession {
     _private: (),
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), not(test)))]
 #[allow(dead_code)]
 pub(crate) struct BootstrapV2FrameChannel {
     _transport: UnixFrameTransport,
     _replay_mode: BootstrapV2ReplayMode,
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), not(test)))]
 #[allow(dead_code)]
 impl BootstrapV2FrameChannel {
     pub(crate) fn new(transport: UnixFrameTransport, replay_mode: BootstrapV2ReplayMode) -> Self {
@@ -279,6 +279,110 @@ impl BootstrapV2FrameChannel {
             _transport: transport,
             _replay_mode: replay_mode,
         }
+    }
+
+    pub(crate) fn send_challenge(
+        &mut self,
+        _canonical_challenge: &[u8],
+    ) -> Result<(), BootstrapV2TransportRejection> {
+        Err(bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::TransportFailure,
+            TransportError::UnsupportedPlatform.to_string(),
+        ))
+    }
+
+    pub(crate) fn receive_frame(
+        &mut self,
+    ) -> Result<(Vec<u8>, BootstrapV2FrameDispatch), BootstrapV2TransportRejection> {
+        Err(bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::TransportFailure,
+            TransportError::UnsupportedPlatform.to_string(),
+        ))
+    }
+}
+
+#[cfg(all(not(target_os = "linux"), test))]
+#[allow(dead_code)]
+pub(crate) struct BootstrapV2FrameChannel {
+    stream: std::os::unix::net::UnixStream,
+    accounting: BootstrapV2ConnectionAccounting,
+}
+
+#[cfg(all(not(target_os = "linux"), test))]
+#[allow(dead_code)]
+impl BootstrapV2FrameChannel {
+    pub(crate) fn new(_transport: UnixFrameTransport, replay_mode: BootstrapV2ReplayMode) -> Self {
+        let (stream, _peer) = std::os::unix::net::UnixStream::pair()
+            .expect("test-only bootstrap-v2 channel socketpair");
+        Self {
+            stream,
+            accounting: BootstrapV2ConnectionAccounting::new(replay_mode),
+        }
+    }
+
+    pub(crate) fn from_test_stream(
+        stream: std::os::unix::net::UnixStream,
+        replay_mode: BootstrapV2ReplayMode,
+    ) -> Self {
+        Self {
+            stream,
+            accounting: BootstrapV2ConnectionAccounting::new(replay_mode),
+        }
+    }
+
+    pub(crate) fn send_challenge(
+        &mut self,
+        canonical_challenge: &[u8],
+    ) -> Result<(), BootstrapV2TransportRejection> {
+        use std::io::Write;
+
+        validate_bootstrap_v2_challenge(canonical_challenge, self.accounting.replay_mode)?;
+        self.accounting
+            .ensure_challenge(canonical_challenge.len())?;
+        self.stream
+            .write_all(&(canonical_challenge.len() as u64).to_be_bytes())
+            .and_then(|()| self.stream.write_all(canonical_challenge))
+            .map_err(|error| {
+                bootstrap_v2_transport_rejection(
+                    BootstrapV2TransportRejectionCode::TransportFailure,
+                    error.to_string(),
+                )
+            })?;
+        self.accounting.record_challenge(canonical_challenge.len())
+    }
+
+    pub(crate) fn receive_frame(
+        &mut self,
+    ) -> Result<(Vec<u8>, BootstrapV2FrameDispatch), BootstrapV2TransportRejection> {
+        use std::io::Read;
+
+        self.accounting.ensure_receive_allowed()?;
+        let mut prefix = [0_u8; FRAME_PREFIX_BYTES];
+        self.stream.read_exact(&mut prefix).map_err(|error| {
+            bootstrap_v2_transport_rejection(
+                BootstrapV2TransportRejectionCode::TransportFailure,
+                error.to_string(),
+            )
+        })?;
+        let payload_length = usize::try_from(u64::from_be_bytes(prefix)).map_err(|_| {
+            bootstrap_v2_transport_rejection(
+                BootstrapV2TransportRejectionCode::RawFrameLimitExceeded,
+                "bootstrap-v2 test frame length exceeds usize",
+            )
+        })?;
+        enforce_bootstrap_v2_raw_frame_limit(payload_length)?;
+        self.accounting.budget.ensure_payload_fits(payload_length)?;
+        let mut frame = vec![0_u8; payload_length];
+        self.stream.read_exact(&mut frame).map_err(|error| {
+            bootstrap_v2_transport_rejection(
+                BootstrapV2TransportRejectionCode::TransportFailure,
+                error.to_string(),
+            )
+        })?;
+        let dispatch = inspect_bootstrap_v2_frame(&frame)?;
+        self.accounting
+            .record_inbound_frame(dispatch.ingress_kind, frame.len())?;
+        Ok((frame, dispatch))
     }
 }
 
@@ -305,7 +409,7 @@ pub fn bind_bun_authority_socket(
 
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum BootstrapV2TransportRejectionCode {
+pub(crate) enum BootstrapV2TransportRejectionCode {
     TransportFailure,
     CatalogUnavailable,
     InvalidChallengeFrame,
@@ -326,9 +430,9 @@ enum BootstrapV2TransportRejectionCode {
 
 #[allow(dead_code)]
 #[derive(Debug)]
-struct BootstrapV2TransportRejection {
-    code: BootstrapV2TransportRejectionCode,
-    detail: String,
+pub(crate) struct BootstrapV2TransportRejection {
+    pub(crate) code: BootstrapV2TransportRejectionCode,
+    pub(crate) detail: String,
 }
 
 fn bootstrap_v2_transport_rejection(
@@ -343,7 +447,7 @@ fn bootstrap_v2_transport_rejection(
 
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum BootstrapV2PredecessorArm {
+pub(crate) enum BootstrapV2PredecessorArm {
     Accepted,
     Refused,
 }
@@ -360,7 +464,7 @@ impl BootstrapV2PredecessorArm {
 
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum BootstrapV2IngressKind {
+pub(crate) enum BootstrapV2IngressKind {
     Predecessor(BootstrapV2PredecessorArm),
     ChallengeAccepted,
     ChallengeRefused,
@@ -373,8 +477,10 @@ enum BootstrapV2IngressKind {
 
 #[allow(dead_code)]
 #[derive(Debug)]
-struct BootstrapV2FrameDispatch {
-    ingress_kind: BootstrapV2IngressKind,
+pub(crate) struct BootstrapV2FrameDispatch {
+    pub(crate) ingress_kind: BootstrapV2IngressKind,
+    pub(crate) frame_kind: String,
+    pub(crate) payload_bytes: Vec<u8>,
     registration_id: String,
     decoded_payload_limit: usize,
 }
@@ -1066,6 +1172,8 @@ fn inspect_bootstrap_v2_frame(
     };
     Ok(BootstrapV2FrameDispatch {
         ingress_kind,
+        frame_kind: frame_kind.to_owned(),
+        payload_bytes: payload,
         registration_id,
         decoded_payload_limit,
     })
@@ -1195,11 +1303,22 @@ mod platform {
             }
         }
 
+        #[cfg(test)]
+        pub(crate) fn from_test_stream(
+            stream: UnixStream,
+            replay_mode: BootstrapV2ReplayMode,
+        ) -> Self {
+            Self::new(
+                UnixFrameTransport::from_stream(stream).expect("test bootstrap-v2 transport"),
+                replay_mode,
+            )
+        }
+
         fn peer_credentials(&self) -> PeerCredentials {
             self.transport.peer_credentials()
         }
 
-        fn send_challenge(
+        pub(crate) fn send_challenge(
             &mut self,
             canonical_challenge: &[u8],
         ) -> Result<(), BootstrapV2TransportRejection> {
@@ -1223,7 +1342,7 @@ mod platform {
             result
         }
 
-        fn receive_frame(
+        pub(crate) fn receive_frame(
             &mut self,
         ) -> Result<(Vec<u8>, BootstrapV2FrameDispatch), BootstrapV2TransportRejection> {
             let result = (|| {
