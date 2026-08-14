@@ -91,23 +91,25 @@ interface MutationCounts {
 // required fields, two closed objects, three typed fields, 17 null rejections, five constants,
 // one closed oneOf partition, ten local references, and 19 reachable nodes. Its dedicated exact
 // 64-byte countersignature scalar adds one wrong-type/null/lower/upper/pattern/reachable vector.
-// Those independently observed deltas are pinned here so removing the checkpoint or widening its Sidecar-only shape
-// cannot silently shrink structural negative coverage.
+// Those independently observed deltas are pinned here so removing the session checkpoint or allowing
+// properties outside its closed Sidecar schema cannot silently reduce negative-test coverage.
+// Independently, the two closed post-append frame schemas add 16 required fields, two closed objects,
+// two typed fields, 18 null rejections, ten constants, six local references, and 18 reachable nodes.
 const EXPECTED_MUTATION_COUNTS: Readonly<MutationCounts> = {
-  requiredOmissions: 10_204,
-  unexpectedProperties: 1_698,
-  wrongTypes: 3_094,
-  illegalNulls: 12_605,
+  requiredOmissions: 10_220,
+  unexpectedProperties: 1_700,
+  wrongTypes: 3_096,
+  illegalNulls: 12_623,
   lowerBoundaries: 615,
   upperBoundaries: 717,
   enums: 414,
-  constants: 3_122,
+  constants: 3_132,
   patterns: 440,
   uniqueItems: 120,
   oneOfNoArm: 34,
   oneOfAmbiguity: 34,
-  localReferences: 6_517,
-  reachableNodes: 12_708,
+  localReferences: 6_523,
+  reachableNodes: 12_726,
 };
 
 function verifyExactMutationCounts(counts: MutationCounts): void {
@@ -745,25 +747,25 @@ describe("Bootstrap-v2 closed generated catalog and registries", () => {
     );
     const indexes = asJsonObject(native.generatedIndexes, "generatedIndexes");
     expect(array(indexes.schemas, "indexes.schemas")).toHaveLength(78);
-    expect(array(indexes.registrations, "indexes.registrations")).toHaveLength(101);
-    expect(array(indexes.dispatch, "indexes.dispatch")).toHaveLength(41);
+    expect(array(indexes.registrations, "indexes.registrations")).toHaveLength(103);
+    expect(array(indexes.dispatch, "indexes.dispatch")).toHaveLength(43);
     expect(array(indexes.encodedInnerAlternatives, "indexes.encodedInnerAlternatives")).toHaveLength(84);
-    expect(array(indexes.capIds, "indexes.capIds")).toHaveLength(104);
+    expect(array(indexes.capIds, "indexes.capIds")).toHaveLength(105);
     expect(array(indexes.validationErrorCodes, "indexes.validationErrorCodes")).toHaveLength(58);
-    expect(array(indexes.semanticValidationIds, "indexes.semanticValidationIds")).toHaveLength(458);
+    expect(array(indexes.semanticValidationIds, "indexes.semanticValidationIds")).toHaveLength(464);
     expect(array(indexes.existingBindingIds, "indexes.existingBindingIds")).toHaveLength(18);
 
     const registrations = array(documents.catalogRegistrations.registrations, "registrations").map((row) => asJsonObject(row, "registration"));
-    expect(registrations.filter((row) => row.schemaId === null)).toHaveLength(2);
+    expect(registrations.filter((row) => row.schemaId === null)).toHaveLength(4);
     expect(registrations.filter((row) => row.generatedFilename !== null)).toHaveLength(78);
-    expect(registrations.filter((row) => row.generatedFilename === null)).toHaveLength(23);
+    expect(registrations.filter((row) => row.generatedFilename === null)).toHaveLength(25);
     const frameGroups = new Map<string, JsonObject[]>();
     for (const route of array(documents.catalogRegistrations.dispatchRoutes, "dispatchRoutes").map((row) => asJsonObject(row, "dispatch route"))) {
       const frameKind = string(route.frameKind, "frameKind");
       frameGroups.set(frameKind, [...(frameGroups.get(frameKind) ?? []), route]);
     }
     expect([...frameGroups.values()].filter((group) => group.length > 1).length).toBeGreaterThan(0);
-    expect(new Set(array(documents.catalogRegistrations.dispatchRoutes, "dispatchRoutes").map((row) => string(asJsonObject(row, "dispatch route").dispatchKey, "dispatchKey"))).size).toBe(41);
+    expect(new Set(array(documents.catalogRegistrations.dispatchRoutes, "dispatchRoutes").map((row) => string(asJsonObject(row, "dispatch route").dispatchKey, "dispatchKey"))).size).toBe(43);
   });
 
   test("TypeScript and Rust embed the exact native catalog and identical tuple inventories", async () => {
@@ -946,8 +948,8 @@ describe("Bootstrap-v2 generator closure", () => {
 
     const documents = await loadDocuments();
     const expectedInputPaths = expectedGeneratorInputPaths(documents);
-    expect(expectedInputPaths).toHaveLength(38);
-    expect(inputPaths).toHaveLength(38);
+    expect(expectedInputPaths).toHaveLength(39);
+    expect(inputPaths).toHaveLength(39);
     verifyExactGeneratorInputPaths(inputPaths, expectedInputPaths);
     expect(inputPaths).not.toContain("docs/chaos-aimock-bootstrap-v2-normative/README.md");
     expect(() => verifyExactGeneratorInputPaths(inputPaths.slice(1), expectedInputPaths)).toThrow(/generator input path inventory mismatch/);

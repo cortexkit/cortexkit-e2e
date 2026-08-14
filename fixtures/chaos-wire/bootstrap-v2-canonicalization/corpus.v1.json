@@ -822,15 +822,15 @@
       "evaluationOwner": "F2",
       "observations": [
         {
-          "observed": 18012936,
+          "observed": 23609236,
           "expectedDisposition": "ExpectedWithinCap"
         },
         {
-          "observed": 18012937,
+          "observed": 23609237,
           "expectedDisposition": "ExpectedWithinCap"
         },
         {
-          "observed": 18012938,
+          "observed": 23609238,
           "expectedDisposition": "ExpectedOverCap"
         }
       ]
@@ -844,15 +844,15 @@
       "evaluationOwner": "F2",
       "observations": [
         {
-          "observed": 18013472,
+          "observed": 23609804,
           "expectedDisposition": "ExpectedWithinCap"
         },
         {
-          "observed": 18013473,
+          "observed": 23609805,
           "expectedDisposition": "ExpectedWithinCap"
         },
         {
-          "observed": 18013474,
+          "observed": 23609806,
           "expectedDisposition": "ExpectedOverCap"
         }
       ]
@@ -932,15 +932,15 @@
       "evaluationOwner": "F2",
       "observations": [
         {
-          "observed": 10099427,
+          "observed": 15695727,
           "expectedDisposition": "ExpectedWithinCap"
         },
         {
-          "observed": 10099428,
+          "observed": 15695728,
           "expectedDisposition": "ExpectedWithinCap"
         },
         {
-          "observed": 10099429,
+          "observed": 15695729,
           "expectedDisposition": "ExpectedOverCap"
         }
       ]
@@ -954,15 +954,15 @@
       "evaluationOwner": "F2",
       "observations": [
         {
-          "observed": 7536639,
+          "observed": 11730943,
           "expectedDisposition": "ExpectedWithinCap"
         },
         {
-          "observed": 7536640,
+          "observed": 11730944,
           "expectedDisposition": "ExpectedWithinCap"
         },
         {
-          "observed": 7536641,
+          "observed": 11730945,
           "expectedDisposition": "ExpectedOverCap"
         }
       ]
@@ -976,15 +976,15 @@
       "evaluationOwner": "F2",
       "observations": [
         {
-          "observed": 10099843,
+          "observed": 15696175,
           "expectedDisposition": "ExpectedWithinCap"
         },
         {
-          "observed": 10099844,
+          "observed": 15696176,
           "expectedDisposition": "ExpectedWithinCap"
         },
         {
-          "observed": 10099845,
+          "observed": 15696177,
           "expectedDisposition": "ExpectedOverCap"
         }
       ]
@@ -998,15 +998,15 @@
       "evaluationOwner": "F2",
       "observations": [
         {
-          "observed": 1257102,
+          "observed": 2656185,
           "expectedDisposition": "ExpectedWithinCap"
         },
         {
-          "observed": 1257103,
+          "observed": 2656186,
           "expectedDisposition": "ExpectedWithinCap"
         },
         {
-          "observed": 1257104,
+          "observed": 2656187,
           "expectedDisposition": "ExpectedOverCap"
         }
       ]
@@ -1086,15 +1086,15 @@
       "evaluationOwner": "F2",
       "observations": [
         {
-          "observed": 18045704,
+          "observed": 23642004,
           "expectedDisposition": "ExpectedWithinCap"
         },
         {
-          "observed": 18045705,
+          "observed": 23642005,
           "expectedDisposition": "ExpectedWithinCap"
         },
         {
-          "observed": 18045706,
+          "observed": 23642006,
           "expectedDisposition": "ExpectedOverCap"
         }
       ]
@@ -1108,15 +1108,15 @@
       "evaluationOwner": "F2",
       "observations": [
         {
-          "observed": 18046248,
+          "observed": 23642580,
           "expectedDisposition": "ExpectedWithinCap"
         },
         {
-          "observed": 18046249,
+          "observed": 23642581,
           "expectedDisposition": "ExpectedWithinCap"
         },
         {
-          "observed": 18046250,
+          "observed": 23642582,
           "expectedDisposition": "ExpectedOverCap"
         }
       ]
@@ -1130,19 +1130,19 @@
       "evaluationOwner": "F2",
       "observations": [
         {
-          "observed": 41,
+          "observed": 45,
           "expectedDisposition": "ExpectedOverCap"
         },
         {
-          "observed": 42,
+          "observed": 46,
           "expectedDisposition": "ExpectedWithinCap"
         },
         {
-          "observed": 67,
+          "observed": 71,
           "expectedDisposition": "ExpectedWithinCap"
         },
         {
-          "observed": 68,
+          "observed": 72,
           "expectedDisposition": "ExpectedOverCap"
         }
       ]
@@ -1208,19 +1208,19 @@
       "evaluationOwner": "F2",
       "observations": [
         {
-          "observed": 40,
+          "observed": 43,
           "expectedDisposition": "ExpectedOverCap"
         },
         {
-          "observed": 41,
+          "observed": 44,
           "expectedDisposition": "ExpectedWithinCap"
         },
         {
-          "observed": 65,
+          "observed": 68,
           "expectedDisposition": "ExpectedWithinCap"
         },
         {
-          "observed": 66,
+          "observed": 69,
           "expectedDisposition": "ExpectedOverCap"
         }
       ]
@@ -1260,19 +1260,19 @@
       "evaluationOwner": "F2",
       "observations": [
         {
-          "observed": 50,
+          "observed": 55,
           "expectedDisposition": "ExpectedOverCap"
         },
         {
-          "observed": 51,
+          "observed": 56,
           "expectedDisposition": "ExpectedWithinCap"
         },
         {
-          "observed": 51,
+          "observed": 56,
           "expectedDisposition": "ExpectedWithinCap"
         },
         {
-          "observed": 52,
+          "observed": 57,
           "expectedDisposition": "ExpectedOverCap"
         }
       ]
@@ -1825,6 +1825,28 @@
         },
         {
           "observed": 262145,
+          "expectedDisposition": "ExpectedOverCap"
+        }
+      ]
+    },
+    {
+      "proofId": "cap.frame.post-append-carrier.boundary",
+      "boundaryKind": "bytes",
+      "capId": "cap.frame.post-append-carrier",
+      "accountingDomain": "decoded-payload-bytes",
+      "evaluated": false,
+      "evaluationOwner": "F2",
+      "observations": [
+        {
+          "observed": 1048575,
+          "expectedDisposition": "ExpectedWithinCap"
+        },
+        {
+          "observed": 1048576,
+          "expectedDisposition": "ExpectedWithinCap"
+        },
+        {
+          "observed": 1048577,
           "expectedDisposition": "ExpectedOverCap"
         }
       ]

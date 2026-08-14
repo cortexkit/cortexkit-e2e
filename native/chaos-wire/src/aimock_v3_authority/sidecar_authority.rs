@@ -941,9 +941,10 @@ pub(super) fn verify_sidecar_bootstrap_authority(
     monotonic_clock: &dyn TrustedMonotonicClock,
     boottime_clock: &mut dyn BootstrapBoottimeClock,
 ) -> Result<(VerifiedAuthorityAnchors, VerifiedSidecarSigningKey), SidecarAuthorityRejection> {
-    let accumulated = accumulate_bootstrap_epoch_frames(frame_bytes)
-        .map_err(SidecarAuthorityRejection::BootstrapEpoch)?;
-
+    // Refusal verification runs before epoch accumulation. A refused connection has no terminal
+    // epoch manifest, so accumulating first would report a missing success-path frame without ever
+    // checking the refusal record or its terminal post-append carrier.
+    //
     // Path and public records stay distinct: the sidecar selects the local ledger, the runner
     // supplies exact record bytes, and the exchange cross-checks them.
     let exchange = verify_runner_bootstrap_exchange(
@@ -959,12 +960,18 @@ pub(super) fn verify_sidecar_bootstrap_authority(
     let accepted = exchange
         .accepted_epoch
         .ok_or(SidecarAuthorityRejection::AcceptedEpochMissing)?;
+    let accumulated = accumulate_bootstrap_epoch_frames(frame_bytes)
+        .map_err(SidecarAuthorityRejection::BootstrapEpoch)?;
+    let admission_replay = exchange
+        .admission_replay
+        .as_ref()
+        .expect("an accepted exchange always verifies the admission stream");
 
     let (pre_marker_bundle, verified_fence) =
         verify_pre_marker_authority_bundle(&accumulated, pre_marker_anchor, monotonic_clock)
             .map_err(SidecarAuthorityRejection::PreMarker)?;
     let campaign_declared = pre_marker_bundle
-        .verified_campaign_declared(&exchange.admission_replay)
+        .verified_campaign_declared(admission_replay)
         .map_err(SidecarAuthorityRejection::CampaignDeclared)?;
 
     let roster = verify_bootstrap_roster_carriers(
@@ -988,7 +995,7 @@ pub(super) fn verify_sidecar_bootstrap_authority(
     let ead = verify_bootstrap_ead_frames(
         &accumulated,
         &ead_signer_keys,
-        &exchange.admission_replay,
+        admission_replay,
         &pre_marker_bundle_frame_sha256,
         &pre_marker_bundle,
     )
@@ -1005,7 +1012,7 @@ pub(super) fn verify_sidecar_bootstrap_authority(
         &accumulated,
         &status,
         &exchange.session_replay,
-        &exchange.admission_replay,
+        admission_replay,
         &roster.final_roster,
     )
     .map_err(SidecarAuthorityRejection::Branch)?;

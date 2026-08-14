@@ -29,9 +29,27 @@ const mutations: readonly Mutation[] = [
   },
   {
     label: "restore stale maximum inbound frame count",
-    pattern: "const BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES: usize = 67;",
-    replacement: "const BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES: usize = 66;",
-    expectedFailure: "v2_67_frame_connection_succeeds",
+    pattern: "const BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES: usize = 71;",
+    replacement: "const BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES: usize = 70;",
+    expectedFailure: "v2_71_frame_connection_succeeds",
+  },
+  {
+    label: "open the epoch before acceptance append evidence",
+    pattern: "self.state = BootstrapV2ConnectionState::AwaitingAcceptanceCarrier;",
+    replacement: "self.state = BootstrapV2ConnectionState::ReceivingEpoch;",
+    expectedFailure: "v2_acceptance_requires_its_post_append_carrier_before_epoch_frames",
+  },
+  {
+    label: "close refusal before refusal append evidence",
+    pattern: "self.state = BootstrapV2ConnectionState::AwaitingRefusalCarrier;",
+    replacement: "self.state = BootstrapV2ConnectionState::Refused;",
+    expectedFailure: "v2_refusal_post_append_carrier_is_terminal_and_must_precede_closed_state",
+  },
+  {
+    label: "continue the epoch before admission append evidence",
+    pattern: "self.state = BootstrapV2ConnectionState::AwaitingAdmissionCarrier;",
+    replacement: "self.state = BootstrapV2ConnectionState::ReceivingEpoch;",
+    expectedFailure: "v2_t2_t9_and_t12_each_require_an_immediate_post_append_carrier",
   },
   {
     label: "admit predecessor on genesis connection",
@@ -146,8 +164,8 @@ function runTests(): {
 }
 
 const baseline = runTests();
-if (!baseline.success || baseline.failed.length !== 0 || baseline.passed.length !== 12) {
-  throw new Error(`bootstrap-v2 transport baseline is not exactly twelve green tests\n${baseline.output}`);
+if (!baseline.success || baseline.failed.length !== 0 || baseline.passed.length !== 16) {
+  throw new Error(`bootstrap-v2 transport baseline is not exactly sixteen green tests\n${baseline.output}`);
 }
 
 const filter = process.env.BOOTSTRAP_V2_TRANSPORT_MUTATION_FILTER;

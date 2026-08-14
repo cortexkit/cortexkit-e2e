@@ -30,9 +30,14 @@
       "rawFileSha256": "f29e677627a76b433e5225bb46cf16871825dad6c6c3b0dbbe8cd2165ec9ad5c"
     },
     {
+      "path": "docs/chaos-aimock-bootstrap-v2-post-append-carriage.md",
+      "sourceCommit": null,
+      "rawFileSha256": "48b93d9e97eff8ea96a51715e123c366bd0d63de403edd0e12e3168fddc6b640"
+    },
+    {
       "path": "docs/chaos-aimock-bootstrap-v2-regate.md",
       "sourceCommit": null,
-      "rawFileSha256": "9972e01f7f91e2585f448d5d7e6e90261277bbca32415284c2fc5750f9678a16"
+      "rawFileSha256": "60ef0e1f495652da80b409373c9ff020f06d9b83f9cc8461d5390d5c5011fc4c"
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md",
@@ -70,17 +75,17 @@
   "appendices": [
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json",
-      "rawFileSha256": "01cffbe690a1bf53eb34a4e693bcf98143cd170df78c686948a066f4728bf696",
-      "rfc8785SemanticSha256": "c8264d8861f9697f47de05f548e2f4e8fb1701841b338f488f2e576c5e7c0a59",
-      "rowCount": 104,
+      "rawFileSha256": "6096eff09581f212910a4c5d7920ffbbf35d2c6da3650f3d5ebdcc9cfbc65c08",
+      "rfc8785SemanticSha256": "a39d8bcf3922a68909c0a2c7cf69cd76132da436b6f0fa0e4d1201bca36f087a",
+      "rowCount": 105,
       "rowCountBasis": "cap and count rows",
       "status": "final"
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json",
-      "rawFileSha256": "8bd99b7d017e649b227ecae52fcd1ad099bb900b778b6716132709b590a4424f",
-      "rfc8785SemanticSha256": "8f074976380b56495ad5feb1fb7da4a6c1151bf7288da2c173d59e5d95575302",
-      "rowCount": 101,
+      "rawFileSha256": "5e0172854f709f225eaa33d509181c783eab6319a21cac4133514fd0c2a6126d",
+      "rfc8785SemanticSha256": "426089b5e7385b5a8015205c93b2b5204f6e069db48231fd35aaa3bf52ba4697",
+      "rowCount": 103,
       "rowCountBasis": "catalog registration rows",
       "status": "final"
     },
@@ -102,8 +107,8 @@
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json",
-      "rawFileSha256": "a04b8e50d7b4a6c9ee1e7a8dc19681ff81f31f7dcd891a841f8f5f413b564ae3",
-      "rfc8785SemanticSha256": "e8653e77ed317e3df0c4383ca5f3f32de9880ee2fc5a25a2a5791725e7046f8b",
+      "rawFileSha256": "e1db685548fbed670cbb3461ca5ac61f6c065807f63848f45b4915f0bdeaca98",
+      "rfc8785SemanticSha256": "434dacea729bca46dc01b4a39976dc54c7382e19a5f485e125248251180ba575",
       "rowCount": 78,
       "rowCountBasis": "generated closed schema definition rows",
       "status": "final"

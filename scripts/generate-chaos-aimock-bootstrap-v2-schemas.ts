@@ -26,7 +26,7 @@ import {
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder("utf-8", { fatal: true });
-const APPROVED_NORMATIVE_INDEX_SHA256 = "cbca23517e16b0097afb5513896929f7750f68bcb7898dc3293336b1a18f7083";
+const APPROVED_NORMATIVE_INDEX_SHA256 = "6e927adfbfd41b9338a638bd4096ea72c84cfff04d0ab30bb7b1edb2bb55dfd5";
 
 const DOCUMENT_PATHS = {
   normativeIndex: "docs/chaos-aimock-bootstrap-v2-normative/normative-index.v1.json",
@@ -51,6 +51,7 @@ const APPROVED_NORMATIVE_SOURCE_PATHS = [
   "docs/chaos-aimock-bootstrap-v2-action-kind-amendment.md",
   "docs/chaos-aimock-bootstrap-v2-dispatch-amendment.md",
   "docs/chaos-aimock-bootstrap-v2-graph-quotient-amendment.md",
+  "docs/chaos-aimock-bootstrap-v2-post-append-carriage.md",
   "docs/chaos-aimock-bootstrap-v2-regate.md",
   "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md",
 ] as const;
@@ -196,7 +197,7 @@ async function loadApprovedInputs(): Promise<{ readonly documents: BootstrapV2Ap
   assert(JSON.stringify(appendixPaths) === JSON.stringify(APPROVED_APPENDIX_PATHS), "normative appendix path inventory is not the exact approved six-file set");
   const sourceRows = jsonArray(normativeIndex.normativeSources, "normativeIndex.normativeSources").map((row, ordinal) => asJsonObject(row, `normativeSources[${ordinal}]`));
   const sourcePaths = sourceRows.map((row) => jsonString(row.path, "normative source path"));
-  assert(JSON.stringify(sourcePaths) === JSON.stringify(APPROVED_NORMATIVE_SOURCE_PATHS), "normative Markdown source path inventory is not the exact approved five-file set");
+  assert(JSON.stringify(sourcePaths) === JSON.stringify(APPROVED_NORMATIVE_SOURCE_PATHS), "normative Markdown source path inventory is not the exact approved six-file set");
   for (const path of [...appendixPaths, ...sourcePaths]) canonicalRepositoryPath(path);
 
   const bytes = new Map<string, Uint8Array>([[indexPath, indexBytes]]);
@@ -228,7 +229,7 @@ async function loadApprovedInputs(): Promise<{ readonly documents: BootstrapV2Ap
     ...sourcePaths,
     ...bindingPaths,
   ]);
-  assert(allPaths.size === 38, `generator input path inventory must contain exactly 38 paths, observed ${allPaths.size}`);
+  assert(allPaths.size === 39, `generator input path inventory must contain exactly 39 paths, observed ${allPaths.size}`);
   for (const path of allPaths) {
     canonicalRepositoryPath(path);
     if (!bytes.has(path)) bytes.set(path, await readRelative(path));
@@ -254,9 +255,9 @@ function verifyIndexedInputs(documents: BootstrapV2ApprovedDocuments, inputBytes
   }
 
   const sourceRows = jsonArray(index.normativeSources, "normativeIndex.normativeSources").map((row, ordinal) => asJsonObject(row, `normativeSources[${ordinal}]`));
-  assert(sourceRows.length === 5, `normative Markdown source count mismatch: ${sourceRows.length}`);
+  assert(sourceRows.length === 6, `normative Markdown source count mismatch: ${sourceRows.length}`);
   const sourcePaths = sourceRows.map((row) => jsonString(row.path, "normative source path"));
-  assert(JSON.stringify(sourcePaths) === JSON.stringify(APPROVED_NORMATIVE_SOURCE_PATHS), "normative Markdown source path inventory is not the exact approved five-file set");
+  assert(JSON.stringify(sourcePaths) === JSON.stringify(APPROVED_NORMATIVE_SOURCE_PATHS), "normative Markdown source path inventory is not the exact approved six-file set");
   for (const row of sourceRows) {
     const path = jsonString(row.path, "normative source path");
     const bytes = inputBytes.get(path);

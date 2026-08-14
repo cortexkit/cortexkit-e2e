@@ -44,6 +44,7 @@ pub(super) enum SidecarBootstrapExchangeRejectionCode {
     CarrierShapeRejected,
     CarrierResolutionRejected,
     CarrierNotLatest,
+    PostAppendCarrierRejected,
     AcceptanceArtifactsRejected,
 }
 
@@ -141,7 +142,7 @@ impl BootstrapBoottimeClock for SystemBootstrapBoottimeClock {
 pub(super) struct VerifiedRunnerBootstrapExchange {
     pub(super) accepted_epoch: Option<AcceptedCarrierEpochProjectionV2>,
     pub(super) session_replay: VerifiedRunnerLedgerReplay,
-    pub(super) admission_replay: VerifiedAdmissionAuthorityReplay,
+    pub(super) admission_replay: Option<VerifiedAdmissionAuthorityReplay>,
 }
 
 pub(super) struct SidecarRunnerLedgerSource<'a> {
@@ -154,6 +155,7 @@ pub(super) struct RunnerBootstrapPublicEvidence<'a> {
     pub(super) admission_records: &'a [Value],
     pub(super) admission_observed_head: &'a Value,
     pub(super) response_carrier: &'a Value,
+    pub(super) response_post_append_carrier: &'a Value,
 }
 
 pub(super) struct SidecarLocalObservationInputs {
@@ -586,6 +588,59 @@ pub(super) fn verify_challenge_frame_for_protocol(
     Ok(challenge)
 }
 
+pub(super) fn verify_post_append_carrier(
+    carrier: &Value,
+    expected_schema_id: &str,
+    expected_framed_bytes: &[u8],
+) -> Result<(), SidecarBootstrapExchangeRejection> {
+    const FIELDS: [&str; 6] = [
+        "schemaVersion",
+        "schemaId",
+        "encoding",
+        "bytesBase64",
+        "byteLength",
+        "sha256",
+    ];
+    let object = carrier.as_object().ok_or_else(|| {
+        rejection(
+            SidecarBootstrapExchangeRejectionCode::PostAppendCarrierRejected,
+            "post-append carrier is not an object",
+        )
+    })?;
+    if object.keys().map(String::as_str).collect::<BTreeSet<_>>()
+        != FIELDS.into_iter().collect::<BTreeSet<_>>()
+        || object.get("schemaVersion").and_then(Value::as_str) != Some("chaos.canonical-bytes/v2")
+        || object.get("schemaId").and_then(Value::as_str) != Some(expected_schema_id)
+        || object.get("encoding").and_then(Value::as_str) != Some("CanonicalJson")
+    {
+        return Err(rejection(
+            SidecarBootstrapExchangeRejectionCode::PostAppendCarrierRejected,
+            "post-append carrier metadata or closed field set drifted",
+        ));
+    }
+    let encoded = object
+        .get("bytesBase64")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let bytes = BASE64.decode(encoded).map_err(|_| {
+        rejection(
+            SidecarBootstrapExchangeRejectionCode::PostAppendCarrierRejected,
+            "post-append carrier bytes are not base64",
+        )
+    })?;
+    if BASE64.encode(&bytes) != encoded
+        || object.get("byteLength").and_then(Value::as_u64) != u64::try_from(bytes.len()).ok()
+        || object.get("sha256").and_then(Value::as_str) != Some(digest(&bytes).as_str())
+        || bytes != expected_framed_bytes
+    {
+        return Err(rejection(
+            SidecarBootstrapExchangeRejectionCode::PostAppendCarrierRejected,
+            "post-append carrier differs from the independently replayed framed bytes",
+        ));
+    }
+    Ok(())
+}
+
 fn decode_carrier_pointer(
     carrier_ref: &Value,
 ) -> Result<(RunnerCarrierPointerV2, Vec<u8>), SidecarBootstrapExchangeRejection> {
@@ -829,6 +884,7 @@ fn response_recipe_and_prior_replay(
 pub(super) fn verify_response_carrier(
     challenge: VerifiedSidecarBootstrapChallenge,
     response_carrier: &Value,
+    response_post_append_carrier: &Value,
     session_replay: &VerifiedRunnerLedgerReplay,
     local_marker: &VerifiedLocalActiveCampaignMarker,
     clock: &mut dyn BootstrapBoottimeClock,
@@ -867,6 +923,13 @@ pub(super) fn verify_response_carrier(
     }
     let (recipe_bytes, prior_replay) =
         response_recipe_and_prior_replay(&carried_bytes, response_sequence, session_replay)?;
+    let mut framed_recipe_bytes = recipe_bytes.clone();
+    framed_recipe_bytes.push(b'\n');
+    verify_post_append_carrier(
+        response_post_append_carrier,
+        "chaos.runner-durable-record/v2",
+        &framed_recipe_bytes,
+    )?;
     let recipe: Value = serde_json::from_slice(&recipe_bytes).map_err(|_| {
         rejection(
             SidecarBootstrapExchangeRejectionCode::CarrierShapeRejected,
@@ -905,23 +968,32 @@ pub(super) fn verify_runner_bootstrap_exchange(
             error.detail,
         )
     })?;
-    let admission_replay = verify_admission_authority_stream(
-        runner_evidence.admission_records,
-        runner_evidence.admission_observed_head,
-    )
-    .map_err(|error| {
-        rejection(
-            SidecarBootstrapExchangeRejectionCode::AdmissionStreamRejected,
-            error.detail,
-        )
-    })?;
+    // Verify the response and its append evidence before asking for acceptance-only admission
+    // state. A refusal is terminal and must not be masked by a missing success-path stream.
     let accepted_epoch = verify_response_carrier(
         challenge,
         runner_evidence.response_carrier,
+        runner_evidence.response_post_append_carrier,
         &session_replay,
         local_marker,
         clock,
     )?;
+    let admission_replay = if accepted_epoch.is_some() {
+        Some(
+            verify_admission_authority_stream(
+                runner_evidence.admission_records,
+                runner_evidence.admission_observed_head,
+            )
+            .map_err(|error| {
+                rejection(
+                    SidecarBootstrapExchangeRejectionCode::AdmissionStreamRejected,
+                    error.detail,
+                )
+            })?,
+        )
+    } else {
+        None
+    };
     Ok(VerifiedRunnerBootstrapExchange {
         accepted_epoch,
         session_replay,

@@ -210,7 +210,7 @@ const DESIGN_CONTENT_COMMIT = "a00428d697c093e5c8deb61fb4aa2d1dec5e4f74";
 const AUTHORIZATION_COMMIT = "3cd333305918da3cffb5def7e10ea9756b589f72";
 const CARGO_LOCK_SHA256 = "96a194dc7cc6ce00efb6730f7efba5a85bcc744e326724ad99c7ad899c5af995";
 const BUN_LOCK_SHA256 = "32d1de799d3b385c19ecd9fabd389912c200d27b1f2656495951ded20b375523";
-const NORMATIVE_INDEX_SHA256 = "cbca23517e16b0097afb5513896929f7750f68bcb7898dc3293336b1a18f7083";
+const NORMATIVE_INDEX_SHA256 = "6e927adfbfd41b9338a638bd4096ea72c84cfff04d0ab30bb7b1edb2bb55dfd5";
 const SELECTED_VALUES_RULING = "pm_01825a7a";
 const SELECTED_VALUES_OBLIGATION_RULING = "pm_01825a7a";
 const SECCOMP_RULING = "pm_739fb07c";
@@ -223,16 +223,16 @@ const APPENDIX_PATHS = [
   "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json",
 ] as const;
 const EXPECTED_APPENDIX_RAW_HASHES: Record<string, string> = {
-  "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json": "01cffbe690a1bf53eb34a4e693bcf98143cd170df78c686948a066f4728bf696",
-  "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json": "8bd99b7d017e649b227ecae52fcd1ad099bb900b778b6716132709b590a4424f",
+  "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json": "6096eff09581f212910a4c5d7920ffbbf35d2c6da3650f3d5ebdcc9cfbc65c08",
+  "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json": "5e0172854f709f225eaa33d509181c783eab6319a21cac4133514fd0c2a6126d",
   "docs/chaos-aimock-bootstrap-v2-normative/existing-v1-bindings.v1.json": "aa9ac9c4446b7f7131709175844c85e6361119117dbf5ee1efebcfac6810815b",
   "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json": "b19fcb262181d797a5e081a96a3dd0428da0c3ffb7a2a6760234121db4776dc7",
-  "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json": "a04b8e50d7b4a6c9ee1e7a8dc19681ff81f31f7dcd891a841f8f5f413b564ae3",
+  "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json": "e1db685548fbed670cbb3461ca5ac61f6c065807f63848f45b4915f0bdeaca98",
   "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json": "08c194612dde0bf0a014ec1f93681c9ef4b9610a39c5ff3c6712f84093f9bc89",
 };
 const EXPECTED_ROW_COUNTS: Record<string, number> = {
-  "caps-counts.v1.json": 104,
-  "catalog-registrations.v1.json": 101,
+  "caps-counts.v1.json": 105,
+  "catalog-registrations.v1.json": 103,
   "existing-v1-bindings.v1.json": 18,
   "parity-abi.v1.json": 3,
   "schema-definitions.v1.json": 78,
@@ -242,7 +242,8 @@ const NORMATIVE_SOURCE_PINS = [
   { path: "docs/chaos-aimock-bootstrap-v2-action-kind-amendment.md", rawFileSha256: "9ca1ac5c277fde83a59ddfb66bbe55f522f7fad81ab76b59efa520f3b8a2856a" },
   { path: "docs/chaos-aimock-bootstrap-v2-dispatch-amendment.md", rawFileSha256: "80ecfbdaf377a484c2fdb2e44503ae24ced5c7a3eebbd88d1ff51223c038bc89" },
   { path: "docs/chaos-aimock-bootstrap-v2-graph-quotient-amendment.md", rawFileSha256: "f29e677627a76b433e5225bb46cf16871825dad6c6c3b0dbbe8cd2165ec9ad5c" },
-  { path: "docs/chaos-aimock-bootstrap-v2-regate.md", rawFileSha256: "9972e01f7f91e2585f448d5d7e6e90261277bbca32415284c2fc5750f9678a16" },
+  { path: "docs/chaos-aimock-bootstrap-v2-post-append-carriage.md", rawFileSha256: "48b93d9e97eff8ea96a51715e123c366bd0d63de403edd0e12e3168fddc6b640" },
+  { path: "docs/chaos-aimock-bootstrap-v2-regate.md", rawFileSha256: "60ef0e1f495652da80b409373c9ff020f06d9b83f9cc8461d5390d5c5011fc4c" },
   { path: "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md", rawFileSha256: "651374461e4763c45f6d74d93b58d01824726997d9496a50be5fcbcc26b7ef47" },
 ] as const;
 const EXPECTED_EMPTY_REGISTRATION_ASSIGNMENTS: readonly string[] = [];
@@ -717,7 +718,7 @@ export function verifyIndexShape(index: JsonObject): void {
 function verifyCatalogShape(catalog: JsonObject): void {
   exactKeys(catalog, ["schemaVersion", "tag", "primaryRowCount", "campaignBaseCommit", "rowSortKey", "dispatchRouteSortKey", "dispatchRouteCount", "sliceDefinitions", "vocabularies", "signerTierRules", "domainVocabularies", "dispatchRoutes", "selectedValuesDecision", "registrations"], "catalog");
   assert(catalog.schemaVersion === "chaos.bootstrap-v2-catalog-registrations/v1" && catalog.tag === "BootstrapV2CatalogRegistrations", "catalog identity mismatch");
-  assert(catalog.primaryRowCount === 101 && catalog.campaignBaseCommit === CAMPAIGN_BASE && catalog.rowSortKey === "registrationId" && catalog.dispatchRouteSortKey === "dispatchKey" && catalog.dispatchRouteCount === 41, "catalog count or pin mismatch");
+  assert(catalog.primaryRowCount === 103 && catalog.campaignBaseCommit === CAMPAIGN_BASE && catalog.rowSortKey === "registrationId" && catalog.dispatchRouteSortKey === "dispatchKey" && catalog.dispatchRouteCount === 43, "catalog count or pin mismatch");
   const slices = object(catalog.sliceDefinitions, "catalog sliceDefinitions");
   exactKeys(slices, ["F0", "F1", "F2"], "catalog sliceDefinitions");
   const vocabularies = object(catalog.vocabularies, "catalog vocabularies");
@@ -726,12 +727,12 @@ function verifyCatalogShape(catalog: JsonObject): void {
     const entries = array(values, `catalog vocabularies.${name}`).map((value, index) => string(value, `catalog vocabularies.${name}[${index}]`));
     assert(new Set(entries).size === entries.length, `catalog vocabulary ${name} contains duplicates`);
   }
-  assert(array(vocabularies.capIds, "catalog vocabularies.capIds").length === 104, "catalog cap vocabulary count mismatch");
+  assert(array(vocabularies.capIds, "catalog vocabularies.capIds").length === 105, "catalog cap vocabulary count mismatch");
   const domainVocabularies = object(catalog.domainVocabularies, "catalog domainVocabularies");
   exactKeys(domainVocabularies, ["signature", "digest", "vector"], "catalog domainVocabularies");
   for (const [name, values] of Object.entries(domainVocabularies)) assert(array(values, `catalog domainVocabularies.${name}`).every((value) => typeof value === "string"), `catalog domain vocabulary ${name} is invalid`);
   const routes = array(catalog.dispatchRoutes, "catalog dispatchRoutes");
-  assert(routes.length === 41, "catalog dispatch route count mismatch");
+  assert(routes.length === 43, "catalog dispatch route count mismatch");
   let previousRoute = "";
   const routeKeys = new Set<string>();
   for (const [index, routeValue] of routes.entries()) {
@@ -744,7 +745,7 @@ function verifyCatalogShape(catalog: JsonObject): void {
     assert(dispatchKey === `${String(route.frameKind)}|${String(route.schemaId)}|${String(route.encoding)}`, `dispatch route ${dispatchKey} does not serialize its triple`);
   }
   const registrations = array(catalog.registrations, "catalog registrations");
-  assert(registrations.length === 101, "catalog registration count mismatch");
+  assert(registrations.length === 103, "catalog registration count mismatch");
   let previousRegistration = "";
   const registrationIds = new Set<string>();
   const conceptualKeys = new Set<string>();
@@ -855,9 +856,9 @@ function verifyParityShape(parity: JsonObject): void {
 
 function verifyCapsShape(caps: JsonObject): void {
   exactKeys(caps, ["schemaVersion", "tag", "primaryRowCount", "byteUnit", "prefixBytes", "rowSortKey", "proofModeVocabulary", "accountingDomainVocabulary", "formulaRows", "rows", "representativeMeasurements", "requiredBoundaryProofs"], "caps-counts");
-  assert(caps.schemaVersion === "chaos.bootstrap-v2-caps-counts/v1" && caps.tag === "BootstrapV2CapsCounts" && caps.primaryRowCount === 104 && caps.prefixBytes === 8, "caps identity or count mismatch");
+  assert(caps.schemaVersion === "chaos.bootstrap-v2-caps-counts/v1" && caps.tag === "BootstrapV2CapsCounts" && caps.primaryRowCount === 105 && caps.prefixBytes === 8, "caps identity or count mismatch");
   const rows = array(caps.rows, "caps rows");
-  assert(rows.length === 104, "caps row count mismatch");
+  assert(rows.length === 105, "caps row count mismatch");
   let previous = "";
   const ids = new Set<string>();
   for (const [index, value] of rows.entries()) {
@@ -878,7 +879,7 @@ function verifyCapsShape(caps: JsonObject): void {
 
 const SEMANTIC_CLASSES = ["ArtifactLocalParity", "AuthorityJoinBeforePromotion", "RuntimeObservationBeforeSigning", "SelectedValuesDeferredPolicy", "SeccompDeferredPolicy"] as const;
 const EXPECTED_CLASS_TOTALS: Record<(typeof SEMANTIC_CLASSES)[number], number> = {
-  ArtifactLocalParity: 348,
+  ArtifactLocalParity: 354,
   AuthorityJoinBeforePromotion: 78,
   RuntimeObservationBeforeSigning: 30,
   SelectedValuesDeferredPolicy: 1,
@@ -1606,7 +1607,7 @@ export function verifyEncodedInnerRouteGraph(
     dispatchKeys.add(key);
     dispatchByExactTriple.set(key, dispatch);
   }
-  quotientAssert(dispatchByExactTriple.size === 41 && quotientSetEquals(frameKeys, dispatchKeys), ENCODED_INNER_GRAPH_ERROR.dispatchBijection, "BootstrapFrame arms and dispatch routes are not an exact 41-triple bijection");
+  quotientAssert(dispatchByExactTriple.size === 43 && quotientSetEquals(frameKeys, dispatchKeys), ENCODED_INNER_GRAPH_ERROR.dispatchBijection, "BootstrapFrame arms and dispatch routes are not an exact 43-triple bijection");
   const dispatchByFrameKind = new Map<string, JsonObject[]>();
   for (const dispatch of dispatchRows) {
     const grouped = dispatchByFrameKind.get(String(dispatch.frameKind)) ?? [];
@@ -1621,7 +1622,14 @@ export function verifyEncodedInnerRouteGraph(
     quotientAssert(dispatch !== undefined, ENCODED_INNER_GRAPH_ERROR.dispatchBijection, `no exact dispatch row resolves ${frameKey}`);
     const targetRegistration = typeof dispatch.registrationId === "string" ? byRegistration.get(dispatch.registrationId) : undefined;
     quotientAssert(targetRegistration !== undefined && targetRegistration.frameKind === dispatch.frameKind && targetRegistration.encoding === dispatch.encoding && (targetRegistration.schemaId === null || targetRegistration.schemaId === dispatch.schemaId), ENCODED_INNER_GRAPH_ERROR.dispatchTarget, `dispatch target is incompatible: ${String(dispatch.dispatchKey)}`);
-    quotientAssert(targetRegistration.registrationId !== canonical.registrationId && dispatch.schemaId !== canonical.schemaId, ENCODED_INNER_GRAPH_ERROR.terminalInvariant, "CanonicalBytes is a dispatch target");
+    const postAppendCarrier = dispatch.schemaId === canonical.schemaId
+      && targetRegistration.schemaId === null
+      && (targetRegistration.registrationId === "wire.post-append-acceptance-carrier" || targetRegistration.registrationId === "wire.post-append-refusal-carrier");
+    quotientAssert(
+      postAppendCarrier || targetRegistration.registrationId !== canonical.registrationId && dispatch.schemaId !== canonical.schemaId,
+      ENCODED_INNER_GRAPH_ERROR.terminalInvariant,
+      "CanonicalBytes is a dispatch target outside the two closed post-append carrier specializations",
+    );
     for (const target of statesByRegistration.get(String(targetRegistration.registrationId)) ?? []) addRawEdge({ source: bootstrapState.id, target: target.id, kind: "dispatch", identity: String(dispatch.dispatchKey) });
   }
 
@@ -1750,8 +1758,8 @@ export function verifyEncodedInnerRouteGraph(
     innerAlternativeCount: routes.length,
   };
   quotientAssert(proof.splitRegistrationCount === 8 && proof.rawGraphRelevantArmCount === 50, ENCODED_INNER_GRAPH_ERROR.behaviorClass, `derived ${proof.splitRegistrationCount} graph-distinguishing registrations and ${proof.rawGraphRelevantArmCount} relevant arms`);
-  quotientAssert(proof.behavioralClassCount === 42 && proof.stateCount === 135, ENCODED_INNER_GRAPH_ERROR.behaviorClass, `derived ${proof.behavioralClassCount} behavioral classes and ${proof.stateCount} states`);
-  quotientAssert(proof.edgeCount === 163 && proof.dispatchEdgeCount === 42 && proof.innerEdgeCount === 121, ENCODED_INNER_GRAPH_ERROR.count, `derived ${proof.edgeCount} edges (${proof.dispatchEdgeCount} dispatch, ${proof.innerEdgeCount} inner)`);
+  quotientAssert(proof.behavioralClassCount === 42 && proof.stateCount === 137, ENCODED_INNER_GRAPH_ERROR.behaviorClass, `derived ${proof.behavioralClassCount} behavioral classes and ${proof.stateCount} states`);
+  quotientAssert(proof.edgeCount === 165 && proof.dispatchEdgeCount === 44 && proof.innerEdgeCount === 121, ENCODED_INNER_GRAPH_ERROR.count, `derived ${proof.edgeCount} edges (${proof.dispatchEdgeCount} dispatch, ${proof.innerEdgeCount} inner)`);
   quotientAssert(proof.innerAlternativeCount === 84, ENCODED_INNER_GRAPH_ERROR.routeBijection, `derived ${proof.innerAlternativeCount} catalog alternatives instead of 84`);
   return proof;
 }
@@ -1760,9 +1768,9 @@ export function verifySchemaDefinitionsShape(definitions: JsonObject, catalog: J
   verifyCatalogShape(catalog);
   verifyIndexShape(index);
   exactKeys(definitions, ["schemaVersion", "tag", "primaryRowCount", "semanticValidationCount", "semanticValidators", "registrationSemanticAssignmentCount", "registrationSemanticAssignments", "rows"], "schema definitions");
-  assert(definitions.schemaVersion === "chaos.bootstrap-v2-schema-definitions/v1" && definitions.tag === "BootstrapV2SchemaDefinitions" && definitions.primaryRowCount === 78 && definitions.semanticValidationCount === 458 && definitions.registrationSemanticAssignmentCount === 101, "schema definitions identity or count mismatch");
+  assert(definitions.schemaVersion === "chaos.bootstrap-v2-schema-definitions/v1" && definitions.tag === "BootstrapV2SchemaDefinitions" && definitions.primaryRowCount === 78 && definitions.semanticValidationCount === 464 && definitions.registrationSemanticAssignmentCount === 103, "schema definitions identity or count mismatch");
   const validators = array(definitions.semanticValidators, "semantic validators").map((value) => object(value, "semantic validator"));
-  assert(validators.length === 458, "semantic validator count mismatch");
+  assert(validators.length === 464, "semantic validator count mismatch");
   const semanticIds = new Set<string>();
   const normativeRules = new Set<string>();
   const classTotals: Record<string, number> = {};
@@ -1785,7 +1793,7 @@ export function verifySchemaDefinitionsShape(definitions: JsonObject, catalog: J
 
   const registrations = array(catalog.registrations, "catalog registrations").map((value) => object(value, "catalog registration"));
   const assignments = array(definitions.registrationSemanticAssignments, "registration semantic assignments").map((value) => object(value, "registration semantic assignment"));
-  assert(assignments.length === 101, "registration semantic assignment count mismatch");
+  assert(assignments.length === 103, "registration semantic assignment count mismatch");
   const assignmentByRegistration = new Map<string, string[]>();
   const referencedSemanticIds = new Set<string>();
   let previousRegistration: string | null = null;
@@ -2187,7 +2195,7 @@ function verifyCorpusShape(corpus: JsonObject): void {
       assert(typeof item.observed === "number" && Number.isSafeInteger(item.observed) && item.observed >= 0 && (item.expectedDisposition === "ExpectedWithinCap" || item.expectedDisposition === "ExpectedOverCap"), `${id} contains an invalid expected boundary vector`);
     }
   }
-  assert(proofIds.size === 107 && proofIds.has("formula.aggregate-boundary") && proofIds.has("formula.metadata-boundary") && proofIds.has("formula.frame-migration-boundary"), "required boundary vectors are missing");
+  assert(proofIds.size === 108 && proofIds.has("formula.aggregate-boundary") && proofIds.has("formula.metadata-boundary") && proofIds.has("formula.frame-migration-boundary"), "required boundary vectors are missing");
 }
 
 function verifyBoundaryProofArithmetic(corpus: JsonObject, caps: JsonObject): void {

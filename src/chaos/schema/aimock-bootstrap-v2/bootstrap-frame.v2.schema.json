@@ -1641,6 +1641,86 @@
           "$ref": "#/definitions/Sha256"
         }
       }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "PostAppendAcceptanceCarrier"
+        },
+        "schemaId": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "frameKind",
+        "schemaId",
+        "encoding",
+        "payloadBase64",
+        "decodedLength",
+        "payloadSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.bootstrap-frame/v2"
+        },
+        "tag": {
+          "const": "BootstrapFrame"
+        },
+        "frameKind": {
+          "const": "PostAppendRefusalCarrier"
+        },
+        "schemaId": {
+          "const": "chaos.canonical-bytes/v2"
+        },
+        "encoding": {
+          "const": "CanonicalJson"
+        },
+        "payloadBase64": {
+          "$ref": "#/definitions/CanonicalBase64"
+        },
+        "decodedLength": {
+          "$ref": "#/definitions/U53"
+        },
+        "payloadSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
     }
   ],
   "definitions": {

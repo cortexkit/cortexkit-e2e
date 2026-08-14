@@ -1,7 +1,7 @@
 {
   "schemaVersion": "chaos.bootstrap-v2-caps-counts/v1",
   "tag": "BootstrapV2CapsCounts",
-  "primaryRowCount": 104,
+  "primaryRowCount": 105,
   "byteUnit": "octet",
   "prefixBytes": 8,
   "rowSortKey": "capId",
@@ -25,8 +25,8 @@
   "formulaRows": [
     {
       "formulaId": "formula.aggregate-success-headroom",
-      "expression": "25165824-18046249=7119575",
-      "result": 7119575,
+      "expression": "25165824-23642581=1523243",
+      "result": 1523243,
       "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate"
     },
     {
@@ -37,14 +37,14 @@
     },
     {
       "formulaId": "formula.connection-count-maximum",
-      "expression": "1+1+15+1+4+12+12+16+2+1+1+1=67",
-      "result": 67,
+      "expression": "1+2+15+1+4+12+15+16+2+1+1+1=71",
+      "result": 71,
       "designCitation": "bootstrap-v2-regate.md#section-10-success-counts"
     },
     {
       "formulaId": "formula.connection-count-minimum",
-      "expression": "0+1+15+1+1+6+12+1+2+1+1+1=42",
-      "result": 42,
+      "expression": "0+2+15+1+1+6+15+1+2+1+1+1=46",
+      "result": 46,
       "designCitation": "bootstrap-v2-regate.md#section-10-success-counts"
     },
     {
@@ -55,14 +55,14 @@
     },
     {
       "formulaId": "formula.inbound-maximum-payload",
-      "expression": "7913509+10099428=18012937",
-      "result": 18012937,
+      "expression": "7913509+15695728=23609237",
+      "result": 23609237,
       "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate"
     },
     {
       "formulaId": "formula.inbound-maximum-wire",
-      "expression": "7913629+10099844=18013473",
-      "result": 18013473,
+      "expression": "7913629+15696176=23609805",
+      "result": 23609805,
       "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate"
     },
     {
@@ -72,21 +72,27 @@
       "designCitation": "bootstrap-v2-regate.md#section-10-member-arithmetic"
     },
     {
+      "formulaId": "formula.post-append-carrier-frame-payload",
+      "expression": "B(1048576)+971=1399075",
+      "result": 1399075,
+      "designCitation": "chaos-aimock-bootstrap-v2-post-append-carriage.md#carriage-shape-precedent-quoted"
+    },
+    {
       "formulaId": "formula.refusal-wire-total",
-      "expression": "700031+524288+8+32768+8=1257103",
-      "result": 1257103,
+      "expression": "700031+1399083+524288+8+32768+8=2656186",
+      "result": 2656186,
       "designCitation": "bootstrap-v2-regate.md#section-10-refusal-aggregate"
     },
     {
       "formulaId": "formula.success-maximum-payload",
-      "expression": "18012937+32768=18045705",
-      "result": 18045705,
+      "expression": "23609237+32768=23642005",
+      "result": 23642005,
       "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate"
     },
     {
       "formulaId": "formula.success-maximum-wire",
-      "expression": "18013473+32776=18046249",
-      "result": 18046249,
+      "expression": "23609805+32776=23642581",
+      "result": 23642581,
       "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate"
     },
     {
@@ -142,7 +148,7 @@
       "capId": "cap.aggregate.inbound-payload-maximum",
       "boundaryKind": "bytes",
       "accountingDomain": "canonical-frame-payload-bytes",
-      "inclusiveLimitBytes": 18012937,
+      "inclusiveLimitBytes": 23609237,
       "inclusiveCountRange": null,
       "proofMode": "enclosing-reconstructed",
       "prerequisiteStages": [
@@ -155,7 +161,7 @@
       "capId": "cap.aggregate.inbound-wire-maximum",
       "boundaryKind": "bytes",
       "accountingDomain": "transport-wire-bytes",
-      "inclusiveLimitBytes": 18013473,
+      "inclusiveLimitBytes": 23609805,
       "inclusiveCountRange": null,
       "proofMode": "enclosing-reconstructed",
       "prerequisiteStages": [
@@ -208,7 +214,7 @@
       "capId": "cap.aggregate.nonmember-payload-maximum",
       "boundaryKind": "bytes",
       "accountingDomain": "canonical-frame-payload-bytes",
-      "inclusiveLimitBytes": 10099428,
+      "inclusiveLimitBytes": 15695728,
       "inclusiveCountRange": null,
       "proofMode": "enclosing-reconstructed",
       "prerequisiteStages": [
@@ -222,7 +228,7 @@
       "capId": "cap.aggregate.nonmember-raw-maximum",
       "boundaryKind": "bytes",
       "accountingDomain": "decoded-payload-bytes",
-      "inclusiveLimitBytes": 7536640,
+      "inclusiveLimitBytes": 11730944,
       "inclusiveCountRange": null,
       "proofMode": "enclosing-reconstructed",
       "prerequisiteStages": [
@@ -234,7 +240,7 @@
       "capId": "cap.aggregate.nonmember-wire-maximum",
       "boundaryKind": "bytes",
       "accountingDomain": "transport-wire-bytes",
-      "inclusiveLimitBytes": 10099844,
+      "inclusiveLimitBytes": 15696176,
       "inclusiveCountRange": null,
       "proofMode": "enclosing-reconstructed",
       "prerequisiteStages": [
@@ -247,7 +253,7 @@
       "capId": "cap.aggregate.refusal-wire",
       "boundaryKind": "bytes",
       "accountingDomain": "transport-wire-bytes",
-      "inclusiveLimitBytes": 1257103,
+      "inclusiveLimitBytes": 2656186,
       "inclusiveCountRange": null,
       "proofMode": "enclosing-reconstructed",
       "prerequisiteStages": [
@@ -303,7 +309,7 @@
       "capId": "cap.aggregate.success-payload-maximum",
       "boundaryKind": "bytes",
       "accountingDomain": "canonical-frame-payload-bytes",
-      "inclusiveLimitBytes": 18045705,
+      "inclusiveLimitBytes": 23642005,
       "inclusiveCountRange": null,
       "proofMode": "enclosing-reconstructed",
       "prerequisiteStages": [
@@ -316,7 +322,7 @@
       "capId": "cap.aggregate.success-wire-maximum",
       "boundaryKind": "bytes",
       "accountingDomain": "transport-wire-bytes",
-      "inclusiveLimitBytes": 18046249,
+      "inclusiveLimitBytes": 23642581,
       "inclusiveCountRange": null,
       "proofMode": "enclosing-reconstructed",
       "prerequisiteStages": [
@@ -331,13 +337,14 @@
       "accountingDomain": "record-count",
       "inclusiveLimitBytes": null,
       "inclusiveCountRange": {
-        "minimum": 42,
-        "maximum": 67
+        "minimum": 46,
+        "maximum": 71
       },
       "proofMode": "aggregate-or-count",
       "prerequisiteStages": [
         "predecessor-replay-count",
-        "accepted-handshake",
+        "accepted-handshake-recipe-and-carrier",
+        "three-admission-post-append-carriers",
         "epoch-frame-count"
       ],
       "designCitation": "bootstrap-v2-regate.md#section-10-success-counts"
@@ -378,8 +385,8 @@
       "accountingDomain": "record-count",
       "inclusiveLimitBytes": null,
       "inclusiveCountRange": {
-        "minimum": 41,
-        "maximum": 65
+        "minimum": 44,
+        "maximum": 68
       },
       "proofMode": "aggregate-or-count",
       "prerequisiteStages": [
@@ -392,7 +399,8 @@
         "runtime",
         "hello",
         "branch",
-        "manifest"
+        "manifest",
+        "three-admission-post-append-carriers"
       ],
       "designCitation": "bootstrap-v2-regate.md#section-10-success-counts"
     },
@@ -418,15 +426,16 @@
       "accountingDomain": "record-count",
       "inclusiveLimitBytes": null,
       "inclusiveCountRange": {
-        "minimum": 51,
-        "maximum": 51
+        "minimum": 56,
+        "maximum": 56
       },
       "proofMode": "aggregate-or-count",
       "prerequisiteStages": [
         "maximum-roster",
         "maximum-status",
         "maximum-volume",
-        "fixed-ead-runtime-final"
+        "fixed-ead-runtime-final",
+        "four-post-append-carriers"
       ],
       "designCitation": "bootstrap-v2-regate.md#section-10-nonmember-maximum"
     },
@@ -753,6 +762,20 @@
         "base64-decode"
       ],
       "designCitation": "bootstrap-v2-regate.md#sections-8-and-10"
+    },
+    {
+      "capId": "cap.frame.post-append-carrier",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "inclusiveLimitBytes": 1048576,
+      "inclusiveCountRange": null,
+      "proofMode": "decoded-direct",
+      "prerequisiteStages": [
+        "frame-dispatch",
+        "base64-decode",
+        "framed-record-byte-check"
+      ],
+      "designCitation": "chaos-aimock-bootstrap-v2-post-append-carriage.md#carriage-shape-precedent-quoted"
     },
     {
       "capId": "cap.frame.pre-lock-session-hello",

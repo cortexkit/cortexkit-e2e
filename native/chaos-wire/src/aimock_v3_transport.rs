@@ -34,9 +34,11 @@ const BOOTSTRAP_V2_AGGREGATE_CONNECTION_LIMIT: usize = 24 * 1024 * 1024;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const BOOTSTRAP_V2_FRAME_METADATA_LIMIT: usize = 971;
 const BOOTSTRAP_V2_CHALLENGE_PAYLOAD_LIMIT: usize = 32 * 1024;
-const BOOTSTRAP_V2_MIN_CONNECTION_INBOUND_FRAMES: usize = 42;
-const BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES: usize = 67;
+const BOOTSTRAP_V2_MIN_CONNECTION_INBOUND_FRAMES: usize = 46;
+const BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES: usize = 71;
 const BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND: &str = "PredecessorCarrier";
+const BOOTSTRAP_V2_POST_APPEND_ACCEPTANCE_FRAME_KIND: &str = "PostAppendAcceptanceCarrier";
+const BOOTSTRAP_V2_POST_APPEND_REFUSAL_FRAME_KIND: &str = "PostAppendRefusalCarrier";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum BootstrapV2ReplayMode {
@@ -362,6 +364,9 @@ enum BootstrapV2IngressKind {
     Predecessor(BootstrapV2PredecessorArm),
     ChallengeAccepted,
     ChallengeRefused,
+    PostAppendAcceptanceCarrier,
+    PostAppendRefusalCarrier,
+    AdmissionAppend,
     EpochFrame,
     EpochManifest,
 }
@@ -379,7 +384,10 @@ struct BootstrapV2FrameDispatch {
 enum BootstrapV2ConnectionState {
     AwaitingChallenge,
     AwaitingHandshakeResponse,
+    AwaitingAcceptanceCarrier,
+    AwaitingRefusalCarrier,
     ReceivingEpoch,
+    AwaitingAdmissionCarrier,
     Refused,
     Complete,
 }
@@ -524,33 +532,51 @@ impl BootstrapV2ConnectionAccounting {
                 }
                 BootstrapV2IngressKind::ChallengeAccepted
                 | BootstrapV2IngressKind::ChallengeRefused => Ok(()),
-                BootstrapV2IngressKind::EpochFrame | BootstrapV2IngressKind::EpochManifest => {
-                    Err(bootstrap_v2_transport_rejection(
-                        BootstrapV2TransportRejectionCode::UnexpectedHandshakeFrame,
-                        "bootstrap-v2 handshake did not start with an accepted or refused current carrier",
-                    ))
-                }
+                BootstrapV2IngressKind::PostAppendAcceptanceCarrier
+                | BootstrapV2IngressKind::PostAppendRefusalCarrier
+                | BootstrapV2IngressKind::AdmissionAppend
+                | BootstrapV2IngressKind::EpochFrame
+                | BootstrapV2IngressKind::EpochManifest => Err(bootstrap_v2_transport_rejection(
+                    BootstrapV2TransportRejectionCode::UnexpectedHandshakeFrame,
+                    "bootstrap-v2 handshake did not start with an accepted or refused current recipe",
+                )),
+            },
+            BootstrapV2ConnectionState::AwaitingAcceptanceCarrier => match ingress_kind {
+                BootstrapV2IngressKind::PostAppendAcceptanceCarrier => Ok(()),
+                _ => Err(bootstrap_v2_transport_rejection(
+                    BootstrapV2TransportRejectionCode::UnexpectedHandshakeFrame,
+                    "bootstrap-v2 accepted recipe was not followed by its post-append carrier",
+                )),
+            },
+            BootstrapV2ConnectionState::AwaitingRefusalCarrier => match ingress_kind {
+                BootstrapV2IngressKind::PostAppendRefusalCarrier => Ok(()),
+                _ => Err(bootstrap_v2_transport_rejection(
+                    BootstrapV2TransportRejectionCode::UnexpectedHandshakeFrame,
+                    "bootstrap-v2 refused recipe was not followed by its terminal post-append carrier",
+                )),
             },
             BootstrapV2ConnectionState::ReceivingEpoch => match ingress_kind {
                 // Keeping predecessor and current carriers as separate kinds makes a second current
                 // acceptance unconditionally illegal instead of relying on frame position or count.
                 BootstrapV2IngressKind::Predecessor(_)
                 | BootstrapV2IngressKind::ChallengeAccepted
-                | BootstrapV2IngressKind::ChallengeRefused => {
+                | BootstrapV2IngressKind::ChallengeRefused
+                | BootstrapV2IngressKind::PostAppendAcceptanceCarrier
+                | BootstrapV2IngressKind::PostAppendRefusalCarrier => {
                     Err(bootstrap_v2_transport_rejection(
                         BootstrapV2TransportRejectionCode::UnexpectedEpochFrame,
-                        "bootstrap-v2 handshake carrier appeared inside the epoch stream",
+                        "bootstrap-v2 handshake or unrequested post-append carrier appeared inside the epoch stream",
                     ))
                 }
-                BootstrapV2IngressKind::EpochFrame => {
+                BootstrapV2IngressKind::AdmissionAppend | BootstrapV2IngressKind::EpochFrame => {
                     let next = self.inbound_frame_count.checked_add(1).ok_or_else(|| {
                         bootstrap_v2_transport_rejection(
                             BootstrapV2TransportRejectionCode::FrameCountAboveMaximum,
                             "bootstrap-v2 inbound frame count overflowed usize",
                         )
                     })?;
-                    // A nonterminal frame in slot 67 would force the terminal manifest outside the
-                    // inclusive 42..=67 connection-inbound range.
+                    // A nonterminal frame in slot 71 would force the terminal manifest outside the
+                    // inclusive 46..=71 connection-inbound range.
                     if next >= BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES {
                         return Err(bootstrap_v2_transport_rejection(
                             BootstrapV2TransportRejectionCode::FrameCountAboveMaximum,
@@ -587,6 +613,13 @@ impl BootstrapV2ConnectionAccounting {
                     Ok(())
                 }
             },
+            BootstrapV2ConnectionState::AwaitingAdmissionCarrier => match ingress_kind {
+                BootstrapV2IngressKind::PostAppendAcceptanceCarrier => Ok(()),
+                _ => Err(bootstrap_v2_transport_rejection(
+                    BootstrapV2TransportRejectionCode::UnexpectedEpochFrame,
+                    "bootstrap-v2 admission recipe was not followed by its post-append carrier",
+                )),
+            },
             BootstrapV2ConnectionState::Refused | BootstrapV2ConnectionState::Complete => {
                 Err(bootstrap_v2_transport_rejection(
                     BootstrapV2TransportRejectionCode::SuccessorFrame,
@@ -609,10 +642,27 @@ impl BootstrapV2ConnectionAccounting {
                 self.predecessor_seen = true;
             }
             BootstrapV2IngressKind::ChallengeAccepted => {
-                self.state = BootstrapV2ConnectionState::ReceivingEpoch;
+                self.state = BootstrapV2ConnectionState::AwaitingAcceptanceCarrier;
             }
             BootstrapV2IngressKind::ChallengeRefused => {
+                self.state = BootstrapV2ConnectionState::AwaitingRefusalCarrier;
+            }
+            BootstrapV2IngressKind::PostAppendAcceptanceCarrier => {
+                self.state = match self.state {
+                    BootstrapV2ConnectionState::AwaitingAcceptanceCarrier
+                    | BootstrapV2ConnectionState::AwaitingAdmissionCarrier => {
+                        BootstrapV2ConnectionState::ReceivingEpoch
+                    }
+                    _ => {
+                        unreachable!("post-append acceptance carrier was checked before recording")
+                    }
+                };
+            }
+            BootstrapV2IngressKind::PostAppendRefusalCarrier => {
                 self.state = BootstrapV2ConnectionState::Refused;
+            }
+            BootstrapV2IngressKind::AdmissionAppend => {
+                self.state = BootstrapV2ConnectionState::AwaitingAdmissionCarrier;
             }
             BootstrapV2IngressKind::EpochManifest => {
                 self.state = BootstrapV2ConnectionState::Complete;
@@ -1002,6 +1052,15 @@ fn inspect_bootstrap_v2_frame(
         }
         ("ChallengeAccepted", _) => BootstrapV2IngressKind::ChallengeAccepted,
         ("ChallengeRefused", _) => BootstrapV2IngressKind::ChallengeRefused,
+        (BOOTSTRAP_V2_POST_APPEND_ACCEPTANCE_FRAME_KIND, _) => {
+            BootstrapV2IngressKind::PostAppendAcceptanceCarrier
+        }
+        (BOOTSTRAP_V2_POST_APPEND_REFUSAL_FRAME_KIND, _) => {
+            BootstrapV2IngressKind::PostAppendRefusalCarrier
+        }
+        ("ExecutorEpochAdmission" | "EadDurableDecision" | "CampaignAdmitted", _) => {
+            BootstrapV2IngressKind::AdmissionAppend
+        }
         ("BootstrapEpochManifest", _) => BootstrapV2IngressKind::EpochManifest,
         _ => BootstrapV2IngressKind::EpochFrame,
     };
@@ -4326,8 +4385,11 @@ mod bootstrap_v2_transport_tests {
         connection.record_challenge(1).expect("record challenge");
         connection
             .record_inbound_frame(BootstrapV2IngressKind::ChallengeAccepted, 1)
-            .expect("record acceptance");
-        for _ in 0..target - 2 {
+            .expect("record acceptance recipe");
+        connection
+            .record_inbound_frame(BootstrapV2IngressKind::PostAppendAcceptanceCarrier, 1)
+            .expect("record acceptance post-append carrier");
+        for _ in 0..target - 3 {
             connection
                 .record_inbound_frame(BootstrapV2IngressKind::EpochFrame, 1)
                 .expect("record nonterminal epoch frame");
@@ -4341,7 +4403,7 @@ mod bootstrap_v2_transport_tests {
     #[test]
     fn every_v2_dispatch_class_accepts_its_cap_and_rejects_cap_plus_one() {
         let routes = dispatch_routes();
-        assert_eq!(routes.len(), 41, "closed BootstrapFrameV2 route count");
+        assert_eq!(routes.len(), 43, "closed BootstrapFrameV2 route count");
         let mut registrations = BTreeSet::new();
         let mut yaml_routes = 0;
         for route in routes {
@@ -4377,7 +4439,7 @@ mod bootstrap_v2_transport_tests {
                 "{registration}: wrong cap-plus-one rejection"
             );
         }
-        assert_eq!(registrations.len(), 41);
+        assert_eq!(registrations.len(), 43);
         assert_eq!(
             yaml_routes, 3,
             "all deferred YAML manifest routes are carried"
@@ -4447,14 +4509,14 @@ mod bootstrap_v2_transport_tests {
     }
 
     #[test]
-    fn v2_67_frame_connection_succeeds() {
-        let connection = complete_connection_at_count(67);
-        assert_eq!(connection.inbound_frame_count, 67);
+    fn v2_71_frame_connection_succeeds() {
+        let connection = complete_connection_at_count(71);
+        assert_eq!(connection.inbound_frame_count, 71);
         assert_eq!(connection.state, BootstrapV2ConnectionState::Complete);
     }
 
     #[test]
-    fn v2_terminal_slots_42_through_67_are_accepted_but_nonterminal_67_is_rejected() {
+    fn v2_terminal_slots_46_through_71_are_accepted_but_nonterminal_71_is_rejected() {
         for target in
             BOOTSTRAP_V2_MIN_CONNECTION_INBOUND_FRAMES..=BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES
         {
@@ -4467,8 +4529,11 @@ mod bootstrap_v2_transport_tests {
         below.record_challenge(1).expect("challenge");
         below
             .record_inbound_frame(BootstrapV2IngressKind::ChallengeAccepted, 1)
-            .expect("acceptance");
-        for _ in 0..BOOTSTRAP_V2_MIN_CONNECTION_INBOUND_FRAMES - 2 - 1 {
+            .expect("acceptance recipe");
+        below
+            .record_inbound_frame(BootstrapV2IngressKind::PostAppendAcceptanceCarrier, 1)
+            .expect("acceptance carrier");
+        for _ in 0..BOOTSTRAP_V2_MIN_CONNECTION_INBOUND_FRAMES - 3 - 1 {
             below
                 .record_inbound_frame(BootstrapV2IngressKind::EpochFrame, 1)
                 .expect("short epoch frame");
@@ -4476,7 +4541,7 @@ mod bootstrap_v2_transport_tests {
         assert_eq!(
             below
                 .record_inbound_frame(BootstrapV2IngressKind::EpochManifest, 1)
-                .expect_err("41 inbound frames must reject")
+                .expect_err("45 inbound frames must reject")
                 .code,
             BootstrapV2TransportRejectionCode::FrameCountBelowMinimum,
         );
@@ -4485,20 +4550,196 @@ mod bootstrap_v2_transport_tests {
         nonterminal.record_challenge(1).expect("challenge");
         nonterminal
             .record_inbound_frame(BootstrapV2IngressKind::ChallengeAccepted, 1)
-            .expect("acceptance");
-        for _ in 0..BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES - 2 {
+            .expect("acceptance recipe");
+        nonterminal
+            .record_inbound_frame(BootstrapV2IngressKind::PostAppendAcceptanceCarrier, 1)
+            .expect("acceptance carrier");
+        for _ in 0..BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES - 3 {
             nonterminal
                 .record_inbound_frame(BootstrapV2IngressKind::EpochFrame, 1)
                 .expect("maximum prior frame");
         }
-        assert_eq!(nonterminal.inbound_frame_count, 66);
+        assert_eq!(nonterminal.inbound_frame_count, 70);
         assert_eq!(
             nonterminal
                 .record_inbound_frame(BootstrapV2IngressKind::EpochFrame, 1)
-                .expect_err("a nonterminal slot 67 forces a 68th terminal frame")
+                .expect_err("a nonterminal slot 71 forces a 72nd terminal frame")
                 .code,
             BootstrapV2TransportRejectionCode::FrameCountAboveMaximum,
         );
+    }
+
+    #[test]
+    fn regate_wire_carriage_inventory_is_extracted_and_each_mandate_is_attempted() {
+        let regate = include_str!("../../../docs/chaos-aimock-bootstrap-v2-regate.md");
+        let mandates = regate
+            .split("\n\n")
+            .filter(|paragraph| {
+                paragraph.contains("transmits and verifies")
+                    || paragraph.contains("returns its full carrier")
+                    || paragraph.contains("returns the refusal carrier")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            mandates.len(),
+            3,
+            "the executable wire-carriage inventory must track the extracted prose inventory"
+        );
+
+        for mandate in mandates {
+            let mut connection =
+                BootstrapV2ConnectionAccounting::new(if mandate.contains("predecessor") {
+                    BootstrapV2ReplayMode::Retained
+                } else {
+                    BootstrapV2ReplayMode::Genesis
+                });
+            connection.record_challenge(1).expect("challenge");
+            if mandate.contains("predecessor") {
+                connection
+                    .record_inbound_frame(
+                        BootstrapV2IngressKind::Predecessor(BootstrapV2PredecessorArm::Accepted),
+                        1,
+                    )
+                    .expect("the extracted predecessor mandate is attempted");
+            } else if mandate.contains("refusal carrier") {
+                connection
+                    .record_inbound_frame(BootstrapV2IngressKind::ChallengeRefused, 1)
+                    .expect("the extracted refusal append mandate is attempted");
+                connection
+                    .record_inbound_frame(BootstrapV2IngressKind::PostAppendRefusalCarrier, 1)
+                    .expect("the extracted refusal carriage mandate is attempted");
+            } else {
+                connection
+                    .record_inbound_frame(BootstrapV2IngressKind::ChallengeAccepted, 1)
+                    .expect("the extracted acceptance append mandate is attempted");
+                connection
+                    .record_inbound_frame(BootstrapV2IngressKind::PostAppendAcceptanceCarrier, 1)
+                    .expect("the extracted acceptance carriage mandate is attempted");
+            }
+        }
+    }
+
+    #[test]
+    fn v2_refusal_post_append_carrier_is_terminal_and_must_precede_closed_state() {
+        let mut connection = BootstrapV2ConnectionAccounting::new(BootstrapV2ReplayMode::Genesis);
+        connection.record_challenge(1).expect("challenge");
+        connection
+            .record_inbound_frame(BootstrapV2IngressKind::ChallengeRefused, 1)
+            .expect("refusal recipe remains nonterminal until its append evidence arrives");
+        assert_eq!(
+            connection
+                .record_inbound_frame(BootstrapV2IngressKind::EpochFrame, 1)
+                .expect_err("refusal recipe cannot close before append evidence")
+                .code,
+            BootstrapV2TransportRejectionCode::UnexpectedHandshakeFrame,
+        );
+        connection
+            .record_inbound_frame(BootstrapV2IngressKind::PostAppendRefusalCarrier, 1)
+            .expect("refusal carrier performs the closing transition");
+        assert_eq!(connection.state, BootstrapV2ConnectionState::Refused);
+        assert_eq!(
+            connection
+                .record_inbound_frame(BootstrapV2IngressKind::EpochFrame, 1)
+                .expect_err("closed refusal cannot have a successor")
+                .code,
+            BootstrapV2TransportRejectionCode::SuccessorFrame,
+        );
+    }
+
+    #[test]
+    fn v2_acceptance_requires_its_post_append_carrier_before_epoch_frames() {
+        let mut connection = BootstrapV2ConnectionAccounting::new(BootstrapV2ReplayMode::Genesis);
+        connection.record_challenge(1).expect("challenge");
+        connection
+            .record_inbound_frame(BootstrapV2IngressKind::ChallengeAccepted, 1)
+            .expect("acceptance recipe");
+        assert_eq!(
+            connection
+                .record_inbound_frame(BootstrapV2IngressKind::EpochFrame, 1)
+                .expect_err("acceptance recipe alone is insufficient")
+                .code,
+            BootstrapV2TransportRejectionCode::UnexpectedHandshakeFrame,
+        );
+        connection
+            .record_inbound_frame(BootstrapV2IngressKind::PostAppendAcceptanceCarrier, 1)
+            .expect("acceptance carrier opens epoch reception");
+        connection
+            .record_inbound_frame(BootstrapV2IngressKind::EpochFrame, 1)
+            .expect("epoch follows acceptance append evidence");
+    }
+
+    #[test]
+    fn v2_t2_t9_and_t12_each_require_an_immediate_post_append_carrier() {
+        for frame_kind in [
+            "ExecutorEpochAdmission",
+            "EadDurableDecision",
+            "CampaignAdmitted",
+        ] {
+            let route = dispatch_routes()
+                .iter()
+                .find(|route| route["frameKind"] == frame_kind)
+                .expect("admission route");
+            let dispatch = inspect_bootstrap_v2_frame(&boundary_frame(route, 8))
+                .expect("admission frame dispatches");
+            assert_eq!(
+                dispatch.ingress_kind,
+                BootstrapV2IngressKind::AdmissionAppend
+            );
+
+            let mut connection =
+                BootstrapV2ConnectionAccounting::new(BootstrapV2ReplayMode::Genesis);
+            connection.record_challenge(1).expect("challenge");
+            connection
+                .record_inbound_frame(BootstrapV2IngressKind::ChallengeAccepted, 1)
+                .expect("acceptance recipe");
+            connection
+                .record_inbound_frame(BootstrapV2IngressKind::PostAppendAcceptanceCarrier, 1)
+                .expect("acceptance carrier");
+            connection
+                .record_inbound_frame(dispatch.ingress_kind, 1)
+                .expect("admission recipe");
+            assert_eq!(
+                connection
+                    .record_inbound_frame(BootstrapV2IngressKind::EpochFrame, 1)
+                    .expect_err("admission recipe cannot be followed by another epoch recipe")
+                    .code,
+                BootstrapV2TransportRejectionCode::UnexpectedEpochFrame,
+                "{frame_kind}",
+            );
+            connection
+                .record_inbound_frame(BootstrapV2IngressKind::PostAppendAcceptanceCarrier, 1)
+                .expect("admission carrier reopens epoch reception");
+        }
+    }
+
+    #[test]
+    fn v2_connection_frame_cap_vectors_cover_acceptance_and_refusal_arms() {
+        let acceptance = complete_connection_at_count(BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES);
+        assert_eq!(acceptance.inbound_frame_count, 71);
+
+        for replay_mode in [
+            BootstrapV2ReplayMode::Genesis,
+            BootstrapV2ReplayMode::Retained,
+        ] {
+            let mut refusal = BootstrapV2ConnectionAccounting::new(replay_mode);
+            refusal.record_challenge(1).expect("challenge");
+            if replay_mode == BootstrapV2ReplayMode::Retained {
+                refusal
+                    .record_inbound_frame(
+                        BootstrapV2IngressKind::Predecessor(BootstrapV2PredecessorArm::Accepted),
+                        1,
+                    )
+                    .expect("optional predecessor");
+            }
+            refusal
+                .record_inbound_frame(BootstrapV2IngressKind::ChallengeRefused, 1)
+                .expect("refusal recipe");
+            refusal
+                .record_inbound_frame(BootstrapV2IngressKind::PostAppendRefusalCarrier, 1)
+                .expect("terminal refusal carrier");
+            assert!(refusal.inbound_frame_count <= BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES);
+            assert_eq!(refusal.state, BootstrapV2ConnectionState::Refused);
+        }
     }
 
     #[test]
@@ -4626,9 +4867,12 @@ mod bootstrap_v2_transport_tests {
             .expect("predecessor carrier");
         retained
             .record_inbound_frame(BootstrapV2IngressKind::ChallengeAccepted, 1)
-            .expect("current carrier");
+            .expect("current acceptance recipe");
+        retained
+            .record_inbound_frame(BootstrapV2IngressKind::PostAppendAcceptanceCarrier, 1)
+            .expect("current acceptance carrier");
         assert_eq!(retained.state, BootstrapV2ConnectionState::ReceivingEpoch);
-        assert_eq!(retained.inbound_frame_count, 2);
+        assert_eq!(retained.inbound_frame_count, 3);
 
         assert_eq!(
             retained
@@ -4659,9 +4903,12 @@ mod bootstrap_v2_transport_tests {
             .expect("refused predecessor carrier");
         retained_refused
             .record_inbound_frame(BootstrapV2IngressKind::ChallengeRefused, 1)
+            .expect("current refusal recipe");
+        retained_refused
+            .record_inbound_frame(BootstrapV2IngressKind::PostAppendRefusalCarrier, 1)
             .expect("current refusal carrier");
         assert_eq!(retained_refused.state, BootstrapV2ConnectionState::Refused);
-        assert_eq!(retained_refused.inbound_frame_count, 2);
+        assert_eq!(retained_refused.inbound_frame_count, 3);
 
         let mut duplicate_predecessor =
             BootstrapV2ConnectionAccounting::new(BootstrapV2ReplayMode::Retained);

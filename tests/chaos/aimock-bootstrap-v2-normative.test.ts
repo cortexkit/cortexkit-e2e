@@ -185,14 +185,14 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
     }
   });
 
-  test("recomputes current rows, blobs, and all 104 cap boundary vectors", async () => {
+  test("recomputes current rows, blobs, and all 105 cap boundary vectors", async () => {
     const corpus = await loadCorpus();
     const inputs = await verifyImmutableInputs();
     verifyCorpusShape(corpus as never);
     verifyBoundaryProofArithmetic(corpus as never, inputs.caps);
     expect(corpus.caseCount).toBe(corpus.rows.length);
     expect(corpus.rowArrayRfc8785Sha256).toBe(hash(new TextEncoder().encode(canonicalJson(corpus.rows as never))));
-    expect(corpus.boundaryProofs).toHaveLength(107);
+    expect(corpus.boundaryProofs).toHaveLength(108);
     const blobs = new Map(corpus.blobs.map((blob) => [String(blob.blobId), blob]));
     for (const blob of corpus.blobs) {
       const bytes = Buffer.from(String(blob.bytesBase64), "base64");
@@ -345,9 +345,9 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
       splitRegistrationCount: 8,
       rawGraphRelevantArmCount: 50,
       behavioralClassCount: 42,
-      stateCount: 135,
-      edgeCount: 163,
-      dispatchEdgeCount: 42,
+      stateCount: 137,
+      edgeCount: 165,
+      dispatchEdgeCount: 44,
       innerEdgeCount: 121,
       innerAlternativeCount: 84,
     });
@@ -356,7 +356,7 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
     const runtimeArms = rootArms(runtimePairs, "chaos.runtime-environment-pairs/v2");
     expect(runtimeArms).toHaveLength(128);
     runtimeArms.pop();
-    expect(graphProof(runtimePairs).stateCount).toBe(135);
+    expect(graphProof(runtimePairs).stateCount).toBe(137);
 
     const enrollmentProof = cloneInputs(inputs);
     const enrollmentArms = rootArms(enrollmentProof, "chaos.enrollment-role-proof-of-possession/v2");
@@ -483,8 +483,8 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
     const inputs = await verifyImmutableInputs();
     const current = graphProof(cloneInputs(inputs));
     const dispatch = rows(inputs.catalog as unknown as JsonObject, "dispatchRoutes");
-    expect(dispatch).toHaveLength(41);
-    expect(current.dispatchEdgeCount).toBe(42);
+    expect(dispatch).toHaveLength(43);
+    expect(current.dispatchEdgeCount).toBe(44);
     const sameKind = dispatch.filter((row) => row.frameKind === "CampaignManifestMember");
     expect(sameKind.length).toBeGreaterThan(1);
     expect(new Set(sameKind.map((row) => row.dispatchKey)).size).toBe(sameKind.length);

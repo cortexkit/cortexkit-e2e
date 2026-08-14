@@ -10,7 +10,9 @@
 # production callers but postdate the frozen 116-symbol
 # universe. The prior receiver-store slice made RECEIVER_LOCK_ENTRY, ReceiverLockGuard,
 # RequiredStoreOwner, and STORE_ROOT reachable; `under_receiver_lock` also postdates the frozen
-# universe. The measured historical set is now 97 dead / 19 reachable.
+# universe. Post-append record carriage deliberately adds no departure from the frozen universe: the
+# carrier verifier stays behind the already-reachable authority entry point. The measured historical
+# set remains 97 dead / 19 reachable.
 #
 # scripts/probes/verify-authority-reachability-baseline.ts temporarily removes the module allowance,
 # runs the compiler, derives diagnostics for aimock_v3_authority.rs, and compares the tracked dead set

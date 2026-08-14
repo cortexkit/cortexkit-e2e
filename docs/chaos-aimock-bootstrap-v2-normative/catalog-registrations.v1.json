@@ -1,11 +1,11 @@
 {
   "schemaVersion": "chaos.bootstrap-v2-catalog-registrations/v1",
   "tag": "BootstrapV2CatalogRegistrations",
-  "primaryRowCount": 101,
+  "primaryRowCount": 103,
   "campaignBaseCommit": "3cd333305918da3cffb5def7e10ea9756b589f72",
   "rowSortKey": "registrationId",
   "dispatchRouteSortKey": "dispatchKey",
-  "dispatchRouteCount": 41,
+  "dispatchRouteCount": 43,
   "sliceDefinitions": {
     "F0": "closed contract foundation, shared wrappers, manifest inputs, catalog data, and parser-visible nested schemas",
     "F1": "challenge, host-promotion, pre-marker authority, roster, enrollment, status, and revocation authority",
@@ -27,6 +27,8 @@
       "ExecutorAdmissionProof",
       "ExecutorEpochAdmission",
       "HostBootstrapBranchWitness",
+      "PostAppendAcceptanceCarrier",
+      "PostAppendRefusalCarrier",
       "PostReleaseEvidence",
       "PreLeaseEvidence",
       "PreLockSessionHello",
@@ -203,6 +205,7 @@
       "cap.frame.bootstrap-v2-payload",
       "cap.frame.branch-witness",
       "cap.frame.enrollment-status-record",
+      "cap.frame.post-append-carrier",
       "cap.frame.pre-lock-session-hello",
       "cap.frame.pre-marker-authority-bundle",
       "cap.frame.refused-carrier",
@@ -848,6 +851,26 @@
       "registrationId": "schema.host-bootstrap-branch-witness",
       "payloadSchemaVersion": "chaos.host-bootstrap-branch-witness/v2",
       "payloadTag": "HostBootstrapBranchWitness",
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "PostAppendAcceptanceCarrier|chaos.canonical-bytes/v2|CanonicalJson",
+      "frameKind": "PostAppendAcceptanceCarrier",
+      "schemaId": "chaos.canonical-bytes/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "wire.post-append-acceptance-carrier",
+      "payloadSchemaVersion": "chaos.canonical-bytes/v2",
+      "payloadTag": null,
+      "payloadRecordKind": null
+    },
+    {
+      "dispatchKey": "PostAppendRefusalCarrier|chaos.canonical-bytes/v2|CanonicalJson",
+      "frameKind": "PostAppendRefusalCarrier",
+      "schemaId": "chaos.canonical-bytes/v2",
+      "encoding": "CanonicalJson",
+      "registrationId": "wire.post-append-refusal-carrier",
+      "payloadSchemaVersion": "chaos.canonical-bytes/v2",
+      "payloadTag": null,
       "payloadRecordKind": null
     },
     {
@@ -3033,6 +3056,38 @@
       "encodedInnerRoutes": [],
       "designCitation": "bootstrap-v2-regate.md#section-8-volume-enrollment-head",
       "owningSlice": "F2",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "wire.post-append-acceptance-carrier",
+      "schemaId": null,
+      "generatedFilename": null,
+      "classification": "schema-less-policy",
+      "frameKind": "PostAppendAcceptanceCarrier",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "RunnerExactBytes",
+      "validationMode": "PureNonSchemaValidator",
+      "directCapId": "cap.frame.post-append-carrier",
+      "enclosingRoute": "/postAppendAcceptanceCarrier",
+      "encodedInnerRoutes": [],
+      "designCitation": "chaos-aimock-bootstrap-v2-post-append-carriage.md#proposed-remedy",
+      "owningSlice": "F1",
+      "adjudicationStatus": "final"
+    },
+    {
+      "registrationId": "wire.post-append-refusal-carrier",
+      "schemaId": null,
+      "generatedFilename": null,
+      "classification": "schema-less-policy",
+      "frameKind": "PostAppendRefusalCarrier",
+      "encoding": "CanonicalJson",
+      "sourcePolicy": "RunnerExactBytes",
+      "validationMode": "PureNonSchemaValidator",
+      "directCapId": "cap.frame.post-append-carrier",
+      "enclosingRoute": "/postAppendRefusalCarrier",
+      "encodedInnerRoutes": [],
+      "designCitation": "chaos-aimock-bootstrap-v2-post-append-carriage.md#proposed-remedy",
+      "owningSlice": "F1",
       "adjudicationStatus": "final"
     }
   ]

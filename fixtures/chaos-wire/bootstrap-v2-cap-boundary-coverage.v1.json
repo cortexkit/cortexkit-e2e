@@ -3,8 +3,8 @@
   "tag": "BootstrapV2CapBoundaryCoverage",
   "normativeSource": "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json",
   "abiSource": "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json",
-  "rowCount": 104,
-  "provenCount": 54,
+  "rowCount": 105,
+  "provenCount": 55,
   "deferredCount": 50,
   "blockingSurfaceVocabulary": [
     "connection-accounting",
@@ -76,8 +76,8 @@
       "proofMode": "enclosing-reconstructed",
       "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate",
       "boundaryValues": [
-        18012937,
-        18012938
+        23609237,
+        23609238
       ],
       "vectorStatus": "deferred",
       "blockingSurface": "epoch-aggregate",
@@ -91,8 +91,8 @@
       "proofMode": "enclosing-reconstructed",
       "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate",
       "boundaryValues": [
-        18013473,
-        18013474
+        23609805,
+        23609806
       ],
       "vectorStatus": "deferred",
       "blockingSurface": "connection-accounting",
@@ -151,8 +151,8 @@
       "proofMode": "enclosing-reconstructed",
       "designCitation": "bootstrap-v2-regate.md#section-10-nonmember-arithmetic",
       "boundaryValues": [
-        10099428,
-        10099429
+        15695728,
+        15695729
       ],
       "vectorStatus": "deferred",
       "blockingSurface": "epoch-aggregate",
@@ -166,8 +166,8 @@
       "proofMode": "enclosing-reconstructed",
       "designCitation": "bootstrap-v2-regate.md#section-10-nonmember-arithmetic",
       "boundaryValues": [
-        7536640,
-        7536641
+        11730944,
+        11730945
       ],
       "vectorStatus": "deferred",
       "blockingSurface": "epoch-aggregate",
@@ -181,8 +181,8 @@
       "proofMode": "enclosing-reconstructed",
       "designCitation": "bootstrap-v2-regate.md#section-10-nonmember-arithmetic",
       "boundaryValues": [
-        10099844,
-        10099845
+        15696176,
+        15696177
       ],
       "vectorStatus": "deferred",
       "blockingSurface": "connection-accounting",
@@ -196,8 +196,8 @@
       "proofMode": "enclosing-reconstructed",
       "designCitation": "bootstrap-v2-regate.md#section-10-refusal-aggregate",
       "boundaryValues": [
-        1257103,
-        1257104
+        2656186,
+        2656187
       ],
       "vectorStatus": "deferred",
       "blockingSurface": "connection-accounting",
@@ -256,8 +256,8 @@
       "proofMode": "enclosing-reconstructed",
       "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate",
       "boundaryValues": [
-        18045705,
-        18045706
+        23642005,
+        23642006
       ],
       "vectorStatus": "deferred",
       "blockingSurface": "epoch-aggregate",
@@ -271,8 +271,8 @@
       "proofMode": "enclosing-reconstructed",
       "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate",
       "boundaryValues": [
-        18046249,
-        18046250
+        23642581,
+        23642582
       ],
       "vectorStatus": "deferred",
       "blockingSurface": "connection-accounting",
@@ -286,10 +286,10 @@
       "proofMode": "aggregate-or-count",
       "designCitation": "bootstrap-v2-regate.md#section-10-success-counts",
       "boundaryValues": [
-        41,
-        42,
-        67,
-        68
+        45,
+        46,
+        71,
+        72
       ],
       "vectorStatus": "deferred",
       "blockingSurface": "connection-accounting",
@@ -337,10 +337,10 @@
       "proofMode": "aggregate-or-count",
       "designCitation": "bootstrap-v2-regate.md#section-10-success-counts",
       "boundaryValues": [
-        40,
-        41,
-        65,
-        66
+        43,
+        44,
+        68,
+        69
       ],
       "vectorStatus": "deferred",
       "blockingSurface": "epoch-aggregate",
@@ -371,10 +371,10 @@
       "proofMode": "aggregate-or-count",
       "designCitation": "bootstrap-v2-regate.md#section-10-nonmember-maximum",
       "boundaryValues": [
-        50,
-        51,
-        51,
-        52
+        55,
+        56,
+        56,
+        57
       ],
       "vectorStatus": "deferred",
       "blockingSurface": "epoch-aggregate",
@@ -1107,6 +1107,39 @@
             "childRegistrationId": "schema.bootstrap-trust-status-recipe"
           }
         ]
+      }
+    },
+    {
+      "capId": "cap.frame.post-append-carrier",
+      "boundaryKind": "bytes",
+      "accountingDomain": "decoded-payload-bytes",
+      "proofMode": "decoded-direct",
+      "designCitation": "chaos-aimock-bootstrap-v2-post-append-carriage.md#carriage-shape-precedent-quoted",
+      "boundaryValues": [
+        1048576,
+        1048577
+      ],
+      "vectorStatus": "proven",
+      "vectors": [
+        {
+          "boundary": "inclusive-limit",
+          "observed": 1048576,
+          "expectedDisposition": "WithinCap",
+          "expectedErrorCode": null
+        },
+        {
+          "boundary": "upper-refusal",
+          "observed": 1048577,
+          "expectedDisposition": "Rejected",
+          "expectedErrorCode": "FramePayloadLimitExceeded"
+        }
+      ],
+      "routeEvidence": {
+        "dispatchKeys": [
+          "PostAppendAcceptanceCarrier|chaos.canonical-bytes/v2|CanonicalJson",
+          "PostAppendRefusalCarrier|chaos.canonical-bytes/v2|CanonicalJson"
+        ],
+        "encodedInnerRoutes": []
       }
     },
     {

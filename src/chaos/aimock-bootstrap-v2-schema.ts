@@ -997,9 +997,15 @@ function existingV1Schema(catalog: ParserCatalog, schemaId: string): JsonSchema 
 }
 
 function schemaForRegistration(catalog: ParserCatalog, registration: CatalogRegistration): JsonSchema | null {
-  if (registration.schemaId === null) return null;
-  if (registration.validationMode === "GeneratedClosedSchema") return catalog.schemas.find((row) => row.schemaId === registration.schemaId)?.draft07Schema ?? null;
-  if (registration.validationMode === "ExistingV1Binding") return existingV1Schema(catalog, registration.schemaId);
+  const postAppendCarrier =
+    registration.schemaId === null &&
+    (registration.registrationId === "wire.post-append-acceptance-carrier" || registration.registrationId === "wire.post-append-refusal-carrier");
+  const schemaId = postAppendCarrier ? "chaos.canonical-bytes/v2" : registration.schemaId;
+  if (schemaId === null) return null;
+  if (registration.validationMode === "GeneratedClosedSchema" || (postAppendCarrier && registration.validationMode === "PureNonSchemaValidator")) {
+    return catalog.schemas.find((row) => row.schemaId === schemaId)?.draft07Schema ?? null;
+  }
+  if (registration.validationMode === "ExistingV1Binding") return existingV1Schema(catalog, schemaId);
   return null;
 }
 

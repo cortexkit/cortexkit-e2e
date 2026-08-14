@@ -1930,7 +1930,18 @@ fn existing_v1_schema(catalog: &Value, schema_id: &str) -> Value {
 }
 
 fn schema_for_registration(catalog: &Value, registration: &Value) -> Option<Value> {
-    let schema_id = registration.get("schemaId")?.as_str()?;
+    let registration_id = registration.get("registrationId")?.as_str()?;
+    let schema_id = match registration.get("schemaId")?.as_str() {
+        Some(schema_id) => schema_id,
+        None if matches!(
+            registration_id,
+            "wire.post-append-acceptance-carrier" | "wire.post-append-refusal-carrier"
+        ) =>
+        {
+            "chaos.canonical-bytes/v2"
+        }
+        None => return None,
+    };
     match registration.get("validationMode")?.as_str()? {
         "GeneratedClosedSchema" => catalog
             .pointer("/schemaDefinitions/rows")?
@@ -1940,6 +1951,20 @@ fn schema_for_registration(catalog: &Value, registration: &Value) -> Option<Valu
             .get("draft07Schema")
             .cloned(),
         "ExistingV1Binding" => Some(existing_v1_schema(catalog, schema_id)),
+        "PureNonSchemaValidator"
+            if matches!(
+                registration_id,
+                "wire.post-append-acceptance-carrier" | "wire.post-append-refusal-carrier"
+            ) =>
+        {
+            catalog
+                .pointer("/schemaDefinitions/rows")?
+                .as_array()?
+                .iter()
+                .find(|row| row.get("schemaId").and_then(Value::as_str) == Some(schema_id))?
+                .get("draft07Schema")
+                .cloned()
+        }
         _ => None,
     }
 }

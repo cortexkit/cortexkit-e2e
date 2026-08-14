@@ -8835,6 +8835,7 @@ enum BootstrapEpochFrameClass {
     Roster,
     Status,
     Ead,
+    PostAppendCarrier,
     VolumeHead,
     RuntimeObservation,
     Hello,
@@ -8849,7 +8850,7 @@ impl BootstrapEpochFrameClass {
             Self::PreMarkerBundle => 1,
             Self::Roster => 2,
             Self::Status => 3,
-            Self::Ead => 4,
+            Self::Ead | Self::PostAppendCarrier => 4,
             Self::VolumeHead => 5,
             Self::RuntimeObservation => 6,
             Self::Hello => 7,
@@ -8892,6 +8893,7 @@ fn bootstrap_epoch_frame_class(frame_kind: &str) -> Option<BootstrapEpochFrameCl
         "PreLockSessionHello" => Some(BootstrapEpochFrameClass::Hello),
         "HostBootstrapBranchWitness" => Some(BootstrapEpochFrameClass::Branch),
         "BootstrapEpochManifest" => Some(BootstrapEpochFrameClass::Manifest),
+        "PostAppendAcceptanceCarrier" => Some(BootstrapEpochFrameClass::PostAppendCarrier),
         value if EAD_FRAME_ORDER.contains(&value) => Some(BootstrapEpochFrameClass::Ead),
         "NativeExecutorEadDecision" | "T10" => Some(BootstrapEpochFrameClass::Ead),
         _ => None,
@@ -9250,6 +9252,7 @@ fn accumulate_bootstrap_epoch_frames(
     let roster = by_class(BootstrapEpochFrameClass::Roster);
     let status = by_class(BootstrapEpochFrameClass::Status);
     let ead = by_class(BootstrapEpochFrameClass::Ead);
+    let post_append_carriers = by_class(BootstrapEpochFrameClass::PostAppendCarrier);
     let volume_heads = by_class(BootstrapEpochFrameClass::VolumeHead);
     let runtime_observations = by_class(BootstrapEpochFrameClass::RuntimeObservation);
     let hello = by_class(BootstrapEpochFrameClass::Hello);
@@ -9286,6 +9289,14 @@ fn accumulate_bootstrap_epoch_frames(
         BootstrapEpochRejectionCode::EadCountBelowMinimum,
         BootstrapEpochRejectionCode::EadCountAboveMaximum,
         "EAD frame",
+    )?;
+    check_count_range(
+        post_append_carriers.len(),
+        3,
+        3,
+        BootstrapEpochRejectionCode::FixedFrameCountMismatch,
+        BootstrapEpochRejectionCode::FixedFrameCountMismatch,
+        "post-append admission carrier",
     )?;
     check_count_range(
         volume_heads.len(),
@@ -9336,6 +9347,28 @@ fn accumulate_bootstrap_epoch_frames(
             "EAD frames do not follow T0,T1,T2,T3,T4,T5,T6,T7,T8,T9,T11,T12",
         ));
     }
+    for required_predecessor in [
+        "ExecutorEpochAdmission",
+        "EadDurableDecision",
+        "CampaignAdmitted",
+    ] {
+        let predecessor_index = prior_frames
+            .iter()
+            .position(|frame| frame.frame_kind == required_predecessor)
+            .expect("the exact EAD vector contains every admission recipe");
+        if prior_frames
+            .get(predecessor_index + 1)
+            .map(|frame| frame.frame_kind.as_str())
+            != Some("PostAppendAcceptanceCarrier")
+        {
+            return Err(bootstrap_epoch_rejection(
+                BootstrapEpochRejectionCode::FrameOrderMismatch,
+                format!(
+                    "{required_predecessor} was not immediately followed by its post-append carrier"
+                ),
+            ));
+        }
+    }
 
     let manifest = &manifest_frame.payload;
     let expected_counts = [
@@ -9374,16 +9407,16 @@ fn accumulate_bootstrap_epoch_frames(
         ));
     }
     if manifest_u64(manifest, "connectionInboundFrameCount")?
-        != epoch_frame_count.checked_add(1).ok_or_else(|| {
+        != epoch_frame_count.checked_add(2).ok_or_else(|| {
             bootstrap_epoch_rejection(
                 BootstrapEpochRejectionCode::ConnectionInboundFrameCountMismatch,
-                "epochFrameCount cannot be incremented",
+                "epochFrameCount cannot include the handshake recipe and its carrier",
             )
         })?
     {
         return Err(bootstrap_epoch_rejection(
             BootstrapEpochRejectionCode::ConnectionInboundFrameCountMismatch,
-            "connectionInboundFrameCount must equal epochFrameCount plus one",
+            "connectionInboundFrameCount must equal epochFrameCount plus the handshake recipe and its post-append carrier",
         ));
     }
 
@@ -12391,6 +12424,7 @@ enum BootstrapEadVectorRejectionCode {
     PreMarkerPointerMismatch,
     NestedBundleWitness,
     FutureCutReference,
+    PostAppendCarrierInvalid,
 }
 
 #[derive(Debug)]
@@ -12683,6 +12717,7 @@ impl BootstrapEadCut {
 struct UnverifiedBootstrapEadVectors<'a> {
     frames: Vec<&'a AccumulatedBootstrapFrame>,
     digests: Vec<String>,
+    post_append_carriers: Vec<&'a AccumulatedBootstrapFrame>,
     hello: Option<&'a AccumulatedBootstrapFrame>,
 }
 
@@ -13003,6 +13038,7 @@ fn verify_ead_admission_record(
     cut: BootstrapEadCut,
     signer_keys: &BootstrapEadSignerKeys<'_>,
     replay: &VerifiedAdmissionAuthorityReplay,
+    post_append_carrier: Option<&AccumulatedBootstrapFrame>,
     hello: Option<&AccumulatedBootstrapFrame>,
 ) -> Result<Option<VerifiedEadAdmissionRecord>, BootstrapEadVectorRejection> {
     let Some((expected_kind, signature_domain, signer_role)) = cut.admission_record() else {
@@ -13149,6 +13185,46 @@ fn verify_ead_admission_record(
         code,
         cut.label(),
     )?;
+    if matches!(
+        cut,
+        BootstrapEadCut::T2 | BootstrapEadCut::T9 | BootstrapEadCut::T12
+    ) {
+        let carrier = post_append_carrier.ok_or_else(|| {
+            ead_vector_rejection(
+                BootstrapEadVectorRejectionCode::PostAppendCarrierInvalid,
+                format!("{} has no post-append carrier", cut.label()),
+            )
+        })?;
+        if carrier.registration_id != "wire.post-append-acceptance-carrier"
+            || carrier.schema_id != "chaos.canonical-bytes/v2"
+            || carrier.encoding != "CanonicalJson"
+        {
+            return Err(ead_vector_rejection(
+                BootstrapEadVectorRejectionCode::PostAppendCarrierInvalid,
+                format!(
+                    "{} post-append carrier uses another wire route",
+                    cut.label()
+                ),
+            ));
+        }
+        let mut expected_framed_bytes = signed_frame_bytes.clone();
+        expected_framed_bytes.push(b'\n');
+        sidecar_bootstrap_exchange::verify_post_append_carrier(
+            &carrier.payload,
+            "chaos.admission-authority-record/v2",
+            &expected_framed_bytes,
+        )
+        .map_err(|error| {
+            ead_vector_rejection(
+                BootstrapEadVectorRejectionCode::PostAppendCarrierInvalid,
+                format!(
+                    "{} post-append carrier was rejected with {:?}",
+                    cut.label(),
+                    error.code
+                ),
+            )
+        })?;
+    }
     if digest(&signed_frame_bytes)
         != record
             .pointer("/receipt/payloadSha256")
@@ -13441,6 +13517,14 @@ fn selected_bootstrap_ead_vectors(
         .iter()
         .map(|frame| frame.payload_sha256.clone())
         .collect();
+    let post_append_carriers = accumulated
+        .prior_frames
+        .iter()
+        .filter(|frame| {
+            bootstrap_epoch_frame_class(&frame.frame_kind)
+                == Some(BootstrapEpochFrameClass::PostAppendCarrier)
+        })
+        .collect();
     let hello = accumulated
         .prior_frames
         .iter()
@@ -13448,6 +13532,7 @@ fn selected_bootstrap_ead_vectors(
     UnverifiedBootstrapEadVectors {
         frames,
         digests,
+        post_append_carriers,
         hello,
     }
 }
@@ -13480,6 +13565,15 @@ fn verify_bootstrap_ead_vectors(
         return Err(ead_vector_rejection(
             BootstrapEadVectorRejectionCode::FrameCountAboveTwelve,
             format!("EAD vector has {} frames", selected.frames.len()),
+        ));
+    }
+    if selected.post_append_carriers.len() != 3 {
+        return Err(ead_vector_rejection(
+            BootstrapEadVectorRejectionCode::PostAppendCarrierInvalid,
+            format!(
+                "EAD admission path has {} post-append carriers instead of three",
+                selected.post_append_carriers.len()
+            ),
         ));
     }
     if selected.frames.len() != selected.digests.len() {
@@ -13538,12 +13632,19 @@ fn verify_bootstrap_ead_vectors(
         let payload = &payloads[index];
         verify_no_future_ead_authority_witness(payload, index, &payloads, selected.hello)?;
         verify_detached_ead_signature(payload, cut, signer_keys)?;
+        let post_append_carrier = match cut {
+            BootstrapEadCut::T2 => selected.post_append_carriers.first().copied(),
+            BootstrapEadCut::T9 => selected.post_append_carriers.get(1).copied(),
+            BootstrapEadCut::T12 => selected.post_append_carriers.get(2).copied(),
+            _ => None,
+        };
         if let Some(verified_record) = verify_ead_admission_record(
             &payloads,
             &all_exact_digests,
             cut,
             signer_keys,
             replay,
+            post_append_carrier,
             selected.hello,
         )? {
             match cut {
@@ -24706,12 +24807,14 @@ mod tests {
         let admission_records = [];
         let admission_observed_head = serde_json::json!({});
         let response_carrier = serde_json::json!({});
+        let response_post_append_carrier = serde_json::json!({});
         let runner_evidence = sidecar_bootstrap_exchange::RunnerBootstrapPublicEvidence {
             session_records: &session_records,
             session_observed_head: &session_observed_head,
             admission_records: &admission_records,
             admission_observed_head: &admission_observed_head,
             response_carrier: &response_carrier,
+            response_post_append_carrier: &response_post_append_carrier,
         };
         let session_ledger = std::env::temp_dir().join(format!(
             "chaos-sidecar-authority-end-to-end-{}.jsonl",
@@ -32696,6 +32799,28 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
                 "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.campaign-admitted-recipe.frame.json"
             )
             .to_vec(),
+            "post-append" => {
+                let framed_bytes = b"{}\n";
+                let payload = json!({
+                    "schemaVersion": "chaos.canonical-bytes/v2",
+                    "schemaId": "chaos.admission-authority-record/v2",
+                    "encoding": "CanonicalJson",
+                    "bytesBase64": BASE64.encode(framed_bytes),
+                    "byteLength": framed_bytes.len(),
+                    "sha256": bootstrap_epoch_test_hash(framed_bytes),
+                });
+                let payload_bytes = canonical(&payload);
+                canonical(&json!({
+                    "schemaVersion": "chaos.bootstrap-frame/v2",
+                    "tag": "BootstrapFrame",
+                    "frameKind": "PostAppendAcceptanceCarrier",
+                    "schemaId": "chaos.canonical-bytes/v2",
+                    "encoding": "CanonicalJson",
+                    "payloadBase64": BASE64.encode(&payload_bytes),
+                    "decodedLength": payload_bytes.len(),
+                    "payloadSha256": bootstrap_epoch_test_hash(&payload_bytes),
+                }))
+            }
             "volume" => include_bytes!(
                 "../../../fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.volume-enrollment-head-v1.frame.json"
             )
@@ -32897,8 +33022,8 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         );
         object.insert(
             "connectionInboundFrameCount".to_owned(),
-            u64::try_from(prior.len() + 2)
-                .expect("test inbound count fits u64")
+            u64::try_from(prior.len() + 3)
+                .expect("test inbound count includes the handshake recipe and its carrier")
                 .into(),
         );
         object.insert(
@@ -32951,6 +33076,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
                     "EadDurableDecision",
                     "ExecutorAdmissionProof",
                     "CampaignAdmitted",
+                    "PostAppendAcceptanceCarrier",
                     "VolumeEnrollmentHead",
                     "RuntimeObservation",
                     "PreLockSessionHello",
@@ -33012,13 +33138,14 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         frames.push(bootstrap_epoch_fixture("pre-marker"));
         frames.push(bootstrap_epoch_fixture("roster"));
         frames.extend((0..6).map(|_| bootstrap_epoch_fixture("status")));
-        frames.extend(
-            [
-                "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t11", "t12",
-            ]
-            .into_iter()
-            .map(bootstrap_epoch_fixture),
-        );
+        for fixture in [
+            "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t11", "t12",
+        ] {
+            frames.push(bootstrap_epoch_fixture(fixture));
+            if matches!(fixture, "t2" | "t9" | "t12") {
+                frames.push(bootstrap_epoch_fixture("post-append"));
+            }
+        }
         frames.push(bootstrap_epoch_fixture("volume"));
         frames.extend((0..2).map(|_| bootstrap_epoch_fixture("runtime")));
         frames.push(bootstrap_epoch_fixture("hello"));
@@ -43580,7 +43707,9 @@ mod authority {
     }
 
     struct EadTestAdmissionRecord {
+        cut: BootstrapEadCut,
         record_sha256: Sha256,
+        signed_frame_bytes: Vec<u8>,
         bytes: Vec<u8>,
         receipt: Value,
         head: Value,
@@ -43690,7 +43819,9 @@ mod authority {
         (
             pointer,
             EadTestAdmissionRecord {
+                cut,
                 record_sha256,
+                signed_frame_bytes,
                 bytes,
                 receipt,
                 head,
@@ -43714,6 +43845,7 @@ mod authority {
     struct EadVectorTestFixture {
         frames: Vec<AccumulatedBootstrapFrame>,
         digests: Vec<String>,
+        post_append_carriers: Vec<AccumulatedBootstrapFrame>,
         hello: AccumulatedBootstrapFrame,
         verifier_signing_key: SigningKey,
         verifier_key: TrustedBootstrapKey,
@@ -43730,6 +43862,7 @@ mod authority {
             UnverifiedBootstrapEadVectors {
                 frames: self.frames.iter().collect(),
                 digests: self.digests.clone(),
+                post_append_carriers: self.post_append_carriers.iter().collect(),
                 hello: Some(&self.hello),
             }
         }
@@ -44003,6 +44136,38 @@ mod authority {
             .iter()
             .map(|frame| frame.payload_sha256.clone())
             .collect();
+        let post_append_carriers = records
+            .iter()
+            .filter(|record| {
+                matches!(
+                    record.cut,
+                    BootstrapEadCut::T2 | BootstrapEadCut::T9 | BootstrapEadCut::T12
+                )
+            })
+            .map(|record| {
+                let mut framed_bytes = record.signed_frame_bytes.clone();
+                framed_bytes.push(b'\n');
+                let carrier = json!({
+                    "schemaVersion": "chaos.canonical-bytes/v2",
+                    "schemaId": "chaos.admission-authority-record/v2",
+                    "encoding": "CanonicalJson",
+                    "bytesBase64": BASE64.encode(&framed_bytes),
+                    "byteLength": framed_bytes.len(),
+                    "sha256": digest(&framed_bytes),
+                });
+                let payload_bytes = canonical(&carrier);
+                AccumulatedBootstrapFrame {
+                    frame_kind: "PostAppendAcceptanceCarrier".to_owned(),
+                    registration_id: "wire.post-append-acceptance-carrier".to_owned(),
+                    schema_id: "chaos.canonical-bytes/v2".to_owned(),
+                    encoding: "CanonicalJson".to_owned(),
+                    frame_bytes: Vec::new(),
+                    payload_sha256: digest(&payload_bytes),
+                    payload_bytes,
+                    payload: carrier,
+                }
+            })
+            .collect();
         let retained_records_by_sha256 = records
             .into_iter()
             .map(|record| {
@@ -44026,6 +44191,7 @@ mod authority {
         EadVectorTestFixture {
             frames,
             digests,
+            post_append_carriers,
             hello,
             verifier_signing_key,
             verifier_key,
@@ -44035,6 +44201,68 @@ mod authority {
             replay,
             pre_marker_bundle_frame_sha256,
             pre_marker_bundle,
+        }
+    }
+
+    fn assert_ead_post_append_carrier_fail_before(carrier_index: usize) {
+        let mut fixture = ead_vector_test_fixture();
+        fixture.post_append_carriers[carrier_index].payload["bytesBase64"] =
+            Value::String(BASE64.encode(b"wrong framed admission record\n"));
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapEadVectorVerdict::Rejected(
+                BootstrapEadVectorRejectionCode::PostAppendCarrierInvalid
+            ),
+        );
+    }
+
+    #[test]
+    fn ead_t2_post_append_carrier_mismatch_fails_before_admission_projection() {
+        assert_ead_post_append_carrier_fail_before(0);
+    }
+
+    #[test]
+    fn ead_t9_post_append_carrier_mismatch_fails_before_durable_decision_projection() {
+        assert_ead_post_append_carrier_fail_before(1);
+    }
+
+    #[test]
+    fn ead_t12_post_append_carrier_mismatch_fails_before_campaign_admission_projection() {
+        assert_ead_post_append_carrier_fail_before(2);
+    }
+
+    #[test]
+    fn ead_rejection_code_emitter_audit_covers_post_append_carriage() {
+        const ALL_CODES: [BootstrapEadVectorRejectionCode; 19] = [
+            BootstrapEadVectorRejectionCode::FrameCountBelowTwelve,
+            BootstrapEadVectorRejectionCode::FrameCountAboveTwelve,
+            BootstrapEadVectorRejectionCode::VectorLengthMismatch,
+            BootstrapEadVectorRejectionCode::ElementDigestMismatch,
+            BootstrapEadVectorRejectionCode::FrameKindMismatch,
+            BootstrapEadVectorRejectionCode::T10FramePresent,
+            BootstrapEadVectorRejectionCode::SchemaRouteMismatch,
+            BootstrapEadVectorRejectionCode::CapExceeded,
+            BootstrapEadVectorRejectionCode::RecipeSchemaInvalid,
+            BootstrapEadVectorRejectionCode::RecipeDigestMismatch,
+            BootstrapEadVectorRejectionCode::VerifierSignatureInvalid,
+            BootstrapEadVectorRejectionCode::HostWitnessSignatureInvalid,
+            BootstrapEadVectorRejectionCode::EnrolledVerifierSignatureInvalid,
+            BootstrapEadVectorRejectionCode::AdmissionSignerSignatureInvalid,
+            BootstrapEadVectorRejectionCode::AdmissionRecordResolutionInvalid,
+            BootstrapEadVectorRejectionCode::PreMarkerPointerMismatch,
+            BootstrapEadVectorRejectionCode::NestedBundleWitness,
+            BootstrapEadVectorRejectionCode::FutureCutReference,
+            BootstrapEadVectorRejectionCode::PostAppendCarrierInvalid,
+        ];
+        let production_source = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests")
+            .expect("production/test source boundary")
+            .0;
+        for code in ALL_CODES {
+            assert!(
+                production_source.contains(&format!("BootstrapEadVectorRejectionCode::{code:?}")),
+                "declared EAD rejection {code:?} has no production emitter"
+            );
         }
     }
 
@@ -48672,13 +48900,13 @@ mod authority {
     #[test]
     fn bootstrap_epoch_accumulator_accepts_a_complete_ordered_epoch() {
         let frames = bootstrap_epoch_valid_frames();
-        assert_eq!(frames.len(), 41);
+        assert_eq!(frames.len(), 44);
         assert_eq!(
             bootstrap_epoch_accumulator_verdict(&frames),
             BootstrapEpochAccumulatorVerdict::Accepted
         );
         let accumulated = accumulate_bootstrap_epoch_frames(&frames).expect("accepted epoch");
-        assert_eq!(accumulated.prior_frames.len(), 40);
+        assert_eq!(accumulated.prior_frames.len(), 43);
         assert!(!accumulated.final_manifest_frame.is_empty());
         assert!(!accumulated.final_manifest_payload.is_empty());
         assert_ne!(accumulated.final_manifest_sha256.0, [0; 32]);
@@ -48836,7 +49064,7 @@ mod authority {
                 let right_kind = bootstrap_epoch_test_frame_kind(&pair[1]);
                 let left = bootstrap_epoch_frame_class(&left_kind)?;
                 let right = bootstrap_epoch_frame_class(&right_kind)?;
-                (left != right).then_some(index)
+                (left.rank() != right.rank()).then_some(index)
             })
             .collect();
         assert_eq!(boundary_indexes.len(), 8);
@@ -49433,7 +49661,7 @@ mod authority {
     #[test]
     fn sidecar_bootstrap_exchange_rejection_code_emitter_audit_is_complete() {
         use sidecar_bootstrap_exchange::SidecarBootstrapExchangeRejectionCode as Code;
-        const ALL_CODES: [Code; 24] = [
+        const ALL_CODES: [Code; 25] = [
             Code::EntropyShort,
             Code::EntropyInterrupted,
             Code::EntropyFailed,
@@ -49457,6 +49685,7 @@ mod authority {
             Code::CarrierShapeRejected,
             Code::CarrierResolutionRejected,
             Code::CarrierNotLatest,
+            Code::PostAppendCarrierRejected,
             Code::AcceptanceArtifactsRejected,
         ];
         let production_source = include_str!("aimock_v3_authority/sidecar_bootstrap_exchange.rs");
@@ -49590,6 +49819,62 @@ mod authority {
     }
 
     #[test]
+    fn bootstrap_exchange_session_acceptance_post_append_carrier_mismatch_fails_before_projection()
+    {
+        let expected = b"{\"accepted\":true}\n";
+        let mut carrier = json!({
+            "schemaVersion": "chaos.canonical-bytes/v2",
+            "schemaId": "chaos.runner-durable-record/v2",
+            "encoding": "CanonicalJson",
+            "bytesBase64": BASE64.encode(expected),
+            "byteLength": expected.len(),
+            "sha256": digest(expected),
+        });
+        let wrong = b"{\"accepted\":false}\n";
+        carrier["bytesBase64"] = Value::String(BASE64.encode(wrong));
+        carrier["byteLength"] = Value::from(wrong.len());
+        carrier["sha256"] = Value::String(digest(wrong));
+        assert_eq!(
+            sidecar_bootstrap_exchange::verify_post_append_carrier(
+                &carrier,
+                "chaos.runner-durable-record/v2",
+                expected,
+            )
+            .expect_err("acceptance append evidence must match replay")
+            .code,
+            sidecar_bootstrap_exchange::SidecarBootstrapExchangeRejectionCode::PostAppendCarrierRejected,
+        );
+    }
+
+    #[test]
+    fn bootstrap_exchange_session_refusal_post_append_carrier_mismatch_fails_before_terminal_result()
+     {
+        let expected = b"{\"refused\":true}\n";
+        let mut carrier = json!({
+            "schemaVersion": "chaos.canonical-bytes/v2",
+            "schemaId": "chaos.runner-durable-record/v2",
+            "encoding": "CanonicalJson",
+            "bytesBase64": BASE64.encode(expected),
+            "byteLength": expected.len(),
+            "sha256": digest(expected),
+        });
+        let wrong = b"{\"refused\":false}\n";
+        carrier["bytesBase64"] = Value::String(BASE64.encode(wrong));
+        carrier["byteLength"] = Value::from(wrong.len());
+        carrier["sha256"] = Value::String(digest(wrong));
+        assert_eq!(
+            sidecar_bootstrap_exchange::verify_post_append_carrier(
+                &carrier,
+                "chaos.runner-durable-record/v2",
+                expected,
+            )
+            .expect_err("refusal append evidence must match before closure")
+            .code,
+            sidecar_bootstrap_exchange::SidecarBootstrapExchangeRejectionCode::PostAppendCarrierRejected,
+        );
+    }
+
+    #[test]
     fn bootstrap_exchange_verifies_full_accepted_carrier_and_projects_its_exact_bytes() {
         let base = acceptance_artifacts_test_acceptance_fixture("bootstrap-exchange-carrier-base");
         let mut recipe = base.recipe.clone();
@@ -49632,10 +49917,12 @@ mod authority {
                     expires_at_boottime: 20,
                 },
             );
+        let post_append_carrier = acceptance_test_post_append_carrier(&recipe);
         let mut clock = bootstrap_exchange_clock(vec![Ok(12)]);
         let projection = sidecar_bootstrap_exchange::verify_response_carrier(
             challenge,
             &carrier_ref,
+            &post_append_carrier,
             &replay,
             &base.marker,
             &mut clock,
@@ -49683,16 +49970,107 @@ mod authority {
                     expires_at_boottime: 5_000_000_010,
                 },
             );
+        let post_append_carrier = acceptance_test_post_append_carrier(&fixture.recipe);
         let mut clock = bootstrap_exchange_clock(vec![Ok(31)]);
         let projection = sidecar_bootstrap_exchange::verify_response_carrier(
             challenge,
             &carrier_ref,
+            &post_append_carrier,
             &replay,
             &fixture.marker,
             &mut clock,
         )
         .expect("full refusal carrier verifies");
         assert!(projection.is_none(), "a refusal cannot start an epoch");
+    }
+
+    #[test]
+    fn sidecar_authority_refusal_first_verifies_terminal_carrier_before_epoch_manifest() {
+        let (mut fixture, _) = acceptance_artifacts_test_refusal_fixture();
+        let refusal_record = acceptance_test_append_recipe(&mut fixture._ledger, &fixture.recipe);
+        let response_carrier = acceptance_test_first_carrier(&refusal_record);
+        let response_post_append_carrier = acceptance_test_post_append_carrier(&fixture.recipe);
+        let admission_path = fixture
+            ._ledger
+            .path
+            .parent()
+            .expect("session ledger parent")
+            .join(ADMISSION_AUTHORITY_LEDGER_FILE);
+        File::create(&admission_path).expect("create colocated admission stream");
+        std::fs::set_permissions(&admission_path, Permissions::from_mode(0o600))
+            .expect("set admission stream mode");
+        let admission_file = File::open(&admission_path).expect("open admission stream");
+        let admission_identity = AdmissionAuthorityMetadata::from_file(&admission_file)
+            .expect("admission identity")
+            .stable_identity
+            .as_value();
+        let admission_file_id = domain_digest(
+            ADMISSION_AUTHORITY_FILE_IDENTITY_DIGEST_DOMAIN,
+            &admission_identity,
+        )
+        .expect("admission file ID");
+        let admission_observed_head = admission_authority_genesis_head(&admission_file_id);
+        let admission_records = [];
+        let observation = acceptance_test_observation(&fixture.recipe, "sidecarLocalObservation");
+        let challenge =
+            sidecar_bootstrap_exchange::VerifiedSidecarBootstrapChallenge::from_test_parts(
+                sidecar_bootstrap_exchange::SidecarBootstrapChallengeTestParts {
+                    connection_attempt_id: fixture.recipe["connectionAttemptId"]
+                        .as_str()
+                        .expect("connection attempt")
+                        .to_owned(),
+                    active_marker_digest: fixture.marker.active_marker_digest.clone(),
+                    observation_bytes: canonical(&observation),
+                    observation_digest: fixture.recipe["sidecarLocalObservationSha256"]
+                        .as_str()
+                        .expect("observation digest")
+                        .to_owned(),
+                    challenge_base64: fixture.recipe["challengeBase64"]
+                        .as_str()
+                        .expect("challenge base64")
+                        .to_owned(),
+                    challenge_sha256: fixture.recipe["challengeSha256"]
+                        .as_str()
+                        .expect("challenge digest")
+                        .to_owned(),
+                    issued_at_boottime: 10,
+                    expires_at_boottime: 5_000_000_010,
+                },
+            );
+        let runner_evidence = sidecar_bootstrap_exchange::RunnerBootstrapPublicEvidence {
+            session_records: &fixture._ledger.records,
+            session_observed_head: &fixture._ledger.observed_head,
+            admission_records: &admission_records,
+            admission_observed_head: &admission_observed_head,
+            response_carrier: &response_carrier,
+            response_post_append_carrier: &response_post_append_carrier,
+        };
+        let signing_key =
+            verified_sidecar_signing_key_for_test("refusal-first-order", 91, &[], &[]);
+        let clock = TestClock {
+            boot: "refusal-first-order".to_owned(),
+            now: 1,
+        };
+        let mut boottime = bootstrap_exchange_clock(vec![Ok(31)]);
+        let result = sidecar_authority::verify_sidecar_bootstrap_authority(
+            provisioning_anchor_test_local(0x51),
+            provisioning_anchor_test_local(0x51),
+            fixture.marker,
+            signing_key,
+            &[],
+            challenge,
+            &fixture._ledger.path,
+            runner_evidence,
+            &clock,
+            &mut boottime,
+        );
+        match result {
+            Err(sidecar_authority::SidecarAuthorityRejection::AcceptedEpochMissing) => {}
+            Err(error) => panic!(
+                "verified refusal must reach its terminal result before success-path manifest handling: {error:?}"
+            ),
+            Ok(_) => panic!("a refusal cannot mint accepted authority anchors"),
+        }
     }
 
     struct AcceptanceArtifactsTestFixture {
@@ -49888,6 +50266,19 @@ mod authority {
             domain_digest(digest_domain, &Value::Object(preimage)).expect("recipe digest"),
         );
         acceptance_test_sign_only(recipe, runner_signing_key, host_signing_key);
+    }
+
+    fn acceptance_test_post_append_carrier(recipe: &Value) -> Value {
+        let mut framed_bytes = canonical(recipe);
+        framed_bytes.push(b'\n');
+        json!({
+            "schemaVersion": "chaos.canonical-bytes/v2",
+            "schemaId": "chaos.runner-durable-record/v2",
+            "encoding": "CanonicalJson",
+            "bytesBase64": BASE64.encode(&framed_bytes),
+            "byteLength": framed_bytes.len(),
+            "sha256": digest(&framed_bytes),
+        })
     }
 
     fn acceptance_test_first_carrier(record: &Value) -> Value {

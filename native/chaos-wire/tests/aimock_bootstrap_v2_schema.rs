@@ -623,7 +623,7 @@ fn assert_artifact_error(frame: &[u8], code: BootstrapV2ParityErrorCode, path: &
 #[test]
 fn every_reachable_json_route_reaches_its_resolved_schema() {
     let routes = parser_catalog_routes();
-    assert_eq!(routes.len(), 38, "reachable JSON route count");
+    assert_eq!(routes.len(), 40, "reachable JSON route count");
     let digest = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
     for (frame_kind, schema_id, encoding) in routes {
         // `{}` has a valid base64 envelope and digest. The selected schema, rather
@@ -1016,17 +1016,17 @@ fn cap_coverage_manifest_is_exhaustive_and_partitioned() {
         .get("rows")
         .and_then(Value::as_array)
         .expect("normative rows");
-    assert_eq!(coverage.get("rowCount").and_then(Value::as_u64), Some(104));
+    assert_eq!(coverage.get("rowCount").and_then(Value::as_u64), Some(105));
     assert_eq!(
         coverage.get("provenCount").and_then(Value::as_u64),
-        Some(54)
+        Some(55)
     );
     assert_eq!(
         coverage.get("deferredCount").and_then(Value::as_u64),
         Some(50)
     );
-    assert_eq!(coverage_rows.len(), 104);
-    assert_eq!(normative_rows.len(), 104);
+    assert_eq!(coverage_rows.len(), 105);
+    assert_eq!(normative_rows.len(), 105);
     let normative_ids: std::collections::HashSet<&str> = normative_rows
         .iter()
         .map(|row| {
@@ -1112,7 +1112,7 @@ fn cap_coverage_manifest_is_exhaustive_and_partitioned() {
             other => panic!("unexpected vectorStatus {other:?}"),
         }
     }
-    assert_eq!((proven, deferred), (54, 50));
+    assert_eq!((proven, deferred), (55, 50));
 }
 
 #[test]

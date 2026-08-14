@@ -77,7 +77,7 @@
     {
       "schemaId": "chaos.bootstrap-frame/v2",
       "schemaPath": "src/chaos/schema/aimock-bootstrap-v2/bootstrap-frame.v2.schema.json",
-      "schemaSha256": "0bbaa98dc65eca8ddac451944a33489f91b0eac3aac220ab4dba564c3162434b",
+      "schemaSha256": "1b7da9e8fb012f6b39e8e897aa2e96089bfb32ef2e10abf100e7434588c0ace3",
       "samplePath": "fixtures/chaos-wire/bootstrap-v2-schema/bootstrap-frame.v2.valid.json",
       "sampleSha256": "92758c00b47eda481da359f5b9a10d8da70d1779bc40990f44fa8d9f12db9462"
     },

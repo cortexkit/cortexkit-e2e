@@ -389,7 +389,7 @@ function expectArtifactError(frame: Uint8Array, code: BootstrapV2ParityErrorCode
 
 describe("resolved JSON routes reject structurally invalid payloads", () => {
   countedTest("the catalog exposes every reachable JSON dispatch route", () => {
-    expect(jsonDispatchRoutes).toHaveLength(38);
+    expect(jsonDispatchRoutes).toHaveLength(40);
   });
 
   for (const route of jsonDispatchRoutes) {
@@ -652,9 +652,9 @@ function artifactManifestAllOfViolationFrame(): Uint8Array {
 describe("normative cap coverage partition", () => {
   countedTest("is exhaustive, disjoint, and derived from normative cap arithmetic", () => {
     assertCoverageManifestBlockingSurfaces(capCoverage);
-    expect(capCoverage.rowCount).toBe(104);
-    expect(capCoverage.provenCount + capCoverage.deferredCount).toBe(104);
-    expect(capCoverage.provenCount).toBe(54);
+    expect(capCoverage.rowCount).toBe(105);
+    expect(capCoverage.provenCount + capCoverage.deferredCount).toBe(105);
+    expect(capCoverage.provenCount).toBe(55);
     expect(capCoverage.deferredCount).toBe(50);
     expect([...capCoverage.blockingSurfaceVocabulary].sort()).toEqual([
       "connection-accounting",
@@ -667,11 +667,11 @@ describe("normative cap coverage partition", () => {
     ]);
     const normativeIds = normativeCaps.rows.map((row) => row.capId);
     const manifestIds = capCoverage.rows.map((row) => row.capId);
-    expect(new Set(manifestIds).size).toBe(104);
+    expect(new Set(manifestIds).size).toBe(105);
     expect([...manifestIds].sort()).toEqual([...normativeIds].sort());
     const proven = capCoverage.rows.filter((row) => row.vectorStatus === "proven");
     const deferred = capCoverage.rows.filter((row) => row.vectorStatus === "deferred");
-    expect(proven).toHaveLength(54);
+    expect(proven).toHaveLength(55);
     expect(deferred).toHaveLength(50);
     const deferredIds = new Set(deferred.map((row) => row.capId));
     expect(proven.every((row) => !deferredIds.has(row.capId))).toBe(true);
@@ -991,7 +991,7 @@ describe("bound schema reference integrity", () => {
   });
 });
 
-const EXPECTED_TEST_COUNT = 103;
+const EXPECTED_TEST_COUNT = 105;
 afterAll(() => {
   expect(registeredTestCount).toBe(EXPECTED_TEST_COUNT);
 });

@@ -34,6 +34,13 @@ const mutations: readonly Mutation[] = [
     expectedFailure: "bootstrap_exchange_rejects_expired_response",
   },
   {
+    label: "delete exact post-append framed-byte guard",
+    pattern: "        || bytes != expected_framed_bytes",
+    replacement: "        || false",
+    expectedFailure:
+      "bootstrap_exchange_session_acceptance_post_append_carrier_mismatch_fails_before_projection",
+  },
+  {
     label: "delete exact response observation guard",
     pattern: `        if returned_observation.as_deref() != Some(self.observation_bytes.as_slice())
             || response
@@ -123,8 +130,8 @@ function runTests(): {
 }
 
 const baseline = runTests();
-if (!baseline.success || baseline.failed.length !== 0 || baseline.passed.length !== 10) {
-  throw new Error(`sidecar bootstrap exchange baseline is not exactly ten green tests\n${baseline.output}`);
+if (!baseline.success || baseline.failed.length !== 0 || baseline.passed.length !== 15) {
+  throw new Error(`sidecar bootstrap exchange baseline is not exactly fifteen green tests\n${baseline.output}`);
 }
 
 const filter = process.env.SIDECAR_BOOTSTRAP_EXCHANGE_MUTATION_FILTER;

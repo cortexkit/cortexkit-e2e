@@ -146,12 +146,12 @@ const SOCKET_NODE_DESCRIPTION =
   "An O_PATH descriptor cannot read the object, which is correct here because this observation only ever calls fstat on the descriptor.";
 
 const EXPECTED_COUNTS = {
-  registrations: 101,
+  registrations: 103,
   generatedSchemas: 78,
-  semanticValidators: 458,
+  semanticValidators: 464,
   validationErrors: 58,
-  caps: 104,
-  dispatchRoutes: 41,
+  caps: 105,
+  dispatchRoutes: 43,
   encodedInnerAlternatives: 84,
   existingBindings: 18,
 } as const;
@@ -632,7 +632,7 @@ export function buildBootstrapV2CatalogModel(
     semanticClasses.set(classification, (semanticClasses.get(classification) ?? 0) + 1);
   }
   const exactClassTotals = {
-    ArtifactLocalParity: 348,
+    ArtifactLocalParity: 354,
     AuthorityJoinBeforePromotion: 78,
     RuntimeObservationBeforeSigning: 30,
     SelectedValuesDeferredPolicy: 1,

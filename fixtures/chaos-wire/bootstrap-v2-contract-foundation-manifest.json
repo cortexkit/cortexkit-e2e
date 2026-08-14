@@ -129,7 +129,7 @@
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/corpus.v1.json",
       "class": "generated-fixture",
-      "sha256": "dcbde9d29f5c74f3dd51ab0c268150e2b1fead21382b7cb0363c56663ee586f2"
+      "sha256": "bc614c69471cfa26323512de03255a7264b5c5ccbc59688665e2104433c219e1"
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-schema/credential-absence-scan-universe.v2.valid.json",
@@ -399,17 +399,17 @@
     {
       "path": "native/chaos-wire/aimock-bootstrap-v2-schema-catalog.json",
       "class": "native-catalog",
-      "sha256": "d89aad716aede345d4f8b034c672ec651365f0373e3ecefc6e388671f2892b1e"
+      "sha256": "92b1b58f9ee72ab37a28f7a28b98eb5c3fe0a182c849e22f6020b21a270479dc"
     },
     {
       "path": "native/chaos-wire/src/aimock_bootstrap_v2_registry.generated.rs",
       "class": "registry",
-      "sha256": "d9dc3636fdceffabc0db192da9229e8faf31d6a5485988cede32fd679d4be8d6"
+      "sha256": "33d11db17a4d711f564a6d0ce69e700a9d84e2f7c38cb0e7e84ebeaeeb50f3e3"
     },
     {
       "path": "src/chaos/aimock-bootstrap-v2-schema-registry.generated.ts",
       "class": "registry",
-      "sha256": "762b2b34837b5bed1e12115361e9259deb4dd3e2ba2772c546c9ff02630bd742"
+      "sha256": "307dedb9ba5516e8603faaa3a6759f52c592e863f67258a9c239278bfd841d67"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/admission-authority-receipt.v2.schema.json",
@@ -464,7 +464,7 @@
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/bootstrap-frame.v2.schema.json",
       "class": "schema",
-      "sha256": "0bbaa98dc65eca8ddac451944a33489f91b0eac3aac220ab4dba564c3162434b"
+      "sha256": "1b7da9e8fb012f6b39e8e897aa2e96089bfb32ef2e10abf100e7434588c0ace3"
     },
     {
       "path": "src/chaos/schema/aimock-bootstrap-v2/bootstrap-host-witness-enrollment-recipe.v2.schema.json",
@@ -829,11 +829,11 @@
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json",
-      "sha256": "01cffbe690a1bf53eb34a4e693bcf98143cd170df78c686948a066f4728bf696"
+      "sha256": "6096eff09581f212910a4c5d7920ffbbf35d2c6da3650f3d5ebdcc9cfbc65c08"
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json",
-      "sha256": "8bd99b7d017e649b227ecae52fcd1ad099bb900b778b6716132709b590a4424f"
+      "sha256": "5e0172854f709f225eaa33d509181c783eab6319a21cac4133514fd0c2a6126d"
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/existing-v1-bindings.v1.json",
@@ -841,7 +841,7 @@
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/normative-index.v1.json",
-      "sha256": "cbca23517e16b0097afb5513896929f7750f68bcb7898dc3293336b1a18f7083"
+      "sha256": "6e927adfbfd41b9338a638bd4096ea72c84cfff04d0ab30bb7b1edb2bb55dfd5"
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json",
@@ -849,15 +849,19 @@
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json",
-      "sha256": "a04b8e50d7b4a6c9ee1e7a8dc19681ff81f31f7dcd891a841f8f5f413b564ae3"
+      "sha256": "e1db685548fbed670cbb3461ca5ac61f6c065807f63848f45b4915f0bdeaca98"
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json",
       "sha256": "08c194612dde0bf0a014ec1f93681c9ef4b9610a39c5ff3c6712f84093f9bc89"
     },
     {
+      "path": "docs/chaos-aimock-bootstrap-v2-post-append-carriage.md",
+      "sha256": "48b93d9e97eff8ea96a51715e123c366bd0d63de403edd0e12e3168fddc6b640"
+    },
+    {
       "path": "docs/chaos-aimock-bootstrap-v2-regate.md",
-      "sha256": "9972e01f7f91e2585f448d5d7e6e90261277bbca32415284c2fc5750f9678a16"
+      "sha256": "60ef0e1f495652da80b409373c9ff020f06d9b83f9cc8461d5390d5c5011fc4c"
     },
     {
       "path": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md",
@@ -865,7 +869,7 @@
     },
     {
       "path": "fixtures/chaos-wire/bootstrap-v2-canonicalization/corpus.v1.json",
-      "sha256": "795780bc320bb4fb892bdcd42d6f003338781733832f0c2f7c58de13254d877d"
+      "sha256": "166b601e81626302c8b169b407beee24dfb4ae4582b0cf5101a0df78edd0b960"
     },
     {
       "path": "package.json",
@@ -873,15 +877,15 @@
     },
     {
       "path": "scripts/aimock-bootstrap-v2-schema-catalog.ts",
-      "sha256": "d83fe457671cc891c44a289f965e7ad0d5a0c62cd704bda4e791c7dd9b15bb16"
+      "sha256": "fbf9391169581af037ce0053a70e20d4086dd43d2283ef521fbf9c88c00475a9"
     },
     {
       "path": "scripts/generate-chaos-aimock-bootstrap-v2-schemas.ts",
-      "sha256": "552104d140b080cf54cc2a6c2914de5a7fec7ad70d2ce8e564c9f1d529d33d7c"
+      "sha256": "ac2912ca691e4692d4133a5095c8c75c7b5ed8fc047bb7f8cbbe7196a30a7281"
     },
     {
       "path": "scripts/verify-chaos-aimock-bootstrap-v2-normative-inputs.ts",
-      "sha256": "4362bdd8467d7811382baea88348fcc6605f9639f8755228cd28e87715c5b67c"
+      "sha256": "bad75a82028a2569612a31ee3f7c43a33abcd3680cdb69b312468bd5d82ecf78"
     },
     {
       "path": "src/chaos/schema/active-campaign-marker.v1.schema.json",
@@ -956,5 +960,5 @@
       "sha256": "add6f4e5bfec6c48edb15be76c15a0b71fc80c06fe2a3cdac735fb5064afc42f"
     }
   ],
-  "generatorInputSetSha256": "eae85abaa3b5198959c86cfa025ff71abb9795e2acf7bd26d72da419a524c40a"
+  "generatorInputSetSha256": "a490ef60fb23dbf676b6f232672209df6772ffa20b897679663afa398731461a"
 }
