@@ -1,23 +1,29 @@
 # Live dead-symbol baseline for the private v3 authority module.
 #
-# `run_sidecar` reaches production local observation and challenge construction, bootstrap
+# `run_sidecar` now acquires the receiver lock and opens the session-anchor Store before reading
+# authority anchors, then reaches production local observation and challenge construction, bootstrap
 # exchange, epoch minting, anchor projection, the CampaignDeclared admission join, and the fixed-path
 # verifier for the provisioner-signed public bundle plus sidecar-custodied secret. Runner-channel
 # session completion is still unbuilt, so `run_sidecar` does not yet call the retained-anchor
-# read/write primitive. Symbols leaving the historical dead set in this slice: none. The new signing-
-# key verifier symbols postdate the frozen 116-symbol universe, so the measured historical set remains
-# 102 dead / 14 reachable until a tracked lifecycle or replay symbol becomes reachable.
+# read/write primitive. Symbols leaving the historical dead set in this slice: RECEIVER_LOCK_ENTRY,
+# ReceiverLockGuard, RequiredStoreOwner, and STORE_ROOT. `under_receiver_lock` also gained its first
+# production caller but postdates the frozen 116-symbol universe. The measured historical set is now
+# 98 dead / 18 reachable.
 #
 # scripts/probes/verify-authority-reachability-baseline.ts temporarily removes the module allowance,
 # runs the compiler, derives diagnostics for aimock_v3_authority.rs, and compares the tracked dead set
 # below. The blanket allowance comes off when this list reaches zero.
 #
-# The original tracked universe contained 116 symbols across 130 warning sites. These 14 departures
+# The original tracked universe contained 116 symbols across 130 warning sites. These 18 departures
 # are now required to stay reachable; the drift probe fails if any returns to the compiler's dead set.
 # reachable DescriptorReplayFrame
 # reachable DescriptorReplaySnapshot
 # reachable LinuxBoottimeClock
+# reachable RECEIVER_LOCK_ENTRY
+# reachable ReceiverLockGuard
+# reachable RequiredStoreOwner
 # reachable SPKI_PREFIX
+# reachable STORE_ROOT
 # reachable TrustedBootstrapKey
 # reachable VerifiedHostBootstrapRootValues
 # reachable VerifiedHostBootstrapRoots
@@ -29,7 +35,7 @@
 # reachable path
 # reachable supplied_keys
 #
-# 102 tracked dead symbols at 102 tracked warning sites in aimock_v3_authority.rs.
+# 98 tracked dead symbols at 98 tracked warning sites in aimock_v3_authority.rs.
 
 AUTHORITY_RECORD_SCHEMA
 AuthorityContext
@@ -54,15 +60,11 @@ PerformedJournalEffect
 PerformedRepair
 PlannedRepair
 QUARANTINE_ENTRY
-RECEIVER_LOCK_ENTRY
-ReceiverLockGuard
 ReceiverSecret
 RecoveryExecution
 RecoveryPlan
 ReplayedLifecycle
-RequiredStoreOwner
 SINGLE_SIGNER_SCHEMA
-STORE_ROOT
 StoreJournals
 ValidityWindow
 allocation_unit

@@ -45,11 +45,12 @@ use super::{
     BootstrapEpochFrameClass, BootstrapEpochRejection, BootstrapRosterCarrierVerificationRejection,
     BootstrapRuntimeObservationRejection, BootstrapStatusCarrierVectorRejection,
     BootstrapTrustRosterLocalAnchors, BootstrapVolumeHeadVectorRejection, LinuxBoottimeClock,
-    ManifestMemberRejection, PreLockSessionHelloRejection, PreMarkerAuthorityVerificationRejection,
-    ProvisioningAnchorRejection, SidecarSigningKeyRejection, TrustedMonotonicClock,
-    VerifiedAuthorityAnchors, VerifiedLocalActiveCampaignMarker, VerifiedLocalProvisioningAnchor,
-    VerifiedSidecarSigningKey, accumulate_bootstrap_epoch_frames, bootstrap_ead_signer_keys,
-    bootstrap_epoch_frame_class, project_verified_authority_anchors,
+    ManifestMemberRejection, PreBootstrapReceiverStore, PreLockSessionHelloRejection,
+    PreMarkerAuthorityVerificationRejection, ProvisioningAnchorRejection, RequiredStoreOwner,
+    SIDECAR_GID, SIDECAR_UID, STORE_ROOT, SidecarSessionAnchorStore, SidecarSigningKeyRejection,
+    TrustedMonotonicClock, VerifiedAuthorityAnchors, VerifiedLocalActiveCampaignMarker,
+    VerifiedLocalProvisioningAnchor, VerifiedSidecarSigningKey, accumulate_bootstrap_epoch_frames,
+    bootstrap_ead_signer_keys, bootstrap_epoch_frame_class, project_verified_authority_anchors,
     project_verified_bootstrap_epoch, read_local_active_campaign_marker_before_bootstrap,
     read_local_provisioning_anchor_before_promotion,
     read_verified_sidecar_signing_key_before_bootstrap, sidecar_session_anchor_campaign_id,
@@ -769,6 +770,7 @@ pub(crate) enum SidecarAuthorityRejection {
     Manifest(ManifestMemberRejection),
     CampaignDeclared(AdmissionRecordResolutionRejection),
     SigningKey(SidecarSigningKeyRejection),
+    ReceiverStore(crate::WireError),
     RunnerTransport(crate::aimock_v3_transport::TransportError),
     /// Challenge construction works, but the channel cannot yet send it or collect the epoch
     /// frames and ledger evidence required by verification.
@@ -815,6 +817,9 @@ impl Display for SidecarAuthorityRejection {
             Self::SigningKey(error) => {
                 write!(formatter, "sidecar anchor signing key rejected: {error:?}")
             }
+            Self::ReceiverStore(error) => {
+                write!(formatter, "pre-bootstrap receiver Store rejected: {error}")
+            }
             Self::RunnerTransport(error) => write!(formatter, "runner transport rejected: {error}"),
             Self::RunnerChannelUnbuilt => formatter.write_str(
                 "runner-channel acquisition of bootstrap frames and public evidence is not implemented",
@@ -832,6 +837,15 @@ pub(crate) fn run_sidecar() -> Result<(), String> {
 
 fn run_sidecar_inner()
 -> Result<(VerifiedAuthorityAnchors, VerifiedSidecarSigningKey), SidecarAuthorityRejection> {
+    let pre_bootstrap = PreBootstrapReceiverStore::acquire(
+        Path::new(STORE_ROOT),
+        RequiredStoreOwner {
+            uid: SIDECAR_UID,
+            gid: SIDECAR_GID,
+        },
+    )
+    .map_err(SidecarAuthorityRejection::ReceiverStore)?;
+
     // Two independent descriptor reads: the pre-marker verifier consumes one anchor, and the mint
     // consumes another. Deriving the mint input from the first read would collapse that check.
     let pre_marker_anchor = read_local_provisioning_anchor_before_promotion()
@@ -840,7 +854,8 @@ fn run_sidecar_inner()
         .map_err(SidecarAuthorityRejection::ProvisioningAnchor)?;
     let local_marker = read_local_active_campaign_marker_before_bootstrap()
         .map_err(SidecarAuthorityRejection::ActiveCampaignMarker)?;
-    let (frame_bytes, challenge, runner_evidence) = acquire_runner_channel_inputs(&local_marker)?;
+    let (frame_bytes, challenge, runner_evidence) =
+        acquire_runner_channel_inputs(&local_marker, &pre_bootstrap.session_anchor_store)?;
     verify_sidecar_bootstrap_authority(
         pre_marker_anchor,
         mint_anchor,
@@ -856,6 +871,7 @@ fn run_sidecar_inner()
 
 fn acquire_runner_channel_inputs<'a>(
     local_marker: &VerifiedLocalActiveCampaignMarker,
+    session_anchor_store: &SidecarSessionAnchorStore,
 ) -> Result<
     (
         Vec<Vec<u8>>,
@@ -868,7 +884,7 @@ fn acquire_runner_channel_inputs<'a>(
         harden_process_entry().map_err(SidecarAuthorityRejection::RunnerTransport)?;
     let _transport = connect_runner_channel(&mut hardened)
         .map_err(SidecarAuthorityRejection::RunnerTransport)?;
-    let _ = local_marker;
+    let _ = (local_marker, session_anchor_store);
     Err(SidecarAuthorityRejection::RunnerChannelUnbuilt)
 }
 

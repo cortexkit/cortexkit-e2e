@@ -366,6 +366,10 @@ fn failure(message: impl Into<String>) -> WireError {
     WireError(message.into())
 }
 
+fn widen_to_u64(value: impl Into<u64>) -> u64 {
+    value.into()
+}
+
 fn object<'a>(value: &'a Value, label: &str) -> Result<&'a Map<String, Value>, WireError> {
     value
         .as_object()
@@ -18587,17 +18591,22 @@ impl ReceiverLockGuard {
                 std::io::Error::last_os_error()
             )));
         }
+        #[cfg(target_os = "linux")]
+        let enrolled_device = widen_to_u64(enrolled.st_dev);
+        #[cfg(not(target_os = "linux"))]
+        let enrolled_device = u64::try_from(enrolled.st_dev)
+            .map_err(|_| failure("receiver.lock enrolled device is negative"))?;
         if metadata.dev() != self.device
             || metadata.ino() != self.inode
-            || enrolled.st_dev as u64 != self.device
-            || enrolled.st_ino as u64 != self.inode
+            || enrolled_device != self.device
+            || widen_to_u64(enrolled.st_ino) != self.inode
             || metadata.nlink() != 1
             || metadata.mode() & 0o170000 != 0o100000
             || metadata.mode() & 0o7777 != 0o640
             || metadata.uid() != self.owner.uid
             || metadata.gid() != self.owner.gid
-            || enrolled.st_nlink as u64 != metadata.nlink()
-            || enrolled.st_mode as u32 != metadata.mode()
+            || widen_to_u64(enrolled.st_nlink) != metadata.nlink()
+            || widen_to_u64(enrolled.st_mode) != widen_to_u64(metadata.mode())
             || enrolled.st_uid != metadata.uid()
             || enrolled.st_gid != metadata.gid()
         {
@@ -19474,10 +19483,31 @@ fn whole_file_fcntl_lock(lock_type: libc::c_short) -> libc::flock {
     lock
 }
 
-#[cfg(test)]
-struct TestStoreRoot {
-    path: std::path::PathBuf,
+struct PreBootstrapReceiverStore {
+    store_root: VerifiedStoreDirectory,
+    receiver_lock: ReceiverLockGuard,
+    session_anchor_store: SidecarSessionAnchorStore,
     owner: RequiredStoreOwner,
+}
+
+impl PreBootstrapReceiverStore {
+    fn acquire(path: &Path, owner: RequiredStoreOwner) -> Result<Self, WireError> {
+        let store_root = VerifiedStoreDirectory::open(path)?;
+        let receiver_lock = ReceiverLockGuard::acquire(&store_root, owner)?;
+        let session_anchor_store = SidecarSessionAnchorStore::under_receiver_lock(&receiver_lock)
+            .map_err(|error| {
+            failure(format!(
+                "pre-bootstrap session-anchor Store rejected with {:?}: {}",
+                error.code, error.detail
+            ))
+        })?;
+        Ok(Self {
+            store_root,
+            receiver_lock,
+            session_anchor_store,
+            owner,
+        })
+    }
 }
 
 struct InheritedFdProcessHardeningProof {
@@ -19615,9 +19645,9 @@ fn observe_proc_lock_in(
         ));
     }
 
-    let expected_device = metadata.dev() as libc::dev_t;
-    let expected_major = u64::from(libc::major(expected_device));
-    let expected_minor = u64::from(libc::minor(expected_device));
+    let expected_device: libc::dev_t = metadata.dev();
+    let expected_major = widen_to_u64(libc::major(expected_device));
+    let expected_minor = widen_to_u64(libc::minor(expected_device));
     let expected_inode = metadata.ino();
     let mut observation = None;
 
@@ -23409,49 +23439,33 @@ struct AuthorityLifecycleAdapter {
 }
 
 impl AuthorityLifecycleAdapter {
-    /// Production cannot call this until a native host-bootstrap verifier can construct `VerifiedAuthorityAnchors` from the fixed trust roots.
+    /// Uses the existing pre-bootstrap receiver store for the legacy bootstrap entry point instead of creating a second receiver-lock guard.
     fn bootstrap_unavailable_boundary(
         roots: VerifiedAuthorityAnchors,
         hardening: InheritedFdProcessHardeningProof,
         clock: Box<dyn TrustedMonotonicClock + Send + Sync>,
+        pre_bootstrap: PreBootstrapReceiverStore,
     ) -> Result<Self, WireError> {
-        let store_root = VerifiedStoreDirectory::open(Path::new(STORE_ROOT))?;
-        Self::bootstrap_with_store(
-            roots,
-            hardening,
-            clock,
-            store_root,
-            RequiredStoreOwner {
-                uid: 65_532,
-                gid: 65_532,
-            },
-        )
-    }
-
-    #[cfg(test)]
-    fn bootstrap_for_test(
-        roots: VerifiedAuthorityAnchors,
-        hardening: InheritedFdProcessHardeningProof,
-        clock: Box<dyn TrustedMonotonicClock + Send + Sync>,
-        test_root: TestStoreRoot,
-    ) -> Result<Self, WireError> {
-        let store_root = VerifiedStoreDirectory::open(&test_root.path)?;
-        Self::bootstrap_with_store(roots, hardening, clock, store_root, test_root.owner)
+        Self::bootstrap_with_store(roots, hardening, clock, pre_bootstrap)
     }
 
     fn bootstrap_with_store(
         roots: VerifiedAuthorityAnchors,
         hardening: InheritedFdProcessHardeningProof,
         clock: Box<dyn TrustedMonotonicClock + Send + Sync>,
-        store_root: VerifiedStoreDirectory,
-        owner: RequiredStoreOwner,
+        pre_bootstrap: PreBootstrapReceiverStore,
     ) -> Result<Self, WireError> {
+        let PreBootstrapReceiverStore {
+            store_root,
+            receiver_lock,
+            session_anchor_store: _session_anchor_store,
+            owner,
+        } = pre_bootstrap;
         let hello = parse_v3_artifact_for_parity(
             roots.pre_lock_session_hello_bytes(),
             V3Schema::PreLockSessionHello,
         )?;
         verify_bootstrap_exactness(&roots, &hardening, &hello)?;
-        let receiver_lock = ReceiverLockGuard::acquire(&store_root, owner)?;
         receiver_lock.assert_identity_and_locks_held()?;
         verify_hardening_capability_evidence(&hardening, &store_root, &receiver_lock)?;
         let directories = FixedDirectoryCapabilities::open(&store_root, owner)?;
@@ -24950,14 +24964,27 @@ mod tests {
             std::env::var_os("CKE2E_SESSION_ANCHOR_STORE")
                 .expect("session-anchor process store path"),
         );
-        let key_directory = PathBuf::from(
-            std::env::var_os("CKE2E_SESSION_ANCHOR_KEY_DIRECTORY")
-                .expect("session-anchor process key directory path"),
-        );
         let owner = RequiredStoreOwner {
             uid: unsafe { libc::geteuid() },
             gid: unsafe { libc::getegid() },
         };
+        let directory =
+            VerifiedStoreDirectory::open(&root).expect("open process anchor Store root");
+        if role == "contend-lock" {
+            let error = match ReceiverLockGuard::acquire(&directory, owner) {
+                Err(error) => error,
+                Ok(_) => panic!("a distinct process acquired the held receiver lock"),
+            };
+            assert!(
+                error.to_string().contains("receiver.lock is already held"),
+                "unexpected receiver-lock contention error: {error}"
+            );
+            return;
+        }
+        let key_directory = PathBuf::from(
+            std::env::var_os("CKE2E_SESSION_ANCHOR_KEY_DIRECTORY")
+                .expect("session-anchor process key directory path"),
+        );
         let enrollment = sidecar_signing_key_test_enrollment_public_keys();
         let signing_key = read_verified_sidecar_signing_key_from_directory(
             &key_directory,
@@ -24966,8 +24993,6 @@ mod tests {
             "campaign-cross-process",
         )
         .expect("process reads its provisioned signing key independently");
-        let directory =
-            VerifiedStoreDirectory::open(&root).expect("open process anchor Store root");
         let guard = ReceiverLockGuard::acquire(&directory, owner)
             .expect("process acquires receiver lock independently");
         let store = SidecarSessionAnchorStore::under_receiver_lock(&guard)
@@ -24993,6 +25018,24 @@ mod tests {
             }
             _ => panic!("unknown session-anchor process role {role}"),
         }
+    }
+
+    #[test]
+    fn receiver_lock_refuses_a_real_second_process_while_pre_bootstrap_store_holds_it() {
+        let (_temporary, root, owner) = prepared_store("receiver-lock-process-contention");
+        let pre_bootstrap = PreBootstrapReceiverStore::acquire(&root, owner)
+            .expect("first process acquires receiver lock and opens anchor storage");
+        let contender = session_anchor_process_command("contend-lock", &root, &root)
+            .status()
+            .expect("launch receiver-lock contender process");
+        assert!(
+            contender.success(),
+            "contender process must observe and report receiver-lock exclusion"
+        );
+        pre_bootstrap
+            .receiver_lock
+            .assert_identity_and_locks_held()
+            .expect("the first process retains both lock arms after contention");
     }
 
     #[test]
@@ -27721,6 +27764,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     struct AdapterFixture {
         _cleanup: TempStore,
         root: PathBuf,
+        pre_bootstrap_lock_identity: (u64, u64),
         adapter: AuthorityLifecycleAdapter,
         runner_signing: SigningKey,
         host_signing: SigningKey,
@@ -27742,11 +27786,16 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
 
     fn lifecycle_adapter_fixture(label: &str) -> AdapterFixture {
         let (cleanup, path, owner) = prepared_store(label);
-        let lock_path = path.join(RECEIVER_LOCK_ENTRY);
-        std::fs::write(&lock_path, b"").unwrap();
-        std::fs::set_permissions(&lock_path, Permissions::from_mode(0o640)).unwrap();
-        File::open(&lock_path).unwrap().sync_all().unwrap();
-        File::open(&path).unwrap().sync_all().unwrap();
+        let pre_bootstrap = PreBootstrapReceiverStore::acquire(&path, owner)
+            .expect("receiver lock and session-anchor Store open before authority anchors exist");
+        let pre_bootstrap_lock_identity = pre_bootstrap.receiver_lock.identity();
+        let lock_metadata = pre_bootstrap.receiver_lock.descriptor.metadata().unwrap();
+        let root_metadata = pre_bootstrap
+            .store_root
+            .duplicate_descriptor()
+            .unwrap()
+            .metadata()
+            .unwrap();
 
         let runner_signing = test_signing_key(11);
         let host_signing = test_signing_key(12);
@@ -27764,11 +27813,9 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         patch_lifecycle_validity(&mut no_prior);
         no_prior["activeMarkerDigest"] = Value::String(active_marker_digest.clone());
         let sidecar_process = no_prior["newSidecarProcess"].clone();
-        let lock_metadata = std::fs::metadata(&lock_path).unwrap();
         no_prior["heldLockProof"]["lockDevice"] = Value::String(lock_metadata.dev().to_string());
         no_prior["heldLockProof"]["lockInode"] = Value::String(lock_metadata.ino().to_string());
         no_prior["heldLockProof"]["ownerProcess"] = sidecar_process.clone();
-        let root_metadata = std::fs::metadata(&path).unwrap();
         no_prior["storeMountIdentity"]["mountDevice"] =
             Value::String(root_metadata.dev().to_string());
         no_prior["storeMountIdentity"]["mountInode"] =
@@ -27812,19 +27859,17 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             held_receiver_lock_evidence: no_prior["heldLockProof"].clone(),
             store_mount_identity: no_prior["storeMountIdentity"].clone(),
         };
-        let adapter = AuthorityLifecycleAdapter::bootstrap_for_test(
+        let adapter = AuthorityLifecycleAdapter::bootstrap_with_store(
             roots,
             hardening,
             Box::new(AdapterTestClock),
-            TestStoreRoot {
-                path: path.clone(),
-                owner,
-            },
+            pre_bootstrap,
         )
         .unwrap();
         AdapterFixture {
             _cleanup: cleanup,
             root: path,
+            pre_bootstrap_lock_identity,
             adapter,
             runner_signing,
             host_signing,
@@ -27837,6 +27882,68 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             ead_admission,
             sidecar_process,
         }
+    }
+
+    #[test]
+    fn receiver_lock_precedes_authority_anchors_and_the_same_guard_survives_bootstrap() {
+        let fixture = lifecycle_adapter_fixture("pre-bootstrap-receiver-lock");
+        assert_eq!(
+            fixture.pre_bootstrap_lock_identity,
+            fixture.adapter.receiver_lock.identity(),
+            "bootstrap must retain the guard acquired before authority anchors were constructed"
+        );
+        fixture
+            .adapter
+            .receiver_lock
+            .assert_identity_and_locks_held()
+            .expect("the pre-bootstrap receiver lock remains fully armed");
+        SidecarSessionAnchorStore::under_receiver_lock(&fixture.adapter.receiver_lock)
+            .expect("session-anchor storage remains available under the retained guard");
+
+        let production = include_str!("aimock_v3_authority.rs")
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production source precedes tests");
+        assert_eq!(
+            production.matches("ReceiverLockGuard::acquire(").count(),
+            1,
+            "production must have one receiver-lock acquisition path"
+        );
+        assert_eq!(
+            production
+                .matches("SidecarSessionAnchorStore::under_receiver_lock(&receiver_lock)")
+                .count(),
+            1,
+            "only the pre-bootstrap receiver-store constructor opens anchor storage"
+        );
+        let receiver_lock_impl = production
+            .split("impl ReceiverLockGuard {")
+            .nth(1)
+            .and_then(|tail| tail.split("impl Drop for ReceiverLockGuard").next())
+            .expect("receiver-lock implementation is present");
+        assert_eq!(
+            receiver_lock_impl.matches("libc::openat(").count(),
+            2,
+            "only acquire may open or create receiver.lock"
+        );
+        assert_eq!(
+            receiver_lock_impl.matches("libc::fstatat(").count(),
+            1,
+            "live path inspection must use fstatat without opening receiver.lock"
+        );
+
+        let wiring = include_str!("aimock_v3_authority/sidecar_authority.rs");
+        let acquisition = wiring
+            .find("PreBootstrapReceiverStore::acquire(")
+            .expect("production sidecar acquires its receiver store");
+        let first_anchor = wiring
+            .find("read_local_provisioning_anchor_before_promotion()")
+            .expect("production sidecar reads provisioning anchors");
+        let runner_channel_store = wiring
+            .find("&pre_bootstrap.session_anchor_store")
+            .expect("runner-channel acquisition receives the locked anchor store");
+        assert!(acquisition < first_anchor);
+        assert!(acquisition < runner_channel_store);
     }
 
     fn append_adapter_genesis(fixture: &mut AdapterFixture) -> StoreAppendReceipt {
@@ -31033,26 +31140,17 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         directory: &VerifiedStoreDirectory,
         owner: RequiredStoreOwner,
     ) -> ReceiverLockGuard {
-        drop(ReceiverLockGuard::acquire(directory, owner).unwrap());
-        let root_directory = directory.duplicate_descriptor().unwrap();
-        let name = CString::new(RECEIVER_LOCK_ENTRY).unwrap();
-        let descriptor = unsafe {
-            libc::openat(
-                root_directory.as_raw_fd(),
-                name.as_ptr(),
-                libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        assert!(descriptor >= 0);
-        let descriptor = unsafe { File::from_raw_fd(descriptor) };
-        let metadata = descriptor.metadata().unwrap();
-        ReceiverLockGuard {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-            descriptor,
-            root_directory,
-            owner,
-        }
+        let guard = ReceiverLockGuard::acquire(directory, owner).unwrap();
+        let mut unlock = whole_file_fcntl_lock(libc::F_UNLCK as libc::c_short);
+        assert_eq!(
+            unsafe { libc::fcntl(guard.descriptor.as_raw_fd(), libc::F_SETLK, &mut unlock) },
+            0
+        );
+        assert_eq!(
+            unsafe { libc::flock(guard.descriptor.as_raw_fd(), libc::LOCK_UN) },
+            0
+        );
+        guard
     }
 
     #[cfg(target_os = "linux")]
@@ -31305,7 +31403,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         let directory = VerifiedStoreDirectory::open(&root).unwrap();
         let guard = ReceiverLockGuard::acquire(&directory, owner).unwrap();
         let metadata = guard.descriptor.metadata().unwrap();
-        let device = metadata.dev() as libc::dev_t;
+        let device: libc::dev_t = metadata.dev();
         let blocked = format!(
             "1: -> POSIX ADVISORY WRITE {} {:x}:{:x}:{} 0 EOF\n",
             unsafe { libc::getpid() },
