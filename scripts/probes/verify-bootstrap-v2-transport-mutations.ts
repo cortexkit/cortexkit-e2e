@@ -46,11 +46,16 @@ const mutations: readonly Mutation[] = [
     expectedFailure: "v2_retained_mode_accepts_predecessor_then_current_handshake",
   },
   {
-    label: "erase predecessor wire discriminant",
+    label: "restrict predecessor routing to the accepted arm",
     pattern:
-      "BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND => BootstrapV2IngressKind::PredecessorCarrier,",
-    replacement:
-      "BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND => BootstrapV2IngressKind::ChallengeAccepted,",
+      "route_frame_kind\n                .and_then(BootstrapV2PredecessorArm::from_catalog_frame_kind)\n                .is_some()",
+    replacement: 'route_frame_kind == Some("ChallengeAccepted")',
+    expectedFailure: "v2_refused_predecessor_routes_to_refusal_schema_and_cap",
+  },
+  {
+    label: "erase typed predecessor ingress",
+    pattern: "BootstrapV2IngressKind::Predecessor(predecessor_arm)",
+    replacement: "BootstrapV2IngressKind::ChallengeAccepted",
     expectedFailure: "v2_retained_mode_accepts_predecessor_then_current_handshake",
   },
   {
@@ -141,8 +146,8 @@ function runTests(): {
 }
 
 const baseline = runTests();
-if (!baseline.success || baseline.failed.length !== 0 || baseline.passed.length !== 10) {
-  throw new Error(`bootstrap-v2 transport baseline is not exactly ten green tests\n${baseline.output}`);
+if (!baseline.success || baseline.failed.length !== 0 || baseline.passed.length !== 12) {
+  throw new Error(`bootstrap-v2 transport baseline is not exactly twelve green tests\n${baseline.output}`);
 }
 
 const filter = process.env.BOOTSTRAP_V2_TRANSPORT_MUTATION_FILTER;

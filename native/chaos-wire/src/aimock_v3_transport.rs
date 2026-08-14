@@ -341,8 +341,25 @@ fn bootstrap_v2_transport_rejection(
 
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BootstrapV2PredecessorArm {
+    Accepted,
+    Refused,
+}
+
+impl BootstrapV2PredecessorArm {
+    fn from_catalog_frame_kind(frame_kind: &str) -> Option<Self> {
+        match frame_kind {
+            "ChallengeAccepted" => Some(Self::Accepted),
+            "ChallengeRefused" => Some(Self::Refused),
+            _ => None,
+        }
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum BootstrapV2IngressKind {
-    PredecessorCarrier,
+    Predecessor(BootstrapV2PredecessorArm),
     ChallengeAccepted,
     ChallengeRefused,
     EpochFrame,
@@ -488,7 +505,7 @@ impl BootstrapV2ConnectionAccounting {
                 "bootstrap-v2 received a response before sending its challenge",
             )),
             BootstrapV2ConnectionState::AwaitingHandshakeResponse => match ingress_kind {
-                BootstrapV2IngressKind::PredecessorCarrier => {
+                BootstrapV2IngressKind::Predecessor(_) => {
                     // This check belongs at the protocol boundary rather than in the sidecar caller:
                     // a genesis channel must fail closed even when its own caller is confused.
                     if self.replay_mode != BootstrapV2ReplayMode::Retained {
@@ -517,7 +534,7 @@ impl BootstrapV2ConnectionAccounting {
             BootstrapV2ConnectionState::ReceivingEpoch => match ingress_kind {
                 // Keeping predecessor and current carriers as separate kinds makes a second current
                 // acceptance unconditionally illegal instead of relying on frame position or count.
-                BootstrapV2IngressKind::PredecessorCarrier
+                BootstrapV2IngressKind::Predecessor(_)
                 | BootstrapV2IngressKind::ChallengeAccepted
                 | BootstrapV2IngressKind::ChallengeRefused => {
                     Err(bootstrap_v2_transport_rejection(
@@ -588,7 +605,7 @@ impl BootstrapV2ConnectionAccounting {
         self.budget.admit_payload(frame_payload_bytes)?;
         self.inbound_frame_count += 1;
         match ingress_kind {
-            BootstrapV2IngressKind::PredecessorCarrier => {
+            BootstrapV2IngressKind::Predecessor(_) => {
                 self.predecessor_seen = true;
             }
             BootstrapV2IngressKind::ChallengeAccepted => {
@@ -721,7 +738,7 @@ fn bootstrap_v2_route_limit(
     frame_kind: &str,
     schema_id: &str,
     encoding: &str,
-) -> Result<(String, usize), BootstrapV2TransportRejection> {
+) -> Result<(String, usize, Option<BootstrapV2PredecessorArm>), BootstrapV2TransportRejection> {
     let catalog = bootstrap_v2_catalog()?;
     let routes = catalog
         .pointer("/catalogRegistrations/dispatchRoutes")
@@ -733,7 +750,15 @@ fn bootstrap_v2_route_limit(
             )
         })?;
     let mut matches = routes.iter().filter(|route| {
-        route.get("frameKind").and_then(Value::as_str) == Some(frame_kind)
+        let route_frame_kind = route.get("frameKind").and_then(Value::as_str);
+        let frame_kind_matches = if frame_kind == BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND {
+            route_frame_kind
+                .and_then(BootstrapV2PredecessorArm::from_catalog_frame_kind)
+                .is_some()
+        } else {
+            route_frame_kind == Some(frame_kind)
+        };
+        frame_kind_matches
             && route.get("schemaId").and_then(Value::as_str) == Some(schema_id)
             && route.get("encoding").and_then(Value::as_str) == Some(encoding)
     });
@@ -797,7 +822,15 @@ fn bootstrap_v2_route_limit(
                 format!("bootstrap-v2 cap {cap_id} has no usize byte limit"),
             )
         })?;
-    Ok((registration_id.to_owned(), limit))
+    let predecessor_arm = if frame_kind == BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND {
+        route
+            .get("frameKind")
+            .and_then(Value::as_str)
+            .and_then(BootstrapV2PredecessorArm::from_catalog_frame_kind)
+    } else {
+        None
+    };
+    Ok((registration_id.to_owned(), limit, predecessor_arm))
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -946,15 +979,8 @@ fn inspect_bootstrap_v2_frame(
         ));
     }
 
-    // PredecessorCarrier is a transport-sequencing discriminant over the already registered
-    // accepted-carrier payload. Reusing that payload route preserves its schema and cap while the
-    // distinct outer kind prevents a predecessor from being mistaken for another current carrier.
-    let catalog_frame_kind = match frame_kind {
-        BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND => "ChallengeAccepted",
-        _ => frame_kind,
-    };
-    let (registration_id, decoded_payload_limit) =
-        bootstrap_v2_route_limit(catalog_frame_kind, schema_id, encoding)?;
+    let (registration_id, decoded_payload_limit, predecessor_arm) =
+        bootstrap_v2_route_limit(frame_kind, schema_id, encoding)?;
     if payload.len() > decoded_payload_limit {
         return Err(bootstrap_v2_transport_rejection(
             BootstrapV2TransportRejectionCode::FramePayloadLimitExceeded,
@@ -964,11 +990,19 @@ fn inspect_bootstrap_v2_frame(
             ),
         ));
     }
-    let ingress_kind = match frame_kind {
-        BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND => BootstrapV2IngressKind::PredecessorCarrier,
-        "ChallengeAccepted" => BootstrapV2IngressKind::ChallengeAccepted,
-        "ChallengeRefused" => BootstrapV2IngressKind::ChallengeRefused,
-        "BootstrapEpochManifest" => BootstrapV2IngressKind::EpochManifest,
+    let ingress_kind = match (frame_kind, predecessor_arm) {
+        (BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND, Some(predecessor_arm)) => {
+            BootstrapV2IngressKind::Predecessor(predecessor_arm)
+        }
+        (BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND, None) => {
+            return Err(bootstrap_v2_transport_rejection(
+                BootstrapV2TransportRejectionCode::CatalogUnavailable,
+                "bootstrap-v2 predecessor route omits its accepted/refused carrier arm",
+            ));
+        }
+        ("ChallengeAccepted", _) => BootstrapV2IngressKind::ChallengeAccepted,
+        ("ChallengeRefused", _) => BootstrapV2IngressKind::ChallengeRefused,
+        ("BootstrapEpochManifest", _) => BootstrapV2IngressKind::EpochManifest,
         _ => BootstrapV2IngressKind::EpochFrame,
     };
     Ok(BootstrapV2FrameDispatch {
@@ -4315,8 +4349,9 @@ mod bootstrap_v2_transport_tests {
             let schema_id = route["schemaId"].as_str().expect("schema ID");
             let encoding = route["encoding"].as_str().expect("encoding");
             let expected_registration = route["registrationId"].as_str().expect("registration ID");
-            let (registration, limit) =
+            let (registration, limit, predecessor_arm) =
                 bootstrap_v2_route_limit(frame_kind, schema_id, encoding).expect("route cap");
+            assert_eq!(predecessor_arm, None);
             assert_eq!(registration, expected_registration);
             assert!(registrations.insert(registration.clone()));
             if matches!(encoding, "CanonicalYaml" | "ExactSourceYaml") {
@@ -4467,19 +4502,122 @@ mod bootstrap_v2_transport_tests {
     }
 
     #[test]
+    fn v2_refused_predecessor_routes_to_refusal_schema_and_cap() {
+        let refused_route = dispatch_routes()
+            .iter()
+            .find(|route| route["frameKind"] == "ChallengeRefused")
+            .expect("refused-carrier route");
+        assert_eq!(
+            refused_route["schemaId"],
+            "chaos.bootstrap-challenge-refusal-recipe/v2"
+        );
+        let refused_frame =
+            boundary_frame_with_kind(refused_route, BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND, 8);
+        let refused = inspect_bootstrap_v2_frame(&refused_frame)
+            .expect("refused predecessor must use its own catalog route");
+        assert_eq!(
+            refused.registration_id,
+            "schema.bootstrap-challenge-refusal-recipe"
+        );
+        assert_eq!(refused.decoded_payload_limit, 512 * 1024);
+        assert_eq!(
+            refused.ingress_kind,
+            BootstrapV2IngressKind::Predecessor(BootstrapV2PredecessorArm::Refused)
+        );
+    }
+
+    #[test]
+    fn v2_predecessor_payload_limits_are_selected_by_arm() {
+        let routes = dispatch_routes();
+        let arms = [
+            (
+                "ChallengeAccepted",
+                BootstrapV2PredecessorArm::Accepted,
+                128 * 1024,
+            ),
+            (
+                "ChallengeRefused",
+                BootstrapV2PredecessorArm::Refused,
+                512 * 1024,
+            ),
+        ];
+        for (frame_kind, arm, limit) in arms {
+            let route = routes
+                .iter()
+                .find(|route| route["frameKind"] == frame_kind)
+                .expect("carrier route");
+            let at_cap =
+                boundary_frame_with_kind(route, BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND, limit);
+            let dispatch = inspect_bootstrap_v2_frame(&at_cap).expect("arm accepts its exact cap");
+            assert_eq!(
+                dispatch.ingress_kind,
+                BootstrapV2IngressKind::Predecessor(arm)
+            );
+            assert_eq!(dispatch.decoded_payload_limit, limit);
+
+            let over_cap =
+                boundary_frame_with_kind(route, BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND, limit + 1);
+            assert_eq!(
+                inspect_bootstrap_v2_frame(&over_cap)
+                    .expect_err("arm rejects its cap plus one")
+                    .code,
+                BootstrapV2TransportRejectionCode::FramePayloadLimitExceeded,
+            );
+        }
+
+        let discriminating_length = 128 * 1024 + 1;
+        let refused_route = routes
+            .iter()
+            .find(|route| route["frameKind"] == "ChallengeRefused")
+            .expect("refused-carrier route");
+        let refused_vector = boundary_frame_with_kind(
+            refused_route,
+            BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND,
+            discriminating_length,
+        );
+        inspect_bootstrap_v2_frame(&refused_vector)
+            .expect("refusal arm accepts a payload above the acceptance cap");
+
+        let accepted_route = routes
+            .iter()
+            .find(|route| route["frameKind"] == "ChallengeAccepted")
+            .expect("accepted-carrier route");
+        let accepted_vector = boundary_frame_with_kind(
+            accepted_route,
+            BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND,
+            discriminating_length,
+        );
+        assert_eq!(
+            inspect_bootstrap_v2_frame(&accepted_vector)
+                .expect_err("acceptance arm rejects the same payload")
+                .code,
+            BootstrapV2TransportRejectionCode::FramePayloadLimitExceeded,
+        );
+    }
+
+    #[test]
     fn v2_retained_mode_accepts_predecessor_then_current_handshake() {
         let accepted_route = dispatch_routes()
             .iter()
             .find(|route| route["frameKind"] == "ChallengeAccepted")
             .expect("accepted-carrier route");
+        assert_eq!(
+            accepted_route["schemaId"],
+            "chaos.bootstrap-challenge-acceptance-recipe/v2"
+        );
         let predecessor_frame =
             boundary_frame_with_kind(accepted_route, BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND, 8);
         let predecessor =
             inspect_bootstrap_v2_frame(&predecessor_frame).expect("typed predecessor dispatch");
         assert_eq!(
             predecessor.ingress_kind,
-            BootstrapV2IngressKind::PredecessorCarrier
+            BootstrapV2IngressKind::Predecessor(BootstrapV2PredecessorArm::Accepted)
         );
+        assert_eq!(
+            predecessor.registration_id,
+            "schema.bootstrap-challenge-acceptance-recipe"
+        );
+        assert_eq!(predecessor.decoded_payload_limit, 128 * 1024);
 
         let mut retained = BootstrapV2ConnectionAccounting::new(BootstrapV2ReplayMode::Retained);
         retained.record_challenge(1).expect("challenge");
@@ -4494,11 +4632,36 @@ mod bootstrap_v2_transport_tests {
 
         assert_eq!(
             retained
+                .record_inbound_frame(
+                    BootstrapV2IngressKind::Predecessor(BootstrapV2PredecessorArm::Refused),
+                    1,
+                )
+                .expect_err("a predecessor after the current handshake must always reject")
+                .code,
+            BootstrapV2TransportRejectionCode::UnexpectedEpochFrame,
+        );
+        assert_eq!(
+            retained
                 .record_inbound_frame(BootstrapV2IngressKind::ChallengeAccepted, 1)
                 .expect_err("a second current carrier must always reject")
                 .code,
             BootstrapV2TransportRejectionCode::UnexpectedEpochFrame,
         );
+
+        let mut retained_refused =
+            BootstrapV2ConnectionAccounting::new(BootstrapV2ReplayMode::Retained);
+        retained_refused.record_challenge(1).expect("challenge");
+        retained_refused
+            .record_inbound_frame(
+                BootstrapV2IngressKind::Predecessor(BootstrapV2PredecessorArm::Refused),
+                1,
+            )
+            .expect("refused predecessor carrier");
+        retained_refused
+            .record_inbound_frame(BootstrapV2IngressKind::ChallengeRefused, 1)
+            .expect("current refusal carrier");
+        assert_eq!(retained_refused.state, BootstrapV2ConnectionState::Refused);
+        assert_eq!(retained_refused.inbound_frame_count, 2);
 
         let mut duplicate_predecessor =
             BootstrapV2ConnectionAccounting::new(BootstrapV2ReplayMode::Retained);
@@ -4506,11 +4669,17 @@ mod bootstrap_v2_transport_tests {
             .record_challenge(1)
             .expect("challenge");
         duplicate_predecessor
-            .record_inbound_frame(BootstrapV2IngressKind::PredecessorCarrier, 1)
+            .record_inbound_frame(
+                BootstrapV2IngressKind::Predecessor(BootstrapV2PredecessorArm::Accepted),
+                1,
+            )
             .expect("first predecessor");
         assert_eq!(
             duplicate_predecessor
-                .record_inbound_frame(BootstrapV2IngressKind::PredecessorCarrier, 1)
+                .record_inbound_frame(
+                    BootstrapV2IngressKind::Predecessor(BootstrapV2PredecessorArm::Refused),
+                    1,
+                )
                 .expect_err("a second predecessor must reject")
                 .code,
             BootstrapV2TransportRejectionCode::UnexpectedHandshakeFrame,
@@ -4522,7 +4691,10 @@ mod bootstrap_v2_transport_tests {
         let mut genesis = BootstrapV2ConnectionAccounting::new(BootstrapV2ReplayMode::Genesis);
         genesis.record_challenge(1).expect("challenge");
         let rejection = genesis
-            .record_inbound_frame(BootstrapV2IngressKind::PredecessorCarrier, 1)
+            .record_inbound_frame(
+                BootstrapV2IngressKind::Predecessor(BootstrapV2PredecessorArm::Refused),
+                1,
+            )
             .expect_err("genesis has no predecessor to recover");
         assert_eq!(
             rejection.code,
