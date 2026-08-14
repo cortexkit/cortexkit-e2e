@@ -172,7 +172,7 @@ Runner-ledger genesis is `sequence:0`, `endOffset:0`, actual opened `fileIdentit
 | `AdmissionRecordPointerV2` | `recordSha256:Sha256`; `receipt:AdmissionAuthorityReceiptV2`; `head:AdmissionAuthorityHeadV2`; `position:AdmissionAuthorityPositionV2`; full matching record must be a separate frame or nested `AdmissionRecordRefV2` |
 | `AdmissionRecordRefV2` | `record:CanonicalBytesV2` with `schemaId:"chaos.admission-authority-record/v2"`; `recordSha256:Sha256`; `receipt:AdmissionAuthorityReceiptV2`; `head:AdmissionAuthorityHeadV2`; `position:AdmissionAuthorityPositionV2` |
 | `SubjectReplacementRequestV2` | decoded cap 32 KiB; `schemaVersion:"chaos.subject-replacement-request/v2"`; `tag:"SubjectReplacementRequest"`; `oldSubject:SubjectIdentityV2`; `newSubject:SubjectIdentityV2`; `oldKey:AuthorityKeyV2`; `newKey:AuthorityKeyV2`; `reason:"HostDeath"|"VerifierDeath"`; `deathProof:CanonicalBytesV2` with `schemaId:"chaos.process-death-proof/v2"`; `deathProofSha256:Sha256`; `validity:ValidityWindowV2`; `replacementRequestSha256:Sha256`; `reporterSignature:SignatureV2` |
-| `EnrollmentStatusPointerV2` | `subjectRole:"Runner"|"HostWitness"|"ExecutorAdmissionVerifier"`; `subject:SubjectIdentityV2`; `subjectKey:AuthorityKeyV2`; `enrollment:RunnerCarrierPointerV2`; `status:RunnerCarrierPointerV2`; both full carriers must be separate roster/status frames |
+| `EnrollmentStatusPointerV2` | `subjectRole:"Runner"|"HostWitness"|"ExecutorAdmissionVerifier"`; `subject:SubjectIdentityV2`; `subjectKey:AuthorityKeyV2`; `enrollment:RunnerCarrierPointerV2`; `status:RunnerCarrierPointerV2`; both full carriers (see Terminology) must be separate roster/status frames |
 | `ValidityWindowV2` | `notBeforeBoottime:BoottimeNs`; `expiresAtBoottime:BoottimeNs`; numeric `notBeforeBoottime < expiresAtBoottime` |
 | `ChallengeBindingV2` | `connectionAttemptId:Hex32`; `bootstrapEpochId:Hex32`; `challengeUniquenessKey:Sha256`; `challengeBase64:CanonicalBase64` decoding to 32 bytes; `challengeSha256:Sha256`; `accepted:RunnerCarrierPointerV2` |
 | `RuntimeImageIdentityV2` | `imageManifest:CanonicalBytesV2` with `schemaId:"application/vnd.oci.image.manifest.v1+json"` and `encoding:"CanonicalJson"`; `imageManifestSha256:Sha256`; `ociConfig:CanonicalBytesV2` with `schemaId:"application/vnd.oci.image.config.v1+json"` and `encoding:"CanonicalJson"`; `ociConfigSha256:Sha256` |
@@ -606,3 +606,16 @@ Before schema/source work, review must find no undefined producer, unnamed neste
 This document authorizes no implementation. A later implementation gate requires generated schemas/registries, native admission-authority producers, kernel-lock replay compare-and-append tests, Linux process tests, complete corpus, generated cap proof, locked checks/clippy/tests/typecheck/foundation, diagnostics, comment review, and source audit.
 
 Rotation availability is deliberate: loss of either old campaign control-root key makes rotation impossible. A newly promoted fixed marker begins fresh roster genesis; runner receipt, alternate threshold, emergency role, or ceremony omission is not a bypass.
+
+## Terminology
+
+**full carrier** — the exact framed durable-record bytes as appended to the ledger: the unit
+`verify_runner_ledger` compares byte-for-byte against the physical byte range of the independently
+opened file. It is neither the carrier envelope nor a recipe plus a pointer. An envelope cannot be
+byte-verified against a ledger that holds records, so every clause requiring a party to transmit or
+return a full carrier requires those exact record bytes to travel on the wire.
+
+**Editing note.** This document is cited by LINE NUMBER from
+`docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json` (181 citations). Inserting or
+deleting a line invalidates every citation below it, so the document is effectively APPEND-ONLY:
+add new material at the end, and confirm no citation covers a line before editing it in place.
