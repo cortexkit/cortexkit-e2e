@@ -931,6 +931,7 @@ pub(super) fn verify_runner_bootstrap_exchange(
 
 pub(super) fn emit_sidecar_bootstrap_challenge(
     marker: &VerifiedLocalActiveCampaignMarker,
+    replay_start: &SessionAnchorReplayStart,
     observation_source: &mut dyn SidecarLocalObservationSource,
     entropy: &mut dyn BootstrapEntropySource,
     clock: &mut dyn BootstrapBoottimeClock,
@@ -990,6 +991,16 @@ pub(super) fn emit_sidecar_bootstrap_challenge(
         "sidecar local observation",
     )?;
 
+    let session_checkpoint = match replay_start {
+        SessionAnchorReplayStart::Genesis(_) => Value::Null,
+        SessionAnchorReplayStart::Retained(anchor) => exact_canonical_json(&anchor.exact_bytes)
+            .ok_or_else(|| {
+                rejection(
+                    SidecarBootstrapExchangeRejectionCode::InvalidChallengeFrame,
+                    "verified retained session checkpoint is no longer exact CanonicalJsonV2",
+                )
+            })?,
+    };
     let challenge_base64 = BASE64.encode(challenge_bytes);
     let challenge_sha256 = digest(&challenge_bytes);
     let payload = json!({
@@ -1000,6 +1011,7 @@ pub(super) fn emit_sidecar_bootstrap_challenge(
         "activeMarkerDigest": marker.active_marker_digest.clone(),
         "sidecarLocalObservation": observation,
         "sidecarLocalObservationSha256": observation_digest,
+        "sessionCheckpoint": session_checkpoint,
         "challengeBase64": challenge_base64.clone(),
         "challengeSha256": challenge_sha256.clone(),
         "issuedAtBoottime": issued_at_boottime.to_string(),

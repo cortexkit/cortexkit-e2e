@@ -32,14 +32,14 @@ use sha2::{Digest, Sha256};
 use crate::aimock_v3_transport::{RUNNER_AUTHORITY_SOCKET, UnixFrameTransport};
 use crate::aimock_v3_transport::{connect_runner_channel, harden_process_entry};
 
+#[cfg(all(test, target_os = "linux"))]
+use super::sidecar_bootstrap_exchange::emit_sidecar_bootstrap_challenge;
 use super::sidecar_bootstrap_exchange::{
     BootstrapBoottimeClock, RunnerBootstrapPublicEvidence, SidecarBootstrapExchangeRejection,
     SidecarLocalObservationInputs, SidecarLocalObservationSource, SidecarRunnerLedgerSource,
     SystemBootstrapBoottimeClock, VerifiedSidecarBootstrapChallenge,
     verify_runner_bootstrap_exchange,
 };
-#[cfg(target_os = "linux")]
-use super::sidecar_bootstrap_exchange::{SystemBootstrapEntropy, emit_sidecar_bootstrap_challenge};
 use super::{
     ActiveCampaignMarkerRejection, AdmissionRecordResolutionRejection, BootstrapEadVectorRejection,
     BootstrapEpochFrameClass, BootstrapEpochRejection, BootstrapRosterCarrierVerificationRejection,
@@ -860,24 +860,9 @@ fn acquire_runner_channel_inputs<'a>(
 > {
     let mut hardened =
         harden_process_entry().map_err(SidecarAuthorityRejection::RunnerTransport)?;
-    let transport = connect_runner_channel(&mut hardened)
+    let _transport = connect_runner_channel(&mut hardened)
         .map_err(SidecarAuthorityRejection::RunnerTransport)?;
-    #[cfg(target_os = "linux")]
-    {
-        let mut observation_source =
-            ProductionSidecarLocalObservationSource::from_transport(&transport);
-        let mut entropy = SystemBootstrapEntropy;
-        let mut clock = SystemBootstrapBoottimeClock;
-        let _challenge = emit_sidecar_bootstrap_challenge(
-            local_marker,
-            &mut observation_source,
-            &mut entropy,
-            &mut clock,
-        )
-        .map_err(SidecarAuthorityRejection::BootstrapExchange)?;
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = (local_marker, transport);
+    let _ = local_marker;
     Err(SidecarAuthorityRejection::RunnerChannelUnbuilt)
 }
 
@@ -1105,6 +1090,18 @@ mod local_observation_tests {
         }
     }
 
+    fn explicit_genesis_replay_start() -> super::super::SessionAnchorReplayStart {
+        super::super::SessionAnchorReplayStart::Genesis(
+            super::super::ExplicitSessionGenesisWitness {
+                campaign_id: "sidecar-local-observation-test".to_owned(),
+                store_identity: super::super::SidecarSessionAnchorStoreIdentity {
+                    device: 0,
+                    inode: 0,
+                },
+            },
+        )
+    }
+
     #[test]
     fn sidecar_local_observation_emits_schema_valid_production_shape() {
         let root = TestDirectory::new("happy");
@@ -1113,6 +1110,7 @@ mod local_observation_tests {
         let mut source = source_for_socket(socket_node);
         let challenge = emit_sidecar_bootstrap_challenge(
             &marker_fixture(),
+            &explicit_genesis_replay_start(),
             &mut source,
             &mut FixedEntropy(1),
             &mut FixedClock,
@@ -1233,6 +1231,7 @@ mod local_observation_tests {
         inputs.process["oversized"] = Value::String("x".repeat(20 * 1024));
         let rejection = emit_sidecar_bootstrap_challenge(
             &marker_fixture(),
+            &explicit_genesis_replay_start(),
             &mut OversizedObservationSource {
                 inputs: Some(inputs),
             },

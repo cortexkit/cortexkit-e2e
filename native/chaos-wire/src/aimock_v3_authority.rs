@@ -17887,9 +17887,9 @@ impl Drop for ReceiverLockGuard {
 }
 
 const SIDECAR_SESSION_ANCHOR_ENTRY: &str = "runner-session-anchor.v1.json";
-const SIDECAR_SESSION_ANCHOR_SCHEMA: &str = "chaos.aimock-sidecar-session-anchor/v1";
+const SIDECAR_SESSION_ANCHOR_SCHEMA: &str = "chaos.aimock-sidecar-session-checkpoint/v2";
 const SIDECAR_SESSION_ANCHOR_SIGNATURE_DOMAIN: &str =
-    "cortexkit-chaos-aimock-sidecar-session-anchor/v1";
+    "cortexkit-chaos-aimock-sidecar-session-checkpoint/v2";
 const MAX_SIDECAR_SESSION_ANCHOR_BYTES: usize = 16 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -18251,14 +18251,16 @@ impl SidecarSessionAnchorStore {
         expected_campaign_id: &str,
         authority: &SidecarSessionAnchorAuthority,
     ) -> Result<VerifiedRetainedSessionAnchor, SidecarSessionAnchorRejection> {
-        const FIELDS: [&str; 7] = [
+        const FIELDS: [&str; 9] = [
             "schemaVersion",
             "tag",
             "campaignId",
             "runnerSessionHead",
+            "signerRole",
             "signerKeyId",
             "signerSpkiSha256",
-            "countersignatureBase64",
+            "signatureAlgorithm",
+            "sidecarCountersignatureBase64",
         ];
         let bytes = self.read_anchor_bytes()?;
         let value: Value = serde_json::from_slice(&bytes).map_err(|_| {
@@ -18290,7 +18292,9 @@ impl SidecarSessionAnchorStore {
             ));
         }
         if value.get("schemaVersion").and_then(Value::as_str) != Some(SIDECAR_SESSION_ANCHOR_SCHEMA)
-            || value.get("tag").and_then(Value::as_str) != Some("SidecarSessionAnchor")
+            || value.get("tag").and_then(Value::as_str) != Some("SidecarSessionCheckpoint")
+            || value.get("signerRole").and_then(Value::as_str) != Some("Sidecar")
+            || value.get("signatureAlgorithm").and_then(Value::as_str) != Some("Ed25519")
         {
             return Err(sidecar_session_anchor_rejection(
                 SidecarSessionAnchorRejectionCode::CorruptAnchorBytes,
@@ -18324,7 +18328,7 @@ impl SidecarSessionAnchorStore {
             ));
         }
         let encoded_signature = value
-            .get("countersignatureBase64")
+            .get("sidecarCountersignatureBase64")
             .and_then(Value::as_str)
             .ok_or_else(|| {
                 sidecar_session_anchor_rejection(
@@ -18348,7 +18352,7 @@ impl SidecarSessionAnchorStore {
             .as_object()
             .expect("closed session-anchor fields require object")
             .clone();
-        unsigned.remove("countersignatureBase64");
+        unsigned.remove("sidecarCountersignatureBase64");
         let preimage = session_anchor_signature_preimage(&Value::Object(unsigned))?;
         verify_trusted_bootstrap_signature(trusted_receiver_key, &preimage, &signature).map_err(
             |error| {
@@ -18575,11 +18579,13 @@ impl SidecarSessionAnchorStore {
         let signer = receiver_secret.trusted_public();
         let unsigned = json!({
             "schemaVersion": SIDECAR_SESSION_ANCHOR_SCHEMA,
-            "tag": "SidecarSessionAnchor",
+            "tag": "SidecarSessionCheckpoint",
             "campaignId": campaign_id,
             "runnerSessionHead": replay.current_head,
+            "signerRole": "Sidecar",
             "signerKeyId": signer.key_id,
             "signerSpkiSha256": signer.spki_sha256,
+            "signatureAlgorithm": "Ed25519",
         });
         let signature = receiver_secret.sign_session_anchor(&unsigned)?;
         let mut signed = unsigned
@@ -18587,7 +18593,7 @@ impl SidecarSessionAnchorStore {
             .expect("session anchor unsigned payload is object")
             .clone();
         signed.insert(
-            "countersignatureBase64".to_owned(),
+            "sidecarCountersignatureBase64".to_owned(),
             Value::String(BASE64.encode(signature)),
         );
         let bytes = canonical(&Value::Object(signed));
@@ -24009,7 +24015,7 @@ mod tests {
         let mut anchor: Value =
             serde_json::from_slice(&std::fs::read(&path).expect("read countersigned anchor"))
                 .expect("decode countersigned anchor");
-        anchor["countersignatureBase64"] = Value::String(BASE64.encode([0_u8; 64]));
+        anchor["sidecarCountersignatureBase64"] = Value::String(BASE64.encode([0_u8; 64]));
         std::fs::write(&path, canonical(&anchor)).expect("forge anchor countersignature");
 
         let error = store
@@ -47449,8 +47455,9 @@ mod authority {
         }
     }
 
-    fn bootstrap_exchange_emit(
+    fn bootstrap_exchange_emit_from_replay_start(
         marker: &VerifiedLocalActiveCampaignMarker,
+        replay_start: &SessionAnchorReplayStart,
         entropy: &mut dyn sidecar_bootstrap_exchange::BootstrapEntropySource,
         clock: &mut dyn sidecar_bootstrap_exchange::BootstrapBoottimeClock,
     ) -> Result<
@@ -47459,10 +47466,29 @@ mod authority {
     > {
         sidecar_bootstrap_exchange::emit_sidecar_bootstrap_challenge(
             marker,
+            replay_start,
             &mut bootstrap_exchange_observation_source(),
             entropy,
             clock,
         )
+    }
+
+    fn bootstrap_exchange_emit(
+        marker: &VerifiedLocalActiveCampaignMarker,
+        entropy: &mut dyn sidecar_bootstrap_exchange::BootstrapEntropySource,
+        clock: &mut dyn sidecar_bootstrap_exchange::BootstrapBoottimeClock,
+    ) -> Result<
+        sidecar_bootstrap_exchange::VerifiedSidecarBootstrapChallenge,
+        sidecar_bootstrap_exchange::SidecarBootstrapExchangeRejection,
+    > {
+        let replay_start = SessionAnchorReplayStart::Genesis(ExplicitSessionGenesisWitness {
+            campaign_id: sidecar_session_anchor_campaign_id(marker),
+            store_identity: SidecarSessionAnchorStoreIdentity {
+                device: 0,
+                inode: 0,
+            },
+        });
+        bootstrap_exchange_emit_from_replay_start(marker, &replay_start, entropy, clock)
     }
 
     #[test]
@@ -47496,6 +47522,61 @@ mod authority {
             Value::String("12000000000".to_owned())
         );
         assert!(value["sidecarLocalObservation"].is_object());
+        assert_eq!(value["sessionCheckpoint"], Value::Null);
+    }
+
+    #[test]
+    fn bootstrap_exchange_genesis_session_checkpoint_is_explicit_null_on_wire() {
+        let marker = active_campaign_marker_test_local(&active_campaign_marker_test_bytes(
+            "bootstrap-exchange-genesis-checkpoint",
+        ));
+        let mut entropy = bootstrap_exchange_entropy(vec![Ok(vec![0x41; 32]), Ok(vec![0x51; 32])]);
+        let mut clock = bootstrap_exchange_clock(vec![Ok(7_000_000_000)]);
+        let challenge = bootstrap_exchange_emit(&marker, &mut entropy, &mut clock)
+            .expect("explicit genesis emits a schema-valid challenge");
+        let value: Value =
+            serde_json::from_slice(challenge.payload_bytes()).expect("decode genesis challenge");
+
+        assert!(
+            value
+                .as_object()
+                .expect("challenge object")
+                .contains_key("sessionCheckpoint")
+        );
+        assert_eq!(value["sessionCheckpoint"], Value::Null);
+    }
+
+    #[test]
+    fn bootstrap_exchange_retained_session_checkpoint_is_full_countersigned_record_on_wire() {
+        let (_temporary, _root, _guard, store, secret) =
+            session_anchor_fixture("bootstrap-exchange-retained-checkpoint");
+        let acknowledgement =
+            retain_first_session_anchor(&store, &secret, "bootstrap-exchange-retained-checkpoint");
+        let expected: Value = serde_json::from_slice(&acknowledgement.retained.exact_bytes)
+            .expect("retained checkpoint bytes");
+        let replay_start = SessionAnchorReplayStart::Retained(acknowledgement.retained);
+        let marker = session_anchor_marker("bootstrap-exchange-retained-checkpoint");
+        let mut entropy = bootstrap_exchange_entropy(vec![Ok(vec![0x61; 32]), Ok(vec![0x71; 32])]);
+        let mut clock = bootstrap_exchange_clock(vec![Ok(7_000_000_000)]);
+        let challenge = bootstrap_exchange_emit_from_replay_start(
+            &marker,
+            &replay_start,
+            &mut entropy,
+            &mut clock,
+        )
+        .expect("retained checkpoint emits a schema-valid challenge");
+        let value: Value =
+            serde_json::from_slice(challenge.payload_bytes()).expect("decode retained challenge");
+
+        assert_eq!(value["sessionCheckpoint"], expected);
+        assert_eq!(
+            value["sessionCheckpoint"]["schemaVersion"],
+            "chaos.aimock-sidecar-session-checkpoint/v2"
+        );
+        assert_eq!(value["sessionCheckpoint"]["signerRole"], "Sidecar");
+        assert_eq!(value["sessionCheckpoint"]["signatureAlgorithm"], "Ed25519");
+        assert!(value["sessionCheckpoint"]["sidecarCountersignatureBase64"].is_string());
+        assert_ne!(value["sessionCheckpoint"], Value::Null);
     }
 
     fn bootstrap_exchange_assert_entropy_rejection(
@@ -47597,6 +47678,36 @@ mod authority {
             .expect_err("v1 must not consume v2")
             .code,
             Code::V1ProtocolRejected,
+        );
+    }
+
+    #[test]
+    fn bootstrap_exchange_rejects_challenge_missing_required_session_checkpoint() {
+        use sidecar_bootstrap_exchange::{
+            SidecarBootstrapExchangeRejectionCode as Code, SidecarBootstrapProtocol as Protocol,
+        };
+        let marker = active_campaign_marker_test_local(&active_campaign_marker_test_bytes(
+            "bootstrap-exchange-missing-checkpoint",
+        ));
+        let mut entropy = bootstrap_exchange_entropy(vec![Ok(vec![1; 32]), Ok(vec![2; 32])]);
+        let mut clock = bootstrap_exchange_clock(vec![Ok(1)]);
+        let challenge =
+            bootstrap_exchange_emit(&marker, &mut entropy, &mut clock).expect("emit v2 challenge");
+        let mut value: Value =
+            serde_json::from_slice(challenge.payload_bytes()).expect("challenge");
+        value
+            .as_object_mut()
+            .expect("challenge object")
+            .remove("sessionCheckpoint");
+
+        assert_eq!(
+            sidecar_bootstrap_exchange::verify_challenge_frame_for_protocol(
+                &canonical(&value),
+                Protocol::V2,
+            )
+            .expect_err("missing session checkpoint must remain a schema rejection")
+            .code,
+            Code::InvalidChallengeFrame,
         );
     }
 
