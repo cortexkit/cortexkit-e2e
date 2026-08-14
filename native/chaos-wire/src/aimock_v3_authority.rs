@@ -66,6 +66,21 @@ const ADMISSION_AUTHORITY_SOURCE_ID: &str = "chaos-admission-authority";
 const MAX_ADMISSION_AUTHORITY_SIGNED_FRAME_BYTES: usize = 256 * 1024;
 const MAX_HOST_PROMOTION_AUTHORITY_BYTES: usize = 256 * 1024;
 const MAX_LONG_LIVED_ENROLLMENT_RECIPE_BYTES: usize = 64 * 1024;
+const LOCAL_SIDECAR_SIGNING_KEY_DIRECTORY_PATH: &str =
+    "/var/lib/cortexkit-chaos/sidecar-anchor-signing-key";
+const SIDECAR_SIGNING_KEY_BUNDLE_ENTRY: &str = "public-bundle.v1.json";
+const SIDECAR_SIGNING_KEY_SECRET_ENTRY: &str = "secret.seed";
+const SIDECAR_SIGNING_KEY_BUNDLE_SCHEMA: &str = "chaos.sidecar-anchor-signing-key-bundle/v1";
+const SIDECAR_SIGNING_KEY_BUNDLE_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-aimock-sidecar-anchor-signing-key-bundle-provisioner/v1";
+const SIDECAR_SIGNING_KEY_SUPERSESSION_PROVENANCE_DOMAIN: &str =
+    "cortexkit-chaos-aimock-sidecar-anchor-signing-key-supersession-provenance/v1";
+const SIDECAR_SIGNING_KEY_REVOCATION_PROVENANCE_DOMAIN: &str =
+    "cortexkit-chaos-aimock-sidecar-anchor-signing-key-revocation-provenance/v1";
+const MAX_SIDECAR_SIGNING_KEY_BUNDLE_BYTES: usize = 64 * 1024;
+const SIDECAR_SIGNING_KEY_SECRET_BYTES: usize = 32;
+const SIDECAR_UID: u32 = 65_532;
+const SIDECAR_GID: u32 = 65_532;
 const MAX_HOST_PROMOTION_LEDGER_RECEIPT_BYTES: usize = 4 * 1024;
 const MAX_HOST_PROMOTION_LEDGER_HEAD_BYTES: usize = 1024;
 const HOST_PROMOTION_LEDGER_FILE_IDENTITY_DIGEST_DOMAIN: &str =
@@ -2393,6 +2408,783 @@ fn verify_long_lived_enrollment_recipes(
         runner_key,
         host_witness_key,
     })
+}
+
+#[derive(Clone)]
+struct SidecarSigningKeyEnrollmentPublicKeys {
+    provisioner_key: TrustedBootstrapKey,
+    runner_key: TrustedBootstrapKey,
+    host_witness_key: TrustedBootstrapKey,
+}
+
+impl VerifiedLongLivedEnrollmentRecipes {
+    fn sidecar_signing_key_enrollment_public_keys(&self) -> SidecarSigningKeyEnrollmentPublicKeys {
+        SidecarSigningKeyEnrollmentPublicKeys {
+            provisioner_key: self.root.local_anchor.provisioner_key.clone(),
+            runner_key: self.runner_key.clone(),
+            host_witness_key: self.host_witness_key.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum SidecarSigningKeyRejectionCode {
+    AlternatePath,
+    DirectoryOpenFailed,
+    DirectoryDescriptorInvalid,
+    DirectoryOwnerMismatch,
+    DirectoryModeMismatch,
+    BundleOpenFailed,
+    BundleDescriptorInvalid,
+    BundleOwnerMismatch,
+    BundleModeMismatch,
+    BundleStorageChanged,
+    SecretOpenFailed,
+    SecretDescriptorInvalid,
+    SecretOwnerMismatch,
+    SecretModeMismatch,
+    SecretStorageChanged,
+    CorruptPublicBundle,
+    WrongSignerClass,
+    IssuerKeyNotEnrolled,
+    ProvisionerSignatureInvalid,
+    CampaignMismatch,
+    CurrentKeyInvalid,
+    HistoryInvalid,
+    CorruptSecretBytes,
+    SecretPublicKeyMismatch,
+}
+
+#[derive(Debug)]
+struct SidecarSigningKeyRejection {
+    code: SidecarSigningKeyRejectionCode,
+    detail: String,
+}
+
+fn sidecar_signing_key_rejection(
+    code: SidecarSigningKeyRejectionCode,
+    detail: impl Into<String>,
+) -> SidecarSigningKeyRejection {
+    SidecarSigningKeyRejection {
+        code,
+        detail: detail.into(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SidecarSigningKeyDisposition {
+    Current,
+    SupersededWithProvenance,
+    Revoked,
+}
+
+struct VerifiedSidecarSigningKey {
+    seed: Zeroizing<[u8; SIDECAR_SIGNING_KEY_SECRET_BYTES]>,
+    campaign_id: String,
+    current_key: TrustedBootstrapKey,
+    superseded_keys: BTreeMap<String, TrustedBootstrapKey>,
+    revoked_keys: BTreeMap<String, TrustedBootstrapKey>,
+}
+
+impl VerifiedSidecarSigningKey {
+    fn trusted_public(&self) -> &TrustedBootstrapKey {
+        &self.current_key
+    }
+
+    fn session_anchor_authority(&self) -> SidecarSessionAnchorAuthority {
+        SidecarSessionAnchorAuthority {
+            current_key: self.current_key.clone(),
+            superseded_keys: self.superseded_keys.clone(),
+            revoked_keys: self.revoked_keys.clone(),
+        }
+    }
+
+    fn sign_session_anchor(
+        &self,
+        unsigned_anchor: &Value,
+    ) -> Result<[u8; 64], SidecarSessionAnchorRejection> {
+        let preimage = session_anchor_signature_preimage(unsigned_anchor)?;
+        Ok(SigningKey::from_bytes(&self.seed)
+            .sign(&preimage)
+            .to_bytes())
+    }
+}
+
+fn sidecar_signing_key_signature_preimage(
+    domain: &str,
+    value: &Value,
+) -> Result<Vec<u8>, SidecarSigningKeyRejection> {
+    let payload = canonical(value);
+    let length = u32::try_from(payload.len()).map_err(|_| {
+        sidecar_signing_key_rejection(
+            SidecarSigningKeyRejectionCode::CorruptPublicBundle,
+            "sidecar signing-key signature payload exceeds u32",
+        )
+    })?;
+    let mut preimage = domain.as_bytes().to_vec();
+    preimage.push(0);
+    preimage.extend_from_slice(&length.to_be_bytes());
+    preimage.extend_from_slice(&payload);
+    Ok(preimage)
+}
+
+fn sidecar_signing_key_exact_fields(value: &Value, fields: &[&str]) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    object.keys().map(String::as_str).collect::<BTreeSet<_>>()
+        == fields.iter().copied().collect::<BTreeSet<_>>()
+}
+
+fn parse_sidecar_signing_public_key(
+    value: &Value,
+    code: SidecarSigningKeyRejectionCode,
+) -> Result<TrustedBootstrapKey, SidecarSigningKeyRejection> {
+    const FIELDS: [&str; 5] = ["role", "keyId", "spkiDerBase64", "spkiSha256", "algorithm"];
+    if !sidecar_signing_key_exact_fields(value, &FIELDS)
+        || value.get("role").and_then(Value::as_str) != Some("SidecarAnchorSigningKey")
+        || value.get("algorithm").and_then(Value::as_str) != Some("Ed25519")
+    {
+        return Err(sidecar_signing_key_rejection(
+            code,
+            "sidecar signing public key has the wrong closed shape, role, or algorithm",
+        ));
+    }
+    let encoded_spki = value
+        .get("spkiDerBase64")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let spki_der = BASE64.decode(encoded_spki).map_err(|_| {
+        sidecar_signing_key_rejection(code, "sidecar signing-key SPKI is not base64")
+    })?;
+    let spki_sha256 = value
+        .get("spkiSha256")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let key_id = value
+        .get("keyId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if BASE64.encode(&spki_der) != encoded_spki
+        || digest(&spki_der) != spki_sha256
+        || key_id != format!("sidecar-anchor:{spki_sha256}")
+    {
+        return Err(sidecar_signing_key_rejection(
+            code,
+            "sidecar signing public key identity does not match its exact SPKI",
+        ));
+    }
+    trusted_bootstrap_key_from_parts(
+        "SidecarAnchorSigningKey",
+        key_id,
+        spki_sha256,
+        "Ed25519",
+        spki_der,
+    )
+    .map_err(|rejection| {
+        sidecar_signing_key_rejection(
+            code,
+            format!("sidecar signing public key was rejected by the {rejection:?} arm"),
+        )
+    })
+}
+
+fn signing_metadata_matches_key(signature: &Value, key: &TrustedBootstrapKey) -> bool {
+    signature.get("role").and_then(Value::as_str) == Some(key.role.as_str())
+        && signature.get("keyId").and_then(Value::as_str) == Some(key.key_id.as_str())
+        && signature.get("spkiDerBase64").and_then(Value::as_str)
+            == Some(BASE64.encode(&key.spki_der).as_str())
+        && signature.get("spkiSha256").and_then(Value::as_str) == Some(key.spki_sha256.as_str())
+        && signature.get("algorithm").and_then(Value::as_str) == Some(key.algorithm.as_str())
+}
+
+fn verify_sidecar_signing_key_issuer(
+    bundle: &Value,
+    enrollment: &SidecarSigningKeyEnrollmentPublicKeys,
+) -> Result<(), SidecarSigningKeyRejection> {
+    let signature = bundle.get("provisionerSignature").unwrap_or(&Value::Null);
+    if signature.get("role").and_then(Value::as_str) != Some("HostPromotionProvisioner") {
+        let enrolled_non_issuer = signing_metadata_matches_key(signature, &enrollment.runner_key)
+            || signing_metadata_matches_key(signature, &enrollment.host_witness_key);
+        return Err(sidecar_signing_key_rejection(
+            SidecarSigningKeyRejectionCode::WrongSignerClass,
+            if enrolled_non_issuer {
+                "an enrolled non-issuer key cannot issue sidecar anchor signing power"
+            } else {
+                "sidecar signing-key issuer role is not HostPromotionProvisioner"
+            },
+        ));
+    }
+    assert_provisioner_signature_metadata(signature, &enrollment.provisioner_key).map_err(
+        |error| {
+            sidecar_signing_key_rejection(
+                SidecarSigningKeyRejectionCode::IssuerKeyNotEnrolled,
+                format!(
+                    "sidecar signing-key issuer does not equal the enrolled provisioner: {}",
+                    error.detail
+                ),
+            )
+        },
+    )?;
+    let encoded_signature = signature
+        .get("signatureBase64")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let signature_bytes = BASE64.decode(encoded_signature).map_err(|_| {
+        sidecar_signing_key_rejection(
+            SidecarSigningKeyRejectionCode::ProvisionerSignatureInvalid,
+            "sidecar signing-key provisioner signature is not base64",
+        )
+    })?;
+    if BASE64.encode(&signature_bytes) != encoded_signature {
+        return Err(sidecar_signing_key_rejection(
+            SidecarSigningKeyRejectionCode::ProvisionerSignatureInvalid,
+            "sidecar signing-key provisioner signature is not canonical base64",
+        ));
+    }
+    let mut unsigned = bundle
+        .as_object()
+        .expect("closed sidecar signing-key bundle is an object")
+        .clone();
+    unsigned.remove("provisionerSignature");
+    let preimage = sidecar_signing_key_signature_preimage(
+        SIDECAR_SIGNING_KEY_BUNDLE_SIGNATURE_DOMAIN,
+        &Value::Object(unsigned),
+    )?;
+    verify_trusted_bootstrap_signature(&enrollment.provisioner_key, &preimage, &signature_bytes)
+        .map_err(|rejection| {
+            sidecar_signing_key_rejection(
+                SidecarSigningKeyRejectionCode::ProvisionerSignatureInvalid,
+                format!("sidecar signing-key provisioner signature failed: {rejection:?}"),
+            )
+        })
+}
+
+struct VerifiedSidecarSigningKeyHistory {
+    superseded_keys: BTreeMap<String, TrustedBootstrapKey>,
+    revoked_keys: BTreeMap<String, TrustedBootstrapKey>,
+}
+
+fn verified_sidecar_signing_key_history(
+    bundle: &Value,
+    current_key: &TrustedBootstrapKey,
+) -> Result<VerifiedSidecarSigningKeyHistory, SidecarSigningKeyRejection> {
+    let superseded = bundle
+        .get("supersededKeys")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            sidecar_signing_key_rejection(
+                SidecarSigningKeyRejectionCode::HistoryInvalid,
+                "sidecar signing-key supersession history is not an array",
+            )
+        })?;
+    let revoked = bundle
+        .get("revokedKeys")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            sidecar_signing_key_rejection(
+                SidecarSigningKeyRejectionCode::HistoryInvalid,
+                "sidecar signing-key revocation history is not an array",
+            )
+        })?;
+    let mut superseded_keys = BTreeMap::new();
+    let mut successors = BTreeMap::new();
+    for record in superseded {
+        const FIELDS: [&str; 3] = ["key", "supersededByKeyId", "supersessionProvenanceSha256"];
+        if !sidecar_signing_key_exact_fields(record, &FIELDS) {
+            return Err(sidecar_signing_key_rejection(
+                SidecarSigningKeyRejectionCode::HistoryInvalid,
+                "sidecar signing-key supersession record is not closed",
+            ));
+        }
+        let key = parse_sidecar_signing_public_key(
+            record.get("key").unwrap_or(&Value::Null),
+            SidecarSigningKeyRejectionCode::HistoryInvalid,
+        )?;
+        let successor = record
+            .get("supersededByKeyId")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                sidecar_signing_key_rejection(
+                    SidecarSigningKeyRejectionCode::HistoryInvalid,
+                    "sidecar signing-key supersession has no successor identity",
+                )
+            })?;
+        let mut preimage = record
+            .as_object()
+            .expect("closed supersession record is an object")
+            .clone();
+        preimage.remove("supersessionProvenanceSha256");
+        let expected = domain_digest(
+            SIDECAR_SIGNING_KEY_SUPERSESSION_PROVENANCE_DOMAIN,
+            &Value::Object(preimage),
+        )
+        .map_err(|error| {
+            sidecar_signing_key_rejection(SidecarSigningKeyRejectionCode::HistoryInvalid, error.0)
+        })?;
+        if record
+            .get("supersessionProvenanceSha256")
+            .and_then(Value::as_str)
+            != Some(expected.as_str())
+            || key.key_id == successor
+            || superseded_keys
+                .insert(key.key_id.clone(), key.clone())
+                .is_some()
+        {
+            return Err(sidecar_signing_key_rejection(
+                SidecarSigningKeyRejectionCode::HistoryInvalid,
+                "sidecar signing-key supersession provenance is invalid or duplicated",
+            ));
+        }
+        successors.insert(key.key_id, successor.to_owned());
+    }
+    let mut revoked_keys = BTreeMap::new();
+    for record in revoked {
+        const FIELDS: [&str; 2] = ["key", "revocationProvenanceSha256"];
+        if !sidecar_signing_key_exact_fields(record, &FIELDS) {
+            return Err(sidecar_signing_key_rejection(
+                SidecarSigningKeyRejectionCode::HistoryInvalid,
+                "sidecar signing-key revocation record is not closed",
+            ));
+        }
+        let key = parse_sidecar_signing_public_key(
+            record.get("key").unwrap_or(&Value::Null),
+            SidecarSigningKeyRejectionCode::HistoryInvalid,
+        )?;
+        let mut preimage = record
+            .as_object()
+            .expect("closed revocation record is an object")
+            .clone();
+        preimage.remove("revocationProvenanceSha256");
+        let expected = domain_digest(
+            SIDECAR_SIGNING_KEY_REVOCATION_PROVENANCE_DOMAIN,
+            &Value::Object(preimage),
+        )
+        .map_err(|error| {
+            sidecar_signing_key_rejection(SidecarSigningKeyRejectionCode::HistoryInvalid, error.0)
+        })?;
+        if record
+            .get("revocationProvenanceSha256")
+            .and_then(Value::as_str)
+            != Some(expected.as_str())
+            || revoked_keys.insert(key.key_id.clone(), key).is_some()
+        {
+            return Err(sidecar_signing_key_rejection(
+                SidecarSigningKeyRejectionCode::HistoryInvalid,
+                "sidecar signing-key revocation provenance is invalid or duplicated",
+            ));
+        }
+    }
+    if superseded_keys.contains_key(&current_key.key_id)
+        || revoked_keys.contains_key(&current_key.key_id)
+        || superseded_keys
+            .keys()
+            .any(|key_id| revoked_keys.contains_key(key_id))
+    {
+        return Err(sidecar_signing_key_rejection(
+            SidecarSigningKeyRejectionCode::HistoryInvalid,
+            "sidecar signing key appears in more than one trust state",
+        ));
+    }
+    for key_id in superseded_keys.keys() {
+        let mut visited = BTreeSet::new();
+        let mut cursor = key_id.as_str();
+        loop {
+            if !visited.insert(cursor.to_owned()) {
+                return Err(sidecar_signing_key_rejection(
+                    SidecarSigningKeyRejectionCode::HistoryInvalid,
+                    "sidecar signing-key supersession provenance contains a cycle",
+                ));
+            }
+            let successor = successors.get(cursor).ok_or_else(|| {
+                sidecar_signing_key_rejection(
+                    SidecarSigningKeyRejectionCode::HistoryInvalid,
+                    "sidecar signing-key supersession provenance is incomplete",
+                )
+            })?;
+            if successor == &current_key.key_id {
+                break;
+            }
+            if !superseded_keys.contains_key(successor) {
+                return Err(sidecar_signing_key_rejection(
+                    SidecarSigningKeyRejectionCode::HistoryInvalid,
+                    "sidecar signing-key supersession does not terminate at the current key",
+                ));
+            }
+            cursor = successor;
+        }
+    }
+    Ok(VerifiedSidecarSigningKeyHistory {
+        superseded_keys,
+        revoked_keys,
+    })
+}
+
+fn verify_sidecar_signing_key_delivery(
+    enrollment: &SidecarSigningKeyEnrollmentPublicKeys,
+    expected_campaign_id: &str,
+    public_bundle_bytes: &[u8],
+    secret_bytes: &[u8],
+) -> Result<VerifiedSidecarSigningKey, SidecarSigningKeyRejection> {
+    if public_bundle_bytes.is_empty()
+        || public_bundle_bytes.len() > MAX_SIDECAR_SIGNING_KEY_BUNDLE_BYTES
+    {
+        return Err(sidecar_signing_key_rejection(
+            SidecarSigningKeyRejectionCode::CorruptPublicBundle,
+            "sidecar signing-key public bundle exceeds its exact byte cap",
+        ));
+    }
+    let bundle: Value = match canonicalize_bootstrap_v2_for_parity(
+        public_bundle_bytes,
+        BootstrapV2SourceFormatForParity::CanonicalJson,
+    ) {
+        BootstrapV2CanonicalizationResultForParity::Canonicalized {
+            canonical_bytes, ..
+        } if canonical_bytes == public_bundle_bytes => serde_json::from_slice(public_bundle_bytes)
+            .map_err(|error| {
+                sidecar_signing_key_rejection(
+                    SidecarSigningKeyRejectionCode::CorruptPublicBundle,
+                    format!("sidecar signing-key public bundle is not JSON: {error}"),
+                )
+            })?,
+        BootstrapV2CanonicalizationResultForParity::Canonicalized { .. }
+        | BootstrapV2CanonicalizationResultForParity::Rejected { .. } => {
+            return Err(sidecar_signing_key_rejection(
+                SidecarSigningKeyRejectionCode::CorruptPublicBundle,
+                "sidecar signing-key public bundle is not exact CanonicalJsonV2",
+            ));
+        }
+    };
+    const FIELDS: [&str; 7] = [
+        "schemaVersion",
+        "tag",
+        "campaignId",
+        "currentKey",
+        "supersededKeys",
+        "revokedKeys",
+        "provisionerSignature",
+    ];
+    if !sidecar_signing_key_exact_fields(&bundle, &FIELDS)
+        || bundle.get("schemaVersion").and_then(Value::as_str)
+            != Some(SIDECAR_SIGNING_KEY_BUNDLE_SCHEMA)
+        || bundle.get("tag").and_then(Value::as_str) != Some("SidecarAnchorSigningKeyBundle")
+    {
+        return Err(sidecar_signing_key_rejection(
+            SidecarSigningKeyRejectionCode::CorruptPublicBundle,
+            "sidecar signing-key public bundle has the wrong closed schema or tag",
+        ));
+    }
+    verify_sidecar_signing_key_issuer(&bundle, enrollment)?;
+    let campaign_id = bundle
+        .get("campaignId")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            sidecar_signing_key_rejection(
+                SidecarSigningKeyRejectionCode::CorruptPublicBundle,
+                "sidecar signing-key public bundle has no campaign id",
+            )
+        })?;
+    if campaign_id != expected_campaign_id {
+        return Err(sidecar_signing_key_rejection(
+            SidecarSigningKeyRejectionCode::CampaignMismatch,
+            "sidecar signing key was issued for another campaign",
+        ));
+    }
+    let current_key = parse_sidecar_signing_public_key(
+        bundle.get("currentKey").unwrap_or(&Value::Null),
+        SidecarSigningKeyRejectionCode::CurrentKeyInvalid,
+    )?;
+    let history = verified_sidecar_signing_key_history(&bundle, &current_key)?;
+    if secret_bytes.len() != SIDECAR_SIGNING_KEY_SECRET_BYTES {
+        return Err(sidecar_signing_key_rejection(
+            SidecarSigningKeyRejectionCode::CorruptSecretBytes,
+            "sidecar signing-key secret is not exactly 32 bytes",
+        ));
+    }
+    let mut seed = Zeroizing::new([0_u8; SIDECAR_SIGNING_KEY_SECRET_BYTES]);
+    seed.copy_from_slice(secret_bytes);
+    let signing_key = SigningKey::from_bytes(&seed);
+    let mut spki_der = SPKI_PREFIX.to_vec();
+    spki_der.extend_from_slice(signing_key.verifying_key().as_bytes());
+    if current_key.spki_der != spki_der
+        || current_key.spki_sha256 != digest(&spki_der)
+        || current_key.key_id != format!("sidecar-anchor:{}", digest(&spki_der))
+    {
+        return Err(sidecar_signing_key_rejection(
+            SidecarSigningKeyRejectionCode::SecretPublicKeyMismatch,
+            "sidecar signing-key secret does not match the provisioner-attested public identity",
+        ));
+    }
+    Ok(VerifiedSidecarSigningKey {
+        seed,
+        campaign_id: campaign_id.to_owned(),
+        current_key,
+        superseded_keys: history.superseded_keys,
+        revoked_keys: history.revoked_keys,
+    })
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct SidecarSigningKeyFileMetadata {
+    device: u64,
+    inode: u64,
+    node_type: u32,
+    uid: u32,
+    gid: u32,
+    permissions: u32,
+    special_bits: u32,
+    nlink: u64,
+    size: u64,
+    modified_seconds: i64,
+    modified_nanoseconds: i64,
+    changed_seconds: i64,
+    changed_nanoseconds: i64,
+}
+
+impl SidecarSigningKeyFileMetadata {
+    fn from_file(
+        file: &File,
+        code: SidecarSigningKeyRejectionCode,
+        label: &str,
+    ) -> Result<Self, SidecarSigningKeyRejection> {
+        let metadata = file.metadata().map_err(|error| {
+            sidecar_signing_key_rejection(code, format!("cannot inspect {label}: {error}"))
+        })?;
+        let mode = metadata.mode();
+        Ok(Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            node_type: mode & FILE_TYPE_MASK,
+            uid: metadata.uid(),
+            gid: metadata.gid(),
+            permissions: mode & 0o777,
+            special_bits: mode & 0o7000,
+            nlink: metadata.nlink(),
+            size: metadata.size(),
+            modified_seconds: metadata.mtime(),
+            modified_nanoseconds: metadata.mtime_nsec(),
+            changed_seconds: metadata.ctime(),
+            changed_nanoseconds: metadata.ctime_nsec(),
+        })
+    }
+}
+
+fn assert_sidecar_signing_key_descriptor_flags(
+    file: &File,
+    code: SidecarSigningKeyRejectionCode,
+    label: &str,
+) -> Result<(), SidecarSigningKeyRejection> {
+    let status_flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    let descriptor_flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+    if status_flags < 0
+        || descriptor_flags < 0
+        || status_flags & libc::O_ACCMODE != libc::O_RDONLY
+        || descriptor_flags & libc::FD_CLOEXEC == 0
+    {
+        return Err(sidecar_signing_key_rejection(
+            code,
+            format!("{label} descriptor is not exact O_RDONLY and O_CLOEXEC"),
+        ));
+    }
+    Ok(())
+}
+
+fn open_sidecar_signing_key_directory(
+    path: &Path,
+    required_owner: (u32, u32),
+) -> Result<File, SidecarSigningKeyRejection> {
+    let encoded_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+        sidecar_signing_key_rejection(
+            SidecarSigningKeyRejectionCode::DirectoryOpenFailed,
+            "sidecar signing-key directory path contains NUL",
+        )
+    })?;
+    let descriptor = unsafe {
+        libc::open(
+            encoded_path.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if descriptor < 0 {
+        return Err(sidecar_signing_key_rejection(
+            SidecarSigningKeyRejectionCode::DirectoryOpenFailed,
+            format!(
+                "cannot open sidecar signing-key directory: {}",
+                std::io::Error::last_os_error()
+            ),
+        ));
+    }
+    let directory = unsafe { File::from_raw_fd(descriptor) };
+    assert_sidecar_signing_key_descriptor_flags(
+        &directory,
+        SidecarSigningKeyRejectionCode::DirectoryDescriptorInvalid,
+        "sidecar signing-key directory",
+    )?;
+    let metadata = SidecarSigningKeyFileMetadata::from_file(
+        &directory,
+        SidecarSigningKeyRejectionCode::DirectoryDescriptorInvalid,
+        "sidecar signing-key directory",
+    )?;
+    if (metadata.uid, metadata.gid) != required_owner {
+        return Err(sidecar_signing_key_rejection(
+            SidecarSigningKeyRejectionCode::DirectoryOwnerMismatch,
+            "sidecar signing-key directory is not owned by the sidecar",
+        ));
+    }
+    if metadata.node_type != DIRECTORY_FILE_TYPE
+        || metadata.permissions != 0o700
+        || metadata.special_bits != 0
+    {
+        return Err(sidecar_signing_key_rejection(
+            SidecarSigningKeyRejectionCode::DirectoryModeMismatch,
+            "sidecar signing-key directory must be exactly 0700 without special bits",
+        ));
+    }
+    Ok(directory)
+}
+
+fn open_sidecar_signing_key_file(
+    directory: &File,
+    entry: &str,
+    open_code: SidecarSigningKeyRejectionCode,
+) -> Result<File, SidecarSigningKeyRejection> {
+    let entry = CString::new(entry).expect("fixed sidecar signing-key entry has no NUL");
+    let descriptor = unsafe {
+        libc::openat(
+            directory.as_raw_fd(),
+            entry.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if descriptor < 0 {
+        return Err(sidecar_signing_key_rejection(
+            open_code,
+            format!(
+                "cannot open sidecar signing-key delivery file: {}",
+                std::io::Error::last_os_error()
+            ),
+        ));
+    }
+    Ok(unsafe { File::from_raw_fd(descriptor) })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_sidecar_signing_key_file(
+    directory: &File,
+    entry: &str,
+    required_owner: (u32, u32),
+    maximum: usize,
+    open_code: SidecarSigningKeyRejectionCode,
+    descriptor_code: SidecarSigningKeyRejectionCode,
+    owner_code: SidecarSigningKeyRejectionCode,
+    mode_code: SidecarSigningKeyRejectionCode,
+    changed_code: SidecarSigningKeyRejectionCode,
+    label: &str,
+) -> Result<Vec<u8>, SidecarSigningKeyRejection> {
+    let mut file = open_sidecar_signing_key_file(directory, entry, open_code)?;
+    assert_sidecar_signing_key_descriptor_flags(&file, descriptor_code, label)?;
+    let before = SidecarSigningKeyFileMetadata::from_file(&file, descriptor_code, label)?;
+    if (before.uid, before.gid) != required_owner {
+        return Err(sidecar_signing_key_rejection(
+            owner_code,
+            format!("{label} is not owned by the sidecar"),
+        ));
+    }
+    if before.node_type != REGULAR_FILE_TYPE
+        || before.permissions != 0o600
+        || before.special_bits != 0
+        || before.nlink != 1
+        || before.size > u64::try_from(maximum).unwrap_or(u64::MAX)
+    {
+        return Err(sidecar_signing_key_rejection(
+            mode_code,
+            format!("{label} must be one bounded regular 0600 file without special bits"),
+        ));
+    }
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(u64::try_from(maximum).unwrap_or(u64::MAX).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            sidecar_signing_key_rejection(open_code, format!("cannot read {label}: {error}"))
+        })?;
+    let after = SidecarSigningKeyFileMetadata::from_file(&file, changed_code, label)?;
+    if before != after
+        || bytes.len() > maximum
+        || u64::try_from(bytes.len()).ok() != Some(before.size)
+    {
+        return Err(sidecar_signing_key_rejection(
+            changed_code,
+            format!("{label} metadata changed across its bounded descriptor read"),
+        ));
+    }
+    Ok(bytes)
+}
+
+fn read_verified_sidecar_signing_key_from_directory(
+    directory_path: &Path,
+    required_owner: (u32, u32),
+    enrollment: &SidecarSigningKeyEnrollmentPublicKeys,
+    expected_campaign_id: &str,
+) -> Result<VerifiedSidecarSigningKey, SidecarSigningKeyRejection> {
+    let directory = open_sidecar_signing_key_directory(directory_path, required_owner)?;
+    let public_bundle = read_sidecar_signing_key_file(
+        &directory,
+        SIDECAR_SIGNING_KEY_BUNDLE_ENTRY,
+        required_owner,
+        MAX_SIDECAR_SIGNING_KEY_BUNDLE_BYTES,
+        SidecarSigningKeyRejectionCode::BundleOpenFailed,
+        SidecarSigningKeyRejectionCode::BundleDescriptorInvalid,
+        SidecarSigningKeyRejectionCode::BundleOwnerMismatch,
+        SidecarSigningKeyRejectionCode::BundleModeMismatch,
+        SidecarSigningKeyRejectionCode::BundleStorageChanged,
+        "sidecar signing-key public bundle",
+    )?;
+    let secret = Zeroizing::new(read_sidecar_signing_key_file(
+        &directory,
+        SIDECAR_SIGNING_KEY_SECRET_ENTRY,
+        required_owner,
+        SIDECAR_SIGNING_KEY_SECRET_BYTES,
+        SidecarSigningKeyRejectionCode::SecretOpenFailed,
+        SidecarSigningKeyRejectionCode::SecretDescriptorInvalid,
+        SidecarSigningKeyRejectionCode::SecretOwnerMismatch,
+        SidecarSigningKeyRejectionCode::SecretModeMismatch,
+        SidecarSigningKeyRejectionCode::SecretStorageChanged,
+        "sidecar signing-key secret",
+    )?);
+    verify_sidecar_signing_key_delivery(enrollment, expected_campaign_id, &public_bundle, &secret)
+}
+
+fn read_verified_sidecar_signing_key_at_fixed_path(
+    path: &Path,
+    enrollment: &SidecarSigningKeyEnrollmentPublicKeys,
+    expected_campaign_id: &str,
+) -> Result<VerifiedSidecarSigningKey, SidecarSigningKeyRejection> {
+    if path != Path::new(LOCAL_SIDECAR_SIGNING_KEY_DIRECTORY_PATH) {
+        return Err(sidecar_signing_key_rejection(
+            SidecarSigningKeyRejectionCode::AlternatePath,
+            "sidecar signing key may only be read from its fixed directory",
+        ));
+    }
+    read_verified_sidecar_signing_key_from_directory(
+        path,
+        (SIDECAR_UID, SIDECAR_GID),
+        enrollment,
+        expected_campaign_id,
+    )
+}
+
+fn read_verified_sidecar_signing_key_before_bootstrap(
+    enrollment: &SidecarSigningKeyEnrollmentPublicKeys,
+    expected_campaign_id: &str,
+) -> Result<VerifiedSidecarSigningKey, SidecarSigningKeyRejection> {
+    read_verified_sidecar_signing_key_at_fixed_path(
+        Path::new(LOCAL_SIDECAR_SIGNING_KEY_DIRECTORY_PATH),
+        enrollment,
+        expected_campaign_id,
+    )
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -6441,6 +7233,16 @@ mod verified_pre_marker_authority {
     }
 
     impl PreMarkerAuthorityBundleV2 {
+        pub(super) fn sidecar_signing_key_enrollment_public_keys(
+            &self,
+        ) -> SidecarSigningKeyEnrollmentPublicKeys {
+            self.host_promotion_authority
+                .verified_projection
+                .ledger_chains
+                .enrollment
+                .sidecar_signing_key_enrollment_public_keys()
+        }
+
         pub(super) fn verified_epoch_frame(
             &self,
         ) -> CanonicalBytesV2<
@@ -17889,7 +18691,7 @@ impl Drop for ReceiverLockGuard {
 const SIDECAR_SESSION_ANCHOR_ENTRY: &str = "runner-session-anchor.v1.json";
 const SIDECAR_SESSION_ANCHOR_SCHEMA: &str = "chaos.aimock-sidecar-session-checkpoint/v2";
 const SIDECAR_SESSION_ANCHOR_SIGNATURE_DOMAIN: &str =
-    "cortexkit-chaos-aimock-sidecar-session-checkpoint/v2";
+    "cortexkit-chaos-aimock-sidecar-anchor-signing-key-session-checkpoint/v2";
 const MAX_SIDECAR_SESSION_ANCHOR_BYTES: usize = 16 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -17897,6 +18699,9 @@ enum SidecarSessionAnchorRejectionCode {
     MissingRetainedAnchor,
     GenesisAlreadyEstablished,
     CampaignMismatch,
+    WrongSignerClass,
+    SigningKeyNotEnrolled,
+    RevokedSigningKey,
     CountersignatureInvalid,
     CorruptAnchorBytes,
     StorageInvalid,
@@ -17936,7 +18741,39 @@ struct SidecarSessionAnchorStore {
 
 #[derive(Clone)]
 struct SidecarSessionAnchorAuthority {
-    trusted_key: TrustedBootstrapKey,
+    current_key: TrustedBootstrapKey,
+    superseded_keys: BTreeMap<String, TrustedBootstrapKey>,
+    revoked_keys: BTreeMap<String, TrustedBootstrapKey>,
+}
+
+impl SidecarSessionAnchorAuthority {
+    fn resolve_signer(
+        &self,
+        key_id: &str,
+        spki_sha256: &str,
+    ) -> Result<(&TrustedBootstrapKey, SidecarSigningKeyDisposition), SidecarSessionAnchorRejection>
+    {
+        if self.current_key.key_id == key_id && self.current_key.spki_sha256 == spki_sha256 {
+            return Ok((&self.current_key, SidecarSigningKeyDisposition::Current));
+        }
+        if let Some(key) = self.superseded_keys.get(key_id)
+            && key.spki_sha256 == spki_sha256
+        {
+            return Ok((key, SidecarSigningKeyDisposition::SupersededWithProvenance));
+        }
+        if let Some(key) = self.revoked_keys.get(key_id)
+            && key.spki_sha256 == spki_sha256
+        {
+            return Err(sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::RevokedSigningKey,
+                "retained session anchor was signed by a revoked sidecar signing key",
+            ));
+        }
+        Err(sidecar_session_anchor_rejection(
+            SidecarSessionAnchorRejectionCode::SigningKeyNotEnrolled,
+            "retained session anchor signer is absent from the provisioner-attested key history",
+        ))
+    }
 }
 
 struct ExplicitSessionGenesisCeremony {
@@ -17973,6 +18810,7 @@ struct VerifiedRetainedSessionAnchor {
     runner_session_head: Value,
     signer_key_id: String,
     signer_spki_sha256: String,
+    signer_disposition: SidecarSigningKeyDisposition,
     exact_bytes: Vec<u8>,
     store_identity: SidecarSessionAnchorStoreIdentity,
 }
@@ -18293,12 +19131,17 @@ impl SidecarSessionAnchorStore {
         }
         if value.get("schemaVersion").and_then(Value::as_str) != Some(SIDECAR_SESSION_ANCHOR_SCHEMA)
             || value.get("tag").and_then(Value::as_str) != Some("SidecarSessionCheckpoint")
-            || value.get("signerRole").and_then(Value::as_str) != Some("Sidecar")
             || value.get("signatureAlgorithm").and_then(Value::as_str) != Some("Ed25519")
         {
             return Err(sidecar_session_anchor_rejection(
                 SidecarSessionAnchorRejectionCode::CorruptAnchorBytes,
-                "retained session anchor has the wrong schema or tag",
+                "retained session anchor has the wrong schema, tag, or signature algorithm",
+            ));
+        }
+        if value.get("signerRole").and_then(Value::as_str) != Some("Sidecar") {
+            return Err(sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::WrongSignerClass,
+                "retained session anchor signer is not the sidecar anchor-signing key class",
             ));
         }
         let runner_session_head = value.get("runnerSessionHead").cloned().ok_or_else(|| {
@@ -18316,15 +19159,14 @@ impl SidecarSessionAnchorStore {
             .get("signerSpkiSha256")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let trusted_receiver_key = &authority.trusted_key;
-        if trusted_receiver_key.role != "authority-sidecar"
-            || trusted_receiver_key.algorithm != "Ed25519"
-            || signer_key_id != trusted_receiver_key.key_id
-            || signer_spki_sha256 != trusted_receiver_key.spki_sha256
+        let (trusted_signing_key, signer_disposition) =
+            authority.resolve_signer(signer_key_id, signer_spki_sha256)?;
+        if trusted_signing_key.role != "SidecarAnchorSigningKey"
+            || trusted_signing_key.algorithm != "Ed25519"
         {
             return Err(sidecar_session_anchor_rejection(
-                SidecarSessionAnchorRejectionCode::CountersignatureInvalid,
-                "retained session anchor signer does not match the trusted receiver enrollment",
+                SidecarSessionAnchorRejectionCode::WrongSignerClass,
+                "provisioner-attested anchor signer has the wrong key class",
             ));
         }
         let encoded_signature = value
@@ -18354,7 +19196,7 @@ impl SidecarSessionAnchorStore {
             .clone();
         unsigned.remove("sidecarCountersignatureBase64");
         let preimage = session_anchor_signature_preimage(&Value::Object(unsigned))?;
-        verify_trusted_bootstrap_signature(trusted_receiver_key, &preimage, &signature).map_err(
+        verify_trusted_bootstrap_signature(trusted_signing_key, &preimage, &signature).map_err(
             |error| {
                 sidecar_session_anchor_rejection(
                     SidecarSessionAnchorRejectionCode::CountersignatureInvalid,
@@ -18367,6 +19209,7 @@ impl SidecarSessionAnchorStore {
             runner_session_head,
             signer_key_id: signer_key_id.to_owned(),
             signer_spki_sha256: signer_spki_sha256.to_owned(),
+            signer_disposition,
             exact_bytes: bytes,
             store_identity: self.identity,
         })
@@ -18501,9 +19344,9 @@ impl SidecarSessionAnchorStore {
         &self,
         start: SessionAnchorReplayStart,
         replay: &VerifiedRunnerLedgerReplay,
-        receiver_secret: &ReceiverSecret,
+        signing_key: &VerifiedSidecarSigningKey,
     ) -> Result<DurableSessionAnchorAcknowledgement, SidecarSessionAnchorRejection> {
-        self.retain_verified_session_inner(start, replay, receiver_secret, false)
+        self.retain_verified_session_inner(start, replay, signing_key, false)
     }
 
     #[cfg(test)]
@@ -18511,16 +19354,16 @@ impl SidecarSessionAnchorStore {
         &self,
         start: SessionAnchorReplayStart,
         replay: &VerifiedRunnerLedgerReplay,
-        receiver_secret: &ReceiverSecret,
+        signing_key: &VerifiedSidecarSigningKey,
     ) -> Result<DurableSessionAnchorAcknowledgement, SidecarSessionAnchorRejection> {
-        self.retain_verified_session_inner(start, replay, receiver_secret, true)
+        self.retain_verified_session_inner(start, replay, signing_key, true)
     }
 
     fn retain_verified_session_inner(
         &self,
         start: SessionAnchorReplayStart,
         replay: &VerifiedRunnerLedgerReplay,
-        receiver_secret: &ReceiverSecret,
+        signing_key: &VerifiedSidecarSigningKey,
         interrupt_before_rename: bool,
     ) -> Result<DurableSessionAnchorAcknowledgement, SidecarSessionAnchorRejection> {
         let (campaign_id, previous) = match start {
@@ -18540,18 +19383,31 @@ impl SidecarSessionAnchorStore {
                         "retained anchor witness belongs to another anchor store",
                     ));
                 }
-                let signer = receiver_secret.trusted_public();
-                if anchor.signer_key_id != signer.key_id
-                    || anchor.signer_spki_sha256 != signer.spki_sha256
-                {
+                let signer = signing_key.trusted_public();
+                let signer_is_current = anchor.signer_key_id == signer.key_id
+                    && anchor.signer_spki_sha256 == signer.spki_sha256
+                    && anchor.signer_disposition == SidecarSigningKeyDisposition::Current;
+                let signer_is_superseded = anchor.signer_disposition
+                    == SidecarSigningKeyDisposition::SupersededWithProvenance
+                    && signing_key
+                        .superseded_keys
+                        .get(&anchor.signer_key_id)
+                        .is_some_and(|key| key.spki_sha256 == anchor.signer_spki_sha256);
+                if !signer_is_current && !signer_is_superseded {
                     return Err(sidecar_session_anchor_rejection(
                         SidecarSessionAnchorRejectionCode::SigningAuthorityMismatch,
-                        "live sidecar signing key differs from the retained anchor authority",
+                        "retained anchor signer is neither current nor superseded with provisioner provenance",
                     ));
                 }
                 (anchor.campaign_id.clone(), Some(anchor))
             }
         };
+        if campaign_id != signing_key.campaign_id {
+            return Err(sidecar_session_anchor_rejection(
+                SidecarSessionAnchorRejectionCode::SigningAuthorityMismatch,
+                "sidecar signing key belongs to another campaign",
+            ));
+        }
         let (file_identity, sequence, end_offset, _) =
             session_anchor_head_parts(&replay.current_head)?;
         if sequence == 0 {
@@ -18576,7 +19432,7 @@ impl SidecarSessionAnchorStore {
                 ));
             }
         }
-        let signer = receiver_secret.trusted_public();
+        let signer = signing_key.trusted_public();
         let unsigned = json!({
             "schemaVersion": SIDECAR_SESSION_ANCHOR_SCHEMA,
             "tag": "SidecarSessionCheckpoint",
@@ -18587,7 +19443,7 @@ impl SidecarSessionAnchorStore {
             "signerSpkiSha256": signer.spki_sha256,
             "signatureAlgorithm": "Ed25519",
         });
-        let signature = receiver_secret.sign_session_anchor(&unsigned)?;
+        let signature = signing_key.sign_session_anchor(&unsigned)?;
         let mut signed = unsigned
             .as_object()
             .expect("session anchor unsigned payload is object")
@@ -18598,12 +19454,7 @@ impl SidecarSessionAnchorStore {
         );
         let bytes = canonical(&Value::Object(signed));
         self.persist_anchor_bytes(&bytes, interrupt_before_rename)?;
-        let retained = self.read_retained(
-            &campaign_id,
-            &SidecarSessionAnchorAuthority {
-                trusted_key: signer,
-            },
-        )?;
+        let retained = self.read_retained(&campaign_id, &signing_key.session_anchor_authority())?;
         if retained.exact_bytes != bytes || retained.runner_session_head != replay.current_head {
             return Err(sidecar_session_anchor_rejection(
                 SidecarSessionAnchorRejectionCode::PersistenceFailed,
@@ -19921,18 +20772,6 @@ impl ReplayedLifecycle {
             readiness: None,
             revoked: false,
         }
-    }
-
-    fn session_anchor_authority(
-        &self,
-    ) -> Result<SidecarSessionAnchorAuthority, SidecarSessionAnchorRejection> {
-        let trusted_key = self.receiver_key.clone().ok_or_else(|| {
-            sidecar_session_anchor_rejection(
-                SidecarSessionAnchorRejectionCode::SigningAuthorityMismatch,
-                "retained authority lifecycle has no verified receiver enrollment key",
-            )
-        })?;
-        Ok(SidecarSessionAnchorAuthority { trusted_key })
     }
 }
 
@@ -22329,27 +23168,11 @@ impl ReceiverSecret {
         .expect("generated receiver key is valid Ed25519")
     }
 
-    fn session_anchor_authority(&self) -> SidecarSessionAnchorAuthority {
-        SidecarSessionAnchorAuthority {
-            trusted_key: self.trusted_public(),
-        }
-    }
-
     fn spki_base64(&self) -> String {
         let signing_key = SigningKey::from_bytes(&self.seed);
         let mut spki = SPKI_PREFIX.to_vec();
         spki.extend_from_slice(signing_key.verifying_key().as_bytes());
         BASE64.encode(spki)
-    }
-
-    fn sign_session_anchor(
-        &self,
-        unsigned_anchor: &Value,
-    ) -> Result<[u8; 64], SidecarSessionAnchorRejection> {
-        let preimage = session_anchor_signature_preimage(unsigned_anchor)?;
-        Ok(SigningKey::from_bytes(&self.seed)
-            .sign(&preimage)
-            .to_bytes())
     }
 
     fn sign_envelope(
@@ -23760,6 +24583,7 @@ mod tests {
     use std::num::NonZeroU32;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, OnceLock};
     #[cfg(target_os = "linux")]
@@ -23883,6 +24707,167 @@ mod tests {
         (TempStore(root.clone()), root, owner)
     }
 
+    fn sidecar_signing_key_test_public_value(seed: u8) -> Value {
+        let signing_key = test_signing_key(seed);
+        let spki = provisioning_anchor_test_spki(&signing_key);
+        let spki_sha256 = digest(&spki);
+        json!({
+            "role": "SidecarAnchorSigningKey",
+            "keyId": format!("sidecar-anchor:{spki_sha256}"),
+            "spkiDerBase64": BASE64.encode(spki),
+            "spkiSha256": spki_sha256,
+            "algorithm": "Ed25519",
+        })
+    }
+
+    fn sidecar_signing_key_test_enrollment_public_keys() -> SidecarSigningKeyEnrollmentPublicKeys {
+        EnrollmentRecipeTestFixture::ed25519()
+            .verify()
+            .expect("test enrollment recipes verify")
+            .sidecar_signing_key_enrollment_public_keys()
+    }
+
+    fn sidecar_signing_key_test_delivery(
+        campaign_id: &str,
+        current_seed: u8,
+        superseded_seeds: &[u8],
+        revoked_seeds: &[u8],
+    ) -> (SidecarSigningKeyEnrollmentPublicKeys, Vec<u8>, Vec<u8>) {
+        let enrollment = sidecar_signing_key_test_enrollment_public_keys();
+        let current_key = sidecar_signing_key_test_public_value(current_seed);
+        let mut superseded_keys = Vec::new();
+        for (index, seed) in superseded_seeds.iter().enumerate() {
+            let key = sidecar_signing_key_test_public_value(*seed);
+            let successor = superseded_seeds
+                .get(index + 1)
+                .map(|seed| sidecar_signing_key_test_public_value(*seed)["keyId"].clone())
+                .unwrap_or_else(|| current_key["keyId"].clone());
+            let mut record = json!({
+                "key": key,
+                "supersededByKeyId": successor,
+            });
+            let provenance =
+                domain_digest(SIDECAR_SIGNING_KEY_SUPERSESSION_PROVENANCE_DOMAIN, &record)
+                    .expect("test supersession provenance digest");
+            record["supersessionProvenanceSha256"] = Value::String(provenance);
+            superseded_keys.push(record);
+        }
+        let revoked_keys = revoked_seeds
+            .iter()
+            .map(|seed| {
+                let mut record = json!({
+                    "key": sidecar_signing_key_test_public_value(*seed),
+                });
+                let provenance =
+                    domain_digest(SIDECAR_SIGNING_KEY_REVOCATION_PROVENANCE_DOMAIN, &record)
+                        .expect("test revocation provenance digest");
+                record["revocationProvenanceSha256"] = Value::String(provenance);
+                record
+            })
+            .collect::<Vec<_>>();
+        let mut bundle = json!({
+            "schemaVersion": SIDECAR_SIGNING_KEY_BUNDLE_SCHEMA,
+            "tag": "SidecarAnchorSigningKeyBundle",
+            "campaignId": campaign_id,
+            "currentKey": current_key,
+            "supersededKeys": superseded_keys,
+            "revokedKeys": revoked_keys,
+        });
+        let preimage = sidecar_signing_key_signature_preimage(
+            SIDECAR_SIGNING_KEY_BUNDLE_SIGNATURE_DOMAIN,
+            &bundle,
+        )
+        .expect("test bundle signature preimage");
+        let provisioner = test_signing_key(71);
+        bundle["provisionerSignature"] = json!({
+            "role": enrollment.provisioner_key.role,
+            "keyId": enrollment.provisioner_key.key_id,
+            "spkiDerBase64": BASE64.encode(&enrollment.provisioner_key.spki_der),
+            "spkiSha256": enrollment.provisioner_key.spki_sha256,
+            "algorithm": enrollment.provisioner_key.algorithm,
+            "signatureBase64": BASE64.encode(provisioner.sign(&preimage).to_bytes()),
+        });
+        (
+            enrollment,
+            canonical(&bundle),
+            vec![current_seed; SIDECAR_SIGNING_KEY_SECRET_BYTES],
+        )
+    }
+
+    fn sidecar_signing_key_test_resign_bundle(
+        bundle: &mut Value,
+        signer: &SigningKey,
+        signer_metadata: &TrustedBootstrapKey,
+    ) {
+        bundle
+            .as_object_mut()
+            .expect("test bundle is an object")
+            .remove("provisionerSignature");
+        let preimage = sidecar_signing_key_signature_preimage(
+            SIDECAR_SIGNING_KEY_BUNDLE_SIGNATURE_DOMAIN,
+            bundle,
+        )
+        .expect("test bundle signature preimage");
+        bundle["provisionerSignature"] = json!({
+            "role": signer_metadata.role,
+            "keyId": signer_metadata.key_id,
+            "spkiDerBase64": BASE64.encode(&signer_metadata.spki_der),
+            "spkiSha256": signer_metadata.spki_sha256,
+            "algorithm": signer_metadata.algorithm,
+            "signatureBase64": BASE64.encode(signer.sign(&preimage).to_bytes()),
+        });
+    }
+
+    fn sidecar_signing_key_test_key(role: &str, seed: u8) -> TrustedBootstrapKey {
+        let signing_key = test_signing_key(seed);
+        let spki = provisioning_anchor_test_spki(&signing_key);
+        trusted_bootstrap_key_from_parts(
+            role,
+            &format!("{role}-test-{seed}"),
+            &digest(&spki),
+            "Ed25519",
+            spki,
+        )
+        .expect("test Ed25519 key is valid")
+    }
+
+    fn write_sidecar_signing_key_test_delivery(
+        directory: &Path,
+        public_bundle: &[u8],
+        secret: &[u8],
+    ) {
+        if !directory.exists() {
+            std::fs::create_dir(directory).expect("create sidecar signing-key directory");
+        }
+        std::fs::set_permissions(directory, Permissions::from_mode(0o700))
+            .expect("sidecar signing-key directory mode");
+        for (entry, bytes) in [
+            (SIDECAR_SIGNING_KEY_BUNDLE_ENTRY, public_bundle),
+            (SIDECAR_SIGNING_KEY_SECRET_ENTRY, secret),
+        ] {
+            let path = directory.join(entry);
+            std::fs::write(&path, bytes).expect("write test sidecar signing-key delivery");
+            std::fs::set_permissions(&path, Permissions::from_mode(0o600))
+                .expect("sidecar signing-key file mode");
+        }
+    }
+
+    fn verified_sidecar_signing_key_for_test(
+        campaign_id: &str,
+        current_seed: u8,
+        superseded_seeds: &[u8],
+        revoked_seeds: &[u8],
+    ) -> VerifiedSidecarSigningKey {
+        let (enrollment, bundle, secret) = sidecar_signing_key_test_delivery(
+            campaign_id,
+            current_seed,
+            superseded_seeds,
+            revoked_seeds,
+        );
+        verify_sidecar_signing_key_delivery(&enrollment, campaign_id, &bundle, &secret)
+            .expect("test sidecar signing-key delivery verifies")
+    }
+
     fn session_anchor_fixture(
         label: &str,
     ) -> (
@@ -23890,15 +24875,15 @@ mod tests {
         PathBuf,
         ReceiverLockGuard,
         SidecarSessionAnchorStore,
-        ReceiverSecret,
+        VerifiedSidecarSigningKey,
     ) {
         let (temporary, root, owner) = prepared_store(label);
         let directory = VerifiedStoreDirectory::open(&root).expect("open anchor Store root");
         let guard = ReceiverLockGuard::acquire(&directory, owner).expect("acquire receiver lock");
         let store = SidecarSessionAnchorStore::under_receiver_lock(&guard)
             .expect("construct anchor store only under receiver lock");
-        let secret = ReceiverSecret::generate().expect("generate receiver secret");
-        (temporary, root, guard, store, secret)
+        let signing_key = verified_sidecar_signing_key_for_test("campaign-anchor", 81, &[], &[]);
+        (temporary, root, guard, store, signing_key)
     }
 
     fn session_anchor_replay(sequence: u64, end_offset: u64) -> VerifiedRunnerLedgerReplay {
@@ -23931,16 +24916,257 @@ mod tests {
 
     fn retain_first_session_anchor(
         store: &SidecarSessionAnchorStore,
-        secret: &ReceiverSecret,
+        signing_key: &VerifiedSidecarSigningKey,
         campaign_id: &str,
     ) -> DurableSessionAnchorAcknowledgement {
         store
             .retain_verified_session(
                 explicit_session_anchor_genesis(store, campaign_id),
                 &session_anchor_replay(1, 128),
-                secret,
+                signing_key,
             )
             .expect("verified first session is retained durably")
+    }
+
+    fn session_anchor_process_command(role: &str, root: &Path, key_directory: &Path) -> Command {
+        let mut command = Command::new(std::env::current_exe().expect("unit test executable"));
+        command
+            .arg("--exact")
+            .arg("aimock_v3_authority::tests::sidecar_session_anchor_process_helper")
+            .arg("--nocapture")
+            .env("CKE2E_SESSION_ANCHOR_PROCESS", role)
+            .env("CKE2E_SESSION_ANCHOR_STORE", root)
+            .env("CKE2E_SESSION_ANCHOR_KEY_DIRECTORY", key_directory)
+            .stdin(Stdio::null());
+        command
+    }
+
+    #[test]
+    fn sidecar_session_anchor_process_helper() {
+        let Ok(role) = std::env::var("CKE2E_SESSION_ANCHOR_PROCESS") else {
+            return;
+        };
+        let root = PathBuf::from(
+            std::env::var_os("CKE2E_SESSION_ANCHOR_STORE")
+                .expect("session-anchor process store path"),
+        );
+        let key_directory = PathBuf::from(
+            std::env::var_os("CKE2E_SESSION_ANCHOR_KEY_DIRECTORY")
+                .expect("session-anchor process key directory path"),
+        );
+        let owner = RequiredStoreOwner {
+            uid: unsafe { libc::geteuid() },
+            gid: unsafe { libc::getegid() },
+        };
+        let enrollment = sidecar_signing_key_test_enrollment_public_keys();
+        let signing_key = read_verified_sidecar_signing_key_from_directory(
+            &key_directory,
+            (owner.uid, owner.gid),
+            &enrollment,
+            "campaign-cross-process",
+        )
+        .expect("process reads its provisioned signing key independently");
+        let directory =
+            VerifiedStoreDirectory::open(&root).expect("open process anchor Store root");
+        let guard = ReceiverLockGuard::acquire(&directory, owner)
+            .expect("process acquires receiver lock independently");
+        let store = SidecarSessionAnchorStore::under_receiver_lock(&guard)
+            .expect("process opens anchor storage under its own lock");
+        match role.as_str() {
+            "write" => {
+                let _ = retain_first_session_anchor(&store, &signing_key, "campaign-cross-process");
+            }
+            "read" => {
+                let retained = store
+                    .load_retained(
+                        &session_anchor_marker("campaign-cross-process"),
+                        &signing_key.session_anchor_authority(),
+                    )
+                    .expect("process B loads the anchor written before process A exited");
+                let SessionAnchorReplayStart::Retained(retained) = retained else {
+                    panic!("process B cannot infer genesis from retained state");
+                };
+                assert_eq!(
+                    retained.signer_disposition,
+                    SidecarSigningKeyDisposition::SupersededWithProvenance
+                );
+            }
+            _ => panic!("unknown session-anchor process role {role}"),
+        }
+    }
+
+    #[test]
+    fn sidecar_session_anchor_retained_branch_survives_a_real_process_restart() {
+        let (_temporary, root, _owner) = prepared_store("anchor-cross-process");
+        let key_directory = root.join("sidecar-signing-key");
+        let (_, old_bundle, old_secret) =
+            sidecar_signing_key_test_delivery("campaign-cross-process", 91, &[], &[]);
+        write_sidecar_signing_key_test_delivery(&key_directory, &old_bundle, &old_secret);
+        let writer = session_anchor_process_command("write", &root, &key_directory)
+            .status()
+            .expect("launch process A");
+        assert!(writer.success(), "process A writes the durable anchor");
+
+        let (_, rotated_bundle, rotated_secret) =
+            sidecar_signing_key_test_delivery("campaign-cross-process", 92, &[91], &[]);
+        write_sidecar_signing_key_test_delivery(&key_directory, &rotated_bundle, &rotated_secret);
+        let reader = session_anchor_process_command("read", &root, &key_directory)
+            .status()
+            .expect("launch process B after process A exits");
+        assert!(reader.success(), "process B loads the retained anchor");
+    }
+
+    #[test]
+    fn sidecar_signing_key_refuses_an_enrolled_key_from_the_wrong_signer_class() {
+        let (enrollment, bundle, secret) =
+            sidecar_signing_key_test_delivery("campaign-anchor", 81, &[], &[]);
+        let mut bundle: Value = serde_json::from_slice(&bundle).expect("decode test bundle");
+        sidecar_signing_key_test_resign_bundle(
+            &mut bundle,
+            &test_signing_key(72),
+            &enrollment.runner_key,
+        );
+        let error = verify_sidecar_signing_key_delivery(
+            &enrollment,
+            "campaign-anchor",
+            &canonical(&bundle),
+            &secret,
+        )
+        .err()
+        .expect("Runner cannot issue sidecar signing power");
+        assert_eq!(error.code, SidecarSigningKeyRejectionCode::WrongSignerClass);
+    }
+
+    #[test]
+    fn sidecar_signing_key_refuses_a_provisioner_key_that_is_not_enrolled() {
+        let (enrollment, bundle, secret) =
+            sidecar_signing_key_test_delivery("campaign-anchor", 81, &[], &[]);
+        let mut bundle: Value = serde_json::from_slice(&bundle).expect("decode test bundle");
+        let unenrolled = sidecar_signing_key_test_key("HostPromotionProvisioner", 99);
+        sidecar_signing_key_test_resign_bundle(&mut bundle, &test_signing_key(99), &unenrolled);
+        let error = verify_sidecar_signing_key_delivery(
+            &enrollment,
+            "campaign-anchor",
+            &canonical(&bundle),
+            &secret,
+        )
+        .err()
+        .expect("an unrooted provisioner cannot issue sidecar signing power");
+        assert_eq!(
+            error.code,
+            SidecarSigningKeyRejectionCode::IssuerKeyNotEnrolled
+        );
+    }
+
+    #[test]
+    fn sidecar_signing_key_refuses_corrupt_secret_bytes() {
+        let (enrollment, bundle, mut secret) =
+            sidecar_signing_key_test_delivery("campaign-anchor", 81, &[], &[]);
+        secret.pop();
+        let error =
+            verify_sidecar_signing_key_delivery(&enrollment, "campaign-anchor", &bundle, &secret)
+                .err()
+                .expect("truncated key bytes cannot produce signing power");
+        assert_eq!(
+            error.code,
+            SidecarSigningKeyRejectionCode::CorruptSecretBytes
+        );
+    }
+
+    #[test]
+    fn sidecar_signing_key_refuses_a_secret_that_does_not_join_the_attested_public_key() {
+        let (enrollment, bundle, _secret) =
+            sidecar_signing_key_test_delivery("campaign-anchor", 81, &[], &[]);
+        let wrong_secret = vec![82; SIDECAR_SIGNING_KEY_SECRET_BYTES];
+        let error = verify_sidecar_signing_key_delivery(
+            &enrollment,
+            "campaign-anchor",
+            &bundle,
+            &wrong_secret,
+        )
+        .err()
+        .expect("independently valid delivery halves must join");
+        assert_eq!(
+            error.code,
+            SidecarSigningKeyRejectionCode::SecretPublicKeyMismatch
+        );
+    }
+
+    #[test]
+    fn sidecar_signing_key_refuses_the_wrong_secret_file_mode() {
+        let (temporary, root, owner) = prepared_store("signing-key-secret-mode");
+        let key_directory = root.join("sidecar-signing-key");
+        let (enrollment, bundle, secret) =
+            sidecar_signing_key_test_delivery("campaign-anchor", 81, &[], &[]);
+        write_sidecar_signing_key_test_delivery(&key_directory, &bundle, &secret);
+        std::fs::set_permissions(
+            key_directory.join(SIDECAR_SIGNING_KEY_SECRET_ENTRY),
+            Permissions::from_mode(0o640),
+        )
+        .expect("drift secret mode");
+        let error = read_verified_sidecar_signing_key_from_directory(
+            &key_directory,
+            (owner.uid, owner.gid),
+            &enrollment,
+            "campaign-anchor",
+        )
+        .err()
+        .expect("sidecar secret must remain exactly 0600");
+        assert_eq!(
+            error.code,
+            SidecarSigningKeyRejectionCode::SecretModeMismatch
+        );
+        drop(temporary);
+    }
+
+    #[test]
+    fn sidecar_session_anchor_signed_by_a_revoked_key_is_tampering_equivalent() {
+        let (_temporary, _root, _guard, store, old_key) =
+            session_anchor_fixture("anchor-revoked-key");
+        let _ = retain_first_session_anchor(&store, &old_key, "campaign-anchor");
+        let rotated_key = verified_sidecar_signing_key_for_test("campaign-anchor", 82, &[], &[81]);
+        let error = store
+            .load_retained(
+                &session_anchor_marker("campaign-anchor"),
+                &rotated_key.session_anchor_authority(),
+            )
+            .expect_err("a revoked anchor signer is a tampering-equivalent refusal");
+        assert_eq!(
+            error.code,
+            SidecarSessionAnchorRejectionCode::RevokedSigningKey
+        );
+    }
+
+    #[test]
+    fn sidecar_session_anchor_signed_by_a_superseded_key_is_recoverable_with_provenance() {
+        let (_temporary, _root, _guard, store, old_key) =
+            session_anchor_fixture("anchor-superseded-key");
+        let _ = retain_first_session_anchor(&store, &old_key, "campaign-anchor");
+        let rotated_key = verified_sidecar_signing_key_for_test("campaign-anchor", 82, &[81], &[]);
+        let retained = store
+            .load_retained(
+                &session_anchor_marker("campaign-anchor"),
+                &rotated_key.session_anchor_authority(),
+            )
+            .expect("superseded signer with provisioner provenance remains recoverable");
+        let SessionAnchorReplayStart::Retained(retained) = retained else {
+            panic!("supersession recovery cannot become genesis");
+        };
+        assert_eq!(
+            retained.signer_disposition,
+            SidecarSigningKeyDisposition::SupersededWithProvenance
+        );
+        let acknowledgement = store
+            .retain_verified_session(
+                SessionAnchorReplayStart::Retained(retained),
+                &session_anchor_replay(2, 256),
+                &rotated_key,
+            )
+            .expect("current key advances a superseded recoverable anchor");
+        assert_eq!(
+            acknowledgement.retained.signer_disposition,
+            SidecarSigningKeyDisposition::Current
+        );
     }
 
     #[test]
@@ -23951,19 +25177,20 @@ mod tests {
             acknowledgement.retained.runner_session_head,
             session_anchor_replay(1, 128).current_head
         );
-        assert_eq!(acknowledgement.retained.signer_key_id, secret.key_id);
+        assert_eq!(
+            acknowledgement.retained.signer_key_id,
+            secret.trusted_public().key_id
+        );
         assert_eq!(
             acknowledgement.retained.signer_spki_sha256,
-            secret.spki_sha256
+            secret.trusted_public().spki_sha256
         );
-        let mut replayed_lifecycle = ReplayedLifecycle::empty();
-        replayed_lifecycle.receiver_key = Some(secret.trusted_public());
-        let authority = replayed_lifecycle
-            .session_anchor_authority()
-            .expect("verified receiver enrollment reconstructs anchor authority");
         assert!(matches!(
             store
-                .load_retained(&session_anchor_marker("campaign-anchor"), &authority)
+                .load_retained(
+                    &session_anchor_marker("campaign-anchor"),
+                    &secret.session_anchor_authority(),
+                )
                 .expect("retained anchor verifies"),
             SessionAnchorReplayStart::Retained(_)
         ));
@@ -23991,8 +25218,9 @@ mod tests {
 
     #[test]
     fn sidecar_session_anchor_from_different_campaign_is_rejected() {
-        let (_temporary, _root, _guard, store, secret) =
+        let (_temporary, _root, _guard, store, _default_key) =
             session_anchor_fixture("anchor-campaign-mismatch");
+        let secret = verified_sidecar_signing_key_for_test("campaign-a", 81, &[], &[]);
         let _acknowledgement = retain_first_session_anchor(&store, &secret, "campaign-a");
         let error = store
             .load_retained(
@@ -24024,6 +25252,134 @@ mod tests {
                 &secret.session_anchor_authority(),
             )
             .expect_err("runner cannot forge the sidecar countersignature");
+        assert_eq!(
+            error.code,
+            SidecarSessionAnchorRejectionCode::CountersignatureInvalid
+        );
+    }
+
+    #[test]
+    fn sidecar_session_anchor_refuses_the_receiver_secret_signer_class() {
+        let (_temporary, root, _guard, store, signing_key) =
+            session_anchor_fixture("anchor-wrong-signer-class");
+        let _ = retain_first_session_anchor(&store, &signing_key, "campaign-anchor");
+        let path = root.join(SIDECAR_SESSION_ANCHOR_ENTRY);
+        let mut anchor: Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("read countersigned anchor"))
+                .expect("decode countersigned anchor");
+        anchor["signerRole"] = Value::String("ReceiverSecret".to_owned());
+        std::fs::write(&path, canonical(&anchor)).expect("install receiver-class anchor");
+        let error = store
+            .load_retained(
+                &session_anchor_marker("campaign-anchor"),
+                &signing_key.session_anchor_authority(),
+            )
+            .expect_err("receiver-secret signer class cannot authenticate a durable anchor");
+        assert_eq!(
+            error.code,
+            SidecarSessionAnchorRejectionCode::WrongSignerClass
+        );
+    }
+
+    #[test]
+    fn sidecar_session_anchor_refuses_a_signing_key_that_is_not_enrolled() {
+        let (_temporary, root, _guard, store, signing_key) =
+            session_anchor_fixture("anchor-unenrolled-key");
+        let _ = retain_first_session_anchor(&store, &signing_key, "campaign-anchor");
+        let path = root.join(SIDECAR_SESSION_ANCHOR_ENTRY);
+        let mut anchor: Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("read countersigned anchor"))
+                .expect("decode countersigned anchor");
+        let untrusted = sidecar_signing_key_test_public_value(83);
+        anchor["signerKeyId"] = untrusted["keyId"].clone();
+        anchor["signerSpkiSha256"] = untrusted["spkiSha256"].clone();
+        std::fs::write(&path, canonical(&anchor)).expect("install unenrolled signer identity");
+        let error = store
+            .load_retained(
+                &session_anchor_marker("campaign-anchor"),
+                &signing_key.session_anchor_authority(),
+            )
+            .expect_err("anchor signer must appear in provisioner-attested history");
+        assert_eq!(
+            error.code,
+            SidecarSessionAnchorRejectionCode::SigningKeyNotEnrolled
+        );
+    }
+
+    #[test]
+    fn sidecar_session_anchor_rejects_a_well_formed_signature_from_the_old_domain() {
+        let (_temporary, root, _guard, store, signing_key) =
+            session_anchor_fixture("anchor-old-domain");
+        let _ = retain_first_session_anchor(&store, &signing_key, "campaign-anchor");
+        let path = root.join(SIDECAR_SESSION_ANCHOR_ENTRY);
+        let mut anchor: Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("read countersigned anchor"))
+                .expect("decode countersigned anchor");
+        let mut unsigned = anchor
+            .as_object()
+            .expect("session anchor is an object")
+            .clone();
+        unsigned.remove("sidecarCountersignatureBase64");
+        let payload = canonical(&Value::Object(unsigned));
+        let mut old_preimage = b"cortexkit-chaos-aimock-sidecar-session-checkpoint/v2".to_vec();
+        old_preimage.push(0);
+        old_preimage.extend_from_slice(
+            &u32::try_from(payload.len())
+                .expect("test anchor payload fits u32")
+                .to_be_bytes(),
+        );
+        old_preimage.extend_from_slice(&payload);
+        let signature = SigningKey::from_bytes(&signing_key.seed).sign(&old_preimage);
+        anchor["sidecarCountersignatureBase64"] =
+            Value::String(BASE64.encode(signature.to_bytes()));
+        std::fs::write(&path, canonical(&anchor)).expect("install old-domain signature");
+        let error = store
+            .load_retained(
+                &session_anchor_marker("campaign-anchor"),
+                &signing_key.session_anchor_authority(),
+            )
+            .expect_err("old receiver-compatible domain cannot authenticate the new key class");
+        assert_eq!(
+            error.code,
+            SidecarSessionAnchorRejectionCode::CountersignatureInvalid
+        );
+    }
+
+    #[test]
+    fn sidecar_session_anchor_rejects_a_well_formed_signature_from_a_neighboring_domain() {
+        let (_temporary, root, _guard, store, secret) =
+            session_anchor_fixture("anchor-neighbor-domain");
+        let _acknowledgement = retain_first_session_anchor(&store, &secret, "campaign-anchor");
+        let path = root.join(SIDECAR_SESSION_ANCHOR_ENTRY);
+        let mut anchor: Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("read countersigned anchor"))
+                .expect("decode countersigned anchor");
+        let mut unsigned = anchor
+            .as_object()
+            .expect("session anchor is an object")
+            .clone();
+        unsigned.remove("sidecarCountersignatureBase64");
+        let payload = canonical(&Value::Object(unsigned));
+        let mut neighboring_preimage =
+            b"cortexkit-chaos-aimock-sidecar-receiver-enrollment/v1".to_vec();
+        neighboring_preimage.push(0);
+        neighboring_preimage.extend_from_slice(
+            &u32::try_from(payload.len())
+                .expect("test anchor payload fits u32")
+                .to_be_bytes(),
+        );
+        neighboring_preimage.extend_from_slice(&payload);
+        let signature = SigningKey::from_bytes(&secret.seed).sign(&neighboring_preimage);
+        anchor["sidecarCountersignatureBase64"] =
+            Value::String(BASE64.encode(signature.to_bytes()));
+        std::fs::write(&path, canonical(&anchor)).expect("install neighboring-domain signature");
+
+        let error = store
+            .load_retained(
+                &session_anchor_marker("campaign-anchor"),
+                &secret.session_anchor_authority(),
+            )
+            .expect_err("neighboring-domain signature cannot authenticate an anchor");
         assert_eq!(
             error.code,
             SidecarSessionAnchorRejectionCode::CountersignatureInvalid
@@ -24119,7 +25475,7 @@ mod tests {
                 &secret.session_anchor_authority(),
             )
             .expect("load retained first session");
-        let other_secret = ReceiverSecret::generate().expect("generate unrelated live signer");
+        let other_secret = verified_sidecar_signing_key_for_test("campaign-anchor", 82, &[], &[]);
         let error = store
             .retain_verified_session(retained, &session_anchor_replay(2, 256), &other_secret)
             .expect_err("untrusted live signer cannot mint the successor anchor");
@@ -24204,6 +25560,9 @@ mod tests {
             "MissingRetainedAnchor",
             "GenesisAlreadyEstablished",
             "CampaignMismatch",
+            "WrongSignerClass",
+            "SigningKeyNotEnrolled",
+            "RevokedSigningKey",
             "CountersignatureInvalid",
             "CorruptAnchorBytes",
             "StorageInvalid",
@@ -24215,6 +25574,46 @@ mod tests {
             assert!(
                 production.contains(&format!("SidecarSessionAnchorRejectionCode::{code}")),
                 "declared session-anchor rejection code {code} has no production emitter"
+            );
+        }
+    }
+
+    #[test]
+    fn sidecar_signing_key_rejection_code_emitter_audit_is_complete() {
+        let source = include_str!("aimock_v3_authority.rs");
+        let production = source
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production source precedes tests");
+        for code in [
+            "AlternatePath",
+            "DirectoryOpenFailed",
+            "DirectoryDescriptorInvalid",
+            "DirectoryOwnerMismatch",
+            "DirectoryModeMismatch",
+            "BundleOpenFailed",
+            "BundleDescriptorInvalid",
+            "BundleOwnerMismatch",
+            "BundleModeMismatch",
+            "BundleStorageChanged",
+            "SecretOpenFailed",
+            "SecretDescriptorInvalid",
+            "SecretOwnerMismatch",
+            "SecretModeMismatch",
+            "SecretStorageChanged",
+            "CorruptPublicBundle",
+            "WrongSignerClass",
+            "IssuerKeyNotEnrolled",
+            "ProvisionerSignatureInvalid",
+            "CampaignMismatch",
+            "CurrentKeyInvalid",
+            "HistoryInvalid",
+            "CorruptSecretBytes",
+            "SecretPublicKeyMismatch",
+        ] {
+            assert!(
+                production.contains(&format!("SidecarSigningKeyRejectionCode::{code}")),
+                "declared sidecar signing-key rejection code {code} has no production emitter"
             );
         }
     }
@@ -47548,10 +48947,19 @@ mod authority {
 
     #[test]
     fn bootstrap_exchange_retained_session_checkpoint_is_full_countersigned_record_on_wire() {
-        let (_temporary, _root, _guard, store, secret) =
+        let (_temporary, _root, _guard, store, _default_key) =
             session_anchor_fixture("bootstrap-exchange-retained-checkpoint");
-        let acknowledgement =
-            retain_first_session_anchor(&store, &secret, "bootstrap-exchange-retained-checkpoint");
+        let signing_key = verified_sidecar_signing_key_for_test(
+            "bootstrap-exchange-retained-checkpoint",
+            81,
+            &[],
+            &[],
+        );
+        let acknowledgement = retain_first_session_anchor(
+            &store,
+            &signing_key,
+            "bootstrap-exchange-retained-checkpoint",
+        );
         let expected: Value = serde_json::from_slice(&acknowledgement.retained.exact_bytes)
             .expect("retained checkpoint bytes");
         let replay_start = SessionAnchorReplayStart::Retained(acknowledgement.retained);

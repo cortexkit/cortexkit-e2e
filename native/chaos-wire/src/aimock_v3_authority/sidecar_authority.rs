@@ -46,13 +46,14 @@ use super::{
     BootstrapRuntimeObservationRejection, BootstrapStatusCarrierVectorRejection,
     BootstrapTrustRosterLocalAnchors, BootstrapVolumeHeadVectorRejection, LinuxBoottimeClock,
     ManifestMemberRejection, PreLockSessionHelloRejection, PreMarkerAuthorityVerificationRejection,
-    ProvisioningAnchorRejection, TrustedMonotonicClock, VerifiedAuthorityAnchors,
-    VerifiedLocalActiveCampaignMarker, VerifiedLocalProvisioningAnchor,
-    accumulate_bootstrap_epoch_frames, bootstrap_ead_signer_keys, bootstrap_epoch_frame_class,
-    project_verified_authority_anchors, project_verified_bootstrap_epoch,
-    read_local_active_campaign_marker_before_bootstrap,
-    read_local_provisioning_anchor_before_promotion, verify_bootstrap_branch_witness,
-    verify_bootstrap_ead_frames, verify_bootstrap_roster_carriers,
+    ProvisioningAnchorRejection, SidecarSigningKeyRejection, TrustedMonotonicClock,
+    VerifiedAuthorityAnchors, VerifiedLocalActiveCampaignMarker, VerifiedLocalProvisioningAnchor,
+    VerifiedSidecarSigningKey, accumulate_bootstrap_epoch_frames, bootstrap_ead_signer_keys,
+    bootstrap_epoch_frame_class, project_verified_authority_anchors,
+    project_verified_bootstrap_epoch, read_local_active_campaign_marker_before_bootstrap,
+    read_local_provisioning_anchor_before_promotion,
+    read_verified_sidecar_signing_key_before_bootstrap, sidecar_session_anchor_campaign_id,
+    verify_bootstrap_branch_witness, verify_bootstrap_ead_frames, verify_bootstrap_roster_carriers,
     verify_bootstrap_runtime_observations, verify_bootstrap_status_carriers,
     verify_bootstrap_volume_heads, verify_json_manifest_members, verify_pre_lock_session_hello,
     verify_pre_marker_authority_bundle,
@@ -767,6 +768,7 @@ pub(crate) enum SidecarAuthorityRejection {
     Branch(super::BootstrapBranchWitnessRejection),
     Manifest(ManifestMemberRejection),
     CampaignDeclared(AdmissionRecordResolutionRejection),
+    SigningKey(SidecarSigningKeyRejection),
     RunnerTransport(crate::aimock_v3_transport::TransportError),
     /// Challenge construction works, but the channel cannot yet send it or collect the epoch
     /// frames and ledger evidence required by verification.
@@ -810,6 +812,9 @@ impl Display for SidecarAuthorityRejection {
             Self::CampaignDeclared(error) => {
                 write!(formatter, "CampaignDeclared admission rejected: {error:?}")
             }
+            Self::SigningKey(error) => {
+                write!(formatter, "sidecar anchor signing key rejected: {error:?}")
+            }
             Self::RunnerTransport(error) => write!(formatter, "runner transport rejected: {error}"),
             Self::RunnerChannelUnbuilt => formatter.write_str(
                 "runner-channel acquisition of bootstrap frames and public evidence is not implemented",
@@ -825,7 +830,8 @@ pub(crate) fn run_sidecar() -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-fn run_sidecar_inner() -> Result<VerifiedAuthorityAnchors, SidecarAuthorityRejection> {
+fn run_sidecar_inner()
+-> Result<(VerifiedAuthorityAnchors, VerifiedSidecarSigningKey), SidecarAuthorityRejection> {
     // Two independent descriptor reads: the pre-marker verifier consumes one anchor, and the mint
     // consumes another. Deriving the mint input from the first read would collapse that check.
     let pre_marker_anchor = read_local_provisioning_anchor_before_promotion()
@@ -878,7 +884,7 @@ pub(super) fn verify_sidecar_bootstrap_authority(
     runner_evidence: RunnerBootstrapPublicEvidence<'_>,
     monotonic_clock: &dyn TrustedMonotonicClock,
     boottime_clock: &mut dyn BootstrapBoottimeClock,
-) -> Result<VerifiedAuthorityAnchors, SidecarAuthorityRejection> {
+) -> Result<(VerifiedAuthorityAnchors, VerifiedSidecarSigningKey), SidecarAuthorityRejection> {
     let accumulated = accumulate_bootstrap_epoch_frames(frame_bytes)
         .map_err(SidecarAuthorityRejection::BootstrapEpoch)?;
 
@@ -901,6 +907,12 @@ pub(super) fn verify_sidecar_bootstrap_authority(
     let (pre_marker_bundle, verified_fence) =
         verify_pre_marker_authority_bundle(&accumulated, pre_marker_anchor, monotonic_clock)
             .map_err(SidecarAuthorityRejection::PreMarker)?;
+    let enrollment = pre_marker_bundle.sidecar_signing_key_enrollment_public_keys();
+    let signing_key = read_verified_sidecar_signing_key_before_bootstrap(
+        &enrollment,
+        &sidecar_session_anchor_campaign_id(&local_marker),
+    )
+    .map_err(SidecarAuthorityRejection::SigningKey)?;
     let campaign_declared = pre_marker_bundle
         .verified_campaign_declared(&exchange.admission_replay)
         .map_err(SidecarAuthorityRejection::CampaignDeclared)?;
@@ -981,9 +993,9 @@ pub(super) fn verify_sidecar_bootstrap_authority(
         hello,
         branch,
     );
-    Ok(project_verified_authority_anchors(
-        epoch,
-        verified_local_marker,
+    Ok((
+        project_verified_authority_anchors(epoch, verified_local_marker),
+        signing_key,
     ))
 }
 

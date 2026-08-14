@@ -1,12 +1,12 @@
 # Live dead-symbol baseline for the private v3 authority module.
 #
 # `run_sidecar` reaches production local observation and challenge construction, bootstrap
-# exchange, epoch minting, anchor projection, and the CampaignDeclared admission join. The retained
-# session-anchor primitive is private to this module and is not yet called by `run_sidecar` because
-# runner-channel session completion is still unbuilt. It therefore moves none of the historical 116
-# tracked symbols: the measured set remains 102 dead / 14 reachable. Its new types are outside that
-# frozen universe and remain covered by the module allowance until the following replay-seed and wire
-# slices make the primitive reachable.
+# exchange, epoch minting, anchor projection, the CampaignDeclared admission join, and the fixed-path
+# verifier for the provisioner-signed public bundle plus sidecar-custodied secret. Runner-channel
+# session completion is still unbuilt, so `run_sidecar` does not yet call the retained-anchor
+# read/write primitive. Symbols leaving the historical dead set in this slice: none. The new signing-
+# key verifier symbols postdate the frozen 116-symbol universe, so the measured historical set remains
+# 102 dead / 14 reachable until a tracked lifecycle or replay symbol becomes reachable.
 #
 # scripts/probes/verify-authority-reachability-baseline.ts temporarily removes the module allowance,
 # runs the compiler, derives diagnostics for aimock_v3_authority.rs, and compares the tracked dead set
