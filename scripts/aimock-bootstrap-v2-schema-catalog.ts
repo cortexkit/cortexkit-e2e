@@ -148,7 +148,7 @@ const SOCKET_NODE_DESCRIPTION =
 const EXPECTED_COUNTS = {
   registrations: 101,
   generatedSchemas: 78,
-  semanticValidators: 447,
+  semanticValidators: 458,
   validationErrors: 58,
   caps: 104,
   dispatchRoutes: 41,
@@ -166,6 +166,7 @@ const PATTERN_WITNESSES: Readonly<Record<string, string>> = {
   "^[0-9a-f]{64}$": "0".repeat(64),
   "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$": "00000000-0000-1000-8000-000000000000",
   "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$": `${"A".repeat(43)}=`,
+  "^[A-Za-z0-9+/]{85}[AQgw]==$": `${"A".repeat(86)}==`,
   "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$": "A",
   "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$": "A/A",
   "^[^\\u0000]+$": "x",
@@ -631,8 +632,8 @@ export function buildBootstrapV2CatalogModel(
     semanticClasses.set(classification, (semanticClasses.get(classification) ?? 0) + 1);
   }
   const exactClassTotals = {
-    ArtifactLocalParity: 346,
-    AuthorityJoinBeforePromotion: 69,
+    ArtifactLocalParity: 348,
+    AuthorityJoinBeforePromotion: 78,
     RuntimeObservationBeforeSigning: 30,
     SelectedValuesDeferredPolicy: 1,
     SeccompDeferredPolicy: 1,

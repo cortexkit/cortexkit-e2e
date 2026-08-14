@@ -87,22 +87,27 @@ interface MutationCounts {
 // joined to the frozen active-marker v1 schema. Each of these 65 sites adds one string/const schema
 // node, so compared with the same mutation run before ledgerFile pins were added,
 // requiredOmissions, wrongTypes, illegalNulls, constants, and reachableNodes each increase by 65;
-// every other category is unchanged.
+// every other category is unchanged. The nested sidecar session-checkpoint arm then adds 15
+// required fields, two closed objects, three typed fields, 17 null rejections, five constants,
+// one closed oneOf partition, ten local references, and 19 reachable nodes. Its dedicated exact
+// 64-byte countersignature scalar adds one wrong-type/null/lower/upper/pattern/reachable vector.
+// Those independently observed deltas are pinned here so removing the checkpoint or widening its Sidecar-only shape
+// cannot silently shrink structural negative coverage.
 const EXPECTED_MUTATION_COUNTS: Readonly<MutationCounts> = {
-  requiredOmissions: 10_189,
-  unexpectedProperties: 1_696,
-  wrongTypes: 3_090,
-  illegalNulls: 12_587,
-  lowerBoundaries: 614,
-  upperBoundaries: 716,
+  requiredOmissions: 10_204,
+  unexpectedProperties: 1_698,
+  wrongTypes: 3_094,
+  illegalNulls: 12_605,
+  lowerBoundaries: 615,
+  upperBoundaries: 717,
   enums: 414,
-  constants: 3_117,
-  patterns: 439,
+  constants: 3_122,
+  patterns: 440,
   uniqueItems: 120,
-  oneOfNoArm: 33,
-  oneOfAmbiguity: 33,
-  localReferences: 6_507,
-  reachableNodes: 12_688,
+  oneOfNoArm: 34,
+  oneOfAmbiguity: 34,
+  localReferences: 6_517,
+  reachableNodes: 12_708,
 };
 
 function verifyExactMutationCounts(counts: MutationCounts): void {
@@ -745,7 +750,7 @@ describe("Bootstrap-v2 closed generated catalog and registries", () => {
     expect(array(indexes.encodedInnerAlternatives, "indexes.encodedInnerAlternatives")).toHaveLength(84);
     expect(array(indexes.capIds, "indexes.capIds")).toHaveLength(104);
     expect(array(indexes.validationErrorCodes, "indexes.validationErrorCodes")).toHaveLength(58);
-    expect(array(indexes.semanticValidationIds, "indexes.semanticValidationIds")).toHaveLength(447);
+    expect(array(indexes.semanticValidationIds, "indexes.semanticValidationIds")).toHaveLength(458);
     expect(array(indexes.existingBindingIds, "indexes.existingBindingIds")).toHaveLength(18);
 
     const registrations = array(documents.catalogRegistrations.registrations, "registrations").map((row) => asJsonObject(row, "registration"));

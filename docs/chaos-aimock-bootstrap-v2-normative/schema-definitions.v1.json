@@ -2,7 +2,7 @@
   "schemaVersion": "chaos.bootstrap-v2-schema-definitions/v1",
   "tag": "BootstrapV2SchemaDefinitions",
   "primaryRowCount": 78,
-  "semanticValidationCount": 447,
+  "semanticValidationCount": 458,
   "semanticValidators": [
     {
       "semanticValidationId": "artifact.admission-signed-frame.action-kind-equality",
@@ -25,13 +25,13 @@
     {
       "semanticValidationId": "artifact.bootstrap-frame.decoded-length-equality",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-567-567",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-578-578",
       "normativeRule": "decoded length must equal payload bytes"
     },
     {
       "semanticValidationId": "artifact.bootstrap-frame.metadata-cap-971",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-567-567",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-578-578",
       "normativeRule": "metadata excluding `payloadBase64` is capped at exactly 971 bytes"
     },
     {
@@ -415,19 +415,19 @@
     {
       "semanticValidationId": "artifact.credential-receive-released.authority-record-kind-equality",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-333-333",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-343-343",
       "normativeRule": "`authorityRecord:AdmissionAuthorityRecordV2` restricted to kind CredentialReceiveReleased"
     },
     {
       "semanticValidationId": "artifact.credential-unseal-lease-consumed.authority-record-kind-equality",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-331-331",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-341-341",
       "normativeRule": "`authorityRecord:AdmissionAuthorityRecordV2` restricted to kind CredentialUnsealLeaseConsumed"
     },
     {
       "semanticValidationId": "artifact.credential-unseal-lease-issued.authority-record-kind-equality",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-329-329",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-339-339",
       "normativeRule": "`authorityRecord:AdmissionAuthorityRecordV2` restricted to kind CredentialUnsealLeaseIssued"
     },
     {
@@ -439,25 +439,25 @@
     {
       "semanticValidationId": "artifact.digest.admission-authority-file-identity",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-517-517",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-528-528",
       "normativeRule": "| `fileId` | `cortexkit-chaos-admission-authority-file-identity-digest/v2` | exact `StableFileIdentityV2` |"
     },
     {
       "semanticValidationId": "artifact.digest.admission-authority-head",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-518-518",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-529-529",
       "normativeRule": "| authority `headSha256` | `cortexkit-chaos-admission-authority-head-digest/v2` | authority receipt fields through frame digest |"
     },
     {
       "semanticValidationId": "artifact.digest.api-server-endpoint-identity",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-522-522",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-533-533",
       "normativeRule": "| `endpointIdentitySha256` | `cortexkit-chaos-aimock-api-server-endpoint-identity-digest/v2` | API endpoint host/port and SPKI digest |"
     },
     {
       "semanticValidationId": "artifact.digest.bootstrap-epoch-id",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-450-450",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-461-461",
       "normativeRule": "| `bootstrapEpochId` | `cortexkit-chaos-bootstrap-epoch-id/v2` | `{connectionAttemptId,challengeUniquenessKey,challengeSha256,observedPriorSessionHead}` |"
     },
     {
@@ -469,385 +469,385 @@
     {
       "semanticValidationId": "artifact.digest.challenge-uniqueness-key",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-449-449",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-460-460",
       "normativeRule": "| `challengeUniquenessKey` | `cortexkit-chaos-bootstrap-challenge-uniqueness-key/v2` | `{activeMarkerDigest,runnerStableSubjectKeyBindingSha256,challengeSha256}`; excludes connectionAttemptId, prior receipt/head, process, and bootstrapEpochId |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-admission-authority-record-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-519-519",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-530-530",
       "normativeRule": "| authority `recordSha256` | `cortexkit-chaos-admission-authority-record-digest/v2` | AdmissionAuthorityRecord fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-admission-control-action-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-461-461",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-472-472",
       "normativeRule": "| `actionRecipeSha256` | `cortexkit-chaos-admission-control-action-recipe-digest/v2` | selected action arm fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-admission-signer-created-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-488-488",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-499-499",
       "normativeRule": "| `admissionSignerCreatedRecipeSha256` | `cortexkit-chaos-admission-admission-signer-created-recipe-digest/v2` | admission-signer creation recipe fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-bootstrap-challenge-acceptance-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-451-451",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-462-462",
       "normativeRule": "| `acceptanceRecipeSha256` | `cortexkit-chaos-bootstrap-challenge-acceptance-recipe-digest/v2` | acceptance fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-bootstrap-challenge-refusal-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-452-452",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-463-463",
       "normativeRule": "| `refusalRecipeSha256` | `cortexkit-chaos-bootstrap-challenge-refusal-recipe-digest/v2` | refusal fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-bootstrap-executor-admission-verifier-enrollment-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-460-460",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-471-471",
       "normativeRule": "| `executorAdmissionVerifierEnrollmentRecipeSha256` | `cortexkit-chaos-bootstrap-executor-admission-verifier-enrollment-recipe-digest/v2` | verifier enrollment fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-bootstrap-host-witness-enrollment-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-459-459",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-470-470",
       "normativeRule": "| `hostWitnessEnrollmentRecipeSha256` | `cortexkit-chaos-bootstrap-host-witness-enrollment-recipe-digest/v2` | host-witness enrollment fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-bootstrap-revocation-evidence-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-466-466",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-477-477",
       "normativeRule": "| `revocationEvidenceSha256` | `cortexkit-chaos-bootstrap-revocation-evidence-digest/v2` | BootstrapRevocationEvidence fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-bootstrap-runner-enrollment-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-458-458",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-469-469",
       "normativeRule": "| `runnerEnrollmentRecipeSha256` | `cortexkit-chaos-bootstrap-runner-enrollment-recipe-digest/v2` | runner enrollment fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-bootstrap-trust-roster-genesis-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-455-455",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-466-466",
       "normativeRule": "| `rosterGenesisRecipeSha256` | `cortexkit-chaos-bootstrap-roster-genesis-recipe-digest/v2` | genesis fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-bootstrap-trust-roster-rotation-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-456-456",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-467-467",
       "normativeRule": "| `rosterRotationRecipeSha256` | `cortexkit-chaos-bootstrap-roster-rotation-recipe-digest/v2` | rotation fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-bootstrap-trust-status-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-462-462",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-473-473",
       "normativeRule": "| `statusRecipeSha256` | `cortexkit-chaos-bootstrap-trust-status-recipe-digest/v2` | selected status arm before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-campaign-admitted-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-510-510",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-521-521",
       "normativeRule": "| `campaignAdmittedRecipeSha256` | `cortexkit-chaos-admission-campaign-admitted-recipe-digest/v2` | CampaignAdmitted recipe fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-campaign-ca-created-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-487-487",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-498-498",
       "normativeRule": "| `campaignCaCreatedRecipeSha256` | `cortexkit-chaos-admission-campaign-ca-created-recipe-digest/v2` | CA creation recipe fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-campaign-declared-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-491-491",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-502-502",
       "normativeRule": "| `campaignDeclaredRecipeSha256` | `cortexkit-chaos-admission-campaign-declared-recipe-digest/v2` | declaration recipe fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-campaign-manifest-set-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-453-453",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-464-464",
       "normativeRule": "| `campaignManifestSetSha256` | `cortexkit-chaos-aimock-campaign-manifest-set-digest/v2` | CampaignManifestSet fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-campaign-promotion-intent-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-480-480",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-491-491",
       "normativeRule": "| `campaignPromotionIntentSha256` | `cortexkit-chaos-campaign-promotion-intent-digest/v2` | CampaignPromotionIntent fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-capability-evaluated-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-489-489",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-500-500",
       "normativeRule": "| `capabilityEvaluatedRecipeSha256` | `cortexkit-chaos-admission-capability-evaluated-recipe-digest/v2` | capability recipe fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-credential-absence-scan-universe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-468-468",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-479-479",
       "normativeRule": "| `universeSha256` | `cortexkit-chaos-aimock-credential-absence-scan-universe-digest/v2` | exact universe fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-credential-receive-released-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-501-501",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-512-512",
       "normativeRule": "| `credentialReceiveReleasedRecipeSha256` | `cortexkit-chaos-admission-credential-receive-released-recipe-digest/v2` | release recipe fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-credential-receive-released-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-502-502",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-513-513",
       "normativeRule": "| `credentialReceiveReleasedSha256` | `cortexkit-chaos-admission-credential-receive-released-record-digest/v2` | external release fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-credential-unseal-lease-consumed-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-499-499",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-510-510",
       "normativeRule": "| `credentialUnsealLeaseConsumedRecipeSha256` | `cortexkit-chaos-admission-credential-unseal-lease-consumed-recipe-digest/v2` | consume recipe fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-credential-unseal-lease-consumed-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-500-500",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-511-511",
       "normativeRule": "| `credentialUnsealLeaseConsumedSha256` | `cortexkit-chaos-admission-credential-unseal-lease-consumed-record-digest/v2` | external consume fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-credential-unseal-lease-issued-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-497-497",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-508-508",
       "normativeRule": "| `credentialUnsealLeaseIssuedRecipeSha256` | `cortexkit-chaos-admission-credential-unseal-lease-issued-recipe-digest/v2` | issue recipe fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-credential-unseal-lease-issued-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-498-498",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-509-509",
       "normativeRule": "| `credentialUnsealLeaseIssuedSha256` | `cortexkit-chaos-admission-credential-unseal-lease-issued-record-digest/v2` | external issue fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-credentialless-executor-attestation-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-469-469",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-480-480",
       "normativeRule": "| `credentiallessAttestationSha256` | `cortexkit-chaos-aimock-credentialless-executor-attestation-digest/v2` | attestation fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-ead-durable-decision-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-508-508",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-519-519",
       "normativeRule": "| `eadDurableDecisionRecipeSha256` | `cortexkit-chaos-admission-ead-durable-decision-recipe-digest/v2` | decision fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-enrollment-role-proof-of-possession-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-457-457",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-468-468",
       "normativeRule": "| `roleProofOfPossessionSha256` | `cortexkit-chaos-bootstrap-enrollment-role-pop-digest/v2` | POP fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-exclusive-host-promotion-lease-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-481-481",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-492-492",
       "normativeRule": "| `hostLeaseSha256` | `cortexkit-chaos-host-promotion-exclusive-lease-digest/v2` | exclusive host lease fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-executor-admission-proof-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-509-509",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-520-520",
       "normativeRule": "| `executorAdmissionProofSha256` | `cortexkit-chaos-aimock-executor-admission-proof-digest/v2` | proof fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-executor-epoch-admission-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-494-494",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-505-505",
       "normativeRule": "| `executorEpochAdmissionRecipeSha256` | `cortexkit-chaos-admission-executor-epoch-admission-digest/v2` | epoch recipe fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-executor-post-release-evidence-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-507-507",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-518-518",
       "normativeRule": "| `postReleaseEvidenceSha256` | `cortexkit-chaos-aimock-executor-post-release-evidence-digest/v2` | post-release fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-executor-pre-lease-admission-evidence-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-496-496",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-507-507",
       "normativeRule": "| `preLeaseAdmissionEvidenceSha256` | `cortexkit-chaos-aimock-executor-pre-lease-admission-evidence-digest/v2` | pre-lease fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-fence-acquisition-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-485-485",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-496-496",
       "normativeRule": "| `fenceAcquisitionRecipeSha256` | `cortexkit-chaos-admission-fence-acquisition-recipe-digest/v2` | selected Genesis or Supersession recipe fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-fence-supersession-authorization-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-484-484",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-495-495",
       "normativeRule": "| `fenceSupersessionAuthorizationSha256` | `cortexkit-chaos-admission-fence-supersession-authorization-digest/v2` | authorization fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-final-readiness-acknowledgement-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-506-506",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-517-517",
       "normativeRule": "| `finalReadinessAcknowledgementSha256` | `cortexkit-chaos-aimock-final-readiness-acknowledgement-digest/v2` | readiness fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-generation-key-possession-proof-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-495-495",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-506-506",
       "normativeRule": "| `generationKeyPossessionProofSha256` | `cortexkit-chaos-aimock-generation-key-possession-proof-digest/v2` | selected phase fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-host-lease-acquired-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-486-486",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-497-497",
       "normativeRule": "| `hostLeaseAcquiredRecipeSha256` | `cortexkit-chaos-admission-host-lease-acquired-recipe-digest/v2` | host lease recipe fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-host-promotion-authority-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-483-483",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-494-494",
       "normativeRule": "| `hostPromotionAuthoritySha256` | `cortexkit-chaos-host-promotion-authority-digest/v2` | authority fields before digest, including exact intent bytes/digest and the one full provisioning-anchor byte object/domain digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-host-promotion-provisioning-anchor-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-471-471",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-482-482",
       "normativeRule": "| `hostPromotionProvisioningAnchorSha256` and compact `provisioningAnchorSha256` aliases | `cortexkit-chaos-host-promotion-provisioning-anchor-digest/v2` | provisioning-anchor fields before digest, including full provisioner key/digest and three ordered complete ledger bindings |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-host-promotion-witness-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-482-482",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-493-493",
       "normativeRule": "| `hostPromotionWitnessSha256` | `cortexkit-chaos-host-promotion-witness-digest/v2` | selected Runner or HostWitness fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-long-lived-host-witness-enrollment-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-476-476",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-487-487",
       "normativeRule": "| `longLivedHostWitnessEnrollmentRecipeSha256` | `cortexkit-chaos-host-promotion-long-lived-host-witness-enrollment-recipe-digest/v2` | every HostWitness recipe field from schemaVersion through the exact complete `subjectPopSignature`; excludes this digest and later `provisionerSignature` |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-long-lived-machine-enrollment-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-474-474",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-485-485",
       "normativeRule": "| `longLivedMachineEnrollmentRecipeSha256` | `cortexkit-chaos-host-promotion-long-lived-machine-enrollment-recipe-digest/v2` | Machine recipe fields from schemaVersion through observedPriorLedgerHead |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-long-lived-machine-enrollment-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-479-479",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-490-490",
       "normativeRule": "| `LongLivedEnrollmentRecordV2.recordSha256` and root `currentRecordSha256` | `cortexkit-chaos-host-promotion-enrollment-record-digest/v2` | selected full enrollment carrier fields before digest; root alias equals this digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-long-lived-runner-enrollment-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-475-475",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-486-486",
       "normativeRule": "| `longLivedRunnerEnrollmentRecipeSha256` | `cortexkit-chaos-host-promotion-long-lived-runner-enrollment-recipe-digest/v2` | every Runner recipe field from schemaVersion through the exact complete `subjectPopSignature`; excludes this digest and later `provisionerSignature` |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-network-compiled-recipe-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-490-490",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-501-501",
       "normativeRule": "| `networkCompiledRecipeSha256` | `cortexkit-chaos-admission-network-compiled-recipe-digest/v2` | network recipe fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-pre-lock-session-hello-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-513-513",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-524-524",
       "normativeRule": "| `preLockSessionHelloSha256` | `cortexkit-chaos-aimock-pre-lock-session-hello-digest/v2` | hello fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-pre-marker-authority-bundle-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-492-492",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-503-503",
       "normativeRule": "| `preMarkerAuthorityBundleSha256` | `cortexkit-chaos-bootstrap-pre-marker-authority-bundle-digest/v2` | bundle fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-process-death-proof-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-463-463",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-474-474",
       "normativeRule": "| `processDeathProofSha256` | `cortexkit-chaos-bootstrap-process-death-proof-digest/v2` | selected death-proof arm fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-revocation-source-report-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-465-465",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-476-476",
       "normativeRule": "| `revocationSourceReportSha256` | `cortexkit-chaos-bootstrap-revocation-source-report-digest/v2` | selected source-report arm before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-runner-connection-observation-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-447-447",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-458-458",
       "normativeRule": "| `runnerConnectionObservationSha256` | `cortexkit-chaos-bootstrap-runner-connection-observation-digest/v2` | RunnerConnectionObservation fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-runner-durable-record-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-514-514",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-525-525",
       "normativeRule": "| `RunnerDurableRecordV2.recordSha256` | `cortexkit-chaos-runner-durable-record-digest/v2` | runner durable record fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-runtime-process-observation-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-511-511",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-522-522",
       "normativeRule": "| `runtimeObservationSha256` | `cortexkit-chaos-runtime-process-observation-digest/v2` | selected runtime arm before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-secret-free-delivery-receipt-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-503-503",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-514-514",
       "normativeRule": "| `secretFreeDeliveryReceiptSha256` | `cortexkit-chaos-aimock-secret-free-delivery-receipt-digest/v2` | delivery fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-sidecar-local-observation-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-446-446",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-457-457",
       "normativeRule": "| `sidecarLocalObservationSha256` | `cortexkit-chaos-aimock-sidecar-local-observation-digest/v2` | SidecarLocalObservation fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-subject-replacement-request-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-464-464",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-475-475",
       "normativeRule": "| `replacementRequestSha256` | `cortexkit-chaos-bootstrap-subject-replacement-request-digest/v2` | replacement request fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.chaos-tokenrequest-response-observation-v2",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-467-467",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-478-478",
       "normativeRule": "| `tokenRequestObservationSha256` | `cortexkit-chaos-aimock-tokenrequest-observation-digest/v2` | TokenRequest observation fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.command-vector",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-524-524",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-535-535",
       "normativeRule": "| `CommandVectorV2.sha256` | `cortexkit-chaos-aimock-command-vector-digest/v2` | argc then each ordered argv index, byteLength, and decoded bytes |"
     },
     {
       "semanticValidationId": "artifact.digest.credential-lease-id",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-520-520",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-531-531",
       "normativeRule": "| `leaseId` | `cortexkit-chaos-admission-credential-lease-id/v2` | campaign ID, executor epoch ID, pre-lease evidence digest, and epoch-admission position |"
     },
     {
       "semanticValidationId": "artifact.digest.credential-lease-row-key",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-521-521",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-532-532",
       "normativeRule": "| `rowKey` | `cortexkit-chaos-admission-credential-lease-row-key/v2` | campaign ID then lease ID |"
     },
     {
       "semanticValidationId": "artifact.digest.credential-scan-evidence",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-505-505",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-516-516",
       "normativeRule": "| `evidenceSha256` | `cortexkit-chaos-aimock-credential-scan-evidence-digest/v2` | CredentialScanEvidence fields before digest |"
     },
     {
       "semanticValidationId": "artifact.digest.credential-scan-results",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-504-504",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-515-515",
       "normativeRule": "| `resultsSha256` | `cortexkit-chaos-aimock-credential-scan-results-digest/v2` | ordered CredentialScanResult records |"
     },
     {
       "semanticValidationId": "artifact.digest.entry-metadata-vector",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-527-527",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-538-538",
       "normativeRule": "| `sortedEntryMetadataSha256` | `cortexkit-chaos-aimock-entry-metadata-vector/v2` | entry count then ordered path/type/`StableFileIdentityV2`/observed-byte-count records |"
     },
     {
@@ -859,7 +859,7 @@
     {
       "semanticValidationId": "artifact.digest.executor-epoch-id",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-493-493",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-504-504",
       "normativeRule": "| `executorEpochId` | `cortexkit-chaos-admission-executor-epoch-id/v2` | bootstrap epoch, Pod/container/root generation, T0 digest, and T1 digest |"
     },
     {
@@ -871,19 +871,19 @@
     {
       "semanticValidationId": "artifact.digest.host-promotion-ledger-file-identity",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-477-477",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-488-488",
       "normativeRule": "| `HostPromotionLedgerHeadV2.fileIdentitySha256` | `cortexkit-chaos-host-promotion-ledger-file-identity-digest/v2` | exact kind-selected `StableFileIdentityV2` equal the anchor binding |"
     },
     {
       "semanticValidationId": "artifact.digest.host-promotion-ledger-head",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-478-478",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-489-489",
       "normativeRule": "| `HostPromotionLedgerReceiptV2.headSha256` | `cortexkit-chaos-host-promotion-ledger-head-digest/v2` | host-promotion receipt fields through frameSha256 |"
     },
     {
       "semanticValidationId": "artifact.digest.host-promotion-provisioner-key",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-470-470",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-481-481",
       "normativeRule": "| `provisionerKeyDigest` | `cortexkit-chaos-host-promotion-provisioner-key-digest/v2` | exact HostPromotionProvisioner `AuthorityKeyV2` fields |"
     },
     {
@@ -895,7 +895,7 @@
     {
       "semanticValidationId": "artifact.digest.mount-options",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-523-523",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-534-534",
       "normativeRule": "| `mountOptionsSha256` | `cortexkit-chaos-aimock-mount-options-digest/v2` | ordered normalized mount-option strings |"
     },
     {
@@ -919,13 +919,13 @@
     {
       "semanticValidationId": "artifact.digest.runner-ledger-file-identity",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-515-515",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-526-526",
       "normativeRule": "| `RunnerLedgerHeadV2.fileIdentitySha256` | `cortexkit-chaos-runner-ledger-file-identity-digest/v2` | exact `StableFileIdentityV2` from RunnerLedgerReceipt |"
     },
     {
       "semanticValidationId": "artifact.digest.runner-ledger-head",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-516-516",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-527-527",
       "normativeRule": "| `RunnerLedgerReceiptV2.headSha256` | `cortexkit-chaos-runner-ledger-head-digest/v2` | runner receipt fields through frame digest |"
     },
     {
@@ -943,7 +943,7 @@
     {
       "semanticValidationId": "artifact.digest.security-context",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-525-525",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-536-536",
       "normativeRule": "| `SecurityContextV2.sha256` | `cortexkit-chaos-aimock-security-context-digest/v2` | security-context fields before digest |"
     },
     {
@@ -1333,13 +1333,13 @@
     {
       "semanticValidationId": "artifact.raw-hash.canonical-bytes-alias",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-529-529",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-540-540",
       "normativeRule": "each outer raw-byte alias explicitly declared to equal a nested CanonicalBytes SHA-256"
     },
     {
       "semanticValidationId": "artifact.raw-hash.challenge-bytes",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-529-529",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-540-540",
       "normativeRule": "`challengeSha256=H(challenge)`"
     },
     {
@@ -2018,13 +2018,25 @@
       "semanticValidationId": "artifact.sidecar-challenge.nested-observation-digest-alias",
       "validationClass": "ArtifactLocalParity",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-202-202",
-      "normativeRule": "The nested object is not digest-only; its trailing digest must equal the outer digest."
+      "normativeRule": "The nested observation is not digest-only; its trailing digest must equal the outer digest."
+    },
+    {
+      "semanticValidationId": "artifact.sidecar-challenge.session-checkpoint-closed-arm",
+      "validationClass": "ArtifactLocalParity",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-202-204",
+      "normativeRule": "The closed shape has only the literal Sidecar signer role and `sidecarCountersignatureBase64`: there is no generic signature union, `runnerSignature`, Runner signer role, or runner-minted arm."
     },
     {
       "semanticValidationId": "artifact.signature.runner-export-audit-preimage",
       "validationClass": "ArtifactLocalParity",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md#lines-379-379",
       "normativeRule": "`runnerSignature` signs `P(\"cortexkit-chaos-runner-export-audit/v2\", fields 1..5)` under the existing export-audit domain."
+    },
+    {
+      "semanticValidationId": "artifact.signature.sidecar-session-checkpoint-preimage",
+      "validationClass": "ArtifactLocalParity",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-204-204",
+      "normativeRule": "The countersignature covers `P(\"cortexkit-chaos-aimock-sidecar-session-checkpoint/v2\", fields before sidecarCountersignatureBase64)`."
     },
     {
       "semanticValidationId": "artifact.signature.spki-digest-profile",
@@ -2071,13 +2083,13 @@
     {
       "semanticValidationId": "artifact.vector.domain-literals",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-531-531",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-542-542",
       "normativeRule": "Vector domains are individually `cortexkit-chaos-aimock-manifest-member-vector/v2`, `cortexkit-chaos-bootstrap-roster-vector/v2`, `cortexkit-chaos-bootstrap-status-vector/v2`, `cortexkit-chaos-aimock-ead-vector/v2`, `cortexkit-chaos-aimock-volume-head-vector/v2`, and `cortexkit-chaos-aimock-bootstrap-frame-vector/v2`."
     },
     {
       "semanticValidationId": "artifact.vector.manifest-projection-preimage",
       "validationClass": "ArtifactLocalParity",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-531-531",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-542-542",
       "normativeRule": "Manifest-member-vector preimage is projection count followed by ordered `ManifestProjectionV2` records."
     },
     {
@@ -2113,115 +2125,121 @@
     {
       "semanticValidationId": "authority.campaign-admitted.lifecycle-position-chain",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-351-351",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-361-361",
       "normativeRule": "Existing `chaos.campaign-lifecycle/v1` remains unchanged: top-level fields are `schemaVersion:\"chaos.campaign-lifecycle/v1\"`, `campaignId:NonEmptyText`, `admissionHeadSha256:Sha256`, and ordered `entries`. The pre-marker lifecycle has exactly one `Declared` entry; final admitted lifecycle has exactly two entries. The `Declared` entry has `state:\"Declared\"`, `eadEvidenceSha256:null`, and `position:AdmissionAuthorityPositionV2`. `CampaignAdmittedRecipe/v2` fields are `schemaVersion:\"chaos.campaign-admitted-recipe/v2\"`, `tag:\"CampaignAdmittedRecipe\"`, `campaign:CampaignScopeV2`, `admissionHeadSha256:Sha256`, `eadEvidenceSha256:Sha256` equal T9 post-release evidence SHA-256, `executorAdmissionProofSha256:Sha256`, `durableDecision:AdmissionRecordPointerV2`, `declaredLifecycle:CanonicalBytesV2` with `schemaId:\"chaos.campaign-lifecycle/v1\"`, `priorHead:AdmissionAuthorityHeadV2`, and `campaignAdmittedRecipeSha256:Sha256`; it contains no resulting position and is signed specifically by the current marker/roster `AdmissionSigner`, never a generic control root or CampaignCa. External `CampaignAdmitted/v2` is a full `AdmissionRecordRefV2` restricted to CampaignAdmitted and is streamed as the separate T12 EAD frame after T11. Only after its signature, receipt, head, and full signedFrame verify does the adapter construct existing lifecycle bytes whose second entry is `state:\"CampaignAdmitted\"`, the same `eadEvidenceSha256`, and `position:T12.receipt.position`. The lifecycle bytes are not appended, so they contain no own-head fixed point. Lifecycle `admissionHeadSha256` equals T9 decision admission head. Declared position equals active marker `admissionPosition` and retained pre-marker CampaignDeclared receipt position; Declared, T9, and T12 positions have identical marker-bound `sourceId`, `fileId`, and `executorTerm`; Declared compares before T9, T9 compares before T12, and T12 compares strictly after T9 by sequence/offset, exactly as existing `verifyCampaignLifecycle` requires. The unchanged lifecycle schema cannot persist proof digest; the admission recipe does, and hello transports T11 proof digest separately."
     },
     {
       "semanticValidationId": "authority.campaign-manifest.projection-member-intent-crossjoin",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-239-239",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-249-249",
       "normativeRule": "For each transmitted arm, `ManifestProjectionV2.sha256=BootstrapFrameV2.payloadSha256=H(exact member bytes)` and every other projection field equals the selected frame arm; the local marker projection uses the fixed local bytes and has no frame. The parsed local marker's campaignId, hostLease leaseId/hostIncarnation/rootGeneration/exclusive, releaseManifestSha256, runtimeImagePolicySha256, and exact `ActiveMarkerReleaseIdentityV1` equal CampaignPromotionIntent. The ReleaseManifest and RuntimeImagePolicy projection digests equal the intent digests, and the CampaignProvenanceAdmission decoded release identity and campaign equal the same intent. Marker-created CA/signer fields and all six exact position fields are deliberately absent from the pre-creation intent and instead cross-join the retained authority records."
     },
     {
       "semanticValidationId": "authority.challenge-acceptance.session-ledger-first-accept",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-206-206",
-      "normativeRule": "Before creating either response recipe, Runner takes the exclusive `bootstrap-session.v2.jsonl` ledger lock, replays the complete append-only session ledger through physical end, verifies every receipt/head and no omitted successor, and reconstructs a private derived map from each `challengeUniquenessKey` to its first accepted full `RunnerCarrierRefV2`. Only accepted carriers populate the map; refusal records never replace the first value, and replay rejects any second accepted carrier for one key as ledger corruption. The replayed current receipt/head become the recipe's observed-prior fields. If the key is absent, Runner and the current host witness sign, Runner compare-and-appends exactly one acceptance under that same lock, fsyncs, and returns its full carrier."
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-216-216",
+      "normativeRule": "Only accepted carriers populate the map; refusal records never replace the first value, and replay rejects any second accepted carrier for one key as ledger corruption."
     },
     {
       "semanticValidationId": "authority.challenge-refusal.first-accepted-ledger-proof",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-208-208",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-218-218",
       "normativeRule": "If replay finds the key, acceptance is forbidden: Runner appends and fsyncs only this refusal, whose `challengeUniquenessKey`, `duplicateOfBootstrapEpochId`, and `priorAccepted` equal the map key and exact first accepted full carrier/epoch even when later session records exist, then returns the refusal carrier."
     },
     {
       "semanticValidationId": "authority.credential-lease.consume-compare-append",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-331-331",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-341-341",
       "normativeRule": "Current enrolled verifier signs. Under the same kernel lock, authority replays rowKey, compares every expected field, appends exactly one frame, fsyncs, and returns receipt."
     },
     {
       "semanticValidationId": "authority.credential-lease.consume-external-result",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-331-331",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-341-341",
       "normativeRule": "External `CredentialUnsealLeaseConsumed/v2` fields are `schemaVersion:\"chaos.credential-unseal-lease-consumed/v2\"`, `tag:\"CredentialUnsealLeaseConsumed\"`, `authorityRecord:AdmissionAuthorityRecordV2` restricted to kind CredentialUnsealLeaseConsumed, `compareAndAppendOutcome:\"Applied\"`, `projectionBefore:CredentialLeaseReplayProjectionV2`, `projectionAfter:CredentialLeaseReplayProjectionV2`, `resultPosition:AdmissionAuthorityPositionV2` equal authority receipt position, and `credentialUnsealLeaseConsumedSha256:Sha256`."
     },
     {
       "semanticValidationId": "authority.credential-lease.issue-external-durability",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-329-329",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-339-339",
       "normativeRule": "External `CredentialUnsealLeaseIssued/v2` fields are `schemaVersion:\"chaos.credential-unseal-lease-issued/v2\"`, `tag:\"CredentialUnsealLeaseIssued\"`, `authorityRecord:AdmissionAuthorityRecordV2` restricted to kind CredentialUnsealLeaseIssued, `projectionAfter:CredentialLeaseReplayProjectionV2` assembled after append, and `credentialUnsealLeaseIssuedSha256:Sha256`. T4 must be durable before consume or gate release."
     },
     {
       "semanticValidationId": "authority.credential-lease.issue-replay-append",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-329-329",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-339-339",
       "normativeRule": "Current enrolled verifier signs. Under the exclusive kernel lock, authority requires replay to find no rowKey, appends exactly one transition frame, fsyncs, and returns its receipt."
     },
     {
       "semanticValidationId": "authority.credential-lease.release-external-result",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-333-333",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-343-343",
       "normativeRule": "External `CredentialReceiveReleased/v2` fields are `schemaVersion:\"chaos.credential-receive-released/v2\"`, `tag:\"CredentialReceiveReleased\"`, `authorityRecord:AdmissionAuthorityRecordV2` restricted to kind CredentialReceiveReleased, `compareAndAppendOutcome:\"Applied\"`, `projectionBefore:CredentialLeaseReplayProjectionV2`, `projectionAfter:CredentialLeaseReplayProjectionV2`, `resultPosition:AdmissionAuthorityPositionV2` equal authority receipt position, and `credentialReceiveReleasedSha256:Sha256`."
     },
     {
       "semanticValidationId": "authority.digest.long-lived-host-witness-subject-pop",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-473-473",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-484-484",
       "normativeRule": "| HostWitness `subjectPopSha256` | `cortexkit-chaos-host-promotion-long-lived-host-witness-enrollment-subject-pop-digest/v2` | `{kind,provisioningAnchorId,provisioningAnchorGeneration,provisioningAnchorSha256,provisionerKeyDigest,machineIdSha256,bootId,nodeUid,hostIncarnation,enrollmentId,enrollmentEpoch,subject,subjectKey,subjectPopChallengeBase64,subjectPopChallengeSha256,validity,observedPriorLedgerReceipt,observedPriorLedgerHead}` |"
     },
     {
       "semanticValidationId": "authority.digest.long-lived-runner-subject-pop",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-472-472",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-483-483",
       "normativeRule": "| Runner `subjectPopSha256` | `cortexkit-chaos-host-promotion-long-lived-runner-enrollment-subject-pop-digest/v2` | `{kind,provisioningAnchorId,provisioningAnchorGeneration,provisioningAnchorSha256,provisionerKeyDigest,machineIdSha256,bootId,nodeUid,hostIncarnation,enrollmentId,enrollmentEpoch,subject,subjectKey,subjectPopChallengeBase64,subjectPopChallengeSha256,validity,observedPriorLedgerReceipt,observedPriorLedgerHead}` |"
     },
     {
       "semanticValidationId": "authority.digest.runner-stable-subject-key-binding",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-448-448",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-459-459",
       "normativeRule": "| `runnerStableSubjectKeyBindingSha256` | `cortexkit-chaos-bootstrap-runner-stable-subject-key-binding-digest/v2` | `{role:\"Runner\",machineIdSha256,bootId,nodeUid,hostIncarnation,subjectKey}` from current runnerAuthority, excluding process and status/receipt/head fields |"
     },
     {
       "semanticValidationId": "authority.ead-decision.durable-t0-through-t9-chain",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-345-345",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-355-355",
       "normativeRule": "`EadDurableDecisionRecipe/v2` fields are `schemaVersion:\"chaos.ead-durable-decision-recipe/v2\"`, `tag:\"EadDurableDecisionRecipe\"`, `campaign:CampaignScopeV2`, `verifierAuthority:EnrollmentStatusPointerV2`, `admissionHeadSha256:Sha256`, `tokenRequestObservationSha256:Sha256`, `credentiallessAttestationSha256:Sha256`, `epochAdmission:AdmissionRecordPointerV2`, `preLeaseAdmissionEvidenceSha256:Sha256`, `issued:CredentialTransitionPointerV2`, `consumed:CredentialTransitionPointerV2`, `released:CredentialTransitionPointerV2`, `secretFreeDeliveryReceiptSha256:Sha256`, `postReleaseEvidenceSha256:Sha256`, `eadEvidenceSha256:Sha256` equal post-release evidence SHA-256, `executor:PodExecutorIdentityV2`, `tokenRequest:TokenRequestBindingV2`, `challenge:ChallengeBindingV2`, `priorHead:AdmissionAuthorityHeadV2`, `validity:ValidityWindowV2`, and `eadDurableDecisionRecipeSha256:Sha256`. Current enrolled verifier signs and admission authority commits T9 as `AdmissionAuthorityRecordV2` on the same `sourceId`, `fileId`, and fenced `executorTerm` as T2/T4/T5/T6."
     },
     {
       "semanticValidationId": "authority.enrollment.arm-subject-key-status-ledger",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-249-249",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-259-259",
       "normativeRule": "The three closed enrollment recipe arms use exact constants: Runner has `schemaVersion:\"chaos.bootstrap-runner-enrollment-recipe/v2\"` and `tag:\"BootstrapRunnerEnrollmentRecipe\"`; HostWitness has `schemaVersion:\"chaos.bootstrap-host-witness-enrollment-recipe/v2\"` and `tag:\"BootstrapHostWitnessEnrollmentRecipe\"`; ExecutorAdmissionVerifier has `schemaVersion:\"chaos.bootstrap-executor-admission-verifier-enrollment-recipe/v2\"` and `tag:\"BootstrapExecutorAdmissionVerifierEnrollmentRecipe\"`; their remaining fields are `campaign:CampaignScopeV2`, `releaseManifestSha256:Sha256`, `campaignProvenanceAdmissionSha256:Sha256`, `subject:SubjectIdentityV2`, `subjectKey:AuthorityKeyV2`, `enrollmentId:Hex32`, `enrollmentEpoch:U53`, `rootGeneration:U53`, `validity:ValidityWindowV2`, `activationAuthority:AdmissionRecordRefV2` whose EnrollmentActivated action contains the sole POP witness, `roleProofOfPossessionSha256:Sha256` equal that witness SHA-256, `observedPriorStatusReceipt:RunnerLedgerReceiptV2|null`, `observedPriorStatusHead:RunnerLedgerHeadV2`, one arm-specific trailing digest—Runner uses `runnerEnrollmentRecipeSha256:Sha256`, HostWitness uses `hostWitnessEnrollmentRecipeSha256:Sha256`, and ExecutorAdmissionVerifier uses `executorAdmissionVerifierEnrollmentRecipeSha256:Sha256`—followed by `admissionRootSignature:SignatureV2`. Enrollment `subject.role`, `subjectKey.role`, POP role, and arm are equal; Sidecar and AdmissionAuthority are not enrollment arms; AdmissionAuthority is established pre-marker rather than enrolled. Runner transports the full signed recipe and runner receipt; it cannot activate a key."
     },
     {
       "semanticValidationId": "authority.enrollment.role-pop-activation-evidence",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-247-247",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-257-257",
       "normativeRule": "`EnrollmentRoleProofOfPossession/v2` is one `CanonicalBytesV2` whose decoded object fields are `schemaVersion:\"chaos.enrollment-role-proof-of-possession/v2\"`, `tag:\"EnrollmentRoleProofOfPossession\"`, `subjectRole:\"Runner\"|\"HostWitness\"|\"ExecutorAdmissionVerifier\"`, `subjectKey:AuthorityKeyV2` with role cross-joined to the selected subject role, `enrollmentId:Hex32`, `enrollmentEpoch:U53`, `admissionChallengeBase64:CanonicalBase64` decoding to 32 bytes, `challengeAuthorityHead:AdmissionAuthorityHeadV2`, `fenceRecordSha256:Sha256` equal current `FenceRecordRefV2.authority.recordSha256`, `observedAtBoottime:BoottimeNs`, `roleProofOfPossessionSha256:Sha256`, and `subjectSignature:SignatureV2`. Enrollment recipes carry this signed POP bytes witness and digest exactly once, inside `decodeSignedFrame(activationAuthority.record.signedFrame).signedRecipe.evidence`; they parse/cross-join every field and contain no decomposed POP field/signature or second POP copy."
     },
     {
       "semanticValidationId": "authority.epoch-manifest.complete-terminal-frame-vector",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-363-363",
-      "normativeRule": "After acceptance the epoch stream sends: 15 manifest members; exactly one full PreMarkerAuthorityBundle frame; 1..4 roster records; 6..12 enrollment/status records; 12 EAD frames; 1..16 volume heads; two runtime observations; hello; one branch witness; and final `BootstrapEpochManifest/v2`. Final `BootstrapEpochManifest/v2` fields are `schemaVersion:\"chaos.bootstrap-epoch-manifest/v2\"`, `tag:\"BootstrapEpochManifest\"`, `protocolVersion:2`, `campaign:CampaignScopeV2`, `connectionAttemptId:Hex32`, `bootstrapEpochId:Hex32`, `accepted:RunnerCarrierPointerV2`, `localMarkerProjection:ManifestProjectionV2` whose source is LocalFixedMarker, `transmittedMemberCount:15`, `projectionCount:16`, `manifestMemberVectorSha256:Sha256`, `campaignManifestSetSha256:Sha256`, `preMarkerBundleFrameSha256:Sha256`, `preMarkerBundleSha256:Sha256`, `rosterRecordCount:U53`, `rosterVectorSha256:Sha256`, `currentRosterSha256:Sha256`, `statusRecordCount:U53`, `statusVectorSha256:Sha256`, `currentStatusVectorSha256:Sha256`, `eadFrameCount:12`, `eadVectorSha256:Sha256`, `executorAdmissionProofSha256:Sha256`, `campaignAdmittedRecordSha256:Sha256`, `volumeHeadCount:U53`, `volumeHeadVectorSha256:Sha256`, `currentVolumeHeadSha256:Sha256`, `runnerRuntimeObservationSha256:Sha256`, `sidecarRuntimeObservationSha256:Sha256`, `campaignLifecycleSha256:Sha256`, `preLockSessionHelloSha256:Sha256`, `branchSha256:Sha256`, `epochFrameCount:U53`, `connectionInboundFrameCount:U53` equal epoch count plus one, and `bootstrapFrameVectorSha256:Sha256` over all prior epoch frames. It contains no own digest and no future digest. Any successor frame rejects."
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-373-373",
+      "normativeRule": "A successful connection carries zero or one recovered predecessor session carrier before exactly one current accepted handshake response."
     },
     {
       "semanticValidationId": "authority.epoch-manifest.member-cap-vector-wrapper-wire-proof",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-567-567",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-578-578",
       "normativeRule": "The 15 transmitted member caps remain `[1,402,200; 4×262,144; 65,536; 524,288; 5×262,144; 3×524,288]`: raw 5,924,184; wrapper payload 7,913,509; wire with 15 prefixes 7,913,629. Independent discrepancy reproduction gives base64 sum 7,898,944 plus `15×971=14,565` metadata, exactly 7,913,509; the claimed 7,913,469 is 40 low because it implicitly uses only 14,525 metadata bytes and has no source/formula basis."
     },
     {
       "semanticValidationId": "authority.epoch-manifest.ordered-entry-vector-preimage",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-531-531",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-542-542",
       "normativeRule": "Every other vector preimage is count followed by ordered `VectorEntryV2` records."
+    },
+    {
+      "semanticValidationId": "authority.epoch-manifest.predecessor-replay-connection-count",
+      "validationClass": "AuthorityJoinBeforePromotion",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-373-373",
+      "normativeRule": "`connectionInboundFrameCount:U53` equal epoch count plus one current handshake plus the observed zero-or-one predecessor replay frame"
     },
     {
       "semanticValidationId": "authority.epoch-manifest.runtime-partition-three-frame-proof",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-567-567",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-578-578",
       "normativeRule": "Runtime partition reproduction counts two 64 KiB observations plus one 64 KiB hello: raw 196,608, wrapper 265,065, wire 265,089. Counting only two frames undercounts by raw/wrapper/wire 65,536/88,355/88,363; source-correct arithmetic retains all three."
     },
     {
@@ -2263,13 +2281,13 @@
     {
       "semanticValidationId": "authority.executor-epoch-admission.marker-fence-pointer-join",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-319-319",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-329-329",
       "normativeRule": "`ExecutorEpochAdmissionRecipe/v2` fields are `schemaVersion:\"chaos.executor-epoch-admission-recipe/v2\"`, `tag:\"ExecutorEpochAdmissionRecipe\"`, `campaign:CampaignScopeV2`, `verifierAuthority:EnrollmentStatusPointerV2`, `executor:PodExecutorIdentityV2`, `executorEpochId:Hex32`, `admission:AdmissionBindingV2`, `priorHead:AdmissionAuthorityHeadV2`, `tokenRequestObservationSha256:Sha256`, `credentiallessAttestationSha256:Sha256`, `generationKeyFingerprintSha256:Sha256`, `freshness:FreshnessLeaseWitnessV2`, `executorProcess:ProcessIdentityV2`, `nodeUid:NonEmptyText`, `architecture:\"amd64\"`, `bootId:NonEmptyText`, `validity:ValidityWindowV2`, `challenge:ChallengeBindingV2`, and `executorEpochAdmissionRecipeSha256:Sha256`. Admission root signs; the already-running admission authority appends; bootstrap only receives external full T2 and performs no append. `admission.preMarker` is pointer-only and cross-joins the unique earlier bundle frame, all six marker positions, derived admission head, and marker source/file/term. Nested HostPromotionAuthority, Fence, position records, or lifecycle bytes in T2 reject. The recipe has no own receipt or fence acquisition."
     },
     {
       "semanticValidationId": "authority.executor-proof.closed-ten-frame-vector",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-349-349",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-359-359",
       "normativeRule": "`ExecutorAdmissionProof/v2` fields are `schemaVersion:\"chaos.executor-admission-proof/v2\"`, `tag:\"ExecutorAdmissionProof\"`, `campaign:CampaignScopeV2`, `verifierAuthority:EnrollmentStatusPointerV2`, `challenge:ChallengeBindingV2`, `eadFrameDigests:Sha256[]` with exactly 10 ordered elements for T0 through T9, `epochAdmission:AdmissionRecordPointerV2`, `issued:CredentialTransitionPointerV2`, `consumed:CredentialTransitionPointerV2`, `released:CredentialTransitionPointerV2`, `durableDecision:AdmissionRecordPointerV2`, `tokenRequest:TokenRequestBindingV2`, `validity:ValidityWindowV2`, `executorAdmissionProofSha256:Sha256`, and `verifierSignature:SignatureV2`. Every referenced frame is present in the same closed EAD vector; authority records are full witnesses, not digest-only carriers."
     },
     {
@@ -2389,7 +2407,7 @@
     {
       "semanticValidationId": "authority.pre-lock-hello.complete-vector-lifecycle",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-361-361",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-371-371",
       "normativeRule": "`PreLockSessionHello/v2` fields are `schemaVersion:\"chaos.pre-lock-session-hello/v2\"`, `tag:\"PreLockSessionHello\"`, `campaign:CampaignScopeV2`, `challenge:ChallengeBindingV2`, `campaignManifestSetSha256:Sha256`, `manifestMemberVectorSha256:Sha256`, `preMarkerAuthority:PreMarkerAuthorityPointerV2`, `rosterRecordCount:U53`, `rosterVectorSha256:Sha256`, `statusRecordCount:U53`, `statusVectorSha256:Sha256`, `eadFrameCount:12`, `eadFrameDigests:Sha256[]` with exactly 12 elements, `eadVectorSha256:Sha256`, `executorAdmissionProofSha256:Sha256`, `campaignAdmitted:AdmissionRecordPointerV2`, `campaignLifecycle:CanonicalBytesV2` with `schemaId:\"chaos.campaign-lifecycle/v1\"` capped at 32 KiB, `campaignLifecycleSha256:Sha256`, `volumeHeadCount:U53`, `volumeHeadVectorSha256:Sha256`, `currentVolumeHeadSha256:Sha256`, `runnerRuntimeObservationSha256:Sha256`, `sidecarRuntimeObservationSha256:Sha256`, `validity:ValidityWindowV2`, `preLockSessionHelloSha256:Sha256`, `runnerSignature:SignatureV2`, and `hostWitnessSignature:SignatureV2`. Lifecycle bytes cap is 32 KiB. Full accepted/EAD/runtime carriers are separate frames and are not duplicated in hello."
     },
     {
@@ -2431,25 +2449,25 @@
     {
       "semanticValidationId": "authority.revocation-evidence.source-action-crossjoin",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-273-273",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-283-283",
       "normativeRule": "`BootstrapRevocationEvidence/v2` fields are `schemaVersion:\"chaos.bootstrap-revocation-evidence/v2\"`, `tag:\"BootstrapRevocationEvidence\"`, `campaign:CampaignScopeV2`, `subject:SubjectIdentityV2|null`, `subjectKey:AuthorityKeyV2|null`, `enrollmentId:Hex32|null`, `admissionControlSigner:AuthorityKeyV2` restricted to role AdmissionSigner and algorithm Ed25519, `sourceReportSha256:Sha256` equal the sole source-report witness in `decodeSignedFrame(revocationAuthority.record.signedFrame).signedRecipe.evidence`, `revocationAuthority:AdmissionRecordRefV2`, `revocationEvidenceSha256:Sha256`, and `admissionRootSignature:SignatureV2`. Subject/key/enrollment are null exactly when the source-report arm permits null; every other field cross-joins the report and authority action. No second source-report copy is carried."
     },
     {
       "semanticValidationId": "authority.revocation-source.closed-arm-evidence",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-261-271",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-271-281",
       "normativeRule": "`RevocationSourceReport/v2` has decoded cap 64 KiB. Common fields are `schemaVersion:\"chaos.revocation-source-report/v2\"`, `tag:\"RevocationSourceReport\"`, `revocationKind:\"KeyCompromise\"|\"HostReplaced\"|\"VerifierReplaced\"|\"CampaignClosed\"|\"PolicyRotation\"`, `campaign:CampaignScopeV2`, `subject:SubjectIdentityV2|null` (null only for CampaignClosed and PolicyRotation), `observedAtBoottime:BoottimeNs`, the selected arm fields, `revocationSourceReportSha256:Sha256`, and `reporterSignature:SignatureV2` with role HostWitness, AdmissionSigner, or CampaignCa. Closed arms are:\n\n| Arm | Exact additional fields |\n| --- | --- |\n| `KeyCompromise` | `compromiseReportId:Hex32`; `detectionSource:\"HostWitnessKeyScan\"|\"AdmissionKeyAudit\"|\"OperatorCeremony\"`; `affectedSignature:SignatureV2`; `affectedSignatureSha256:Sha256` equal `H(CanonicalJsonV2(affectedSignature))`; `firstBadPosition:AdmissionAuthorityPositionV2`; `lastGoodStatusCarrierSha256:Sha256` |\n| `HostReplaced` | `oldSubject:SubjectIdentityV2`; `newSubject:SubjectIdentityV2`; `deathProof:CanonicalBytesV2` with `schemaId:\"chaos.process-death-proof/v2\"`; `deathProofSha256:Sha256`; `replacementRequest:CanonicalBytesV2` with `schemaId:\"chaos.subject-replacement-request/v2\"`; `replacementRequestSha256:Sha256` |\n| `VerifierReplaced` | `oldSubject:SubjectIdentityV2`; `newSubject:SubjectIdentityV2`; `deathProof:CanonicalBytesV2` with `schemaId:\"chaos.process-death-proof/v2\"`; `deathProofSha256:Sha256`; `replacementRequest:CanonicalBytesV2` with `schemaId:\"chaos.subject-replacement-request/v2\"`; `replacementRequestSha256:Sha256` |\n| `CampaignClosed` | `campaignTerminalState:\"Closed\"`; `closureReason:\"OperatorCeremony\"|\"PolicyTerminal\"`; `finalAdmissionHeadSha256:Sha256`; `finalActiveMarkerDigest:Sha256` |\n| `PolicyRotation` | `oldRosterVersion:U53`; `oldRosterSha256:Sha256`; `newRosterVersion:U53`; `newRosterSha256:Sha256`; `rotationCarrier:RunnerCarrierPointerV2`; `oldPolicy:\"CampaignControlRootsTwoOfTwoPlusNewMarkerCeremony/v2\"`; `newPolicy:\"CampaignControlRootsTwoOfTwoPlusNewMarkerCeremony/v2\"`; `newActiveMarkerDigest:Sha256` |\n\nHostReplaced and VerifierReplaced require ProcessDeathProof observerArm CampaignHostWitness and byte-identical deathProof and deathProofSha256 in the source report and nested replacement request; oldSubject equals deathProof subject and newSubject equals request newSubject. KeyCompromise verifies the complete affected `SignatureV2` bytes before checking its SHA-256."
     },
     {
       "semanticValidationId": "authority.roster.genesis-two-root-ceremony",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-243-243",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-253-253",
       "normativeRule": "`BootstrapTrustRosterGenesisRecipe/v2` fields are `schemaVersion:\"chaos.bootstrap-trust-roster-genesis-recipe/v2\"`, `tag:\"BootstrapTrustRosterGenesisRecipe\"`, `activeMarkerDigest:Sha256`, `rosterVersion:1`, `campaignCa:ControlRootV2`, `admissionSigner:ControlRootV2`, `policy:\"CampaignControlRootsTwoOfTwoPlusNewMarkerCeremony/v2\"`, `observedPriorRosterReceipt:null`, `observedPriorRosterHead:RunnerLedgerHeadV2`, `rosterSha256:Sha256`, `rosterGenesisRecipeSha256:Sha256`, `campaignCaSignature:SignatureV2`, and `admissionSignerSignature:SignatureV2`. Both distinct signatures are mandatory 2-of-2."
     },
     {
       "semanticValidationId": "authority.roster.rotation-old-new-marker-ceremony",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-245-245",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-255-255",
       "normativeRule": "`BootstrapTrustRosterRotationRecipe/v2` fields are `schemaVersion:\"chaos.bootstrap-trust-roster-rotation-recipe/v2\"`, `tag:\"BootstrapTrustRosterRotationRecipe\"`, `oldRosterVersion:U53`, `oldRosterSha256:Sha256`, `oldRoster:RunnerCarrierPointerV2`, `newRosterVersion:U53=old+1`, `newActiveMarkerDigest:Sha256`, `newCampaignCa:ControlRootV2`, `newAdmissionSigner:ControlRootV2`, `newPolicy:\"CampaignControlRootsTwoOfTwoPlusNewMarkerCeremony/v2\"`, `newRosterSha256:Sha256`, `observedPriorRosterReceipt:RunnerLedgerReceiptV2`, `observedPriorRosterHead:RunnerLedgerHeadV2`, `rosterRotationRecipeSha256:Sha256`, and three `SignatureV2` fields named `oldCampaignCaSignature`, `oldAdmissionSignerSignature`, and `newMarkerCeremonySignature`. Observed prior receipt/head equal `oldRoster` receipt/head. No threshold field, fallback, emergency key, same-key role substitution, or missing ceremony exists. Campaign-CA algorithms are exactly Ed25519, P-256 low-S strict-DER ECDSA/SHA-256, or RSA-PSS/SHA-256 salt32 with modulus at least 3072; admission signer is Ed25519. Named rotation rejects are `MissingOldCampaignCaSignature`, `MissingOldAdmissionSignerSignature`, `MissingNewMarkerCeremonySignature`, `DuplicateControlRootKey`, `ControlRootRoleSubstitution`, `MalformedControlRootSpki`, `ControlRootSpkiRoleMismatch`, `OldRosterOrMarkerMismatch`, `NewMarkerCeremonyMismatch`, and `ControlRootAlgorithmMismatch`. Loss of either old control root requires a newly promoted marker and fresh genesis."
     },
     {
@@ -2463,6 +2481,54 @@
       "validationClass": "AuthorityJoinBeforePromotion",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-161-161",
       "normativeRule": "Runner semantic writes are signed `Recipe/v2` bytes with observed prior runner receipt/head; their external carrier contains exact signed recipe bytes plus `RunnerLedgerReceiptV2` and `RunnerLedgerHeadV2`."
+    },
+    {
+      "semanticValidationId": "authority.session-checkpoint.acknowledgement-consumer",
+      "validationClass": "AuthorityJoinBeforePromotion",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-206-206",
+      "normativeRule": "Challenge construction consumes that acknowledgement; it does not construct a sibling proof or accept a head, signature, or signer identity from Runner."
+    },
+    {
+      "semanticValidationId": "authority.session-checkpoint.campaign-signer-countersignature",
+      "validationClass": "AuthorityJoinBeforePromotion",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-204-204",
+      "normativeRule": "The campaign ID equals the fixed local marker; signer identity equals the enrolled authority-sidecar key; and that key verifies the countersignature."
+    },
+    {
+      "semanticValidationId": "authority.session-one-in-flight.append-gate",
+      "validationClass": "AuthorityJoinBeforePromotion",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-208-212",
+      "normativeRule": "The one-in-flight rule is therefore a new restriction on the session path, not a restatement of the existing write-path fence."
+    },
+    {
+      "semanticValidationId": "authority.session-one-in-flight.one-behind-recovery",
+      "validationClass": "AuthorityJoinBeforePromotion",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-212-212",
+      "normativeRule": "Exactly one record after it is a normal unacknowledged predecessor, including a sidecar crash after session end but before acknowledgement: the successor transmits and verifies that predecessor's exact full carrier, advances the same `DurableSessionAnchorAcknowledgement`, and only then may create and append its current handshake response."
+    },
+    {
+      "semanticValidationId": "authority.session-one-in-flight.two-behind-tampering",
+      "validationClass": "AuthorityJoinBeforePromotion",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-212-212",
+      "normativeRule": "Two or more records after the checkpoint are impossible under this rule and refuse before signing or append as `MultipleUnacknowledgedPredecessors`, a tampering disposition."
+    },
+    {
+      "semanticValidationId": "authority.session-replay.checkpoint-seed-eof",
+      "validationClass": "AuthorityJoinBeforePromotion",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-210-210",
+      "normativeRule": "Checkpoint-seeded replay uses the checkpoint's exact file identity, sequence, end offset, and head digest as its prior head; consumes every exact successor `RunnerDurableRecordV2` in order; requires its final claimed head to terminate at the same retained descriptor's physical EOF; and rejects gaps, duplicates, regressions, fork, truncation, omitted successors, or a checkpoint that is not an exact prefix."
+    },
+    {
+      "semanticValidationId": "authority.session-replay.genesis-absence-distinction",
+      "validationClass": "AuthorityJoinBeforePromotion",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-206-206",
+      "normativeRule": "Once checkpoint state has been established, absence is the named `MissingRetainedAnchor` refusal and is never interpreted as genesis; an attempted ceremony over existing retained state is the distinct `GenesisAlreadyEstablished` refusal."
+    },
+    {
+      "semanticValidationId": "authority.session-replay.rewrite-distinguished-from-one-behind",
+      "validationClass": "AuthorityJoinBeforePromotion",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-210-212",
+      "normativeRule": "`CheckpointLedgerRewrite` is distinct from `OneUnacknowledgedPredecessorRecovered`; a ledger that disagrees with the checkpoint cannot be merged into the recoverable one-behind arm."
     },
     {
       "semanticValidationId": "authority.source-policy.admission-authority-canonical-bytes",
@@ -2491,7 +2557,7 @@
     {
       "semanticValidationId": "authority.trust-status.closed-arm-carrier-chain",
       "validationClass": "AuthorityJoinBeforePromotion",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-251-259",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-261-269",
       "normativeRule": "`BootstrapTrustStatusRecipe/v2` common fields are `schemaVersion:\"chaos.bootstrap-trust-status-recipe/v2\"`, `tag:\"BootstrapTrustStatusRecipe\"`, `statusKind:\"Active\"|\"Replaced\"|\"Revoked\"`, `campaign:CampaignScopeV2`, `subject:SubjectIdentityV2`, `subjectKey:AuthorityKeyV2`, `enrollmentId:Hex32`, `statusVersion:U53`, `priorStatusCarrierSha256:Sha256|null` (null only for first Active), `observedPriorStatusReceipt:RunnerLedgerReceiptV2|null`, `observedPriorStatusHead:RunnerLedgerHeadV2`, and `validity:ValidityWindowV2`. Closed arms are:\n\n| Arm | Exact arm fields |\n| --- | --- |\n| `Active` | `activationEnrollment:RunnerCarrierPointerV2`; `activationAuthority:AdmissionRecordPointerV2` |\n| `Replaced` | `oldEnrollment:RunnerCarrierPointerV2`; `newEnrollment:RunnerCarrierPointerV2`; `replacementAuthority:AdmissionRecordRefV2` |\n| `Revoked` | `revocationEvidence:CanonicalBytesV2` with `schemaId:\"chaos.bootstrap-revocation-evidence/v2\"`; `revocationEvidenceSha256:Sha256` |\n\nEvery arm ends with `statusRecipeSha256:Sha256` and `admissionRootSignature:SignatureV2`. The runner only transports/persists it."
     },
     {
@@ -2527,13 +2593,13 @@
     {
       "semanticValidationId": "runtime.credential-scan.closed-root-scope",
       "validationClass": "RuntimeObservationBeforeSigning",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-313-313",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-323-323",
       "normativeRule": "Claims cover only closed writable roots, overlay upper/work roots, proc cmdline/environ/fd/mountinfo, argv, live environment, and recorded descriptors—never whole host, disk, or root filesystem."
     },
     {
       "semanticValidationId": "runtime.credential-scan.descriptor-open-close-sequence",
       "validationClass": "RuntimeObservationBeforeSigning",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-313-313",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-323-323",
       "normativeRule": "Every scan root opens by descriptor with beneath/no-symlink resolution. Child descriptors are recorded and closed before the post-scan FD snapshot."
     },
     {
@@ -2545,31 +2611,31 @@
     {
       "semanticValidationId": "runtime.credentialless-attestation.empty-scan-findings",
       "validationClass": "RuntimeObservationBeforeSigning",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-313-313",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-323-323",
       "normativeRule": "Successful T1 requires `preCredentialScanEvidence.findings:[]` and every nested result `findings:[]`."
     },
     {
       "semanticValidationId": "runtime.credentialless-attestation.forbidden-credential-sources",
       "validationClass": "RuntimeObservationBeforeSigning",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-309-309",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-319-319",
       "normativeRule": "Admitted image/Pod declarations forbid unapproved image `Env`, Pod `env`, `envFrom`, Secret volume, projected service-account-token volume, credential argv/path, and effective ServiceAccount token automount."
     },
     {
       "semanticValidationId": "runtime.credentialless-attestation.later-proc-public-pair-proof",
       "validationClass": "RuntimeObservationBeforeSigning",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-309-309",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-319-319",
       "normativeRule": "Later proc scans accept only zeroed bytes or the same public pairs; they never claim proc-file length zero."
     },
     {
       "semanticValidationId": "runtime.credentialless-attestation.live-environment-clear-proof",
       "validationClass": "RuntimeObservationBeforeSigning",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-309-309",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-319-319",
       "normativeRule": "Before T0, native code snapshots exact live OCI `environ`, byte-compares the bounded `/proc/self/environ` read, permits only `HOME`, `HOSTNAME`, `PATH`, `TERM`, `KUBERNETES_SERVICE_HOST`, `KUBERNETES_SERVICE_PORT`, and `KUBERNETES_SERVICE_PORT_HTTPS` under fixed public-value constraints, overwrites the strings, calls `clearenv`, and proves live pointer count zero."
     },
     {
       "semanticValidationId": "runtime.delivery.single-post-release-secret-free",
       "validationClass": "RuntimeObservationBeforeSigning",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-339-339",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-349-349",
       "normativeRule": "`SecretFreeDeliveryReceipt/v2` fields are `schemaVersion:\"chaos.secret-free-delivery-receipt/v2\"`, `tag:\"SecretFreeDeliveryReceipt\"`, `campaign:CampaignScopeV2`, `leaseId:Hex32`, `rowKey:Sha256`, `released:CredentialTransitionPointerV2`, `releasedGate:ReceiveGateIdentityV2` restricted to Released and identical descriptor/owner/generation to T6 held gate, `executor:PodExecutorIdentityV2`, `generationKeyFingerprintSha256:Sha256`, `tokenRequest:TokenRequestBindingV2`, `deliveryAttemptCount:1`, `deliveryDisposition:\"DeliveredOnce\"`, `deliveryStartedAtBoottime:BoottimeNs`, `deliveryCompletedAtBoottime:BoottimeNs`, `secretFreeDeliveryReceiptSha256:Sha256`, and `verifierSignature:SignatureV2`. It is created strictly after T6 durability and contains no credential material or derivative."
     },
     {
@@ -2599,13 +2665,13 @@
     {
       "semanticValidationId": "runtime.generation-key.phase-gate-possession-proof",
       "validationClass": "RuntimeObservationBeforeSigning",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-321-321",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-331-331",
       "normativeRule": "`GenerationKeyPossessionProof/v2` fields are `schemaVersion:\"chaos.generation-key-possession-proof/v2\"`, `tag:\"GenerationKeyPossessionProof\"`, `phase:\"PreLease\"|\"PostRelease\"`, `executor:PodExecutorIdentityV2`, `executorEpochId:Hex32`, `generationKey:AuthorityKeyV2` restricted to role `ExecutorGenerationKey` and algorithm `Ed25519`, `challengeBase64:CanonicalBase64` decoding to 32 bytes, `authorityRecordSha256:Sha256`, `receiveGate:ReceiveGateIdentityV2`, `observedAtBoottime:BoottimeNs`, `generationKeyPossessionProofSha256:Sha256`, and `generationKeySignature:SignatureV2`. PreLease requires gate Held and T2 authority SHA-256; PostRelease requires the identical gate Released and T6 authority SHA-256."
     },
     {
       "semanticValidationId": "runtime.generation-key.randomness-fingerprint-before-admission",
       "validationClass": "RuntimeObservationBeforeSigning",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-317-317",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-327-327",
       "normativeRule": "Before T2, native executor generates one Ed25519 generation key in locked non-dumpable memory from an exact 32-byte getrandom seed; short/error/all-zero rejects, private bytes never leave memory, and `generationKeyFingerprintSha256=H(canonical public SPKI DER)`."
     },
     {
@@ -2617,7 +2683,7 @@
     {
       "semanticValidationId": "runtime.post-release.scan-readiness-evidence",
       "validationClass": "RuntimeObservationBeforeSigning",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-343-343",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-353-353",
       "normativeRule": "Successful T8 requires `scanEvidence.findings:[]`, every nested result `findings:[]`, and readiness `postReleaseScanResultsSha256=scanEvidence.resultsSha256`."
     },
     {
@@ -2635,19 +2701,19 @@
     {
       "semanticValidationId": "runtime.process-observation.runner-sidecar-live-recheck",
       "validationClass": "RuntimeObservationBeforeSigning",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-355-355",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-365-365",
       "normativeRule": "`RuntimeProcessObservation/v2` fields are `schemaVersion:\"chaos.runtime-process-observation/v2\"`, `tag:\"RuntimeProcessObservation\"`, `arm:\"Runner\"|\"Sidecar\"`, `campaign:CampaignScopeV2`, `observerAuthority:EnrollmentStatusPointerV2`, `challenge:ChallengeBindingV2`, `subject:SubjectIdentityV2`, `architecture:\"amd64\"`, `process:ProcessIdentityV2`, `podUid:NonEmptyText|null` (null only for Runner), `canonicalContainerId:CanonicalContainerId|null` (null only for Runner), `imageManifestSha256:Sha256|null` (null only for Runner), `validity:ValidityWindowV2`, `runtimeObservationSha256:Sha256`, and `hostWitnessSignature:SignatureV2`. `observerAuthority.subjectRole` is HostWitness for both arms; `subject.role` is Runner or Sidecar exactly as selected. Sidecar compares its local fields when both observations arrive and repeats live checks after the final epoch manifest; signed observations reference no future frame."
     },
     {
       "semanticValidationId": "runtime.readiness.generation-key-post-scan-ack",
       "validationClass": "RuntimeObservationBeforeSigning",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-341-341",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-351-351",
       "normativeRule": "`FinalReadinessAcknowledgement/v2` fields are `schemaVersion:\"chaos.final-readiness-acknowledgement/v2\"`, `tag:\"FinalReadinessAcknowledgement\"`, `executor:PodExecutorIdentityV2`, `executorEpochId:Hex32`, `generationKeyFingerprintSha256:Sha256`, `tokenRequest:TokenRequestBindingV2`, `credentialReceiveReleasedSha256:Sha256`, `secretFreeDeliveryReceiptSha256:Sha256`, `postReleaseScanResultsSha256:Sha256`, `releasePosition:AdmissionAuthorityPositionV2`, `readinessState:\"Ready\"`, `observedAtBoottime:BoottimeNs`, `finalReadinessAcknowledgementSha256:Sha256`, and `generationKeySignature:SignatureV2`."
     },
     {
       "semanticValidationId": "runtime.runner-connection.descriptor-peer-process-observation",
       "validationClass": "RuntimeObservationBeforeSigning",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-204-204",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-214-214",
       "normativeRule": "`RunnerConnectionObservationV2` exact fields are `schemaVersion:\"chaos.runner-connection-observation/v2\"`, `tag:\"RunnerConnectionObservation\"`, `activeMarkerDigest:Sha256`, `connectionAttemptId:Hex32`, `challengeSha256:Sha256`, `acceptedSocket:DescriptorObservationV2`, `peerUid:U53`, `peerGid:U53`, `runnerProcess:ProcessIdentityV2`, `observedAtBoottime:BoottimeNs`, and `runnerConnectionObservationSha256:Sha256`. Its cap is 16 KiB."
     },
     {
@@ -2677,7 +2743,7 @@
     {
       "semanticValidationId": "runtime.tokenrequest.authenticated-api-secret-free-projections",
       "validationClass": "RuntimeObservationBeforeSigning",
-      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-281-281",
+      "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-291-291",
       "normativeRule": "`serviceAccount` fields come only from authenticated core-v1 `GET /api/v1/namespaces/{namespace}/serviceaccounts/{name}` metadata; `getAuditId` and `tokenRequestAuditId` come from the respective API-server `Audit-ID` response headers, and both calls use the exact `KubernetesApiServerV2` identity. The request projection is exactly `apiVersion:\"authentication.k8s.io/v1\"`, `kind:\"TokenRequest\"`, `spec.audiences:[\"chaos.cortexkit.dev/executor\"]`, admitted `expirationSeconds:U32` in `600..4294967295`, and `boundObjectRef:{apiVersion:\"v1\",kind:\"Pod\",name,uid}`. The response projection contains only `expirationTimestamp:Rfc3339Utc`. TokenRequest UID/resourceVersion and response UID/resourceVersion do not exist, and the TokenRequest object is never persisted. Every later audience, Pod UID, and expiry equals this signed observation. Token bytes, raw token-response digest, token hash, HMAC, or deterministic credential-derived equality value never enters any frame, record, receipt, fact, corpus byte, or terminal."
     },
     {
@@ -6611,6 +6677,7 @@
           "activeMarkerDigest",
           "sidecarLocalObservation",
           "sidecarLocalObservationSha256",
+          "sessionCheckpoint",
           "challengeBase64",
           "challengeSha256",
           "issuedAtBoottime",
@@ -6637,6 +6704,16 @@
           },
           "sidecarLocalObservationSha256": {
             "$ref": "#/definitions/Sha256"
+          },
+          "sessionCheckpoint": {
+            "oneOf": [
+              {
+                "$ref": "#/definitions/SidecarSessionCheckpointV2"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "challengeBase64": {
             "$ref": "#/definitions/CanonicalBase64_32"
@@ -6920,11 +6997,45 @@
               }
             }
           },
+          "SessionRunnerLedgerHeadV2": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "ledgerId",
+              "fileIdentitySha256",
+              "sequence",
+              "endOffset",
+              "headSha256"
+            ],
+            "properties": {
+              "ledgerId": {
+                "const": "bootstrap-session.v2.jsonl"
+              },
+              "fileIdentitySha256": {
+                "$ref": "#/definitions/Sha256"
+              },
+              "sequence": {
+                "$ref": "#/definitions/U53"
+              },
+              "endOffset": {
+                "$ref": "#/definitions/U53"
+              },
+              "headSha256": {
+                "$ref": "#/definitions/Sha256"
+              }
+            }
+          },
           "Sha256": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
             "minLength": 64,
             "maxLength": 64
+          },
+          "SidecarCheckpointCountersignatureBase64": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9+/]{85}[AQgw]==$",
+            "minLength": 88,
+            "maxLength": 88
           },
           "SidecarLocalObservationV2": {
             "type": "object",
@@ -6979,6 +7090,50 @@
               },
               "sidecarLocalObservationSha256": {
                 "$ref": "#/definitions/Sha256"
+              }
+            }
+          },
+          "SidecarSessionCheckpointV2": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schemaVersion",
+              "tag",
+              "campaignId",
+              "runnerSessionHead",
+              "signerRole",
+              "signerKeyId",
+              "signerSpkiSha256",
+              "signatureAlgorithm",
+              "sidecarCountersignatureBase64"
+            ],
+            "properties": {
+              "schemaVersion": {
+                "const": "chaos.aimock-sidecar-session-checkpoint/v2"
+              },
+              "tag": {
+                "const": "SidecarSessionCheckpoint"
+              },
+              "campaignId": {
+                "$ref": "#/definitions/NonEmptyText"
+              },
+              "runnerSessionHead": {
+                "$ref": "#/definitions/SessionRunnerLedgerHeadV2"
+              },
+              "signerRole": {
+                "const": "Sidecar"
+              },
+              "signerKeyId": {
+                "$ref": "#/definitions/NonEmptyText"
+              },
+              "signerSpkiSha256": {
+                "$ref": "#/definitions/Sha256"
+              },
+              "signatureAlgorithm": {
+                "const": "Ed25519"
+              },
+              "sidecarCountersignatureBase64": {
+                "$ref": "#/definitions/SidecarCheckpointCountersignatureBase64"
               }
             }
           },
@@ -7173,6 +7328,16 @@
         "artifact.scalar.decimal-u64",
         "artifact.scalar.nonempty-text-bytes",
         "artifact.sidecar-challenge.nested-observation-digest-alias",
+        "artifact.sidecar-challenge.session-checkpoint-closed-arm",
+        "artifact.signature.sidecar-session-checkpoint-preimage",
+        "authority.session-checkpoint.acknowledgement-consumer",
+        "authority.session-checkpoint.campaign-signer-countersignature",
+        "authority.session-one-in-flight.append-gate",
+        "authority.session-one-in-flight.one-behind-recovery",
+        "authority.session-one-in-flight.two-behind-tampering",
+        "authority.session-replay.checkpoint-seed-eof",
+        "authority.session-replay.genesis-absence-distinction",
+        "authority.session-replay.rewrite-distinguished-from-one-behind",
         "runtime.sidecar-challenge.five-second-lifetime",
         "runtime.sidecar-local.descriptor-peer-process-observation"
       ]
@@ -8113,7 +8278,12 @@
         "authority.challenge-acceptance.session-ledger-first-accept",
         "authority.digest.runner-stable-subject-key-binding",
         "authority.pointer.unique-full-reference",
-        "authority.runner-ledger.receipt-head-fsync-chain"
+        "authority.runner-ledger.receipt-head-fsync-chain",
+        "authority.session-one-in-flight.append-gate",
+        "authority.session-one-in-flight.one-behind-recovery",
+        "authority.session-one-in-flight.two-behind-tampering",
+        "authority.session-replay.checkpoint-seed-eof",
+        "authority.session-replay.rewrite-distinguished-from-one-behind"
       ]
     },
     {
@@ -9105,7 +9275,12 @@
         "authority.digest.runner-stable-subject-key-binding",
         "authority.pointer.unique-full-reference",
         "authority.reference.embedded-byte-digest-receipt-head-position",
-        "authority.runner-ledger.receipt-head-fsync-chain"
+        "authority.runner-ledger.receipt-head-fsync-chain",
+        "authority.session-one-in-flight.append-gate",
+        "authority.session-one-in-flight.one-behind-recovery",
+        "authority.session-one-in-flight.two-behind-tampering",
+        "authority.session-replay.checkpoint-seed-eof",
+        "authority.session-replay.rewrite-distinguished-from-one-behind"
       ]
     },
     {
@@ -9536,6 +9711,7 @@
         "authority.epoch-manifest.complete-terminal-frame-vector",
         "authority.epoch-manifest.member-cap-vector-wrapper-wire-proof",
         "authority.epoch-manifest.ordered-entry-vector-preimage",
+        "authority.epoch-manifest.predecessor-replay-connection-count",
         "authority.epoch-manifest.runtime-partition-three-frame-proof",
         "authority.pointer.unique-full-reference",
         "authority.runner-ledger.receipt-head-fsync-chain"

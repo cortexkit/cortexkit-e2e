@@ -25,8 +25,8 @@
   "formulaRows": [
     {
       "formulaId": "formula.aggregate-success-headroom",
-      "expression": "25165824-17346218=7819606",
-      "result": 7819606,
+      "expression": "25165824-18046249=7119575",
+      "result": 7119575,
       "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate"
     },
     {
@@ -37,13 +37,13 @@
     },
     {
       "formulaId": "formula.connection-count-maximum",
-      "expression": "1+15+1+4+12+12+16+2+1+1+1=66",
-      "result": 66,
+      "expression": "1+1+15+1+4+12+12+16+2+1+1+1=67",
+      "result": 67,
       "designCitation": "bootstrap-v2-regate.md#section-10-success-counts"
     },
     {
       "formulaId": "formula.connection-count-minimum",
-      "expression": "1+15+1+1+6+12+1+2+1+1+1=42",
+      "expression": "0+1+15+1+1+6+12+1+2+1+1+1=42",
       "result": 42,
       "designCitation": "bootstrap-v2-regate.md#section-10-success-counts"
     },
@@ -55,14 +55,14 @@
     },
     {
       "formulaId": "formula.inbound-maximum-payload",
-      "expression": "7913509+9399405=17312914",
-      "result": 17312914,
+      "expression": "7913509+10099428=18012937",
+      "result": 18012937,
       "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate"
     },
     {
       "formulaId": "formula.inbound-maximum-wire",
-      "expression": "7913629+9399813=17313442",
-      "result": 17313442,
+      "expression": "7913629+10099844=18013473",
+      "result": 18013473,
       "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate"
     },
     {
@@ -73,20 +73,20 @@
     },
     {
       "formulaId": "formula.refusal-wire-total",
-      "expression": "524288+8+32768+8=557072",
-      "result": 557072,
+      "expression": "700031+524288+8+32768+8=1257103",
+      "result": 1257103,
       "designCitation": "bootstrap-v2-regate.md#section-10-refusal-aggregate"
     },
     {
       "formulaId": "formula.success-maximum-payload",
-      "expression": "17312914+32768=17345682",
-      "result": 17345682,
+      "expression": "18012937+32768=18045705",
+      "result": 18045705,
       "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate"
     },
     {
       "formulaId": "formula.success-maximum-wire",
-      "expression": "17313442+32776=17346218",
-      "result": 17346218,
+      "expression": "18013473+32776=18046249",
+      "result": 18046249,
       "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate"
     },
     {
@@ -142,7 +142,7 @@
       "capId": "cap.aggregate.inbound-payload-maximum",
       "boundaryKind": "bytes",
       "accountingDomain": "canonical-frame-payload-bytes",
-      "inclusiveLimitBytes": 17312914,
+      "inclusiveLimitBytes": 18012937,
       "inclusiveCountRange": null,
       "proofMode": "enclosing-reconstructed",
       "prerequisiteStages": [
@@ -155,7 +155,7 @@
       "capId": "cap.aggregate.inbound-wire-maximum",
       "boundaryKind": "bytes",
       "accountingDomain": "transport-wire-bytes",
-      "inclusiveLimitBytes": 17313442,
+      "inclusiveLimitBytes": 18013473,
       "inclusiveCountRange": null,
       "proofMode": "enclosing-reconstructed",
       "prerequisiteStages": [
@@ -208,11 +208,11 @@
       "capId": "cap.aggregate.nonmember-payload-maximum",
       "boundaryKind": "bytes",
       "accountingDomain": "canonical-frame-payload-bytes",
-      "inclusiveLimitBytes": 9399405,
+      "inclusiveLimitBytes": 10099428,
       "inclusiveCountRange": null,
       "proofMode": "enclosing-reconstructed",
       "prerequisiteStages": [
-        "fifty-one-nonmember-frame-caps",
+        "fifty-two-nonmember-frame-caps",
         "base64-length-formula",
         "metadata-cap"
       ],
@@ -222,11 +222,11 @@
       "capId": "cap.aggregate.nonmember-raw-maximum",
       "boundaryKind": "bytes",
       "accountingDomain": "decoded-payload-bytes",
-      "inclusiveLimitBytes": 7012352,
+      "inclusiveLimitBytes": 7536640,
       "inclusiveCountRange": null,
       "proofMode": "enclosing-reconstructed",
       "prerequisiteStages": [
-        "fifty-one-nonmember-frame-caps"
+        "fifty-two-nonmember-frame-caps"
       ],
       "designCitation": "bootstrap-v2-regate.md#section-10-nonmember-arithmetic"
     },
@@ -234,7 +234,7 @@
       "capId": "cap.aggregate.nonmember-wire-maximum",
       "boundaryKind": "bytes",
       "accountingDomain": "transport-wire-bytes",
-      "inclusiveLimitBytes": 9399813,
+      "inclusiveLimitBytes": 10099844,
       "inclusiveCountRange": null,
       "proofMode": "enclosing-reconstructed",
       "prerequisiteStages": [
@@ -247,11 +247,12 @@
       "capId": "cap.aggregate.refusal-wire",
       "boundaryKind": "bytes",
       "accountingDomain": "transport-wire-bytes",
-      "inclusiveLimitBytes": 557072,
+      "inclusiveLimitBytes": 1257103,
       "inclusiveCountRange": null,
       "proofMode": "enclosing-reconstructed",
       "prerequisiteStages": [
         "outbound-challenge-cap",
+        "predecessor-replay-cap",
         "refused-carrier-cap",
         "transport-prefix"
       ],
@@ -302,7 +303,7 @@
       "capId": "cap.aggregate.success-payload-maximum",
       "boundaryKind": "bytes",
       "accountingDomain": "canonical-frame-payload-bytes",
-      "inclusiveLimitBytes": 17345682,
+      "inclusiveLimitBytes": 18045705,
       "inclusiveCountRange": null,
       "proofMode": "enclosing-reconstructed",
       "prerequisiteStages": [
@@ -315,7 +316,7 @@
       "capId": "cap.aggregate.success-wire-maximum",
       "boundaryKind": "bytes",
       "accountingDomain": "transport-wire-bytes",
-      "inclusiveLimitBytes": 17346218,
+      "inclusiveLimitBytes": 18046249,
       "inclusiveCountRange": null,
       "proofMode": "enclosing-reconstructed",
       "prerequisiteStages": [
@@ -331,10 +332,11 @@
       "inclusiveLimitBytes": null,
       "inclusiveCountRange": {
         "minimum": 42,
-        "maximum": 66
+        "maximum": 67
       },
       "proofMode": "aggregate-or-count",
       "prerequisiteStages": [
+        "predecessor-replay-count",
         "accepted-handshake",
         "epoch-frame-count"
       ],

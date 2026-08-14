@@ -255,9 +255,11 @@ try {
         : configuredMutation;
     const matchCount = occurrences(originalText, mutation.pattern);
     if (matchCount !== 1) {
-      throw new Error(
+      console.error(
         `${mutation.label}: expected exactly one mutation pattern, found ${matchCount}; byte delta -0/+0`,
       );
+      process.exitCode = 3;
+      break;
     }
     const mutatedText = originalText.replace(mutation.pattern, mutation.replacement);
     const mutatedBytes = new TextEncoder().encode(mutatedText);

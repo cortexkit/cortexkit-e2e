@@ -161,6 +161,23 @@
     "sidecarLocalObservationSha256": "0000000000000000000000000000000000000000000000000000000000000000"
   },
   "sidecarLocalObservationSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "sessionCheckpoint": {
+    "schemaVersion": "chaos.aimock-sidecar-session-checkpoint/v2",
+    "tag": "SidecarSessionCheckpoint",
+    "campaignId": "x",
+    "runnerSessionHead": {
+      "ledgerId": "bootstrap-session.v2.jsonl",
+      "fileIdentitySha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sequence": 0,
+      "endOffset": 0,
+      "headSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "signerRole": "Sidecar",
+    "signerKeyId": "x",
+    "signerSpkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "signatureAlgorithm": "Ed25519",
+    "sidecarCountersignatureBase64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+  },
   "challengeBase64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
   "challengeSha256": "0000000000000000000000000000000000000000000000000000000000000000",
   "issuedAtBoottime": "0",

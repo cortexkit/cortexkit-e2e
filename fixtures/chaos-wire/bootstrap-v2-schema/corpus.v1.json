@@ -42,9 +42,9 @@
     {
       "schemaId": "chaos.aimock-sidecar-bootstrap-challenge/v2",
       "schemaPath": "src/chaos/schema/aimock-bootstrap-v2/aimock-sidecar-bootstrap-challenge.v2.schema.json",
-      "schemaSha256": "2b22b9256483e4040140cbf14916cd63d875c1f992d0758a65656ba20bc896ae",
+      "schemaSha256": "6025d37f3e2e06d87635666ace623cd2fb41894933603e95e4d2464d5cd0fe76",
       "samplePath": "fixtures/chaos-wire/bootstrap-v2-schema/aimock-sidecar-bootstrap-challenge.v2.valid.json",
-      "sampleSha256": "f130c4ee938ab046168e90494b10a19a652e176e2aed9dad778c0755764610a3"
+      "sampleSha256": "e77bf6e0c4080d3cd029eb91bfa7c006b2d01d32a4afa994211d5c65a44cf50b"
     },
     {
       "schemaId": "chaos.bootstrap-challenge-acceptance-recipe/v2",

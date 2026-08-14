@@ -11,6 +11,7 @@
     "activeMarkerDigest",
     "sidecarLocalObservation",
     "sidecarLocalObservationSha256",
+    "sessionCheckpoint",
     "challengeBase64",
     "challengeSha256",
     "issuedAtBoottime",
@@ -37,6 +38,16 @@
     },
     "sidecarLocalObservationSha256": {
       "$ref": "#/definitions/Sha256"
+    },
+    "sessionCheckpoint": {
+      "oneOf": [
+        {
+          "$ref": "#/definitions/SidecarSessionCheckpointV2"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "challengeBase64": {
       "$ref": "#/definitions/CanonicalBase64_32"
@@ -320,11 +331,45 @@
         }
       }
     },
+    "SessionRunnerLedgerHeadV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ledgerId",
+        "fileIdentitySha256",
+        "sequence",
+        "endOffset",
+        "headSha256"
+      ],
+      "properties": {
+        "ledgerId": {
+          "const": "bootstrap-session.v2.jsonl"
+        },
+        "fileIdentitySha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "sequence": {
+          "$ref": "#/definitions/U53"
+        },
+        "endOffset": {
+          "$ref": "#/definitions/U53"
+        },
+        "headSha256": {
+          "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
     "Sha256": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$",
       "minLength": 64,
       "maxLength": 64
+    },
+    "SidecarCheckpointCountersignatureBase64": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]{85}[AQgw]==$",
+      "minLength": 88,
+      "maxLength": 88
     },
     "SidecarLocalObservationV2": {
       "type": "object",
@@ -379,6 +424,50 @@
         },
         "sidecarLocalObservationSha256": {
           "$ref": "#/definitions/Sha256"
+        }
+      }
+    },
+    "SidecarSessionCheckpointV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "tag",
+        "campaignId",
+        "runnerSessionHead",
+        "signerRole",
+        "signerKeyId",
+        "signerSpkiSha256",
+        "signatureAlgorithm",
+        "sidecarCountersignatureBase64"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "chaos.aimock-sidecar-session-checkpoint/v2"
+        },
+        "tag": {
+          "const": "SidecarSessionCheckpoint"
+        },
+        "campaignId": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "runnerSessionHead": {
+          "$ref": "#/definitions/SessionRunnerLedgerHeadV2"
+        },
+        "signerRole": {
+          "const": "Sidecar"
+        },
+        "signerKeyId": {
+          "$ref": "#/definitions/NonEmptyText"
+        },
+        "signerSpkiSha256": {
+          "$ref": "#/definitions/Sha256"
+        },
+        "signatureAlgorithm": {
+          "const": "Ed25519"
+        },
+        "sidecarCountersignatureBase64": {
+          "$ref": "#/definitions/SidecarCheckpointCountersignatureBase64"
         }
       }
     },

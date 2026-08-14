@@ -76,8 +76,8 @@
       "proofMode": "enclosing-reconstructed",
       "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate",
       "boundaryValues": [
-        17312914,
-        17312915
+        18012937,
+        18012938
       ],
       "vectorStatus": "deferred",
       "blockingSurface": "epoch-aggregate",
@@ -91,8 +91,8 @@
       "proofMode": "enclosing-reconstructed",
       "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate",
       "boundaryValues": [
-        17313442,
-        17313443
+        18013473,
+        18013474
       ],
       "vectorStatus": "deferred",
       "blockingSurface": "connection-accounting",
@@ -151,8 +151,8 @@
       "proofMode": "enclosing-reconstructed",
       "designCitation": "bootstrap-v2-regate.md#section-10-nonmember-arithmetic",
       "boundaryValues": [
-        9399405,
-        9399406
+        10099428,
+        10099429
       ],
       "vectorStatus": "deferred",
       "blockingSurface": "epoch-aggregate",
@@ -166,8 +166,8 @@
       "proofMode": "enclosing-reconstructed",
       "designCitation": "bootstrap-v2-regate.md#section-10-nonmember-arithmetic",
       "boundaryValues": [
-        7012352,
-        7012353
+        7536640,
+        7536641
       ],
       "vectorStatus": "deferred",
       "blockingSurface": "epoch-aggregate",
@@ -181,8 +181,8 @@
       "proofMode": "enclosing-reconstructed",
       "designCitation": "bootstrap-v2-regate.md#section-10-nonmember-arithmetic",
       "boundaryValues": [
-        9399813,
-        9399814
+        10099844,
+        10099845
       ],
       "vectorStatus": "deferred",
       "blockingSurface": "connection-accounting",
@@ -196,8 +196,8 @@
       "proofMode": "enclosing-reconstructed",
       "designCitation": "bootstrap-v2-regate.md#section-10-refusal-aggregate",
       "boundaryValues": [
-        557072,
-        557073
+        1257103,
+        1257104
       ],
       "vectorStatus": "deferred",
       "blockingSurface": "connection-accounting",
@@ -256,8 +256,8 @@
       "proofMode": "enclosing-reconstructed",
       "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate",
       "boundaryValues": [
-        17345682,
-        17345683
+        18045705,
+        18045706
       ],
       "vectorStatus": "deferred",
       "blockingSurface": "epoch-aggregate",
@@ -271,8 +271,8 @@
       "proofMode": "enclosing-reconstructed",
       "designCitation": "bootstrap-v2-regate.md#section-10-success-aggregate",
       "boundaryValues": [
-        17346218,
-        17346219
+        18046249,
+        18046250
       ],
       "vectorStatus": "deferred",
       "blockingSurface": "connection-accounting",
@@ -288,8 +288,8 @@
       "boundaryValues": [
         41,
         42,
-        66,
-        67
+        67,
+        68
       ],
       "vectorStatus": "deferred",
       "blockingSurface": "connection-accounting",
