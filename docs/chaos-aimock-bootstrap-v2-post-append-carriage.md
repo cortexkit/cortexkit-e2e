@@ -80,8 +80,36 @@ Two instances of one deficit:
 - **admission**: T2, T9, T12 — one carrier-shape deficit in three instances (recipe sent, pointer
   later, signed frame never)
 
-Open for the gate: whether one frame kind with a path discriminant, or one per path. I have no
-measurement favouring either and will not guess.
+### One frame kind or two — decided by measurement
+
+The discriminator: **one kind if and only if both arms have identical frame-sequencing rules after
+their append; two kinds if the arms sequence differently.** The transport enforces sequence legality
+**by kind** and parses no payloads, so if the two arms may legally be followed by different frames,
+the kind must carry the arm — otherwise the state machine would have to parse bytes to know what may
+come next, which is the layering hole this design already refused.
+
+Measured at `aimock_v3_transport.rs`:
+
+```
+L611  ChallengeAccepted => self.state = ReceivingEpoch
+L614  ChallengeRefused  => self.state = Refused
+L485  Refused | Complete => Err(SuccessorFrame,
+                               "received a frame after its terminal frame")
+```
+
+**The arms sequence differently, decisively.** An accepted handshake moves the connection to
+`ReceivingEpoch`, where 41..65 epoch frames and a terminal manifest are legal. A refusal moves it to
+`Refused`, where **any** further frame is rejected as `SuccessorFrame`.
+
+So: **two kinds.** A post-append acceptance frame is followed by the epoch stream; a post-append
+refusal frame is terminal. One kind could not express that difference without the transport reading
+payloads.
+
+This also settles the refusal frame's position: it must be the **last** frame on a refused
+connection, since `Refused` admits no successor. The refusal arm therefore needs its append-evidence
+frame emitted before the state transition that closes the connection — a sequencing question the
+acceptance arm does not have, and the clearest instance of why refusal-first is mechanism rather than
+style.
 
 ## Refusal-first design obligation
 
@@ -95,7 +123,12 @@ accumulates epoch frames before verifying the response carrier, so a valid refus
 
 ## Conformance arm
 
-**Every prose mandate over the wire gets a named test that TRIES it.** Three defects this cycle came
+**Every prose mandate over the wire gets a named test that TRIES it**, and the mandate inventory is
+**derived by extraction from `regate.md`** — every sentence containing a wire obligation (`MUST`,
+"transmits", "returns", "appends and returns") — never hand-listed. A hand-listed mandate set is the
+transcribed-allowlist defect one level up: it agrees with its source at the moment it is typed and
+decays silently thereafter. State the extraction rule in the arm so the inventory can be regenerated
+and diffed. Three defects this cycle came
 from mandates nothing exercised:
 
 | defect | shape |
@@ -108,6 +141,23 @@ The class escalates from wrong-value through unrepresentable-case to unrepresent
 every layer stayed green because nothing ever tried. The conformance arm closes all three: for each
 mandate sentence, a test that attempts the mandated behaviour and fails loudly when the wire cannot
 represent it.
+
+## Interaction with the 42..67 inbound-frame bound
+
+The post-append frames are new inbound wire surface, and this amendment **must not mint a second
+cap-drift scar**. The bound is `cap.count.connection-inbound-frames {42, 67}`, adjudicated, with the
++1 already spoken for as the predecessor-replay term.
+
+Two admissible answers, and the gate must pick one explicitly rather than leaving it derivable:
+
+- **The new frames fit inside the existing envelope** — preferred, and the amendment should show the
+  arithmetic per arm rather than asserting it.
+- **The bound widens** — permitted only with the enforcement constant, the normative row, and the
+  fixture arithmetic moving in the same change, because `BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES`
+  and `caps-counts.v1.json` drifting apart is exactly the defect this cycle already paid for.
+
+Either way the conformance arm covers it: a connection at the boundary, per arm, that fails loudly if
+the enforcement and the normative row disagree.
 
 ## Editing note
 
