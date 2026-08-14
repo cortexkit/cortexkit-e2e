@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "chaos.bootstrap-frame/v2",
+  "tag": "BootstrapFrame",
+  "frameKind": "PostAppendRefusalCarrier",
+  "schemaId": "chaos.canonical-bytes/v2",
+  "encoding": "CanonicalJson",
+  "payloadBase64": "eyJieXRlTGVuZ3RoIjowLCJieXRlc0Jhc2U2NCI6IiIsImVuY29kaW5nIjoiQ2Fub25pY2FsSnNvbiIsInNjaGVtYUlkIjoieCIsInNjaGVtYVZlcnNpb24iOiJjaGFvcy5jYW5vbmljYWwtYnl0ZXMvdjIiLCJzaGEyNTYiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIn0=",
+  "decodedLength": 194,
+  "payloadSha256": "74b49c08ac16893301edf8eb8b9808c5cfc3d4374cda8a08e0c0e58908e9354b"
+}

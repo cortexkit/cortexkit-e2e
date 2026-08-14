@@ -1198,13 +1198,13 @@ fn materialized_json_routes_agree() {
         manifest
             .get("reachableJsonRouteCount")
             .and_then(Value::as_u64),
-        Some(38)
+        Some(40)
     );
     let frames = manifest
         .get("frames")
         .and_then(Value::as_array)
         .expect("materialized frames");
-    assert_eq!(frames.len(), 38);
+    assert_eq!(frames.len(), 40);
     for frame in frames {
         let registration_id = frame
             .get("registrationId")

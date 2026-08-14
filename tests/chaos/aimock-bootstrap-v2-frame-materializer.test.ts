@@ -37,7 +37,7 @@ function combinedDigest(outputs: ReadonlyMap<string, Uint8Array>): string {
 describe("Bootstrap-v2 frame materializer", () => {
   test("committed frames are fresh schema-derived BootstrapFrame wrappers", async () => {
     const materialization = await materializeBootstrapV2Frames();
-    expect(materialization.frames).toHaveLength(38);
+    expect(materialization.frames).toHaveLength(40);
     expect(materialization.adverseFrames).toHaveLength(4);
 
     const frameValidator = new Ajv({ allErrors: true, strict: false }).compile(
@@ -60,7 +60,7 @@ describe("Bootstrap-v2 frame materializer", () => {
     const manifest = json(BOOTSTRAP_V2_FRAME_MANIFEST_PATH);
     const frames = manifest.frames as Array<JsonRecord>;
     const staticWitnesses = manifest.handAuthoredPayloads as Array<JsonRecord>;
-    expect(frames).toHaveLength(38);
+    expect(frames).toHaveLength(40);
     expect(staticWitnesses).toHaveLength(15);
     for (const row of [...frames, ...staticWitnesses]) {
       const path = String(row.framePath ?? row.path);

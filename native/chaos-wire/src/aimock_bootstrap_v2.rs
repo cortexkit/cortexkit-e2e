@@ -1931,17 +1931,7 @@ fn existing_v1_schema(catalog: &Value, schema_id: &str) -> Value {
 
 fn schema_for_registration(catalog: &Value, registration: &Value) -> Option<Value> {
     let registration_id = registration.get("registrationId")?.as_str()?;
-    let schema_id = match registration.get("schemaId")?.as_str() {
-        Some(schema_id) => schema_id,
-        None if matches!(
-            registration_id,
-            "wire.post-append-acceptance-carrier" | "wire.post-append-refusal-carrier"
-        ) =>
-        {
-            "chaos.canonical-bytes/v2"
-        }
-        None => return None,
-    };
+    let schema_id = registration.get("schemaId")?.as_str()?;
     match registration.get("validationMode")?.as_str()? {
         "GeneratedClosedSchema" => catalog
             .pointer("/schemaDefinitions/rows")?
@@ -1952,10 +1942,11 @@ fn schema_for_registration(catalog: &Value, registration: &Value) -> Option<Valu
             .cloned(),
         "ExistingV1Binding" => Some(existing_v1_schema(catalog, schema_id)),
         "PureNonSchemaValidator"
-            if matches!(
-                registration_id,
-                "wire.post-append-acceptance-carrier" | "wire.post-append-refusal-carrier"
-            ) =>
+            if schema_id == "chaos.canonical-bytes/v2"
+                && matches!(
+                    registration_id,
+                    "wire.post-append-acceptance-carrier" | "wire.post-append-refusal-carrier"
+                ) =>
         {
             catalog
                 .pointer("/schemaDefinitions/rows")?

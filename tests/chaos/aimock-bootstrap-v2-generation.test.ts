@@ -756,7 +756,12 @@ describe("Bootstrap-v2 closed generated catalog and registries", () => {
     expect(array(indexes.existingBindingIds, "indexes.existingBindingIds")).toHaveLength(18);
 
     const registrations = array(documents.catalogRegistrations.registrations, "registrations").map((row) => asJsonObject(row, "registration"));
-    expect(registrations.filter((row) => row.schemaId === null)).toHaveLength(4);
+    expect(registrations.filter((row) => row.schemaId === null)).toHaveLength(2);
+    expect(
+      registrations
+        .filter((row) => string(row.registrationId, "registrationId").startsWith("wire.post-append-"))
+        .map((row) => row.schemaId),
+    ).toEqual(["chaos.canonical-bytes/v2", "chaos.canonical-bytes/v2"]);
     expect(registrations.filter((row) => row.generatedFilename !== null)).toHaveLength(78);
     expect(registrations.filter((row) => row.generatedFilename === null)).toHaveLength(25);
     const frameGroups = new Map<string, JsonObject[]>();

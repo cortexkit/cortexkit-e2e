@@ -3060,7 +3060,7 @@
     },
     {
       "registrationId": "wire.post-append-acceptance-carrier",
-      "schemaId": null,
+      "schemaId": "chaos.canonical-bytes/v2",
       "generatedFilename": null,
       "classification": "schema-less-policy",
       "frameKind": "PostAppendAcceptanceCarrier",
@@ -3076,7 +3076,7 @@
     },
     {
       "registrationId": "wire.post-append-refusal-carrier",
-      "schemaId": null,
+      "schemaId": "chaos.canonical-bytes/v2",
       "generatedFilename": null,
       "classification": "schema-less-policy",
       "frameKind": "PostAppendRefusalCarrier",

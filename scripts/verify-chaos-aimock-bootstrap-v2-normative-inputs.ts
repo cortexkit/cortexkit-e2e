@@ -210,7 +210,7 @@ const DESIGN_CONTENT_COMMIT = "a00428d697c093e5c8deb61fb4aa2d1dec5e4f74";
 const AUTHORIZATION_COMMIT = "3cd333305918da3cffb5def7e10ea9756b589f72";
 const CARGO_LOCK_SHA256 = "96a194dc7cc6ce00efb6730f7efba5a85bcc744e326724ad99c7ad899c5af995";
 const BUN_LOCK_SHA256 = "32d1de799d3b385c19ecd9fabd389912c200d27b1f2656495951ded20b375523";
-const NORMATIVE_INDEX_SHA256 = "6e927adfbfd41b9338a638bd4096ea72c84cfff04d0ab30bb7b1edb2bb55dfd5";
+const NORMATIVE_INDEX_SHA256 = "40c5381627762c5e1bc580cd6c98ab1d9f13e51e44828d014a50cf1956d1c56e";
 const SELECTED_VALUES_RULING = "pm_01825a7a";
 const SELECTED_VALUES_OBLIGATION_RULING = "pm_01825a7a";
 const SECCOMP_RULING = "pm_739fb07c";
@@ -224,10 +224,10 @@ const APPENDIX_PATHS = [
 ] as const;
 const EXPECTED_APPENDIX_RAW_HASHES: Record<string, string> = {
   "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json": "6096eff09581f212910a4c5d7920ffbbf35d2c6da3650f3d5ebdcc9cfbc65c08",
-  "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json": "5e0172854f709f225eaa33d509181c783eab6319a21cac4133514fd0c2a6126d",
+  "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json": "b0a99fca1a3a6e8755ba24e79a60f0f1356af7a1a180827c4946d6f52b6851bd",
   "docs/chaos-aimock-bootstrap-v2-normative/existing-v1-bindings.v1.json": "aa9ac9c4446b7f7131709175844c85e6361119117dbf5ee1efebcfac6810815b",
   "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json": "b19fcb262181d797a5e081a96a3dd0428da0c3ffb7a2a6760234121db4776dc7",
-  "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json": "e1db685548fbed670cbb3461ca5ac61f6c065807f63848f45b4915f0bdeaca98",
+  "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json": "9be9468a711628e3737692e9f02cda7fcf00077931820261a0897d09f34c0e6f",
   "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json": "08c194612dde0bf0a014ec1f93681c9ef4b9610a39c5ff3c6712f84093f9bc89",
 };
 const EXPECTED_ROW_COUNTS: Record<string, number> = {
@@ -1390,7 +1390,7 @@ export function verifyEncodedInnerRouteGraph(
   for (const registration of registrations) {
     quotientAssert(typeof registration.registrationId === "string" && !byRegistration.has(registration.registrationId), ENCODED_INNER_GRAPH_ERROR.registry, `registration ID is missing or duplicated: ${String(registration.registrationId)}`);
     byRegistration.set(registration.registrationId, registration);
-    if (registration.schemaId !== null) {
+    if (registration.schemaId !== null && registration.validationMode !== "PureNonSchemaValidator" && registration.validationMode !== "DeferredSelectedValuesChartValidation") {
       quotientAssert(typeof registration.schemaId === "string" && !bySchema.has(registration.schemaId), ENCODED_INNER_GRAPH_ERROR.registry, `schema target is missing or ambiguous: ${String(registration.schemaId)}`);
       bySchema.set(registration.schemaId, registration);
     }
@@ -1623,7 +1623,8 @@ export function verifyEncodedInnerRouteGraph(
     const targetRegistration = typeof dispatch.registrationId === "string" ? byRegistration.get(dispatch.registrationId) : undefined;
     quotientAssert(targetRegistration !== undefined && targetRegistration.frameKind === dispatch.frameKind && targetRegistration.encoding === dispatch.encoding && (targetRegistration.schemaId === null || targetRegistration.schemaId === dispatch.schemaId), ENCODED_INNER_GRAPH_ERROR.dispatchTarget, `dispatch target is incompatible: ${String(dispatch.dispatchKey)}`);
     const postAppendCarrier = dispatch.schemaId === canonical.schemaId
-      && targetRegistration.schemaId === null
+      && targetRegistration.schemaId === canonical.schemaId
+      && targetRegistration.validationMode === "PureNonSchemaValidator"
       && (targetRegistration.registrationId === "wire.post-append-acceptance-carrier" || targetRegistration.registrationId === "wire.post-append-refusal-carrier");
     quotientAssert(
       postAppendCarrier || targetRegistration.registrationId !== canonical.registrationId && dispatch.schemaId !== canonical.schemaId,

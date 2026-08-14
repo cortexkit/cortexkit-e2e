@@ -2,7 +2,7 @@
   "schemaVersion": "chaos.bootstrap-v2-frame-materialization/v1",
   "frameSchemaId": "chaos.bootstrap-frame/v2",
   "frameSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.bootstrap-frame/v2",
-  "reachableJsonRouteCount": 38,
+  "reachableJsonRouteCount": 40,
   "deferredYamlRoutes": [
     {
       "dispatchKey": "CampaignManifestMember|SelectedValuesExactYaml/v2|ExactSourceYaml",
@@ -510,6 +510,32 @@
       "frameSha256": "fc7ebc36ec989c501b9e4951f164763d4dec4a113df26889958eb994c40533cf",
       "payloadSha256": "d34558282dafacc037f425ecadbaafd4eb0bbe75abb8c10889c28a503ffe0689",
       "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.host-bootstrap-branch-witness/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "wire.post-append-acceptance-carrier",
+      "dispatchKey": "PostAppendAcceptanceCarrier|chaos.canonical-bytes/v2|CanonicalJson",
+      "frameKind": "PostAppendAcceptanceCarrier",
+      "schemaId": "chaos.canonical-bytes/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/wire.post-append-acceptance-carrier.frame.json",
+      "frameSha256": "4341766b6b0eddd7a0e6cbe685bbebde0d6178025ec33fce6b66a117214c20af",
+      "payloadSha256": "74b49c08ac16893301edf8eb8b9808c5cfc3d4374cda8a08e0c0e58908e9354b",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.canonical-bytes/v2",
+      "payloadSchemaRawFileSha256": null,
+      "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
+    },
+    {
+      "registrationId": "wire.post-append-refusal-carrier",
+      "dispatchKey": "PostAppendRefusalCarrier|chaos.canonical-bytes/v2|CanonicalJson",
+      "frameKind": "PostAppendRefusalCarrier",
+      "schemaId": "chaos.canonical-bytes/v2",
+      "encoding": "CanonicalJson",
+      "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/wire.post-append-refusal-carrier.frame.json",
+      "frameSha256": "357eacdb2090e603efc57e125317fe056252d0d380a6a8cd9cb29d21c2faae72",
+      "payloadSha256": "74b49c08ac16893301edf8eb8b9808c5cfc3d4374cda8a08e0c0e58908e9354b",
+      "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.canonical-bytes/v2",
       "payloadSchemaRawFileSha256": null,
       "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
     },

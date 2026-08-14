@@ -722,8 +722,8 @@ describe("materialized Bootstrap v2 frame parser parity", () => {
   }
 
   countedTest("agrees with every materialized JSON route", () => {
-    expect(materializedFrameManifest.reachableJsonRouteCount).toBe(38);
-    expect(materializedFrameManifest.frames).toHaveLength(38);
+    expect(materializedFrameManifest.reachableJsonRouteCount).toBe(40);
+    expect(materializedFrameManifest.frames).toHaveLength(40);
     for (const frame of materializedFrameManifest.frames) {
       expectMaterializedFrameParsed(frame.registrationId);
     }

@@ -320,7 +320,7 @@ async function loadInputs(): Promise<MaterializerInputs> {
   const registrationById = new Map(registrations.map((registration) => [registration.registrationId, registration]));
   const registrationBySchemaId = new Map<string, Registration>();
   for (const registration of registrations) {
-    if (registration.schemaId === null) continue;
+    if (registration.schemaId === null || registration.validationMode === "PureNonSchemaValidator" || registration.validationMode === "DeferredSelectedValuesChartValidation") continue;
     assert(!registrationBySchemaId.has(registration.schemaId), `schema registration is ambiguous: ${registration.schemaId}`);
     registrationBySchemaId.set(registration.schemaId, registration);
   }
@@ -525,6 +525,16 @@ class FrameMaterializer {
         this.#existingSchemaCache.set(registration.schemaId, schema);
       }
       return { schema, source: binding.repositoryPath, rawFileSha256: binding.rawFileSha256 };
+    }
+    const postAppendCarrier =
+      registration.validationMode === "PureNonSchemaValidator"
+      && registration.schemaId === "chaos.canonical-bytes/v2"
+      && (registration.registrationId === "wire.post-append-acceptance-carrier" || registration.registrationId === "wire.post-append-refusal-carrier");
+    if (postAppendCarrier) {
+      // The named schema validates the carrier envelope; the non-schema validator still owns the exact ledger bytes inside it.
+      const schema = this.#inputs.generatedSchemaById.get(registration.schemaId);
+      assert(schema !== undefined, `frozen schema definitions omit ${registration.schemaId}`);
+      return { schema, source: sourceForGeneratedSchema(registration.schemaId), rawFileSha256: null };
     }
     fail(`${registration.registrationId} uses unsupported materialization mode ${registration.validationMode}`);
   }
@@ -805,7 +815,7 @@ export async function materializeBootstrapV2Frames(): Promise<BootstrapV2FrameMa
   );
   const inputs = await loadInputs();
   const jsonRoutes = inputs.routes.filter((route) => route.encoding === "CanonicalJson" || route.encoding === "ExactSourceJson");
-  assert(jsonRoutes.length === 38, `expected 38 reachable JSON dispatch routes, observed ${jsonRoutes.length}`);
+  assert(jsonRoutes.length === 40, `expected 40 reachable JSON dispatch routes, observed ${jsonRoutes.length}`);
   const materializer = new FrameMaterializer(inputs);
   const frames: MaterializedFrame[] = [];
   for (const route of jsonRoutes) frames.push(await materializer.materializeFrame(route));

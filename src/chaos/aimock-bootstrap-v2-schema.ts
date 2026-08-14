@@ -997,12 +997,14 @@ function existingV1Schema(catalog: ParserCatalog, schemaId: string): JsonSchema 
 }
 
 function schemaForRegistration(catalog: ParserCatalog, registration: CatalogRegistration): JsonSchema | null {
-  const postAppendCarrier =
-    registration.schemaId === null &&
-    (registration.registrationId === "wire.post-append-acceptance-carrier" || registration.registrationId === "wire.post-append-refusal-carrier");
-  const schemaId = postAppendCarrier ? "chaos.canonical-bytes/v2" : registration.schemaId;
+  const schemaId = registration.schemaId;
   if (schemaId === null) return null;
-  if (registration.validationMode === "GeneratedClosedSchema" || (postAppendCarrier && registration.validationMode === "PureNonSchemaValidator")) {
+  const postAppendCarrier =
+    schemaId === "chaos.canonical-bytes/v2"
+    && registration.validationMode === "PureNonSchemaValidator"
+    && (registration.registrationId === "wire.post-append-acceptance-carrier" || registration.registrationId === "wire.post-append-refusal-carrier");
+  if (registration.validationMode === "GeneratedClosedSchema" || postAppendCarrier) {
+    // Carrier schema validation covers the envelope; its exact decoded bytes remain under the non-schema validator.
     return catalog.schemas.find((row) => row.schemaId === schemaId)?.draft07Schema ?? null;
   }
   if (registration.validationMode === "ExistingV1Binding") return existingV1Schema(catalog, schemaId);
@@ -1010,7 +1012,11 @@ function schemaForRegistration(catalog: ParserCatalog, registration: CatalogRegi
 }
 
 function registrationForSchema(catalog: ParserCatalog, schemaId: string): CatalogRegistration | null {
-  const matches = catalog.registrations.filter((registration) => registration.schemaId === schemaId);
+  const matches = catalog.registrations.filter(
+    (registration) => registration.schemaId === schemaId
+      && registration.validationMode !== "PureNonSchemaValidator"
+      && registration.validationMode !== "DeferredSelectedValuesChartValidation",
+  );
   return matches.length === 1 ? matches[0]! : null;
 }
 

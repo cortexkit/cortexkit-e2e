@@ -32,10 +32,10 @@ The README is one of the seven; it is not an eighth entry in that directory.
 
 Introduced at `46b1dd1`. Authorized because the F1 generator was inferring schema shape from field names and validating against itself; a static Draft-07 AST source was required so generation had an authority external to the generator. F1 generates from it, F2 validates against it, and the F0 gate hash-pins it. Its absence would have made F1 unsatisfiable.
 
-### Frame materializer — 59 paths
+### Frame materializer — 61 paths
 
 - `scripts/materialize-chaos-aimock-bootstrap-v2-frames.ts`
-- `fixtures/chaos-wire/bootstrap-v2-frames/**` (58 paths)
+- `fixtures/chaos-wire/bootstrap-v2-frames/**` (60 paths)
 
 Introduced at `681d227`. Authorized as a hard prerequisite for the parser and cap slices after measurement showed the F1 corpus could not prove a parser: of 79 shipped fixtures, 56 carried an empty base64 value and 76 carried an all-zero digest, yielding real positive coverage on 6 of 38 reachable routes. The materializer derives complete frames from the frozen appendices rather than from parser behaviour.
 
