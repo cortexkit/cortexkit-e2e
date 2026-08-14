@@ -35,6 +35,12 @@ const BOOTSTRAP_V2_AGGREGATE_CONNECTION_LIMIT: usize = 24 * 1024 * 1024;
 const BOOTSTRAP_V2_FRAME_METADATA_LIMIT: usize = 971;
 const BOOTSTRAP_V2_CHALLENGE_PAYLOAD_LIMIT: usize = 32 * 1024;
 const BOOTSTRAP_V2_MIN_CONNECTION_INBOUND_FRAMES: usize = 46;
+// Bootstrap-inbound by derivation, not connection-inbound by scope: regate L582 derives this
+// bound term by term from bootstrap artifacts only (epoch frames, the accepted handshake response
+// and its post-append carrier, an optional recovered predecessor). The name and the derivation
+// agree today only because this channel ends at its terminal manifest and rejects successors, so
+// post-bootstrap lifecycle frames never reach it. They are outside this bound and must not be
+// counted against it.
 const BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES: usize = 71;
 const BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND: &str = "PredecessorCarrier";
 const BOOTSTRAP_V2_POST_APPEND_ACCEPTANCE_FRAME_KIND: &str = "PostAppendAcceptanceCarrier";
