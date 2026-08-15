@@ -7,12 +7,18 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::WireError;
-#[cfg(test)]
-use crate::aimock_v3::NativeStoreJournal;
 use crate::aimock_v3::{
-    AUDIT_JOURNAL_ID, AUTHORITY_JOURNAL_ID, COMMAND_JOURNAL_ID, DescriptorReplaySnapshot,
-    EPISODE_JOURNAL_ID, FixedInventoryDirectories, RECOVERY_PLAN_IDENTITY_FIELDS,
-    StoreAppendReceipt, V3Schema, ZERO_SHA256, parse_v3_artifact_for_parity,
+    AUDIT_JOURNAL_ID, AUTHORITY_JOURNAL_ID, COMMAND_JOURNAL_ID, EPISODE_JOURNAL_ID,
+    RECOVERY_PLAN_IDENTITY_FIELDS, StoreAppendReceipt, V3Schema, ZERO_SHA256,
+    parse_v3_artifact_for_parity,
+};
+#[cfg(test)]
+use crate::aimock_v3::{DescriptorReplaySnapshot, NativeStoreJournal};
+
+use super::{
+    CompletedStoreReplay, FixedDirectoryCapabilities, RecoveryPlan, StoreJournals,
+    StoreReplayInventoryRoots, VerifiedStoreReplayHeadReceipt, completed_replay_head,
+    store_replay_inventory_roots,
 };
 
 const NESTED_SCHEMA: &str = "chaos.aimock-recovery-nested/v1";
@@ -44,7 +50,6 @@ fn sha256(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-#[cfg(test)]
 fn os_random_hex32() -> Result<String, WireError> {
     let mut bytes = [0_u8; 32];
     if unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
@@ -138,9 +143,59 @@ fn head_for_receipt(receipt: &StoreAppendReceipt) -> Value {
     })
 }
 
-struct ReplayCompilerInput<'a> {
-    journals: BTreeMap<String, DescriptorReplaySnapshot>,
-    inventories: &'a FixedInventoryDirectories,
+struct ReplayCompilerFrame {
+    payload: Vec<u8>,
+    receipt: StoreAppendReceipt,
+}
+
+impl ReplayCompilerFrame {
+    fn payload(&self) -> &[u8] {
+        &self.payload
+    }
+
+    fn receipt(&self) -> &StoreAppendReceipt {
+        &self.receipt
+    }
+}
+
+struct ReplayCompilerSnapshot {
+    journal_id: String,
+    frames: Vec<ReplayCompilerFrame>,
+    terminal_head: Value,
+}
+
+impl ReplayCompilerSnapshot {
+    fn journal_id(&self) -> &str {
+        &self.journal_id
+    }
+
+    fn frames(&self) -> &[ReplayCompilerFrame] {
+        &self.frames
+    }
+
+    fn terminal_head(&self) -> &Value {
+        &self.terminal_head
+    }
+
+    #[cfg(test)]
+    fn from_descriptor(snapshot: DescriptorReplaySnapshot) -> Self {
+        Self {
+            journal_id: snapshot.journal_id().to_owned(),
+            frames: snapshot
+                .frames()
+                .iter()
+                .map(|frame| ReplayCompilerFrame {
+                    payload: frame.payload().to_vec(),
+                    receipt: frame.receipt().clone(),
+                })
+                .collect(),
+            terminal_head: snapshot.terminal_head().clone(),
+        }
+    }
+}
+
+struct ReplayCompilerInput {
+    journals: BTreeMap<String, ReplayCompilerSnapshot>,
 }
 
 #[cfg(test)]
@@ -148,13 +203,12 @@ struct SchemaValidTestInputIssuer;
 
 #[cfg(test)]
 impl SchemaValidTestInputIssuer {
-    fn issue<'a>(
+    fn issue(
         authority: &mut NativeStoreJournal,
         episodes: &mut NativeStoreJournal,
         commands: &mut NativeStoreJournal,
         audit: &mut NativeStoreJournal,
-        inventories: &'a FixedInventoryDirectories,
-    ) -> Result<ReplayCompilerInput<'a>, WireError> {
+    ) -> Result<ReplayCompilerInput, WireError> {
         let snapshots = [
             authority.descriptor_replay_snapshot()?,
             episodes.descriptor_replay_snapshot()?,
@@ -162,25 +216,51 @@ impl SchemaValidTestInputIssuer {
             audit.descriptor_replay_snapshot()?,
         ];
         let mut journals = BTreeMap::new();
-        for snapshot in snapshots {
+        for descriptor in snapshots {
+            let snapshot = ReplayCompilerSnapshot::from_descriptor(descriptor);
             let id = snapshot.journal_id().to_owned();
             if journals.insert(id, snapshot).is_some() {
                 return Err(error("test issuer received duplicate journal descriptors"));
             }
         }
-        Ok(ReplayCompilerInput {
-            journals,
-            inventories,
-        })
+        Ok(ReplayCompilerInput { journals })
     }
 }
 
 #[derive(Debug, Eq, PartialEq)]
 enum CompilerBlocker {
-    MissingInventoryRootDefinition,
-    MissingInventoryContentScanCap,
-    SealSemanticValidationNotImplemented { plan_id: String },
-    CurrentStatePlanningNotImplemented { journal_id: String },
+    UnanchoredTestOnly,
+    SealSemanticValidationNotImplemented {
+        plan_id: String,
+    },
+    CurrentStatePlanningNotImplemented {
+        journal_id: String,
+    },
+    ExternalAbsenceProofUnavailable {
+        historical_plan_id: String,
+        historical_repair_id: String,
+        historical_kind: String,
+    },
+}
+
+const COMPILER_BLOCKER_CODES: [&str; 4] = [
+    "UnanchoredTestOnly",
+    "SealSemanticValidationNotImplemented",
+    "CurrentStatePlanningNotImplemented",
+    "ExternalAbsenceProofUnavailable",
+];
+
+impl CompilerBlocker {
+    fn code(&self) -> &'static str {
+        match self {
+            Self::UnanchoredTestOnly => "UnanchoredTestOnly",
+            Self::SealSemanticValidationNotImplemented { .. } => {
+                "SealSemanticValidationNotImplemented"
+            }
+            Self::CurrentStatePlanningNotImplemented { .. } => "CurrentStatePlanningNotImplemented",
+            Self::ExternalAbsenceProofUnavailable { .. } => "ExternalAbsenceProofUnavailable",
+        }
+    }
 }
 
 struct CompilerBlockedOnExternalAbsenceProof {
@@ -199,15 +279,12 @@ struct CompilerBlockedResult {
 }
 
 enum RecoveryCompilerResult {
+    Success(RecoveryPlan),
     Blocked(CompilerBlockedResult),
 }
 
 struct AtomicObservationSummary {
     heads: BTreeMap<String, Value>,
-    command_bundle_inventory: Value,
-    ingress_body_inventory: Value,
-    quarantine_inventory: Value,
-    inventory_content_scan_complete: bool,
 }
 
 #[derive(Clone)]
@@ -220,6 +297,16 @@ struct CurrentAuthorityFacts {
     receiver_enrollment_digest: String,
     process_activation_digest: String,
     ead_admission: Value,
+    current_start_kind: String,
+    current_start_envelope: Vec<u8>,
+    current_start_receipt: StoreAppendReceipt,
+    enrollment_envelope: Vec<u8>,
+    enrollment_receipt: StoreAppendReceipt,
+    volume_envelope: Vec<u8>,
+    volume_receipt: StoreAppendReceipt,
+    activation_envelope: Vec<u8>,
+    activation_receipt: StoreAppendReceipt,
+    freshness_envelope: Vec<u8>,
     freshness_receipt: StoreAppendReceipt,
 }
 
@@ -373,7 +460,7 @@ fn allowed_in_journal(schema: V3Schema, journal_id: &str) -> bool {
 }
 
 fn parse_snapshots(
-    input: &ReplayCompilerInput<'_>,
+    input: &ReplayCompilerInput,
 ) -> Result<BTreeMap<String, Vec<ParsedFrame>>, WireError> {
     let required = [
         AUTHORITY_JOURNAL_ID,
@@ -424,7 +511,9 @@ fn parse_snapshots(
 
 struct AuthorityRecordObservation {
     kind: String,
+    encoded: Vec<u8>,
     encoded_digest: String,
+    inner_digest: String,
     inner: Value,
     receipt: StoreAppendReceipt,
 }
@@ -524,6 +613,7 @@ fn decode_authority_records(
                 .decode(text(&envelope, "payloadBase64")?)
                 .map_err(|_| error("authority envelope payload base64 is invalid"))?
         };
+        let inner_digest = sha256(&inner_bytes);
         let inner = parse_v3_artifact_for_parity(&inner_bytes, *inner_schema)?;
         if text(&inner, "schemaVersion")?.starts_with("chaos.test-only.") {
             return Err(error(
@@ -532,7 +622,9 @@ fn decode_authority_records(
         }
         records.push(AuthorityRecordObservation {
             kind: kind.to_owned(),
+            encoded: encoded.clone(),
             encoded_digest: sha256(&encoded),
+            inner_digest,
             inner,
             receipt: frame.receipt.clone(),
         });
@@ -633,10 +725,20 @@ fn current_authority_facts(frames: &[ParsedFrame]) -> Result<CurrentAuthorityFac
     let enrollment = find_prior("ReceiverEnrollment")?;
     let activation = find_prior("ProcessActivation")?;
     let volume = find_prior("VolumeEnrollmentHeadAcknowledged")?;
+    let current_start = records[..freshness_index]
+        .iter()
+        .rfind(|record| {
+            matches!(
+                record.kind.as_str(),
+                "NoPriorEnrollment" | "ReceiverSuperseded"
+            )
+        })
+        .unwrap_or(enrollment);
     let inner = &freshness.inner;
+    let volume_binding = text(inner, "volumeEnrollmentHeadDigest")?;
     if text(inner, "receiverEnrollmentDigest")? != enrollment.encoded_digest
         || text(inner, "processActivationDigest")? != activation.encoded_digest
-        || text(inner, "volumeEnrollmentHeadDigest")? != volume.encoded_digest
+        || (volume_binding != volume.inner_digest && volume_binding != volume.encoded_digest)
         || inner.get("processActivationReceipt") != Some(&receipt_value(&activation.receipt))
     {
         return Err(error(
@@ -657,7 +759,7 @@ fn current_authority_facts(frames: &[ParsedFrame]) -> Result<CurrentAuthorityFac
     if activation.inner.get("receiverEnrollmentReceipt")
         != Some(&receipt_value(&enrollment.receipt))
         || text(&activation.inner, "receiverEnrollmentDigest")? != enrollment.encoded_digest
-        || text(&activation.inner, "volumeEnrollmentHeadDigest")? != volume.encoded_digest
+        || text(&activation.inner, "volumeEnrollmentHeadDigest")? != volume_binding
     {
         return Err(error(
             "activation does not exactly bind enrollment or volume facts",
@@ -675,12 +777,22 @@ fn current_authority_facts(frames: &[ParsedFrame]) -> Result<CurrentAuthorityFac
             .get("eadAdmission")
             .cloned()
             .ok_or_else(|| error("freshness lacks eadAdmission"))?,
+        current_start_kind: current_start.kind.clone(),
+        current_start_envelope: current_start.encoded.clone(),
+        current_start_receipt: current_start.receipt.clone(),
+        enrollment_envelope: enrollment.encoded.clone(),
+        enrollment_receipt: enrollment.receipt.clone(),
+        volume_envelope: volume.encoded.clone(),
+        volume_receipt: volume.receipt.clone(),
+        activation_envelope: activation.encoded.clone(),
+        activation_receipt: activation.receipt.clone(),
+        freshness_envelope: freshness.encoded.clone(),
         freshness_receipt: freshness.receipt.clone(),
     })
 }
 
 fn validate_plan_head(
-    input: &ReplayCompilerInput<'_>,
+    input: &ReplayCompilerInput,
     plan: &Value,
     field: &str,
     journal_id: &str,
@@ -712,7 +824,7 @@ fn validate_plan_head(
     Ok(())
 }
 
-fn build_replay_index(input: &ReplayCompilerInput<'_>) -> Result<ReplayIndex, WireError> {
+fn build_replay_index(input: &ReplayCompilerInput) -> Result<ReplayIndex, WireError> {
     let frames = parse_snapshots(input)?;
     let current_authority = current_authority_facts(&frames[AUTHORITY_JOURNAL_ID])?;
     let mut plans = BTreeMap::new();
@@ -1102,7 +1214,10 @@ fn sealed_plan_receipts(
             continue;
         }
 
-        let candidate = current_authority_candidate(current_authority);
+        let candidate = current_admission_candidate(
+            current_authority,
+            &current_authority.volume_enrollment_head_digest,
+        );
         let row = &plan_rows[0];
         if row.get("targetIdentity") != Some(&candidate.target_identity)
             || row.get("intendedLegalDisposition") != Some(&candidate.intended_disposition)
@@ -2323,17 +2438,54 @@ fn ordered_frontiers(
     Ok(ordered)
 }
 
-fn current_authority_candidate(facts: &CurrentAuthorityFacts) -> CurrentRepairCandidate {
-    let prerequisite = json!({
+fn prerequisite_value(
+    facts: &CurrentAuthorityFacts,
+    tag: &str,
+    volume_enrollment_head_digest: &str,
+    fields: Map<String, Value>,
+) -> Value {
+    let mut value = Map::from_iter([
+        (
+            "schemaVersion".to_owned(),
+            Value::String(NESTED_SCHEMA.to_owned()),
+        ),
+        ("tag".to_owned(), Value::String(tag.to_owned())),
+        ("prerequisiteKind".to_owned(), Value::String(tag.to_owned())),
+        (
+            "volumeGeneration".to_owned(),
+            Value::String(facts.volume_generation.clone()),
+        ),
+        (
+            "volumeEnrollmentHeadDigest".to_owned(),
+            Value::String(volume_enrollment_head_digest.to_owned()),
+        ),
+    ]);
+    value.extend(fields);
+    Value::Object(value)
+}
+
+fn bound_artifact(
+    kind: &str,
+    schema: V3Schema,
+    bytes: &[u8],
+    receipt: &StoreAppendReceipt,
+) -> Value {
+    json!({
         "schemaVersion": NESTED_SCHEMA,
-        "tag": "CurrentAdmissionHead",
-        "prerequisiteKind": "CurrentAdmissionHead",
-        "volumeGeneration": facts.volume_generation,
-        "volumeEnrollmentHeadDigest": facts.volume_enrollment_head_digest,
-        "admission": facts.ead_admission,
-        "acknowledgementRecordKind": "FreshnessHead",
-        "authorityAcknowledgementReceipt": receipt_value(&facts.freshness_receipt),
-    });
+        "tag": "BoundSignedArtifact",
+        "artifactKind": kind,
+        "artifactSchemaVersion": schema.version(),
+        "exactBytes": canonical_bytes_value(bytes),
+        "artifactSha256": sha256(bytes),
+        "storeReceipt": receipt_value(receipt),
+    })
+}
+
+fn current_authority_candidate(
+    facts: &CurrentAuthorityFacts,
+    prerequisite: Value,
+    authority_prior_receipt: &StoreAppendReceipt,
+) -> CurrentRepairCandidate {
     CurrentRepairCandidate {
         kind: "ReconcileAuthorityPrerequisite",
         target_identity: json!({
@@ -2341,8 +2493,8 @@ fn current_authority_candidate(facts: &CurrentAuthorityFacts) -> CurrentRepairCa
             "tag": "AuthorityPrerequisiteTarget",
             "kind": "ReconcileAuthorityPrerequisite",
             "prerequisite": prerequisite,
-            "authorityPriorReceipt": receipt_value(&facts.freshness_receipt),
-            "authorityPriorHead": head_for_receipt(&facts.freshness_receipt),
+            "authorityPriorReceipt": receipt_value(authority_prior_receipt),
+            "authorityPriorHead": head_for_receipt(authority_prior_receipt),
             "appendExpectation": null,
         }),
         intended_disposition: json!({
@@ -2360,6 +2512,182 @@ fn current_authority_candidate(facts: &CurrentAuthorityFacts) -> CurrentRepairCa
             "newProcessActivationDigest": facts.process_activation_digest,
         }),
     }
+}
+
+fn current_admission_candidate(
+    facts: &CurrentAuthorityFacts,
+    volume_enrollment_head_digest: &str,
+) -> CurrentRepairCandidate {
+    let prerequisite = prerequisite_value(
+        facts,
+        "CurrentAdmissionHead",
+        volume_enrollment_head_digest,
+        Map::from_iter([
+            ("admission".to_owned(), facts.ead_admission.clone()),
+            (
+                "acknowledgementRecordKind".to_owned(),
+                Value::String("FreshnessHead".to_owned()),
+            ),
+            (
+                "authorityAcknowledgementReceipt".to_owned(),
+                receipt_value(&facts.freshness_receipt),
+            ),
+        ]),
+    );
+    current_authority_candidate(facts, prerequisite, &facts.freshness_receipt)
+}
+
+fn current_authority_candidates(
+    facts: &CurrentAuthorityFacts,
+    volume_enrollment_head_digest: &str,
+) -> Result<Vec<CurrentRepairCandidate>, WireError> {
+    if facts.current_start_kind != "NoPriorEnrollment" {
+        return Err(error(
+            "CurrentStatePlanningNotImplemented: receiver rotation prerequisite transcription is unavailable",
+        ));
+    }
+    let prerequisites = vec![
+        (
+            prerequisite_value(
+                facts,
+                "SignedVolumeHeadAcknowledgement",
+                volume_enrollment_head_digest,
+                Map::from_iter([
+                    (
+                        "signedVolumeHeadBytes".to_owned(),
+                        canonical_bytes_value(&facts.volume_envelope),
+                    ),
+                    (
+                        "signedVolumeHeadSha256".to_owned(),
+                        Value::String(sha256(&facts.volume_envelope)),
+                    ),
+                    (
+                        "authorityReceipt".to_owned(),
+                        receipt_value(&facts.volume_receipt),
+                    ),
+                ]),
+            ),
+            &facts.volume_receipt,
+        ),
+        (
+            prerequisite_value(
+                facts,
+                "NoPriorEnrollmentProof",
+                volume_enrollment_head_digest,
+                Map::from_iter([
+                    (
+                        "exactProofBytes".to_owned(),
+                        canonical_bytes_value(&facts.current_start_envelope),
+                    ),
+                    (
+                        "proofSha256".to_owned(),
+                        Value::String(sha256(&facts.current_start_envelope)),
+                    ),
+                    (
+                        "authorityReceipt".to_owned(),
+                        receipt_value(&facts.current_start_receipt),
+                    ),
+                ]),
+            ),
+            &facts.current_start_receipt,
+        ),
+        (
+            prerequisite_value(
+                facts,
+                "NewReceiverEnrollment",
+                volume_enrollment_head_digest,
+                Map::from_iter([(
+                    "enrollment".to_owned(),
+                    bound_artifact(
+                        "ReceiverEnrollment",
+                        V3Schema::ReceiverEnrollment,
+                        &facts.enrollment_envelope,
+                        &facts.enrollment_receipt,
+                    ),
+                )]),
+            ),
+            &facts.enrollment_receipt,
+        ),
+        (
+            prerequisite_value(
+                facts,
+                "NewProcessActivation",
+                volume_enrollment_head_digest,
+                Map::from_iter([(
+                    "activation".to_owned(),
+                    bound_artifact(
+                        "ProcessActivation",
+                        V3Schema::ProcessActivation,
+                        &facts.activation_envelope,
+                        &facts.activation_receipt,
+                    ),
+                )]),
+            ),
+            &facts.activation_receipt,
+        ),
+        (
+            prerequisite_value(
+                facts,
+                "CurrentFreshnessHead",
+                volume_enrollment_head_digest,
+                Map::from_iter([(
+                    "freshness".to_owned(),
+                    bound_artifact(
+                        "FreshnessHead",
+                        V3Schema::FreshnessHead,
+                        &facts.freshness_envelope,
+                        &facts.freshness_receipt,
+                    ),
+                )]),
+            ),
+            &facts.freshness_receipt,
+        ),
+        (
+            prerequisite_value(
+                facts,
+                "CurrentAdmissionHead",
+                volume_enrollment_head_digest,
+                Map::from_iter([
+                    ("admission".to_owned(), facts.ead_admission.clone()),
+                    (
+                        "acknowledgementRecordKind".to_owned(),
+                        Value::String("FreshnessHead".to_owned()),
+                    ),
+                    (
+                        "authorityAcknowledgementReceipt".to_owned(),
+                        receipt_value(&facts.freshness_receipt),
+                    ),
+                ]),
+            ),
+            &facts.freshness_receipt,
+        ),
+        (
+            prerequisite_value(
+                facts,
+                "CurrentVolumeEnrollment",
+                volume_enrollment_head_digest,
+                Map::from_iter([
+                    (
+                        "signedVolumeHeadBytes".to_owned(),
+                        canonical_bytes_value(&facts.volume_envelope),
+                    ),
+                    (
+                        "signedVolumeHeadSha256".to_owned(),
+                        Value::String(sha256(&facts.volume_envelope)),
+                    ),
+                    (
+                        "authorityAcknowledgementReceipt".to_owned(),
+                        receipt_value(&facts.volume_receipt),
+                    ),
+                ]),
+            ),
+            &facts.volume_receipt,
+        ),
+    ];
+    Ok(prerequisites
+        .into_iter()
+        .map(|(prerequisite, receipt)| current_authority_candidate(facts, prerequisite, receipt))
+        .collect())
 }
 
 fn external_absence_blocker(row: &ClassifiedRow) -> Option<CompilerBlockedOnExternalAbsenceProof> {
@@ -2386,26 +2714,42 @@ fn external_absence_blocker(row: &ClassifiedRow) -> Option<CompilerBlockedOnExte
     })
 }
 
-/// Compiles a recovery plan from journals and inventories alone.
-///
-/// The name carries the reason this cannot be called from production. Journal integrity here is
-/// chain-based: every record's receipt carries its payload digest and chains its predecessor's head
-/// digest, so the chain proves integrity only relative to ITS OWN HEAD. A party able to rewrite the
-/// journal recomputes every payload digest and every link, and the rewritten chain verifies with
-/// nothing out of place. This function receives journals and inventories and no keys, so it cannot
-/// tell a rewritten chain from an original one.
-///
-/// A production caller must instead terminate verification at a signed anchor: `StoreReplayHeadReceipt`
-/// is signed and carries head digests for all four journals, which is the value a replayed head must
-/// be checked against. The module is `#[cfg(test)]`-gated, so a production call site fails to compile;
-/// the gate stops the caller and this name is what tells them why.
-fn compile_recovery_unanchored_test_only(
-    input: ReplayCompilerInput<'_>,
-) -> Result<RecoveryCompilerResult, WireError> {
-    let command_bundles = input.inventories.command_bundles().snapshot()?;
-    let ingress_bodies = input.inventories.ingress_bodies().snapshot()?;
-    let quarantine = input.inventories.quarantine().snapshot()?;
-    let index = build_replay_index(&input)?;
+fn frontier_from_classified(row: ClassifiedRow) -> OrderedHistoricalFrontier {
+    OrderedHistoricalFrontier {
+        historical_plan_id: row.row.plan_id,
+        historical_repair_id: text(&row.row.value, "repairId").unwrap().to_owned(),
+        historical_kind: text(&row.row.value, "kind").unwrap().to_owned(),
+        phase: row.phase,
+        locator: row.locator,
+        historical_plan_receipt: row.row.plan_receipt,
+        repair_index: row.row.repair_index,
+        target_identity: row.row.value["targetIdentity"].clone(),
+        intended_disposition: row.row.value["intendedLegalDisposition"].clone(),
+        historical_intent_receipt: row.intent.map(|frame| frame.receipt),
+        historical_effect: row.historical_effect,
+        historical_completion_receipt: row.completion.map(|frame| frame.receipt),
+        historical_completion_result_tag: row.completion_result_tag,
+        historical_inventory_receipts: row
+            .inventories
+            .into_iter()
+            .map(|frame| frame.receipt)
+            .collect(),
+        replay_evidence: row.replay_evidence,
+        proof_reason: row.proof_reason,
+    }
+}
+
+fn compile_replay(
+    input: &ReplayCompilerInput,
+) -> Result<
+    (
+        ReplayIndex,
+        Vec<OrderedHistoricalFrontier>,
+        Vec<CompilerBlockedOnExternalAbsenceProof>,
+    ),
+    WireError,
+> {
+    let index = build_replay_index(input)?;
     let classified = ordered_frontiers(&index, classify_rows(&index)?)?;
     let blocked_frontiers = classified
         .iter()
@@ -2414,40 +2758,21 @@ fn compile_recovery_unanchored_test_only(
     let compiled_frontiers = classified
         .into_iter()
         .filter(|row| external_absence_blocker(row).is_none())
-        .map(|row| OrderedHistoricalFrontier {
-            historical_plan_id: row.row.plan_id,
-            historical_repair_id: text(&row.row.value, "repairId").unwrap().to_owned(),
-            historical_kind: text(&row.row.value, "kind").unwrap().to_owned(),
-            phase: row.phase,
-            locator: row.locator,
-            historical_plan_receipt: row.row.plan_receipt,
-            repair_index: row.row.repair_index,
-            target_identity: row.row.value["targetIdentity"].clone(),
-            intended_disposition: row.row.value["intendedLegalDisposition"].clone(),
-            historical_intent_receipt: row.intent.map(|frame| frame.receipt),
-            historical_effect: row.historical_effect,
-            historical_completion_receipt: row.completion.map(|frame| frame.receipt),
-            historical_completion_result_tag: row.completion_result_tag,
-            historical_inventory_receipts: row
-                .inventories
-                .into_iter()
-                .map(|frame| frame.receipt)
-                .collect(),
-            replay_evidence: row.replay_evidence,
-            proof_reason: row.proof_reason,
-        })
+        .map(frontier_from_classified)
         .collect();
-    let mut blockers = vec![
-        CompilerBlocker::MissingInventoryRootDefinition,
-        CompilerBlocker::MissingInventoryContentScanCap,
-    ];
-    blockers.extend(
-        index
-            .blocked_seal_plan_ids
-            .iter()
-            .cloned()
-            .map(|plan_id| CompilerBlocker::SealSemanticValidationNotImplemented { plan_id }),
-    );
+    Ok((index, compiled_frontiers, blocked_frontiers))
+}
+
+fn compiler_blockers(
+    index: &ReplayIndex,
+    blocked_frontiers: &[CompilerBlockedOnExternalAbsenceProof],
+) -> Vec<CompilerBlocker> {
+    let mut blockers = index
+        .blocked_seal_plan_ids
+        .iter()
+        .cloned()
+        .map(|plan_id| CompilerBlocker::SealSemanticValidationNotImplemented { plan_id })
+        .collect::<Vec<_>>();
     blockers.extend(
         index
             .unsupported_current_journals
@@ -2455,26 +2780,354 @@ fn compile_recovery_unanchored_test_only(
             .cloned()
             .map(|journal_id| CompilerBlocker::CurrentStatePlanningNotImplemented { journal_id }),
     );
-    let observation = AtomicObservationSummary {
+    blockers.extend(blocked_frontiers.iter().map(|blocked| {
+        CompilerBlocker::ExternalAbsenceProofUnavailable {
+            historical_plan_id: blocked.historical_plan_id.clone(),
+            historical_repair_id: blocked.historical_repair_id.clone(),
+            historical_kind: blocked.historical_kind.clone(),
+        }
+    }));
+    blockers
+}
+
+fn atomic_observation(input: &ReplayCompilerInput) -> AtomicObservationSummary {
+    AtomicObservationSummary {
         heads: input
             .journals
             .iter()
             .map(|(id, snapshot)| (id.clone(), snapshot.terminal_head().clone()))
             .collect(),
-        command_bundle_inventory: command_bundles.exact_inventory().clone(),
-        ingress_body_inventory: ingress_bodies.exact_inventory().clone(),
-        quarantine_inventory: quarantine.exact_inventory().clone(),
-        inventory_content_scan_complete: command_bundles.content_scan_complete()
-            && ingress_bodies.content_scan_complete()
-            && quarantine.content_scan_complete(),
-    };
+    }
+}
+
+fn replay_input_from_completed(
+    completed: &CompletedStoreReplay,
+    journals: &StoreJournals,
+) -> Result<ReplayCompilerInput, WireError> {
+    let mut snapshots = BTreeMap::new();
+    for journal_id in [
+        AUTHORITY_JOURNAL_ID,
+        EPISODE_JOURNAL_ID,
+        COMMAND_JOURNAL_ID,
+        AUDIT_JOURNAL_ID,
+    ] {
+        let replay = completed.replay(journal_id)?;
+        let snapshot = ReplayCompilerSnapshot {
+            journal_id: journal_id.to_owned(),
+            frames: replay
+                .frames
+                .iter()
+                .map(|frame| ReplayCompilerFrame {
+                    payload: frame.payload.clone(),
+                    receipt: frame.receipt.clone(),
+                })
+                .collect(),
+            terminal_head: completed_replay_head(completed, journals, journal_id)?,
+        };
+        snapshots.insert(journal_id.to_owned(), snapshot);
+    }
+    Ok(ReplayCompilerInput {
+        journals: snapshots,
+    })
+}
+
+fn verify_anchor_inventory_roots(
+    anchor: &VerifiedStoreReplayHeadReceipt,
+    inventory_roots: &StoreReplayInventoryRoots,
+) -> Result<(), WireError> {
+    for (field_name, root_digest) in [
+        (
+            "immutableBundleRoot",
+            inventory_roots.immutable_bundles.root_digest.as_str(),
+        ),
+        (
+            "ingressBodyRoot",
+            inventory_roots.ingress_bodies.root_digest.as_str(),
+        ),
+        (
+            "handlerClosureRoot",
+            inventory_roots.handler_closures.root_digest.as_str(),
+        ),
+        (
+            "episodeBoundaryRoot",
+            inventory_roots.episode_boundaries.root_digest.as_str(),
+        ),
+    ] {
+        if text(&anchor.payload, field_name)? != root_digest {
+            return Err(error(format!(
+                "VerifiedStoreReplayInventoryRootMismatch: {field_name} differs from the signed Store replay receipt"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn canonical_bytes_value(bytes: &[u8]) -> Value {
+    json!({
+        "schemaVersion": NESTED_SCHEMA,
+        "tag": "CanonicalBytes",
+        "bytesBase64": BASE64.encode(bytes),
+        "byteLength": bytes.len().to_string(),
+        "sha256": sha256(bytes),
+    })
+}
+
+fn option_receipt(receipt: &Option<StoreAppendReceipt>) -> Value {
+    receipt.as_ref().map(receipt_value).unwrap_or(Value::Null)
+}
+
+fn historical_plan_element(
+    plan: &Value,
+    frontier: &OrderedHistoricalFrontier,
+) -> Result<Value, WireError> {
+    let repair_id = os_random_hex32()?;
+    let disposition = json!({
+        "schemaVersion": NESTED_SCHEMA,
+        "tag": if frontier.historical_effect.is_some() {
+            "HistoricalEffectReconciled"
+        } else {
+            "HistoricalNoOpProven"
+        },
+        "kind": "ReconcileIncompleteRecoveryArtifact",
+    });
+    let historical_disposition_digest = domain_digest_u64(
+        HISTORICAL_DISPOSITION_DOMAIN,
+        &frontier.intended_disposition,
+    );
+    let historical_inventory_receipts = frontier
+        .historical_inventory_receipts
+        .iter()
+        .map(receipt_value)
+        .collect::<Vec<_>>();
+    let reconciliation_payload = json!({
+        "schemaVersion": V3Schema::HistoricalRecoveryReconciled.version(),
+        "tag": "HistoricalRecoveryReconciled",
+        "planId": plan["planId"],
+        "campaignId": plan["campaignId"],
+        "pvcUid": plan["pvcUid"],
+        "volumeHandle": plan["volumeHandle"],
+        "volumeGeneration": plan["volumeGeneration"],
+        "volumeEnrollmentHeadDigest": plan["volumeEnrollmentHeadDigest"],
+        "newReceiverEnrollmentDigest": plan["newReceiverEnrollmentDigest"],
+        "newProcessActivationDigest": plan["newProcessActivationDigest"],
+        "currentAuthorityHeadDigest": plan["preRecoveryAuthorityHead"]["headDigest"],
+        "repairId": repair_id,
+        "kind": "ReconcileIncompleteRecoveryArtifact",
+        "historicalArtifactReceipt": receipt_value(&frontier.locator),
+        "historicalPlanId": frontier.historical_plan_id,
+        "historicalRecoveryPlanReceipt": receipt_value(&frontier.historical_plan_receipt),
+        "historicalRepairId": frontier.historical_repair_id,
+        "historicalKind": frontier.historical_kind,
+        "historicalPhase": frontier.phase.as_str(),
+        "historicalIntentReceipt": option_receipt(&frontier.historical_intent_receipt),
+        "historicalEffect": frontier.historical_effect,
+        "historicalCompletionReceipt": option_receipt(&frontier.historical_completion_receipt),
+        "historicalCompletionResultTag": frontier.historical_completion_result_tag,
+        "historicalInventoryReceipts": historical_inventory_receipts,
+        "historicalAuditHead": plan["preRecoveryAuditHead"],
+        "historicalIntendedDisposition": frontier.intended_disposition,
+        "historicalIntendedDispositionSha256": historical_disposition_digest,
+        "reconciliationDisposition": disposition,
+        "proofReason": frontier.proof_reason,
+        "replayEvidence": frontier.replay_evidence,
+    });
+    let reconciliation_bytes = canonical(&reconciliation_payload);
+    parse_v3_artifact_for_parity(
+        &reconciliation_bytes,
+        V3Schema::HistoricalRecoveryReconciled,
+    )?;
+    let target = json!({
+        "schemaVersion": NESTED_SCHEMA,
+        "tag": "IncompleteRecoveryArtifactTarget",
+        "kind": "ReconcileIncompleteRecoveryArtifact",
+        "historicalPlanId": frontier.historical_plan_id,
+        "historicalRecoveryPlanReceipt": receipt_value(&frontier.historical_plan_receipt),
+        "historicalRepairId": frontier.historical_repair_id,
+        "historicalKind": frontier.historical_kind,
+        "historicalPhase": frontier.phase.as_str(),
+        "historicalIntentReceipt": option_receipt(&frontier.historical_intent_receipt),
+        "historicalEffect": frontier.historical_effect,
+        "historicalCompletionReceipt": option_receipt(&frontier.historical_completion_receipt),
+        "historicalCompletionResultTag": frontier.historical_completion_result_tag,
+        "historicalInventoryReceipts": historical_inventory_receipts,
+        "historicalAuditHead": plan["preRecoveryAuditHead"],
+        "proofReason": frontier.proof_reason,
+        "reconciliationAppendRecipe": {
+            "schemaVersion": NESTED_SCHEMA,
+            "tag": "EffectAuditAppendRecipe",
+            "journalId": AUDIT_JOURNAL_ID,
+            "payloadSchemaVersion": V3Schema::HistoricalRecoveryReconciled.version(),
+            "payloadBytes": canonical_bytes_value(&reconciliation_bytes),
+            "predecessorSource": {
+                "schemaVersion": NESTED_SCHEMA,
+                "tag": "CurrentRepairIntent",
+                "planId": plan["planId"],
+                "repairId": repair_id,
+                "kind": "ReconcileIncompleteRecoveryArtifact",
+            },
+        },
+    });
+    Ok(json!({
+        "schemaVersion": NESTED_SCHEMA,
+        "tag": "RecoveryPlanElement",
+        "repairId": repair_id,
+        "kind": "ReconcileIncompleteRecoveryArtifact",
+        "targetIdentity": target,
+        "expectedPriorReceipt": null,
+        "plannedDependency": null,
+        "expectedHead": null,
+        "observedTargetBytesSha256": null,
+        "intendedLegalDisposition": disposition,
+    }))
+}
+
+fn current_plan_element(candidate: &CurrentRepairCandidate) -> Result<Value, WireError> {
+    Ok(json!({
+        "schemaVersion": NESTED_SCHEMA,
+        "tag": "RecoveryPlanElement",
+        "repairId": os_random_hex32()?,
+        "kind": candidate.kind,
+        "targetIdentity": candidate.target_identity,
+        "expectedPriorReceipt": null,
+        "plannedDependency": null,
+        "expectedHead": null,
+        "observedTargetBytesSha256": null,
+        "intendedLegalDisposition": candidate.intended_disposition,
+    }))
+}
+
+fn build_recovery_plan(
+    index: &ReplayIndex,
+    frontiers: &[OrderedHistoricalFrontier],
+    current_repairs: &[CurrentRepairCandidate],
+    inventory_roots: &StoreReplayInventoryRoots,
+) -> Result<RecoveryPlan, WireError> {
+    let facts = &index.current_authority;
+    let mut plan = json!({
+        "schemaVersion": V3Schema::RecoveryPlan.version(),
+        "planId": os_random_hex32()?,
+        "campaignId": facts.campaign_id,
+        "pvcUid": facts.pvc_uid,
+        "volumeHandle": facts.volume_handle,
+        "volumeGeneration": facts.volume_generation,
+        "volumeEnrollmentHeadDigest": inventory_roots.immutable_bundles.preimage["volumeEnrollmentHeadDigest"],
+        "newReceiverEnrollmentDigest": facts.receiver_enrollment_digest,
+        "newProcessActivationDigest": facts.process_activation_digest,
+        "preRecoveryAuthorityHead": index.heads[AUTHORITY_JOURNAL_ID],
+        "preRecoveryEpisodesHead": index.heads[EPISODE_JOURNAL_ID],
+        "preRecoveryCommandsHead": index.heads[COMMAND_JOURNAL_ID],
+        "preRecoveryAuditHead": index.heads[AUDIT_JOURNAL_ID],
+        "preRecoveryImmutableBundleInventoryRoot": inventory_roots.immutable_bundles.root_digest,
+        "preRecoveryImmutableBundlesInventory": inventory_roots.immutable_bundles.preimage,
+        "preRecoveryIngressBodyInventoryRoot": inventory_roots.ingress_bodies.root_digest,
+        "preRecoveryIngressBodiesInventory": inventory_roots.ingress_bodies.preimage,
+        "preRecoveryHandlerClosureInventoryRoot": inventory_roots.handler_closures.root_digest,
+        "preRecoveryHandlerClosuresInventory": inventory_roots.handler_closures.preimage,
+        "preRecoveryEpisodeBoundaryInventoryRoot": inventory_roots.episode_boundaries.root_digest,
+        "preRecoveryEpisodeBoundariesInventory": inventory_roots.episode_boundaries.preimage,
+        "orderedIntents": [],
+    });
+    let mut elements = Vec::with_capacity(frontiers.len() + current_repairs.len());
+    for frontier in frontiers {
+        elements.push(historical_plan_element(&plan, frontier)?);
+    }
+    for repair in current_repairs {
+        elements.push(current_plan_element(repair)?);
+    }
+    plan["orderedIntents"] = Value::Array(elements);
+    let bytes = canonical(&plan);
+    RecoveryPlan::parse(&bytes)
+}
+
+/// Classifies replay without accepting it as an anchored production input.
+///
+/// This path deliberately cannot produce a plan. Its explicit test-only blocker keeps fixtures able
+/// to exercise replay classification without weakening the production receipt boundary.
+#[cfg(test)]
+fn compile_recovery_unanchored_test_only(
+    input: ReplayCompilerInput,
+) -> Result<RecoveryCompilerResult, WireError> {
+    let (index, compiled_frontiers, blocked_frontiers) = compile_replay(&input)?;
+    let mut blockers = vec![CompilerBlocker::UnanchoredTestOnly];
+    blockers.extend(compiler_blockers(&index, &blocked_frontiers));
+    let observation = atomic_observation(&input);
     Ok(RecoveryCompilerResult::Blocked(CompilerBlockedResult {
         blockers,
         compiled_frontiers,
         blocked_frontiers,
-        current_repairs: vec![current_authority_candidate(&index.current_authority)],
+        current_repairs: vec![current_admission_candidate(
+            &index.current_authority,
+            &index.current_authority.volume_enrollment_head_digest,
+        )],
         observation,
     }))
+}
+
+/// Compiles the exact descriptor replay and physical inventory cut bound by a verified receipt.
+fn compile_anchored_recovery(
+    anchor: &VerifiedStoreReplayHeadReceipt,
+    journals: &mut StoreJournals,
+    directories: &FixedDirectoryCapabilities,
+    roots: &super::VerifiedAuthorityAnchors,
+) -> Result<RecoveryCompilerResult, WireError> {
+    directories.assert_live()?;
+    let completed = journals
+        .complete_descriptor_replay()
+        .map_err(|rejection| error(format!("CompletedStoreReplayRejected: {rejection:?}")))?;
+    if !completed
+        .replay(AUTHORITY_JOURNAL_ID)?
+        .frames
+        .iter()
+        .any(|frame| frame.receipt == anchor.append_receipt)
+    {
+        return Err(error(
+            "VerifiedStoreReplayReceiptMissing: the verified anchor is absent from descriptor replay",
+        ));
+    }
+    let inventory_roots = store_replay_inventory_roots(&completed, journals, directories, roots)?;
+    verify_anchor_inventory_roots(anchor, &inventory_roots)?;
+    let input = replay_input_from_completed(&completed, journals)?;
+    let (index, compiled_frontiers, blocked_frontiers) = compile_replay(&input)?;
+    let blockers = compiler_blockers(&index, &blocked_frontiers);
+    let mut current_facts = index.current_authority.clone();
+    current_facts.volume_enrollment_head_digest = text(
+        &inventory_roots.immutable_bundles.preimage,
+        "volumeEnrollmentHeadDigest",
+    )?
+    .to_owned();
+    let current_repairs =
+        current_authority_candidates(&current_facts, &current_facts.volume_enrollment_head_digest)?;
+    if !blockers.is_empty() {
+        return Ok(RecoveryCompilerResult::Blocked(CompilerBlockedResult {
+            blockers,
+            compiled_frontiers,
+            blocked_frontiers,
+            current_repairs,
+            observation: atomic_observation(&input),
+        }));
+    }
+    Ok(RecoveryCompilerResult::Success(build_recovery_plan(
+        &index,
+        &compiled_frontiers,
+        &current_repairs,
+        &inventory_roots,
+    )?))
+}
+
+/// Compiles a plan only after the signed Store replay receipt and its live inventory roots agree.
+pub fn compile_recovery_from_verified_store_replay(
+    anchor: &VerifiedStoreReplayHeadReceipt,
+    journals: &mut StoreJournals,
+    directories: &FixedDirectoryCapabilities,
+    roots: &super::VerifiedAuthorityAnchors,
+) -> Result<RecoveryPlan, WireError> {
+    match compile_anchored_recovery(anchor, journals, directories, roots)? {
+        RecoveryCompilerResult::Success(plan) => Ok(plan),
+        RecoveryCompilerResult::Blocked(blocked) => Err(error(format!(
+            "RecoveryCompilerBlocked: {:?}",
+            blocked.blockers
+        ))),
+    }
 }
 
 #[cfg(test)]

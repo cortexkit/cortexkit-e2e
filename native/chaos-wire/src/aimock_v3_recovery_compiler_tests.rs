@@ -4,14 +4,16 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::super::{
+    FixedDirectoryCapabilities, RequiredStoreOwner, observe_directory_snapshot,
+    physical_store_replay_inventory_root,
+};
 use super::*;
 use crate::aimock_v3::{
-    BuiltPreRecoveryInventoryRootForParity, PreRecoveryEmbeddedInventoryCategorySizes,
-    PreRecoveryInventoryCategoryForParity, PreRecoveryInventoryContentScanBudgetForParity,
-    PreRecoveryInventoryScopeForParity, PreRecoveryPhysicalInventoryObservationForParity,
+    PreRecoveryEmbeddedInventoryCategorySizes, PreRecoveryInventoryCategoryForParity,
+    PreRecoveryInventoryContentScanBudgetForParity, PreRecoveryInventoryScopeForParity,
     RetainedStoreReplayEntryForParity, VerifiedStoreDirectory,
-    build_pre_recovery_journal_inventory_root_for_parity,
-    build_pre_recovery_physical_inventory_root_for_parity, encode_native_store_frame_v3,
+    build_pre_recovery_journal_inventory_root_for_parity, encode_native_store_frame_v3,
     enforce_pre_recovery_embedded_inventory_cap_for_parity,
     validate_pre_recovery_inventory_root_preimage_for_parity,
 };
@@ -49,7 +51,7 @@ struct TestStore {
     episodes: NativeStoreJournal,
     commands: NativeStoreJournal,
     audit: NativeStoreJournal,
-    inventories: FixedInventoryDirectories,
+    inventories: FixedDirectoryCapabilities,
 }
 
 impl TestStore {
@@ -84,11 +86,12 @@ impl TestStore {
         assert!(episodes_replay.is_empty());
         assert!(commands_replay.is_empty());
         assert!(audit_replay.is_empty());
+        let owner = RequiredStoreOwner {
+            uid: unsafe { libc::geteuid() },
+            gid: unsafe { libc::getegid() },
+        };
         Self {
-            inventories: store
-                .open_fixed_inventory_directories_for_test(unsafe { libc::geteuid() }, unsafe {
-                    libc::getegid()
-                })
+            inventories: FixedDirectoryCapabilities::open(&store, owner)
                 .expect("fixed role-typed inventory dirfds"),
             _root: root,
             authority,
@@ -98,13 +101,12 @@ impl TestStore {
         }
     }
 
-    fn issue(&mut self) -> ReplayCompilerInput<'_> {
+    fn issue(&mut self) -> ReplayCompilerInput {
         SchemaValidTestInputIssuer::issue(
             &mut self.authority,
             &mut self.episodes,
             &mut self.commands,
             &mut self.audit,
-            &self.inventories,
         )
         .expect("descriptor-issued compiler input")
     }
@@ -457,6 +459,16 @@ fn append_lifecycle(store: &mut TestStore, seed: &str) -> TestLifecycle {
             receiver_enrollment_digest: enrollment_digest,
             process_activation_digest: activation_digest,
             ead_admission: freshness["eadAdmission"].clone(),
+            current_start_kind: "NoPriorEnrollment".to_owned(),
+            current_start_envelope: Vec::new(),
+            current_start_receipt: freshness_receipt.clone(),
+            enrollment_envelope: Vec::new(),
+            enrollment_receipt: enrollment_receipt.clone(),
+            volume_envelope: Vec::new(),
+            volume_receipt: volume_receipt.clone(),
+            activation_envelope: Vec::new(),
+            activation_receipt: activation_receipt.clone(),
+            freshness_envelope: Vec::new(),
             freshness_receipt,
         },
     }
@@ -501,108 +513,6 @@ fn domain_digest_u32(domain: &str, value: &Value) -> String {
     preimage.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
     preimage.extend_from_slice(&bytes);
     sha256(&preimage)
-}
-
-fn metadata_identity(metadata: &Value) -> Value {
-    json!({
-        "schemaVersion": NESTED_SCHEMA,
-        "tag": "FileMetadata",
-        "device": metadata["device"],
-        "inode": metadata["inode"],
-        "size": metadata["size"],
-        "mtimeNs": metadata["mtimeNs"],
-        "ctimeNs": metadata["ctimeNs"],
-        "nlink": metadata["nlink"],
-        "blocks": metadata["blocks"],
-        "mode": metadata["mode"],
-        "allocationUnit": metadata["allocationUnit"],
-    })
-}
-
-fn observed_directory_identity(inventory: &Value) -> Value {
-    let metadata = &inventory["directory"];
-    json!({
-        "schemaVersion": NESTED_SCHEMA,
-        "tag": "ObservedDirectoryIdentity",
-        "directoryRole": inventory["directoryRole"],
-        "device": metadata["device"],
-        "inode": metadata["inode"],
-        "size": metadata["size"],
-        "mtimeNs": metadata["mtimeNs"],
-        "ctimeNs": metadata["ctimeNs"],
-        "nlink": metadata["nlink"],
-        "blocks": metadata["blocks"],
-        "mode": metadata["mode"],
-        "allocationUnit": metadata["allocationUnit"],
-    })
-}
-
-fn build_physical_inventory_root(
-    category: PreRecoveryInventoryCategoryForParity,
-    scope: &PreRecoveryInventoryScopeForParity<'_>,
-    inventory: &Value,
-    content_scan: &mut PreRecoveryInventoryContentScanBudgetForParity,
-) -> BuiltPreRecoveryInventoryRootForParity {
-    let (directory_role, file_role) = match category {
-        PreRecoveryInventoryCategoryForParity::ImmutableBundles => {
-            ("CommandBundleDirectory", "ImmutableCommandBundleT0")
-        }
-        PreRecoveryInventoryCategoryForParity::IngressBodies => {
-            ("IngressBodyDirectory", "ImmutableIngressBody")
-        }
-        _ => panic!("journal category used for physical inventory"),
-    };
-    assert_eq!(inventory["directoryRole"], directory_role);
-    let directory = observed_directory_identity(inventory);
-    let mut owned = Vec::new();
-    for entry in inventory["entries"].as_array().expect("inventory entries") {
-        let content = json!({
-            "schemaVersion": NESTED_SCHEMA,
-            "tag": "ContentIdentity",
-            "contentSha256": entry["contentSha256"],
-            "byteLength": entry["byteLength"],
-        });
-        let entry_identity = json!({
-            "schemaVersion": NESTED_SCHEMA,
-            "tag": "DirectoryEntryIdentity",
-            "directoryIdentity": directory,
-            "entryName": entry["relPath"],
-            "fileIdentity": {
-                "schemaVersion": NESTED_SCHEMA,
-                "tag": "ObservedFileIdentity",
-                "fileRole": file_role,
-                "metadata": metadata_identity(&entry["metadata"]),
-                "contentIdentity": content,
-            },
-        });
-        owned.push((
-            entry["relPath"]
-                .as_str()
-                .expect("UTF-8 inventory name")
-                .as_bytes()
-                .to_vec(),
-            entry_identity,
-            content,
-        ));
-    }
-    let observations = owned
-        .iter()
-        .map(|(rel_path, entry_identity, content)| {
-            PreRecoveryPhysicalInventoryObservationForParity {
-                rel_path,
-                directory_entry_identity: entry_identity,
-                content_identity: content,
-            }
-        })
-        .collect::<Vec<_>>();
-    build_pre_recovery_physical_inventory_root_for_parity(
-        category,
-        scope,
-        &directory,
-        content_scan,
-        &observations,
-    )
-    .expect("physical pre-recovery inventory root")
 }
 
 struct OwnedReplayEntry {
@@ -685,33 +595,32 @@ fn bind_pre_recovery_inventories(plan: &mut Value, store: &mut TestStore) {
         pre_recovery_heads: &heads,
     };
 
-    let command_inventory = store
-        .inventories
-        .command_bundles()
-        .snapshot()
-        .expect("command bundle inventory snapshot")
-        .exact_inventory()
-        .clone();
-    let ingress_inventory = store
-        .inventories
-        .ingress_bodies()
-        .snapshot()
-        .expect("ingress body inventory snapshot")
-        .exact_inventory()
-        .clone();
+    let mut observation_scan = PreRecoveryInventoryContentScanBudgetForParity::default();
+    let command_inventory = observe_directory_snapshot(
+        &store.inventories.command_bundles,
+        Some(&mut observation_scan),
+    )
+    .expect("command bundle inventory snapshot");
+    let ingress_inventory = observe_directory_snapshot(
+        &store.inventories.ingress_bodies,
+        Some(&mut observation_scan),
+    )
+    .expect("ingress body inventory snapshot");
     let mut content_scan = PreRecoveryInventoryContentScanBudgetForParity::default();
-    let immutable = build_physical_inventory_root(
+    let immutable = physical_store_replay_inventory_root(
         PreRecoveryInventoryCategoryForParity::ImmutableBundles,
         &scope,
-        &command_inventory,
+        command_inventory,
         &mut content_scan,
-    );
-    let ingress = build_physical_inventory_root(
+    )
+    .expect("immutable bundle inventory root");
+    let ingress = physical_store_replay_inventory_root(
         PreRecoveryInventoryCategoryForParity::IngressBodies,
         &scope,
-        &ingress_inventory,
+        ingress_inventory,
         &mut content_scan,
-    );
+    )
+    .expect("ingress body inventory root");
 
     let mut audit_entries = owned_replay_entries(&mut store.audit);
     let mut episode_entries = owned_replay_entries(&mut store.episodes);
@@ -810,7 +719,10 @@ fn plan_base(store: &mut TestStore, lifecycle: &TestLifecycle, seed: &str) -> Va
 }
 
 fn authority_element(lifecycle: &TestLifecycle, repair_seed: &str) -> Value {
-    let candidate = current_authority_candidate(&lifecycle.facts);
+    let candidate = current_admission_candidate(
+        &lifecycle.facts,
+        &lifecycle.facts.volume_enrollment_head_digest,
+    );
     json!({
         "schemaVersion": NESTED_SCHEMA,
         "tag": "RecoveryPlanElement",
@@ -1231,8 +1143,39 @@ fn append_reconciliation_prefix(
 }
 
 fn blocked(result: RecoveryCompilerResult) -> CompilerBlockedResult {
-    let RecoveryCompilerResult::Blocked(value) = result;
-    value
+    match result {
+        RecoveryCompilerResult::Blocked(value) => value,
+        RecoveryCompilerResult::Success(_) => panic!("unanchored compiler returned a plan"),
+    }
+}
+
+#[test]
+fn compiler_blocker_code_emitter_audit_is_complete() {
+    let source = include_str!("aimock_v3_recovery_compiler.rs");
+    for code in COMPILER_BLOCKER_CODES {
+        assert!(
+            source.contains(&format!("CompilerBlocker::{code}")),
+            "missing production emitter for {code}",
+        );
+    }
+    let representatives = [
+        CompilerBlocker::UnanchoredTestOnly,
+        CompilerBlocker::SealSemanticValidationNotImplemented {
+            plan_id: "p".to_owned(),
+        },
+        CompilerBlocker::CurrentStatePlanningNotImplemented {
+            journal_id: "j".to_owned(),
+        },
+        CompilerBlocker::ExternalAbsenceProofUnavailable {
+            historical_plan_id: "p".to_owned(),
+            historical_repair_id: "r".to_owned(),
+            historical_kind: "k".to_owned(),
+        },
+    ];
+    assert_eq!(
+        representatives.map(|blocker| blocker.code()),
+        COMPILER_BLOCKER_CODES,
+    );
 }
 
 #[test]
@@ -1241,13 +1184,7 @@ fn exact_descriptor_replay_blocks_plan_output_and_retains_one_authority_candidat
     let lifecycle = append_lifecycle(&mut store, "first");
     let result =
         blocked(compile_recovery_unanchored_test_only(store.issue()).expect("read-only compile"));
-    assert_eq!(
-        result.blockers,
-        vec![
-            CompilerBlocker::MissingInventoryRootDefinition,
-            CompilerBlocker::MissingInventoryContentScanCap,
-        ]
-    );
+    assert_eq!(result.blockers, vec![CompilerBlocker::UnanchoredTestOnly]);
     assert!(result.compiled_frontiers.is_empty());
     assert!(result.blocked_frontiers.is_empty());
     assert_eq!(result.current_repairs.len(), 1);
@@ -1260,28 +1197,9 @@ fn exact_descriptor_replay_blocks_plan_output_and_retains_one_authority_candidat
         lifecycle.facts.ead_admission
     );
     assert_eq!(result.observation.heads.len(), 4);
-    assert!(!result.observation.inventory_content_scan_complete);
-    assert!(
-        result.observation.ingress_body_inventory["entries"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        result.observation.quarantine_inventory["entries"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
     assert_eq!(
         result.current_repairs[0].plan_bindings["newReceiverEnrollmentDigest"],
         lifecycle.facts.receiver_enrollment_digest,
-    );
-    assert!(
-        result.observation.command_bundle_inventory["entries"]
-            .as_array()
-            .unwrap()
-            .is_empty()
     );
 }
 
@@ -1306,7 +1224,7 @@ fn plan_only_history_uses_real_plan_receipt_and_generated_kind_order() {
     assert!(
         result
             .blockers
-            .contains(&CompilerBlocker::MissingInventoryRootDefinition)
+            .contains(&CompilerBlocker::UnanchoredTestOnly)
     );
 }
 
@@ -1425,7 +1343,7 @@ fn five_real_reconciliation_prefixes_classify_exact_physical_frontiers() {
         assert!(
             c_result
                 .blockers
-                .contains(&CompilerBlocker::MissingInventoryRootDefinition)
+                .contains(&CompilerBlocker::UnanchoredTestOnly)
         );
         let b_repair = b_plan["orderedIntents"][0]["repairId"].as_str().unwrap();
         let b = c_result
@@ -1540,7 +1458,7 @@ fn fresh_lifecycle_rotation_binds_only_the_new_receiver_and_no_resume_api_exists
     assert!(
         result
             .blockers
-            .contains(&CompilerBlocker::MissingInventoryRootDefinition)
+            .contains(&CompilerBlocker::UnanchoredTestOnly)
     );
 }
 
@@ -1576,7 +1494,6 @@ fn assert_issue_or_compile_rejects(store: &mut TestStore) {
         &mut store.episodes,
         &mut store.commands,
         &mut store.audit,
-        &store.inventories,
     ) {
         Err(_) => {}
         Ok(input) => assert!(compile_recovery_unanchored_test_only(input).is_err()),
@@ -1916,7 +1833,7 @@ fn filesystem_intent_without_effect_is_separate_external_absence_blocker() {
     assert!(
         result
             .blockers
-            .contains(&CompilerBlocker::MissingInventoryRootDefinition)
+            .contains(&CompilerBlocker::UnanchoredTestOnly)
     );
 }
 
@@ -1959,25 +1876,53 @@ fn fixed_inventory_children_and_per_file_caps_fail_closed() {
         fs::set_permissions(store_path.join(name), fs::Permissions::from_mode(0o750)).unwrap();
     }
     let store = VerifiedStoreDirectory::open(&store_path).unwrap();
-    assert!(
-        store
-            .open_fixed_inventory_directories_for_test(unsafe { libc::geteuid() }, unsafe {
-                libc::getegid()
-            },)
-            .is_err()
-    );
+    let owner = RequiredStoreOwner {
+        uid: unsafe { libc::geteuid() },
+        gid: unsafe { libc::getegid() },
+    };
+    assert!(FixedDirectoryCapabilities::open(&store, owner).is_err());
 
     let mut store = TestStore::new("oversize-command-bundle");
-    let path = store
-        ._root
-        .0
-        .join("store/command-bundles/sha256/oversize.json");
-    let file = fs::File::create(&path).unwrap();
-    file.set_len((crate::aimock_v3::MAX_COMMAND_BUNDLE_BYTES + 1) as u64)
-        .unwrap();
+    let path = store._root.0.join(format!(
+        "store/command-bundles/sha256/{}.json",
+        sha256(b"oversize")
+    ));
+    fs::write(
+        &path,
+        vec![0_u8; crate::aimock_v3::MAX_COMMAND_BUNDLE_BYTES + 1],
+    )
+    .unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
     append_lifecycle(&mut store, "oversize");
-    assert!(compile_recovery_unanchored_test_only(store.issue()).is_err());
+    let mut budget = PreRecoveryInventoryContentScanBudgetForParity::default();
+    let refusal = observe_directory_snapshot(&store.inventories.command_bundles, Some(&mut budget))
+        .err()
+        .expect("oversize command bundle must be refused before its content is read");
+    assert!(
+        refusal.0.contains("PreRecoveryInventoryPerFileCapExceeded"),
+        "unexpected refusal: {refusal}",
+    );
+
+    let mut store = TestStore::new("oversize-ingress-body");
+    let path = store._root.0.join(format!(
+        "store/ingress-bodies/1-{}.bin",
+        sha256(b"oversize")
+    ));
+    fs::write(
+        &path,
+        vec![0_u8; crate::aimock_v3::MAX_PROVIDER_BODY_BYTES + 1],
+    )
+    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    append_lifecycle(&mut store, "oversize-ingress");
+    let mut budget = PreRecoveryInventoryContentScanBudgetForParity::default();
+    let refusal = observe_directory_snapshot(&store.inventories.ingress_bodies, Some(&mut budget))
+        .err()
+        .expect("oversize ingress body must be refused before its content is read");
+    assert!(
+        refusal.0.contains("PreRecoveryInventoryPerFileCapExceeded"),
+        "unexpected refusal: {refusal}",
+    );
 
     let mut store = TestStore::new("enrolled-entry-replacement");
     append_lifecycle(&mut store, "replacement");
@@ -1985,7 +1930,7 @@ fn fixed_inventory_children_and_per_file_caps_fail_closed() {
     fs::rename(&ingress, store._root.0.join("store/ingress-bodies-old")).unwrap();
     fs::create_dir(&ingress).unwrap();
     fs::set_permissions(&ingress, fs::Permissions::from_mode(0o750)).unwrap();
-    assert!(compile_recovery_unanchored_test_only(store.issue()).is_err());
+    assert!(store.inventories.assert_live().is_err());
 
     #[cfg(target_os = "linux")]
     {
@@ -1996,7 +1941,7 @@ fn fixed_inventory_children_and_per_file_caps_fail_closed() {
         fs::write(&invalid_path, b"bounded").unwrap();
         fs::set_permissions(&invalid_path, fs::Permissions::from_mode(0o640)).unwrap();
         append_lifecycle(&mut store, "non-utf8");
-        assert!(compile_recovery_unanchored_test_only(store.issue()).is_err());
+        assert!(observe_directory_snapshot(&store.inventories.quarantine, None).is_err());
     }
 
     let mut store = TestStore::new("entry-replacement");
@@ -2014,7 +1959,7 @@ fn fixed_inventory_children_and_per_file_caps_fail_closed() {
         fs::Permissions::from_mode(0o750),
     )
     .unwrap();
-    assert!(compile_recovery_unanchored_test_only(store.issue()).is_err());
+    assert!(store.inventories.assert_live().is_err());
 }
 
 fn append_unrelated_audit_frame(store: &mut TestStore, lifecycle: &TestLifecycle, seed: &str) {

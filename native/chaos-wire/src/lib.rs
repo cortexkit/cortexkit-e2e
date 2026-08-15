@@ -6,8 +6,6 @@ pub mod aimock_v3;
 /// item has a production caller.
 #[allow(dead_code)]
 mod aimock_v3_authority;
-#[cfg(test)]
-mod aimock_v3_recovery_compiler;
 pub mod aimock_v3_transport;
 
 /// Production sidecar entry. The authority module stays private so its reachability remains measurable.

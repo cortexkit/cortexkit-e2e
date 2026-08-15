@@ -3,6 +3,10 @@
 //! Construction starts from a verified Store directory and kernel descriptors. Caller-supplied
 //! keyrings, paths, clocks, and replay summaries cannot be converted into these capabilities.
 
+#[warn(dead_code)]
+#[path = "aimock_v3_recovery_compiler.rs"]
+mod recovery_compiler;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
 use std::fs::File;
@@ -35,15 +39,16 @@ use crate::aimock_bootstrap_v2::{
 use crate::aimock_v3::{
     AUDIT_JOURNAL_ID, AUTHORITY_JOURNAL_ID, BuiltPreRecoveryInventoryRootForParity,
     COMMAND_JOURNAL_ID, DIRECTORY_FILE_TYPE, DescriptorReplaySnapshot, EPISODE_JOURNAL_ID,
-    FILE_TYPE_MASK, NativeStoreJournal, PreRecoveryInventoryCategoryForParity,
+    FILE_TYPE_MASK, MAX_COMMAND_BUNDLE_BYTES, MAX_PROVIDER_BODY_BYTES, NativeStoreJournal,
+    PreRecoveryEmbeddedInventoryCategorySizes, PreRecoveryInventoryCategoryForParity,
     PreRecoveryInventoryContentScanBudgetForParity, PreRecoveryInventoryScopeForParity,
     PreRecoveryPhysicalInventoryObservationForParity, REGULAR_FILE_TYPE,
     RetainedStoreReplayEntryForParity, StoreAppendReceipt, SuppliedPublicKey,
     SuppliedPublicKeyVector, V3Schema, VerifiedStoreDirectory, ZERO_SHA256,
     build_pre_recovery_journal_inventory_root_for_parity,
     build_pre_recovery_physical_inventory_root_for_parity, canonicalize_v3_bytes,
-    encode_native_store_frame_v3, parse_v3_artifact_for_parity,
-    verify_dual_signer_envelope_against_supplied_keys,
+    encode_native_store_frame_v3, enforce_pre_recovery_embedded_inventory_cap_for_parity,
+    parse_v3_artifact_for_parity, verify_dual_signer_envelope_against_supplied_keys,
     verify_single_signer_envelope_against_supplied_keys,
 };
 use crate::{WireError, canonical_value};
@@ -21021,13 +21026,20 @@ impl LifecyclePhase {
     }
 }
 
+#[derive(Clone)]
+struct VerifiedStoreReplayHeadReceipt {
+    envelope: Vec<u8>,
+    payload: Value,
+    append_receipt: StoreAppendReceipt,
+}
+
 struct ReplayedLifecycle {
     phase: LifecyclePhase,
     current_start: Option<AuthorityRecordKind>,
     current_start_payload: Option<Value>,
     receiver_key: Option<TrustedBootstrapKey>,
     enrollment: Option<(Vec<u8>, StoreAppendReceipt)>,
-    store_replay: Option<(Vec<u8>, StoreAppendReceipt)>,
+    store_replay: Option<VerifiedStoreReplayHeadReceipt>,
     volume_acknowledgement: Option<(Vec<u8>, StoreAppendReceipt)>,
     activation: Option<(Vec<u8>, StoreAppendReceipt)>,
     freshness: Option<(Vec<u8>, StoreAppendReceipt, ValidityWindow)>,
@@ -21137,7 +21149,11 @@ fn replay_authority_lifecycle(
                 lifecycle.revoked = false;
             }
             AuthorityRecordKind::StoreReplayHeadReceipt => {
-                lifecycle.store_replay = Some((parsed.encoded_payload, frame.receipt.clone()));
+                lifecycle.store_replay = Some(VerifiedStoreReplayHeadReceipt {
+                    envelope: parsed.encoded_payload,
+                    payload: parsed.inner,
+                    append_receipt: frame.receipt.clone(),
+                });
             }
             AuthorityRecordKind::VolumeEnrollmentHeadAcknowledged => {
                 lifecycle.volume_acknowledgement =
@@ -21332,16 +21348,11 @@ impl RecoveryPlan {
                 journals.replay(journal_id)?.latest_receipt(),
             )?;
         }
-        let replay_envelope = &lifecycle
+        let replay_payload = &lifecycle
             .store_replay
             .as_ref()
             .ok_or_else(|| failure("recovery plan lacks Store replay receipt"))?
-            .0;
-        let replay_envelope =
-            parse_v3_artifact_for_parity(replay_envelope, V3Schema::SingleSignerEnvelope)?;
-        let replay_payload = decode(&replay_envelope, "payloadBase64", MAX_LIFECYCLE_BYTES)?;
-        let replay_payload =
-            parse_v3_artifact_for_parity(&replay_payload, V3Schema::StoreReplayHeadReceipt)?;
+            .payload;
         for (plan_field, replay_field) in [
             (
                 "preRecoveryImmutableBundleInventoryRoot",
@@ -21357,7 +21368,7 @@ impl RecoveryPlan {
                 "episodeBoundaryRoot",
             ),
         ] {
-            if field(&self.value, plan_field)? != field(&replay_payload, replay_field)? {
+            if field(&self.value, plan_field)? != field(replay_payload, replay_field)? {
                 return Err(failure("recovery plan pre-recovery root drift"));
             }
         }
@@ -21825,7 +21836,7 @@ fn verify_inventory_item(
             }
         }
         "IngressBodies" => {
-            let snapshot = observe_directory_snapshot(&directories.ingress_bodies)?;
+            let snapshot = observe_directory_snapshot(&directories.ingress_bodies, None)?;
             let expected_file = field(item, "bodyFileIdentity")?;
             let content = field(item, "bodyContentIdentity")?;
             let matching = snapshot.entries.iter().filter(|entry| {
@@ -22153,6 +22164,7 @@ fn clear_errno() {
 
 fn observe_directory_snapshot(
     directory: &DirectoryCapability,
+    mut content_scan_budget: Option<&mut PreRecoveryInventoryContentScanBudgetForParity>,
 ) -> Result<DirectorySnapshot, WireError> {
     let duplicate =
         unsafe { libc::fcntl(directory.descriptor.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
@@ -22171,6 +22183,9 @@ fn observe_directory_snapshot(
             "directory enumeration open failed: {}",
             std::io::Error::last_os_error()
         )));
+    }
+    unsafe {
+        libc::rewinddir(stream);
     }
     let mut names = Vec::new();
     loop {
@@ -22211,12 +22226,49 @@ fn observe_directory_snapshot(
             "QuarantineDirectory" => "QuarantineArtifact",
             _ => return Err(failure("enumerated directory role is not content-bearing")),
         };
+        let file_size = usize::try_from(canonical_decimal(text(&metadata, "size")?, "entry size")?)
+            .map_err(|_| failure("inventory entry size exceeds usize"))?;
+        let (category, per_file_cap) = match directory.role {
+            "CommandBundleDirectory" => (
+                Some(PreRecoveryInventoryCategoryForParity::ImmutableBundles),
+                MAX_COMMAND_BUNDLE_BYTES,
+            ),
+            "IngressBodyDirectory" => (
+                Some(PreRecoveryInventoryCategoryForParity::IngressBodies),
+                MAX_PROVIDER_BODY_BYTES,
+            ),
+            "QuarantineDirectory" => (None, MAX_COMMAND_BUNDLE_BYTES),
+            _ => return Err(failure("enumerated directory role is not content-bearing")),
+        };
+        if file_size > per_file_cap {
+            return Err(failure(format!(
+                "PreRecoveryInventoryPerFileCapExceeded: {} entry has {file_size} bytes; maximum is {per_file_cap}",
+                directory.role
+            )));
+        }
+        if let (Some(budget), Some(category)) = (content_scan_budget.as_deref_mut(), category) {
+            budget
+                .admit_file_before_read(category, file_size)
+                .map_err(|source| {
+                    failure(format!(
+                        "PreRecoveryInventoryContentScanCapExceeded: {source}"
+                    ))
+                })?;
+        }
         let mut file = file;
         file.seek(SeekFrom::Start(0))
             .map_err(|source| failure(format!("directory entry seek failed: {source}")))?;
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)
+        Read::by_ref(&mut file)
+            .take((per_file_cap as u64) + 1)
+            .read_to_end(&mut bytes)
             .map_err(|source| failure(format!("directory entry read failed: {source}")))?;
+        if bytes.len() > per_file_cap {
+            return Err(failure(format!(
+                "PreRecoveryInventoryPerFileCapExceeded: {} entry grew while being read",
+                directory.role
+            )));
+        }
         if file_metadata_value(&file)? != metadata
             || canonical_decimal(text(&metadata, "size")?, "entry size")? != bytes.len() as u64
         {
@@ -22361,7 +22413,7 @@ fn execute_required_fsyncs(
                 directory.descriptor.sync_all().map_err(|source| {
                     failure(format!("recovery directory fsync failed: {source}"))
                 })?;
-                let post = observe_directory_snapshot(directory)?;
+                let post = observe_directory_snapshot(directory, None)?;
                 json!({
                     "schemaVersion": "chaos.aimock-recovery-nested/v1",
                     "tag": "DirectoryFsyncReceipt",
@@ -22569,12 +22621,12 @@ fn execute_filesystem_effect(
     let mut pre_snapshots = BTreeMap::new();
     pre_snapshots.insert(
         source_role.to_owned(),
-        observe_directory_snapshot(source_directory)?,
+        observe_directory_snapshot(source_directory, None)?,
     );
     if source_role != destination_role {
         pre_snapshots.insert(
             destination_role.to_owned(),
-            observe_directory_snapshot(destination_directory)?,
+            observe_directory_snapshot(destination_directory, None)?,
         );
     }
     let observed_source = observed_entry(source_directory, source_name, source_file_role)?;
@@ -24593,7 +24645,7 @@ impl AuthorityLifecycleAdapter {
             .store_replay
             .as_ref()
             .ok_or_else(|| failure("volume acknowledgement has no retained replay receipt"))?
-            .0;
+            .envelope;
         let replay_payload =
             signed_lifecycle_payload(replay_envelope, V3Schema::StoreReplayHeadReceipt)?;
         verify_non_regressing_lifecycle_head_vector(payload, &replay_payload, &self.journals)
@@ -24701,10 +24753,12 @@ impl AuthorityLifecycleAdapter {
             "process activation volume generation",
         )?;
 
-        let (replay_envelope, _) =
-            self.lifecycle.store_replay.as_ref().ok_or_else(|| {
-                failure("process activation has no retained Store replay receipt")
-            })?;
+        let replay_envelope = &self
+            .lifecycle
+            .store_replay
+            .as_ref()
+            .ok_or_else(|| failure("process activation has no retained Store replay receipt"))?
+            .envelope;
         let replay_payload =
             signed_lifecycle_payload(replay_envelope, V3Schema::StoreReplayHeadReceipt)?;
         verify_exact_canonical_bytes_field(
@@ -25416,7 +25470,11 @@ impl AuthorityLifecycleAdapter {
                 self.lifecycle.enrollment = Some((encoded_payload.to_vec(), receipt.clone()));
             }
             AuthorityRecordKind::StoreReplayHeadReceipt => {
-                self.lifecycle.store_replay = Some((encoded_payload.to_vec(), receipt.clone()));
+                self.lifecycle.store_replay = Some(VerifiedStoreReplayHeadReceipt {
+                    envelope: encoded_payload.to_vec(),
+                    payload: parsed_record.inner,
+                    append_receipt: receipt.clone(),
+                });
             }
             AuthorityRecordKind::VolumeEnrollmentHeadAcknowledged => {
                 self.lifecycle.volume_acknowledgement =
@@ -26096,10 +26154,13 @@ fn store_replay_inventory_roots(
         volume_enrollment_head_digest: roots.volume_enrollment_head_digest(),
         pre_recovery_heads: &heads,
     };
-    let command_bundles = observe_directory_snapshot(&directories.command_bundles)?;
-    let ingress_bodies = observe_directory_snapshot(&directories.ingress_bodies)?;
+    let mut observation_scan = PreRecoveryInventoryContentScanBudgetForParity::default();
+    let command_bundles =
+        observe_directory_snapshot(&directories.command_bundles, Some(&mut observation_scan))?;
+    let ingress_bodies =
+        observe_directory_snapshot(&directories.ingress_bodies, Some(&mut observation_scan))?;
     let mut content_scan = PreRecoveryInventoryContentScanBudgetForParity::default();
-    Ok(StoreReplayInventoryRoots {
+    let inventory_roots = StoreReplayInventoryRoots {
         immutable_bundles: physical_store_replay_inventory_root(
             PreRecoveryInventoryCategoryForParity::ImmutableBundles,
             &scope,
@@ -26122,7 +26183,17 @@ fn store_replay_inventory_roots(
             &scope,
             completed.replay(EPISODE_JOURNAL_ID)?,
         )?,
-    })
+    };
+    enforce_pre_recovery_embedded_inventory_cap_for_parity(
+        PreRecoveryEmbeddedInventoryCategorySizes {
+            immutable_bundles: canonical(&inventory_roots.immutable_bundles.preimage).len(),
+            ingress_bodies: canonical(&inventory_roots.ingress_bodies.preimage).len(),
+            handler_closures: canonical(&inventory_roots.handler_closures.preimage).len(),
+            episode_boundaries: canonical(&inventory_roots.episode_boundaries.preimage).len(),
+        },
+    )
+    .map_err(|source| failure(format!("PreRecoveryEmbeddedInventoryCapExceeded: {source}")))?;
+    Ok(inventory_roots)
 }
 
 fn completed_lifecycle_head_vector(
@@ -26661,7 +26732,10 @@ fn verify_no_prior_enrollment_durable_effect(
         &directories.ingress_bodies,
         &directories.quarantine,
     ] {
-        if !observe_directory_snapshot(directory)?.entries.is_empty() {
+        if !observe_directory_snapshot(directory, None)?
+            .entries
+            .is_empty()
+        {
             return Err(failure("genesis Store content directory is not empty"));
         }
     }
@@ -30536,7 +30610,13 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         )
         .unwrap();
         volume["provisioningRecordDigest"] = prior_payload["provisioningRecordDigest"].clone();
-        let replay_envelope = &fixture.adapter.lifecycle.store_replay.as_ref().unwrap().0;
+        let replay_envelope = &fixture
+            .adapter
+            .lifecycle
+            .store_replay
+            .as_ref()
+            .unwrap()
+            .envelope;
         let replay_payload =
             signed_lifecycle_payload(replay_envelope, V3Schema::StoreReplayHeadReceipt).unwrap();
         copy_lifecycle_head_vector(&mut volume, &replay_payload);
@@ -30576,7 +30656,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             .store_replay
             .as_ref()
             .unwrap()
-            .0
+            .envelope
             .clone();
         let replay_payload =
             signed_lifecycle_payload(&replay_envelope, V3Schema::StoreReplayHeadReceipt).unwrap();
@@ -32494,13 +32574,107 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     #[ignore = "no semantic check binds this envelope's digest to an expected value; receipt-chain coverage is not semantic verification"]
     fn volume_acknowledgement_envelope_digest_is_not_semantically_verified() {}
 
+    fn enrolled_inventory_cap_fixture(label: &str) -> AdapterFixture {
+        let mut fixture = lifecycle_adapter_fixture(label);
+        let no_prior_envelope = dual_envelope(
+            V3Schema::NoPriorEnrollment,
+            "NoPriorEnrollment",
+            "cortexkit-chaos-no-prior-enrollment/v1",
+            &fixture.no_prior,
+            (&fixture.runner, &fixture.runner_signing),
+            (&fixture.host, &fixture.host_signing),
+        );
+        let no_prior_receipt = fixture
+            .adapter
+            .append_host_lifecycle_envelope(
+                AuthorityRecordKind::NoPriorEnrollment,
+                &no_prior_envelope,
+            )
+            .unwrap();
+        append_adapter_enrollment(&mut fixture, &no_prior_receipt);
+        fixture
+    }
+
+    fn assert_inventory_cap_refusal_has_no_authority_append(
+        fixture: &mut AdapterFixture,
+        expected_code: &str,
+    ) {
+        let before = fixture
+            .adapter
+            .journals
+            .replay(AUTHORITY_JOURNAL_ID)
+            .unwrap()
+            .latest_receipt()
+            .cloned();
+        let refusal = match fixture.adapter.mint_store_replay_head_receipt() {
+            Ok(_) => panic!("inventory cap must refuse Store replay receipt minting"),
+            Err(refusal) => refusal,
+        };
+        assert!(
+            refusal.0.contains(expected_code),
+            "unexpected refusal: {refusal}",
+        );
+        assert_eq!(
+            fixture
+                .adapter
+                .journals
+                .replay(AUTHORITY_JOURNAL_ID)
+                .unwrap()
+                .latest_receipt(),
+            before.as_ref(),
+        );
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Enrolled);
+    }
+
+    #[test]
+    fn pre_recovery_embedded_inventory_cap_refuses_without_effect() {
+        let mut fixture = enrolled_inventory_cap_fixture("embedded-inventory-cap");
+        let directory = fixture
+            .root
+            .join(COMMAND_BUNDLES_ENTRY)
+            .join(COMMAND_BUNDLE_SHA256_ENTRY);
+        for index in 0..400_u32 {
+            let contents = index.to_be_bytes();
+            let path = directory.join(format!("{}.json", digest(&contents)));
+            std::fs::write(&path, contents).unwrap();
+            std::fs::set_permissions(&path, Permissions::from_mode(0o640)).unwrap();
+        }
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 400);
+        assert_inventory_cap_refusal_has_no_authority_append(
+            &mut fixture,
+            "PreRecoveryEmbeddedInventoryCapExceeded",
+        );
+    }
+
+    #[test]
+    fn pre_recovery_aggregate_content_scan_cap_refuses_before_effect() {
+        let mut fixture = enrolled_inventory_cap_fixture("content-scan-cap");
+        let directory = fixture
+            .root
+            .join(COMMAND_BUNDLES_ENTRY)
+            .join(COMMAND_BUNDLE_SHA256_ENTRY);
+        for index in 0..13_u8 {
+            let path = directory.join(format!("{index:064x}.json"));
+            let mut file = File::create(&path).unwrap();
+            let chunk = [index; 64 * 1024];
+            for _ in 0..(MAX_COMMAND_BUNDLE_BYTES / chunk.len()) {
+                file.write_all(&chunk).unwrap();
+            }
+            std::fs::set_permissions(&path, Permissions::from_mode(0o640)).unwrap();
+        }
+        assert_inventory_cap_refusal_has_no_authority_append(
+            &mut fixture,
+            "PreRecoveryInventoryContentScanCapExceeded",
+        );
+    }
+
     #[test]
     // Covers reachability: every phase transition from genesis to a served authority cut
     // composes on one store. It does NOT prove the cut is revalidated at use — neutering
     // assert_current leaves this test green, because a walk that never goes stale cannot
     // observe staleness. The revalidation guarantee is proved by the authority_use_*
     // tests, which construct the stale states this walk never reaches.
-    fn schema_valid_recovery_capstone_walks_genesis_to_authority_cut() {
+    fn compiled_recovery_capstone_walks_genesis_to_authority_cut() {
         let mut fixture = lifecycle_adapter_fixture("recovery-capstone");
         assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Empty);
 
@@ -32526,73 +32700,6 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         let enrollment = append_adapter_enrollment(&mut fixture, &no_prior_receipt);
         assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Enrolled);
 
-        let repair_bytes = b"capstone repair";
-        let temporary_name = format!(".cortexkit-tmp-{}", "1".repeat(64));
-        let bundle_name = format!("{}.json", digest(repair_bytes));
-        let temporary_path = fixture
-            .root
-            .join(COMMAND_BUNDLES_ENTRY)
-            .join(COMMAND_BUNDLE_SHA256_ENTRY)
-            .join(&temporary_name);
-        std::fs::write(&temporary_path, repair_bytes).unwrap();
-        std::fs::set_permissions(&temporary_path, Permissions::from_mode(0o640)).unwrap();
-        let (filesystem_target, filesystem_disposition, filesystem_operation) =
-            orphan_publication_case(
-                &fixture.adapter.directories,
-                &temporary_name,
-                &bundle_name,
-                repair_bytes,
-            );
-        let filesystem_repair_id = "f".repeat(64);
-        let filesystem_element = plan_element(
-            &filesystem_repair_id,
-            "ReconcileOrphanTemporary",
-            &filesystem_target,
-            &filesystem_disposition,
-        );
-
-        let plan_id = "4".repeat(64);
-        let mut plan_value = sample_artifact(V3Schema::RecoveryPlan, "capstone-plan");
-        plan_value["planId"] = Value::String(plan_id.clone());
-        plan_value["orderedIntents"] = Value::Array(Vec::new());
-        plan_value["campaignId"] = Value::String(fixture.adapter.roots.campaign_id().to_owned());
-        plan_value["pvcUid"] = Value::String(fixture.adapter.roots.pvc_uid().to_owned());
-        plan_value["volumeHandle"] =
-            Value::String(fixture.adapter.roots.volume_handle().to_owned());
-        plan_value["volumeGeneration"] =
-            Value::String(fixture.adapter.roots.volume_generation().to_string());
-        plan_value["volumeEnrollmentHeadDigest"] = Value::String(fixture.initial_volume.clone());
-        plan_value["newReceiverEnrollmentDigest"] = Value::String(digest(&enrollment.envelope));
-        plan_value["newProcessActivationDigest"] = Value::String("a".repeat(64));
-        for (field_name, journal_id) in [
-            ("preRecoveryAuthorityHead", AUTHORITY_JOURNAL_ID),
-            ("preRecoveryEpisodesHead", EPISODE_JOURNAL_ID),
-            ("preRecoveryCommandsHead", COMMAND_JOURNAL_ID),
-            ("preRecoveryAuditHead", AUDIT_JOURNAL_ID),
-        ] {
-            plan_value[field_name] = live_journal_head(&fixture.adapter.journals, journal_id);
-        }
-        bind_observed_store_replay_inventories(&mut plan_value, &mut fixture.adapter);
-
-        let root_bindings = [
-            (
-                "immutableBundleRoot",
-                "preRecoveryImmutableBundleInventoryRoot",
-            ),
-            ("ingressBodyRoot", "preRecoveryIngressBodyInventoryRoot"),
-            (
-                "handlerClosureRoot",
-                "preRecoveryHandlerClosureInventoryRoot",
-            ),
-            (
-                "episodeBoundaryRoot",
-                "preRecoveryEpisodeBoundaryInventoryRoot",
-            ),
-        ];
-        let committed_roots = root_bindings
-            .iter()
-            .map(|(_, plan_field)| plan_value[*plan_field].clone())
-            .collect::<Vec<_>>();
         fixture.adapter.mint_store_replay_head_receipt().unwrap();
         assert_eq!(
             fixture.adapter.lifecycle.phase,
@@ -32635,35 +32742,27 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             freshness_receipt,
         };
 
-        let prerequisites = genesis_prerequisites(&fresh);
-        let prerequisite_repairs = prerequisites
-            .iter()
-            .enumerate()
-            .map(|(index, (prerequisite, receipt))| {
-                authority_prerequisite_repair(&format!("{:064x}", index + 1), prerequisite, receipt)
-            })
-            .collect::<Vec<_>>();
-        let mut ordered_intents = prerequisite_repairs
-            .iter()
-            .map(|(element, _)| element.clone())
-            .collect::<Vec<_>>();
-        ordered_intents.push(filesystem_element.clone());
-        plan_value["orderedIntents"] = Value::Array(ordered_intents);
-        plan_value["newProcessActivationDigest"] =
-            Value::String(digest(&fresh.activation_envelope));
-        for (field_name, journal_id) in [
-            ("preRecoveryAuthorityHead", AUTHORITY_JOURNAL_ID),
-            ("preRecoveryEpisodesHead", EPISODE_JOURNAL_ID),
-            ("preRecoveryCommandsHead", COMMAND_JOURNAL_ID),
-            ("preRecoveryAuditHead", AUDIT_JOURNAL_ID),
-        ] {
-            plan_value[field_name] = live_journal_head(&fresh.fixture.adapter.journals, journal_id);
-        }
-        for ((_, plan_field), committed_root) in root_bindings.iter().zip(&committed_roots) {
-            assert_eq!(&plan_value[*plan_field], committed_root);
-        }
-
-        let plan = RecoveryPlan::parse(&canonical(&plan_value)).unwrap();
+        let anchor = fresh
+            .fixture
+            .adapter
+            .lifecycle
+            .store_replay
+            .as_ref()
+            .unwrap()
+            .clone();
+        let plan = {
+            let adapter = &mut fresh.fixture.adapter;
+            recovery_compiler::compile_recovery_from_verified_store_replay(
+                &anchor,
+                &mut adapter.journals,
+                &adapter.directories,
+                &adapter.roots,
+            )
+            .unwrap()
+        };
+        assert_eq!(plan.repairs.len(), 7);
+        let plan_id = text(&plan.value, "planId").unwrap().to_owned();
+        let elements = plan.value["orderedIntents"].as_array().unwrap().clone();
         fresh.fixture.adapter.begin_recovery(plan).unwrap();
         assert_eq!(fresh.fixture.adapter.lifecycle.phase, LifecyclePhase::Fresh);
         let plan_receipt = fresh
@@ -32675,8 +32774,21 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             .plan_receipt
             .clone();
 
-        for (element, operation) in &prerequisite_repairs {
-            let intent = intent_bytes(&plan_id, &plan_receipt, element, operation.clone());
+        for element in &elements {
+            let operation = json!({
+                "schemaVersion": "chaos.aimock-recovery-nested/v1",
+                "tag": "ReconcileAuthorityPrerequisiteOperation",
+                "kind": "ReconcileAuthorityPrerequisite",
+                "targetIdentity": element["targetIdentity"],
+                "intendedLegalDisposition": element["intendedLegalDisposition"],
+                "effectClass": "VerifyOnly",
+                "appendExpectation": null,
+                "forbidSigning": true,
+                "forbidKeyCreation": true,
+                "forbidTokenCreation": true,
+                "requiredFsyncPlan": [],
+            });
+            let intent = intent_bytes(&plan_id, &plan_receipt, element, operation);
             let performed = fresh
                 .fixture
                 .adapter
@@ -32690,68 +32802,14 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
                 .unwrap();
             assert_eq!(fresh.fixture.adapter.lifecycle.phase, LifecyclePhase::Fresh);
         }
-
-        let filesystem_intent = intent_bytes(
-            &plan_id,
-            &plan_receipt,
-            &filesystem_element,
-            filesystem_operation,
-        );
-        let filesystem_performed = fresh
-            .fixture
-            .adapter
-            .execute_next_recovery_repair(&filesystem_intent)
-            .unwrap();
-        let filesystem_completion = filesystem_completion_bytes(
-            &plan_id,
-            &plan_receipt,
-            &filesystem_element,
-            &filesystem_performed,
-        );
-        fresh
-            .fixture
-            .adapter
-            .append_recovery_completion(&filesystem_completion, &filesystem_performed)
-            .unwrap();
-        assert_eq!(fresh.fixture.adapter.lifecycle.phase, LifecyclePhase::Fresh);
-
-        let published_path = temporary_path.with_file_name(&bundle_name);
-        assert!(!temporary_path.exists());
-        assert_eq!(std::fs::read(&published_path).unwrap(), repair_bytes);
-        let observed_bundle = observed_entry(
-            &fresh.fixture.adapter.directories.command_bundles,
-            &bundle_name,
-            "ImmutableCommandBundleT0",
-        )
-        .unwrap();
-        let mut inventory_item = sample_definition(
-            V3Schema::RecoveryInventory,
-            "ImmutableBundleInventoryItem",
-            "capstone-published-bundle",
-        );
-        inventory_item["bundleContentIdentity"] =
-            observed_bundle["fileIdentity"]["contentIdentity"].clone();
-        inventory_item["bundleFileIdentity"] = observed_bundle["fileIdentity"].clone();
-        inventory_item["sourceT0Receipt"] = Value::Null;
-        inventory_item["referenceStatus"] = Value::String("Unreferenced".to_owned());
-        inventory_item["legalDisposition"] = Value::String("UnreferencedT0Retained".to_owned());
-
         for category in [
             "ImmutableBundles",
             "IngressBodies",
             "HandlerClosures",
             "EpisodeBoundaries",
         ] {
-            let items = if category == "ImmutableBundles" {
-                Value::Array(vec![inventory_item.clone()])
-            } else {
-                Value::Array(Vec::new())
-            };
-            let total_byte_length = if category == "ImmutableBundles" {
-                repair_bytes.len()
-            } else {
-                0
-            };
+            let items = Value::Array(Vec::new());
+            let total_byte_length = 0;
             let inventory = json!({
                 "schemaVersion": V3Schema::RecoveryInventory.version(),
                 "planId": plan_id,
@@ -32797,14 +32855,14 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         let seal = {
             let recovery = fresh.fixture.adapter.recovery.as_ref().unwrap();
             let completion_vector = Value::Array(recovery.completion_entries.clone());
-            let prerequisite_vector = prerequisites
+            let prerequisite_vector = elements
                 .iter()
-                .map(|(prerequisite, receipt)| {
+                .map(|element| {
                     json!({
                         "schemaVersion": "chaos.aimock-recovery-nested/v1",
                         "tag": "AuthorityPrerequisiteVectorEntry",
-                        "prerequisite": prerequisite,
-                        "authorityReceipt": receipt.to_embedded_value(),
+                        "prerequisite": element["targetIdentity"]["prerequisite"],
+                        "authorityReceipt": element["targetIdentity"]["authorityPriorReceipt"],
                         "evidenceReceipt": null,
                         "disposition": "VerifiedExistingExact",
                     })
@@ -33698,7 +33756,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             .store_replay
             .as_ref()
             .unwrap()
-            .0
+            .envelope
             .clone();
         let replay_payload =
             signed_lifecycle_payload(&replay_envelope, V3Schema::StoreReplayHeadReceipt).unwrap();
@@ -34676,7 +34734,13 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             .as_ref()
             .unwrap()
             .trusted_public();
-        let envelope_bytes = &fixture.adapter.lifecycle.store_replay.as_ref().unwrap().0;
+        let envelope_bytes = &fixture
+            .adapter
+            .lifecycle
+            .store_replay
+            .as_ref()
+            .unwrap()
+            .envelope;
         let envelope =
             parse_v3_artifact_for_parity(envelope_bytes, V3Schema::SingleSignerEnvelope).unwrap();
         assert_eq!(
