@@ -39341,7 +39341,10 @@
               "VolumeEnrollmentHead",
               "ReceiverSupersession",
               "ClientDeathAttested",
-              "ClientReplacementEligibility"
+              "ClientReplacementEligibility",
+              "GenesisNoPriorEnrollment",
+              "ReceiverEnrollment",
+              "ProcessActivation"
             ]
           },
           "sequence": {

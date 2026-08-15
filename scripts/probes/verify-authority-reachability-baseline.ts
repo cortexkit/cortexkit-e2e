@@ -35,7 +35,7 @@ const expectedReachable = requireUnique(
     .map((line) => line.slice(reachablePrefix.length)),
 );
 const trackedUniverse = new Set([...expectedDead, ...expectedReachable]);
-if (expectedDead.size !== 92 || expectedReachable.size !== 24 || trackedUniverse.size !== 116) {
+if (expectedDead.size !== 51 || expectedReachable.size !== 65 || trackedUniverse.size !== 116) {
   throw new Error(
     `authority baseline shape drifted: ${expectedDead.size} dead + ${expectedReachable.size} reachable = ${trackedUniverse.size} tracked`,
   );

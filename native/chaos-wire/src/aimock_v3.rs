@@ -3679,6 +3679,21 @@ fn assert_schema_semantics(value: &Value, schema: V3Schema) -> Result<(), WireEr
                     "chaos.aimock-client-replacement-eligibility/v1",
                     "ClientReplacementEligibility",
                 ),
+                "GenesisNoPriorEnrollment" => (
+                    "DualSignerEnvelope",
+                    "chaos.aimock-no-prior-enrollment/v1",
+                    "NoPriorEnrollment",
+                ),
+                "ReceiverEnrollment" => (
+                    "SingleSignerEnvelope",
+                    "chaos.aimock-receiver-enrollment/v1",
+                    "ReceiverEnrollment",
+                ),
+                "ProcessActivation" => (
+                    "SingleSignerEnvelope",
+                    "chaos.aimock-process-activation/v1",
+                    "ProcessActivation",
+                ),
                 _ => return Err(error("unknown runner event")),
             };
             if string(object, "payloadEncoding")? != expected.0

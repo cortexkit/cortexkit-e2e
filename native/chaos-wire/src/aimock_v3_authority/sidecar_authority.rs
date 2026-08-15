@@ -41,18 +41,20 @@ use super::sidecar_bootstrap_exchange::{
     emit_sidecar_bootstrap_challenge, verify_runner_bootstrap_exchange,
 };
 use super::{
-    ActiveCampaignMarkerRejection, AdmissionRecordResolutionRejection, BootstrapEadVectorRejection,
-    BootstrapEpochFrameClass, BootstrapEpochRejection, BootstrapRosterCarrierVerificationRejection,
-    BootstrapRuntimeObservationRejection, BootstrapStatusCarrierVectorRejection,
-    BootstrapTrustRosterLocalAnchors, BootstrapVolumeHeadVectorRejection, LinuxBoottimeClock,
+    ActiveCampaignMarkerRejection, AdmissionRecordResolutionRejection, AuthorityLifecycleAdapter,
+    BootstrapEadVectorRejection, BootstrapEpochFrameClass, BootstrapEpochRejection,
+    BootstrapRosterCarrierVerificationRejection, BootstrapRuntimeObservationRejection,
+    BootstrapStatusCarrierVectorRejection, BootstrapTrustRosterLocalAnchors,
+    BootstrapVolumeHeadVectorRejection, InheritedFdProcessHardeningProof, LinuxBoottimeClock,
     ManifestMemberRejection, PreBootstrapReceiverStore, PreLockSessionHelloRejection,
     PreMarkerAuthorityVerificationRejection, ProvisioningAnchorRejection, RequiredStoreOwner,
-    SIDECAR_GID, SIDECAR_UID, STORE_ROOT, SidecarSessionAnchorRejection,
-    SidecarSigningKeyRejection, TrustedMonotonicClock, VerifiedAuthorityAnchors,
-    VerifiedLocalActiveCampaignMarker, VerifiedLocalProvisioningAnchor, VerifiedSidecarSigningKey,
-    accumulate_bootstrap_epoch_frames, bootstrap_ead_signer_keys, bootstrap_epoch_frame_class,
-    canonical, canonical_bytes, digest, field, object, project_verified_authority_anchors,
-    project_verified_bootstrap_epoch, read_local_active_campaign_marker_before_bootstrap,
+    RunnerLifecycleAdmissionRejection, SIDECAR_GID, SIDECAR_UID, STORE_ROOT,
+    SidecarSessionAnchorRejection, SidecarSigningKeyRejection, TrustedMonotonicClock,
+    VerifiedAuthorityAnchors, VerifiedLocalActiveCampaignMarker, VerifiedLocalProvisioningAnchor,
+    VerifiedSidecarSigningKey, accumulate_bootstrap_epoch_frames, bootstrap_ead_signer_keys,
+    bootstrap_epoch_frame_class, canonical, canonical_bytes, digest, drive_runner_lifecycle_events,
+    field, object, project_verified_authority_anchors, project_verified_bootstrap_epoch,
+    read_local_active_campaign_marker_before_bootstrap,
     read_local_provisioning_anchor_before_promotion,
     read_verified_sidecar_signing_key_before_bootstrap, sidecar_session_anchor_campaign_id,
     verify_bootstrap_branch_witness, verify_bootstrap_ead_frames, verify_bootstrap_roster_carriers,
@@ -788,7 +790,6 @@ fn runner_channel_rejection(
     }
 }
 
-#[derive(Debug)]
 struct RunnerChannelInputs {
     frame_bytes: Vec<Vec<u8>>,
     challenge: VerifiedSidecarBootstrapChallenge,
@@ -798,6 +799,22 @@ struct RunnerChannelInputs {
     admission_observed_head: Value,
     response_carrier: Value,
     response_post_append_carrier: Value,
+    accepted: bool,
+    post_bootstrap_channel: Option<crate::aimock_v3_transport::PostBootstrapRunnerChannel>,
+}
+
+impl std::fmt::Debug for RunnerChannelInputs {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RunnerChannelInputs")
+            .field("frame_count", &self.frame_bytes.len())
+            .field("accepted", &self.accepted)
+            .field(
+                "has_post_bootstrap_channel",
+                &self.post_bootstrap_channel.is_some(),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug)]
@@ -823,6 +840,8 @@ pub(crate) enum SidecarAuthorityRejection {
     ReceiverStore(crate::WireError),
     RunnerTransport(crate::aimock_v3_transport::TransportError),
     RunnerChannel(RunnerChannelRejection),
+    BootstrapTransport(BootstrapV2TransportRejection),
+    LifecycleAdmission(RunnerLifecycleAdmissionRejection),
 }
 
 impl Display for SidecarAuthorityRejection {
@@ -879,6 +898,10 @@ impl Display for SidecarAuthorityRejection {
                 "runner channel rejected with {:?}: {}",
                 error.code, error.detail
             ),
+            Self::BootstrapTransport(error) => {
+                write!(formatter, "bootstrap transport recovery rejected: {error:?}")
+            }
+            Self::LifecycleAdmission(error) => write!(formatter, "{error}"),
         }
     }
 }
@@ -890,8 +913,7 @@ pub(crate) fn run_sidecar() -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-fn run_sidecar_inner()
--> Result<(VerifiedAuthorityAnchors, VerifiedSidecarSigningKey), SidecarAuthorityRejection> {
+fn run_sidecar_inner() -> Result<(), SidecarAuthorityRejection> {
     let pre_bootstrap = PreBootstrapReceiverStore::acquire(
         Path::new(STORE_ROOT),
         RequiredStoreOwner {
@@ -924,6 +946,8 @@ fn run_sidecar_inner()
         admission_observed_head,
         response_carrier,
         response_post_append_carrier,
+        accepted: _,
+        post_bootstrap_channel,
     } = acquire_runner_channel_inputs(&local_marker, &pre_bootstrap, &signing_key)?;
     let runner_evidence = RunnerBootstrapPublicEvidence {
         session_records: &session_records,
@@ -933,7 +957,7 @@ fn run_sidecar_inner()
         response_carrier: &response_carrier,
         response_post_append_carrier: &response_post_append_carrier,
     };
-    verify_sidecar_bootstrap_authority(
+    let (roots, _signing_key) = verify_sidecar_bootstrap_authority(
         pre_marker_anchor,
         mint_anchor,
         local_marker,
@@ -944,7 +968,22 @@ fn run_sidecar_inner()
         runner_evidence,
         &LinuxBoottimeClock,
         &mut SystemBootstrapBoottimeClock,
+    )?;
+    let hardening = InheritedFdProcessHardeningProof::observe(
+        &pre_bootstrap.store_root,
+        &pre_bootstrap.receiver_lock,
     )
+    .map_err(SidecarAuthorityRejection::ReceiverStore)?;
+    let adapter = AuthorityLifecycleAdapter::bootstrap_with_store(
+        roots,
+        hardening,
+        Box::new(LinuxBoottimeClock),
+        pre_bootstrap,
+    )
+    .map_err(SidecarAuthorityRejection::ReceiverStore)?;
+    let channel = post_bootstrap_channel.ok_or(SidecarAuthorityRejection::AcceptedEpochMissing)?;
+    drive_runner_lifecycle_events(channel, adapter)
+        .map_err(SidecarAuthorityRejection::LifecycleAdmission)
 }
 
 struct PendingAdmissionRecord {
@@ -1456,6 +1495,8 @@ fn receive_runner_channel_inputs(
         admission_observed_head,
         response_carrier,
         response_post_append_carrier,
+        accepted: !refused,
+        post_bootstrap_channel: None,
     })
 }
 
@@ -1483,8 +1524,16 @@ fn acquire_runner_channel_inputs(
     )
     .map_err(SidecarAuthorityRejection::BootstrapExchange)?;
     let mut channel = BootstrapV2FrameChannel::new(transport, replay_mode);
-    receive_runner_channel_inputs(&mut channel, challenge)
-        .map_err(SidecarAuthorityRejection::RunnerChannel)
+    let mut inputs = receive_runner_channel_inputs(&mut channel, challenge)
+        .map_err(SidecarAuthorityRejection::RunnerChannel)?;
+    if inputs.accepted {
+        inputs.post_bootstrap_channel = Some(
+            channel
+                .into_post_bootstrap()
+                .map_err(SidecarAuthorityRejection::BootstrapTransport)?,
+        );
+    }
+    Ok(inputs)
 }
 
 /// Runs every mint producer in dependency order, then projects authority anchors.
