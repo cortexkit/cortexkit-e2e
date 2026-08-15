@@ -7,9 +7,17 @@ const baselinePath = join(
   "native/chaos-wire/authority-reachability-baseline.txt",
 );
 const authoritySourceSuffix = "native/chaos-wire/src/aimock_v3_authority.rs";
+const recoveryCompilerSourceSuffix =
+  "native/chaos-wire/src/aimock_v3_recovery_compiler.rs";
+const authorityPath = join(repositoryRoot, authoritySourceSuffix);
 const libPath = join(repositoryRoot, "native/chaos-wire/src/lib.rs");
 const reachablePrefix = "# reachable ";
+const recoveryCompilerPrefix = "recovery_compiler::";
 const moduleAllowance = "#[allow(dead_code)]\nmod aimock_v3_authority;";
+const recoveryCompilerAllowance =
+  '#[allow(dead_code)]\n#[path = "aimock_v3_recovery_compiler.rs"]\nmod recovery_compiler;';
+const recoveryCompilerModule =
+  '#[path = "aimock_v3_recovery_compiler.rs"]\nmod recovery_compiler;';
 
 function difference(left: ReadonlySet<string>, right: ReadonlySet<string>): string[] {
   return [...left].filter((value) => !right.has(value)).sort();
@@ -23,10 +31,25 @@ function requireUnique(label: string, values: readonly string[]): Set<string> {
   return unique;
 }
 
+function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
+  return (
+    left.length === right.length && left.every((byte, index) => byte === right[index])
+  );
+}
+
 const baselineLines = (await Bun.file(baselinePath).text()).split("\n");
-const expectedDead = requireUnique(
+const baselineDead = baselineLines.filter(
+  (line) => line.length > 0 && !line.startsWith("#"),
+);
+const expectedAuthorityDead = requireUnique(
   "authority dead baseline",
-  baselineLines.filter((line) => line.length > 0 && !line.startsWith("#")),
+  baselineDead.filter((line) => !line.startsWith(recoveryCompilerPrefix)),
+);
+const expectedRecoveryCompilerDead = requireUnique(
+  "recovery compiler dead baseline",
+  baselineDead
+    .filter((line) => line.startsWith(recoveryCompilerPrefix))
+    .map((line) => line.slice(recoveryCompilerPrefix.length)),
 );
 const expectedReachable = requireUnique(
   "authority reachable departures",
@@ -34,10 +57,17 @@ const expectedReachable = requireUnique(
     .filter((line) => line.startsWith(reachablePrefix))
     .map((line) => line.slice(reachablePrefix.length)),
 );
-const trackedUniverse = new Set([...expectedDead, ...expectedReachable]);
-if (expectedDead.size !== 48 || expectedReachable.size !== 68 || trackedUniverse.size !== 116) {
+const trackedAuthorityUniverse = new Set([
+  ...expectedAuthorityDead,
+  ...expectedReachable,
+]);
+if (
+  expectedAuthorityDead.size !== 48 ||
+  expectedReachable.size !== 68 ||
+  trackedAuthorityUniverse.size !== 116
+) {
   throw new Error(
-    `authority baseline shape drifted: ${expectedDead.size} dead + ${expectedReachable.size} reachable = ${trackedUniverse.size} tracked`,
+    `authority baseline shape drifted: ${expectedAuthorityDead.size} dead + ${expectedReachable.size} reachable = ${trackedAuthorityUniverse.size} tracked`,
   );
 }
 
@@ -46,9 +76,19 @@ const originalLibText = new TextDecoder().decode(originalLibBytes);
 if (originalLibText.split(moduleAllowance).length !== 2) {
   throw new Error("authority module dead-code allowance pattern must occur exactly once");
 }
+const originalAuthorityBytes = await Bun.file(authorityPath).bytes();
+const originalAuthorityText = new TextDecoder().decode(originalAuthorityBytes);
+if (originalAuthorityText.split(recoveryCompilerAllowance).length !== 2) {
+  throw new Error("recovery compiler dead-code allowance pattern must occur exactly once");
+}
+
 let cargo: ReturnType<typeof Bun.spawnSync> | undefined;
 try {
   await Bun.write(libPath, originalLibText.replace(moduleAllowance, "mod aimock_v3_authority;"));
+  await Bun.write(
+    authorityPath,
+    originalAuthorityText.replace(recoveryCompilerAllowance, recoveryCompilerModule),
+  );
   cargo = Bun.spawnSync(
     [
       "cargo",
@@ -67,14 +107,20 @@ try {
     },
   );
 } finally {
-  await Bun.write(libPath, originalLibBytes);
+  await Promise.all([
+    Bun.write(authorityPath, originalAuthorityBytes),
+    Bun.write(libPath, originalLibBytes),
+  ]);
 }
 const restoredLibBytes = await Bun.file(libPath).bytes();
-if (
-  restoredLibBytes.length !== originalLibBytes.length ||
-  restoredLibBytes.some((byte, index) => byte !== originalLibBytes[index])
-) {
+if (!bytesEqual(restoredLibBytes, originalLibBytes)) {
   throw new Error("authority reachability enumeration did not restore lib.rs byte-identically");
+}
+const restoredAuthorityBytes = await Bun.file(authorityPath).bytes();
+if (!bytesEqual(restoredAuthorityBytes, originalAuthorityBytes)) {
+  throw new Error(
+    "authority reachability enumeration did not restore aimock_v3_authority.rs byte-identically",
+  );
 }
 if (cargo === undefined) {
   throw new Error("authority reachability enumeration did not run cargo");
@@ -85,7 +131,8 @@ if (!cargo.success) {
   );
 }
 
-const compilerDead = new Set<string>();
+const authorityCompilerDead = new Set<string>();
+const recoveryCompilerDead = new Set<string>();
 for (const line of (cargo.stdout?.toString() ?? "").split("\n")) {
   if (line.length === 0) continue;
   const message = JSON.parse(line) as {
@@ -107,7 +154,6 @@ for (const line of (cargo.stdout?.toString() ?? "").split("\n")) {
   for (const span of message.message.spans ?? []) {
     if (
       span.is_primary !== true ||
-      !span.file_name?.endsWith(authoritySourceSuffix) ||
       span.column_start === undefined ||
       span.column_end === undefined ||
       span.text?.length !== 1
@@ -117,22 +163,59 @@ for (const line of (cargo.stdout?.toString() ?? "").split("\n")) {
     const sourceLine = span.text[0]?.text;
     if (sourceLine === undefined) continue;
     const symbol = sourceLine.slice(span.column_start - 1, span.column_end - 1).trim();
-    if (symbol.length > 0) compilerDead.add(symbol);
+    if (symbol.length === 0) continue;
+    if (span.file_name?.endsWith(authoritySourceSuffix)) {
+      authorityCompilerDead.add(symbol);
+    } else if (span.file_name?.endsWith(recoveryCompilerSourceSuffix)) {
+      recoveryCompilerDead.add(symbol);
+    }
   }
 }
 
-const actualTrackedDead = new Set([...compilerDead].filter((symbol) => trackedUniverse.has(symbol)));
-const unexpectedlyReachable = difference(expectedDead, actualTrackedDead);
-const becameDead = [...expectedReachable].filter((symbol) => actualTrackedDead.has(symbol)).sort();
-if (unexpectedlyReachable.length > 0 || becameDead.length > 0) {
+const actualTrackedAuthorityDead = new Set(
+  [...authorityCompilerDead].filter((symbol) => trackedAuthorityUniverse.has(symbol)),
+);
+const unexpectedlyReachableAuthority = difference(
+  expectedAuthorityDead,
+  actualTrackedAuthorityDead,
+);
+const becameDeadAuthority = [...expectedReachable]
+  .filter((symbol) => actualTrackedAuthorityDead.has(symbol))
+  .sort();
+if (unexpectedlyReachableAuthority.length > 0 || becameDeadAuthority.length > 0) {
   throw new Error(
     [
       "authority reachability baseline drifted",
-      `newly reachable: ${unexpectedlyReachable.join(", ") || "none"}`,
-      `newly dead: ${becameDead.join(", ") || "none"}`,
+      `newly reachable: ${unexpectedlyReachableAuthority.join(", ") || "none"}`,
+      `newly dead: ${becameDeadAuthority.join(", ") || "none"}`,
     ].join("\n"),
   );
 }
+
+const compilerBaselineEntriesNotDead = difference(
+  expectedRecoveryCompilerDead,
+  recoveryCompilerDead,
+);
+const compilerDeadMissingFromBaseline = difference(
+  recoveryCompilerDead,
+  expectedRecoveryCompilerDead,
+);
+if (
+  compilerBaselineEntriesNotDead.length > 0 ||
+  compilerDeadMissingFromBaseline.length > 0
+) {
+  throw new Error(
+    [
+      "recovery compiler dead baseline drifted",
+      `baseline entries not dead: ${compilerBaselineEntriesNotDead.join(", ") || "none"}`,
+      `dead symbols absent from baseline: ${compilerDeadMissingFromBaseline.join(", ") || "none"}`,
+    ].join("\n"),
+  );
+}
+
 console.log(
-  `authority reachability baseline matches: ${actualTrackedDead.size} dead, ${expectedReachable.size} reachable`,
+  [
+    `authority reachability baseline matches: ${actualTrackedAuthorityDead.size} dead, ${expectedReachable.size} reachable`,
+    `recovery compiler dead baseline matches: ${recoveryCompilerDead.size} dead`,
+  ].join("\n"),
 );
