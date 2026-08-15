@@ -3,7 +3,11 @@
 //! Construction starts from a verified Store directory and kernel descriptors. Caller-supplied
 //! keyrings, paths, clocks, and replay summaries cannot be converted into these capabilities.
 
-#[warn(dead_code)]
+/// The authority recovery walk compiles a plan and carries it to `AuthorityReady`, anchoring this
+/// promoted module even though the compiler finds no non-test reachability root for its items. The
+/// exact compiler-reported dead set is tracked by `authority-reachability-baseline.txt`, whose drift
+/// check replaces clippy's presence-only lint.
+#[allow(dead_code)]
 #[path = "aimock_v3_recovery_compiler.rs"]
 mod recovery_compiler;
 
