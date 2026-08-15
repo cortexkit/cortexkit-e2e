@@ -295,10 +295,13 @@ impl PostBootstrapRunnerChannel {
         Self { stream }
     }
 
+    // The retained post-bootstrap channel carries the open-ended lifecycle stream, whose liveness
+    // is CONNECTION liveness: a runner with nothing to say is alive. Idle-tolerant receive is
+    // therefore the correct default here, and the bootstrap channel keeps its progress deadline.
     #[cfg(target_os = "linux")]
     pub(crate) fn receive_frame(&mut self) -> Result<Vec<u8>, TransportError> {
         self.transport
-            .receive_frame(V3CapClass::LifecycleRecoveryFrame)
+            .receive_frame_tolerating_idle(V3CapClass::LifecycleRecoveryFrame)
     }
 
     #[cfg(target_os = "linux")]
@@ -1584,6 +1587,35 @@ mod platform {
             })
         }
 
+        // The open-ended lifecycle stream must not convert IDLENESS into DEATH. Bootstrap frames
+        // arrive back-to-back by design, so a progress deadline there detects a real fault; after
+        // readiness the runner may legitimately send nothing for hours, and an idle-alive runner
+        // versus a dead one is exactly the distinction this stream exists to carry. So the wait for
+        // the FIRST byte of the next frame has no progress deadline and ends only on readability or
+        // peer close. Once bytes begin arriving the ordinary deadline governs the rest of the frame,
+        // because a half-sent frame that stalls is a genuine fault rather than an idle peer.
+        //
+        // The lifecycle stream deliberately carries no idle bound. If a chaos scenario wants to
+        // observe runner idleness, that is a named observation at the scenario layer, never an
+        // inherited transport constant that tears the connection down at the layer least able to
+        // know which scenario is running.
+        pub(crate) fn receive_frame_tolerating_idle(
+            &mut self,
+            class: V3CapClass,
+        ) -> Result<Vec<u8>, TransportError> {
+            if self.closed {
+                return Err(TransportError::ConnectionClosed);
+            }
+            if let Err(error) = wait_for_readable_without_deadline(self.stream.as_raw_fd()) {
+                self.poison();
+                return Err(error);
+            }
+            // Readability means the peer has committed bytes, so the progress deadline starts from
+            // here rather than from whenever the last bootstrap byte happened to arrive.
+            self.read_deadline.note_progress();
+            self.receive_frame(class)
+        }
+
         fn receive_frame_inner(&mut self, class: V3CapClass) -> Result<Vec<u8>, TransportError> {
             if self.closed {
                 return Err(TransportError::ConnectionClosed);
@@ -2400,6 +2432,25 @@ mod platform {
                 .checked_duration_since(Instant::now())
                 .filter(|remaining| !remaining.is_zero())
                 .ok_or(TransportError::ReadDeadline)
+        }
+    }
+
+    // Blocks until the descriptor is readable or the peer closes, with no deadline of any kind.
+    // Used only for the first byte of a post-readiness lifecycle frame; see
+    // `receive_frame_tolerating_idle` for why an idle peer must not be treated as a dead one.
+    fn wait_for_readable_without_deadline(descriptor: RawFd) -> Result<(), TransportError> {
+        loop {
+            let mut poll_descriptor = libc::pollfd {
+                fd: descriptor,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            match poll_one(&mut poll_descriptor, -1) {
+                Ok(0) => continue,
+                Ok(_) => return Ok(()),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err(TransportError::Io),
+            }
         }
     }
 
@@ -3650,6 +3701,49 @@ mod platform {
             let descriptors: Vec<RawFd> = files.iter().map(AsRawFd::as_raw_fd).collect();
             send_rights(&sender, &frame, &descriptors);
             assert_parser_not_called_for_ancillary(&mut session);
+        }
+
+        // The phase split must buy idle tolerance WITHOUT buying a stalled peer. Both arms use a
+        // deadline far shorter than the pause, so arm one fails on the pre-split code (the idle
+        // wait would expire) and arm two fails if the split removed the deadline entirely.
+        #[test]
+        fn idle_tolerant_receive_waits_out_silence_but_still_refuses_a_stalled_frame() {
+            let (receiver, mut sender) = TestUnixStream::pair().expect("idle-tolerant socketpair");
+            let mut idle_tolerant = test_transport(receiver, Duration::from_millis(40));
+            let writer = thread::spawn(move || {
+                // Far longer than the 40ms progress deadline: on the open-ended lifecycle stream a
+                // silent runner is alive, so this must not be read as a dead connection.
+                thread::sleep(Duration::from_millis(300));
+                let payload = b"{\"a\":1}";
+                sender
+                    .write_all(&(payload.len() as u64).to_be_bytes())
+                    .expect("length prefix after a long silence");
+                sender
+                    .write_all(payload)
+                    .expect("payload after a long silence");
+            });
+            assert_eq!(
+                idle_tolerant.receive_frame_tolerating_idle(V3CapClass::Operation64),
+                Ok(b"{\"a\":1}".to_vec()),
+                "a runner that says nothing for 300ms is idle, not dead"
+            );
+            writer.join().expect("idle writer");
+
+            let (receiver, mut sender) = TestUnixStream::pair().expect("stalled socketpair");
+            let mut stalled = test_transport(receiver, Duration::from_millis(50));
+            let writer = thread::spawn(move || {
+                // Bytes START arriving, which commits the peer to a frame; stalling mid-frame is a
+                // genuine fault and must still be refused after the split.
+                let prefix = 20_u64.to_be_bytes();
+                sender.write_all(&prefix[..4]).expect("partial prefix");
+                thread::sleep(Duration::from_millis(400));
+            });
+            assert_eq!(
+                stalled.receive_frame_tolerating_idle(V3CapClass::Operation64),
+                Err(TransportError::ReadDeadline),
+                "idle tolerance must not survive into a half-sent frame"
+            );
+            writer.join().expect("stalled writer");
         }
 
         #[test]
