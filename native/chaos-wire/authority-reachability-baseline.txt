@@ -15,13 +15,15 @@
 # postdates the frozen universe. The lifecycle admission path makes AuthorityLifecycleAdapter
 # now reachable, and append_host_lifecycle_envelope has its first production caller; that method also
 # postdates the frozen universe. Receiver-key publication gives EnrollmentPublicMaterial its first
-# production consumer. The measured historical set is now 50 dead / 66 reachable.
+# production consumer. The Store replay head minter makes SINGLE_SIGNER_SCHEMA reachable through
+# receiver-key envelope signing and authority_encoded_payload reachable through its exact enrollment
+# replay join. The measured historical set is now 48 dead / 68 reachable.
 #
 # scripts/probes/verify-authority-reachability-baseline.ts temporarily removes the module allowance,
 # runs the compiler, derives diagnostics for aimock_v3_authority.rs, and compares the tracked dead set
 # below. The blanket allowance comes off when this list reaches zero.
 #
-# The original tracked universe contained 116 symbols across 130 warning sites. These 66 departures
+# The original tracked universe contained 116 symbols across 130 warning sites. These 68 departures
 # are now required to stay reachable; the drift probe fails if any returns to the compiler's dead set.
 # reachable DescriptorReplayFrame
 # reachable DescriptorReplaySnapshot
@@ -48,6 +50,7 @@
 # reachable supplied_keys
 # reachable text
 # reachable AUTHORITY_RECORD_SCHEMA
+# reachable SINGLE_SIGNER_SCHEMA
 # reachable AuthorityLifecycleAdapter
 # reachable COMMAND_BUNDLES_ENTRY
 # reachable COMMAND_BUNDLE_SHA256_ENTRY
@@ -70,6 +73,7 @@
 # reachable StoreJournals
 # reachable ValidityWindow
 # reachable allocation_unit
+# reachable authority_encoded_payload
 # reachable clear_errno
 # reachable directory_identity_value
 # reachable empty
@@ -90,7 +94,7 @@
 # reachable verify_lifecycle_head_vector
 # reachable verify_lifecycle_join
 #
-# 50 tracked dead symbols at 50 tracked warning sites in aimock_v3_authority.rs.
+# 48 tracked dead symbols at 48 tracked warning sites in aimock_v3_authority.rs.
 
 AuthorityContext
 AuthorityReady
@@ -99,8 +103,6 @@ NonceEvidenceProjection
 PerformedFilesystemEffect
 PerformedJournalEffect
 PerformedRepair
-SINGLE_SIGNER_SCHEMA
-authority_encoded_payload
 destination_parts
 directory_for_role
 domain_digest_u64

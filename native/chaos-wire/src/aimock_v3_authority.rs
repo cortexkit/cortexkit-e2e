@@ -33,10 +33,16 @@ use crate::aimock_bootstrap_v2::{
     canonicalize_bootstrap_v2_for_parity, parse_bootstrap_v2_artifact_for_parity,
 };
 use crate::aimock_v3::{
-    AUDIT_JOURNAL_ID, AUTHORITY_JOURNAL_ID, COMMAND_JOURNAL_ID, DIRECTORY_FILE_TYPE,
-    DescriptorReplaySnapshot, EPISODE_JOURNAL_ID, FILE_TYPE_MASK, NativeStoreJournal,
-    REGULAR_FILE_TYPE, StoreAppendReceipt, SuppliedPublicKey, SuppliedPublicKeyVector, V3Schema,
-    VerifiedStoreDirectory, ZERO_SHA256, canonicalize_v3_bytes, parse_v3_artifact_for_parity,
+    AUDIT_JOURNAL_ID, AUTHORITY_JOURNAL_ID, BuiltPreRecoveryInventoryRootForParity,
+    COMMAND_JOURNAL_ID, DIRECTORY_FILE_TYPE, DescriptorReplaySnapshot, EPISODE_JOURNAL_ID,
+    FILE_TYPE_MASK, NativeStoreJournal, PreRecoveryInventoryCategoryForParity,
+    PreRecoveryInventoryContentScanBudgetForParity, PreRecoveryInventoryScopeForParity,
+    PreRecoveryPhysicalInventoryObservationForParity, REGULAR_FILE_TYPE,
+    RetainedStoreReplayEntryForParity, StoreAppendReceipt, SuppliedPublicKey,
+    SuppliedPublicKeyVector, V3Schema, VerifiedStoreDirectory, ZERO_SHA256,
+    build_pre_recovery_journal_inventory_root_for_parity,
+    build_pre_recovery_physical_inventory_root_for_parity, canonicalize_v3_bytes,
+    encode_native_store_frame_v3, parse_v3_artifact_for_parity,
     verify_dual_signer_envelope_against_supplied_keys,
     verify_single_signer_envelope_against_supplied_keys,
 };
@@ -20074,6 +20080,24 @@ impl JournalReplay {
     }
 }
 
+#[derive(Debug)]
+enum CompletedStoreReplayRejection {
+    ReplayIncomplete(WireError),
+    HeadVectorMismatch(&'static str),
+}
+
+struct CompletedStoreReplay {
+    journals: BTreeMap<&'static str, JournalReplay>,
+}
+
+impl CompletedStoreReplay {
+    fn replay(&self, journal_id: &str) -> Result<&JournalReplay, WireError> {
+        self.journals
+            .get(journal_id)
+            .ok_or_else(|| failure("completed replay omitted a fixed Store journal"))
+    }
+}
+
 struct StoreJournals {
     authority: NativeStoreJournal,
     episodes: NativeStoreJournal,
@@ -20139,6 +20163,38 @@ impl StoreJournals {
             journal.assert_live_at_head(self.replay(journal_id)?.latest_receipt())?;
         }
         Ok(())
+    }
+
+    fn complete_descriptor_replay(
+        &mut self,
+    ) -> Result<CompletedStoreReplay, CompletedStoreReplayRejection> {
+        let mut completed = BTreeMap::new();
+        for journal_id in [
+            AUTHORITY_JOURNAL_ID,
+            EPISODE_JOURNAL_ID,
+            COMMAND_JOURNAL_ID,
+            AUDIT_JOURNAL_ID,
+        ] {
+            let snapshot = self
+                .journal_mut(journal_id)
+                .and_then(NativeStoreJournal::descriptor_replay_snapshot)
+                .map_err(CompletedStoreReplayRejection::ReplayIncomplete)?;
+            let replay = journal_replay(journal_id, snapshot)
+                .map_err(CompletedStoreReplayRejection::ReplayIncomplete)?;
+            if self
+                .replay(journal_id)
+                .map_err(CompletedStoreReplayRejection::ReplayIncomplete)?
+                != &replay
+            {
+                return Err(CompletedStoreReplayRejection::HeadVectorMismatch(
+                    journal_id,
+                ));
+            }
+            completed.insert(journal_id, replay);
+        }
+        Ok(CompletedStoreReplay {
+            journals: completed,
+        })
     }
 
     fn append(
@@ -24003,6 +24059,28 @@ fn parse_runner_lifecycle_event(
     })
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StoreReplayHeadMintRejectionCode {
+    ReplayNotCompleted,
+    ReceiverLockNotHeld,
+    ReplayHeadVectorMismatch,
+    SignerDoesNotMatchEnrollment,
+    EnrollmentBindingMismatch,
+    ReplayRootsMismatch,
+    ArtifactInvalid,
+    AppendFailed,
+}
+
+fn store_replay_head_mint_rejection(
+    code: StoreReplayHeadMintRejectionCode,
+    detail: impl Into<String>,
+) -> WireError {
+    failure(format!(
+        "Store replay head mint {code:?}: {}",
+        detail.into()
+    ))
+}
+
 struct AuthorityLifecycleAdapter {
     roots: VerifiedAuthorityAnchors,
     hardening: InheritedFdProcessHardeningProof,
@@ -24268,6 +24346,268 @@ impl AuthorityLifecycleAdapter {
             return Err(failure("volume acknowledgment is not everEnrolled:true"));
         }
         self.append_wrapped(kind, envelope_bytes)
+    }
+
+    pub(super) fn mint_store_replay_head_receipt(
+        &mut self,
+    ) -> Result<StoreAppendReceipt, WireError> {
+        if self.lifecycle.phase != LifecyclePhase::Enrolled {
+            return Err(store_replay_head_mint_rejection(
+                StoreReplayHeadMintRejectionCode::EnrollmentBindingMismatch,
+                "the lifecycle is not at the enrolled cut",
+            ));
+        }
+        self.receiver_lock
+            .assert_identity_and_locks_held()
+            .map_err(|error| {
+                store_replay_head_mint_rejection(
+                    StoreReplayHeadMintRejectionCode::ReceiverLockNotHeld,
+                    error.to_string(),
+                )
+            })?;
+        let completed = self
+            .journals
+            .complete_descriptor_replay()
+            .map_err(|rejection| match rejection {
+                CompletedStoreReplayRejection::ReplayIncomplete(error) => {
+                    store_replay_head_mint_rejection(
+                        StoreReplayHeadMintRejectionCode::ReplayNotCompleted,
+                        error.to_string(),
+                    )
+                }
+                CompletedStoreReplayRejection::HeadVectorMismatch(journal_id) => {
+                    store_replay_head_mint_rejection(
+                        StoreReplayHeadMintRejectionCode::ReplayHeadVectorMismatch,
+                        format!(
+                            "descriptor replay for {journal_id} disagrees with the retained replay"
+                        ),
+                    )
+                }
+            })?;
+        let (enrollment_bytes, enrollment_receipt) =
+            self.lifecycle.enrollment.as_ref().cloned().ok_or_else(|| {
+                store_replay_head_mint_rejection(
+                    StoreReplayHeadMintRejectionCode::EnrollmentBindingMismatch,
+                    "the enrolled lifecycle has no receiver enrollment",
+                )
+            })?;
+        let observed_enrollment = completed
+            .replay(AUTHORITY_JOURNAL_ID)
+            .and_then(|replay| {
+                replay
+                    .frames
+                    .last()
+                    .ok_or_else(|| failure("completed authority replay is empty"))
+            })
+            .map_err(|error| {
+                store_replay_head_mint_rejection(
+                    StoreReplayHeadMintRejectionCode::EnrollmentBindingMismatch,
+                    error.to_string(),
+                )
+            })?;
+        let observed_enrollment_bytes =
+            authority_encoded_payload(observed_enrollment).map_err(|error| {
+                store_replay_head_mint_rejection(
+                    StoreReplayHeadMintRejectionCode::EnrollmentBindingMismatch,
+                    error.to_string(),
+                )
+            })?;
+        if observed_enrollment.receipt != enrollment_receipt
+            || observed_enrollment_bytes != enrollment_bytes
+            || text(&observed_enrollment.value, "recordKind").ok()
+                != Some(AuthorityRecordKind::ReceiverEnrollment.wire_name())
+        {
+            return Err(store_replay_head_mint_rejection(
+                StoreReplayHeadMintRejectionCode::EnrollmentBindingMismatch,
+                "enrollment digest or receipt differs from the completed authority replay",
+            ));
+        }
+        let enrollment = self
+            .verify_lifecycle_envelope(AuthorityRecordKind::ReceiverEnrollment, &enrollment_bytes)
+            .map_err(|error| {
+                store_replay_head_mint_rejection(
+                    StoreReplayHeadMintRejectionCode::EnrollmentBindingMismatch,
+                    error.to_string(),
+                )
+            })?;
+        ValidityWindow::from_payload(&enrollment)
+            .and_then(|validity| validity.assert_live(self.clock.as_ref()))
+            .map_err(|error| {
+                store_replay_head_mint_rejection(
+                    StoreReplayHeadMintRejectionCode::ArtifactInvalid,
+                    error.to_string(),
+                )
+            })?;
+
+        let secret = self.receiver_secret.as_ref().ok_or_else(|| {
+            store_replay_head_mint_rejection(
+                StoreReplayHeadMintRejectionCode::SignerDoesNotMatchEnrollment,
+                "the enrolled receiver seed is absent",
+            )
+        })?;
+        let signing_key = SigningKey::from_bytes(&secret.seed);
+        let mut signer_spki = SPKI_PREFIX.to_vec();
+        signer_spki.extend_from_slice(signing_key.verifying_key().as_bytes());
+        let signer_spki_sha256 = digest(&signer_spki);
+        let signer_key_id = format!("receiver:{signer_spki_sha256}");
+        let enrolled_key = self.lifecycle.receiver_key.as_ref().ok_or_else(|| {
+            store_replay_head_mint_rejection(
+                StoreReplayHeadMintRejectionCode::SignerDoesNotMatchEnrollment,
+                "the enrolled receiver public key is absent",
+            )
+        })?;
+        if secret.key_id != signer_key_id
+            || secret.spki_sha256 != signer_spki_sha256
+            || enrolled_key.key_id != signer_key_id
+            || enrolled_key.spki_sha256 != signer_spki_sha256
+            || enrolled_key.spki_der != signer_spki
+            || text(&enrollment, "receiverId").ok() != Some(secret.receiver_id.as_str())
+            || text(&enrollment, "receiverIncarnation").ok()
+                != Some(secret.receiver_incarnation.as_str())
+            || text(&enrollment, "enrollmentId").ok() != Some(secret.enrollment_id.as_str())
+            || text(&enrollment, "receiverKeyId").ok() != Some(signer_key_id.as_str())
+            || text(&enrollment, "receiverSpkiSha256").ok() != Some(signer_spki_sha256.as_str())
+        {
+            return Err(store_replay_head_mint_rejection(
+                StoreReplayHeadMintRejectionCode::SignerDoesNotMatchEnrollment,
+                "the live signing seed does not equal the admitted receiver enrollment",
+            ));
+        }
+
+        let lifecycle_start = self
+            .lifecycle
+            .current_start_payload
+            .as_ref()
+            .ok_or_else(|| {
+                store_replay_head_mint_rejection(
+                    StoreReplayHeadMintRejectionCode::ReplayRootsMismatch,
+                    "the enrollment has no genesis or supersession volume identity",
+                )
+            })?;
+        for field_name in [
+            "pvcUid",
+            "volumeHandle",
+            "volumeGeneration",
+            "volumeEnrollmentHeadDigest",
+            "rootGeneration",
+            "storageGeneration",
+        ] {
+            if enrollment.get(field_name) != lifecycle_start.get(field_name) {
+                return Err(store_replay_head_mint_rejection(
+                    StoreReplayHeadMintRejectionCode::ReplayRootsMismatch,
+                    format!("enrollment {field_name} differs from the lifecycle start"),
+                ));
+            }
+        }
+        if text(&enrollment, "pvcUid").ok() != Some(self.roots.pvc_uid())
+            || text(&enrollment, "volumeHandle").ok() != Some(self.roots.volume_handle())
+            || text(&enrollment, "volumeGeneration")
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                != Some(self.roots.volume_generation())
+            || text(&enrollment, "volumeEnrollmentHeadDigest").ok()
+                != Some(self.roots.volume_enrollment_head_digest())
+        {
+            return Err(store_replay_head_mint_rejection(
+                StoreReplayHeadMintRejectionCode::ReplayRootsMismatch,
+                "enrollment volume identity differs from the trusted bootstrap roots",
+            ));
+        }
+
+        let inventory_roots = store_replay_inventory_roots(
+            &completed,
+            &self.journals,
+            &self.directories,
+            &self.roots,
+        )
+        .map_err(|error| {
+            store_replay_head_mint_rejection(
+                StoreReplayHeadMintRejectionCode::ReplayRootsMismatch,
+                error.to_string(),
+            )
+        })?;
+        let head_vector =
+            completed_lifecycle_head_vector(&completed, &self.journals, &inventory_roots).map_err(
+                |error| {
+                    store_replay_head_mint_rejection(
+                        StoreReplayHeadMintRejectionCode::ReplayHeadVectorMismatch,
+                        error.to_string(),
+                    )
+                },
+            )?;
+        let mut payload = json!({
+            "schemaVersion": V3Schema::StoreReplayHeadReceipt.version(),
+            "tag": "StoreReplayHeadReceipt",
+            "campaignId": self.roots.campaign_id(),
+            "scenarioId": self.roots.scenario_id(),
+            "universe": self.roots.universe(),
+            "activeMarkerDigest": self.roots.active_marker_digest(),
+            "admissionHeadDigest": self.roots.admission_head_digest(),
+            "receiverRole": "authority-sidecar",
+            "receiverId": field(&enrollment, "receiverId").cloned().map_err(|error| store_replay_head_mint_rejection(StoreReplayHeadMintRejectionCode::EnrollmentBindingMismatch, error.to_string()))?,
+            "receiverIncarnation": field(&enrollment, "receiverIncarnation").cloned().map_err(|error| store_replay_head_mint_rejection(StoreReplayHeadMintRejectionCode::EnrollmentBindingMismatch, error.to_string()))?,
+            "enrollmentId": field(&enrollment, "enrollmentId").cloned().map_err(|error| store_replay_head_mint_rejection(StoreReplayHeadMintRejectionCode::EnrollmentBindingMismatch, error.to_string()))?,
+            "receiverKeyId": field(&enrollment, "receiverKeyId").cloned().map_err(|error| store_replay_head_mint_rejection(StoreReplayHeadMintRejectionCode::EnrollmentBindingMismatch, error.to_string()))?,
+            "receiverSpkiSha256": field(&enrollment, "receiverSpkiSha256").cloned().map_err(|error| store_replay_head_mint_rejection(StoreReplayHeadMintRejectionCode::EnrollmentBindingMismatch, error.to_string()))?,
+            "receiverEnrollmentDigest": digest(&enrollment_bytes),
+            "receiverEnrollmentReceipt": enrollment_receipt.to_embedded_value(),
+            "pvcUid": self.roots.pvc_uid(),
+            "volumeHandle": self.roots.volume_handle(),
+            "volumeGeneration": self.roots.volume_generation().to_string(),
+            "volumeEnrollmentHeadDigest": self.roots.volume_enrollment_head_digest(),
+            "rootGeneration": field(&enrollment, "rootGeneration").cloned().map_err(|error| store_replay_head_mint_rejection(StoreReplayHeadMintRejectionCode::ReplayRootsMismatch, error.to_string()))?,
+            "storageGeneration": field(&enrollment, "storageGeneration").cloned().map_err(|error| store_replay_head_mint_rejection(StoreReplayHeadMintRejectionCode::ReplayRootsMismatch, error.to_string()))?,
+            "heldLockProof": self.hardening.held_receiver_lock_evidence.clone(),
+            "sidecarProcess": self.hardening.sidecar_process.clone(),
+            "replayCompleted": true,
+            "bootId": field(&enrollment, "bootId").cloned().map_err(|error| store_replay_head_mint_rejection(StoreReplayHeadMintRejectionCode::ArtifactInvalid, error.to_string()))?,
+            "notBefore": field(&enrollment, "notBefore").cloned().map_err(|error| store_replay_head_mint_rejection(StoreReplayHeadMintRejectionCode::ArtifactInvalid, error.to_string()))?,
+            "expiresAt": field(&enrollment, "expiresAt").cloned().map_err(|error| store_replay_head_mint_rejection(StoreReplayHeadMintRejectionCode::ArtifactInvalid, error.to_string()))?,
+        });
+        payload
+            .as_object_mut()
+            .expect("minted Store replay receipt is an object")
+            .extend(
+                head_vector
+                    .as_object()
+                    .expect("completed lifecycle head vector is an object")
+                    .clone(),
+            );
+        let payload_bytes = canonical(&payload);
+        parse_v3_artifact_for_parity(&payload_bytes, V3Schema::StoreReplayHeadReceipt)
+            .and_then(|parsed| {
+                verify_lifecycle_join(
+                    &self.roots,
+                    &self.hardening,
+                    AuthorityRecordKind::StoreReplayHeadReceipt,
+                    &parsed,
+                )?;
+                verify_lifecycle_head_vector(&parsed, &self.journals)
+            })
+            .map_err(|error| {
+                store_replay_head_mint_rejection(
+                    StoreReplayHeadMintRejectionCode::ArtifactInvalid,
+                    error.to_string(),
+                )
+            })?;
+        self.receiver_lock
+            .assert_identity_and_locks_held()
+            .map_err(|error| {
+                store_replay_head_mint_rejection(
+                    StoreReplayHeadMintRejectionCode::ReceiverLockNotHeld,
+                    error.to_string(),
+                )
+            })?;
+        self.append_sidecar_lifecycle_payload(
+            AuthorityRecordKind::StoreReplayHeadReceipt,
+            &payload_bytes,
+        )
+        .map_err(|error| {
+            store_replay_head_mint_rejection(
+                StoreReplayHeadMintRejectionCode::AppendFailed,
+                error.to_string(),
+            )
+        })
     }
 
     fn append_sidecar_lifecycle_payload(
@@ -24848,6 +25188,9 @@ fn admit_one_runner_lifecycle_event(
                     &event.payload_bytes,
                 )
                 .map_err(lifecycle_record_admission_rejection)?;
+            adapter
+                .mint_store_replay_head_receipt()
+                .map_err(lifecycle_record_admission_rejection)?;
         }
         RunnerLifecycleEventKind::FreshnessHead
         | RunnerLifecycleEventKind::Revocation
@@ -24920,6 +25263,245 @@ fn verify_lifecycle_head_vector(
         }
     }
     Ok(())
+}
+
+struct StoreReplayInventoryRoots {
+    immutable_bundles: BuiltPreRecoveryInventoryRootForParity,
+    ingress_bodies: BuiltPreRecoveryInventoryRootForParity,
+    handler_closures: BuiltPreRecoveryInventoryRootForParity,
+    episode_boundaries: BuiltPreRecoveryInventoryRootForParity,
+}
+
+struct OwnedPhysicalInventoryObservation {
+    rel_path: Vec<u8>,
+    directory_entry_identity: Value,
+    content_identity: Value,
+}
+
+struct OwnedRetainedReplayEntry {
+    receipt: Value,
+    payload: Vec<u8>,
+    framed: Vec<u8>,
+    schema: V3Schema,
+}
+
+fn completed_replay_head(
+    completed: &CompletedStoreReplay,
+    journals: &StoreJournals,
+    journal_id: &'static str,
+) -> Result<Value, WireError> {
+    let receipt = completed.replay(journal_id)?.latest_receipt();
+    let (device, inode) = journals.journal(journal_id)?.descriptor_identity();
+    Ok(json!({
+        "schemaVersion": "chaos.aimock-journal-head-binding/v1",
+        "tag": "JournalHeadBinding",
+        "journalId": journal_id,
+        "fileIdentity": {"device": device, "inode": inode},
+        "sequence": receipt.map_or("0", StoreAppendReceipt::sequence),
+        "endOffset": receipt.map_or("0", StoreAppendReceipt::end_offset),
+        "headDigest": receipt.map_or(ZERO_SHA256, StoreAppendReceipt::head_digest),
+    }))
+}
+
+fn physical_store_replay_inventory_root(
+    category: PreRecoveryInventoryCategoryForParity,
+    scope: &PreRecoveryInventoryScopeForParity<'_>,
+    snapshot: DirectorySnapshot,
+    content_scan: &mut PreRecoveryInventoryContentScanBudgetForParity,
+) -> Result<BuiltPreRecoveryInventoryRootForParity, WireError> {
+    let expected_role = match category {
+        PreRecoveryInventoryCategoryForParity::ImmutableBundles => "ImmutableCommandBundleT0",
+        PreRecoveryInventoryCategoryForParity::IngressBodies => "ImmutableIngressBody",
+        _ => return Err(failure("journal category used for Store content replay")),
+    };
+    let observations = snapshot
+        .entries
+        .into_iter()
+        .filter(|entry| {
+            entry
+                .pointer("/fileIdentity/fileRole")
+                .and_then(Value::as_str)
+                == Some(expected_role)
+        })
+        .map(|entry| {
+            let rel_path = text(&entry, "entryName")?.as_bytes().to_vec();
+            let content_identity =
+                field(field(&entry, "fileIdentity")?, "contentIdentity")?.clone();
+            Ok(OwnedPhysicalInventoryObservation {
+                rel_path,
+                directory_entry_identity: entry,
+                content_identity,
+            })
+        })
+        .collect::<Result<Vec<_>, WireError>>()?;
+    let observation_refs = observations
+        .iter()
+        .map(
+            |observation| PreRecoveryPhysicalInventoryObservationForParity {
+                rel_path: &observation.rel_path,
+                directory_entry_identity: &observation.directory_entry_identity,
+                content_identity: &observation.content_identity,
+            },
+        )
+        .collect::<Vec<_>>();
+    build_pre_recovery_physical_inventory_root_for_parity(
+        category,
+        scope,
+        &snapshot.identity,
+        content_scan,
+        &observation_refs,
+    )
+}
+
+fn retained_replay_entries(
+    replay: &JournalReplay,
+) -> Result<Vec<OwnedRetainedReplayEntry>, WireError> {
+    replay
+        .frames
+        .iter()
+        .map(|frame| {
+            let sequence = canonical_decimal(frame.receipt.sequence(), "replayed sequence")?;
+            let framed = encode_native_store_frame_v3(
+                &frame.payload,
+                frame.receipt.journal_id(),
+                sequence,
+                frame.receipt.previous_head_digest(),
+            )?;
+            if digest(&framed) != frame.receipt.frame_digest() {
+                return Err(failure("completed replay frame reconstruction drift"));
+            }
+            Ok(OwnedRetainedReplayEntry {
+                receipt: frame.receipt.to_embedded_value(),
+                payload: frame.payload.clone(),
+                framed,
+                schema: frame.schema,
+            })
+        })
+        .collect()
+}
+
+fn journal_store_replay_inventory_root(
+    category: PreRecoveryInventoryCategoryForParity,
+    scope: &PreRecoveryInventoryScopeForParity<'_>,
+    replay: &JournalReplay,
+) -> Result<BuiltPreRecoveryInventoryRootForParity, WireError> {
+    let entries = retained_replay_entries(replay)?;
+    let retained = entries
+        .iter()
+        .map(|entry| RetainedStoreReplayEntryForParity {
+            receipt: &entry.receipt,
+            payload_bytes: &entry.payload,
+            framed_bytes: &entry.framed,
+        })
+        .collect::<Vec<_>>();
+    let positions = entries
+        .iter()
+        .filter(|entry| match category {
+            PreRecoveryInventoryCategoryForParity::HandlerClosures => matches!(
+                entry.schema,
+                V3Schema::HandlerClosed | V3Schema::ClientDeathAttested
+            ),
+            PreRecoveryInventoryCategoryForParity::EpisodeBoundaries => {
+                entry.schema == V3Schema::EpisodeBoundary
+            }
+            _ => false,
+        })
+        .map(|entry| {
+            text(&entry.receipt, "sequence")
+                .expect("completed Store replay receipts have canonical sequence")
+        })
+        .collect::<Vec<_>>();
+    build_pre_recovery_journal_inventory_root_for_parity(category, scope, &retained, &positions)
+}
+
+fn store_replay_inventory_roots(
+    completed: &CompletedStoreReplay,
+    journals: &StoreJournals,
+    directories: &FixedDirectoryCapabilities,
+    roots: &VerifiedAuthorityAnchors,
+) -> Result<StoreReplayInventoryRoots, WireError> {
+    let heads = [
+        completed_replay_head(completed, journals, EPISODE_JOURNAL_ID)?,
+        completed_replay_head(completed, journals, COMMAND_JOURNAL_ID)?,
+        completed_replay_head(completed, journals, AUDIT_JOURNAL_ID)?,
+    ];
+    let volume_generation = roots.volume_generation().to_string();
+    let scope = PreRecoveryInventoryScopeForParity {
+        volume_generation: &volume_generation,
+        volume_enrollment_head_digest: roots.volume_enrollment_head_digest(),
+        pre_recovery_heads: &heads,
+    };
+    let command_bundles = observe_directory_snapshot(&directories.command_bundles)?;
+    let ingress_bodies = observe_directory_snapshot(&directories.ingress_bodies)?;
+    let mut content_scan = PreRecoveryInventoryContentScanBudgetForParity::default();
+    Ok(StoreReplayInventoryRoots {
+        immutable_bundles: physical_store_replay_inventory_root(
+            PreRecoveryInventoryCategoryForParity::ImmutableBundles,
+            &scope,
+            command_bundles,
+            &mut content_scan,
+        )?,
+        ingress_bodies: physical_store_replay_inventory_root(
+            PreRecoveryInventoryCategoryForParity::IngressBodies,
+            &scope,
+            ingress_bodies,
+            &mut content_scan,
+        )?,
+        handler_closures: journal_store_replay_inventory_root(
+            PreRecoveryInventoryCategoryForParity::HandlerClosures,
+            &scope,
+            completed.replay(AUDIT_JOURNAL_ID)?,
+        )?,
+        episode_boundaries: journal_store_replay_inventory_root(
+            PreRecoveryInventoryCategoryForParity::EpisodeBoundaries,
+            &scope,
+            completed.replay(EPISODE_JOURNAL_ID)?,
+        )?,
+    })
+}
+
+fn completed_lifecycle_head_vector(
+    completed: &CompletedStoreReplay,
+    journals: &StoreJournals,
+    inventory_roots: &StoreReplayInventoryRoots,
+) -> Result<Value, WireError> {
+    let mut vector = Map::new();
+    for (axis, journal_id) in [
+        ("authority", AUTHORITY_JOURNAL_ID),
+        ("episodes", EPISODE_JOURNAL_ID),
+        ("commands", COMMAND_JOURNAL_ID),
+        ("audit", AUDIT_JOURNAL_ID),
+    ] {
+        vector.insert(
+            format!("{axis}Receipt"),
+            completed
+                .replay(journal_id)?
+                .latest_receipt()
+                .map(StoreAppendReceipt::to_embedded_value)
+                .unwrap_or(Value::Null),
+        );
+        vector.insert(
+            format!("{axis}Head"),
+            completed_replay_head(completed, journals, journal_id)?,
+        );
+    }
+    vector.insert(
+        "immutableBundleRoot".to_owned(),
+        Value::String(inventory_roots.immutable_bundles.root_digest.clone()),
+    );
+    vector.insert(
+        "ingressBodyRoot".to_owned(),
+        Value::String(inventory_roots.ingress_bodies.root_digest.clone()),
+    );
+    vector.insert(
+        "handlerClosureRoot".to_owned(),
+        Value::String(inventory_roots.handler_closures.root_digest.clone()),
+    );
+    vector.insert(
+        "episodeBoundaryRoot".to_owned(),
+        Value::String(inventory_roots.episode_boundaries.root_digest.clone()),
+    );
+    Ok(Value::Object(vector))
 }
 
 fn authority_encoded_payload(frame: &ObservedFrame) -> Result<Vec<u8>, WireError> {
@@ -27437,6 +28019,48 @@ mod tests {
         }
     }
 
+    fn bind_observed_store_replay_inventories(
+        plan: &mut Value,
+        adapter: &mut AuthorityLifecycleAdapter,
+    ) {
+        let completed = adapter
+            .journals
+            .complete_descriptor_replay()
+            .expect("test Store replay completes through every descriptor");
+        let inventories = store_replay_inventory_roots(
+            &completed,
+            &adapter.journals,
+            &adapter.directories,
+            &adapter.roots,
+        )
+        .expect("test Store replay produces exact inventory roots");
+        for (preimage_field, root_field, inventory) in [
+            (
+                "preRecoveryImmutableBundlesInventory",
+                "preRecoveryImmutableBundleInventoryRoot",
+                inventories.immutable_bundles,
+            ),
+            (
+                "preRecoveryIngressBodiesInventory",
+                "preRecoveryIngressBodyInventoryRoot",
+                inventories.ingress_bodies,
+            ),
+            (
+                "preRecoveryHandlerClosuresInventory",
+                "preRecoveryHandlerClosureInventoryRoot",
+                inventories.handler_closures,
+            ),
+            (
+                "preRecoveryEpisodeBoundariesInventory",
+                "preRecoveryEpisodeBoundaryInventoryRoot",
+                inventories.episode_boundaries,
+            ),
+        ] {
+            plan[preimage_field] = inventory.preimage;
+            plan[root_field] = Value::String(inventory.root_digest);
+        }
+    }
+
     fn test_signing_key(byte: u8) -> SigningKey {
         SigningKey::from_bytes(&[byte; 32])
     }
@@ -29192,6 +29816,16 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         append_adapter_enrollment_with_material(fixture, prior, material)
     }
 
+    fn enrolled_lifecycle_fixture(
+        label: &str,
+    ) -> (AdapterFixture, StoreAppendReceipt, EnrollmentStep) {
+        let mut fixture = lifecycle_adapter_fixture(label);
+        let genesis_receipt = append_adapter_genesis(&mut fixture);
+        let enrollment = append_adapter_enrollment(&mut fixture, &genesis_receipt);
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Enrolled);
+        (fixture, genesis_receipt, enrollment)
+    }
+
     fn replay_payload(fixture: &AdapterFixture, enrollment: &EnrollmentStep) -> Value {
         let mut replay = sample_artifact(V3Schema::StoreReplayHeadReceipt, "replay");
         patch_lifecycle_scope(&mut replay, &fixture.admission);
@@ -29209,16 +29843,9 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
 
     fn append_adapter_replay(
         fixture: &mut AdapterFixture,
-        enrollment: &EnrollmentStep,
+        _enrollment: &EnrollmentStep,
     ) -> StoreAppendReceipt {
-        let replay = replay_payload(fixture, enrollment);
-        fixture
-            .adapter
-            .append_sidecar_lifecycle_payload(
-                AuthorityRecordKind::StoreReplayHeadReceipt,
-                &canonical(&replay),
-            )
-            .unwrap()
+        fixture.adapter.mint_store_replay_head_receipt().unwrap()
     }
 
     fn append_adapter_volume(fixture: &mut AdapterFixture) -> (Vec<u8>, StoreAppendReceipt) {
@@ -29427,14 +30054,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         let enrollment = append_adapter_enrollment(&mut fixture, &no_prior_receipt);
         assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Enrolled);
 
-        let replay = replay_payload(&fixture, &enrollment);
-        fixture
-            .adapter
-            .append_sidecar_lifecycle_payload(
-                AuthorityRecordKind::StoreReplayHeadReceipt,
-                &canonical(&replay),
-            )
-            .unwrap();
+        append_adapter_replay(&mut fixture, &enrollment);
         assert_eq!(
             fixture.adapter.lifecycle.phase,
             LifecyclePhase::ReplayAttested
@@ -31189,12 +31809,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         ] {
             plan_value[field_name] = live_journal_head(&fixture.adapter.journals, journal_id);
         }
-        let stable_heads = [
-            plan_value["preRecoveryEpisodesHead"].clone(),
-            plan_value["preRecoveryCommandsHead"].clone(),
-            plan_value["preRecoveryAuditHead"].clone(),
-        ];
-        bind_empty_pre_recovery_inventories(&mut plan_value, &stable_heads);
+        bind_observed_store_replay_inventories(&mut plan_value, &mut fixture.adapter);
 
         let root_bindings = [
             (
@@ -31215,17 +31830,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             .iter()
             .map(|(_, plan_field)| plan_value[*plan_field].clone())
             .collect::<Vec<_>>();
-        let mut replay = replay_payload(&fixture, &enrollment);
-        for ((replay_field, _), root) in root_bindings.iter().zip(&committed_roots) {
-            replay[*replay_field] = root.clone();
-        }
-        fixture
-            .adapter
-            .append_sidecar_lifecycle_payload(
-                AuthorityRecordKind::StoreReplayHeadReceipt,
-                &canonical(&replay),
-            )
-            .unwrap();
+        fixture.adapter.mint_store_replay_head_receipt().unwrap();
         assert_eq!(
             fixture.adapter.lifecycle.phase,
             LifecyclePhase::ReplayAttested
@@ -32209,7 +32814,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     }
 
     #[test]
-    fn receiver_key_publication_round_trip_admits_the_host_witness_enrollment() {
+    fn receiver_key_publication_round_trip_admits_enrollment_and_mints_store_replay_head_receipt() {
         let mut fixture = lifecycle_adapter_fixture("receiver-publication-enrollment-round-trip");
         let genesis_receipt = append_adapter_genesis(&mut fixture);
         let (mut peer, stream) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -32271,8 +32876,112 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             &mut expected_sequence,
         )
         .expect("host-witness enrollment binds the published receiver key");
-        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Enrolled);
+        assert_eq!(
+            fixture.adapter.lifecycle.phase,
+            LifecyclePhase::ReplayAttested
+        );
         assert_eq!(expected_sequence, 3);
+        let authority_replay = fixture
+            .adapter
+            .journals
+            .replay(AUTHORITY_JOURNAL_ID)
+            .unwrap();
+        assert_eq!(authority_replay.frames.len(), 3);
+        let replay_record = authority_replay.frames.last().unwrap();
+        assert_eq!(
+            replay_record.value["recordKind"],
+            AuthorityRecordKind::StoreReplayHeadReceipt.wire_name()
+        );
+        let replay_envelope_bytes = decode(
+            &replay_record.value,
+            "payloadBytesBase64",
+            MAX_LIFECYCLE_BYTES,
+        )
+        .unwrap();
+        let receiver = fixture
+            .adapter
+            .receiver_secret
+            .as_ref()
+            .unwrap()
+            .trusted_public();
+        verify_single_signer_envelope_against_trusted_keys(
+            &replay_envelope_bytes,
+            V3Schema::StoreReplayHeadReceipt,
+            "StoreReplayHeadReceipt",
+            "authority-sidecar",
+            "cortexkit-chaos-aimock-store-replay-head-receipt/v1",
+            &[receiver],
+        )
+        .expect("the real mint signs with the enrolled receiver key");
+        let replay_envelope =
+            parse_v3_artifact_for_parity(&replay_envelope_bytes, V3Schema::SingleSignerEnvelope)
+                .unwrap();
+        let replay_payload_bytes =
+            decode(&replay_envelope, "payloadBase64", MAX_LIFECYCLE_BYTES).unwrap();
+        let replay_payload =
+            parse_v3_artifact_for_parity(&replay_payload_bytes, V3Schema::StoreReplayHeadReceipt)
+                .unwrap();
+        assert_eq!(replay_payload["replayCompleted"], true);
+        assert_eq!(
+            replay_payload["receiverEnrollmentDigest"],
+            digest(&envelope)
+        );
+        assert_eq!(
+            replay_payload["receiverEnrollmentReceipt"],
+            fixture
+                .adapter
+                .lifecycle
+                .enrollment
+                .as_ref()
+                .unwrap()
+                .1
+                .to_embedded_value()
+        );
+        for (axis, journal_id) in [
+            ("authority", AUTHORITY_JOURNAL_ID),
+            ("episodes", EPISODE_JOURNAL_ID),
+            ("commands", COMMAND_JOURNAL_ID),
+            ("audit", AUDIT_JOURNAL_ID),
+        ] {
+            let observed = if journal_id == AUTHORITY_JOURNAL_ID {
+                Some(&fixture.adapter.lifecycle.enrollment.as_ref().unwrap().1)
+            } else {
+                fixture
+                    .adapter
+                    .journals
+                    .replay(journal_id)
+                    .unwrap()
+                    .latest_receipt()
+            };
+            let supplied_receipt = &replay_payload[format!("{axis}Receipt")];
+            assert!(
+                matches!(observed, Some(receipt) if supplied_receipt == &receipt.to_embedded_value())
+                    || observed.is_none() && supplied_receipt.is_null()
+            );
+            verify_journal_head_binding(
+                &replay_payload[format!("{axis}Head")],
+                journal_id,
+                observed,
+            )
+            .expect("minted heads are the exact completed descriptor replay");
+        }
+    }
+
+    #[test]
+    fn store_replay_head_mint_refuses_when_descriptor_replay_does_not_complete() {
+        let (mut fixture, _, _) = enrolled_lifecycle_fixture("replay-mint-incomplete");
+        let mut command_journal = std::fs::OpenOptions::new()
+            .append(true)
+            .open(fixture.root.join(COMMAND_JOURNAL_ID))
+            .unwrap();
+        command_journal.write_all(b"truncated-frame").unwrap();
+        command_journal.sync_all().unwrap();
+
+        assert_error_contains(
+            fixture.adapter.mint_store_replay_head_receipt(),
+            "ReplayNotCompleted",
+        );
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Enrolled);
         assert_eq!(
             fixture
                 .adapter
@@ -32281,8 +32990,140 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
                 .unwrap()
                 .frames
                 .len(),
-            2
+            2,
+            "an incomplete replay cannot emit replayCompleted:true",
         );
+    }
+
+    #[test]
+    fn store_replay_head_mint_refuses_when_receiver_lock_is_not_held() {
+        let (mut fixture, _, _) = enrolled_lifecycle_fixture("replay-mint-lock-released");
+        assert_eq!(
+            unsafe {
+                libc::flock(
+                    fixture.adapter.receiver_lock.descriptor.as_raw_fd(),
+                    libc::LOCK_UN,
+                )
+            },
+            0,
+        );
+
+        assert_error_contains(
+            fixture.adapter.mint_store_replay_head_receipt(),
+            "ReceiverLockNotHeld",
+        );
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Enrolled);
+    }
+
+    #[test]
+    fn store_replay_head_mint_refuses_a_head_vector_not_observed_by_replay() {
+        let (mut fixture, _, _) = enrolled_lifecycle_fixture("replay-mint-head-drift");
+        fixture
+            .adapter
+            .journals
+            .replay
+            .get_mut(AUTHORITY_JOURNAL_ID)
+            .unwrap()
+            .frames
+            .pop();
+
+        assert_error_contains(
+            fixture.adapter.mint_store_replay_head_receipt(),
+            "ReplayHeadVectorMismatch",
+        );
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Enrolled);
+    }
+
+    #[test]
+    fn store_replay_head_mint_refuses_a_signer_other_than_the_enrolled_receiver() {
+        let (mut fixture, _, _) = enrolled_lifecycle_fixture("replay-mint-wrong-signer");
+        let enrolled = fixture.adapter.receiver_secret.as_ref().unwrap();
+        fixture.adapter.receiver_secret = Some(
+            ReceiverSecret::generate(
+                enrolled.receiver_id.clone(),
+                enrolled.receiver_incarnation.clone(),
+            )
+            .unwrap(),
+        );
+
+        assert_error_contains(
+            fixture.adapter.mint_store_replay_head_receipt(),
+            "SignerDoesNotMatchEnrollment",
+        );
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Enrolled);
+    }
+
+    #[test]
+    fn store_replay_head_mint_refuses_enrollment_digest_and_receipt_mismatches() {
+        let (mut digest_fixture, _, _) =
+            enrolled_lifecycle_fixture("replay-mint-enrollment-digest-drift");
+        digest_fixture
+            .adapter
+            .lifecycle
+            .enrollment
+            .as_mut()
+            .unwrap()
+            .0
+            .push(b' ');
+        assert_error_contains(
+            digest_fixture.adapter.mint_store_replay_head_receipt(),
+            "EnrollmentBindingMismatch",
+        );
+
+        let (mut receipt_fixture, genesis_receipt, _) =
+            enrolled_lifecycle_fixture("replay-mint-enrollment-receipt-drift");
+        receipt_fixture
+            .adapter
+            .lifecycle
+            .enrollment
+            .as_mut()
+            .unwrap()
+            .1 = genesis_receipt;
+        assert_error_contains(
+            receipt_fixture.adapter.mint_store_replay_head_receipt(),
+            "EnrollmentBindingMismatch",
+        );
+    }
+
+    #[test]
+    fn store_replay_head_mint_refuses_volume_roots_not_bound_by_enrollment() {
+        let (mut fixture, _, _) = enrolled_lifecycle_fixture("replay-mint-root-drift");
+        fixture
+            .adapter
+            .lifecycle
+            .current_start_payload
+            .as_mut()
+            .unwrap()["rootGeneration"] = Value::String("2".to_owned());
+
+        assert_error_contains(
+            fixture.adapter.mint_store_replay_head_receipt(),
+            "ReplayRootsMismatch",
+        );
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Enrolled);
+    }
+
+    #[test]
+    fn store_replay_head_mint_rejection_codes_have_production_emitters() {
+        let production = include_str!("aimock_v3_authority.rs")
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap();
+        for code in [
+            StoreReplayHeadMintRejectionCode::ReplayNotCompleted,
+            StoreReplayHeadMintRejectionCode::ReceiverLockNotHeld,
+            StoreReplayHeadMintRejectionCode::ReplayHeadVectorMismatch,
+            StoreReplayHeadMintRejectionCode::SignerDoesNotMatchEnrollment,
+            StoreReplayHeadMintRejectionCode::EnrollmentBindingMismatch,
+            StoreReplayHeadMintRejectionCode::ReplayRootsMismatch,
+            StoreReplayHeadMintRejectionCode::ArtifactInvalid,
+            StoreReplayHeadMintRejectionCode::AppendFailed,
+        ] {
+            let needle = format!("StoreReplayHeadMintRejectionCode::{code:?}");
+            assert!(
+                production.contains(&needle),
+                "declared Store replay head mint rejection code {code:?} has no production emitter",
+            );
+        }
     }
 
     #[test]
