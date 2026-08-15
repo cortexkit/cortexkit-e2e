@@ -55,6 +55,7 @@ use crate::aimock_v3::{
     parse_v3_artifact_for_parity, verify_dual_signer_envelope_against_supplied_keys,
     verify_single_signer_envelope_against_supplied_keys,
 };
+use crate::sidecar_exit::READINESS_BLOCKED_BY_DESIGN_PREFIX;
 use crate::{WireError, canonical_value};
 
 const STORE_ROOT: &str = "/var/lib/cortexkit/chaos-aimock";
@@ -23933,7 +23934,6 @@ fn verify_receiver_key_publication(
 }
 
 const RUNNER_LIFECYCLE_EVENT_MAX_BYTES: usize = 1024 * 1024;
-const READINESS_BLOCKED_BY_DESIGN_PREFIX: &str = "READINESS_BLOCKED_BY_DESIGN:";
 const VOLUME_ENVELOPE_PAYLOAD_DIGEST_MISMATCH: &str =
     "signed volume envelope payloadSha256 differs from its decoded payload";
 const VOLUME_PAYLOAD_ANCHOR_MISMATCH: &str =
@@ -26336,6 +26336,21 @@ fn replacement_readiness_blocked() -> RunnerLifecycleAdmissionRejection {
         RunnerLifecycleAdmissionRejectionCode::ReadinessBlockedByDesign,
         "replacement recovery planning is not implemented; the sidecar stopped before lifecycle admission",
     )
+}
+
+#[cfg(test)]
+#[test]
+fn readiness_blocked_refusal_uses_sidecar_exit_prefix() {
+    let refusal = replacement_readiness_blocked().to_string();
+    assert!(
+        refusal.starts_with(READINESS_BLOCKED_BY_DESIGN_PREFIX),
+        "replacement readiness refusal must start with the sidecar-exit prefix: {refusal}",
+    );
+    assert!(
+        include_str!("../../../docs/chaos-aimock-v3-standing-residuals.md")
+            .contains(READINESS_BLOCKED_BY_DESIGN_PREFIX),
+        "R1 must quote the sidecar-exit readiness prefix",
+    );
 }
 
 fn drive_runner_lifecycle_events(
