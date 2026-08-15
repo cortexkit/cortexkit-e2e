@@ -32669,6 +32669,91 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     }
 
     #[test]
+    fn compiled_recovery_refuses_each_pre_recovery_root_drift() {
+        let mut fresh = fresh_lifecycle_fixture("compiled-recovery-root-drift");
+        let anchor = fresh
+            .fixture
+            .adapter
+            .lifecycle
+            .store_replay
+            .as_ref()
+            .unwrap()
+            .clone();
+        let compiled = {
+            let adapter = &mut fresh.fixture.adapter;
+            recovery_compiler::compile_recovery_from_verified_store_replay(
+                &anchor,
+                &mut adapter.journals,
+                &adapter.directories,
+                &adapter.roots,
+            )
+            .unwrap()
+        };
+        assert_eq!(compiled.repairs.len(), 7);
+
+        for (plan_field, preimage_field) in [
+            (
+                "preRecoveryImmutableBundleInventoryRoot",
+                "preRecoveryImmutableBundlesInventory",
+            ),
+            (
+                "preRecoveryIngressBodyInventoryRoot",
+                "preRecoveryIngressBodiesInventory",
+            ),
+            (
+                "preRecoveryHandlerClosureInventoryRoot",
+                "preRecoveryHandlerClosuresInventory",
+            ),
+            (
+                "preRecoveryEpisodeBoundaryInventoryRoot",
+                "preRecoveryEpisodeBoundariesInventory",
+            ),
+        ] {
+            let mut disagrees = compiled.value.clone();
+            if let Some(directory) = disagrees[preimage_field]
+                .get_mut("directoryIdentity")
+                .and_then(Value::as_object_mut)
+            {
+                let inode = directory["inode"].as_str().unwrap().parse::<u64>().unwrap();
+                directory["inode"] = Value::String(inode.wrapping_add(1).to_string());
+            } else {
+                let items = json!([{
+                    "schemaVersion": "chaos.aimock-recovery-nested/v1",
+                    "tag": "PreRecoveryJournalInventoryItem",
+                    "position": "1",
+                    "receiptDigest": digest(plan_field.as_bytes()),
+                    "payloadDigest": digest(preimage_field.as_bytes()),
+                }]);
+                disagrees[preimage_field]["itemCount"] = Value::String("1".to_owned());
+                disagrees[preimage_field]["vectorDigest"] = Value::String(
+                    domain_digest_u64(
+                        "cortexkit-chaos-aimock-pre-recovery-inventory-vector/v1",
+                        &items,
+                    )
+                    .unwrap(),
+                );
+                disagrees[preimage_field]["items"] = items;
+            }
+            disagrees[plan_field] = Value::String(
+                crate::aimock_v3::validate_pre_recovery_inventory_root_preimage_for_parity(
+                    &disagrees[preimage_field],
+                    None,
+                )
+                .unwrap(),
+            );
+            let plan = RecoveryPlan::parse(&canonical(&disagrees)).unwrap();
+            assert_error_contains(
+                plan.assert_initial_cut(
+                    &fresh.fixture.adapter.journals,
+                    &fresh.fixture.adapter.lifecycle,
+                    &fresh.fixture.adapter.roots,
+                ),
+                "recovery plan pre-recovery root drift",
+            );
+        }
+    }
+
+    #[test]
     // Covers reachability: every phase transition from genesis to a served authority cut
     // composes on one store. It does NOT prove the cut is revalidated at use — neutering
     // assert_current leaves this test green, because a walk that never goes stale cannot
