@@ -301,6 +301,12 @@ impl PostBootstrapRunnerChannel {
             .receive_frame(V3CapClass::LifecycleRecoveryFrame)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn send_frame(&mut self, canonical_json: &[u8]) -> Result<(), TransportError> {
+        self.transport
+            .send_frame(V3CapClass::LifecycleRecoveryFrame, canonical_json)
+    }
+
     #[cfg(all(not(target_os = "linux"), test))]
     pub(crate) fn receive_frame(&mut self) -> Result<Vec<u8>, TransportError> {
         use std::io::Read;
@@ -326,8 +332,33 @@ impl PostBootstrapRunnerChannel {
         Ok(frame)
     }
 
+    #[cfg(all(not(target_os = "linux"), test))]
+    pub(crate) fn send_frame(&mut self, canonical_json: &[u8]) -> Result<(), TransportError> {
+        use std::io::Write;
+
+        if canonical_json.is_empty()
+            || canonical_json.len() > V3CapClass::LifecycleRecoveryFrame.inclusive_limit()
+        {
+            return Err(TransportError::InvalidFrameLength);
+        }
+        let canonical = crate::aimock_v3::canonicalize_v3_bytes(canonical_json)
+            .map_err(|_| TransportError::InvalidCanonicalJson)?;
+        if canonical != canonical_json {
+            return Err(TransportError::InvalidCanonicalJson);
+        }
+        self.stream
+            .write_all(&(canonical_json.len() as u64).to_be_bytes())
+            .and_then(|()| self.stream.write_all(canonical_json))
+            .map_err(|_| TransportError::Io)
+    }
+
     #[cfg(all(not(target_os = "linux"), not(test)))]
     pub(crate) fn receive_frame(&mut self) -> Result<Vec<u8>, TransportError> {
+        Err(TransportError::UnsupportedPlatform)
+    }
+
+    #[cfg(all(not(target_os = "linux"), not(test)))]
+    pub(crate) fn send_frame(&mut self, _canonical_json: &[u8]) -> Result<(), TransportError> {
         Err(TransportError::UnsupportedPlatform)
     }
 }
@@ -4581,6 +4612,7 @@ mod platform {
 #[cfg(test)]
 mod bootstrap_v2_transport_tests {
     use std::collections::BTreeSet;
+    use std::io::Read;
 
     use serde_json::{Value, json};
 
@@ -4638,15 +4670,23 @@ mod bootstrap_v2_transport_tests {
     }
 
     #[test]
-    fn post_bootstrap_transport_is_reclaimed_only_from_complete() {
-        let (accepted, accepted_peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    fn receiver_key_publication_transport_is_reclaimed_only_from_complete() {
+        let (accepted, mut accepted_peer) = std::os::unix::net::UnixStream::pair().unwrap();
         let accepted = BootstrapV2FrameChannel::from_test_stream_at_state(
             accepted,
             BootstrapV2ConnectionState::Complete,
         );
-        let _post_bootstrap = accepted
+        let mut post_bootstrap = accepted
             .into_post_bootstrap()
             .expect("Complete returns the established runner transport");
+        post_bootstrap
+            .send_frame(b"{}")
+            .expect("only the reclaimed lifecycle transport can publish a receiver key");
+        let mut prefix = [0_u8; FRAME_PREFIX_BYTES];
+        accepted_peer.read_exact(&mut prefix).unwrap();
+        let mut frame = vec![0_u8; u64::from_be_bytes(prefix) as usize];
+        accepted_peer.read_exact(&mut frame).unwrap();
+        assert_eq!(frame, b"{}");
         drop(accepted_peer);
 
         for state in [

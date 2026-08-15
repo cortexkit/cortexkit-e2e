@@ -21,6 +21,7 @@ export const CHAOS_AIMOCK_V3_SCHEMA_FILES = {
   "chaos.aimock-pre-lock-session-hello/v1": "aimock-pre-lock-session-hello.v1.schema.json",
   "chaos.aimock-public-authority-inputs/v1": "aimock-public-authority-inputs.v1.schema.json",
   "chaos.aimock-authority-bootstrap/v1": "aimock-authority-bootstrap.v1.schema.json",
+  "chaos.aimock-receiver-key-publication/v1": "aimock-receiver-key-publication.v1.schema.json",
   "chaos.aimock-receiver-enrollment/v1": "aimock-receiver-enrollment.v1.schema.json",
   "chaos.aimock-process-activation/v1": "aimock-process-activation.v1.schema.json",
   "chaos.aimock-freshness-head/v1": "aimock-freshness-head.v1.schema.json",
@@ -98,6 +99,7 @@ export const CHAOS_AIMOCK_V3_SCHEMA_CAPS = {
   "chaos.aimock-pre-lock-session-hello/v1": "lifecycle",
   "chaos.aimock-public-authority-inputs/v1": "lifecycle",
   "chaos.aimock-authority-bootstrap/v1": "lifecycle",
+  "chaos.aimock-receiver-key-publication/v1": "lifecycle",
   "chaos.aimock-receiver-enrollment/v1": "lifecycle",
   "chaos.aimock-process-activation/v1": "lifecycle",
   "chaos.aimock-freshness-head/v1": "lifecycle",
@@ -430,13 +432,17 @@ export const CHAOS_AIMOCK_V3_ENCODED_FIELDS = {
     "kind": "dynamic-canonical",
     "selectorField": "payloadSchemaVersion"
   },
+  "challengeBase64": {
+    "kind": "raw",
+    "maximumDecodedBytes": 32
+  },
   "receiverPublicKeySpkiBase64": {
     "kind": "public-key",
     "maximumDecodedBytes": 44
   },
-  "challengeBase64": {
-    "kind": "raw",
-    "maximumDecodedBytes": 32
+  "possessionSignatureBase64": {
+    "kind": "signature",
+    "maximumDecodedBytes": 64
   },
   "newConnectionChallengeBase64": {
     "kind": "raw",
@@ -1075,6 +1081,33 @@ export const CHAOS_AIMOCK_V3_ENCODED_FIELD_OCCURRENCES = [
     "classification": {
       "kind": "dynamic-canonical",
       "selectorField": "payloadSchemaVersion"
+    }
+  },
+  {
+    "schemaVersion": "chaos.aimock-receiver-key-publication/v1",
+    "jsonPointer": "/properties/challengeBase64",
+    "field": "challengeBase64",
+    "classification": {
+      "kind": "raw",
+      "maximumDecodedBytes": 32
+    }
+  },
+  {
+    "schemaVersion": "chaos.aimock-receiver-key-publication/v1",
+    "jsonPointer": "/properties/receiverPublicKeySpkiBase64",
+    "field": "receiverPublicKeySpkiBase64",
+    "classification": {
+      "kind": "public-key",
+      "maximumDecodedBytes": 44
+    }
+  },
+  {
+    "schemaVersion": "chaos.aimock-receiver-key-publication/v1",
+    "jsonPointer": "/properties/possessionSignatureBase64",
+    "field": "possessionSignatureBase64",
+    "classification": {
+      "kind": "signature",
+      "maximumDecodedBytes": 64
     }
   },
   {

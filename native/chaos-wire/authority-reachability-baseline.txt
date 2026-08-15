@@ -14,13 +14,14 @@
 # ReceiverLockGuard, RequiredStoreOwner, and STORE_ROOT reachable; `under_receiver_lock` also
 # postdates the frozen universe. The lifecycle admission path makes AuthorityLifecycleAdapter
 # now reachable, and append_host_lifecycle_envelope has its first production caller; that method also
-# postdates the frozen universe. The measured historical set is now 51 dead / 65 reachable.
+# postdates the frozen universe. Receiver-key publication gives EnrollmentPublicMaterial its first
+# production consumer. The measured historical set is now 50 dead / 66 reachable.
 #
 # scripts/probes/verify-authority-reachability-baseline.ts temporarily removes the module allowance,
 # runs the compiler, derives diagnostics for aimock_v3_authority.rs, and compares the tracked dead set
 # below. The blanket allowance comes off when this list reaches zero.
 #
-# The original tracked universe contained 116 symbols across 130 warning sites. These 65 departures
+# The original tracked universe contained 116 symbols across 130 warning sites. These 66 departures
 # are now required to stay reachable; the drift probe fails if any returns to the compiler's dead set.
 # reachable DescriptorReplayFrame
 # reachable DescriptorReplaySnapshot
@@ -52,6 +53,7 @@
 # reachable COMMAND_BUNDLE_SHA256_ENTRY
 # reachable DirectoryCapability
 # reachable DirectorySnapshot
+# reachable EnrollmentPublicMaterial
 # reachable FixedDirectoryCapabilities
 # reachable INGRESS_BODIES_ENTRY
 # reachable InheritedFdProcessHardeningProof
@@ -88,12 +90,11 @@
 # reachable verify_lifecycle_head_vector
 # reachable verify_lifecycle_join
 #
-# 51 tracked dead symbols at 51 tracked warning sites in aimock_v3_authority.rs.
+# 50 tracked dead symbols at 50 tracked warning sites in aimock_v3_authority.rs.
 
 AuthorityContext
 AuthorityReady
 AuthorityUse
-EnrollmentPublicMaterial
 NonceEvidenceProjection
 PerformedFilesystemEffect
 PerformedJournalEffect

@@ -1995,6 +1995,7 @@ v3_schemas! {
     AuthorityBootstrap => "chaos.aimock-authority-bootstrap/v1",
     PreLockSessionHello => "chaos.aimock-pre-lock-session-hello/v1",
     PublicAuthorityInputs => "chaos.aimock-public-authority-inputs/v1",
+    ReceiverKeyPublication => "chaos.aimock-receiver-key-publication/v1",
     ReceiverEnrollment => "chaos.aimock-receiver-enrollment/v1",
     ProcessActivation => "chaos.aimock-process-activation/v1",
     FreshnessHead => "chaos.aimock-freshness-head/v1",

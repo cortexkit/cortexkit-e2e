@@ -50,6 +50,8 @@ const INGRESS_BODIES_ENTRY: &str = "ingress-bodies";
 const QUARANTINE_ENTRY: &str = "quarantine";
 const AUTHORITY_RECORD_SCHEMA: &str = "chaos.aimock-authority-record/v1";
 const SINGLE_SIGNER_SCHEMA: &str = "chaos.aimock-single-signer-envelope/v1";
+const RECEIVER_KEY_PUBLICATION_SCHEMA: &str = "chaos.aimock-receiver-key-publication/v1";
+const RECEIVER_KEY_POSSESSION_DOMAIN: &str = "cortexkit-chaos-aimock-receiver-key-possession/v1";
 const MAX_LIFECYCLE_BYTES: usize = 1024 * 1024;
 const SPKI_PREFIX: &[u8] = &[
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
@@ -7060,6 +7062,7 @@ fn verify_opened_admission_authority_stream(
 struct AcceptedCarrierEpochProjectionV2 {
     carrier_bytes: Vec<u8>,
     campaign_id: String,
+    connection_attempt_id: String,
     connection_challenge: [u8; 32],
 }
 
@@ -11583,6 +11586,12 @@ mod verified_acceptance_artifacts {
                 .pointer("/campaign/campaignId")
                 .and_then(Value::as_str)
                 .expect("verified acceptance has campaignId")
+                .to_owned(),
+            connection_attempt_id: verified
+                .recipe
+                .get("connectionAttemptId")
+                .and_then(Value::as_str)
+                .expect("verified acceptance has connectionAttemptId")
                 .to_owned(),
             connection_challenge: challenge,
         })
@@ -18234,6 +18243,7 @@ mod projected_authority_anchors {
         /// Bootstrap requires no per-head signature; VolumeEnrollmentHeadAcknowledged signs later,
         /// and its SingleSignerEnvelope must never be reconstructed here.
         current_volume_head_payload_bytes: Vec<u8>,
+        connection_attempt_id: String,
         connection_challenge: [u8; 32],
         trusted_keys: Vec<TrustedBootstrapKey>,
     }
@@ -18315,6 +18325,7 @@ mod projected_authority_anchors {
             volume_generation,
             volume_enrollment_head_digest: current_volume_head_digest.into_hex(),
             current_volume_head_payload_bytes: current_volume_head.bytes,
+            connection_attempt_id: accepted.connection_attempt_id,
             connection_challenge: accepted.connection_challenge,
             trusted_keys,
         }
@@ -18373,6 +18384,10 @@ mod projected_authority_anchors {
             &self.current_volume_head_payload_bytes
         }
 
+        pub(super) fn connection_attempt_id(&self) -> &str {
+            &self.connection_attempt_id
+        }
+
         pub(super) fn connection_challenge(&self) -> [u8; 32] {
             self.connection_challenge
         }
@@ -18405,6 +18420,7 @@ fn verified_authority_anchors_private_fields_compile_probe() -> VerifiedAuthorit
         volume_generation: 0,
         volume_enrollment_head_digest: String::new(),
         current_volume_head_payload_bytes: Vec::new(),
+        connection_attempt_id: String::new(),
         connection_challenge: [0; 32],
         trusted_keys: Vec::new(),
     }
@@ -23346,15 +23362,24 @@ fn verify_source_prefix_heads(value: &Value, journals: &StoreJournals) -> Result
 #[derive(Zeroize, ZeroizeOnDrop)]
 struct ReceiverSecret {
     seed: Zeroizing<[u8; 32]>,
+    receiver_id: String,
+    receiver_incarnation: String,
+    enrollment_id: String,
     key_id: String,
     spki_sha256: String,
 }
 
 impl ReceiverSecret {
-    fn generate() -> Result<Self, WireError> {
+    fn generate(receiver_id: String, receiver_incarnation: String) -> Result<Self, WireError> {
         let mut seed = Zeroizing::new([0_u8; 32]);
         getrandom::fill(seed.as_mut())
             .map_err(|source| failure(format!("receiver key generation failed: {source}")))?;
+        let mut enrollment_id = [0_u8; 32];
+        getrandom::fill(&mut enrollment_id).map_err(|source| {
+            failure(format!(
+                "receiver enrollment ID generation failed: {source}"
+            ))
+        })?;
         let signing_key = SigningKey::from_bytes(&seed);
         let mut spki = SPKI_PREFIX.to_vec();
         spki.extend_from_slice(signing_key.verifying_key().as_bytes());
@@ -23362,6 +23387,9 @@ impl ReceiverSecret {
         let key_id = format!("receiver:{spki_sha256}");
         Ok(Self {
             seed,
+            receiver_id,
+            receiver_incarnation,
+            enrollment_id: hex::encode(enrollment_id),
             key_id,
             spki_sha256,
         })
@@ -23386,6 +23414,21 @@ impl ReceiverSecret {
         let mut spki = SPKI_PREFIX.to_vec();
         spki.extend_from_slice(signing_key.verifying_key().as_bytes());
         BASE64.encode(spki)
+    }
+
+    fn public_material(&self) -> EnrollmentPublicMaterial {
+        EnrollmentPublicMaterial {
+            receiver_id: self.receiver_id.clone(),
+            receiver_incarnation: self.receiver_incarnation.clone(),
+            enrollment_id: self.enrollment_id.clone(),
+            key_id: self.key_id.clone(),
+            spki_sha256: self.spki_sha256.clone(),
+            spki_base64: self.spki_base64(),
+        }
+    }
+
+    fn sign_possession(&self, preimage: &[u8]) -> Signature {
+        SigningKey::from_bytes(&self.seed).sign(preimage)
     }
 
     fn sign_envelope(
@@ -23608,6 +23651,175 @@ impl AuthorityReady {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReceiverKeyPublicationRejectionCode {
+    SecondPublication,
+    PublicationAfterEnrollment,
+    IdentityUnavailable,
+    ConnectionBindingMismatch,
+    FrameInvalid,
+    PossessionSignatureInvalid,
+    TransportFailure,
+}
+
+#[derive(Debug)]
+struct ReceiverKeyPublicationRejection {
+    code: ReceiverKeyPublicationRejectionCode,
+    detail: String,
+}
+
+fn receiver_key_publication_rejection(
+    code: ReceiverKeyPublicationRejectionCode,
+    detail: impl Into<String>,
+) -> ReceiverKeyPublicationRejection {
+    ReceiverKeyPublicationRejection {
+        code,
+        detail: detail.into(),
+    }
+}
+
+fn receiver_key_possession_preimage(
+    connection_attempt_id: &str,
+    challenge_base64: &str,
+) -> Result<Vec<u8>, ReceiverKeyPublicationRejection> {
+    let material = canonical(&json!({
+        "connectionAttemptId": connection_attempt_id,
+        "challengeBase64": challenge_base64,
+    }));
+    let length = u32::try_from(material.len()).map_err(|_| {
+        receiver_key_publication_rejection(
+            ReceiverKeyPublicationRejectionCode::FrameInvalid,
+            "receiver possession material exceeds u32",
+        )
+    })?;
+    let mut preimage = RECEIVER_KEY_POSSESSION_DOMAIN.as_bytes().to_vec();
+    preimage.push(0);
+    preimage.extend_from_slice(&length.to_be_bytes());
+    preimage.extend_from_slice(&material);
+    Ok(preimage)
+}
+
+fn verify_receiver_key_publication(
+    frame_bytes: &[u8],
+    expected_connection_attempt_id: &str,
+    expected_challenge: &[u8; 32],
+) -> Result<Value, ReceiverKeyPublicationRejection> {
+    let frame = parse_v3_artifact_for_parity(frame_bytes, V3Schema::ReceiverKeyPublication)
+        .map_err(|error| {
+            receiver_key_publication_rejection(
+                ReceiverKeyPublicationRejectionCode::FrameInvalid,
+                error.to_string(),
+            )
+        })?;
+    let connection_attempt_id = text(&frame, "connectionAttemptId").map_err(|error| {
+        receiver_key_publication_rejection(
+            ReceiverKeyPublicationRejectionCode::FrameInvalid,
+            error.to_string(),
+        )
+    })?;
+    let challenge_base64 = text(&frame, "challengeBase64").map_err(|error| {
+        receiver_key_publication_rejection(
+            ReceiverKeyPublicationRejectionCode::FrameInvalid,
+            error.to_string(),
+        )
+    })?;
+    if connection_attempt_id != expected_connection_attempt_id
+        || challenge_base64 != BASE64.encode(expected_challenge)
+    {
+        return Err(receiver_key_publication_rejection(
+            ReceiverKeyPublicationRejectionCode::ConnectionBindingMismatch,
+            "receiver possession material differs from the retained bootstrap connection",
+        ));
+    }
+
+    let spki = decode(&frame, "receiverPublicKeySpkiBase64", 1024).map_err(|error| {
+        receiver_key_publication_rejection(
+            ReceiverKeyPublicationRejectionCode::FrameInvalid,
+            error.to_string(),
+        )
+    })?;
+    let spki_sha256 = text(&frame, "receiverSpkiSha256").map_err(|error| {
+        receiver_key_publication_rejection(
+            ReceiverKeyPublicationRejectionCode::FrameInvalid,
+            error.to_string(),
+        )
+    })?;
+    if digest(&spki) != spki_sha256 {
+        return Err(receiver_key_publication_rejection(
+            ReceiverKeyPublicationRejectionCode::FrameInvalid,
+            "receiver publication SPKI digest mismatch",
+        ));
+    }
+    let trusted = trusted_bootstrap_key_from_parts(
+        "authority-sidecar",
+        text(&frame, "receiverKeyId").map_err(|error| {
+            receiver_key_publication_rejection(
+                ReceiverKeyPublicationRejectionCode::FrameInvalid,
+                error.to_string(),
+            )
+        })?,
+        spki_sha256,
+        "Ed25519",
+        spki,
+    )
+    .map_err(|rejection| {
+        receiver_key_publication_rejection(
+            ReceiverKeyPublicationRejectionCode::FrameInvalid,
+            format!("receiver publication SPKI rejected by {rejection:?}"),
+        )
+    })?;
+    let public_bytes: [u8; 32] = trusted
+        .spki_der
+        .strip_prefix(SPKI_PREFIX)
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| {
+            receiver_key_publication_rejection(
+                ReceiverKeyPublicationRejectionCode::FrameInvalid,
+                "receiver publication is not an Ed25519 SPKI",
+            )
+        })?;
+    let verifying_key = VerifyingKey::from_bytes(&public_bytes).map_err(|_| {
+        receiver_key_publication_rejection(
+            ReceiverKeyPublicationRejectionCode::FrameInvalid,
+            "receiver publication Ed25519 key is invalid",
+        )
+    })?;
+    let signature_bytes = decode(&frame, "possessionSignatureBase64", 64).map_err(|error| {
+        receiver_key_publication_rejection(
+            ReceiverKeyPublicationRejectionCode::FrameInvalid,
+            error.to_string(),
+        )
+    })?;
+    if signature_bytes.len() != 64
+        || digest(&signature_bytes)
+            != text(&frame, "possessionSignatureSha256").map_err(|error| {
+                receiver_key_publication_rejection(
+                    ReceiverKeyPublicationRejectionCode::FrameInvalid,
+                    error.to_string(),
+                )
+            })?
+    {
+        return Err(receiver_key_publication_rejection(
+            ReceiverKeyPublicationRejectionCode::FrameInvalid,
+            "receiver possession signature length or digest mismatch",
+        ));
+    }
+    let signature = Signature::from_slice(&signature_bytes).map_err(|_| {
+        receiver_key_publication_rejection(
+            ReceiverKeyPublicationRejectionCode::FrameInvalid,
+            "receiver possession signature encoding is invalid",
+        )
+    })?;
+    let preimage = receiver_key_possession_preimage(connection_attempt_id, challenge_base64)?;
+    verifying_key.verify(&preimage, &signature).map_err(|_| {
+        receiver_key_publication_rejection(
+            ReceiverKeyPublicationRejectionCode::PossessionSignatureInvalid,
+            "receiver possession signature does not verify under the published key",
+        )
+    })?;
+    Ok(frame)
+}
+
 const RUNNER_LIFECYCLE_EVENT_MAX_BYTES: usize = 1024 * 1024;
 const VOLUME_ENVELOPE_PAYLOAD_DIGEST_MISMATCH: &str =
     "signed volume envelope payloadSha256 differs from its decoded payload";
@@ -23626,7 +23838,7 @@ enum RunnerLifecycleAdmissionRejectionCode {
     EmbeddedVolumeEnvelopeMalformed,
     VolumePayloadAnchorMismatchQuarantined,
     LifecycleRecordRejected,
-    ReceiverEnrollmentHandoffUnavailable,
+    ReceiverKeyPublicationRejected,
     DownstreamLifecycleUnavailable,
     OperationalEventUnavailable,
 }
@@ -23800,6 +24012,7 @@ struct AuthorityLifecycleAdapter {
     journals: StoreJournals,
     lifecycle: ReplayedLifecycle,
     receiver_secret: Option<ReceiverSecret>,
+    receiver_key_publication_emitted: bool,
     recovery: Option<RecoveryExecution>,
     clock: Box<dyn TrustedMonotonicClock + Send + Sync>,
 }
@@ -23851,6 +24064,7 @@ impl AuthorityLifecycleAdapter {
             journals,
             lifecycle,
             receiver_secret: None,
+            receiver_key_publication_emitted: false,
             recovery: None,
             clock,
         })
@@ -23861,7 +24075,47 @@ impl AuthorityLifecycleAdapter {
         self.directories.assert_live()
     }
 
-    fn begin_receiver_enrollment(&mut self) -> Result<EnrollmentPublicMaterial<'_>, WireError> {
+    fn receiver_identity_for_next_enrollment(&self) -> Result<(String, String), WireError> {
+        let start = self
+            .lifecycle
+            .current_start_payload
+            .as_ref()
+            .ok_or_else(|| failure("receiver enrollment has no current genesis or supersession"))?;
+        match self.lifecycle.current_start {
+            Some(AuthorityRecordKind::NoPriorEnrollment) => Ok((
+                text(start, "receiverId")?.to_owned(),
+                text(start, "receiverIncarnation")?.to_owned(),
+            )),
+            Some(AuthorityRecordKind::ReceiverSuperseded) => {
+                let prior_enrollment =
+                    self.lifecycle.enrollment.as_ref().ok_or_else(|| {
+                        failure("receiver supersession lost its prior enrollment")
+                    })?;
+                let envelope = parse_v3_artifact_for_parity(
+                    &prior_enrollment.0,
+                    V3Schema::SingleSignerEnvelope,
+                )?;
+                let payload = decode(&envelope, "payloadBase64", MAX_LIFECYCLE_BYTES)?;
+                let payload = parse_v3_artifact_for_parity(&payload, V3Schema::ReceiverEnrollment)?;
+                let mut incarnation = [0_u8; 32];
+                getrandom::fill(&mut incarnation).map_err(|source| {
+                    failure(format!("receiver incarnation generation failed: {source}"))
+                })?;
+                let incarnation = hex::encode(incarnation);
+                if incarnation == text(&payload, "receiverIncarnation")? {
+                    return Err(failure(
+                        "receiver incarnation generation repeated the superseded incarnation",
+                    ));
+                }
+                Ok((text(&payload, "receiverId")?.to_owned(), incarnation))
+            }
+            _ => Err(failure(
+                "receiver enrollment current start is not genesis or supersession",
+            )),
+        }
+    }
+
+    fn begin_receiver_enrollment(&mut self) -> Result<EnrollmentPublicMaterial, WireError> {
         self.assert_runtime_capabilities()?;
         if !matches!(
             self.lifecycle.phase,
@@ -23869,16 +24123,92 @@ impl AuthorityLifecycleAdapter {
         ) {
             return Err(failure("receiver enrollment is not the next lifecycle cut"));
         }
-        self.receiver_secret = Some(ReceiverSecret::generate()?);
+        if self.receiver_secret.is_some() {
+            return Err(failure("receiver enrollment key was already generated"));
+        }
+        let (receiver_id, receiver_incarnation) = self.receiver_identity_for_next_enrollment()?;
+        self.receiver_secret = Some(ReceiverSecret::generate(receiver_id, receiver_incarnation)?);
         let secret = self
             .receiver_secret
             .as_ref()
             .expect("receiver secret was just installed");
-        Ok(EnrollmentPublicMaterial {
-            key_id: &secret.key_id,
-            spki_sha256: &secret.spki_sha256,
-            spki_base64: secret.spki_base64(),
-        })
+        Ok(secret.public_material())
+    }
+
+    fn emit_receiver_key_publication(
+        &mut self,
+        channel: &mut crate::aimock_v3_transport::PostBootstrapRunnerChannel,
+    ) -> Result<Vec<u8>, ReceiverKeyPublicationRejection> {
+        if !matches!(
+            self.lifecycle.phase,
+            LifecyclePhase::GenesisProof | LifecyclePhase::Superseded
+        ) {
+            let code = if self.lifecycle.enrollment.is_some() {
+                ReceiverKeyPublicationRejectionCode::PublicationAfterEnrollment
+            } else {
+                ReceiverKeyPublicationRejectionCode::IdentityUnavailable
+            };
+            return Err(receiver_key_publication_rejection(
+                code,
+                "receiver key publication is legal only immediately before enrollment",
+            ));
+        }
+        if self.receiver_key_publication_emitted {
+            return Err(receiver_key_publication_rejection(
+                ReceiverKeyPublicationRejectionCode::SecondPublication,
+                "one retained runner connection cannot publish a second receiver key",
+            ));
+        }
+        let material = self.begin_receiver_enrollment().map_err(|error| {
+            receiver_key_publication_rejection(
+                ReceiverKeyPublicationRejectionCode::IdentityUnavailable,
+                error.to_string(),
+            )
+        })?;
+        let challenge_base64 = BASE64.encode(self.roots.connection_challenge());
+        let possession_preimage = receiver_key_possession_preimage(
+            self.roots.connection_attempt_id(),
+            &challenge_base64,
+        )?;
+        let possession_signature = self
+            .receiver_secret
+            .as_ref()
+            .expect("receiver secret was installed with public material")
+            .sign_possession(&possession_preimage)
+            .to_bytes();
+        let frame = canonical(&json!({
+            "schemaVersion": RECEIVER_KEY_PUBLICATION_SCHEMA,
+            "tag": "ReceiverKeyPublication",
+            "campaignId": self.roots.campaign_id(),
+            "scenarioId": self.roots.scenario_id(),
+            "universe": self.roots.universe(),
+            "activeMarkerDigest": self.roots.active_marker_digest(),
+            "admissionHeadDigest": self.roots.admission_head_digest(),
+            "receiverRole": "authority-sidecar",
+            "receiverId": material.receiver_id,
+            "receiverIncarnation": material.receiver_incarnation,
+            "enrollmentId": material.enrollment_id,
+            "receiverKeyId": material.key_id,
+            "receiverSpkiSha256": material.spki_sha256,
+            "connectionAttemptId": self.roots.connection_attempt_id(),
+            "challengeBase64": challenge_base64,
+            "receiverPublicKeySpkiBase64": material.spki_base64,
+            "possessionSignatureBase64": BASE64.encode(possession_signature),
+            "possessionSignatureSha256": digest(&possession_signature),
+        }));
+        verify_receiver_key_publication(
+            &frame,
+            self.roots.connection_attempt_id(),
+            &self.roots.connection_challenge(),
+        )?;
+        channel.send_frame(&frame).map_err(|error| {
+            receiver_key_publication_rejection(
+                ReceiverKeyPublicationRejectionCode::TransportFailure,
+                error.to_string(),
+            )
+        })?;
+        self.receiver_key_publication_emitted = true;
+        Ok(frame)
     }
 
     fn append_host_lifecycle_envelope(
@@ -23911,7 +24241,10 @@ impl AuthorityLifecycleAdapter {
                 .as_ref()
                 .ok_or_else(|| failure("enrollment cannot precede private key generation"))?;
             let public = receiver_key_from_enrollment(&parsed)?;
-            if public.key_id != expected.key_id
+            if text(&parsed, "receiverId")? != expected.receiver_id
+                || text(&parsed, "receiverIncarnation")? != expected.receiver_incarnation
+                || text(&parsed, "enrollmentId")? != expected.enrollment_id
+                || public.key_id != expected.key_id
                 || public.spki_sha256 != expected.spki_sha256
                 || public.algorithm != "Ed25519"
                 || public.spki_der != {
@@ -23925,7 +24258,7 @@ impl AuthorityLifecycleAdapter {
                 }
             {
                 return Err(failure(
-                    "host enrollment does not bind the generated receiver key",
+                    "host enrollment does not bind the published receiver identity and key",
                 ));
             }
         }
@@ -24451,6 +24784,18 @@ impl AuthorityLifecycleAdapter {
     }
 }
 
+fn lifecycle_record_admission_rejection(error: WireError) -> RunnerLifecycleAdmissionRejection {
+    let detail = error.to_string();
+    let code = if detail == VOLUME_ENVELOPE_PAYLOAD_DIGEST_MISMATCH {
+        RunnerLifecycleAdmissionRejectionCode::EmbeddedVolumeEnvelopeMalformed
+    } else if detail == VOLUME_PAYLOAD_ANCHOR_MISMATCH {
+        RunnerLifecycleAdmissionRejectionCode::VolumePayloadAnchorMismatchQuarantined
+    } else {
+        RunnerLifecycleAdmissionRejectionCode::LifecycleRecordRejected
+    };
+    runner_lifecycle_rejection(code, detail)
+}
+
 fn admit_one_runner_lifecycle_event(
     channel: &mut crate::aimock_v3_transport::PostBootstrapRunnerChannel,
     adapter: &mut AuthorityLifecycleAdapter,
@@ -24463,24 +24808,46 @@ fn admit_one_runner_lifecycle_event(
         )
     })?;
     let event = parse_runner_lifecycle_event(&frame, *expected_sequence)?;
-    let result = match event.kind {
-        RunnerLifecycleEventKind::GenesisNoPriorEnrollment => adapter
-            .append_host_lifecycle_envelope(
-                AuthorityRecordKind::NoPriorEnrollment,
-                &event.payload_bytes,
-            )
-            .map(|_| ()),
-        RunnerLifecycleEventKind::ReceiverSupersession => adapter
-            .append_host_lifecycle_envelope(
-                AuthorityRecordKind::ReceiverSuperseded,
-                &event.payload_bytes,
-            )
-            .map(|_| ()),
+    match event.kind {
+        RunnerLifecycleEventKind::GenesisNoPriorEnrollment => {
+            adapter
+                .append_host_lifecycle_envelope(
+                    AuthorityRecordKind::NoPriorEnrollment,
+                    &event.payload_bytes,
+                )
+                .map_err(lifecycle_record_admission_rejection)?;
+            adapter
+                .emit_receiver_key_publication(channel)
+                .map_err(|error| {
+                    runner_lifecycle_rejection(
+                        RunnerLifecycleAdmissionRejectionCode::ReceiverKeyPublicationRejected,
+                        format!("{:?}: {}", error.code, error.detail),
+                    )
+                })?;
+        }
+        RunnerLifecycleEventKind::ReceiverSupersession => {
+            adapter
+                .append_host_lifecycle_envelope(
+                    AuthorityRecordKind::ReceiverSuperseded,
+                    &event.payload_bytes,
+                )
+                .map_err(lifecycle_record_admission_rejection)?;
+            adapter
+                .emit_receiver_key_publication(channel)
+                .map_err(|error| {
+                    runner_lifecycle_rejection(
+                        RunnerLifecycleAdmissionRejectionCode::ReceiverKeyPublicationRejected,
+                        format!("{:?}: {}", error.code, error.detail),
+                    )
+                })?;
+        }
         RunnerLifecycleEventKind::ReceiverEnrollment => {
-            return Err(runner_lifecycle_rejection(
-                RunnerLifecycleAdmissionRejectionCode::ReceiverEnrollmentHandoffUnavailable,
-                "receiver enrollment requires an unspecified sidecar-to-runner public-key handoff",
-            ));
+            adapter
+                .append_host_lifecycle_envelope(
+                    AuthorityRecordKind::ReceiverEnrollment,
+                    &event.payload_bytes,
+                )
+                .map_err(lifecycle_record_admission_rejection)?;
         }
         RunnerLifecycleEventKind::FreshnessHead
         | RunnerLifecycleEventKind::Revocation
@@ -24488,7 +24855,7 @@ fn admit_one_runner_lifecycle_event(
         | RunnerLifecycleEventKind::ProcessActivation => {
             return Err(runner_lifecycle_rejection(
                 RunnerLifecycleAdmissionRejectionCode::DownstreamLifecycleUnavailable,
-                "runner event requires the unavailable ReceiverEnrollment predecessor",
+                "runner event requires the unavailable post-enrollment lifecycle predecessor",
             ));
         }
         RunnerLifecycleEventKind::ClientDeathAttested
@@ -24498,18 +24865,7 @@ fn admit_one_runner_lifecycle_event(
                 "runner operation event requires an activated authority",
             ));
         }
-    };
-    result.map_err(|error| {
-        let detail = error.to_string();
-        let code = if detail == VOLUME_ENVELOPE_PAYLOAD_DIGEST_MISMATCH {
-            RunnerLifecycleAdmissionRejectionCode::EmbeddedVolumeEnvelopeMalformed
-        } else if detail == VOLUME_PAYLOAD_ANCHOR_MISMATCH {
-            RunnerLifecycleAdmissionRejectionCode::VolumePayloadAnchorMismatchQuarantined
-        } else {
-            RunnerLifecycleAdmissionRejectionCode::LifecycleRecordRejected
-        };
-        runner_lifecycle_rejection(code, detail)
-    })?;
+    }
     *expected_sequence = expected_sequence.checked_add(1).ok_or_else(|| {
         runner_lifecycle_rejection(
             RunnerLifecycleAdmissionRejectionCode::SequenceMismatch,
@@ -24954,9 +25310,13 @@ fn verify_seal_summaries(
     Ok(())
 }
 
-struct EnrollmentPublicMaterial<'a> {
-    key_id: &'a str,
-    spki_sha256: &'a str,
+#[derive(Clone)]
+struct EnrollmentPublicMaterial {
+    receiver_id: String,
+    receiver_incarnation: String,
+    enrollment_id: String,
+    key_id: String,
+    spki_sha256: String,
     spki_base64: String,
 }
 
@@ -25281,7 +25641,7 @@ fn verify_bootstrap_exactness(
 #[cfg(test)]
 mod tests {
     use std::fs::Permissions;
-    use std::io::Write as _;
+    use std::io::{Read as _, Write as _};
     use std::num::NonZeroU32;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
@@ -27101,6 +27461,7 @@ mod tests {
         volume_generation: u64,
         volume_enrollment_head_digest: String,
         current_volume_head_payload_bytes: Vec<u8>,
+        connection_attempt_id: String,
         connection_challenge: [u8; 32],
         trusted_keys: Vec<TrustedBootstrapKey>,
     }
@@ -27276,6 +27637,7 @@ mod tests {
             volume_generation,
             volume_enrollment_head_digest,
             current_volume_head_payload_bytes,
+            connection_attempt_id,
             connection_challenge,
             trusted_keys,
         } = sources;
@@ -27418,6 +27780,7 @@ mod tests {
         let accepted = AcceptedCarrierEpochProjectionV2 {
             carrier_bytes: Vec::new(),
             campaign_id,
+            connection_attempt_id,
             connection_challenge,
         };
         project_verified_bootstrap_epoch(
@@ -27457,6 +27820,7 @@ mod tests {
             volume_generation: 1,
             volume_enrollment_head_digest: "3".repeat(64),
             current_volume_head_payload_bytes: Vec::new(),
+            connection_attempt_id: "4".repeat(64),
             connection_challenge: [0_u8; 32],
             trusted_keys: keys,
         }
@@ -28669,6 +29033,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             volume_generation: 1,
             volume_enrollment_head_digest: initial_volume.clone(),
             current_volume_head_payload_bytes,
+            connection_attempt_id: "4".repeat(64),
             connection_challenge: [0_u8; 32],
             trusted_keys: vec![host.clone(), runner.clone()],
         });
@@ -28779,26 +29144,23 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             .unwrap()
     }
 
-    fn append_adapter_enrollment(
+    fn append_adapter_enrollment_with_material(
         fixture: &mut AdapterFixture,
         prior: &StoreAppendReceipt,
+        material: EnrollmentPublicMaterial,
     ) -> EnrollmentStep {
-        let material = fixture.adapter.begin_receiver_enrollment().unwrap();
-        let receiver_key_id = material.key_id.to_owned();
-        let receiver_spki_sha256 = material.spki_sha256.to_owned();
-        let receiver_spki_base64 = material.spki_base64.clone();
         let mut payload = sample_artifact(V3Schema::ReceiverEnrollment, "enrollment");
         patch_lifecycle_scope(&mut payload, &fixture.admission);
         patch_lifecycle_volume(&mut payload, &fixture.initial_volume);
         patch_lifecycle_validity(&mut payload);
         payload["activeMarkerDigest"] = Value::String(fixture.active_marker_digest.clone());
         payload["receiverRole"] = Value::String("authority-sidecar".to_owned());
-        payload["receiverId"] = Value::String("receiver".to_owned());
-        payload["receiverIncarnation"] = Value::String("2".repeat(64));
-        payload["enrollmentId"] = Value::String("3".repeat(64));
-        payload["receiverKeyId"] = Value::String(receiver_key_id);
-        payload["receiverSpkiSha256"] = Value::String(receiver_spki_sha256);
-        payload["receiverPublicKeySpkiBase64"] = Value::String(receiver_spki_base64);
+        payload["receiverId"] = Value::String(material.receiver_id);
+        payload["receiverIncarnation"] = Value::String(material.receiver_incarnation);
+        payload["enrollmentId"] = Value::String(material.enrollment_id);
+        payload["receiverKeyId"] = Value::String(material.key_id);
+        payload["receiverSpkiSha256"] = Value::String(material.spki_sha256);
+        payload["receiverPublicKeySpkiBase64"] = Value::String(material.spki_base64);
         payload["challengeBase64"] = Value::String(BASE64.encode([0_u8; 32]));
         payload["sidecarProcess"] = fixture.sidecar_process.clone();
         payload["priorAuthorityReceipt"] = prior.to_embedded_value();
@@ -28820,6 +29182,14 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             envelope,
             receipt,
         }
+    }
+
+    fn append_adapter_enrollment(
+        fixture: &mut AdapterFixture,
+        prior: &StoreAppendReceipt,
+    ) -> EnrollmentStep {
+        let material = fixture.adapter.begin_receiver_enrollment().unwrap();
+        append_adapter_enrollment_with_material(fixture, prior, material)
     }
 
     fn replay_payload(fixture: &AdapterFixture, enrollment: &EnrollmentStep) -> Value {
@@ -31353,7 +31723,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     }
 
     #[test]
-    fn runner_event_genesis_arrival_changes_empty_to_genesis_proof() {
+    fn runner_event_genesis_arrival_emits_schema_valid_receiver_key_publication_on_wire() {
         let mut fixture = lifecycle_adapter_fixture("runner-event-genesis-arrival");
         let envelope = dual_envelope(
             V3Schema::NoPriorEnrollment,
@@ -31371,13 +31741,17 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             1,
             &envelope,
         );
-        let (mut writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (mut peer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
         let mut channel = post_bootstrap_test_channel(reader);
-        let writer = std::thread::spawn(move || {
-            writer
-                .write_all(&(frame.len() as u64).to_be_bytes())
-                .and_then(|()| writer.write_all(&frame))
+        let peer = std::thread::spawn(move || {
+            peer.write_all(&(frame.len() as u64).to_be_bytes())
+                .and_then(|()| peer.write_all(&frame))
                 .unwrap();
+            let mut prefix = [0_u8; crate::aimock_v3_transport::FRAME_PREFIX_BYTES];
+            peer.read_exact(&mut prefix).unwrap();
+            let mut publication = vec![0_u8; u64::from_be_bytes(prefix) as usize];
+            peer.read_exact(&mut publication).unwrap();
+            publication
         });
         let mut expected_sequence = 1;
         admit_one_runner_lifecycle_event(
@@ -31385,12 +31759,33 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             &mut fixture.adapter,
             &mut expected_sequence,
         )
-        .expect("runner-delivered genesis is durably admitted");
-        writer.join().unwrap();
+        .expect("runner-delivered genesis is admitted and publishes its receiver key");
+        let publication_bytes = peer.join().unwrap();
+        let publication =
+            parse_v3_artifact_for_parity(&publication_bytes, V3Schema::ReceiverKeyPublication)
+                .expect("wire bytes validate against the receiver-key-publication schema");
+        verify_receiver_key_publication(
+            &publication_bytes,
+            fixture.adapter.roots.connection_attempt_id(),
+            &fixture.adapter.roots.connection_challenge(),
+        )
+        .expect("wire publication proves possession on the retained connection");
+        let secret = fixture.adapter.receiver_secret.as_ref().unwrap();
+        assert_eq!(publication["receiverId"], secret.receiver_id);
+        assert_eq!(
+            publication["receiverIncarnation"],
+            secret.receiver_incarnation
+        );
+        assert_eq!(publication["enrollmentId"], secret.enrollment_id);
+        assert_eq!(
+            publication["receiverPublicKeySpkiBase64"],
+            secret.spki_base64()
+        );
         assert_eq!(
             fixture.adapter.lifecycle.phase,
             LifecyclePhase::GenesisProof
         );
+        assert!(fixture.adapter.receiver_key_publication_emitted);
         assert_eq!(expected_sequence, 2);
         assert_eq!(
             fixture
@@ -31401,6 +31796,208 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
                 .frames
                 .len(),
             1
+        );
+    }
+
+    #[test]
+    fn receiver_key_publication_pop_rejects_rebinding_to_another_connection() {
+        let mut fixture = lifecycle_adapter_fixture("receiver-publication-connection-binding");
+        append_adapter_genesis(&mut fixture);
+        let (mut peer, stream) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut channel = post_bootstrap_test_channel(stream);
+        let reader = std::thread::spawn(move || {
+            let mut prefix = [0_u8; crate::aimock_v3_transport::FRAME_PREFIX_BYTES];
+            peer.read_exact(&mut prefix).unwrap();
+            let mut frame = vec![0_u8; u64::from_be_bytes(prefix) as usize];
+            peer.read_exact(&mut frame).unwrap();
+            frame
+        });
+        let emitted = fixture
+            .adapter
+            .emit_receiver_key_publication(&mut channel)
+            .unwrap();
+        assert_eq!(reader.join().unwrap(), emitted);
+
+        let other_connection_attempt_id = "5".repeat(64);
+        let rejection = verify_receiver_key_publication(
+            &emitted,
+            &other_connection_attempt_id,
+            &fixture.adapter.roots.connection_challenge(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            rejection.code,
+            ReceiverKeyPublicationRejectionCode::ConnectionBindingMismatch
+        );
+
+        let mut rebound: Value = serde_json::from_slice(&emitted).unwrap();
+        rebound["connectionAttemptId"] = Value::String(other_connection_attempt_id.clone());
+        let rejection = verify_receiver_key_publication(
+            &canonical(&rebound),
+            &other_connection_attempt_id,
+            &fixture.adapter.roots.connection_challenge(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            rejection.code,
+            ReceiverKeyPublicationRejectionCode::PossessionSignatureInvalid,
+            "changing the connection field while retaining the POP must fail cryptographically"
+        );
+    }
+
+    #[test]
+    fn receiver_key_publication_rejects_an_unpossessed_key_before_enrollment() {
+        let mut fixture = lifecycle_adapter_fixture("receiver-publication-unpossessed-key");
+        append_adapter_genesis(&mut fixture);
+        let (mut peer, stream) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut channel = post_bootstrap_test_channel(stream);
+        let reader = std::thread::spawn(move || {
+            let mut prefix = [0_u8; crate::aimock_v3_transport::FRAME_PREFIX_BYTES];
+            peer.read_exact(&mut prefix).unwrap();
+            let mut frame = vec![0_u8; u64::from_be_bytes(prefix) as usize];
+            peer.read_exact(&mut frame).unwrap();
+            frame
+        });
+        let emitted = fixture
+            .adapter
+            .emit_receiver_key_publication(&mut channel)
+            .unwrap();
+        reader.join().unwrap();
+
+        let rogue = test_signing_key(0xee);
+        let mut rogue_spki = SPKI_PREFIX.to_vec();
+        rogue_spki.extend_from_slice(rogue.verifying_key().as_bytes());
+        let rogue_digest = digest(&rogue_spki);
+        let mut unpossessed: Value = serde_json::from_slice(&emitted).unwrap();
+        unpossessed["receiverKeyId"] = Value::String(format!("receiver:{rogue_digest}"));
+        unpossessed["receiverSpkiSha256"] = Value::String(rogue_digest);
+        unpossessed["receiverPublicKeySpkiBase64"] = Value::String(BASE64.encode(rogue_spki));
+        let rejection = verify_receiver_key_publication(
+            &canonical(&unpossessed),
+            fixture.adapter.roots.connection_attempt_id(),
+            &fixture.adapter.roots.connection_challenge(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            rejection.code,
+            ReceiverKeyPublicationRejectionCode::PossessionSignatureInvalid
+        );
+    }
+
+    #[test]
+    fn receiver_key_publication_refuses_a_second_key_on_one_connection_before_store_effect() {
+        let mut fixture = lifecycle_adapter_fixture("receiver-publication-second-key");
+        append_adapter_genesis(&mut fixture);
+        let (mut peer, stream) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut channel = post_bootstrap_test_channel(stream);
+        let reader = std::thread::spawn(move || {
+            let mut prefix = [0_u8; crate::aimock_v3_transport::FRAME_PREFIX_BYTES];
+            peer.read_exact(&mut prefix).unwrap();
+            let mut frame = vec![0_u8; u64::from_be_bytes(prefix) as usize];
+            peer.read_exact(&mut frame).unwrap();
+            frame
+        });
+        fixture
+            .adapter
+            .emit_receiver_key_publication(&mut channel)
+            .unwrap();
+        reader.join().unwrap();
+        let receiver_key_id = fixture
+            .adapter
+            .receiver_secret
+            .as_ref()
+            .unwrap()
+            .key_id
+            .clone();
+        let store_frames = fixture
+            .adapter
+            .journals
+            .replay(AUTHORITY_JOURNAL_ID)
+            .unwrap()
+            .frames
+            .len();
+
+        let rejection = fixture
+            .adapter
+            .emit_receiver_key_publication(&mut channel)
+            .unwrap_err();
+        assert_eq!(
+            rejection.code,
+            ReceiverKeyPublicationRejectionCode::SecondPublication
+        );
+        assert_eq!(
+            fixture.adapter.receiver_secret.as_ref().unwrap().key_id,
+            receiver_key_id
+        );
+        assert_eq!(
+            fixture
+                .adapter
+                .journals
+                .replay(AUTHORITY_JOURNAL_ID)
+                .unwrap()
+                .frames
+                .len(),
+            store_frames,
+            "the second-publication rejection cannot append a lifecycle record"
+        );
+    }
+
+    #[test]
+    fn receiver_key_publication_refuses_byte_identical_publication_after_enrollment() {
+        let mut fixture = lifecycle_adapter_fixture("receiver-publication-after-enrollment");
+        let genesis_receipt = append_adapter_genesis(&mut fixture);
+        let (mut peer, stream) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut channel = post_bootstrap_test_channel(stream);
+        let reader = std::thread::spawn(move || {
+            let mut prefix = [0_u8; crate::aimock_v3_transport::FRAME_PREFIX_BYTES];
+            peer.read_exact(&mut prefix).unwrap();
+            let mut frame = vec![0_u8; u64::from_be_bytes(prefix) as usize];
+            peer.read_exact(&mut frame).unwrap();
+            frame
+        });
+        let publication = fixture
+            .adapter
+            .emit_receiver_key_publication(&mut channel)
+            .unwrap();
+        assert_eq!(reader.join().unwrap(), publication);
+        let material = fixture
+            .adapter
+            .receiver_secret
+            .as_ref()
+            .unwrap()
+            .public_material();
+        let enrollment =
+            append_adapter_enrollment_with_material(&mut fixture, &genesis_receipt, material);
+        assert_eq!(
+            parse_v3_artifact_for_parity(&publication, V3Schema::ReceiverKeyPublication).unwrap()["receiverPublicKeySpkiBase64"],
+            enrollment.payload["receiverPublicKeySpkiBase64"]
+        );
+        let store_frames = fixture
+            .adapter
+            .journals
+            .replay(AUTHORITY_JOURNAL_ID)
+            .unwrap()
+            .frames
+            .len();
+
+        let rejection = fixture
+            .adapter
+            .emit_receiver_key_publication(&mut channel)
+            .unwrap_err();
+        assert_eq!(
+            rejection.code,
+            ReceiverKeyPublicationRejectionCode::PublicationAfterEnrollment
+        );
+        assert_eq!(
+            fixture
+                .adapter
+                .journals
+                .replay(AUTHORITY_JOURNAL_ID)
+                .unwrap()
+                .frames
+                .len(),
+            store_frames,
+            "post-enrollment publication rejection must precede Store mutation"
         );
     }
 
@@ -31612,18 +32209,85 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     }
 
     #[test]
-    fn runner_event_unavailable_members_have_named_boundary_rejections() {
-        let mut fixture = lifecycle_adapter_fixture("runner-event-unavailable-members");
-        let enrollment_payload = sample_artifact(V3Schema::ReceiverEnrollment, "enrollment");
-        let enrollment_envelope = single_envelope(
+    fn receiver_key_publication_round_trip_admits_the_host_witness_enrollment() {
+        let mut fixture = lifecycle_adapter_fixture("receiver-publication-enrollment-round-trip");
+        let genesis_receipt = append_adapter_genesis(&mut fixture);
+        let (mut peer, stream) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut channel = post_bootstrap_test_channel(stream);
+        let publication = fixture
+            .adapter
+            .emit_receiver_key_publication(&mut channel)
+            .unwrap();
+        let mut prefix = [0_u8; crate::aimock_v3_transport::FRAME_PREFIX_BYTES];
+        peer.read_exact(&mut prefix).unwrap();
+        let mut wire_publication = vec![0_u8; u64::from_be_bytes(prefix) as usize];
+        peer.read_exact(&mut wire_publication).unwrap();
+        assert_eq!(wire_publication, publication);
+        let publication: Value = serde_json::from_slice(&publication).unwrap();
+
+        let mut enrollment = sample_artifact(V3Schema::ReceiverEnrollment, "wire-enrollment");
+        patch_lifecycle_scope(&mut enrollment, &fixture.admission);
+        patch_lifecycle_volume(&mut enrollment, &fixture.initial_volume);
+        patch_lifecycle_validity(&mut enrollment);
+        enrollment["activeMarkerDigest"] = Value::String(fixture.active_marker_digest.clone());
+        enrollment["receiverRole"] = Value::String("authority-sidecar".to_owned());
+        for field_name in [
+            "receiverId",
+            "receiverIncarnation",
+            "enrollmentId",
+            "receiverKeyId",
+            "receiverSpkiSha256",
+            "receiverPublicKeySpkiBase64",
+        ] {
+            enrollment[field_name] = publication[field_name].clone();
+        }
+        enrollment["challengeBase64"] = publication["challengeBase64"].clone();
+        enrollment["sidecarProcess"] = fixture.sidecar_process.clone();
+        enrollment["priorAuthorityReceipt"] = genesis_receipt.to_embedded_value();
+        let envelope = single_envelope(
             V3Schema::ReceiverEnrollment,
             "ReceiverEnrollment",
             "host-witness",
             "cortexkit-chaos-receiver-enrollment/v1",
-            &enrollment_payload,
+            &enrollment,
             &fixture.host,
             &fixture.host_signing,
         );
+        let frame = runner_event_frame(
+            "ReceiverEnrollment",
+            "SingleSignerEnvelope",
+            V3Schema::ReceiverEnrollment,
+            "ReceiverEnrollment",
+            2,
+            &envelope,
+        );
+        peer.write_all(&(frame.len() as u64).to_be_bytes())
+            .and_then(|()| peer.write_all(&frame))
+            .unwrap();
+        let mut expected_sequence = 2;
+        admit_one_runner_lifecycle_event(
+            &mut channel,
+            &mut fixture.adapter,
+            &mut expected_sequence,
+        )
+        .expect("host-witness enrollment binds the published receiver key");
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Enrolled);
+        assert_eq!(expected_sequence, 3);
+        assert_eq!(
+            fixture
+                .adapter
+                .journals
+                .replay(AUTHORITY_JOURNAL_ID)
+                .unwrap()
+                .frames
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn runner_event_unavailable_members_have_named_boundary_rejections() {
+        let mut fixture = lifecycle_adapter_fixture("runner-event-unavailable-members");
         let freshness_payload = sample_artifact(V3Schema::FreshnessHead, "freshness");
         let freshness_envelope = single_envelope(
             V3Schema::FreshnessHead,
@@ -31634,35 +32298,21 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             &fixture.host,
             &fixture.host_signing,
         );
-        for (name, frame, expected) in [
-            (
-                "receiver-enrollment-handoff",
-                runner_event_frame(
-                    "ReceiverEnrollment",
-                    "SingleSignerEnvelope",
-                    V3Schema::ReceiverEnrollment,
-                    "ReceiverEnrollment",
-                    1,
-                    &enrollment_envelope,
-                ),
-                RunnerLifecycleAdmissionRejectionCode::ReceiverEnrollmentHandoffUnavailable,
-            ),
-            (
-                "downstream-lifecycle-predecessor",
-                runner_event_frame(
-                    "FreshnessHead",
-                    "SingleSignerEnvelope",
-                    V3Schema::FreshnessHead,
-                    "FreshnessHead",
-                    1,
-                    &freshness_envelope,
-                ),
-                RunnerLifecycleAdmissionRejectionCode::DownstreamLifecycleUnavailable,
-            ),
-        ] {
-            let rejection = admit_test_runner_frame(&mut fixture.adapter, frame).unwrap_err();
-            assert_eq!(rejection.code, expected, "{name}: {}", rejection.detail);
-        }
+        let frame = runner_event_frame(
+            "FreshnessHead",
+            "SingleSignerEnvelope",
+            V3Schema::FreshnessHead,
+            "FreshnessHead",
+            1,
+            &freshness_envelope,
+        );
+        let rejection = admit_test_runner_frame(&mut fixture.adapter, frame).unwrap_err();
+        assert_eq!(
+            rejection.code,
+            RunnerLifecycleAdmissionRejectionCode::DownstreamLifecycleUnavailable,
+            "downstream-lifecycle-predecessor: {}",
+            rejection.detail
+        );
 
         let (writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
         let mut channel = post_bootstrap_test_channel(reader);
@@ -31694,11 +32344,34 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             RunnerLifecycleAdmissionRejectionCode::EmbeddedVolumeEnvelopeMalformed,
             RunnerLifecycleAdmissionRejectionCode::VolumePayloadAnchorMismatchQuarantined,
             RunnerLifecycleAdmissionRejectionCode::LifecycleRecordRejected,
-            RunnerLifecycleAdmissionRejectionCode::ReceiverEnrollmentHandoffUnavailable,
+            RunnerLifecycleAdmissionRejectionCode::ReceiverKeyPublicationRejected,
             RunnerLifecycleAdmissionRejectionCode::DownstreamLifecycleUnavailable,
             RunnerLifecycleAdmissionRejectionCode::OperationalEventUnavailable,
         ] {
             let needle = format!("RunnerLifecycleAdmissionRejectionCode::{code:?}");
+            assert!(
+                production.contains(&needle),
+                "missing production emitter for {code:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn receiver_key_publication_rejection_codes_have_production_emitters() {
+        let production = include_str!("aimock_v3_authority.rs")
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap();
+        for code in [
+            ReceiverKeyPublicationRejectionCode::SecondPublication,
+            ReceiverKeyPublicationRejectionCode::PublicationAfterEnrollment,
+            ReceiverKeyPublicationRejectionCode::IdentityUnavailable,
+            ReceiverKeyPublicationRejectionCode::ConnectionBindingMismatch,
+            ReceiverKeyPublicationRejectionCode::FrameInvalid,
+            ReceiverKeyPublicationRejectionCode::PossessionSignatureInvalid,
+            ReceiverKeyPublicationRejectionCode::TransportFailure,
+        ] {
+            let needle = format!("ReceiverKeyPublicationRejectionCode::{code:?}");
             assert!(
                 production.contains(&needle),
                 "missing production emitter for {code:?}"
@@ -31808,8 +32481,11 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         let mut fixture = lifecycle_adapter_fixture("bad-wrapper-prior");
         let genesis_receipt = append_adapter_genesis(&mut fixture);
         let material = fixture.adapter.begin_receiver_enrollment().unwrap();
-        let receiver_key_id = material.key_id.to_owned();
-        let receiver_spki_sha256 = material.spki_sha256.to_owned();
+        let receiver_id = material.receiver_id.clone();
+        let receiver_incarnation = material.receiver_incarnation.clone();
+        let enrollment_id = material.enrollment_id.clone();
+        let receiver_key_id = material.key_id.clone();
+        let receiver_spki_sha256 = material.spki_sha256.clone();
         let receiver_spki_base64 = material.spki_base64.clone();
         let mut enrollment = sample_artifact(V3Schema::ReceiverEnrollment, "bad-wrapper");
         patch_lifecycle_scope(&mut enrollment, &fixture.admission);
@@ -31817,6 +32493,9 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         patch_lifecycle_validity(&mut enrollment);
         enrollment["activeMarkerDigest"] = Value::String(fixture.active_marker_digest.clone());
         enrollment["receiverRole"] = Value::String("authority-sidecar".to_owned());
+        enrollment["receiverId"] = Value::String(receiver_id);
+        enrollment["receiverIncarnation"] = Value::String(receiver_incarnation);
+        enrollment["enrollmentId"] = Value::String(enrollment_id);
         enrollment["receiverKeyId"] = Value::String(receiver_key_id);
         enrollment["receiverSpkiSha256"] = Value::String(receiver_spki_sha256);
         enrollment["receiverPublicKeySpkiBase64"] = Value::String(receiver_spki_base64);
@@ -31852,8 +32531,11 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         let mut fixture = lifecycle_adapter_fixture("bad-inner-prior");
         let genesis_receipt = append_adapter_genesis(&mut fixture);
         let material = fixture.adapter.begin_receiver_enrollment().unwrap();
-        let receiver_key_id = material.key_id.to_owned();
-        let receiver_spki_sha256 = material.spki_sha256.to_owned();
+        let receiver_id = material.receiver_id.clone();
+        let receiver_incarnation = material.receiver_incarnation.clone();
+        let enrollment_id = material.enrollment_id.clone();
+        let receiver_key_id = material.key_id.clone();
+        let receiver_spki_sha256 = material.spki_sha256.clone();
         let receiver_spki_base64 = material.spki_base64.clone();
         let mut enrollment = sample_artifact(V3Schema::ReceiverEnrollment, "bad-inner");
         patch_lifecycle_scope(&mut enrollment, &fixture.admission);
@@ -31861,6 +32543,9 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         patch_lifecycle_validity(&mut enrollment);
         enrollment["activeMarkerDigest"] = Value::String(fixture.active_marker_digest.clone());
         enrollment["receiverRole"] = Value::String("authority-sidecar".to_owned());
+        enrollment["receiverId"] = Value::String(receiver_id);
+        enrollment["receiverIncarnation"] = Value::String(receiver_incarnation);
+        enrollment["enrollmentId"] = Value::String(enrollment_id);
         enrollment["receiverKeyId"] = Value::String(receiver_key_id);
         enrollment["receiverSpkiSha256"] = Value::String(receiver_spki_sha256);
         enrollment["receiverPublicKeySpkiBase64"] = Value::String(receiver_spki_base64);
@@ -33204,6 +33889,9 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         let spki_sha256 = digest(&spki);
         ReceiverSecret {
             seed,
+            receiver_id: "receiver".to_owned(),
+            receiver_incarnation: "2".repeat(64),
+            enrollment_id: "3".repeat(64),
             key_id: format!("receiver:{spki_sha256}"),
             spki_sha256,
         }
@@ -33499,7 +34187,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             &fixture.context.readiness_receipt
         );
 
-        let generated = ReceiverSecret::generate().unwrap();
+        let generated = ReceiverSecret::generate("receiver".to_owned(), "2".repeat(64)).unwrap();
         assert_eq!(
             digest(&BASE64.decode(generated.spki_base64()).unwrap()),
             generated.spki_sha256
@@ -44015,6 +44703,9 @@ mod authority {
         let trusted = trusted_key("authority-sidecar", "digest-split-proof", &signing_key);
         let secret = ReceiverSecret {
             seed: Zeroizing::new(signing_key.to_bytes()),
+            receiver_id: "receiver".to_owned(),
+            receiver_incarnation: "2".repeat(64),
+            enrollment_id: "3".repeat(64),
             key_id: trusted.key_id,
             spki_sha256: trusted.spki_sha256,
         };
