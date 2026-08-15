@@ -20093,6 +20093,16 @@ impl StoreJournals {
             .ok_or_else(|| failure("journal is outside the fixed Store roster"))
     }
 
+    fn journal(&self, journal_id: &str) -> Result<&NativeStoreJournal, WireError> {
+        match journal_id {
+            AUTHORITY_JOURNAL_ID => Ok(&self.authority),
+            EPISODE_JOURNAL_ID => Ok(&self.episodes),
+            COMMAND_JOURNAL_ID => Ok(&self.commands),
+            AUDIT_JOURNAL_ID => Ok(&self.audit),
+            _ => Err(failure("unknown Store journal id")),
+        }
+    }
+
     fn journal_mut(&mut self, journal_id: &str) -> Result<&mut NativeStoreJournal, WireError> {
         match journal_id {
             AUTHORITY_JOURNAL_ID => Ok(&mut self.authority),
@@ -20951,6 +20961,7 @@ struct ReplayedLifecycle {
     freshness: Option<(Vec<u8>, StoreAppendReceipt, ValidityWindow)>,
     recovery_seal: Option<StoreAppendReceipt>,
     readiness: Option<(Vec<u8>, StoreAppendReceipt, ValidityWindow)>,
+    revocation: Option<(Vec<u8>, StoreAppendReceipt, Value)>,
     revoked: bool,
 }
 
@@ -20968,6 +20979,7 @@ impl ReplayedLifecycle {
             freshness: None,
             recovery_seal: None,
             readiness: None,
+            revocation: None,
             revoked: false,
         }
     }
@@ -21049,6 +21061,7 @@ fn replay_authority_lifecycle(
                 lifecycle.freshness = None;
                 lifecycle.recovery_seal = None;
                 lifecycle.readiness = None;
+                lifecycle.revocation = None;
                 lifecycle.revoked = false;
             }
             AuthorityRecordKind::StoreReplayHeadReceipt => {
@@ -21088,6 +21101,8 @@ fn replay_authority_lifecycle(
             AuthorityRecordKind::Revocation => {
                 lifecycle.revoked = true;
                 lifecycle.readiness = None;
+                lifecycle.revocation =
+                    Some((parsed.encoded_payload, frame.receipt.clone(), parsed.inner));
             }
         }
         previous = Some(&frame.receipt);
@@ -23593,6 +23608,189 @@ impl AuthorityReady {
     }
 }
 
+const RUNNER_LIFECYCLE_EVENT_MAX_BYTES: usize = 1024 * 1024;
+const VOLUME_ENVELOPE_PAYLOAD_DIGEST_MISMATCH: &str =
+    "signed volume envelope payloadSha256 differs from its decoded payload";
+const VOLUME_PAYLOAD_ANCHOR_MISMATCH: &str =
+    "signed volume envelope payload digest differs from bootstrap volume payload digest";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RunnerLifecycleAdmissionRejectionCode {
+    TransportFailure,
+    EventEnvelopeInvalid,
+    SequenceMismatch,
+    PayloadEncodingInvalid,
+    PayloadLengthMismatch,
+    PayloadDigestMismatch,
+    PayloadLimitExceeded,
+    EmbeddedVolumeEnvelopeMalformed,
+    VolumePayloadAnchorMismatchQuarantined,
+    LifecycleRecordRejected,
+    ReceiverEnrollmentHandoffUnavailable,
+    DownstreamLifecycleUnavailable,
+    OperationalEventUnavailable,
+}
+
+#[derive(Debug)]
+struct RunnerLifecycleAdmissionRejection {
+    code: RunnerLifecycleAdmissionRejectionCode,
+    detail: String,
+}
+
+impl std::fmt::Display for RunnerLifecycleAdmissionRejection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "runner lifecycle admission {:?}: {}",
+            self.code, self.detail
+        )
+    }
+}
+
+impl std::error::Error for RunnerLifecycleAdmissionRejection {}
+
+fn runner_lifecycle_rejection(
+    code: RunnerLifecycleAdmissionRejectionCode,
+    detail: impl Into<String>,
+) -> RunnerLifecycleAdmissionRejection {
+    RunnerLifecycleAdmissionRejection {
+        code,
+        detail: detail.into(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RunnerLifecycleEventKind {
+    FreshnessHead,
+    Revocation,
+    VolumeEnrollmentHead,
+    ReceiverSupersession,
+    ClientDeathAttested,
+    ClientReplacementEligibility,
+    GenesisNoPriorEnrollment,
+    ReceiverEnrollment,
+    ProcessActivation,
+}
+
+impl RunnerLifecycleEventKind {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "FreshnessHead" => Some(Self::FreshnessHead),
+            "Revocation" => Some(Self::Revocation),
+            "VolumeEnrollmentHead" => Some(Self::VolumeEnrollmentHead),
+            "ReceiverSupersession" => Some(Self::ReceiverSupersession),
+            "ClientDeathAttested" => Some(Self::ClientDeathAttested),
+            "ClientReplacementEligibility" => Some(Self::ClientReplacementEligibility),
+            "GenesisNoPriorEnrollment" => Some(Self::GenesisNoPriorEnrollment),
+            "ReceiverEnrollment" => Some(Self::ReceiverEnrollment),
+            "ProcessActivation" => Some(Self::ProcessActivation),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct RunnerLifecycleEvent {
+    kind: RunnerLifecycleEventKind,
+    payload_bytes: Vec<u8>,
+}
+
+fn parse_runner_lifecycle_event(
+    frame_bytes: &[u8],
+    expected_sequence: u64,
+) -> Result<RunnerLifecycleEvent, RunnerLifecycleAdmissionRejection> {
+    let value: Value = serde_json::from_slice(frame_bytes).map_err(|error| {
+        runner_lifecycle_rejection(
+            RunnerLifecycleAdmissionRejectionCode::EventEnvelopeInvalid,
+            error.to_string(),
+        )
+    })?;
+    let event_kind = text(&value, "eventKind")
+        .ok()
+        .and_then(RunnerLifecycleEventKind::parse)
+        .ok_or_else(|| {
+            runner_lifecycle_rejection(
+                RunnerLifecycleAdmissionRejectionCode::EventEnvelopeInvalid,
+                "unknown runner event kind",
+            )
+        })?;
+    let sequence = text(&value, "sequence")
+        .ok()
+        .and_then(|sequence| sequence.parse::<u64>().ok())
+        .filter(|sequence| *sequence > 0)
+        .ok_or_else(|| {
+            runner_lifecycle_rejection(
+                RunnerLifecycleAdmissionRejectionCode::SequenceMismatch,
+                "runner event sequence is not a positive u64",
+            )
+        })?;
+    if sequence != expected_sequence {
+        return Err(runner_lifecycle_rejection(
+            RunnerLifecycleAdmissionRejectionCode::SequenceMismatch,
+            format!("expected sequence {expected_sequence}, received {sequence}"),
+        ));
+    }
+    let encoded = text(&value, "payloadBytesBase64").map_err(|error| {
+        runner_lifecycle_rejection(
+            RunnerLifecycleAdmissionRejectionCode::PayloadEncodingInvalid,
+            error.to_string(),
+        )
+    })?;
+    let payload_bytes = BASE64.decode(encoded).map_err(|_| {
+        runner_lifecycle_rejection(
+            RunnerLifecycleAdmissionRejectionCode::PayloadEncodingInvalid,
+            "payloadBytesBase64 is not base64",
+        )
+    })?;
+    if BASE64.encode(&payload_bytes) != encoded {
+        return Err(runner_lifecycle_rejection(
+            RunnerLifecycleAdmissionRejectionCode::PayloadEncodingInvalid,
+            "payloadBytesBase64 is not canonical base64",
+        ));
+    }
+    if payload_bytes.len() > RUNNER_LIFECYCLE_EVENT_MAX_BYTES {
+        return Err(runner_lifecycle_rejection(
+            RunnerLifecycleAdmissionRejectionCode::PayloadLimitExceeded,
+            "runner event payload exceeds 1 MiB",
+        ));
+    }
+    let declared_length = text(&value, "payloadByteLength")
+        .ok()
+        .and_then(|length| length.parse::<usize>().ok())
+        .ok_or_else(|| {
+            runner_lifecycle_rejection(
+                RunnerLifecycleAdmissionRejectionCode::PayloadLengthMismatch,
+                "payloadByteLength is not a canonical usize",
+            )
+        })?;
+    if declared_length != payload_bytes.len() {
+        return Err(runner_lifecycle_rejection(
+            RunnerLifecycleAdmissionRejectionCode::PayloadLengthMismatch,
+            "payloadByteLength differs from decoded bytes",
+        ));
+    }
+    let observed_digest = digest(&payload_bytes);
+    if text(&value, "payloadSha256").ok() != Some(observed_digest.as_str()) {
+        return Err(runner_lifecycle_rejection(
+            RunnerLifecycleAdmissionRejectionCode::PayloadDigestMismatch,
+            "payloadSha256 differs from decoded bytes",
+        ));
+    }
+    parse_v3_artifact_for_parity(frame_bytes, V3Schema::RunnerEvent).map_err(|error| {
+        let detail = error.to_string();
+        let code = if detail == VOLUME_ENVELOPE_PAYLOAD_DIGEST_MISMATCH {
+            RunnerLifecycleAdmissionRejectionCode::EmbeddedVolumeEnvelopeMalformed
+        } else {
+            RunnerLifecycleAdmissionRejectionCode::EventEnvelopeInvalid
+        };
+        runner_lifecycle_rejection(code, detail)
+    })?;
+    Ok(RunnerLifecycleEvent {
+        kind: event_kind,
+        payload_bytes,
+    })
+}
+
 struct AuthorityLifecycleAdapter {
     roots: VerifiedAuthorityAnchors,
     hardening: InheritedFdProcessHardeningProof,
@@ -23690,6 +23888,23 @@ impl AuthorityLifecycleAdapter {
     ) -> Result<StoreAppendReceipt, WireError> {
         let parsed = self.verify_lifecycle_envelope(kind, envelope_bytes)?;
         verify_lifecycle_join(&self.roots, &self.hardening, kind, &parsed)?;
+        match kind {
+            AuthorityRecordKind::NoPriorEnrollment => verify_no_prior_enrollment_durable_effect(
+                &parsed,
+                &self.roots,
+                &self.hardening,
+                &self.journals,
+                &self.directories,
+            )?,
+            AuthorityRecordKind::ReceiverSuperseded => verify_receiver_supersession_durable_effect(
+                &parsed,
+                &self.roots,
+                &self.hardening,
+                &self.lifecycle,
+                &self.journals,
+            )?,
+            _ => {}
+        }
         if kind == AuthorityRecordKind::ReceiverEnrollment {
             let expected = self
                 .receiver_secret
@@ -24236,6 +24451,84 @@ impl AuthorityLifecycleAdapter {
     }
 }
 
+fn admit_one_runner_lifecycle_event(
+    channel: &mut crate::aimock_v3_transport::PostBootstrapRunnerChannel,
+    adapter: &mut AuthorityLifecycleAdapter,
+    expected_sequence: &mut u64,
+) -> Result<(), RunnerLifecycleAdmissionRejection> {
+    let frame = channel.receive_frame().map_err(|error| {
+        runner_lifecycle_rejection(
+            RunnerLifecycleAdmissionRejectionCode::TransportFailure,
+            error.to_string(),
+        )
+    })?;
+    let event = parse_runner_lifecycle_event(&frame, *expected_sequence)?;
+    let result = match event.kind {
+        RunnerLifecycleEventKind::GenesisNoPriorEnrollment => adapter
+            .append_host_lifecycle_envelope(
+                AuthorityRecordKind::NoPriorEnrollment,
+                &event.payload_bytes,
+            )
+            .map(|_| ()),
+        RunnerLifecycleEventKind::ReceiverSupersession => adapter
+            .append_host_lifecycle_envelope(
+                AuthorityRecordKind::ReceiverSuperseded,
+                &event.payload_bytes,
+            )
+            .map(|_| ()),
+        RunnerLifecycleEventKind::ReceiverEnrollment => {
+            return Err(runner_lifecycle_rejection(
+                RunnerLifecycleAdmissionRejectionCode::ReceiverEnrollmentHandoffUnavailable,
+                "receiver enrollment requires an unspecified sidecar-to-runner public-key handoff",
+            ));
+        }
+        RunnerLifecycleEventKind::FreshnessHead
+        | RunnerLifecycleEventKind::Revocation
+        | RunnerLifecycleEventKind::VolumeEnrollmentHead
+        | RunnerLifecycleEventKind::ProcessActivation => {
+            return Err(runner_lifecycle_rejection(
+                RunnerLifecycleAdmissionRejectionCode::DownstreamLifecycleUnavailable,
+                "runner event requires the unavailable ReceiverEnrollment predecessor",
+            ));
+        }
+        RunnerLifecycleEventKind::ClientDeathAttested
+        | RunnerLifecycleEventKind::ClientReplacementEligibility => {
+            return Err(runner_lifecycle_rejection(
+                RunnerLifecycleAdmissionRejectionCode::OperationalEventUnavailable,
+                "runner operation event requires an activated authority",
+            ));
+        }
+    };
+    result.map_err(|error| {
+        let detail = error.to_string();
+        let code = if detail == VOLUME_ENVELOPE_PAYLOAD_DIGEST_MISMATCH {
+            RunnerLifecycleAdmissionRejectionCode::EmbeddedVolumeEnvelopeMalformed
+        } else if detail == VOLUME_PAYLOAD_ANCHOR_MISMATCH {
+            RunnerLifecycleAdmissionRejectionCode::VolumePayloadAnchorMismatchQuarantined
+        } else {
+            RunnerLifecycleAdmissionRejectionCode::LifecycleRecordRejected
+        };
+        runner_lifecycle_rejection(code, detail)
+    })?;
+    *expected_sequence = expected_sequence.checked_add(1).ok_or_else(|| {
+        runner_lifecycle_rejection(
+            RunnerLifecycleAdmissionRejectionCode::SequenceMismatch,
+            "runner event sequence overflowed u64",
+        )
+    })?;
+    Ok(())
+}
+
+fn drive_runner_lifecycle_events(
+    mut channel: crate::aimock_v3_transport::PostBootstrapRunnerChannel,
+    mut adapter: AuthorityLifecycleAdapter,
+) -> Result<(), RunnerLifecycleAdmissionRejection> {
+    let mut expected_sequence = 1_u64;
+    loop {
+        admit_one_runner_lifecycle_event(&mut channel, &mut adapter, &mut expected_sequence)?;
+    }
+}
+
 fn verify_lifecycle_head_vector(
     payload: &Value,
     journals: &StoreJournals,
@@ -24253,7 +24546,22 @@ fn verify_lifecycle_head_vector(
             None if supplied_receipt.is_null() => {}
             _ => return Err(failure("lifecycle head vector receipt drift")),
         }
-        verify_journal_head_binding(field(payload, &format!("{axis}Head"))?, journal_id, receipt)?;
+        let supplied_head = field(payload, &format!("{axis}Head"))?;
+        verify_journal_head_binding(supplied_head, journal_id, receipt)?;
+        let (device, inode) = journals.journal(journal_id)?.descriptor_identity();
+        if supplied_head
+            .pointer("/fileIdentity/device")
+            .and_then(Value::as_str)
+            != Some(device)
+            || supplied_head
+                .pointer("/fileIdentity/inode")
+                .and_then(Value::as_str)
+                != Some(inode)
+        {
+            return Err(failure(
+                "lifecycle head vector file identity differs from the open journal descriptor",
+            ));
+        }
     }
     Ok(())
 }
@@ -24652,6 +24960,216 @@ struct EnrollmentPublicMaterial<'a> {
     spki_base64: String,
 }
 
+fn verify_no_prior_enrollment_durable_effect(
+    payload: &Value,
+    roots: &VerifiedAuthorityAnchors,
+    hardening: &InheritedFdProcessHardeningProof,
+    journals: &StoreJournals,
+    directories: &FixedDirectoryCapabilities,
+) -> Result<(), WireError> {
+    let current_volume = parse_v3_artifact_for_parity(
+        roots.current_volume_head_payload_bytes(),
+        V3Schema::VolumeEnrollmentHead,
+    )?;
+    if field(&current_volume, "everEnrolled")? != &Value::Bool(false)
+        || text(&current_volume, "pvcUid")? != roots.pvc_uid()
+        || text(&current_volume, "volumeHandle")? != roots.volume_handle()
+        || canonical_decimal(
+            text(&current_volume, "volumeGeneration")?,
+            "volumeGeneration",
+        )? != roots.volume_generation()
+        || text(&current_volume, "activeMarkerDigest")? != roots.active_marker_digest()
+        || text(&current_volume, "admissionHeadDigest")? != roots.admission_head_digest()
+        || text(payload, "volumeEnrollmentHeadSequence")? != text(&current_volume, "sequence")?
+        || text(payload, "provisioningRecordDigest")?
+            != text(&current_volume, "provisioningRecordDigest")?
+    {
+        return Err(failure(
+            "genesis does not join the exact current false volume head",
+        ));
+    }
+
+    let signed_volume_envelope = canonical_bytes(field(payload, "signedVolumeHeadEnvelopeBytes")?)?;
+    let untrusted_volume_outer: Value = serde_json::from_slice(&signed_volume_envelope)
+        .map_err(|source| failure(format!("signed volume envelope JSON rejected: {source}")))?;
+    let untrusted_volume_payload = BASE64
+        .decode(text(&untrusted_volume_outer, "payloadBase64")?)
+        .map_err(|_| failure("signed volume envelope payloadBase64 is invalid"))?;
+    if digest(&untrusted_volume_payload) != text(&untrusted_volume_outer, "payloadSha256")? {
+        return Err(failure(VOLUME_ENVELOPE_PAYLOAD_DIGEST_MISMATCH));
+    }
+    verify_single_signer_envelope_against_trusted_keys(
+        &signed_volume_envelope,
+        V3Schema::VolumeEnrollmentHead,
+        "VolumeEnrollmentHead",
+        "runner",
+        "cortexkit-chaos-volume-enrollment-head/v1",
+        roots.trusted_keys(),
+    )?;
+    let signed_volume_outer =
+        parse_v3_artifact_for_parity(&signed_volume_envelope, V3Schema::SingleSignerEnvelope)?;
+    if text(&signed_volume_outer, "payloadSha256")? != roots.volume_enrollment_head_digest() {
+        return Err(failure(VOLUME_PAYLOAD_ANCHOR_MISMATCH));
+    }
+    let signed_volume_inner = parse_v3_artifact_for_parity(
+        &decode(&signed_volume_outer, "payloadBase64", MAX_LIFECYCLE_BYTES)?,
+        V3Schema::VolumeEnrollmentHead,
+    )?;
+    if canonical(&signed_volume_inner) != roots.current_volume_head_payload_bytes() {
+        return Err(failure(
+            "genesis signed volume envelope differs from bootstrap volume bytes",
+        ));
+    }
+
+    let ead = field(payload, "eadAdmission")?;
+    if text(ead, "campaignId")? != roots.campaign_id()
+        || text(ead, "admissionHeadSha256")? != roots.admission_head_digest()
+    {
+        return Err(failure(
+            "genesis EAD binding differs from bootstrap authority",
+        ));
+    }
+    let empty = field(payload, "emptyStoreInventory")?;
+    if field(empty, "storeMountIdentity")? != field(payload, "storeMountIdentity")?
+        || field(empty, "storeMountIdentity")? != &hardening.store_mount_identity
+    {
+        return Err(failure("empty inventory mount identity drift"));
+    }
+    let empty_vector = json!([]);
+    if text(empty, "sortedEntryVectorDigest")?
+        != domain_digest(
+            "cortexkit-chaos-aimock-empty-store-entries/v1",
+            &empty_vector,
+        )?
+        || text(empty, "emptyDirectoryDigest")?
+            != domain_digest(
+                "cortexkit-chaos-aimock-empty-store-directory/v1",
+                &empty_vector,
+            )?
+    {
+        return Err(failure("empty Store inventory digest is not canonical"));
+    }
+    for directory in [
+        &directories.command_bundles,
+        &directories.ingress_bodies,
+        &directories.quarantine,
+    ] {
+        if !observe_directory_snapshot(directory)?.entries.is_empty() {
+            return Err(failure("genesis Store content directory is not empty"));
+        }
+    }
+    let empty_heads = field(empty, "emptyJournalHeads")?;
+    verify_lifecycle_head_vector(empty_heads, journals)?;
+    for (field_name, domain) in [
+        (
+            "immutableBundleRoot",
+            "cortexkit-chaos-aimock-empty-root/immutable-bundle/v1",
+        ),
+        (
+            "ingressBodyRoot",
+            "cortexkit-chaos-aimock-empty-root/ingress-body/v1",
+        ),
+        (
+            "handlerClosureRoot",
+            "cortexkit-chaos-aimock-empty-root/handler-closure/v1",
+        ),
+        (
+            "episodeBoundaryRoot",
+            "cortexkit-chaos-aimock-empty-root/episode-boundary/v1",
+        ),
+    ] {
+        let expected = domain_digest(domain, &empty_vector)?;
+        if text(empty_heads, field_name)? != expected
+            || text(&current_volume, field_name)? != expected
+        {
+            return Err(failure("genesis empty content root drift"));
+        }
+    }
+    Ok(())
+}
+
+fn verify_receiver_supersession_durable_effect(
+    payload: &Value,
+    roots: &VerifiedAuthorityAnchors,
+    hardening: &InheritedFdProcessHardeningProof,
+    lifecycle: &ReplayedLifecycle,
+    journals: &StoreJournals,
+) -> Result<(), WireError> {
+    if lifecycle.phase != LifecyclePhase::Revoked {
+        return Err(failure(
+            "receiver supersession requires a completely replayed revoked authority",
+        ));
+    }
+    let (enrollment_bytes, enrollment_receipt) = lifecycle
+        .enrollment
+        .as_ref()
+        .ok_or_else(|| failure("supersession replay lacks receiver enrollment"))?;
+    let (activation_bytes, activation_receipt) = lifecycle
+        .activation
+        .as_ref()
+        .ok_or_else(|| failure("supersession replay lacks process activation"))?;
+    let (revocation_bytes, revocation_receipt, revocation) = lifecycle
+        .revocation
+        .as_ref()
+        .ok_or_else(|| failure("supersession replay lacks revocation"))?;
+    let supplied_revocation = canonical_bytes(field(payload, "oldRevocationEnvelopeBytes")?)?;
+    if text(payload, "oldReceiverEnrollmentDigest")? != digest(enrollment_bytes)
+        || field(payload, "oldReceiverEnrollmentReceipt")?
+            != &enrollment_receipt.to_embedded_value()
+        || text(payload, "oldProcessActivationDigest")? != digest(activation_bytes)
+        || field(payload, "oldProcessActivationReceipt")? != &activation_receipt.to_embedded_value()
+        || supplied_revocation != *revocation_bytes
+        || text(payload, "oldRevocationDigest")? != digest(revocation_bytes)
+        || field(payload, "oldRevocationReceipt")? != &revocation_receipt.to_embedded_value()
+        || field(payload, "finalOldAuthorityHead")? != &revocation_receipt.to_embedded_value()
+        || field(payload, "priorAuthorityReceipt")? != &revocation_receipt.to_embedded_value()
+        || text(payload, "finalOldAdmissionHeadDigest")?
+            != text(revocation, "finalAdmissionHeadDigest")?
+        || text(payload, "finalOldAdmissionHeadDigest")? != roots.admission_head_digest()
+    {
+        return Err(failure(
+            "receiver supersession differs from exact revoked replay",
+        ));
+    }
+    verify_single_signer_envelope_against_trusted_keys(
+        activation_bytes,
+        V3Schema::ProcessActivation,
+        "ProcessActivation",
+        "host-witness",
+        "cortexkit-chaos-process-activation/v1",
+        roots.trusted_keys(),
+    )?;
+    let activation_outer =
+        parse_v3_artifact_for_parity(activation_bytes, V3Schema::SingleSignerEnvelope)?;
+    let activation = parse_v3_artifact_for_parity(
+        &decode(&activation_outer, "payloadBase64", MAX_LIFECYCLE_BYTES)?,
+        V3Schema::ProcessActivation,
+    )?;
+    if field(payload, "oldBunProcess")? != field(&activation, "bunProcess")?
+        || field(payload, "oldSidecarProcess")? != field(&activation, "sidecarProcess")?
+        || field(field(payload, "oldBunDeath")?, "process")? != field(payload, "oldBunProcess")?
+        || field(field(payload, "oldSidecarDeath")?, "process")?
+            != field(payload, "oldSidecarProcess")?
+        || field(field(payload, "receiverLockRelease")?, "oldOwnerProcess")?
+            != field(payload, "oldSidecarProcess")?
+        || text(field(payload, "receiverLockRelease")?, "lockDevice")?
+            != text(&hardening.held_receiver_lock_evidence, "lockDevice")?
+        || text(field(payload, "receiverLockRelease")?, "lockInode")?
+            != text(&hardening.held_receiver_lock_evidence, "lockInode")?
+    {
+        return Err(failure(
+            "receiver supersession process or lock-release join drift",
+        ));
+    }
+    let current = journals.replay(AUTHORITY_JOURNAL_ID)?.latest_receipt();
+    if current != Some(revocation_receipt) {
+        return Err(failure(
+            "receiver supersession does not name the current authority head",
+        ));
+    }
+    Ok(())
+}
+
 fn verify_lifecycle_join(
     roots: &VerifiedAuthorityAnchors,
     hardening: &InheritedFdProcessHardeningProof,
@@ -24763,6 +25281,7 @@ fn verify_bootstrap_exactness(
 #[cfg(test)]
 mod tests {
     use std::fs::Permissions;
+    use std::io::Write as _;
     use std::num::NonZeroU32;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
@@ -28035,16 +28554,70 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         let runner = trusted_key("runner", "runner-key", &runner_signing);
         let host = trusted_key("host-witness", "host-key", &host_signing);
         let admission = "a".repeat(64);
-        let initial_volume = "b".repeat(64);
         let active_campaign_bytes = active_campaign_marker_test_bytes("adapter-campaign");
         let active_marker_digest = digest(&active_campaign_bytes);
         let host_enrollment_bytes = b"exact host enrollment bytes".to_vec();
+        let empty = json!([]);
+        let empty_roots = [
+            (
+                "immutableBundleRoot",
+                "cortexkit-chaos-aimock-empty-root/immutable-bundle/v1",
+            ),
+            (
+                "ingressBodyRoot",
+                "cortexkit-chaos-aimock-empty-root/ingress-body/v1",
+            ),
+            (
+                "handlerClosureRoot",
+                "cortexkit-chaos-aimock-empty-root/handler-closure/v1",
+            ),
+            (
+                "episodeBoundaryRoot",
+                "cortexkit-chaos-aimock-empty-root/episode-boundary/v1",
+            ),
+        ]
+        .map(|(field, domain)| (field, domain_digest(domain, &empty).unwrap()));
+        let journal_handles = StoreJournals::open(&pre_bootstrap.store_root).unwrap();
+        let mut volume_head = sample_artifact(V3Schema::VolumeEnrollmentHead, "volume-head");
+        patch_lifecycle_scope(&mut volume_head, &admission);
+        patch_lifecycle_volume(&mut volume_head, ZERO_SHA256);
+        volume_head["activeMarkerDigest"] = Value::String(active_marker_digest.clone());
+        volume_head["everEnrolled"] = Value::Bool(false);
+        volume_head["sequence"] = Value::String("1".to_owned());
+        volume_head["priorDigest"] = Value::String(ZERO_SHA256.to_owned());
+        set_lifecycle_head_vector(&mut volume_head, &journal_handles);
+        for (field, root) in &empty_roots {
+            volume_head[*field] = Value::String(root.clone());
+        }
+        let current_volume_head_payload_bytes = canonical(&volume_head);
+        let initial_volume = digest(&current_volume_head_payload_bytes);
+        let signed_volume_head = single_envelope(
+            V3Schema::VolumeEnrollmentHead,
+            "VolumeEnrollmentHead",
+            "runner",
+            "cortexkit-chaos-volume-enrollment-head/v1",
+            &volume_head,
+            &runner,
+            &runner_signing,
+        );
+
+        let mut ead_admission =
+            sample_artifact(V3Schema::ProcessActivation, "ead-admission")["eadAdmission"].clone();
+        ead_admission["campaignId"] = Value::String("campaign".to_owned());
+        ead_admission["admissionHeadSha256"] = Value::String(admission.clone());
 
         let mut no_prior = sample_artifact(V3Schema::NoPriorEnrollment, "no-prior");
         patch_lifecycle_scope(&mut no_prior, &admission);
         patch_lifecycle_volume(&mut no_prior, &initial_volume);
         patch_lifecycle_validity(&mut no_prior);
         no_prior["activeMarkerDigest"] = Value::String(active_marker_digest.clone());
+        no_prior["volumeEnrollmentHeadSequence"] = volume_head["sequence"].clone();
+        no_prior["provisioningRecordDigest"] = volume_head["provisioningRecordDigest"].clone();
+        set_canonical_test_bytes(
+            &mut no_prior["signedVolumeHeadEnvelopeBytes"],
+            &signed_volume_head,
+        );
+        no_prior["eadAdmission"] = ead_admission.clone();
         let sidecar_process = no_prior["newSidecarProcess"].clone();
         no_prior["heldLockProof"]["lockDevice"] = Value::String(lock_metadata.dev().to_string());
         no_prior["heldLockProof"]["lockInode"] = Value::String(lock_metadata.ino().to_string());
@@ -28057,11 +28630,23 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             Value::String(root_metadata.dev().to_string());
         no_prior["storeMountIdentity"]["rootDirectoryIdentity"]["inode"] =
             Value::String(root_metadata.ino().to_string());
-
-        let mut ead_admission =
-            sample_artifact(V3Schema::ProcessActivation, "ead-admission")["eadAdmission"].clone();
-        ead_admission["campaignId"] = Value::String("campaign".to_owned());
-        ead_admission["admissionHeadSha256"] = Value::String(admission.clone());
+        no_prior["emptyStoreInventory"]["storeMountIdentity"] =
+            no_prior["storeMountIdentity"].clone();
+        no_prior["emptyStoreInventory"]["sortedEntryVectorDigest"] = Value::String(
+            domain_digest("cortexkit-chaos-aimock-empty-store-entries/v1", &empty).unwrap(),
+        );
+        no_prior["emptyStoreInventory"]["emptyDirectoryDigest"] = Value::String(
+            domain_digest("cortexkit-chaos-aimock-empty-store-directory/v1", &empty).unwrap(),
+        );
+        set_lifecycle_head_vector(
+            &mut no_prior["emptyStoreInventory"]["emptyJournalHeads"],
+            &journal_handles,
+        );
+        for (field, root) in &empty_roots {
+            no_prior["emptyStoreInventory"]["emptyJournalHeads"][*field] =
+                Value::String(root.clone());
+        }
+        drop(journal_handles);
 
         let mut hello = sample_artifact(V3Schema::PreLockSessionHello, "hello");
         patch_lifecycle_scope(&mut hello, &admission);
@@ -28083,7 +28668,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             volume_handle: "volume".to_owned(),
             volume_generation: 1,
             volume_enrollment_head_digest: initial_volume.clone(),
-            current_volume_head_payload_bytes: Vec::new(),
+            current_volume_head_payload_bytes,
             connection_challenge: [0_u8; 32],
             trusted_keys: vec![host.clone(), runner.clone()],
         });
@@ -29164,6 +29749,60 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             "hostWitnessSpkiSha256": host.0.spki_sha256,
             "hostWitnessSignatureBase64": BASE64.encode(host.1.sign(&preimage).to_bytes()),
         }))
+    }
+
+    fn runner_event_frame(
+        event_kind: &str,
+        encoding: &str,
+        schema: V3Schema,
+        tag: &str,
+        sequence: u64,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        canonical(&json!({
+            "schemaVersion": "chaos.aimock-runner-event/v1",
+            "eventKind": event_kind,
+            "sequence": sequence.to_string(),
+            "payloadEncoding": encoding,
+            "payloadSchemaVersion": schema.version(),
+            "payloadTag": tag,
+            "payloadBytesBase64": BASE64.encode(payload),
+            "payloadByteLength": payload.len().to_string(),
+            "payloadSha256": digest(payload),
+        }))
+    }
+
+    fn post_bootstrap_test_channel(
+        stream: std::os::unix::net::UnixStream,
+    ) -> crate::aimock_v3_transport::PostBootstrapRunnerChannel {
+        #[cfg(target_os = "linux")]
+        {
+            crate::aimock_v3_transport::PostBootstrapRunnerChannel::from_test_stream(stream)
+                .expect("Linux test recvmsg transport")
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            crate::aimock_v3_transport::PostBootstrapRunnerChannel::from_test_stream(stream)
+        }
+    }
+
+    fn admit_test_runner_frame(
+        adapter: &mut AuthorityLifecycleAdapter,
+        frame: Vec<u8>,
+    ) -> Result<(), RunnerLifecycleAdmissionRejection> {
+        let (mut writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut channel = post_bootstrap_test_channel(reader);
+        let writer = std::thread::spawn(move || {
+            writer
+                .write_all(&(frame.len() as u64).to_be_bytes())
+                .and_then(|()| writer.write_all(&frame))
+                .unwrap();
+        });
+        let mut expected_sequence = 1;
+        let result =
+            admit_one_runner_lifecycle_event(&mut channel, adapter, &mut expected_sequence);
+        writer.join().unwrap();
+        result
     }
 
     fn authority_record(
@@ -30711,6 +31350,360 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             Some(inventory_item),
         );
         assert!(execution.is_complete());
+    }
+
+    #[test]
+    fn runner_event_genesis_arrival_changes_empty_to_genesis_proof() {
+        let mut fixture = lifecycle_adapter_fixture("runner-event-genesis-arrival");
+        let envelope = dual_envelope(
+            V3Schema::NoPriorEnrollment,
+            "NoPriorEnrollment",
+            "cortexkit-chaos-no-prior-enrollment/v1",
+            &fixture.no_prior,
+            (&fixture.runner, &fixture.runner_signing),
+            (&fixture.host, &fixture.host_signing),
+        );
+        let frame = runner_event_frame(
+            "GenesisNoPriorEnrollment",
+            "DualSignerEnvelope",
+            V3Schema::NoPriorEnrollment,
+            "NoPriorEnrollment",
+            1,
+            &envelope,
+        );
+        let (mut writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut channel = post_bootstrap_test_channel(reader);
+        let writer = std::thread::spawn(move || {
+            writer
+                .write_all(&(frame.len() as u64).to_be_bytes())
+                .and_then(|()| writer.write_all(&frame))
+                .unwrap();
+        });
+        let mut expected_sequence = 1;
+        admit_one_runner_lifecycle_event(
+            &mut channel,
+            &mut fixture.adapter,
+            &mut expected_sequence,
+        )
+        .expect("runner-delivered genesis is durably admitted");
+        writer.join().unwrap();
+        assert_eq!(
+            fixture.adapter.lifecycle.phase,
+            LifecyclePhase::GenesisProof
+        );
+        assert_eq!(expected_sequence, 2);
+        assert_eq!(
+            fixture
+                .adapter
+                .journals
+                .replay(AUTHORITY_JOURNAL_ID)
+                .unwrap()
+                .frames
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn runner_event_distinguishes_dishonest_volume_envelope_from_wrong_anchor() {
+        let mut dishonest = lifecycle_adapter_fixture("runner-event-dishonest-volume-envelope");
+        let mut no_prior = dishonest.no_prior.clone();
+        let nested_bytes = canonical_bytes(&no_prior["signedVolumeHeadEnvelopeBytes"]).unwrap();
+        let mut nested: Value = serde_json::from_slice(&nested_bytes).unwrap();
+        nested["payloadSha256"] = Value::String("0".repeat(64));
+        set_canonical_test_bytes(
+            &mut no_prior["signedVolumeHeadEnvelopeBytes"],
+            &canonical(&nested),
+        );
+        let dishonest_envelope = dual_envelope(
+            V3Schema::NoPriorEnrollment,
+            "NoPriorEnrollment",
+            "cortexkit-chaos-no-prior-enrollment/v1",
+            &no_prior,
+            (&dishonest.runner, &dishonest.runner_signing),
+            (&dishonest.host, &dishonest.host_signing),
+        );
+        let dishonest_frame = runner_event_frame(
+            "GenesisNoPriorEnrollment",
+            "DualSignerEnvelope",
+            V3Schema::NoPriorEnrollment,
+            "NoPriorEnrollment",
+            1,
+            &dishonest_envelope,
+        );
+        let rejection =
+            admit_test_runner_frame(&mut dishonest.adapter, dishonest_frame).unwrap_err();
+        assert_eq!(
+            rejection.code,
+            RunnerLifecycleAdmissionRejectionCode::EmbeddedVolumeEnvelopeMalformed
+        );
+        assert_eq!(rejection.detail, VOLUME_ENVELOPE_PAYLOAD_DIGEST_MISMATCH);
+
+        let mut wrong_anchor = lifecycle_adapter_fixture("runner-event-wrong-volume-anchor");
+        let mut no_prior = wrong_anchor.no_prior.clone();
+        let nested_bytes = canonical_bytes(&no_prior["signedVolumeHeadEnvelopeBytes"]).unwrap();
+        let nested: Value = serde_json::from_slice(&nested_bytes).unwrap();
+        let payload_bytes = decode(&nested, "payloadBase64", MAX_LIFECYCLE_BYTES).unwrap();
+        let mut payload: Value = serde_json::from_slice(&payload_bytes).unwrap();
+        payload["immutableBundleRoot"] = Value::String("f".repeat(64));
+        let honest_wrong_envelope = single_envelope(
+            V3Schema::VolumeEnrollmentHead,
+            "VolumeEnrollmentHead",
+            "runner",
+            "cortexkit-chaos-volume-enrollment-head/v1",
+            &payload,
+            &wrong_anchor.runner,
+            &wrong_anchor.runner_signing,
+        );
+        set_canonical_test_bytes(
+            &mut no_prior["signedVolumeHeadEnvelopeBytes"],
+            &honest_wrong_envelope,
+        );
+        let no_prior_envelope = dual_envelope(
+            V3Schema::NoPriorEnrollment,
+            "NoPriorEnrollment",
+            "cortexkit-chaos-no-prior-enrollment/v1",
+            &no_prior,
+            (&wrong_anchor.runner, &wrong_anchor.runner_signing),
+            (&wrong_anchor.host, &wrong_anchor.host_signing),
+        );
+        let frame = runner_event_frame(
+            "GenesisNoPriorEnrollment",
+            "DualSignerEnvelope",
+            V3Schema::NoPriorEnrollment,
+            "NoPriorEnrollment",
+            1,
+            &no_prior_envelope,
+        );
+        let rejection = admit_test_runner_frame(&mut wrong_anchor.adapter, frame).unwrap_err();
+        assert_eq!(
+            rejection.code,
+            RunnerLifecycleAdmissionRejectionCode::VolumePayloadAnchorMismatchQuarantined
+        );
+        assert_eq!(rejection.detail, VOLUME_PAYLOAD_ANCHOR_MISMATCH);
+        assert_eq!(wrong_anchor.adapter.lifecycle.phase, LifecyclePhase::Empty);
+        assert!(
+            wrong_anchor
+                .adapter
+                .journals
+                .replay(AUTHORITY_JOURNAL_ID)
+                .unwrap()
+                .frames
+                .is_empty(),
+            "quarantined join failure must have no Store authority effect"
+        );
+    }
+
+    #[test]
+    fn runner_event_supersession_is_wired_but_empty_route_is_rejected() {
+        let mut fixture = lifecycle_adapter_fixture("runner-event-supersession-wired");
+        let mut supersession = sample_artifact(V3Schema::ReceiverSupersession, "supersession");
+        patch_lifecycle_scope(&mut supersession, &fixture.admission);
+        patch_lifecycle_volume(&mut supersession, &fixture.initial_volume);
+        patch_lifecycle_validity(&mut supersession);
+        supersession["activeMarkerDigest"] = Value::String(fixture.active_marker_digest.clone());
+        supersession["newSidecarProcess"] = fixture.sidecar_process.clone();
+        supersession["newConnectionChallengeBase64"] = Value::String(BASE64.encode([0_u8; 32]));
+        let envelope = dual_envelope(
+            V3Schema::ReceiverSupersession,
+            "ReceiverSupersession",
+            "cortexkit-chaos-aimock-receiver-supersession/v1",
+            &supersession,
+            (&fixture.runner, &fixture.runner_signing),
+            (&fixture.host, &fixture.host_signing),
+        );
+        let frame = runner_event_frame(
+            "ReceiverSupersession",
+            "DualSignerEnvelope",
+            V3Schema::ReceiverSupersession,
+            "ReceiverSupersession",
+            1,
+            &envelope,
+        );
+        let rejection = admit_test_runner_frame(&mut fixture.adapter, frame).unwrap_err();
+        assert_eq!(
+            rejection.code,
+            RunnerLifecycleAdmissionRejectionCode::LifecycleRecordRejected
+        );
+        assert!(
+            rejection
+                .detail
+                .contains("completely replayed revoked authority")
+        );
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Empty);
+    }
+
+    #[test]
+    fn runner_event_parser_has_named_vectors_for_each_framing_failure() {
+        let payload = b"{}";
+        let base = runner_event_frame(
+            "GenesisNoPriorEnrollment",
+            "DualSignerEnvelope",
+            V3Schema::NoPriorEnrollment,
+            "NoPriorEnrollment",
+            1,
+            payload,
+        );
+        let mut vectors = Vec::new();
+        vectors.push((
+            "event-envelope-invalid",
+            b"{}".to_vec(),
+            RunnerLifecycleAdmissionRejectionCode::EventEnvelopeInvalid,
+        ));
+        vectors.push((
+            "sequence-gap",
+            runner_event_frame(
+                "GenesisNoPriorEnrollment",
+                "DualSignerEnvelope",
+                V3Schema::NoPriorEnrollment,
+                "NoPriorEnrollment",
+                2,
+                payload,
+            ),
+            RunnerLifecycleAdmissionRejectionCode::SequenceMismatch,
+        ));
+        for (name, field_name, replacement, code) in [
+            (
+                "payload-base64-invalid",
+                "payloadBytesBase64",
+                Value::String("%%%".to_owned()),
+                RunnerLifecycleAdmissionRejectionCode::PayloadEncodingInvalid,
+            ),
+            (
+                "payload-length-mismatch",
+                "payloadByteLength",
+                Value::String("3".to_owned()),
+                RunnerLifecycleAdmissionRejectionCode::PayloadLengthMismatch,
+            ),
+            (
+                "payload-digest-mismatch",
+                "payloadSha256",
+                Value::String("0".repeat(64)),
+                RunnerLifecycleAdmissionRejectionCode::PayloadDigestMismatch,
+            ),
+        ] {
+            let mut value: Value = serde_json::from_slice(&base).unwrap();
+            value[field_name] = replacement;
+            vectors.push((name, canonical(&value), code));
+        }
+        let oversized = vec![b'x'; RUNNER_LIFECYCLE_EVENT_MAX_BYTES + 1];
+        vectors.push((
+            "payload-limit-exceeded",
+            runner_event_frame(
+                "GenesisNoPriorEnrollment",
+                "DualSignerEnvelope",
+                V3Schema::NoPriorEnrollment,
+                "NoPriorEnrollment",
+                1,
+                &oversized,
+            ),
+            RunnerLifecycleAdmissionRejectionCode::PayloadLimitExceeded,
+        ));
+        vectors.push((
+            "mapped-inner-envelope-invalid",
+            base,
+            RunnerLifecycleAdmissionRejectionCode::EventEnvelopeInvalid,
+        ));
+        for (name, frame, expected) in vectors {
+            let rejection = parse_runner_lifecycle_event(&frame, 1)
+                .expect_err("named malformed runner event must reject");
+            assert_eq!(rejection.code, expected, "{name}: {}", rejection.detail);
+        }
+    }
+
+    #[test]
+    fn runner_event_unavailable_members_have_named_boundary_rejections() {
+        let mut fixture = lifecycle_adapter_fixture("runner-event-unavailable-members");
+        let enrollment_payload = sample_artifact(V3Schema::ReceiverEnrollment, "enrollment");
+        let enrollment_envelope = single_envelope(
+            V3Schema::ReceiverEnrollment,
+            "ReceiverEnrollment",
+            "host-witness",
+            "cortexkit-chaos-receiver-enrollment/v1",
+            &enrollment_payload,
+            &fixture.host,
+            &fixture.host_signing,
+        );
+        let freshness_payload = sample_artifact(V3Schema::FreshnessHead, "freshness");
+        let freshness_envelope = single_envelope(
+            V3Schema::FreshnessHead,
+            "FreshnessHead",
+            "host-witness",
+            "cortexkit-chaos-freshness-head/v1",
+            &freshness_payload,
+            &fixture.host,
+            &fixture.host_signing,
+        );
+        for (name, frame, expected) in [
+            (
+                "receiver-enrollment-handoff",
+                runner_event_frame(
+                    "ReceiverEnrollment",
+                    "SingleSignerEnvelope",
+                    V3Schema::ReceiverEnrollment,
+                    "ReceiverEnrollment",
+                    1,
+                    &enrollment_envelope,
+                ),
+                RunnerLifecycleAdmissionRejectionCode::ReceiverEnrollmentHandoffUnavailable,
+            ),
+            (
+                "downstream-lifecycle-predecessor",
+                runner_event_frame(
+                    "FreshnessHead",
+                    "SingleSignerEnvelope",
+                    V3Schema::FreshnessHead,
+                    "FreshnessHead",
+                    1,
+                    &freshness_envelope,
+                ),
+                RunnerLifecycleAdmissionRejectionCode::DownstreamLifecycleUnavailable,
+            ),
+        ] {
+            let rejection = admit_test_runner_frame(&mut fixture.adapter, frame).unwrap_err();
+            assert_eq!(rejection.code, expected, "{name}: {}", rejection.detail);
+        }
+
+        let (writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut channel = post_bootstrap_test_channel(reader);
+        drop(writer);
+        let mut sequence = 1;
+        let rejection =
+            admit_one_runner_lifecycle_event(&mut channel, &mut fixture.adapter, &mut sequence)
+                .unwrap_err();
+        assert_eq!(
+            rejection.code,
+            RunnerLifecycleAdmissionRejectionCode::TransportFailure
+        );
+    }
+
+    #[test]
+    fn runner_event_boundary_codes_have_production_emitters() {
+        let production = include_str!("aimock_v3_authority.rs")
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap();
+        for code in [
+            RunnerLifecycleAdmissionRejectionCode::TransportFailure,
+            RunnerLifecycleAdmissionRejectionCode::EventEnvelopeInvalid,
+            RunnerLifecycleAdmissionRejectionCode::SequenceMismatch,
+            RunnerLifecycleAdmissionRejectionCode::PayloadEncodingInvalid,
+            RunnerLifecycleAdmissionRejectionCode::PayloadLengthMismatch,
+            RunnerLifecycleAdmissionRejectionCode::PayloadDigestMismatch,
+            RunnerLifecycleAdmissionRejectionCode::PayloadLimitExceeded,
+            RunnerLifecycleAdmissionRejectionCode::EmbeddedVolumeEnvelopeMalformed,
+            RunnerLifecycleAdmissionRejectionCode::VolumePayloadAnchorMismatchQuarantined,
+            RunnerLifecycleAdmissionRejectionCode::LifecycleRecordRejected,
+            RunnerLifecycleAdmissionRejectionCode::ReceiverEnrollmentHandoffUnavailable,
+            RunnerLifecycleAdmissionRejectionCode::DownstreamLifecycleUnavailable,
+            RunnerLifecycleAdmissionRejectionCode::OperationalEventUnavailable,
+        ] {
+            let needle = format!("RunnerLifecycleAdmissionRejectionCode::{code:?}");
+            assert!(
+                production.contains(&needle),
+                "missing production emitter for {code:?}"
+            );
+        }
     }
 
     #[test]
@@ -32420,6 +33413,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             freshness: Some((freshness_bytes, freshness_receipt, validity.clone())),
             recovery_seal: Some(seal_receipt),
             readiness: Some((readiness_bytes, readiness_receipt.clone(), validity.clone())),
+            revocation: None,
             revoked: false,
         };
         let now = Arc::new(AtomicU64::new(10));
@@ -42996,6 +43990,57 @@ mod authority {
         };
         fixture.rechain();
         fixture
+    }
+
+    #[test]
+    fn volume_head_payload_and_envelope_digests_are_distinct_and_joinable() {
+        let fixture = volume_head_vector_test_fixture();
+        let verified =
+            verify_bootstrap_volume_head_vectors(fixture.selected(), &fixture.hello_coverage)
+                .expect("known direct payloads pass the shipped bootstrap verifier");
+        let payload = &verified
+            .volume_heads
+            .as_slice()
+            .last()
+            .expect("verified vector is nonempty")
+            .bytes;
+        let bootstrap_payload_digest = verified
+            .volume_head_digests
+            .as_slice()
+            .last()
+            .expect("verified digest vector is nonempty")
+            .to_hex();
+
+        let signing_key = test_signing_key(0x6e);
+        let trusted = trusted_key("authority-sidecar", "digest-split-proof", &signing_key);
+        let secret = ReceiverSecret {
+            seed: Zeroizing::new(signing_key.to_bytes()),
+            key_id: trusted.key_id,
+            spki_sha256: trusted.spki_sha256,
+        };
+        let envelope = secret
+            .sign_envelope(
+                payload,
+                V3Schema::VolumeEnrollmentHead,
+                "VolumeEnrollmentHead",
+                "runner",
+                "cortexkit-chaos-volume-enrollment-head/v1",
+            )
+            .expect("shipped serializer emits a valid volume-head envelope");
+        let envelope_value =
+            parse_v3_artifact_for_parity(&envelope, V3Schema::SingleSignerEnvelope)
+                .expect("shipped parser accepts the serialized envelope");
+        let decoded_payload = decode(&envelope_value, "payloadBase64", MAX_LIFECYCLE_BYTES)
+            .expect("shipped decoder recovers exact payload bytes");
+        let envelope_payload_digest = text(&envelope_value, "payloadSha256").unwrap();
+        let envelope_digest = digest(&envelope);
+
+        assert_eq!(digest(&decoded_payload), envelope_payload_digest);
+        assert_eq!(envelope_payload_digest, bootstrap_payload_digest);
+        assert_ne!(envelope_digest, bootstrap_payload_digest);
+        println!("payload_sha256={bootstrap_payload_digest}");
+        println!("envelope_payload_sha256={envelope_payload_digest}");
+        println!("envelope_sha256={envelope_digest}");
     }
 
     fn assert_volume_head_vector_rejected(

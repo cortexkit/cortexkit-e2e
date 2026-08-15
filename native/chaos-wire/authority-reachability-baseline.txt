@@ -12,13 +12,15 @@
 # validation. `begin_explicit_genesis` and `load_retained` also have their first production callers but
 # postdate the frozen 116-symbol universe. The prior receiver-store slice made RECEIVER_LOCK_ENTRY,
 # ReceiverLockGuard, RequiredStoreOwner, and STORE_ROOT reachable; `under_receiver_lock` also
-# postdates the frozen universe. The measured historical set is now 92 dead / 24 reachable.
+# postdates the frozen universe. The lifecycle admission path makes AuthorityLifecycleAdapter
+# now reachable, and append_host_lifecycle_envelope has its first production caller; that method also
+# postdates the frozen universe. The measured historical set is now 51 dead / 65 reachable.
 #
 # scripts/probes/verify-authority-reachability-baseline.ts temporarily removes the module allowance,
 # runs the compiler, derives diagnostics for aimock_v3_authority.rs, and compares the tracked dead set
 # below. The blanket allowance comes off when this list reaches zero.
 #
-# The original tracked universe contained 116 symbols across 130 warning sites. These 24 departures
+# The original tracked universe contained 116 symbols across 130 warning sites. These 65 departures
 # are now required to stay reachable; the drift probe fails if any returns to the compiler's dead set.
 # reachable DescriptorReplayFrame
 # reachable DescriptorReplaySnapshot
@@ -44,91 +46,91 @@
 # reachable path
 # reachable supplied_keys
 # reachable text
+# reachable AUTHORITY_RECORD_SCHEMA
+# reachable AuthorityLifecycleAdapter
+# reachable COMMAND_BUNDLES_ENTRY
+# reachable COMMAND_BUNDLE_SHA256_ENTRY
+# reachable DirectoryCapability
+# reachable DirectorySnapshot
+# reachable FixedDirectoryCapabilities
+# reachable INGRESS_BODIES_ENTRY
+# reachable InheritedFdProcessHardeningProof
+# reachable JournalReplay
+# reachable MAX_LIFECYCLE_BYTES
+# reachable ObservedFrame
+# reachable ParsedAuthorityRecord
+# reachable PlannedRepair
+# reachable QUARANTINE_ENTRY
+# reachable ReceiverSecret
+# reachable RecoveryExecution
+# reachable RecoveryPlan
+# reachable ReplayedLifecycle
+# reachable StoreJournals
+# reachable ValidityWindow
+# reachable allocation_unit
+# reachable clear_errno
+# reachable directory_identity_value
+# reachable empty
+# reachable file_metadata_value
+# reachable journal_replay
+# reachable latest_receipt
+# reachable observe_directory_snapshot
+# reachable open_entry
+# reachable open_journal
+# reachable parse_authority_record
+# reachable receiver_key_from_enrollment
+# reachable replay_authority_lifecycle
+# reachable transition
+# reachable validate_entry_name
+# reachable verify_bootstrap_exactness
+# reachable verify_hardening_capability_evidence
+# reachable verify_journal_head_binding
+# reachable verify_lifecycle_head_vector
+# reachable verify_lifecycle_join
 #
-# 92 tracked dead symbols at 92 tracked warning sites in aimock_v3_authority.rs.
+# 51 tracked dead symbols at 51 tracked warning sites in aimock_v3_authority.rs.
 
-AUTHORITY_RECORD_SCHEMA
 AuthorityContext
-AuthorityLifecycleAdapter
 AuthorityReady
 AuthorityUse
-COMMAND_BUNDLES_ENTRY
-COMMAND_BUNDLE_SHA256_ENTRY
-DirectoryCapability
-DirectorySnapshot
 EnrollmentPublicMaterial
-FixedDirectoryCapabilities
-INGRESS_BODIES_ENTRY
-InheritedFdProcessHardeningProof
-JournalReplay
-MAX_LIFECYCLE_BYTES
 NonceEvidenceProjection
-ObservedFrame
-ParsedAuthorityRecord
 PerformedFilesystemEffect
 PerformedJournalEffect
 PerformedRepair
-PlannedRepair
-QUARANTINE_ENTRY
-ReceiverSecret
-RecoveryExecution
-RecoveryPlan
-ReplayedLifecycle
 SINGLE_SIGNER_SCHEMA
-StoreJournals
-ValidityWindow
-allocation_unit
 authority_encoded_payload
-clear_errno
 destination_parts
 directory_for_role
-directory_identity_value
 domain_digest_u64
-empty
 entry_parts
 execute_filesystem_effect
 execute_required_fsyncs
 expected_receipt_suffix
-file_metadata_value
 filesystem_entry_sort_key
 fixed_journal_id
 frame_for_receipt
 inventory_item_key
-journal_replay
-latest_receipt
 native_fsync_evidence
 no_replace_link
-observe_directory_snapshot
 observed_entry
-open_entry
-open_journal
 operation_append_expectation
-parse_authority_record
 phase_locator
 receipt_sequence
-receiver_key_from_enrollment
-replay_authority_lifecycle
 snapshot_entry
-transition
 unlink_entry
 use_authority
-validate_entry_name
 validate_fsync_plan
 validate_role_entry_name
 verified_bound_artifact_bytes
-verify_bootstrap_exactness
 verify_dependent_transaction_materialization
 verify_filesystem_absence_observation
 verify_filesystem_completion
-verify_hardening_capability_evidence
 verify_historical_noop_completion_proof
 verify_historical_pre_recovery_heads
 verify_historical_reconciliation
 verify_historical_replay_evidence
 verify_inventory_item
-verify_journal_head_binding
-verify_lifecycle_head_vector
-verify_lifecycle_join
 verify_nonce_evidence
 verify_only_recovery_effect
 verify_prerequisite_evidence

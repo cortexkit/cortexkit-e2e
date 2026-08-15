@@ -270,6 +270,68 @@ pub struct AuthenticatedUnixSession {
     _private: (),
 }
 
+/// Owns the established runner stream after bootstrap has reached its accepting terminal state.
+pub(crate) struct PostBootstrapRunnerChannel {
+    #[cfg(target_os = "linux")]
+    transport: UnixFrameTransport,
+    #[cfg(all(not(target_os = "linux"), test))]
+    stream: std::os::unix::net::UnixStream,
+    #[cfg(all(not(target_os = "linux"), not(test)))]
+    _private: (),
+}
+
+impl PostBootstrapRunnerChannel {
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn from_test_stream(
+        stream: std::os::unix::net::UnixStream,
+    ) -> Result<Self, TransportError> {
+        Ok(Self {
+            transport: platform::test_transport_from_stream(stream)?,
+        })
+    }
+
+    #[cfg(all(test, not(target_os = "linux")))]
+    pub(crate) fn from_test_stream(stream: std::os::unix::net::UnixStream) -> Self {
+        Self { stream }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn receive_frame(&mut self) -> Result<Vec<u8>, TransportError> {
+        self.transport
+            .receive_frame(V3CapClass::LifecycleRecoveryFrame)
+    }
+
+    #[cfg(all(not(target_os = "linux"), test))]
+    pub(crate) fn receive_frame(&mut self) -> Result<Vec<u8>, TransportError> {
+        use std::io::Read;
+
+        let mut prefix = [0_u8; FRAME_PREFIX_BYTES];
+        self.stream
+            .read_exact(&mut prefix)
+            .map_err(|_| TransportError::TruncatedFrame)?;
+        let declared = usize::try_from(u64::from_be_bytes(prefix))
+            .map_err(|_| TransportError::InvalidFrameLength)?;
+        if declared == 0 || declared > V3CapClass::LifecycleRecoveryFrame.inclusive_limit() {
+            return Err(TransportError::InvalidFrameLength);
+        }
+        let mut frame = vec![0_u8; declared];
+        self.stream
+            .read_exact(&mut frame)
+            .map_err(|_| TransportError::TruncatedFrame)?;
+        let canonical = crate::aimock_v3::canonicalize_v3_bytes(&frame)
+            .map_err(|_| TransportError::InvalidCanonicalJson)?;
+        if canonical != frame {
+            return Err(TransportError::InvalidCanonicalJson);
+        }
+        Ok(frame)
+    }
+
+    #[cfg(all(not(target_os = "linux"), not(test)))]
+    pub(crate) fn receive_frame(&mut self) -> Result<Vec<u8>, TransportError> {
+        Err(TransportError::UnsupportedPlatform)
+    }
+}
+
 #[cfg(all(not(target_os = "linux"), not(test)))]
 #[allow(dead_code)]
 pub(crate) struct BootstrapV2FrameChannel {
@@ -305,6 +367,15 @@ impl BootstrapV2FrameChannel {
             TransportError::UnsupportedPlatform.to_string(),
         ))
     }
+
+    pub(crate) fn into_post_bootstrap(
+        self,
+    ) -> Result<PostBootstrapRunnerChannel, BootstrapV2TransportRejection> {
+        Err(bootstrap_v2_transport_rejection(
+            BootstrapV2TransportRejectionCode::LifecycleTransportBeforeComplete,
+            "post-bootstrap runner transport is unavailable on this platform",
+        ))
+    }
 }
 
 #[cfg(all(not(target_os = "linux"), test))]
@@ -334,6 +405,15 @@ impl BootstrapV2FrameChannel {
             stream,
             accounting: BootstrapV2ConnectionAccounting::new(replay_mode),
         }
+    }
+
+    fn from_test_stream_at_state(
+        stream: std::os::unix::net::UnixStream,
+        state: BootstrapV2ConnectionState,
+    ) -> Self {
+        let mut accounting = BootstrapV2ConnectionAccounting::new(BootstrapV2ReplayMode::Genesis);
+        accounting.state = state;
+        Self { stream, accounting }
     }
 
     pub(crate) fn send_challenge(
@@ -390,6 +470,20 @@ impl BootstrapV2FrameChannel {
             .record_inbound_frame(dispatch.ingress_kind, frame.len())?;
         Ok((frame, dispatch))
     }
+
+    pub(crate) fn into_post_bootstrap(
+        self,
+    ) -> Result<PostBootstrapRunnerChannel, BootstrapV2TransportRejection> {
+        if !bootstrap_v2_lifecycle_transport_available(self.accounting.state) {
+            return Err(bootstrap_v2_transport_rejection(
+                BootstrapV2TransportRejectionCode::LifecycleTransportBeforeComplete,
+                "post-bootstrap runner transport requires an accepted Complete state",
+            ));
+        }
+        Ok(PostBootstrapRunnerChannel {
+            stream: self.stream,
+        })
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -432,6 +526,7 @@ pub(crate) enum BootstrapV2TransportRejectionCode {
     FrameCountBelowMinimum,
     FrameCountAboveMaximum,
     SuccessorFrame,
+    LifecycleTransportBeforeComplete,
 }
 
 #[allow(dead_code)]
@@ -568,6 +663,10 @@ struct BootstrapV2ConnectionAccounting {
 }
 
 #[allow(dead_code)]
+fn bootstrap_v2_lifecycle_transport_available(state: BootstrapV2ConnectionState) -> bool {
+    state == BootstrapV2ConnectionState::Complete
+}
+
 impl BootstrapV2ConnectionAccounting {
     fn new(replay_mode: BootstrapV2ReplayMode) -> Self {
         Self {
@@ -1242,14 +1341,15 @@ mod platform {
         BootstrapV2TransportRejectionCode, FRAME_PREFIX_BYTES, PeerCredentials,
         READ_PROGRESS_DEADLINE_SECONDS, RUNNER_AUTHORITY_SOCKET, SIDECAR_GID, SIDECAR_UID,
         SIDECAR_UMASK, StaleSocketName, TransportError, V3CapClass, VerifiedStaleSocketCleanup,
-        VerifiedTransportSession, WireError, bootstrap_v2_transport_rejection, frame_limit,
-        inspect_bootstrap_v2_frame, v1_connection_buffer_after, validate_bootstrap_v2_challenge,
+        VerifiedTransportSession, WireError, bootstrap_v2_lifecycle_transport_available,
+        bootstrap_v2_transport_rejection, frame_limit, inspect_bootstrap_v2_frame,
+        v1_connection_buffer_after, validate_bootstrap_v2_challenge,
     };
     // Only this module's own test submodule reads the v1 cap directly; production code reaches it
     // through v1_connection_buffer_after. An ungated import is an unused-import error in the lib
     // target, and omitting it entirely is E0425 in the test target -- both were observed on Linux.
     #[cfg(test)]
-    use super::CONNECTION_BUFFER_LIMIT;
+    use super::{BootstrapV2ConnectionState, CONNECTION_BUFFER_LIMIT};
     use crate::aimock_v3::canonicalize_v3_bytes;
 
     const ANCILLARY_BUFFER_BYTES: usize = 512;
@@ -1320,6 +1420,16 @@ mod platform {
             )
         }
 
+        #[cfg(test)]
+        pub(super) fn from_test_stream_at_state(
+            stream: UnixStream,
+            state: BootstrapV2ConnectionState,
+        ) -> Self {
+            let mut channel = Self::from_test_stream(stream, BootstrapV2ReplayMode::Genesis);
+            channel.accounting.state = state;
+            channel
+        }
+
         fn peer_credentials(&self) -> PeerCredentials {
             self.transport.peer_credentials()
         }
@@ -1365,6 +1475,21 @@ mod platform {
                 self.transport.poison();
             }
             result
+        }
+
+        pub(crate) fn into_post_bootstrap(
+            mut self,
+        ) -> Result<super::PostBootstrapRunnerChannel, BootstrapV2TransportRejection> {
+            if !bootstrap_v2_lifecycle_transport_available(self.accounting.state) {
+                self.transport.poison();
+                return Err(bootstrap_v2_transport_rejection(
+                    BootstrapV2TransportRejectionCode::LifecycleTransportBeforeComplete,
+                    "post-bootstrap runner transport requires an accepted Complete state",
+                ));
+            }
+            Ok(super::PostBootstrapRunnerChannel {
+                transport: self.transport,
+            })
         }
     }
 
@@ -1797,6 +1922,13 @@ mod platform {
         }
         diagnostics?;
         verify_process_hardening()
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_transport_from_stream(
+        stream: std::os::unix::net::UnixStream,
+    ) -> Result<UnixFrameTransport, TransportError> {
+        UnixFrameTransport::from_stream(stream)
     }
 
     pub(super) fn connect_runner_channel() -> Result<UnixFrameTransport, TransportError> {
@@ -4505,6 +4637,37 @@ mod bootstrap_v2_transport_tests {
             .expect("bootstrap-v2 dispatch routes")
     }
 
+    #[test]
+    fn post_bootstrap_transport_is_reclaimed_only_from_complete() {
+        let (accepted, accepted_peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let accepted = BootstrapV2FrameChannel::from_test_stream_at_state(
+            accepted,
+            BootstrapV2ConnectionState::Complete,
+        );
+        let _post_bootstrap = accepted
+            .into_post_bootstrap()
+            .expect("Complete returns the established runner transport");
+        drop(accepted_peer);
+
+        for state in [
+            BootstrapV2ConnectionState::AwaitingChallenge,
+            BootstrapV2ConnectionState::AwaitingAdmissionCarrier,
+            BootstrapV2ConnectionState::Refused,
+        ] {
+            let (stream, peer) = std::os::unix::net::UnixStream::pair().unwrap();
+            let channel = BootstrapV2FrameChannel::from_test_stream_at_state(stream, state);
+            let rejection = channel
+                .into_post_bootstrap()
+                .err()
+                .expect("non-Complete bootstrap state must not yield a lifecycle channel");
+            assert_eq!(
+                rejection.code,
+                BootstrapV2TransportRejectionCode::LifecycleTransportBeforeComplete
+            );
+            drop(peer);
+        }
+    }
+
     fn complete_connection_at_count(target: usize) -> BootstrapV2ConnectionAccounting {
         let mut connection = BootstrapV2ConnectionAccounting::new(BootstrapV2ReplayMode::Genesis);
         connection.record_challenge(1).expect("record challenge");
@@ -5129,7 +5292,7 @@ mod bootstrap_v2_transport_tests {
     #[test]
     fn every_v2_transport_rejection_code_has_a_production_emitter() {
         use BootstrapV2TransportRejectionCode as Code;
-        const ALL_CODES: [Code; 16] = [
+        const ALL_CODES: [Code; 17] = [
             Code::TransportFailure,
             Code::CatalogUnavailable,
             Code::InvalidChallengeFrame,
@@ -5146,6 +5309,7 @@ mod bootstrap_v2_transport_tests {
             Code::FrameCountBelowMinimum,
             Code::FrameCountAboveMaximum,
             Code::SuccessorFrame,
+            Code::LifecycleTransportBeforeComplete,
         ];
         let production_source = include_str!("aimock_v3_transport.rs");
         let declaration = production_source
