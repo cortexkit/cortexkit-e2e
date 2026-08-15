@@ -32147,6 +32147,22 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     }
 
     #[test]
+    fn readiness_refuses_signed_volume_head_envelope_digest_disagreement() {
+        let mut fresh = fresh_lifecycle_fixture("readiness-volume-envelope-digest-disagreement");
+        let seal_receipt = complete_recovery_seal(&mut fresh);
+        let mut readiness = readiness_payload(&fresh, &seal_receipt);
+        readiness["signedVolumeHeadEnvelopeSha256"] = Value::String("f".repeat(64));
+
+        assert_error_contains(
+            fresh
+                .fixture
+                .adapter
+                .finish_readiness(&canonical(&readiness)),
+            "readiness does not bind the current lifecycle cut",
+        );
+    }
+
+    #[test]
     fn seal_prerequisites_accept_the_complete_genesis_vector() {
         let fixture = prerequisite_fixture("prerequisite-positive");
         verify_prerequisite_fixture(&fixture).unwrap();
@@ -32573,10 +32589,6 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             "terminal summary cause drift",
         );
     }
-
-    #[test]
-    #[ignore = "no semantic check binds this envelope's digest to an expected value; receipt-chain coverage is not semantic verification"]
-    fn volume_acknowledgement_envelope_digest_is_not_semantically_verified() {}
 
     fn enrolled_inventory_cap_fixture(label: &str) -> AdapterFixture {
         let mut fixture = lifecycle_adapter_fixture(label);
@@ -34113,6 +34125,38 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             &valid_envelope,
             RunnerLifecycleAdmissionRejectionCode::VolumeHeadPhaseIllegalArrival,
             "volume-phase-illegal-arrival",
+        );
+    }
+
+    #[test]
+    fn process_activation_refuses_signed_volume_head_envelope_digest_disagreement() {
+        let (mut fixture, _, enrollment) =
+            enrolled_lifecycle_fixture("activation-volume-envelope-digest-disagreement");
+        append_adapter_replay(&mut fixture, &enrollment);
+        let (volume_envelope, volume_receipt) = append_adapter_volume(&mut fixture);
+        let valid_envelope =
+            adapter_activation_envelope(&fixture, &enrollment, &volume_envelope, &volume_receipt);
+        let mut disagreement =
+            signed_lifecycle_payload(&valid_envelope, V3Schema::ProcessActivation).unwrap();
+        disagreement["signedVolumeHeadEnvelopeSha256"] = Value::String("f".repeat(64));
+        let disagreement = single_envelope(
+            V3Schema::ProcessActivation,
+            "ProcessActivation",
+            "host-witness",
+            "cortexkit-chaos-process-activation/v1",
+            &disagreement,
+            &fixture.host,
+            &fixture.host_signing,
+        );
+
+        assert_runner_arrival_rejection(
+            &mut fixture.adapter,
+            "ProcessActivation",
+            V3Schema::ProcessActivation,
+            "ProcessActivation",
+            &disagreement,
+            RunnerLifecycleAdmissionRejectionCode::ProcessActivationDigestOrReceiptMismatch,
+            "activation-volume-envelope-digest-disagreement",
         );
     }
 
