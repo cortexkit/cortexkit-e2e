@@ -3,10 +3,10 @@
 //! Construction starts from a verified Store directory and kernel descriptors. Caller-supplied
 //! keyrings, paths, clocks, and replay summaries cannot be converted into these capabilities.
 
-/// The authority recovery walk compiles a plan and carries it to `AuthorityReady`, anchoring this
-/// promoted module even though the compiler finds no non-test reachability root for its items. The
-/// exact compiler-reported dead set is tracked by `authority-reachability-baseline.txt`, whose drift
-/// check replaces clippy's presence-only lint.
+/// The authority recovery walk builds a plan and carries genesis to `AuthorityReady`. Eleven helper
+/// or metadata definitions remain unreachable through production success and error paths, so this
+/// module temporarily allows them as unused. `authority-reachability-baseline.txt` lists the exact
+/// definitions and fails when that set grows or shrinks.
 #[allow(dead_code)]
 #[path = "aimock_v3_recovery_compiler.rs"]
 mod recovery_compiler;
@@ -23933,6 +23933,7 @@ fn verify_receiver_key_publication(
 }
 
 const RUNNER_LIFECYCLE_EVENT_MAX_BYTES: usize = 1024 * 1024;
+const READINESS_BLOCKED_BY_DESIGN_PREFIX: &str = "READINESS_BLOCKED_BY_DESIGN:";
 const VOLUME_ENVELOPE_PAYLOAD_DIGEST_MISMATCH: &str =
     "signed volume envelope payloadSha256 differs from its decoded payload";
 const VOLUME_PAYLOAD_ANCHOR_MISMATCH: &str =
@@ -23962,6 +23963,8 @@ enum RunnerLifecycleAdmissionRejectionCode {
     FreshnessHeadSequenceOrPriorDigestViolation,
     FreshnessHeadPhaseIllegalArrival,
     ReceiverKeyPublicationRejected,
+    ReadinessBlockedByDesign,
+    ReadinessTransitionRejected,
     DownstreamLifecycleUnavailable,
     OperationalEventUnavailable,
 }
@@ -23974,11 +23977,19 @@ struct RunnerLifecycleAdmissionRejection {
 
 impl std::fmt::Display for RunnerLifecycleAdmissionRejection {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "runner lifecycle admission {:?}: {}",
-            self.code, self.detail
-        )
+        if self.code == RunnerLifecycleAdmissionRejectionCode::ReadinessBlockedByDesign {
+            write!(
+                formatter,
+                "{} {}",
+                READINESS_BLOCKED_BY_DESIGN_PREFIX, self.detail,
+            )
+        } else {
+            write!(
+                formatter,
+                "runner lifecycle admission {:?}: {}",
+                self.code, self.detail,
+            )
+        }
     }
 }
 
@@ -25516,7 +25527,7 @@ impl AuthorityLifecycleAdapter {
         Ok(receipt)
     }
 
-    fn begin_recovery(&mut self, plan: RecoveryPlan) -> Result<(), WireError> {
+    fn compile_and_append_recovery(&mut self) -> Result<(), WireError> {
         self.assert_runtime_capabilities()?;
         if self.lifecycle.phase != LifecyclePhase::Fresh {
             return Err(failure(
@@ -25532,9 +25543,375 @@ impl AuthorityLifecycleAdapter {
         if self.recovery.is_some() {
             return Err(failure("a recovery plan is already active"));
         }
+        let anchor = self
+            .lifecycle
+            .store_replay
+            .as_ref()
+            .ok_or_else(|| failure("recovery compiler lacks verified Store replay evidence"))?
+            .clone();
+        let plan = recovery_compiler::compile_recovery_from_verified_store_replay(
+            &anchor,
+            &mut self.journals,
+            &self.directories,
+            &self.roots,
+        )?;
         plan.assert_initial_cut(&self.journals, &self.lifecycle, &self.roots)?;
         self.recovery = Some(RecoveryExecution::append_plan(plan, &mut self.journals)?);
         Ok(())
+    }
+
+    fn drive_genesis_recovery_to_readiness(mut self) -> Result<AuthorityReady, WireError> {
+        if self.lifecycle.current_start != Some(AuthorityRecordKind::NoPriorEnrollment) {
+            return Err(failure(
+                "genesis recovery driver received a non-genesis lifecycle start",
+            ));
+        }
+        self.compile_and_append_recovery()?;
+
+        let (plan_id, plan_receipt, elements, plan_value) = {
+            let recovery = self
+                .recovery
+                .as_ref()
+                .ok_or_else(|| failure("compiled recovery plan was not appended"))?;
+            (
+                text(&recovery.plan.value, "planId")?.to_owned(),
+                recovery.plan_receipt.clone(),
+                field(&recovery.plan.value, "orderedIntents")?
+                    .as_array()
+                    .ok_or_else(|| failure("compiled recovery intents are not an array"))?
+                    .clone(),
+                recovery.plan.value.clone(),
+            )
+        };
+        if elements.len() != 7
+            || elements
+                .iter()
+                .any(|element| text(element, "kind").ok() != Some("ReconcileAuthorityPrerequisite"))
+        {
+            return Err(failure(
+                "genesis recovery produced a non-prerequisite repair plan",
+            ));
+        }
+        for field_name in [
+            "preRecoveryImmutableBundlesInventory",
+            "preRecoveryIngressBodiesInventory",
+            "preRecoveryHandlerClosuresInventory",
+            "preRecoveryEpisodeBoundariesInventory",
+        ] {
+            if plan_value
+                .get(field_name)
+                .and_then(|value| value.get("itemCount"))
+                .and_then(Value::as_str)
+                != Some("0")
+            {
+                return Err(failure(
+                    "genesis recovery inventory is not empty before recovery",
+                ));
+            }
+        }
+
+        for element in &elements {
+            let operation = json!({
+                "schemaVersion": "chaos.aimock-recovery-nested/v1",
+                "tag": "ReconcileAuthorityPrerequisiteOperation",
+                "kind": "ReconcileAuthorityPrerequisite",
+                "targetIdentity": element["targetIdentity"],
+                "intendedLegalDisposition": element["intendedLegalDisposition"],
+                "effectClass": "VerifyOnly",
+                "appendExpectation": null,
+                "forbidSigning": true,
+                "forbidKeyCreation": true,
+                "forbidTokenCreation": true,
+                "requiredFsyncPlan": [],
+            });
+            let intent = canonical(&json!({
+                "schemaVersion": V3Schema::RepairIntent.version(),
+                "planId": plan_id,
+                "recoveryPlanReceipt": plan_receipt.to_embedded_value(),
+                "repairId": element["repairId"],
+                "kind": element["kind"],
+                "targetIdentity": element["targetIdentity"],
+                "expectedPriorReceipt": element["expectedPriorReceipt"],
+                "plannedDependency": element["plannedDependency"],
+                "resolvedDependency": null,
+                "expectedHead": element["expectedHead"],
+                "observedTargetBytesSha256": element["observedTargetBytesSha256"],
+                "intendedLegalDisposition": element["intendedLegalDisposition"],
+                "operationParameters": operation,
+            }));
+            let performed = self.execute_next_recovery_repair(&intent)?;
+            let completion = canonical(&json!({
+                "schemaVersion": V3Schema::RepairCompletion.version(),
+                "planId": plan_id,
+                "recoveryPlanReceipt": plan_receipt.to_embedded_value(),
+                "repairId": element["repairId"],
+                "repairIntentReceipt": performed.intent_receipt.to_embedded_value(),
+                "result": {
+                    "schemaVersion": "chaos.aimock-recovery-nested/v1",
+                    "tag": "NoOp",
+                    "priorTargetReceipt": element["expectedPriorReceipt"],
+                    "priorTargetDigest": element["observedTargetBytesSha256"],
+                    "priorTargetHead": element["expectedHead"],
+                    "intendedDisposition": element["intendedLegalDisposition"],
+                    "proofReason": "AlreadyAtExactDisposition",
+                },
+            }));
+            self.append_recovery_completion(&completion, &performed)?;
+        }
+
+        for category in [
+            "ImmutableBundles",
+            "IngressBodies",
+            "HandlerClosures",
+            "EpisodeBoundaries",
+        ] {
+            let items = Value::Array(Vec::new());
+            let source_journal_prefix_heads = json!({
+                "schemaVersion": "chaos.aimock-recovery-nested/v1",
+                "tag": "SourceJournalPrefixHeads",
+                "authority": self.journals.replay(AUTHORITY_JOURNAL_ID)?
+                    .latest_receipt()
+                    .map(StoreAppendReceipt::to_embedded_value)
+                    .unwrap_or(Value::Null),
+                "episodes": self.journals.replay(EPISODE_JOURNAL_ID)?
+                    .latest_receipt()
+                    .map(StoreAppendReceipt::to_embedded_value)
+                    .unwrap_or(Value::Null),
+                "commands": self.journals.replay(COMMAND_JOURNAL_ID)?
+                    .latest_receipt()
+                    .map(StoreAppendReceipt::to_embedded_value)
+                    .unwrap_or(Value::Null),
+                "audit": self.journals.replay(AUDIT_JOURNAL_ID)?
+                    .latest_receipt()
+                    .map(StoreAppendReceipt::to_embedded_value)
+                    .unwrap_or(Value::Null),
+            });
+            let inventory = canonical(&json!({
+                "schemaVersion": V3Schema::RecoveryInventory.version(),
+                "planId": plan_id,
+                "recoveryPlanReceipt": plan_receipt.to_embedded_value(),
+                "category": category,
+                "items": items,
+                "itemCount": "0",
+                "totalByteLength": "0",
+                "itemVectorDigest": domain_digest(
+                    "cortexkit-chaos-aimock-recovery-inventory-items/v1",
+                    &items,
+                )?,
+                "sourceJournalPrefixHeads": source_journal_prefix_heads,
+            }));
+            self.append_recovery_inventory(&inventory)?;
+        }
+
+        let journal_head = |journal_id: &str| -> Result<Value, WireError> {
+            let receipt = self.journals.replay(journal_id)?.latest_receipt();
+            let (device, inode) = self.journals.journal(journal_id)?.descriptor_identity();
+            Ok(json!({
+                "schemaVersion": "chaos.aimock-journal-head-binding/v1",
+                "tag": "JournalHeadBinding",
+                "journalId": journal_id,
+                "fileIdentity": {"device": device, "inode": inode},
+                "sequence": receipt.map_or("0", StoreAppendReceipt::sequence),
+                "endOffset": receipt.map_or("0", StoreAppendReceipt::end_offset),
+                "headDigest": receipt.map_or(ZERO_SHA256, StoreAppendReceipt::head_digest),
+            }))
+        };
+        let (completion_entries, inventory_receipts) = {
+            let recovery = self
+                .recovery
+                .as_ref()
+                .ok_or_else(|| failure("genesis recovery execution disappeared"))?;
+            let receipts = [
+                "ImmutableBundles",
+                "IngressBodies",
+                "HandlerClosures",
+                "EpisodeBoundaries",
+            ]
+            .into_iter()
+            .map(|category| {
+                recovery
+                    .inventories
+                    .get(category)
+                    .map(|(receipt, _)| receipt.clone())
+                    .ok_or_else(|| failure("genesis recovery inventory is missing"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+            (recovery.completion_entries.clone(), receipts)
+        };
+        let completion_vector = Value::Array(completion_entries.clone());
+        let authority_prerequisite_vector = elements
+            .iter()
+            .map(|element| {
+                json!({
+                    "schemaVersion": "chaos.aimock-recovery-nested/v1",
+                    "tag": "AuthorityPrerequisiteVectorEntry",
+                    "prerequisite": element["targetIdentity"]["prerequisite"],
+                    "authorityReceipt": element["targetIdentity"]["authorityPriorReceipt"],
+                    "evidenceReceipt": null,
+                    "disposition": "VerifiedExistingExact",
+                })
+            })
+            .collect::<Vec<_>>();
+        let enrollment_envelope = self
+            .lifecycle
+            .enrollment
+            .as_ref()
+            .ok_or_else(|| failure("genesis recovery seal lacks enrollment"))?
+            .0
+            .clone();
+        let activation_envelope = self
+            .lifecycle
+            .activation
+            .as_ref()
+            .ok_or_else(|| failure("genesis recovery seal lacks activation"))?
+            .0
+            .clone();
+        let freshness_receipt = self
+            .lifecycle
+            .freshness
+            .as_ref()
+            .ok_or_else(|| failure("genesis recovery seal lacks freshness"))?
+            .1
+            .clone();
+        let final_audit_receipt = self
+            .journals
+            .replay(AUDIT_JOURNAL_ID)?
+            .latest_receipt()
+            .ok_or_else(|| failure("genesis recovery seal lacks audit head"))?
+            .clone();
+        let seal = canonical(&json!({
+            "schemaVersion": V3Schema::SafePrefixRecoveryCompleted.version(),
+            "tag": "SafePrefixRecoveryCompleted",
+            "campaignId": self.roots.campaign_id(),
+            "pvcUid": self.roots.pvc_uid(),
+            "volumeHandle": self.roots.volume_handle(),
+            "volumeGeneration": self.roots.volume_generation().to_string(),
+            "volumeEnrollmentHeadDigest": self.roots.volume_enrollment_head_digest(),
+            "oldReceiverEnrollmentDigest": null,
+            "oldProcessActivationDigest": null,
+            "newReceiverEnrollmentDigest": digest(&enrollment_envelope),
+            "newProcessActivationDigest": digest(&activation_envelope),
+            "priorAuthorityReceipt": freshness_receipt.to_embedded_value(),
+            "finalEpisodesHead": journal_head(EPISODE_JOURNAL_ID)?,
+            "finalCommandsHead": journal_head(COMMAND_JOURNAL_ID)?,
+            "finalAuditReceipt": final_audit_receipt.to_embedded_value(),
+            "recoveryPlanReceipt": plan_receipt.to_embedded_value(),
+            "orderedRepairCompletionVectorDigest": domain_digest(
+                "cortexkit-chaos-aimock-repair-completion-vector/v1",
+                &completion_vector,
+            )?,
+            "orderedRepairCompletionCount": completion_entries.len().to_string(),
+            "immutableBundlesInventoryReceipt": inventory_receipts[0].to_embedded_value(),
+            "ingressBodiesInventoryReceipt": inventory_receipts[1].to_embedded_value(),
+            "handlerClosuresInventoryReceipt": inventory_receipts[2].to_embedded_value(),
+            "episodeBoundariesInventoryReceipt": inventory_receipts[3].to_embedded_value(),
+            "authorityPrerequisiteVector": authority_prerequisite_vector,
+            "terminalSummary": [],
+            "handlerSummary": [],
+            "episodeBoundarySummary": [],
+            "pendingRepairCount": "0",
+            "noPendingRepairs": true,
+        }));
+        let seal_receipt = self.append_recovery_seal(&seal)?;
+
+        let (enrollment_envelope, enrollment_receipt) = self
+            .lifecycle
+            .enrollment
+            .as_ref()
+            .ok_or_else(|| failure("readiness lacks receiver enrollment"))?
+            .clone();
+        let enrollment_payload =
+            signed_lifecycle_payload(&enrollment_envelope, V3Schema::ReceiverEnrollment)?;
+        let (activation_envelope, activation_receipt) = self
+            .lifecycle
+            .activation
+            .as_ref()
+            .ok_or_else(|| failure("readiness lacks process activation"))?
+            .clone();
+        let (freshness_envelope, freshness_receipt, _) = self
+            .lifecycle
+            .freshness
+            .as_ref()
+            .ok_or_else(|| failure("readiness lacks freshness"))?
+            .clone();
+        let freshness_payload =
+            signed_lifecycle_payload(&freshness_envelope, V3Schema::FreshnessHead)?;
+        let volume_envelope = self
+            .lifecycle
+            .volume_acknowledgement
+            .as_ref()
+            .ok_or_else(|| failure("readiness lacks volume acknowledgement"))?
+            .0
+            .clone();
+        let completed = self
+            .journals
+            .complete_descriptor_replay()
+            .map_err(|rejection| {
+                failure(format!(
+                    "readiness descriptor replay rejected: {rejection:?}"
+                ))
+            })?;
+        let inventory_roots = store_replay_inventory_roots(
+            &completed,
+            &self.journals,
+            &self.directories,
+            &self.roots,
+        )?;
+        let head_vector =
+            completed_lifecycle_head_vector(&completed, &self.journals, &inventory_roots)?;
+        let canonical_volume_envelope = json!({
+            "schemaVersion": "chaos.aimock-recovery-nested/v1",
+            "tag": "CanonicalBytes",
+            "bytesBase64": BASE64.encode(&volume_envelope),
+            "byteLength": volume_envelope.len().to_string(),
+            "sha256": digest(&volume_envelope),
+        });
+        let mut readiness = json!({
+            "schemaVersion": V3Schema::AuthorityReadiness.version(),
+            "tag": "AuthorityReadiness",
+            "campaignId": self.roots.campaign_id(),
+            "scenarioId": self.roots.scenario_id(),
+            "universe": self.roots.universe(),
+            "activeMarkerDigest": self.roots.active_marker_digest(),
+            "admissionHeadDigest": self.roots.admission_head_digest(),
+            "receiverRole": field(&enrollment_payload, "receiverRole")?.clone(),
+            "receiverId": field(&enrollment_payload, "receiverId")?.clone(),
+            "receiverIncarnation": field(&enrollment_payload, "receiverIncarnation")?.clone(),
+            "enrollmentId": field(&enrollment_payload, "enrollmentId")?.clone(),
+            "receiverKeyId": field(&enrollment_payload, "receiverKeyId")?.clone(),
+            "receiverSpkiSha256": field(&enrollment_payload, "receiverSpkiSha256")?.clone(),
+            "receiverEnrollmentDigest": digest(&enrollment_envelope),
+            "receiverEnrollmentReceipt": enrollment_receipt.to_embedded_value(),
+            "processActivationDigest": digest(&activation_envelope),
+            "processActivationReceipt": activation_receipt.to_embedded_value(),
+            "currentFreshnessHeadDigest": digest(&freshness_envelope),
+            "currentFreshnessHeadReceipt": freshness_receipt.to_embedded_value(),
+            "eadAdmission": field(&freshness_payload, "eadAdmission")?.clone(),
+            "pvcUid": self.roots.pvc_uid(),
+            "volumeHandle": self.roots.volume_handle(),
+            "volumeGeneration": self.roots.volume_generation().to_string(),
+            "volumeEnrollmentHeadDigest": self.roots.volume_enrollment_head_digest(),
+            "rootGeneration": field(&freshness_payload, "rootGeneration")?.clone(),
+            "storageGeneration": field(&freshness_payload, "storageGeneration")?.clone(),
+            "signedVolumeHeadEnvelopeBytes": canonical_volume_envelope,
+            "signedVolumeHeadEnvelopeSha256": digest(&volume_envelope),
+            "recoverySealReceipt": seal_receipt.to_embedded_value(),
+            "priorAuthorityReceipt": seal_receipt.to_embedded_value(),
+            "ready": true,
+            "bootId": field(&freshness_payload, "bootId")?.clone(),
+            "notBefore": field(&freshness_payload, "notBefore")?.clone(),
+            "expiresAt": field(&freshness_payload, "expiresAt")?.clone(),
+        });
+        readiness
+            .as_object_mut()
+            .expect("readiness payload is an object")
+            .extend(
+                head_vector
+                    .as_object()
+                    .expect("lifecycle head vector is an object")
+                    .clone(),
+            );
+        self.finish_readiness(&canonical(&readiness))
     }
 
     fn execute_next_recovery_repair(
@@ -25857,18 +26234,12 @@ fn lifecycle_record_admission_rejection(error: WireError) -> RunnerLifecycleAdmi
     runner_lifecycle_rejection(code, detail)
 }
 
-fn admit_one_runner_lifecycle_event(
+fn admit_runner_lifecycle_event(
     channel: &mut crate::aimock_v3_transport::PostBootstrapRunnerChannel,
     adapter: &mut AuthorityLifecycleAdapter,
     expected_sequence: &mut u64,
+    event: RunnerLifecycleEvent,
 ) -> Result<(), RunnerLifecycleAdmissionRejection> {
-    let frame = channel.receive_frame().map_err(|error| {
-        runner_lifecycle_rejection(
-            RunnerLifecycleAdmissionRejectionCode::TransportFailure,
-            error.to_string(),
-        )
-    })?;
-    let event = parse_runner_lifecycle_event(&frame, *expected_sequence)?;
     match event.kind {
         RunnerLifecycleEventKind::GenesisNoPriorEnrollment => {
             adapter
@@ -25945,13 +26316,64 @@ fn admit_one_runner_lifecycle_event(
     Ok(())
 }
 
+fn admit_one_runner_lifecycle_event(
+    channel: &mut crate::aimock_v3_transport::PostBootstrapRunnerChannel,
+    adapter: &mut AuthorityLifecycleAdapter,
+    expected_sequence: &mut u64,
+) -> Result<(), RunnerLifecycleAdmissionRejection> {
+    let frame = channel.receive_frame().map_err(|error| {
+        runner_lifecycle_rejection(
+            RunnerLifecycleAdmissionRejectionCode::TransportFailure,
+            error.to_string(),
+        )
+    })?;
+    let event = parse_runner_lifecycle_event(&frame, *expected_sequence)?;
+    admit_runner_lifecycle_event(channel, adapter, expected_sequence, event)
+}
+
+fn replacement_readiness_blocked() -> RunnerLifecycleAdmissionRejection {
+    runner_lifecycle_rejection(
+        RunnerLifecycleAdmissionRejectionCode::ReadinessBlockedByDesign,
+        "replacement recovery planning is not implemented; the sidecar stopped before lifecycle admission",
+    )
+}
+
 fn drive_runner_lifecycle_events(
     mut channel: crate::aimock_v3_transport::PostBootstrapRunnerChannel,
     mut adapter: AuthorityLifecycleAdapter,
-) -> Result<(), RunnerLifecycleAdmissionRejection> {
+) -> Result<AuthorityReady, RunnerLifecycleAdmissionRejection> {
     let mut expected_sequence = 1_u64;
     loop {
-        admit_one_runner_lifecycle_event(&mut channel, &mut adapter, &mut expected_sequence)?;
+        if adapter.lifecycle.phase == LifecyclePhase::Fresh {
+            return match adapter.lifecycle.current_start {
+                Some(AuthorityRecordKind::NoPriorEnrollment) => adapter
+                    .drive_genesis_recovery_to_readiness()
+                    .map_err(|error| {
+                        runner_lifecycle_rejection(
+                            RunnerLifecycleAdmissionRejectionCode::ReadinessTransitionRejected,
+                            error.to_string(),
+                        )
+                    }),
+                Some(AuthorityRecordKind::ReceiverSuperseded) => {
+                    Err(replacement_readiness_blocked())
+                }
+                _ => Err(runner_lifecycle_rejection(
+                    RunnerLifecycleAdmissionRejectionCode::ReadinessTransitionRejected,
+                    "fresh lifecycle has no recognized genesis or replacement start",
+                )),
+            };
+        }
+        let frame = channel.receive_frame().map_err(|error| {
+            runner_lifecycle_rejection(
+                RunnerLifecycleAdmissionRejectionCode::TransportFailure,
+                error.to_string(),
+            )
+        })?;
+        let event = parse_runner_lifecycle_event(&frame, expected_sequence)?;
+        if event.kind == RunnerLifecycleEventKind::ReceiverSupersession {
+            return Err(replacement_readiness_blocked());
+        }
+        admit_runner_lifecycle_event(&mut channel, &mut adapter, &mut expected_sequence, event)?;
     }
 }
 
@@ -32843,37 +33265,16 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             freshness_receipt,
         };
 
-        let anchor = fresh
-            .fixture
-            .adapter
-            .lifecycle
-            .store_replay
-            .as_ref()
-            .unwrap()
-            .clone();
-        let plan = {
-            let adapter = &mut fresh.fixture.adapter;
-            recovery_compiler::compile_recovery_from_verified_store_replay(
-                &anchor,
-                &mut adapter.journals,
-                &adapter.directories,
-                &adapter.roots,
-            )
-            .unwrap()
-        };
-        assert_eq!(plan.repairs.len(), 7);
-        let plan_id = text(&plan.value, "planId").unwrap().to_owned();
-        let elements = plan.value["orderedIntents"].as_array().unwrap().clone();
-        fresh.fixture.adapter.begin_recovery(plan).unwrap();
+        fresh.fixture.adapter.compile_and_append_recovery().unwrap();
         assert_eq!(fresh.fixture.adapter.lifecycle.phase, LifecyclePhase::Fresh);
-        let plan_receipt = fresh
-            .fixture
-            .adapter
-            .recovery
-            .as_ref()
+        let recovery = fresh.fixture.adapter.recovery.as_ref().unwrap();
+        assert_eq!(recovery.plan.repairs.len(), 7);
+        let plan_id = text(&recovery.plan.value, "planId").unwrap().to_owned();
+        let elements = recovery.plan.value["orderedIntents"]
+            .as_array()
             .unwrap()
-            .plan_receipt
             .clone();
+        let plan_receipt = recovery.plan_receipt.clone();
 
         for element in &elements {
             let operation = json!({
@@ -33733,6 +34134,100 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
                 .expect_err("named malformed runner event must reject");
             assert_eq!(rejection.code, expected, "{name}: {}", rejection.detail);
         }
+    }
+
+    #[test]
+    fn production_driver_reaches_authority_ready_from_the_genesis_fresh_cut() {
+        let fresh = fresh_lifecycle_fixture("production-driver-genesis-readiness");
+        let expected_volume = fresh.fixture.initial_volume.clone();
+        let FreshLifecycleFixture { fixture, .. } = fresh;
+        let AdapterFixture {
+            _cleanup, adapter, ..
+        } = fixture;
+        let (_peer, stream) = std::os::unix::net::UnixStream::pair().unwrap();
+        let channel = post_bootstrap_test_channel(stream);
+
+        let ready = drive_runner_lifecycle_events(channel, adapter)
+            .expect("the production driver must compile and complete genesis recovery at Fresh");
+        assert_eq!(ready.context.lifecycle.phase, LifecyclePhase::Ready);
+        assert_eq!(
+            ready
+                .use_authority()
+                .expect("the production arrival remains a current authority cut")
+                .volume_enrollment_head_digest(),
+            expected_volume,
+        );
+    }
+
+    #[test]
+    fn production_driver_replacement_refusal_has_distinct_exit_and_never_admits() {
+        let fixture = lifecycle_adapter_fixture("production-driver-replacement-refusal");
+        let mut supersession = sample_artifact(V3Schema::ReceiverSupersession, "driver-refusal");
+        patch_lifecycle_scope(&mut supersession, &fixture.admission);
+        patch_lifecycle_volume(&mut supersession, &fixture.initial_volume);
+        patch_lifecycle_validity(&mut supersession);
+        supersession["activeMarkerDigest"] = Value::String(fixture.active_marker_digest.clone());
+        supersession["newSidecarProcess"] = fixture.sidecar_process.clone();
+        supersession["newConnectionChallengeBase64"] = Value::String(BASE64.encode([0_u8; 32]));
+        let supersession_envelope = dual_envelope(
+            V3Schema::ReceiverSupersession,
+            "ReceiverSupersession",
+            "cortexkit-chaos-aimock-receiver-supersession/v1",
+            &supersession,
+            (&fixture.runner, &fixture.runner_signing),
+            (&fixture.host, &fixture.host_signing),
+        );
+        let replacement = runner_event_frame(
+            "ReceiverSupersession",
+            "DualSignerEnvelope",
+            V3Schema::ReceiverSupersession,
+            "ReceiverSupersession",
+            1,
+            &supersession_envelope,
+        );
+        let AdapterFixture {
+            _cleanup,
+            root,
+            adapter,
+            ..
+        } = fixture;
+        let (peer, stream) = std::os::unix::net::UnixStream::pair().unwrap();
+        let channel = post_bootstrap_test_channel(stream);
+        let writer = spawn_test_runner_frame_writer(&peer, replacement);
+
+        let rejection = match drive_runner_lifecycle_events(channel, adapter) {
+            Ok(_) => panic!("replacement must not reach lifecycle admission or readiness"),
+            Err(rejection) => rejection,
+        };
+        writer.join().unwrap();
+        assert_eq!(
+            rejection.code,
+            RunnerLifecycleAdmissionRejectionCode::ReadinessBlockedByDesign,
+        );
+        let stderr = rejection.to_string();
+        assert_eq!(
+            stderr,
+            "READINESS_BLOCKED_BY_DESIGN: replacement recovery planning is not implemented; the sidecar stopped before lifecycle admission",
+        );
+        assert!(
+            !stderr.contains('\n'),
+            "the operator prefix must stay on one line"
+        );
+        assert_eq!(
+            crate::sidecar_exit::exit_code_for_error(&stderr),
+            crate::sidecar_exit::EXIT_READINESS_BLOCKED_BY_DESIGN,
+        );
+        assert_ne!(
+            crate::sidecar_exit::EXIT_READINESS_BLOCKED_BY_DESIGN,
+            crate::sidecar_exit::EXIT_FAILURE,
+        );
+        assert_eq!(
+            std::fs::metadata(root.join(AUTHORITY_JOURNAL_ID))
+                .expect("the unopened authority journal remains inspectable")
+                .len(),
+            0,
+            "the driver refusal must precede the lifecycle admission append",
+        );
     }
 
     #[test]

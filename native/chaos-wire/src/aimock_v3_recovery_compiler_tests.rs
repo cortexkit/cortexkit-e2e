@@ -1430,6 +1430,37 @@ fn five_real_reconciliation_prefixes_classify_exact_physical_frontiers() {
 }
 
 #[test]
+fn replacement_driver_arm_expires_when_the_compiler_supports_replacement() {
+    let mut store = TestStore::new("replacement-driver-tripwire");
+    let mut facts = append_lifecycle(&mut store, "replacement").facts;
+    facts.current_start_kind = "ReceiverSuperseded".to_owned();
+    let volume_enrollment_head_digest = facts.volume_enrollment_head_digest.clone();
+    let compiler_error = match current_authority_candidates(&facts, &volume_enrollment_head_digest)
+    {
+        Err(error) => error,
+        Ok(_) => panic!(
+            "replacement planning support must remove the temporary driver refusal and exit code"
+        ),
+    };
+    assert!(
+        compiler_error
+            .to_string()
+            .contains("CurrentStatePlanningNotImplemented"),
+        "replacement support must remove the driver refusal and its exit code in the same change",
+    );
+
+    let driver_refusal = super::super::replacement_readiness_blocked();
+    assert_eq!(
+        driver_refusal.code,
+        super::super::RunnerLifecycleAdmissionRejectionCode::ReadinessBlockedByDesign,
+    );
+    assert_eq!(
+        crate::sidecar_exit::exit_code_for_error(&driver_refusal.to_string()),
+        crate::sidecar_exit::EXIT_READINESS_BLOCKED_BY_DESIGN,
+    );
+}
+
+#[test]
 fn fresh_lifecycle_rotation_binds_only_the_new_receiver_and_no_resume_api_exists() {
     let mut store = TestStore::new("receiver-rotation");
     let old = append_lifecycle(&mut store, "old");

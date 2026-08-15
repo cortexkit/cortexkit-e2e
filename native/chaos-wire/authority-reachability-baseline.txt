@@ -20,14 +20,15 @@
 # replay join. Runner lifecycle admission now verifies and persists VolumeEnrollmentHead,
 # ProcessActivation, and FreshnessHead through Fresh; admit_volume_enrollment_head,
 # admit_process_activation, admit_freshness_head, and their durable-effect verifiers are reachable but
-# postdate the frozen 116-symbol universe. No tracked symbol leaves the dead set at this cut, so the
-# measured historical set remains 48 dead / 68 reachable.
+# postdate the frozen 116-symbol universe. The production driver now compiles and executes the
+# genesis recovery plan through AuthorityReady, making every tracked recovery executor and seal
+# verifier reachable except the post-readiness AuthorityUse projection: 2 dead / 114 reachable.
 #
 # scripts/probes/verify-authority-reachability-baseline.ts temporarily removes the module allowance,
 # runs the compiler, derives diagnostics for aimock_v3_authority.rs, and compares the tracked dead set
 # below. The blanket allowance comes off when this list reaches zero.
 #
-# The original tracked universe contained 116 symbols across 130 warning sites. These 68 departures
+# The original tracked universe contained 116 symbols across 130 warning sites. These 114 departures
 # are now required to stay reachable; the drift probe fails if any returns to the compiler's dead set.
 # reachable DescriptorReplayFrame
 # reachable DescriptorReplaySnapshot
@@ -97,159 +98,73 @@
 # reachable verify_journal_head_binding
 # reachable verify_lifecycle_head_vector
 # reachable verify_lifecycle_join
+# reachable AuthorityContext
+# reachable AuthorityReady
+# reachable NonceEvidenceProjection
+# reachable PerformedFilesystemEffect
+# reachable PerformedJournalEffect
+# reachable PerformedRepair
+# reachable destination_parts
+# reachable directory_for_role
+# reachable domain_digest_u64
+# reachable entry_parts
+# reachable execute_filesystem_effect
+# reachable execute_required_fsyncs
+# reachable expected_receipt_suffix
+# reachable filesystem_entry_sort_key
+# reachable fixed_journal_id
+# reachable frame_for_receipt
+# reachable inventory_item_key
+# reachable native_fsync_evidence
+# reachable no_replace_link
+# reachable observed_entry
+# reachable operation_append_expectation
+# reachable phase_locator
+# reachable receipt_sequence
+# reachable snapshot_entry
+# reachable unlink_entry
+# reachable validate_fsync_plan
+# reachable validate_role_entry_name
+# reachable verified_bound_artifact_bytes
+# reachable verify_dependent_transaction_materialization
+# reachable verify_filesystem_absence_observation
+# reachable verify_filesystem_completion
+# reachable verify_historical_noop_completion_proof
+# reachable verify_historical_pre_recovery_heads
+# reachable verify_historical_reconciliation
+# reachable verify_historical_replay_evidence
+# reachable verify_inventory_item
+# reachable verify_nonce_evidence
+# reachable verify_only_recovery_effect
+# reachable verify_prerequisite_evidence
+# reachable verify_recovery_append_route
+# reachable verify_recursive_historical_locator_order
+# reachable verify_reference_receipts
+# reachable verify_resolved_dependency
+# reachable verify_seal_prerequisites
+# reachable verify_seal_summaries
+# reachable verify_source_prefix_heads
 #
-# 48 tracked dead symbols at 48 tracked warning sites in aimock_v3_authority.rs.
+# 2 tracked dead symbols at 2 tracked warning sites in aimock_v3_authority.rs.
 
-AuthorityContext
-AuthorityReady
 AuthorityUse
-NonceEvidenceProjection
-PerformedFilesystemEffect
-PerformedJournalEffect
-PerformedRepair
-destination_parts
-directory_for_role
-domain_digest_u64
-entry_parts
-execute_filesystem_effect
-execute_required_fsyncs
-expected_receipt_suffix
-filesystem_entry_sort_key
-fixed_journal_id
-frame_for_receipt
-inventory_item_key
-native_fsync_evidence
-no_replace_link
-observed_entry
-operation_append_expectation
-phase_locator
-receipt_sequence
-snapshot_entry
-unlink_entry
 use_authority
-validate_fsync_plan
-validate_role_entry_name
-verified_bound_artifact_bytes
-verify_dependent_transaction_materialization
-verify_filesystem_absence_observation
-verify_filesystem_completion
-verify_historical_noop_completion_proof
-verify_historical_pre_recovery_heads
-verify_historical_reconciliation
-verify_historical_replay_evidence
-verify_inventory_item
-verify_nonce_evidence
-verify_only_recovery_effect
-verify_prerequisite_evidence
-verify_recovery_append_route
-verify_recursive_historical_locator_order
-verify_reference_receipts
-verify_resolved_dependency
-verify_seal_prerequisites
-verify_seal_summaries
-verify_source_prefix_heads
 
 # Recovery compiler dead-symbol baseline.
 #
-# The compiler reports 96 unused symbols in this promoted submodule: 89 top-level items and seven
-# associated methods. Counting only top-level declarations would omit payload, receipt, journal_id,
-# frames, terminal_head, code, and as_str even though the dead_code lint names them. All 96 are
-# compiled without a non-test reachability root, so this exact set replaces clippy's presence-only
-# warning.
+# The production genesis driver reaches the anchored compiler entry, leaving only eleven metadata arms
+# unused: the test-only unanchored blocker and fields whose blocked/classification detail is not read
+# by the production success-or-error projection. This exact set replaces clippy's presence-only
+# warning and still fails on drift in either direction.
 #
-recovery_compiler::ArtifactMap
-recovery_compiler::AtomicObservationSummary
-recovery_compiler::AuthorityRecordObservation
 recovery_compiler::COMPILER_BLOCKER_CODES
-recovery_compiler::ClassifiedRow
-recovery_compiler::ComparatorKey
-recovery_compiler::CompilerBlockedOnExternalAbsenceProof
-recovery_compiler::CompilerBlockedResult
-recovery_compiler::CompilerBlocker
-recovery_compiler::CurrentAuthorityFacts
-recovery_compiler::CurrentRepairCandidate
-recovery_compiler::HEAD_SCHEMA
-recovery_compiler::HISTORICAL_DISPOSITION_DOMAIN
-recovery_compiler::HistoricalPhase
-recovery_compiler::InventoryArtifactMap
-recovery_compiler::NESTED_SCHEMA
-recovery_compiler::OrderedHistoricalFrontier
-recovery_compiler::ParsedFrame
-recovery_compiler::PlanOrderRows
-recovery_compiler::PlanRow
-recovery_compiler::RecoveryCompilerResult
-recovery_compiler::RepairKey
-recovery_compiler::ReplayCompilerFrame
-recovery_compiler::ReplayCompilerInput
-recovery_compiler::ReplayCompilerSnapshot
-recovery_compiler::ReplayIndex
-recovery_compiler::SealSemanticValidation
-recovery_compiler::allowed_in_journal
-recovery_compiler::artifact_maps
-recovery_compiler::as_str
-recovery_compiler::assert_immediate_audit_predecessor
-recovery_compiler::assert_plan_identity_bindings
-recovery_compiler::atomic_observation
-recovery_compiler::bound_artifact
-recovery_compiler::build_recovery_plan
-recovery_compiler::build_replay_index
-recovery_compiler::canonical
-recovery_compiler::canonical_bytes
-recovery_compiler::canonical_bytes_value
-recovery_compiler::catalog
-recovery_compiler::classify_rows
+recovery_compiler::UnanchoredTestOnly
+recovery_compiler::blocked_frontiers
+recovery_compiler::compiled_frontiers
+recovery_compiler::current_repairs
 recovery_compiler::code
-recovery_compiler::comparator_key
-recovery_compiler::compile_anchored_recovery
-recovery_compiler::compile_recovery_from_verified_store_replay
-recovery_compiler::compile_replay
-recovery_compiler::compiler_blockers
-recovery_compiler::current_admission_candidate
-recovery_compiler::current_authority_candidate
-recovery_compiler::current_authority_candidates
-recovery_compiler::current_authority_facts
-recovery_compiler::current_plan_element
-recovery_compiler::decode_authority_records
-recovery_compiler::digest_bytes
-recovery_compiler::domain_digest_u32
-recovery_compiler::domain_digest_u64
-recovery_compiler::error
-recovery_compiler::expected_effect
-recovery_compiler::external_absence_blocker
-recovery_compiler::find_tagged
-recovery_compiler::frames
-recovery_compiler::frontier_from_classified
-recovery_compiler::head_for_receipt
-recovery_compiler::historical_effect_value
-recovery_compiler::historical_plan_element
-recovery_compiler::intent_effect_absence_evidence
-recovery_compiler::journal_id
-recovery_compiler::kind_ordinal
-recovery_compiler::object
-recovery_compiler::option_receipt
-recovery_compiler::ordered_frontiers
-recovery_compiler::os_random_hex32
-recovery_compiler::parse_snapshots
-recovery_compiler::parse_u64
-recovery_compiler::payload
-recovery_compiler::pre_recovery_head_vector
-recovery_compiler::prerequisite_value
-recovery_compiler::receipt
-recovery_compiler::receipt_key
-recovery_compiler::receipt_value
-recovery_compiler::reconciled_targets
-recovery_compiler::replay_input_from_completed
-recovery_compiler::schema_for_payload
-recovery_compiler::sealed_plan_receipts
-recovery_compiler::sha256
-recovery_compiler::single_tagged_value
-recovery_compiler::strict_receipt_position
-recovery_compiler::suffix_receipts
-recovery_compiler::target_locator_value
-recovery_compiler::terminal_head
-recovery_compiler::text
-recovery_compiler::validate_intent
-recovery_compiler::validate_physical_recovery_chains
-recovery_compiler::validate_plan_head
-recovery_compiler::value_receipt_key
-recovery_compiler::verify_anchor_inventory_roots
+recovery_compiler::heads
+recovery_compiler::observation
+recovery_compiler::reason
+recovery_compiler::repair_index
+recovery_compiler::target_identity

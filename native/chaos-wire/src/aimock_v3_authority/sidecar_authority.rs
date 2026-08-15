@@ -42,7 +42,7 @@ use super::sidecar_bootstrap_exchange::{
 };
 use super::{
     ActiveCampaignMarkerRejection, AdmissionRecordResolutionRejection, AuthorityLifecycleAdapter,
-    BootstrapEadVectorRejection, BootstrapEpochFrameClass, BootstrapEpochRejection,
+    AuthorityReady, BootstrapEadVectorRejection, BootstrapEpochFrameClass, BootstrapEpochRejection,
     BootstrapRosterCarrierVerificationRejection, BootstrapRuntimeObservationRejection,
     BootstrapStatusCarrierVectorRejection, BootstrapTrustRosterLocalAnchors,
     BootstrapVolumeHeadVectorRejection, InheritedFdProcessHardeningProof, LinuxBoottimeClock,
@@ -913,7 +913,7 @@ pub(crate) fn run_sidecar() -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-fn run_sidecar_inner() -> Result<(), SidecarAuthorityRejection> {
+fn run_sidecar_inner() -> Result<AuthorityReady, SidecarAuthorityRejection> {
     let pre_bootstrap = PreBootstrapReceiverStore::acquire(
         Path::new(STORE_ROOT),
         RequiredStoreOwner {

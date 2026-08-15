@@ -1,12 +1,14 @@
 pub mod aimock_bootstrap_v2;
 pub mod aimock_v3;
-/// This module is only partially used in production, so the compiler still flags 48 tracked items
-/// in its lifecycle, store, and recovery paths as unused. `authority-reachability-baseline.txt`
-/// tracks that compiler-derived set and fails on drift. Remove this allowance when every tracked
-/// item has a production caller.
+/// The authority module is only partially reachable from production, leaving two authority
+/// definitions and eleven recovery-compiler metadata definitions intentionally unused. The
+/// temporary dead-code allowance is paired with `authority-reachability-baseline.txt`, which fails
+/// when either exact set changes; remove the allowance once every definition is reachable.
 #[allow(dead_code)]
 mod aimock_v3_authority;
 pub mod aimock_v3_transport;
+#[cfg(test)]
+mod sidecar_exit;
 
 /// Production sidecar entry. The authority module stays private so its reachability remains measurable.
 pub fn run_sidecar() -> Result<(), String> {
