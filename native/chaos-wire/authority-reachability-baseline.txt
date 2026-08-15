@@ -17,7 +17,11 @@
 # postdates the frozen universe. Receiver-key publication gives EnrollmentPublicMaterial its first
 # production consumer. The Store replay head minter makes SINGLE_SIGNER_SCHEMA reachable through
 # receiver-key envelope signing and authority_encoded_payload reachable through its exact enrollment
-# replay join. The measured historical set is now 48 dead / 68 reachable.
+# replay join. Runner lifecycle admission now verifies and persists VolumeEnrollmentHead,
+# ProcessActivation, and FreshnessHead through Fresh; admit_volume_enrollment_head,
+# admit_process_activation, admit_freshness_head, and their durable-effect verifiers are reachable but
+# postdate the frozen 116-symbol universe. No tracked symbol leaves the dead set at this cut, so the
+# measured historical set remains 48 dead / 68 reachable.
 #
 # scripts/probes/verify-authority-reachability-baseline.ts temporarily removes the module allowance,
 # runs the compiler, derives diagnostics for aimock_v3_authority.rs, and compares the tracked dead set

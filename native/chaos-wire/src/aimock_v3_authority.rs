@@ -23894,6 +23894,17 @@ enum RunnerLifecycleAdmissionRejectionCode {
     EmbeddedVolumeEnvelopeMalformed,
     VolumePayloadAnchorMismatchQuarantined,
     LifecycleRecordRejected,
+    VolumeHeadWrongSigner,
+    VolumeHeadDigestOrReceiptMismatch,
+    VolumeHeadSequenceOrPriorDigestViolation,
+    VolumeHeadPhaseIllegalArrival,
+    ProcessActivationWrongSigner,
+    ProcessActivationDigestOrReceiptMismatch,
+    ProcessActivationPhaseIllegalArrival,
+    FreshnessHeadWrongSigner,
+    FreshnessHeadDigestOrReceiptMismatch,
+    FreshnessHeadSequenceOrPriorDigestViolation,
+    FreshnessHeadPhaseIllegalArrival,
     ReceiverKeyPublicationRejected,
     DownstreamLifecycleUnavailable,
     OperationalEventUnavailable,
@@ -24079,6 +24090,159 @@ fn store_replay_head_mint_rejection(
         "Store replay head mint {code:?}: {}",
         detail.into()
     ))
+}
+
+const LIFECYCLE_HEAD_VECTOR_FIELDS: [&str; 12] = [
+    "authorityReceipt",
+    "authorityHead",
+    "episodesReceipt",
+    "episodesHead",
+    "commandsReceipt",
+    "commandsHead",
+    "auditReceipt",
+    "auditHead",
+    "immutableBundleRoot",
+    "ingressBodyRoot",
+    "handlerClosureRoot",
+    "episodeBoundaryRoot",
+];
+
+const LIFECYCLE_RECEIVER_IDENTITY_FIELDS: [&str; 6] = [
+    "receiverRole",
+    "receiverId",
+    "receiverIncarnation",
+    "enrollmentId",
+    "receiverKeyId",
+    "receiverSpkiSha256",
+];
+
+const LIFECYCLE_VOLUME_IDENTITY_FIELDS: [&str; 6] = [
+    "pvcUid",
+    "volumeHandle",
+    "volumeGeneration",
+    "volumeEnrollmentHeadDigest",
+    "rootGeneration",
+    "storageGeneration",
+];
+
+fn signed_lifecycle_payload_bytes(
+    envelope_bytes: &[u8],
+    schema: V3Schema,
+) -> Result<Vec<u8>, WireError> {
+    let envelope = parse_v3_artifact_for_parity(envelope_bytes, V3Schema::SingleSignerEnvelope)?;
+    let payload_bytes = decode(&envelope, "payloadBase64", MAX_LIFECYCLE_BYTES)?;
+    parse_v3_artifact_for_parity(&payload_bytes, schema)?;
+    Ok(payload_bytes)
+}
+
+fn signed_lifecycle_payload(envelope_bytes: &[u8], schema: V3Schema) -> Result<Value, WireError> {
+    let payload_bytes = signed_lifecycle_payload_bytes(envelope_bytes, schema)?;
+    parse_v3_artifact_for_parity(&payload_bytes, schema)
+}
+
+fn verify_equal_lifecycle_fields(
+    observed: &Value,
+    expected: &Value,
+    fields: &[&str],
+    label: &str,
+) -> Result<(), WireError> {
+    for field_name in fields {
+        if observed.get(*field_name) != expected.get(*field_name) {
+            return Err(failure(format!("{label} {field_name} mismatch")));
+        }
+    }
+    Ok(())
+}
+
+fn verify_exact_canonical_bytes_field(
+    payload: &Value,
+    field_name: &str,
+    expected: &[u8],
+    label: &str,
+) -> Result<(), WireError> {
+    let observed = canonical_bytes(field(payload, field_name)?)?;
+    if observed != expected {
+        return Err(failure(format!("{label} exact bytes mismatch")));
+    }
+    Ok(())
+}
+
+fn verify_non_regressing_lifecycle_head_vector(
+    payload: &Value,
+    floor: &Value,
+    journals: &StoreJournals,
+) -> Result<(), WireError> {
+    for (axis, journal_id) in [
+        ("authority", AUTHORITY_JOURNAL_ID),
+        ("episodes", EPISODE_JOURNAL_ID),
+        ("commands", COMMAND_JOURNAL_ID),
+        ("audit", AUDIT_JOURNAL_ID),
+    ] {
+        let receipt_field = format!("{axis}Receipt");
+        let head_field = format!("{axis}Head");
+        let floor_receipt = field(floor, &receipt_field)?;
+        let supplied_receipt = field(payload, &receipt_field)?;
+        let floor_sequence = if floor_receipt.is_null() {
+            0
+        } else {
+            canonical_decimal(
+                text(floor_receipt, "sequence")?,
+                "head-vector floor sequence",
+            )?
+        };
+        let replay = journals.replay(journal_id)?;
+        let supplied = if supplied_receipt.is_null() {
+            None
+        } else {
+            Some(
+                replay
+                    .frames
+                    .iter()
+                    .find(|frame| supplied_receipt == &frame.receipt.to_embedded_value())
+                    .map(|frame| &frame.receipt)
+                    .ok_or_else(|| {
+                        failure(format!(
+                            "volume head {axis} receipt is not an observed Store prefix"
+                        ))
+                    })?,
+            )
+        };
+        let supplied_sequence = supplied
+            .map(|receipt| canonical_decimal(receipt.sequence(), "head-vector sequence"))
+            .transpose()?
+            .unwrap_or(0);
+        if supplied_sequence < floor_sequence {
+            return Err(failure(format!(
+                "volume head {axis} receipt regresses below the replay-attested prefix"
+            )));
+        }
+        verify_journal_head_binding(field(payload, &head_field)?, journal_id, supplied)?;
+        let (device, inode) = journals.journal(journal_id)?.descriptor_identity();
+        if field(payload, &head_field)?
+            .pointer("/fileIdentity/device")
+            .and_then(Value::as_str)
+            != Some(device)
+            || field(payload, &head_field)?
+                .pointer("/fileIdentity/inode")
+                .and_then(Value::as_str)
+                != Some(inode)
+        {
+            return Err(failure(format!(
+                "volume head {axis} file identity differs from the open Store descriptor"
+            )));
+        }
+    }
+    verify_equal_lifecycle_fields(
+        payload,
+        floor,
+        &[
+            "immutableBundleRoot",
+            "ingressBodyRoot",
+            "handlerClosureRoot",
+            "episodeBoundaryRoot",
+        ],
+        "volume head replay inventory root",
+    )
 }
 
 struct AuthorityLifecycleAdapter {
@@ -24287,6 +24451,501 @@ impl AuthorityLifecycleAdapter {
         })?;
         self.receiver_key_publication_emitted = true;
         Ok(frame)
+    }
+
+    fn admit_volume_enrollment_head(
+        &mut self,
+        envelope_bytes: &[u8],
+    ) -> Result<(), RunnerLifecycleAdmissionRejection> {
+        self.assert_runtime_capabilities()
+            .map_err(lifecycle_record_admission_rejection)?;
+        if self.lifecycle.phase != LifecyclePhase::ReplayAttested {
+            return Err(runner_lifecycle_rejection(
+                RunnerLifecycleAdmissionRejectionCode::VolumeHeadPhaseIllegalArrival,
+                "VolumeEnrollmentHead is admissible only after Store replay attestation",
+            ));
+        }
+        let payload = self
+            .verify_lifecycle_envelope(
+                AuthorityRecordKind::VolumeEnrollmentHeadAcknowledged,
+                envelope_bytes,
+            )
+            .map_err(|error| {
+                runner_lifecycle_rejection(
+                    RunnerLifecycleAdmissionRejectionCode::VolumeHeadWrongSigner,
+                    error.to_string(),
+                )
+            })?;
+        let prior_payload = parse_v3_artifact_for_parity(
+            self.roots.current_volume_head_payload_bytes(),
+            V3Schema::VolumeEnrollmentHead,
+        )
+        .map_err(|error| {
+            runner_lifecycle_rejection(
+                RunnerLifecycleAdmissionRejectionCode::VolumeHeadDigestOrReceiptMismatch,
+                error.to_string(),
+            )
+        })?;
+        let prior_sequence = canonical_decimal(
+            text(&prior_payload, "sequence").map_err(|error| {
+                runner_lifecycle_rejection(
+                    RunnerLifecycleAdmissionRejectionCode::VolumeHeadSequenceOrPriorDigestViolation,
+                    error.to_string(),
+                )
+            })?,
+            "volume head sequence",
+        )
+        .map_err(|error| {
+            runner_lifecycle_rejection(
+                RunnerLifecycleAdmissionRejectionCode::VolumeHeadSequenceOrPriorDigestViolation,
+                error.to_string(),
+            )
+        })?;
+        let expected_sequence = prior_sequence.checked_add(1).ok_or_else(|| {
+            runner_lifecycle_rejection(
+                RunnerLifecycleAdmissionRejectionCode::VolumeHeadSequenceOrPriorDigestViolation,
+                "volume head sequence overflow",
+            )
+        })?;
+        let observed_sequence = canonical_decimal(
+            text(&payload, "sequence").map_err(|error| {
+                runner_lifecycle_rejection(
+                    RunnerLifecycleAdmissionRejectionCode::VolumeHeadSequenceOrPriorDigestViolation,
+                    error.to_string(),
+                )
+            })?,
+            "volume head sequence",
+        )
+        .map_err(|error| {
+            runner_lifecycle_rejection(
+                RunnerLifecycleAdmissionRejectionCode::VolumeHeadSequenceOrPriorDigestViolation,
+                error.to_string(),
+            )
+        })?;
+        if observed_sequence != expected_sequence
+            || text(&payload, "priorDigest").ok()
+                != Some(self.roots.volume_enrollment_head_digest())
+        {
+            return Err(runner_lifecycle_rejection(
+                RunnerLifecycleAdmissionRejectionCode::VolumeHeadSequenceOrPriorDigestViolation,
+                format!(
+                    "expected volume sequence {expected_sequence} and prior digest {}, received sequence {observed_sequence}",
+                    self.roots.volume_enrollment_head_digest()
+                ),
+            ));
+        }
+        self.verify_volume_enrollment_head_durable_effect(&payload)
+            .map_err(|error| {
+                runner_lifecycle_rejection(
+                    RunnerLifecycleAdmissionRejectionCode::VolumeHeadDigestOrReceiptMismatch,
+                    error.to_string(),
+                )
+            })?;
+        self.append_host_lifecycle_envelope(
+            AuthorityRecordKind::VolumeEnrollmentHeadAcknowledged,
+            envelope_bytes,
+        )
+        .map_err(lifecycle_record_admission_rejection)?;
+        Ok(())
+    }
+
+    fn verify_volume_enrollment_head_durable_effect(
+        &self,
+        payload: &Value,
+    ) -> Result<(), WireError> {
+        verify_lifecycle_join(
+            &self.roots,
+            &self.hardening,
+            AuthorityRecordKind::VolumeEnrollmentHeadAcknowledged,
+            payload,
+        )?;
+        let prior_payload = parse_v3_artifact_for_parity(
+            self.roots.current_volume_head_payload_bytes(),
+            V3Schema::VolumeEnrollmentHead,
+        )?;
+        if digest(self.roots.current_volume_head_payload_bytes())
+            != self.roots.volume_enrollment_head_digest()
+            || field(&prior_payload, "everEnrolled")? != &Value::Bool(false)
+            || field(payload, "everEnrolled")? != &Value::Bool(true)
+        {
+            return Err(failure(
+                "volume acknowledgement does not advance the authenticated false head",
+            ));
+        }
+        verify_equal_lifecycle_fields(
+            payload,
+            &prior_payload,
+            &[
+                "campaignId",
+                "scenarioId",
+                "universe",
+                "pvcUid",
+                "volumeHandle",
+                "volumeGeneration",
+                "provisioningRecordDigest",
+                "activeMarkerDigest",
+                "admissionHeadDigest",
+            ],
+            "volume acknowledgement",
+        )?;
+        let replay_envelope = &self
+            .lifecycle
+            .store_replay
+            .as_ref()
+            .ok_or_else(|| failure("volume acknowledgement has no retained replay receipt"))?
+            .0;
+        let replay_payload =
+            signed_lifecycle_payload(replay_envelope, V3Schema::StoreReplayHeadReceipt)?;
+        verify_non_regressing_lifecycle_head_vector(payload, &replay_payload, &self.journals)
+    }
+
+    fn admit_process_activation(
+        &mut self,
+        envelope_bytes: &[u8],
+    ) -> Result<(), RunnerLifecycleAdmissionRejection> {
+        self.assert_runtime_capabilities()
+            .map_err(lifecycle_record_admission_rejection)?;
+        if self.lifecycle.phase != LifecyclePhase::VolumeAcknowledged {
+            return Err(runner_lifecycle_rejection(
+                RunnerLifecycleAdmissionRejectionCode::ProcessActivationPhaseIllegalArrival,
+                "ProcessActivation is admissible only after the runner volume acknowledgement",
+            ));
+        }
+        let payload = self
+            .verify_lifecycle_envelope(AuthorityRecordKind::ProcessActivation, envelope_bytes)
+            .map_err(|error| {
+                runner_lifecycle_rejection(
+                    RunnerLifecycleAdmissionRejectionCode::ProcessActivationWrongSigner,
+                    error.to_string(),
+                )
+            })?;
+        self.verify_process_activation_durable_effect(&payload)
+            .map_err(|error| {
+                runner_lifecycle_rejection(
+                    RunnerLifecycleAdmissionRejectionCode::ProcessActivationDigestOrReceiptMismatch,
+                    error.to_string(),
+                )
+            })?;
+        self.append_host_lifecycle_envelope(AuthorityRecordKind::ProcessActivation, envelope_bytes)
+            .map_err(lifecycle_record_admission_rejection)?;
+        Ok(())
+    }
+
+    fn verify_process_activation_durable_effect(&self, payload: &Value) -> Result<(), WireError> {
+        verify_lifecycle_join(
+            &self.roots,
+            &self.hardening,
+            AuthorityRecordKind::ProcessActivation,
+            payload,
+        )?;
+        let (enrollment_envelope, enrollment_receipt) = self
+            .lifecycle
+            .enrollment
+            .as_ref()
+            .ok_or_else(|| failure("process activation has no retained receiver enrollment"))?;
+        let enrollment_payload =
+            signed_lifecycle_payload(enrollment_envelope, V3Schema::ReceiverEnrollment)?;
+        verify_equal_lifecycle_fields(
+            payload,
+            &enrollment_payload,
+            &LIFECYCLE_RECEIVER_IDENTITY_FIELDS,
+            "process activation receiver identity",
+        )?;
+        if text(payload, "receiverEnrollmentDigest")? != digest(enrollment_envelope)
+            || field(payload, "receiverEnrollmentReceipt")?
+                != &enrollment_receipt.to_embedded_value()
+        {
+            return Err(failure(
+                "process activation receiver enrollment digest or receipt mismatch",
+            ));
+        }
+
+        let (volume_envelope, volume_receipt) = self
+            .lifecycle
+            .volume_acknowledgement
+            .as_ref()
+            .ok_or_else(|| failure("process activation has no retained volume acknowledgement"))?;
+        let volume_payload_bytes =
+            signed_lifecycle_payload_bytes(volume_envelope, V3Schema::VolumeEnrollmentHead)?;
+        let volume_payload =
+            parse_v3_artifact_for_parity(&volume_payload_bytes, V3Schema::VolumeEnrollmentHead)?;
+        verify_exact_canonical_bytes_field(
+            payload,
+            "signedVolumeHeadEnvelopeBytes",
+            volume_envelope,
+            "process activation volume envelope",
+        )?;
+        if text(payload, "signedVolumeHeadEnvelopeSha256")? != digest(volume_envelope)
+            || field(payload, "volumeHeadAcknowledgementReceipt")?
+                != &volume_receipt.to_embedded_value()
+        {
+            return Err(failure(
+                "process activation volume acknowledgement digest or receipt mismatch",
+            ));
+        }
+        verify_equal_lifecycle_fields(
+            payload,
+            &volume_payload,
+            &["pvcUid", "volumeHandle", "volumeGeneration"],
+            "process activation volume identity",
+        )?;
+        if text(payload, "volumeEnrollmentHeadDigest")? != digest(&volume_payload_bytes) {
+            return Err(failure(
+                "process activation volume digest does not hash the acknowledged direct payload",
+            ));
+        }
+        verify_equal_lifecycle_fields(
+            payload,
+            &enrollment_payload,
+            &["rootGeneration", "storageGeneration"],
+            "process activation volume generation",
+        )?;
+
+        let (replay_envelope, _) =
+            self.lifecycle.store_replay.as_ref().ok_or_else(|| {
+                failure("process activation has no retained Store replay receipt")
+            })?;
+        let replay_payload =
+            signed_lifecycle_payload(replay_envelope, V3Schema::StoreReplayHeadReceipt)?;
+        verify_exact_canonical_bytes_field(
+            payload,
+            "storeReplayHeadReceiptEnvelopeBytes",
+            replay_envelope,
+            "process activation Store replay receipt",
+        )?;
+        if text(payload, "storeReplayHeadReceiptDigest")? != digest(replay_envelope) {
+            return Err(failure(
+                "process activation Store replay receipt digest mismatch",
+            ));
+        }
+
+        let attestation_envelope =
+            canonical_bytes(field(payload, "storeReplayHeadAttestationEnvelopeBytes")?)?;
+        if text(payload, "storeReplayHeadAttestationDigest")? != digest(&attestation_envelope) {
+            return Err(failure(
+                "process activation Store replay attestation digest mismatch",
+            ));
+        }
+        let keys = trusted_lifecycle_keys(&self.roots, self.lifecycle.receiver_key.as_ref());
+        verify_single_signer_envelope_against_trusted_keys(
+            &attestation_envelope,
+            V3Schema::StoreReplayHeadAttestation,
+            "StoreReplayHeadAttestation",
+            "host-witness",
+            "cortexkit-chaos-aimock-store-replay-head-attestation/v1",
+            &keys,
+        )?;
+        let attestation_payload =
+            signed_lifecycle_payload(&attestation_envelope, V3Schema::StoreReplayHeadAttestation)?;
+        ValidityWindow::from_payload(&attestation_payload)?.assert_live(self.clock.as_ref())?;
+        verify_lifecycle_join(
+            &self.roots,
+            &self.hardening,
+            AuthorityRecordKind::StoreReplayHeadReceipt,
+            &attestation_payload,
+        )?;
+        verify_exact_canonical_bytes_field(
+            &attestation_payload,
+            "storeReplayHeadReceiptEnvelopeBytes",
+            replay_envelope,
+            "Store replay attestation receipt",
+        )?;
+        if text(&attestation_payload, "storeReplayHeadReceiptDigest")? != digest(replay_envelope) {
+            return Err(failure(
+                "Store replay attestation does not digest the retained receipt envelope",
+            ));
+        }
+        verify_equal_lifecycle_fields(
+            &attestation_payload,
+            &replay_payload,
+            &LIFECYCLE_HEAD_VECTOR_FIELDS,
+            "Store replay attestation head vector",
+        )?;
+        verify_equal_lifecycle_fields(
+            &attestation_payload,
+            &replay_payload,
+            &[
+                "pvcUid",
+                "volumeHandle",
+                "volumeGeneration",
+                "volumeEnrollmentHeadDigest",
+                "sidecarProcess",
+            ],
+            "Store replay attestation identity",
+        )?;
+
+        let lifecycle_start = self
+            .lifecycle
+            .current_start_payload
+            .as_ref()
+            .ok_or_else(|| failure("process activation has no current lifecycle start"))?;
+        if field(payload, "eadAdmission")? != field(lifecycle_start, "eadAdmission")?
+            || text(payload, "currentFreshnessHeadDigest")? != ZERO_SHA256
+            || field(payload, "priorAuthorityReceipt")? != &volume_receipt.to_embedded_value()
+        {
+            return Err(failure(
+                "process activation EAD, initial freshness, or prior receipt mismatch",
+            ));
+        }
+        Ok(())
+    }
+
+    fn admit_freshness_head(
+        &mut self,
+        envelope_bytes: &[u8],
+    ) -> Result<(), RunnerLifecycleAdmissionRejection> {
+        self.assert_runtime_capabilities()
+            .map_err(lifecycle_record_admission_rejection)?;
+        if !matches!(
+            self.lifecycle.phase,
+            LifecyclePhase::Activated | LifecyclePhase::Fresh
+        ) {
+            return Err(runner_lifecycle_rejection(
+                RunnerLifecycleAdmissionRejectionCode::FreshnessHeadPhaseIllegalArrival,
+                "FreshnessHead is admissible only for an activated, unrevoked receiver",
+            ));
+        }
+        let payload = self
+            .verify_lifecycle_envelope(AuthorityRecordKind::FreshnessHead, envelope_bytes)
+            .map_err(|error| {
+                runner_lifecycle_rejection(
+                    RunnerLifecycleAdmissionRejectionCode::FreshnessHeadWrongSigner,
+                    error.to_string(),
+                )
+            })?;
+        let (expected_sequence, expected_prior_digest) = match self.lifecycle.freshness.as_ref() {
+            Some((prior_envelope, _, _)) => {
+                let prior_payload =
+                    signed_lifecycle_payload(prior_envelope, V3Schema::FreshnessHead).map_err(
+                        |error| {
+                            runner_lifecycle_rejection(
+                                RunnerLifecycleAdmissionRejectionCode::FreshnessHeadSequenceOrPriorDigestViolation,
+                                error.to_string(),
+                            )
+                        },
+                    )?;
+                let prior_sequence = canonical_decimal(
+                    text(&prior_payload, "sequence").map_err(|error| {
+                        runner_lifecycle_rejection(
+                            RunnerLifecycleAdmissionRejectionCode::FreshnessHeadSequenceOrPriorDigestViolation,
+                            error.to_string(),
+                        )
+                    })?,
+                    "freshness sequence",
+                )
+                .map_err(|error| {
+                    runner_lifecycle_rejection(
+                        RunnerLifecycleAdmissionRejectionCode::FreshnessHeadSequenceOrPriorDigestViolation,
+                        error.to_string(),
+                    )
+                })?;
+                (
+                    prior_sequence.checked_add(1).ok_or_else(|| {
+                        runner_lifecycle_rejection(
+                            RunnerLifecycleAdmissionRejectionCode::FreshnessHeadSequenceOrPriorDigestViolation,
+                            "freshness sequence overflow",
+                        )
+                    })?,
+                    digest(prior_envelope),
+                )
+            }
+            None => (1, ZERO_SHA256.to_owned()),
+        };
+        let observed_sequence = canonical_decimal(
+            text(&payload, "sequence").map_err(|error| {
+                runner_lifecycle_rejection(
+                    RunnerLifecycleAdmissionRejectionCode::FreshnessHeadSequenceOrPriorDigestViolation,
+                    error.to_string(),
+                )
+            })?,
+            "freshness sequence",
+        )
+        .map_err(|error| {
+            runner_lifecycle_rejection(
+                RunnerLifecycleAdmissionRejectionCode::FreshnessHeadSequenceOrPriorDigestViolation,
+                error.to_string(),
+            )
+        })?;
+        if observed_sequence != expected_sequence
+            || text(&payload, "priorFreshnessHeadDigest").ok()
+                != Some(expected_prior_digest.as_str())
+        {
+            return Err(runner_lifecycle_rejection(
+                RunnerLifecycleAdmissionRejectionCode::FreshnessHeadSequenceOrPriorDigestViolation,
+                format!(
+                    "expected freshness sequence {expected_sequence} and prior digest {expected_prior_digest}, received sequence {observed_sequence}"
+                ),
+            ));
+        }
+        self.verify_freshness_head_durable_effect(&payload)
+            .map_err(|error| {
+                runner_lifecycle_rejection(
+                    RunnerLifecycleAdmissionRejectionCode::FreshnessHeadDigestOrReceiptMismatch,
+                    error.to_string(),
+                )
+            })?;
+        self.append_host_lifecycle_envelope(AuthorityRecordKind::FreshnessHead, envelope_bytes)
+            .map_err(lifecycle_record_admission_rejection)?;
+        Ok(())
+    }
+
+    fn verify_freshness_head_durable_effect(&self, payload: &Value) -> Result<(), WireError> {
+        if self.lifecycle.revoked {
+            return Err(failure("freshness cannot revive a revoked receiver"));
+        }
+        verify_lifecycle_join(
+            &self.roots,
+            &self.hardening,
+            AuthorityRecordKind::FreshnessHead,
+            payload,
+        )?;
+        let (enrollment_envelope, _) = self
+            .lifecycle
+            .enrollment
+            .as_ref()
+            .ok_or_else(|| failure("freshness has no retained receiver enrollment"))?;
+        let enrollment_payload =
+            signed_lifecycle_payload(enrollment_envelope, V3Schema::ReceiverEnrollment)?;
+        verify_equal_lifecycle_fields(
+            payload,
+            &enrollment_payload,
+            &LIFECYCLE_RECEIVER_IDENTITY_FIELDS,
+            "freshness receiver identity",
+        )?;
+        if text(payload, "receiverEnrollmentDigest")? != digest(enrollment_envelope) {
+            return Err(failure("freshness receiver enrollment digest mismatch"));
+        }
+        let (activation_envelope, activation_receipt) = self
+            .lifecycle
+            .activation
+            .as_ref()
+            .ok_or_else(|| failure("freshness has no retained process activation"))?;
+        let activation_payload =
+            signed_lifecycle_payload(activation_envelope, V3Schema::ProcessActivation)?;
+        if text(payload, "processActivationDigest")? != digest(activation_envelope)
+            || field(payload, "processActivationReceipt")?
+                != &activation_receipt.to_embedded_value()
+        {
+            return Err(failure(
+                "freshness process activation digest or receipt mismatch",
+            ));
+        }
+        verify_equal_lifecycle_fields(
+            payload,
+            &activation_payload,
+            &LIFECYCLE_VOLUME_IDENTITY_FIELDS,
+            "freshness volume identity",
+        )?;
+        if field(payload, "eadAdmission")? != field(&activation_payload, "eadAdmission")?
+            || text(payload, "bootId")? != text(&activation_payload, "bootId")?
+            || field(payload, "priorAuthorityReceipt")?
+                != &self.current_authority_receipt_value()?
+        {
+            return Err(failure(
+                "freshness EAD, boot, or immediate prior authority receipt mismatch",
+            ));
+        }
+        Ok(())
     }
 
     fn append_host_lifecycle_envelope(
@@ -25192,13 +25851,19 @@ fn admit_one_runner_lifecycle_event(
                 .mint_store_replay_head_receipt()
                 .map_err(lifecycle_record_admission_rejection)?;
         }
-        RunnerLifecycleEventKind::FreshnessHead
-        | RunnerLifecycleEventKind::Revocation
-        | RunnerLifecycleEventKind::VolumeEnrollmentHead
-        | RunnerLifecycleEventKind::ProcessActivation => {
+        RunnerLifecycleEventKind::VolumeEnrollmentHead => {
+            adapter.admit_volume_enrollment_head(&event.payload_bytes)?;
+        }
+        RunnerLifecycleEventKind::ProcessActivation => {
+            adapter.admit_process_activation(&event.payload_bytes)?;
+        }
+        RunnerLifecycleEventKind::FreshnessHead => {
+            adapter.admit_freshness_head(&event.payload_bytes)?;
+        }
+        RunnerLifecycleEventKind::Revocation => {
             return Err(runner_lifecycle_rejection(
                 RunnerLifecycleAdmissionRejectionCode::DownstreamLifecycleUnavailable,
-                "runner event requires the unavailable post-enrollment lifecycle predecessor",
+                "runner event requires the unavailable post-Fresh lifecycle predecessor",
             ));
         }
         RunnerLifecycleEventKind::ClientDeathAttested
@@ -26140,10 +26805,13 @@ fn verify_lifecycle_join(
                 .map(|value| canonical_decimal(value, "volumeGeneration"))
                 .transpose()?
                 != Some(roots.volume_generation())
-            || payload
+            || (!matches!(
+                kind,
+                AuthorityRecordKind::ProcessActivation | AuthorityRecordKind::FreshnessHead
+            ) && payload
                 .get("volumeEnrollmentHeadDigest")
                 .and_then(Value::as_str)
-                .is_some_and(|digest| digest != roots.volume_enrollment_head_digest()))
+                .is_some_and(|digest| digest != roots.volume_enrollment_head_digest())))
     {
         return Err(failure(
             "lifecycle volume differs from trusted bootstrap roots",
@@ -29489,6 +30157,12 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         }
     }
 
+    fn copy_lifecycle_head_vector(value: &mut Value, source: &Value) {
+        for field_name in LIFECYCLE_HEAD_VECTOR_FIELDS {
+            value[field_name] = source[field_name].clone();
+        }
+    }
+
     struct AdapterTestClock;
 
     impl TrustedMonotonicClock for AdapterTestClock {
@@ -29848,14 +30522,26 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         fixture.adapter.mint_store_replay_head_receipt().unwrap()
     }
 
-    fn append_adapter_volume(fixture: &mut AdapterFixture) -> (Vec<u8>, StoreAppendReceipt) {
+    fn adapter_volume_envelope(fixture: &AdapterFixture) -> Vec<u8> {
         let mut volume = sample_artifact(V3Schema::VolumeEnrollmentHead, "volume");
         patch_lifecycle_scope(&mut volume, &fixture.admission);
         patch_lifecycle_volume(&mut volume, &fixture.initial_volume);
         volume["activeMarkerDigest"] = Value::String(fixture.active_marker_digest.clone());
         volume["everEnrolled"] = Value::Bool(true);
+        volume["sequence"] = Value::String("2".to_owned());
+        volume["priorDigest"] = Value::String(fixture.initial_volume.clone());
+        let prior_payload = parse_v3_artifact_for_parity(
+            fixture.adapter.roots.current_volume_head_payload_bytes(),
+            V3Schema::VolumeEnrollmentHead,
+        )
+        .unwrap();
+        volume["provisioningRecordDigest"] = prior_payload["provisioningRecordDigest"].clone();
+        let replay_envelope = &fixture.adapter.lifecycle.store_replay.as_ref().unwrap().0;
+        let replay_payload =
+            signed_lifecycle_payload(replay_envelope, V3Schema::StoreReplayHeadReceipt).unwrap();
+        copy_lifecycle_head_vector(&mut volume, &replay_payload);
         set_lifecycle_head_vector(&mut volume, &fixture.adapter.journals);
-        let envelope = single_envelope(
+        single_envelope(
             V3Schema::VolumeEnrollmentHead,
             "VolumeEnrollmentHead",
             "runner",
@@ -29863,7 +30549,11 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             &volume,
             &fixture.runner,
             &fixture.runner_signing,
-        );
+        )
+    }
+
+    fn append_adapter_volume(fixture: &mut AdapterFixture) -> (Vec<u8>, StoreAppendReceipt) {
+        let envelope = adapter_volume_envelope(fixture);
         let receipt = fixture
             .adapter
             .append_host_lifecycle_envelope(
@@ -29874,12 +30564,12 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         (envelope, receipt)
     }
 
-    fn append_adapter_activation(
-        fixture: &mut AdapterFixture,
+    fn adapter_activation_envelope(
+        fixture: &AdapterFixture,
         enrollment: &EnrollmentStep,
         volume_envelope: &[u8],
         volume_receipt: &StoreAppendReceipt,
-    ) -> (Vec<u8>, StoreAppendReceipt) {
+    ) -> Vec<u8> {
         let replay_envelope = fixture
             .adapter
             .lifecycle
@@ -29888,15 +30578,16 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             .unwrap()
             .0
             .clone();
-        let current_volume = fixture
-            .adapter
-            .roots
-            .volume_enrollment_head_digest()
-            .to_owned();
+        let replay_payload =
+            signed_lifecycle_payload(&replay_envelope, V3Schema::StoreReplayHeadReceipt).unwrap();
+        let volume_payload_bytes =
+            signed_lifecycle_payload_bytes(volume_envelope, V3Schema::VolumeEnrollmentHead)
+                .unwrap();
+        let current_volume = digest(&volume_payload_bytes);
         let mut replay_attestation =
             sample_artifact(V3Schema::StoreReplayHeadAttestation, "replay-attestation");
         patch_lifecycle_scope(&mut replay_attestation, &fixture.admission);
-        patch_lifecycle_volume(&mut replay_attestation, &current_volume);
+        patch_lifecycle_volume(&mut replay_attestation, &fixture.initial_volume);
         patch_lifecycle_validity(&mut replay_attestation);
         replay_attestation["activeMarkerDigest"] =
             Value::String(fixture.active_marker_digest.clone());
@@ -29908,7 +30599,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             Value::String(digest(&replay_envelope));
         replay_attestation["storeMountIdentity"] = fixture.no_prior["storeMountIdentity"].clone();
         replay_attestation["sidecarProcess"] = fixture.sidecar_process.clone();
-        set_lifecycle_head_vector(&mut replay_attestation, &fixture.adapter.journals);
+        copy_lifecycle_head_vector(&mut replay_attestation, &replay_payload);
         let replay_attestation_envelope = single_envelope(
             V3Schema::StoreReplayHeadAttestation,
             "StoreReplayHeadAttestation",
@@ -29947,8 +30638,9 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         activation["storeReplayHeadAttestationDigest"] =
             Value::String(digest(&replay_attestation_envelope));
         activation["eadAdmission"] = fixture.ead_admission.clone();
+        activation["currentFreshnessHeadDigest"] = Value::String(ZERO_SHA256.to_owned());
         activation["priorAuthorityReceipt"] = volume_receipt.to_embedded_value();
-        let envelope = single_envelope(
+        single_envelope(
             V3Schema::ProcessActivation,
             "ProcessActivation",
             "host-witness",
@@ -29956,12 +30648,71 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             &activation,
             &fixture.host,
             &fixture.host_signing,
-        );
+        )
+    }
+
+    fn append_adapter_activation(
+        fixture: &mut AdapterFixture,
+        enrollment: &EnrollmentStep,
+        volume_envelope: &[u8],
+        volume_receipt: &StoreAppendReceipt,
+    ) -> (Vec<u8>, StoreAppendReceipt) {
+        let envelope =
+            adapter_activation_envelope(fixture, enrollment, volume_envelope, volume_receipt);
         let receipt = fixture
             .adapter
             .append_host_lifecycle_envelope(AuthorityRecordKind::ProcessActivation, &envelope)
             .unwrap();
         (envelope, receipt)
+    }
+
+    fn adapter_freshness_envelope(
+        fixture: &AdapterFixture,
+        enrollment: &EnrollmentStep,
+        activation_envelope: &[u8],
+        activation_receipt: &StoreAppendReceipt,
+    ) -> Vec<u8> {
+        let activation_payload =
+            signed_lifecycle_payload(activation_envelope, V3Schema::ProcessActivation).unwrap();
+        let (sequence, prior_digest) = match fixture.adapter.lifecycle.freshness.as_ref() {
+            Some((prior_envelope, _, _)) => {
+                let prior_payload =
+                    signed_lifecycle_payload(prior_envelope, V3Schema::FreshnessHead).unwrap();
+                let prior_sequence = canonical_decimal(
+                    text(&prior_payload, "sequence").unwrap(),
+                    "freshness sequence",
+                )
+                .unwrap();
+                (prior_sequence + 1, digest(prior_envelope))
+            }
+            None => (1, ZERO_SHA256.to_owned()),
+        };
+        let mut freshness = sample_artifact(V3Schema::FreshnessHead, "freshness");
+        patch_lifecycle_scope(&mut freshness, &fixture.admission);
+        patch_lifecycle_volume(
+            &mut freshness,
+            text(&activation_payload, "volumeEnrollmentHeadDigest").unwrap(),
+        );
+        patch_lifecycle_validity(&mut freshness);
+        copy_receiver_identity(&mut freshness, &enrollment.payload);
+        freshness["activeMarkerDigest"] = Value::String(fixture.active_marker_digest.clone());
+        freshness["receiverEnrollmentDigest"] = Value::String(digest(&enrollment.envelope));
+        freshness["processActivationDigest"] = Value::String(digest(activation_envelope));
+        freshness["processActivationReceipt"] = activation_receipt.to_embedded_value();
+        freshness["eadAdmission"] = fixture.ead_admission.clone();
+        freshness["sequence"] = Value::String(sequence.to_string());
+        freshness["priorFreshnessHeadDigest"] = Value::String(prior_digest);
+        freshness["priorAuthorityReceipt"] =
+            fixture.adapter.current_authority_receipt_value().unwrap();
+        single_envelope(
+            V3Schema::FreshnessHead,
+            "FreshnessHead",
+            "host-witness",
+            "cortexkit-chaos-freshness-head/v1",
+            &freshness,
+            &fixture.host,
+            &fixture.host_signing,
+        )
     }
 
     fn append_adapter_freshness(
@@ -29970,32 +30721,11 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         activation_envelope: &[u8],
         activation_receipt: &StoreAppendReceipt,
     ) -> StoreAppendReceipt {
-        let current_volume = fixture
-            .adapter
-            .roots
-            .volume_enrollment_head_digest()
-            .to_owned();
-        let mut freshness = sample_artifact(V3Schema::FreshnessHead, "freshness");
-        patch_lifecycle_scope(&mut freshness, &fixture.admission);
-        patch_lifecycle_volume(&mut freshness, &current_volume);
-        patch_lifecycle_validity(&mut freshness);
-        copy_receiver_identity(&mut freshness, &enrollment.payload);
-        freshness["activeMarkerDigest"] = Value::String(fixture.active_marker_digest.clone());
-        freshness["receiverEnrollmentDigest"] = Value::String(digest(&enrollment.envelope));
-        freshness["processActivationDigest"] = Value::String(digest(activation_envelope));
-        freshness["processActivationReceipt"] = activation_receipt.to_embedded_value();
-        freshness["eadAdmission"] = fixture.ead_admission.clone();
-        freshness["sequence"] = Value::String("1".to_owned());
-        freshness["priorFreshnessHeadDigest"] = Value::String(ZERO_SHA256.to_owned());
-        freshness["priorAuthorityReceipt"] = activation_receipt.to_embedded_value();
-        let envelope = single_envelope(
-            V3Schema::FreshnessHead,
-            "FreshnessHead",
-            "host-witness",
-            "cortexkit-chaos-freshness-head/v1",
-            &freshness,
-            &fixture.host,
-            &fixture.host_signing,
+        let envelope = adapter_freshness_envelope(
+            fixture,
+            enrollment,
+            activation_envelope,
+            activation_receipt,
         );
         fixture
             .adapter
@@ -30776,6 +31506,19 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         }
     }
 
+    fn spawn_test_runner_frame_writer(
+        peer: &std::os::unix::net::UnixStream,
+        frame: Vec<u8>,
+    ) -> std::thread::JoinHandle<()> {
+        let mut writer = peer.try_clone().unwrap();
+        std::thread::spawn(move || {
+            writer
+                .write_all(&(frame.len() as u64).to_be_bytes())
+                .and_then(|()| writer.write_all(&frame))
+                .unwrap();
+        })
+    }
+
     fn admit_test_runner_frame(
         adapter: &mut AuthorityLifecycleAdapter,
         frame: Vec<u8>,
@@ -30793,6 +31536,26 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             admit_one_runner_lifecycle_event(&mut channel, adapter, &mut expected_sequence);
         writer.join().unwrap();
         result
+    }
+
+    fn assert_runner_arrival_rejection(
+        adapter: &mut AuthorityLifecycleAdapter,
+        event_kind: &str,
+        schema: V3Schema,
+        tag: &str,
+        envelope: &[u8],
+        expected: RunnerLifecycleAdmissionRejectionCode,
+        vector_name: &str,
+    ) {
+        let frame =
+            runner_event_frame(event_kind, "SingleSignerEnvelope", schema, tag, 1, envelope);
+        let rejection = admit_test_runner_frame(adapter, frame)
+            .expect_err("named downstream lifecycle refusal vector must reject");
+        assert_eq!(
+            rejection.code, expected,
+            "{vector_name}: {}",
+            rejection.detail
+        );
     }
 
     fn authority_record(
@@ -32814,21 +33577,60 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     }
 
     #[test]
-    fn receiver_key_publication_round_trip_admits_enrollment_and_mints_store_replay_head_receipt() {
-        let mut fixture = lifecycle_adapter_fixture("receiver-publication-enrollment-round-trip");
-        let genesis_receipt = append_adapter_genesis(&mut fixture);
+    fn runner_lifecycle_round_trip_walks_empty_to_fresh_and_accepts_a_second_freshness_head() {
+        let mut fixture = lifecycle_adapter_fixture("runner-lifecycle-empty-to-fresh");
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Empty);
+        let no_prior_envelope = dual_envelope(
+            V3Schema::NoPriorEnrollment,
+            "NoPriorEnrollment",
+            "cortexkit-chaos-no-prior-enrollment/v1",
+            &fixture.no_prior,
+            (&fixture.runner, &fixture.runner_signing),
+            (&fixture.host, &fixture.host_signing),
+        );
+        let genesis_frame = runner_event_frame(
+            "GenesisNoPriorEnrollment",
+            "DualSignerEnvelope",
+            V3Schema::NoPriorEnrollment,
+            "NoPriorEnrollment",
+            1,
+            &no_prior_envelope,
+        );
         let (mut peer, stream) = std::os::unix::net::UnixStream::pair().unwrap();
         let mut channel = post_bootstrap_test_channel(stream);
-        let publication = fixture
+        let peer_task = std::thread::spawn(move || {
+            peer.write_all(&(genesis_frame.len() as u64).to_be_bytes())
+                .and_then(|()| peer.write_all(&genesis_frame))
+                .unwrap();
+            let mut prefix = [0_u8; crate::aimock_v3_transport::FRAME_PREFIX_BYTES];
+            peer.read_exact(&mut prefix).unwrap();
+            let mut publication = vec![0_u8; u64::from_be_bytes(prefix) as usize];
+            peer.read_exact(&mut publication).unwrap();
+            (peer, publication)
+        });
+        let mut expected_sequence = 1;
+        admit_one_runner_lifecycle_event(
+            &mut channel,
+            &mut fixture.adapter,
+            &mut expected_sequence,
+        )
+        .expect("runner-delivered genesis is admitted");
+        let (peer, publication_bytes) = peer_task.join().unwrap();
+        let publication =
+            parse_v3_artifact_for_parity(&publication_bytes, V3Schema::ReceiverKeyPublication)
+                .unwrap();
+        assert_eq!(
+            fixture.adapter.lifecycle.phase,
+            LifecyclePhase::GenesisProof
+        );
+        let genesis_receipt = fixture
             .adapter
-            .emit_receiver_key_publication(&mut channel)
-            .unwrap();
-        let mut prefix = [0_u8; crate::aimock_v3_transport::FRAME_PREFIX_BYTES];
-        peer.read_exact(&mut prefix).unwrap();
-        let mut wire_publication = vec![0_u8; u64::from_be_bytes(prefix) as usize];
-        peer.read_exact(&mut wire_publication).unwrap();
-        assert_eq!(wire_publication, publication);
-        let publication: Value = serde_json::from_slice(&publication).unwrap();
+            .journals
+            .replay(AUTHORITY_JOURNAL_ID)
+            .unwrap()
+            .latest_receipt()
+            .unwrap()
+            .clone();
 
         let mut enrollment = sample_artifact(V3Schema::ReceiverEnrollment, "wire-enrollment");
         patch_lifecycle_scope(&mut enrollment, &fixture.admission);
@@ -32849,7 +33651,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         enrollment["challengeBase64"] = publication["challengeBase64"].clone();
         enrollment["sidecarProcess"] = fixture.sidecar_process.clone();
         enrollment["priorAuthorityReceipt"] = genesis_receipt.to_embedded_value();
-        let envelope = single_envelope(
+        let enrollment_envelope = single_envelope(
             V3Schema::ReceiverEnrollment,
             "ReceiverEnrollment",
             "host-witness",
@@ -32858,113 +33660,512 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             &fixture.host,
             &fixture.host_signing,
         );
-        let frame = runner_event_frame(
+        let enrollment_frame = runner_event_frame(
             "ReceiverEnrollment",
             "SingleSignerEnvelope",
             V3Schema::ReceiverEnrollment,
             "ReceiverEnrollment",
             2,
-            &envelope,
+            &enrollment_envelope,
         );
-        peer.write_all(&(frame.len() as u64).to_be_bytes())
-            .and_then(|()| peer.write_all(&frame))
-            .unwrap();
-        let mut expected_sequence = 2;
+        let writer = spawn_test_runner_frame_writer(&peer, enrollment_frame);
         admit_one_runner_lifecycle_event(
             &mut channel,
             &mut fixture.adapter,
             &mut expected_sequence,
         )
-        .expect("host-witness enrollment binds the published receiver key");
+        .expect("host-witness enrollment is admitted and mints Store replay evidence");
+        writer.join().unwrap();
         assert_eq!(
             fixture.adapter.lifecycle.phase,
             LifecyclePhase::ReplayAttested
         );
-        assert_eq!(expected_sequence, 3);
-        let authority_replay = fixture
-            .adapter
-            .journals
-            .replay(AUTHORITY_JOURNAL_ID)
-            .unwrap();
-        assert_eq!(authority_replay.frames.len(), 3);
-        let replay_record = authority_replay.frames.last().unwrap();
-        assert_eq!(
-            replay_record.value["recordKind"],
-            AuthorityRecordKind::StoreReplayHeadReceipt.wire_name()
-        );
-        let replay_envelope_bytes = decode(
-            &replay_record.value,
-            "payloadBytesBase64",
-            MAX_LIFECYCLE_BYTES,
-        )
-        .unwrap();
-        let receiver = fixture
-            .adapter
-            .receiver_secret
-            .as_ref()
-            .unwrap()
-            .trusted_public();
-        verify_single_signer_envelope_against_trusted_keys(
-            &replay_envelope_bytes,
-            V3Schema::StoreReplayHeadReceipt,
-            "StoreReplayHeadReceipt",
-            "authority-sidecar",
-            "cortexkit-chaos-aimock-store-replay-head-receipt/v1",
-            &[receiver],
-        )
-        .expect("the real mint signs with the enrolled receiver key");
-        let replay_envelope =
-            parse_v3_artifact_for_parity(&replay_envelope_bytes, V3Schema::SingleSignerEnvelope)
-                .unwrap();
-        let replay_payload_bytes =
-            decode(&replay_envelope, "payloadBase64", MAX_LIFECYCLE_BYTES).unwrap();
-        let replay_payload =
-            parse_v3_artifact_for_parity(&replay_payload_bytes, V3Schema::StoreReplayHeadReceipt)
-                .unwrap();
-        assert_eq!(replay_payload["replayCompleted"], true);
-        assert_eq!(
-            replay_payload["receiverEnrollmentDigest"],
-            digest(&envelope)
-        );
-        assert_eq!(
-            replay_payload["receiverEnrollmentReceipt"],
-            fixture
+        let enrollment_step = EnrollmentStep {
+            payload: enrollment,
+            envelope: enrollment_envelope,
+            receipt: fixture
                 .adapter
                 .lifecycle
                 .enrollment
                 .as_ref()
                 .unwrap()
                 .1
-                .to_embedded_value()
+                .clone(),
+        };
+        let replay_envelope = fixture
+            .adapter
+            .lifecycle
+            .store_replay
+            .as_ref()
+            .unwrap()
+            .0
+            .clone();
+        let replay_payload =
+            signed_lifecycle_payload(&replay_envelope, V3Schema::StoreReplayHeadReceipt).unwrap();
+        assert_eq!(replay_payload["replayCompleted"], true);
+
+        let volume_envelope = adapter_volume_envelope(&fixture);
+        let volume_frame = runner_event_frame(
+            "VolumeEnrollmentHead",
+            "SingleSignerEnvelope",
+            V3Schema::VolumeEnrollmentHead,
+            "VolumeEnrollmentHead",
+            3,
+            &volume_envelope,
         );
-        for (axis, journal_id) in [
-            ("authority", AUTHORITY_JOURNAL_ID),
-            ("episodes", EPISODE_JOURNAL_ID),
-            ("commands", COMMAND_JOURNAL_ID),
-            ("audit", AUDIT_JOURNAL_ID),
-        ] {
-            let observed = if journal_id == AUTHORITY_JOURNAL_ID {
-                Some(&fixture.adapter.lifecycle.enrollment.as_ref().unwrap().1)
-            } else {
-                fixture
-                    .adapter
-                    .journals
-                    .replay(journal_id)
-                    .unwrap()
-                    .latest_receipt()
-            };
-            let supplied_receipt = &replay_payload[format!("{axis}Receipt")];
-            assert!(
-                matches!(observed, Some(receipt) if supplied_receipt == &receipt.to_embedded_value())
-                    || observed.is_none() && supplied_receipt.is_null()
-            );
-            verify_journal_head_binding(
-                &replay_payload[format!("{axis}Head")],
-                journal_id,
-                observed,
-            )
-            .expect("minted heads are the exact completed descriptor replay");
-        }
+        let writer = spawn_test_runner_frame_writer(&peer, volume_frame);
+        admit_one_runner_lifecycle_event(
+            &mut channel,
+            &mut fixture.adapter,
+            &mut expected_sequence,
+        )
+        .expect("runner volume head arrival is durably acknowledged");
+        writer.join().unwrap();
+        assert_eq!(
+            fixture.adapter.lifecycle.phase,
+            LifecyclePhase::VolumeAcknowledged,
+            "ReplayAttested -> VolumeAcknowledged must be observed on the runner admission path"
+        );
+        let volume_receipt = fixture
+            .adapter
+            .lifecycle
+            .volume_acknowledgement
+            .as_ref()
+            .unwrap()
+            .1
+            .clone();
+
+        let activation_envelope = adapter_activation_envelope(
+            &fixture,
+            &enrollment_step,
+            &volume_envelope,
+            &volume_receipt,
+        );
+        let activation_frame = runner_event_frame(
+            "ProcessActivation",
+            "SingleSignerEnvelope",
+            V3Schema::ProcessActivation,
+            "ProcessActivation",
+            4,
+            &activation_envelope,
+        );
+        let writer = spawn_test_runner_frame_writer(&peer, activation_frame);
+        admit_one_runner_lifecycle_event(
+            &mut channel,
+            &mut fixture.adapter,
+            &mut expected_sequence,
+        )
+        .expect("host-witness process activation arrival is admitted");
+        writer.join().unwrap();
+        assert_eq!(
+            fixture.adapter.lifecycle.phase,
+            LifecyclePhase::Activated,
+            "VolumeAcknowledged -> Activated must be observed on the runner admission path"
+        );
+        let activation_receipt = fixture
+            .adapter
+            .lifecycle
+            .activation
+            .as_ref()
+            .unwrap()
+            .1
+            .clone();
+
+        let freshness_envelope = adapter_freshness_envelope(
+            &fixture,
+            &enrollment_step,
+            &activation_envelope,
+            &activation_receipt,
+        );
+        let freshness_frame = runner_event_frame(
+            "FreshnessHead",
+            "SingleSignerEnvelope",
+            V3Schema::FreshnessHead,
+            "FreshnessHead",
+            5,
+            &freshness_envelope,
+        );
+        let writer = spawn_test_runner_frame_writer(&peer, freshness_frame);
+        admit_one_runner_lifecycle_event(
+            &mut channel,
+            &mut fixture.adapter,
+            &mut expected_sequence,
+        )
+        .expect("first host-witness freshness head arrival is admitted");
+        writer.join().unwrap();
+        assert_eq!(
+            fixture.adapter.lifecycle.phase,
+            LifecyclePhase::Fresh,
+            "Activated -> Fresh must be observed on the runner admission path"
+        );
+        let first_freshness_receipt = fixture
+            .adapter
+            .lifecycle
+            .freshness
+            .as_ref()
+            .unwrap()
+            .1
+            .clone();
+
+        let second_freshness_envelope = adapter_freshness_envelope(
+            &fixture,
+            &enrollment_step,
+            &activation_envelope,
+            &activation_receipt,
+        );
+        let second_payload =
+            signed_lifecycle_payload(&second_freshness_envelope, V3Schema::FreshnessHead).unwrap();
+        assert_eq!(second_payload["sequence"], "2");
+        assert_eq!(
+            second_payload["priorFreshnessHeadDigest"],
+            digest(&freshness_envelope)
+        );
+        let second_freshness_frame = runner_event_frame(
+            "FreshnessHead",
+            "SingleSignerEnvelope",
+            V3Schema::FreshnessHead,
+            "FreshnessHead",
+            6,
+            &second_freshness_envelope,
+        );
+        let writer = spawn_test_runner_frame_writer(&peer, second_freshness_frame);
+        admit_one_runner_lifecycle_event(
+            &mut channel,
+            &mut fixture.adapter,
+            &mut expected_sequence,
+        )
+        .expect("a monotonic Fresh -> Fresh head is legal");
+        writer.join().unwrap();
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Fresh);
+        assert_ne!(
+            fixture.adapter.lifecycle.freshness.as_ref().unwrap().1,
+            first_freshness_receipt
+        );
+        assert_eq!(expected_sequence, 7);
+        assert_eq!(
+            fixture
+                .adapter
+                .journals
+                .replay(AUTHORITY_JOURNAL_ID)
+                .unwrap()
+                .frames
+                .len(),
+            7
+        );
+    }
+
+    #[test]
+    fn volume_head_arrival_has_named_refusal_vectors() {
+        let (mut fixture, genesis_receipt, enrollment) =
+            enrolled_lifecycle_fixture("volume-arrival-refusal-vectors");
+        append_adapter_replay(&mut fixture, &enrollment);
+        let valid_envelope = adapter_volume_envelope(&fixture);
+        let valid_payload =
+            signed_lifecycle_payload(&valid_envelope, V3Schema::VolumeEnrollmentHead).unwrap();
+
+        let rogue_signing = test_signing_key(0xa1);
+        let rogue = trusted_key("runner", "rogue-volume-runner", &rogue_signing);
+        let wrong_signer = single_envelope(
+            V3Schema::VolumeEnrollmentHead,
+            "VolumeEnrollmentHead",
+            "runner",
+            "cortexkit-chaos-volume-enrollment-head/v1",
+            &valid_payload,
+            &rogue,
+            &rogue_signing,
+        );
+        assert_runner_arrival_rejection(
+            &mut fixture.adapter,
+            "VolumeEnrollmentHead",
+            V3Schema::VolumeEnrollmentHead,
+            "VolumeEnrollmentHead",
+            &wrong_signer,
+            RunnerLifecycleAdmissionRejectionCode::VolumeHeadWrongSigner,
+            "volume-wrong-signer",
+        );
+
+        let mut receipt_mismatch = valid_payload.clone();
+        receipt_mismatch["authorityReceipt"] = genesis_receipt.to_embedded_value();
+        let (device, inode) = fixture.adapter.journals.authority.descriptor_identity();
+        receipt_mismatch["authorityHead"] = json!({
+            "schemaVersion": "chaos.aimock-journal-head-binding/v1",
+            "tag": "JournalHeadBinding",
+            "journalId": AUTHORITY_JOURNAL_ID,
+            "fileIdentity": {"device": device, "inode": inode},
+            "sequence": genesis_receipt.sequence(),
+            "endOffset": genesis_receipt.end_offset(),
+            "headDigest": genesis_receipt.head_digest(),
+        });
+        let receipt_mismatch = single_envelope(
+            V3Schema::VolumeEnrollmentHead,
+            "VolumeEnrollmentHead",
+            "runner",
+            "cortexkit-chaos-volume-enrollment-head/v1",
+            &receipt_mismatch,
+            &fixture.runner,
+            &fixture.runner_signing,
+        );
+        assert_runner_arrival_rejection(
+            &mut fixture.adapter,
+            "VolumeEnrollmentHead",
+            V3Schema::VolumeEnrollmentHead,
+            "VolumeEnrollmentHead",
+            &receipt_mismatch,
+            RunnerLifecycleAdmissionRejectionCode::VolumeHeadDigestOrReceiptMismatch,
+            "volume-replay-receipt-mismatch",
+        );
+
+        let mut sequence_violation = valid_payload.clone();
+        sequence_violation["sequence"] = Value::String("3".to_owned());
+        let sequence_violation = single_envelope(
+            V3Schema::VolumeEnrollmentHead,
+            "VolumeEnrollmentHead",
+            "runner",
+            "cortexkit-chaos-volume-enrollment-head/v1",
+            &sequence_violation,
+            &fixture.runner,
+            &fixture.runner_signing,
+        );
+        assert_runner_arrival_rejection(
+            &mut fixture.adapter,
+            "VolumeEnrollmentHead",
+            V3Schema::VolumeEnrollmentHead,
+            "VolumeEnrollmentHead",
+            &sequence_violation,
+            RunnerLifecycleAdmissionRejectionCode::VolumeHeadSequenceOrPriorDigestViolation,
+            "volume-sequence-gap",
+        );
+
+        let mut prior_digest_violation = valid_payload;
+        prior_digest_violation["priorDigest"] = Value::String(ZERO_SHA256.to_owned());
+        let prior_digest_violation = single_envelope(
+            V3Schema::VolumeEnrollmentHead,
+            "VolumeEnrollmentHead",
+            "runner",
+            "cortexkit-chaos-volume-enrollment-head/v1",
+            &prior_digest_violation,
+            &fixture.runner,
+            &fixture.runner_signing,
+        );
+        assert_runner_arrival_rejection(
+            &mut fixture.adapter,
+            "VolumeEnrollmentHead",
+            V3Schema::VolumeEnrollmentHead,
+            "VolumeEnrollmentHead",
+            &prior_digest_violation,
+            RunnerLifecycleAdmissionRejectionCode::VolumeHeadSequenceOrPriorDigestViolation,
+            "volume-prior-digest-violation",
+        );
+
+        fixture.adapter.lifecycle.phase = LifecyclePhase::Enrolled;
+        assert_runner_arrival_rejection(
+            &mut fixture.adapter,
+            "VolumeEnrollmentHead",
+            V3Schema::VolumeEnrollmentHead,
+            "VolumeEnrollmentHead",
+            &valid_envelope,
+            RunnerLifecycleAdmissionRejectionCode::VolumeHeadPhaseIllegalArrival,
+            "volume-phase-illegal-arrival",
+        );
+    }
+
+    #[test]
+    fn process_activation_arrival_has_named_refusal_vectors() {
+        let (mut fixture, _, enrollment) =
+            enrolled_lifecycle_fixture("activation-arrival-refusal-vectors");
+        append_adapter_replay(&mut fixture, &enrollment);
+        let (volume_envelope, volume_receipt) = append_adapter_volume(&mut fixture);
+        let valid_envelope =
+            adapter_activation_envelope(&fixture, &enrollment, &volume_envelope, &volume_receipt);
+        let valid_payload =
+            signed_lifecycle_payload(&valid_envelope, V3Schema::ProcessActivation).unwrap();
+
+        let rogue_signing = test_signing_key(0xa2);
+        let rogue = trusted_key("host-witness", "rogue-activation-host", &rogue_signing);
+        let wrong_signer = single_envelope(
+            V3Schema::ProcessActivation,
+            "ProcessActivation",
+            "host-witness",
+            "cortexkit-chaos-process-activation/v1",
+            &valid_payload,
+            &rogue,
+            &rogue_signing,
+        );
+        assert_runner_arrival_rejection(
+            &mut fixture.adapter,
+            "ProcessActivation",
+            V3Schema::ProcessActivation,
+            "ProcessActivation",
+            &wrong_signer,
+            RunnerLifecycleAdmissionRejectionCode::ProcessActivationWrongSigner,
+            "activation-wrong-signer",
+        );
+
+        let mut digest_mismatch = valid_payload.clone();
+        digest_mismatch["receiverEnrollmentDigest"] = Value::String("f".repeat(64));
+        let digest_mismatch = single_envelope(
+            V3Schema::ProcessActivation,
+            "ProcessActivation",
+            "host-witness",
+            "cortexkit-chaos-process-activation/v1",
+            &digest_mismatch,
+            &fixture.host,
+            &fixture.host_signing,
+        );
+        assert_runner_arrival_rejection(
+            &mut fixture.adapter,
+            "ProcessActivation",
+            V3Schema::ProcessActivation,
+            "ProcessActivation",
+            &digest_mismatch,
+            RunnerLifecycleAdmissionRejectionCode::ProcessActivationDigestOrReceiptMismatch,
+            "activation-enrollment-digest-mismatch",
+        );
+
+        let mut receipt_mismatch = valid_payload;
+        receipt_mismatch["priorAuthorityReceipt"]["sequence"] = Value::String("999".to_owned());
+        let receipt_mismatch = single_envelope(
+            V3Schema::ProcessActivation,
+            "ProcessActivation",
+            "host-witness",
+            "cortexkit-chaos-process-activation/v1",
+            &receipt_mismatch,
+            &fixture.host,
+            &fixture.host_signing,
+        );
+        assert_runner_arrival_rejection(
+            &mut fixture.adapter,
+            "ProcessActivation",
+            V3Schema::ProcessActivation,
+            "ProcessActivation",
+            &receipt_mismatch,
+            RunnerLifecycleAdmissionRejectionCode::ProcessActivationDigestOrReceiptMismatch,
+            "activation-prior-receipt-mismatch",
+        );
+
+        fixture.adapter.lifecycle.phase = LifecyclePhase::ReplayAttested;
+        assert_runner_arrival_rejection(
+            &mut fixture.adapter,
+            "ProcessActivation",
+            V3Schema::ProcessActivation,
+            "ProcessActivation",
+            &valid_envelope,
+            RunnerLifecycleAdmissionRejectionCode::ProcessActivationPhaseIllegalArrival,
+            "activation-phase-illegal-arrival",
+        );
+    }
+
+    #[test]
+    fn freshness_head_arrival_has_named_refusal_vectors() {
+        let (mut fixture, _, enrollment) =
+            enrolled_lifecycle_fixture("freshness-arrival-refusal-vectors");
+        append_adapter_replay(&mut fixture, &enrollment);
+        let (volume_envelope, volume_receipt) = append_adapter_volume(&mut fixture);
+        let (activation_envelope, activation_receipt) =
+            append_adapter_activation(&mut fixture, &enrollment, &volume_envelope, &volume_receipt);
+        let valid_envelope = adapter_freshness_envelope(
+            &fixture,
+            &enrollment,
+            &activation_envelope,
+            &activation_receipt,
+        );
+        let valid_payload =
+            signed_lifecycle_payload(&valid_envelope, V3Schema::FreshnessHead).unwrap();
+
+        let rogue_signing = test_signing_key(0xa3);
+        let rogue = trusted_key("host-witness", "rogue-freshness-host", &rogue_signing);
+        let wrong_signer = single_envelope(
+            V3Schema::FreshnessHead,
+            "FreshnessHead",
+            "host-witness",
+            "cortexkit-chaos-freshness-head/v1",
+            &valid_payload,
+            &rogue,
+            &rogue_signing,
+        );
+        assert_runner_arrival_rejection(
+            &mut fixture.adapter,
+            "FreshnessHead",
+            V3Schema::FreshnessHead,
+            "FreshnessHead",
+            &wrong_signer,
+            RunnerLifecycleAdmissionRejectionCode::FreshnessHeadWrongSigner,
+            "freshness-wrong-signer",
+        );
+
+        let mut digest_mismatch = valid_payload.clone();
+        digest_mismatch["processActivationDigest"] = Value::String("f".repeat(64));
+        let digest_mismatch = single_envelope(
+            V3Schema::FreshnessHead,
+            "FreshnessHead",
+            "host-witness",
+            "cortexkit-chaos-freshness-head/v1",
+            &digest_mismatch,
+            &fixture.host,
+            &fixture.host_signing,
+        );
+        assert_runner_arrival_rejection(
+            &mut fixture.adapter,
+            "FreshnessHead",
+            V3Schema::FreshnessHead,
+            "FreshnessHead",
+            &digest_mismatch,
+            RunnerLifecycleAdmissionRejectionCode::FreshnessHeadDigestOrReceiptMismatch,
+            "freshness-activation-digest-mismatch",
+        );
+
+        let mut sequence_violation = valid_payload.clone();
+        sequence_violation["sequence"] = Value::String("2".to_owned());
+        let sequence_violation = single_envelope(
+            V3Schema::FreshnessHead,
+            "FreshnessHead",
+            "host-witness",
+            "cortexkit-chaos-freshness-head/v1",
+            &sequence_violation,
+            &fixture.host,
+            &fixture.host_signing,
+        );
+        assert_runner_arrival_rejection(
+            &mut fixture.adapter,
+            "FreshnessHead",
+            V3Schema::FreshnessHead,
+            "FreshnessHead",
+            &sequence_violation,
+            RunnerLifecycleAdmissionRejectionCode::FreshnessHeadSequenceOrPriorDigestViolation,
+            "freshness-sequence-gap",
+        );
+
+        let mut prior_digest_violation = valid_payload;
+        prior_digest_violation["priorFreshnessHeadDigest"] = Value::String("f".repeat(64));
+        let prior_digest_violation = single_envelope(
+            V3Schema::FreshnessHead,
+            "FreshnessHead",
+            "host-witness",
+            "cortexkit-chaos-freshness-head/v1",
+            &prior_digest_violation,
+            &fixture.host,
+            &fixture.host_signing,
+        );
+        assert_runner_arrival_rejection(
+            &mut fixture.adapter,
+            "FreshnessHead",
+            V3Schema::FreshnessHead,
+            "FreshnessHead",
+            &prior_digest_violation,
+            RunnerLifecycleAdmissionRejectionCode::FreshnessHeadSequenceOrPriorDigestViolation,
+            "freshness-prior-digest-violation",
+        );
+
+        fixture.adapter.lifecycle.phase = LifecyclePhase::VolumeAcknowledged;
+        assert_runner_arrival_rejection(
+            &mut fixture.adapter,
+            "FreshnessHead",
+            V3Schema::FreshnessHead,
+            "FreshnessHead",
+            &valid_envelope,
+            RunnerLifecycleAdmissionRejectionCode::FreshnessHeadPhaseIllegalArrival,
+            "freshness-phase-illegal-arrival",
+        );
     }
 
     #[test]
@@ -33129,29 +34330,40 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     #[test]
     fn runner_event_unavailable_members_have_named_boundary_rejections() {
         let mut fixture = lifecycle_adapter_fixture("runner-event-unavailable-members");
-        let freshness_payload = sample_artifact(V3Schema::FreshnessHead, "freshness");
-        let freshness_envelope = single_envelope(
-            V3Schema::FreshnessHead,
-            "FreshnessHead",
-            "host-witness",
-            "cortexkit-chaos-freshness-head/v1",
-            &freshness_payload,
-            &fixture.host,
-            &fixture.host_signing,
+        let mut revocation_payload = sample_artifact(V3Schema::Revocation, "revocation");
+        let mut quiescence_fields = revocation_payload["quiescenceEvidence"]
+            .as_object()
+            .unwrap()
+            .clone();
+        quiescence_fields.remove("quiescenceEvidenceSha256");
+        revocation_payload["quiescenceEvidence"]["quiescenceEvidenceSha256"] = Value::String(
+            domain_digest(
+                "cortexkit-chaos-aimock-quiescence-evidence/v1",
+                &Value::Object(quiescence_fields),
+            )
+            .unwrap(),
+        );
+        let revocation_envelope = dual_envelope(
+            V3Schema::Revocation,
+            "Revocation",
+            "cortexkit-chaos-aimock-revocation/v1",
+            &revocation_payload,
+            (&fixture.runner, &fixture.runner_signing),
+            (&fixture.host, &fixture.host_signing),
         );
         let frame = runner_event_frame(
-            "FreshnessHead",
-            "SingleSignerEnvelope",
-            V3Schema::FreshnessHead,
-            "FreshnessHead",
+            "Revocation",
+            "DualSignerEnvelope",
+            V3Schema::Revocation,
+            "Revocation",
             1,
-            &freshness_envelope,
+            &revocation_envelope,
         );
         let rejection = admit_test_runner_frame(&mut fixture.adapter, frame).unwrap_err();
         assert_eq!(
             rejection.code,
             RunnerLifecycleAdmissionRejectionCode::DownstreamLifecycleUnavailable,
-            "downstream-lifecycle-predecessor: {}",
+            "post-Fresh-lifecycle-predecessor: {}",
             rejection.detail
         );
 
@@ -33185,6 +34397,17 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             RunnerLifecycleAdmissionRejectionCode::EmbeddedVolumeEnvelopeMalformed,
             RunnerLifecycleAdmissionRejectionCode::VolumePayloadAnchorMismatchQuarantined,
             RunnerLifecycleAdmissionRejectionCode::LifecycleRecordRejected,
+            RunnerLifecycleAdmissionRejectionCode::VolumeHeadWrongSigner,
+            RunnerLifecycleAdmissionRejectionCode::VolumeHeadDigestOrReceiptMismatch,
+            RunnerLifecycleAdmissionRejectionCode::VolumeHeadSequenceOrPriorDigestViolation,
+            RunnerLifecycleAdmissionRejectionCode::VolumeHeadPhaseIllegalArrival,
+            RunnerLifecycleAdmissionRejectionCode::ProcessActivationWrongSigner,
+            RunnerLifecycleAdmissionRejectionCode::ProcessActivationDigestOrReceiptMismatch,
+            RunnerLifecycleAdmissionRejectionCode::ProcessActivationPhaseIllegalArrival,
+            RunnerLifecycleAdmissionRejectionCode::FreshnessHeadWrongSigner,
+            RunnerLifecycleAdmissionRejectionCode::FreshnessHeadDigestOrReceiptMismatch,
+            RunnerLifecycleAdmissionRejectionCode::FreshnessHeadSequenceOrPriorDigestViolation,
+            RunnerLifecycleAdmissionRejectionCode::FreshnessHeadPhaseIllegalArrival,
             RunnerLifecycleAdmissionRejectionCode::ReceiverKeyPublicationRejected,
             RunnerLifecycleAdmissionRejectionCode::DownstreamLifecycleUnavailable,
             RunnerLifecycleAdmissionRejectionCode::OperationalEventUnavailable,
