@@ -18240,6 +18240,7 @@ mod projected_authority_anchors {
     /// authority layer. The constructor below accepts a previously verified epoch and a separately
     /// verified local-marker record so those trust states cannot be combined. The fields stay private
     /// to this submodule so sibling code cannot construct anchors directly with a struct literal.
+    #[derive(Clone)]
     pub(super) struct VerifiedAuthorityAnchors {
         pre_lock_session_hello_bytes: Vec<u8>,
         active_campaign_bytes: Vec<u8>,
@@ -23762,6 +23763,41 @@ impl AuthorityReady {
     fn use_authority(&self) -> Result<AuthorityUse<'_>, WireError> {
         self.context.authority_cut()
     }
+
+    fn into_lifecycle_adapter(self) -> AuthorityLifecycleAdapter {
+        let AuthorityContext {
+            receiver_secret,
+            roots,
+            hardening,
+            store_root,
+            receiver_lock,
+            directories,
+            journals,
+            lifecycle,
+            clock,
+            receiver_enrollment_digest: _,
+            process_activation_digest: _,
+            freshness_head_digest: _,
+            admission_head_digest: _,
+            volume_enrollment_head_digest: _,
+            readiness_receipt: _,
+            validity: _,
+            revoked: _,
+        } = self.context;
+        AuthorityLifecycleAdapter {
+            roots,
+            hardening,
+            store_root,
+            receiver_lock,
+            directories,
+            journals,
+            lifecycle,
+            receiver_secret: Some(receiver_secret),
+            receiver_key_publication_emitted: true,
+            recovery: None,
+            clock,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -23965,7 +24001,6 @@ enum RunnerLifecycleAdmissionRejectionCode {
     ReceiverKeyPublicationRejected,
     ReadinessBlockedByDesign,
     ReadinessTransitionRejected,
-    DownstreamLifecycleUnavailable,
     OperationalEventUnavailable,
 }
 
@@ -26258,6 +26293,8 @@ fn admit_runner_lifecycle_event(
                 })?;
         }
         RunnerLifecycleEventKind::ReceiverSupersession => {
+            // The dispatcher is authoritative because it verifies the revoked replay and durably
+            // appends supersession before replacement recovery can report its separate refusal.
             adapter
                 .append_host_lifecycle_envelope(
                     AuthorityRecordKind::ReceiverSuperseded,
@@ -26294,10 +26331,12 @@ fn admit_runner_lifecycle_event(
             adapter.admit_freshness_head(&event.payload_bytes)?;
         }
         RunnerLifecycleEventKind::Revocation => {
-            return Err(runner_lifecycle_rejection(
-                RunnerLifecycleAdmissionRejectionCode::DownstreamLifecycleUnavailable,
-                "runner event requires the unavailable post-Fresh lifecycle predecessor",
-            ));
+            adapter
+                .append_host_lifecycle_envelope(
+                    AuthorityRecordKind::Revocation,
+                    &event.payload_bytes,
+                )
+                .map_err(lifecycle_record_admission_rejection)?;
         }
         RunnerLifecycleEventKind::ClientDeathAttested
         | RunnerLifecycleEventKind::ClientReplacementEligibility => {
@@ -26356,11 +26395,11 @@ fn readiness_blocked_refusal_uses_sidecar_exit_prefix() {
 fn drive_runner_lifecycle_events(
     mut channel: crate::aimock_v3_transport::PostBootstrapRunnerChannel,
     mut adapter: AuthorityLifecycleAdapter,
-) -> Result<AuthorityReady, RunnerLifecycleAdmissionRejection> {
+) -> Result<(), RunnerLifecycleAdmissionRejection> {
     let mut expected_sequence = 1_u64;
     loop {
         if adapter.lifecycle.phase == LifecyclePhase::Fresh {
-            return match adapter.lifecycle.current_start {
+            let ready = match adapter.lifecycle.current_start {
                 Some(AuthorityRecordKind::NoPriorEnrollment) => adapter
                     .drive_genesis_recovery_to_readiness()
                     .map_err(|error| {
@@ -26368,15 +26407,25 @@ fn drive_runner_lifecycle_events(
                             RunnerLifecycleAdmissionRejectionCode::ReadinessTransitionRejected,
                             error.to_string(),
                         )
-                    }),
+                    })?,
                 Some(AuthorityRecordKind::ReceiverSuperseded) => {
-                    Err(replacement_readiness_blocked())
+                    return Err(replacement_readiness_blocked());
                 }
-                _ => Err(runner_lifecycle_rejection(
-                    RunnerLifecycleAdmissionRejectionCode::ReadinessTransitionRejected,
-                    "fresh lifecycle has no recognized genesis or replacement start",
-                )),
+                _ => {
+                    return Err(runner_lifecycle_rejection(
+                        RunnerLifecycleAdmissionRejectionCode::ReadinessTransitionRejected,
+                        "fresh lifecycle has no recognized genesis or replacement start",
+                    ));
+                }
             };
+            ready.use_authority().map_err(|error| {
+                runner_lifecycle_rejection(
+                    RunnerLifecycleAdmissionRejectionCode::ReadinessTransitionRejected,
+                    error.to_string(),
+                )
+            })?;
+            adapter = ready.into_lifecycle_adapter();
+            continue;
         }
         let frame = channel.receive_frame().map_err(|error| {
             runner_lifecycle_rejection(
@@ -26385,9 +26434,6 @@ fn drive_runner_lifecycle_events(
             )
         })?;
         let event = parse_runner_lifecycle_event(&frame, expected_sequence)?;
-        if event.kind == RunnerLifecycleEventKind::ReceiverSupersession {
-            return Err(replacement_readiness_blocked());
-        }
         admit_runner_lifecycle_event(&mut channel, &mut adapter, &mut expected_sequence, event)?;
     }
 }
@@ -32027,17 +32073,43 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         }
     }
 
+    fn write_test_runner_frame(
+        writer: &mut std::os::unix::net::UnixStream,
+        frame: &[u8],
+    ) -> std::io::Result<()> {
+        writer
+            .write_all(&(frame.len() as u64).to_be_bytes())
+            .and_then(|()| writer.write_all(frame))
+    }
+
     fn spawn_test_runner_frame_writer(
         peer: &std::os::unix::net::UnixStream,
         frame: Vec<u8>,
     ) -> std::thread::JoinHandle<()> {
         let mut writer = peer.try_clone().unwrap();
         std::thread::spawn(move || {
-            writer
-                .write_all(&(frame.len() as u64).to_be_bytes())
-                .and_then(|()| writer.write_all(&frame))
-                .unwrap();
+            write_test_runner_frame(&mut writer, &frame).unwrap();
         })
+    }
+
+    fn authority_journal_replay_from_path(root: &Path) -> Option<JournalReplay> {
+        let directory = VerifiedStoreDirectory::open(root).ok()?;
+        let (mut journal, _) = directory.open_journal(AUTHORITY_JOURNAL_ID).ok()?;
+        let snapshot = journal.descriptor_replay_snapshot().ok()?;
+        journal_replay(AUTHORITY_JOURNAL_ID, snapshot).ok()
+    }
+
+    fn wait_for_authority_readiness_receipt(root: &Path) -> StoreAppendReceipt {
+        for _ in 0..500 {
+            if let Some(replay) = authority_journal_replay_from_path(root)
+                && let Some(frame) = replay.frames.last()
+                && text(&frame.value, "recordKind").ok() == Some("AuthorityReadiness")
+            {
+                return frame.receipt.clone();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("production driver did not durably append readiness");
     }
 
     fn admit_test_runner_frame(
@@ -34152,31 +34224,122 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     }
 
     #[test]
-    fn production_driver_reaches_authority_ready_from_the_genesis_fresh_cut() {
-        let fresh = fresh_lifecycle_fixture("production-driver-genesis-readiness");
-        let expected_volume = fresh.fixture.initial_volume.clone();
-        let FreshLifecycleFixture { fixture, .. } = fresh;
+    fn post_readiness_revocation_arrival_has_named_refusal_vectors() {
+        let fresh = fresh_lifecycle_fixture("production-driver-post-readiness-revocation");
+        let FreshLifecycleFixture {
+            fixture,
+            enrollment,
+            activation_envelope,
+            activation_receipt,
+            ..
+        } = fresh;
+        let roots = fixture.adapter.roots.clone();
         let AdapterFixture {
-            _cleanup, adapter, ..
+            _cleanup,
+            root,
+            adapter,
+            runner_signing,
+            host_signing,
+            runner,
+            host,
+            admission,
+            initial_volume,
+            active_marker_digest,
+            ..
         } = fixture;
-        let (_peer, stream) = std::os::unix::net::UnixStream::pair().unwrap();
+        let root_for_writer = root.clone();
+        let (mut peer, stream) = std::os::unix::net::UnixStream::pair().unwrap();
         let channel = post_bootstrap_test_channel(stream);
+        let writer = std::thread::spawn(move || {
+            let readiness_receipt = wait_for_authority_readiness_receipt(&root_for_writer);
+            let mut revocation = sample_artifact(V3Schema::Revocation, "post-readiness");
+            patch_lifecycle_scope(&mut revocation, &admission);
+            revocation["activeMarkerDigest"] = Value::String(active_marker_digest);
+            patch_lifecycle_volume(&mut revocation, &initial_volume);
+            patch_lifecycle_validity(&mut revocation);
+            copy_receiver_identity(&mut revocation, &enrollment.payload);
+            revocation["receiverEnrollmentDigest"] = Value::String(digest(&enrollment.envelope));
+            revocation["processActivationDigest"] = Value::String(digest(&activation_envelope));
+            revocation["processActivationReceipt"] = activation_receipt.to_embedded_value();
+            revocation["reason"] = Value::String("RunnerRevoked".to_owned());
+            revocation["sequence"] = Value::String("1".to_owned());
+            revocation["priorRevocationDigest"] = Value::String(ZERO_SHA256.to_owned());
+            revocation["quiescenceEvidence"]["processActivationDigest"] =
+                revocation["processActivationDigest"].clone();
+            revocation["quiescenceEvidence"]["revocationReason"] = revocation["reason"].clone();
+            let mut quiescence_preimage = revocation["quiescenceEvidence"].clone();
+            quiescence_preimage
+                .as_object_mut()
+                .unwrap()
+                .remove("quiescenceEvidenceSha256");
+            revocation["quiescenceEvidence"]["quiescenceEvidenceSha256"] = Value::String(
+                domain_digest(
+                    "cortexkit-chaos-aimock-quiescence-evidence/v1",
+                    &quiescence_preimage,
+                )
+                .unwrap(),
+            );
+            revocation["finalAdmissionHeadDigest"] = Value::String(admission);
+            revocation["priorAuthorityReceipt"] = readiness_receipt.to_embedded_value();
+            let envelope = dual_envelope(
+                V3Schema::Revocation,
+                "Revocation",
+                "cortexkit-chaos-aimock-revocation/v1",
+                &revocation,
+                (&runner, &runner_signing),
+                (&host, &host_signing),
+            );
+            let accepted = runner_event_frame(
+                "Revocation",
+                "DualSignerEnvelope",
+                V3Schema::Revocation,
+                "Revocation",
+                1,
+                &envelope,
+            );
+            let sequence_guard = runner_event_frame(
+                "Revocation",
+                "DualSignerEnvelope",
+                V3Schema::Revocation,
+                "Revocation",
+                3,
+                &envelope,
+            );
+            write_test_runner_frame(&mut peer, &accepted).unwrap();
+            write_test_runner_frame(&mut peer, &sequence_guard).unwrap();
+            envelope
+        });
 
-        let ready = drive_runner_lifecycle_events(channel, adapter)
-            .expect("the production driver must compile and complete genesis recovery at Fresh");
-        assert_eq!(ready.context.lifecycle.phase, LifecyclePhase::Ready);
+        let rejection = drive_runner_lifecycle_events(channel, adapter)
+            .expect_err("the retained production channel must examine the frame after revocation");
         assert_eq!(
-            ready
-                .use_authority()
-                .expect("the production arrival remains a current authority cut")
-                .volume_enrollment_head_digest(),
-            expected_volume,
+            rejection.code,
+            RunnerLifecycleAdmissionRejectionCode::SequenceMismatch,
+            "{}",
+            rejection.detail,
         );
+        let revocation_envelope = writer.join().unwrap();
+        let replay = authority_journal_replay_from_path(&root)
+            .expect("the production driver authority journal remains replayable");
+        let projected = replay_authority_lifecycle(&replay, &roots)
+            .expect("the production driver journal has a valid lifecycle projection");
+        assert_eq!(projected.phase, LifecyclePhase::Revoked);
+        let (retained_envelope, retained_receipt, retained_payload) = projected
+            .revocation
+            .as_ref()
+            .expect("post-readiness revocation remains in the replay projection");
+        assert_eq!(retained_envelope, &revocation_envelope);
+        assert_eq!(
+            Some(retained_receipt),
+            replay.latest_receipt(),
+            "revocation is the durable authority head",
+        );
+        assert_eq!(text(retained_payload, "tag").unwrap(), "Revocation");
     }
 
     #[test]
-    fn production_driver_replacement_refusal_has_distinct_exit_and_never_admits() {
-        let fixture = lifecycle_adapter_fixture("production-driver-replacement-refusal");
+    fn receiver_supersession_arrival_has_named_refusal_vectors() {
+        let fixture = lifecycle_adapter_fixture("production-driver-supersession-dispatch");
         let mut supersession = sample_artifact(V3Schema::ReceiverSupersession, "driver-refusal");
         patch_lifecycle_scope(&mut supersession, &fixture.admission);
         patch_lifecycle_volume(&mut supersession, &fixture.initial_volume);
@@ -34210,38 +34373,25 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         let channel = post_bootstrap_test_channel(stream);
         let writer = spawn_test_runner_frame_writer(&peer, replacement);
 
-        let rejection = match drive_runner_lifecycle_events(channel, adapter) {
-            Ok(_) => panic!("replacement must not reach lifecycle admission or readiness"),
-            Err(rejection) => rejection,
-        };
+        let rejection = drive_runner_lifecycle_events(channel, adapter)
+            .expect_err("supersession without revoked replay must fail in the dispatcher");
         writer.join().unwrap();
         assert_eq!(
             rejection.code,
-            RunnerLifecycleAdmissionRejectionCode::ReadinessBlockedByDesign,
-        );
-        let stderr = rejection.to_string();
-        assert_eq!(
-            stderr,
-            "READINESS_BLOCKED_BY_DESIGN: replacement recovery planning is not implemented; the sidecar stopped before lifecycle admission",
+            RunnerLifecycleAdmissionRejectionCode::LifecycleRecordRejected,
         );
         assert!(
-            !stderr.contains('\n'),
-            "the operator prefix must stay on one line"
-        );
-        assert_eq!(
-            crate::sidecar_exit::exit_code_for_error(&stderr),
-            crate::sidecar_exit::EXIT_READINESS_BLOCKED_BY_DESIGN,
-        );
-        assert_ne!(
-            crate::sidecar_exit::EXIT_READINESS_BLOCKED_BY_DESIGN,
-            crate::sidecar_exit::EXIT_FAILURE,
+            rejection
+                .detail
+                .contains("completely replayed revoked authority"),
+            "the dispatcher must remain the authoritative supersession gate",
         );
         assert_eq!(
             std::fs::metadata(root.join(AUTHORITY_JOURNAL_ID))
-                .expect("the unopened authority journal remains inspectable")
+                .expect("the authority journal remains inspectable")
                 .len(),
             0,
-            "the driver refusal must precede the lifecycle admission append",
+            "rejected supersession must not have a Store effect",
         );
     }
 
@@ -35029,7 +35179,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     }
 
     #[test]
-    fn runner_event_unavailable_members_have_named_boundary_rejections() {
+    fn runner_event_members_are_all_routed_and_refused_on_their_merits() {
         let mut fixture = lifecycle_adapter_fixture("runner-event-unavailable-members");
         let mut revocation_payload = sample_artifact(V3Schema::Revocation, "revocation");
         let mut quiescence_fields = revocation_payload["quiescenceEvidence"]
@@ -35061,10 +35211,19 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             &revocation_envelope,
         );
         let rejection = admit_test_runner_frame(&mut fixture.adapter, frame).unwrap_err();
+        // Every runner event kind now has a dispatcher arm, so no kind is refused for being
+        // unroutable. A revocation arriving before the lifecycle reaches Fresh is refused on its
+        // own merits -- by the freshness check it actually fails -- rather than by a blanket
+        // "downstream unavailable" verdict that named the missing route instead of the defect.
         assert_eq!(
             rejection.code,
-            RunnerLifecycleAdmissionRejectionCode::DownstreamLifecycleUnavailable,
-            "post-Fresh-lifecycle-predecessor: {}",
+            RunnerLifecycleAdmissionRejectionCode::LifecycleRecordRejected,
+            "pre-Fresh revocation must be refused by the freshness check it fails: {}",
+            rejection.detail
+        );
+        assert!(
+            rejection.detail.contains("freshness"),
+            "the refusal must name the condition that failed, not the routing: {}",
             rejection.detail
         );
 
@@ -35110,7 +35269,6 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             RunnerLifecycleAdmissionRejectionCode::FreshnessHeadSequenceOrPriorDigestViolation,
             RunnerLifecycleAdmissionRejectionCode::FreshnessHeadPhaseIllegalArrival,
             RunnerLifecycleAdmissionRejectionCode::ReceiverKeyPublicationRejected,
-            RunnerLifecycleAdmissionRejectionCode::DownstreamLifecycleUnavailable,
             RunnerLifecycleAdmissionRejectionCode::OperationalEventUnavailable,
         ] {
             let needle = format!("RunnerLifecycleAdmissionRejectionCode::{code:?}");

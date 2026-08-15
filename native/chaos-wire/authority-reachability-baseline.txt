@@ -21,8 +21,9 @@
 # ProcessActivation, and FreshnessHead through Fresh; admit_volume_enrollment_head,
 # admit_process_activation, admit_freshness_head, and their durable-effect verifiers are reachable but
 # postdate the frozen 116-symbol universe. The production driver now compiles and executes the
-# genesis recovery plan through AuthorityReady, making every tracked recovery executor and seal
-# verifier reachable except the post-readiness AuthorityUse projection: 2 dead / 114 reachable.
+# genesis recovery plan through AuthorityReady, then revalidates AuthorityUse before retaining the
+# context for open-ended lifecycle dispatch. AuthorityUse and use_authority leave the dead set:
+# 0 dead / 116 reachable.
 #
 # scripts/probes/verify-authority-reachability-baseline.ts temporarily removes the module allowance,
 # runs the compiler, derives diagnostics for aimock_v3_authority.rs, and compares the tracked dead set
@@ -100,6 +101,7 @@
 # reachable verify_lifecycle_join
 # reachable AuthorityContext
 # reachable AuthorityReady
+# reachable AuthorityUse
 # reachable NonceEvidenceProjection
 # reachable PerformedFilesystemEffect
 # reachable PerformedJournalEffect
@@ -144,11 +146,9 @@
 # reachable verify_seal_prerequisites
 # reachable verify_seal_summaries
 # reachable verify_source_prefix_heads
+# reachable use_authority
 #
-# 2 tracked dead symbols at 2 tracked warning sites in aimock_v3_authority.rs.
-
-AuthorityUse
-use_authority
+# 0 tracked dead symbols at 0 tracked warning sites in aimock_v3_authority.rs.
 
 # Recovery compiler dead-symbol baseline.
 #

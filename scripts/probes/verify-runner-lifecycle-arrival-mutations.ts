@@ -106,6 +106,10 @@ async function restoreSource(): Promise<void> {
 const volumeTest = "volume_head_arrival_has_named_refusal_vectors";
 const activationTest = "process_activation_arrival_has_named_refusal_vectors";
 const freshnessTest = "freshness_head_arrival_has_named_refusal_vectors";
+const supersessionTest =
+  "receiver_supersession_arrival_has_named_refusal_vectors";
+const revocationTest =
+  "post_readiness_revocation_arrival_has_named_refusal_vectors";
 const mutations: readonly Mutation[] = [
   {
     label: "delete single-signer arrival verification",
@@ -216,15 +220,35 @@ const mutations: readonly Mutation[] = [
         }`,
     expectedFailures: [freshnessTest],
   },
+  {
+    label: "delete authoritative supersession dispatcher admission",
+    pattern: `            adapter
+                .append_host_lifecycle_envelope(
+                    AuthorityRecordKind::ReceiverSuperseded,
+                    &event.payload_bytes,
+                )
+                .map_err(lifecycle_record_admission_rejection)?;`,
+    expectedFailures: [supersessionTest],
+  },
+  {
+    label: "delete post-readiness revocation dispatcher admission",
+    pattern: `            adapter
+                .append_host_lifecycle_envelope(
+                    AuthorityRecordKind::Revocation,
+                    &event.payload_bytes,
+                )
+                .map_err(lifecycle_record_admission_rejection)?;`,
+    expectedFailures: [revocationTest],
+  },
 ];
 
 const baseline = runTests();
 if (
   !baseline.success ||
-  baseline.passed.length !== 3 ||
+  baseline.passed.length !== 5 ||
   baseline.failed.length !== 0
 ) {
-  throw new Error(`runner lifecycle mutation baseline is not 3/3 green\n${baseline.output}`);
+  throw new Error(`runner lifecycle mutation baseline is not 5/5 green\n${baseline.output}`);
 }
 
 const filter = process.env.RUNNER_LIFECYCLE_ARRIVAL_MUTATION_FILTER;

@@ -62,8 +62,8 @@ const trackedAuthorityUniverse = new Set([
   ...expectedReachable,
 ]);
 if (
-  expectedAuthorityDead.size !== 2 ||
-  expectedReachable.size !== 114 ||
+  expectedAuthorityDead.size !== 0 ||
+  expectedReachable.size !== 116 ||
   trackedAuthorityUniverse.size !== 116
 ) {
   throw new Error(

@@ -42,7 +42,7 @@ use super::sidecar_bootstrap_exchange::{
 };
 use super::{
     ActiveCampaignMarkerRejection, AdmissionRecordResolutionRejection, AuthorityLifecycleAdapter,
-    AuthorityReady, BootstrapEadVectorRejection, BootstrapEpochFrameClass, BootstrapEpochRejection,
+    BootstrapEadVectorRejection, BootstrapEpochFrameClass, BootstrapEpochRejection,
     BootstrapRosterCarrierVerificationRejection, BootstrapRuntimeObservationRejection,
     BootstrapStatusCarrierVectorRejection, BootstrapTrustRosterLocalAnchors,
     BootstrapVolumeHeadVectorRejection, InheritedFdProcessHardeningProof, LinuxBoottimeClock,
@@ -906,14 +906,12 @@ impl Display for SidecarAuthorityRejection {
     }
 }
 
-/// Reads the two local descriptor roots, then runs the authority chain once the runner channel exists.
+/// Reads the two local descriptor roots, then continuously runs the authority chain on the runner channel.
 pub(crate) fn run_sidecar() -> Result<(), String> {
-    run_sidecar_inner()
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+    run_sidecar_inner().map_err(|error| error.to_string())
 }
 
-fn run_sidecar_inner() -> Result<AuthorityReady, SidecarAuthorityRejection> {
+fn run_sidecar_inner() -> Result<(), SidecarAuthorityRejection> {
     let pre_bootstrap = PreBootstrapReceiverStore::acquire(
         Path::new(STORE_ROOT),
         RequiredStoreOwner {
