@@ -61,12 +61,14 @@ const DEFAULT_BROCA_SESSION = join(BROCA_TARGET, "broca-session");
 const CALLOSUM_TARGET = join(homedir(), "Work/Projects/CortexKit/callosum/target/debug");
 const ENGRAM_TARGET = join(homedir(), "Work/Projects/CortexKit/engram/target/debug");
 const INSULA_TARGET = join(homedir(), "Work/Projects/CortexKit/insula/target/debug");
+const ASTROCYTE_TARGET = join(homedir(), "Work/Projects/CortexKit/astrocyte/target/debug");
 const PREFRONTAL_TARGET = join(homedir(), "Work/Projects/CortexKit/prefrontal/target/debug");
 const THALAMUS_TARGET = join(homedir(), "Work/Projects/CortexKit/thalamus/target/debug");
 const CLAUSTRUM_TARGET = join(homedir(), "Work/Projects/CortexKit/claustrum/target/debug");
 const DEFAULT_CALLOSUM = join(CALLOSUM_TARGET, "ck-callosum");
 const DEFAULT_ENGRAM = join(ENGRAM_TARGET, "ck-engram");
 const DEFAULT_INSULA = join(INSULA_TARGET, "ck-insula");
+const DEFAULT_ASTROCYTE = join(ASTROCYTE_TARGET, "ck-astrocyte");
 const DEFAULT_THALAMUS = join(THALAMUS_TARGET, "ck-thalamus");
 const DEFAULT_CLAUSTRUM = join(CLAUSTRUM_TARGET, "ck-claustrum");
 const DEFAULT_PREFRONTAL_CORE = join(PREFRONTAL_TARGET, "ck-prefrontal-core");
@@ -247,6 +249,11 @@ export function ckBin(): string {
 /** The engram memory module path, selected by ENGRAM_BIN when set and then pinned. */
 export function engramBin(): string {
   return pin(process.env.ENGRAM_BIN ?? DEFAULT_ENGRAM, "ck-engram");
+}
+
+/** The astrocyte module path, selected by ASTROCYTE_BIN when set and then pinned. */
+export function astrocyteBin(): string {
+  return pin(process.env.ASTROCYTE_BIN ?? DEFAULT_ASTROCYTE, "ck-astrocyte");
 }
 
 /** The insula quota module path, selected by INSULA_BIN when set and then pinned. */

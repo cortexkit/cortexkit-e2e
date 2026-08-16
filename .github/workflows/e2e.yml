@@ -92,7 +92,7 @@ jobs:
           client-id: ${{ vars.CK_CI_APP_CLIENT_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
           owner: cortexkit
-          repositories: subconscious,broca,synapse,callosum,engram,insula,prefrontal,thalamus,claustrum
+          repositories: subconscious,broca,synapse,callosum,engram,insula,prefrontal,thalamus,claustrum,astrocyte
 
       # The sibling repos are checked out at the workspace root because the cargo
       # path-deps resolve that way: Broca's subc path-deps ../../../subconscious
@@ -177,6 +177,18 @@ jobs:
         with:
           repository: cortexkit/insula
           path: insula
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
+
+      # astrocyte had no leg here until 2026-08-15, and its absence was not neutral: when a
+      # subc-* version bump invalidated every path-dependent sibling's lockfile, CI named the
+      # others one at a time and could never name this one. A module with no leg is
+      # unfalsified rather than verified.
+      - name: Checkout astrocyte
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          repository: cortexkit/astrocyte
+          path: astrocyte
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
@@ -295,6 +307,12 @@ jobs:
         working-directory: insula
         run: cargo build --locked -p quota-module --bins
 
+      - name: Build astrocyte
+        id: build-astrocyte
+        continue-on-error: true
+        working-directory: astrocyte
+        run: cargo build --locked -p astrocyte-module --bins
+
       - name: Build prefrontal
         id: build-prefrontal
         continue-on-error: true
@@ -397,6 +415,7 @@ jobs:
             broca=${{ steps.build-broca.outcome }}
             engram=${{ steps.build-engram.outcome }}
             insula=${{ steps.build-insula.outcome }}
+            astrocyte=${{ steps.build-astrocyte.outcome }}
             prefrontal=${{ steps.build-prefrontal.outcome }}
             thalamus=${{ steps.build-thalamus.outcome }}
             synapse=${{ steps.build-synapse.outcome }}
@@ -411,7 +430,7 @@ jobs:
           # zero times, leave `failed` empty, print that every build succeeded and exit 0.
           # A digest check that examined nothing reads exactly like one that passed, so the
           # count is asserted before any verdict is derived from it.
-          expected=10
+          expected=11
           seen="$(printf '%s\n' $OUTCOMES | grep -c '=' || true)"
           if [ "$seen" -ne "$expected" ]; then
             echo "Expected $expected build outcomes, saw $seen: this check did not run, which is not the same as passing."
@@ -433,7 +452,7 @@ jobs:
             echo "\`$failed\`" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          echo "All ten sibling builds succeeded."
+          echo "All eleven sibling builds succeeded."
 
       # Cache the immutable, digest-keyed layout consumed by the suite. Provisioning always
       # verifies bytes, including cache hits, before publishing the sidecars Synapse ingests.
@@ -493,6 +512,7 @@ jobs:
           SUBC_MCP_BIN: ${{ github.workspace }}/subconscious/target/debug/ck-subc-mcp
           ENGRAM_BIN: ${{ github.workspace }}/engram/target/debug/ck-engram
           INSULA_BIN: ${{ github.workspace }}/insula/target/debug/ck-insula
+          ASTROCYTE_BIN: ${{ github.workspace }}/astrocyte/target/debug/ck-astrocyte
           PREFRONTAL_CORE_BIN: ${{ github.workspace }}/prefrontal/target/debug/ck-prefrontal-core
           PREFRONTAL_ROUTING_BIN: ${{ github.workspace }}/prefrontal/target/debug/ck-prefrontal-routing
           THALAMUS_BIN: ${{ github.workspace }}/thalamus/target/debug/ck-thalamus

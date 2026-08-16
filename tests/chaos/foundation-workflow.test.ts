@@ -349,17 +349,17 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // beyond what the job checks out is the other direction worth catching.
   const appToken = steps.find((step) => step.id === "app-token");
   expect(record(appToken?.with, "app-token inputs").repositories).toBe(
-    "subconscious,broca,synapse,callosum,engram,insula,prefrontal,thalamus,claustrum",
+    "subconscious,broca,synapse,callosum,engram,insula,prefrontal,thalamus,claustrum,astrocyte",
   );
 
   const siblingCheckouts = checkouts.filter((step) => record(step.with, `${String(step.name)} inputs`).repository !== undefined);
   // The count is load-bearing alongside the per-checkout assertion below: that
   // assertion proves every checkout present floats, and cannot notice one that was
   // added, because such a step simply is not in the list it iterates.
-  // The eleven sibling repositories expected to have checkout steps: subconscious, broca,
+  // The twelve sibling repositories expected to have checkout steps: subconscious, broca,
   // magic-context, synapse, commons, callosum, engram, insula, prefrontal, thalamus,
-  // and claustrum.
-  expect(siblingCheckouts).toHaveLength(11);
+  // claustrum, and astrocyte.
+  expect(siblingCheckouts).toHaveLength(12);
   for (const checkout of siblingCheckouts) {
     const inputs = record(checkout.with, `${String(checkout.name)} inputs`);
     // No ref at all: actions/checkout then takes the repository's default branch.
@@ -501,7 +501,7 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   const siblingBuilds = steps.filter(
     (step) => /^Build /.test(String(step.name)) && !String(step.name).includes("subc TypeScript"),
   );
-  expect(siblingBuilds.length).toBe(10);
+  expect(siblingBuilds.length).toBe(11);
   for (const build of siblingBuilds) {
     expect(build["continue-on-error"]).toBe(true);
     // The report reads each build's outcome by id, so a build without one is invisible to it.
