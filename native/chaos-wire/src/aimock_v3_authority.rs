@@ -23974,6 +23974,10 @@ const VOLUME_ENVELOPE_PAYLOAD_DIGEST_MISMATCH: &str =
     "signed volume envelope payloadSha256 differs from its decoded payload";
 const VOLUME_PAYLOAD_ANCHOR_MISMATCH: &str =
     "signed volume envelope payload digest differs from bootstrap volume payload digest";
+const SUPERSESSION_EAD_ANCHOR_MISMATCH: &str =
+    "receiver supersession EAD binding differs from bootstrap authority";
+const SUPERSESSION_EAD_DECISION_MISMATCH: &str =
+    "receiver supersession EAD decision differs from campaign EAD decision";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RunnerLifecycleAdmissionRejectionCode {
@@ -23986,6 +23990,8 @@ enum RunnerLifecycleAdmissionRejectionCode {
     PayloadLimitExceeded,
     EmbeddedVolumeEnvelopeMalformed,
     VolumePayloadAnchorMismatchQuarantined,
+    SupersessionEadAnchorMismatch,
+    SupersessionEadDecisionMismatch,
     LifecycleRecordRejected,
     VolumeHeadWrongSigner,
     VolumeHeadDigestOrReceiptMismatch,
@@ -26263,6 +26269,10 @@ fn lifecycle_record_admission_rejection(error: WireError) -> RunnerLifecycleAdmi
         RunnerLifecycleAdmissionRejectionCode::EmbeddedVolumeEnvelopeMalformed
     } else if detail == VOLUME_PAYLOAD_ANCHOR_MISMATCH {
         RunnerLifecycleAdmissionRejectionCode::VolumePayloadAnchorMismatchQuarantined
+    } else if detail == SUPERSESSION_EAD_ANCHOR_MISMATCH {
+        RunnerLifecycleAdmissionRejectionCode::SupersessionEadAnchorMismatch
+    } else if detail == SUPERSESSION_EAD_DECISION_MISMATCH {
+        RunnerLifecycleAdmissionRejectionCode::SupersessionEadDecisionMismatch
     } else {
         RunnerLifecycleAdmissionRejectionCode::LifecycleRecordRejected
     };
@@ -27268,6 +27278,23 @@ fn verify_receiver_supersession_durable_effect(
             "receiver supersession requires a completely replayed revoked authority",
         ));
     }
+
+    let ead = field(payload, "eadAdmission")?;
+    if text(ead, "campaignId")? != roots.campaign_id() {
+        return Err(failure(SUPERSESSION_EAD_ANCHOR_MISMATCH));
+    }
+    if text(ead, "admissionHeadSha256")? != roots.admission_head_digest() {
+        return Err(failure(SUPERSESSION_EAD_ANCHOR_MISMATCH));
+    }
+    let campaign_start = lifecycle
+        .current_start_payload
+        .as_ref()
+        .ok_or_else(|| failure("supersession replay lacks its campaign lifecycle start"))?;
+    let campaign_ead = field(campaign_start, "eadAdmission")?;
+    if text(ead, "eadDecisionSha256")? != text(campaign_ead, "eadDecisionSha256")? {
+        return Err(failure(SUPERSESSION_EAD_DECISION_MISMATCH));
+    }
+
     let (enrollment_bytes, enrollment_receipt) = lifecycle
         .enrollment
         .as_ref()
@@ -30828,6 +30855,24 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             sample_artifact(V3Schema::ProcessActivation, "ead-admission")["eadAdmission"].clone();
         ead_admission["campaignId"] = Value::String("campaign".to_owned());
         ead_admission["admissionHeadSha256"] = Value::String(admission.clone());
+        ead_admission["eadDecision"]["producer"] =
+            Value::String("ExecutorAdmissionVerifier".to_owned());
+        ead_admission["eadDecision"]["evidenceType"] = Value::String("EadDecision".to_owned());
+        set_canonical_test_bytes(
+            &mut ead_admission["eadDecision"],
+            b"verified campaign EAD decision",
+        );
+        ead_admission["eadDecisionSha256"] = ead_admission["eadDecision"]["sha256"].clone();
+        ead_admission["verifiedNativeEvidence"]["producer"] =
+            Value::String("ExecutorAdmissionVerifier".to_owned());
+        ead_admission["verifiedNativeEvidence"]["evidenceType"] =
+            Value::String("EadNativeEvidence".to_owned());
+        set_canonical_test_bytes(
+            &mut ead_admission["verifiedNativeEvidence"],
+            b"verified campaign EAD native evidence",
+        );
+        ead_admission["verifiedNativeEvidenceSha256"] =
+            ead_admission["verifiedNativeEvidence"]["sha256"].clone();
 
         let mut no_prior = sample_artifact(V3Schema::NoPriorEnrollment, "no-prior");
         patch_lifecycle_scope(&mut no_prior, &admission);
@@ -31395,6 +31440,150 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             freshness_envelope,
             freshness_receipt,
         }
+    }
+
+    struct RevokedLifecycleFixture {
+        fixture: AdapterFixture,
+        enrollment: EnrollmentStep,
+        activation_envelope: Vec<u8>,
+        activation_receipt: StoreAppendReceipt,
+        revocation_envelope: Vec<u8>,
+        revocation_receipt: StoreAppendReceipt,
+    }
+
+    fn revoked_lifecycle_fixture(label: &str) -> RevokedLifecycleFixture {
+        let FreshLifecycleFixture {
+            mut fixture,
+            enrollment,
+            activation_envelope,
+            activation_receipt,
+            freshness_receipt,
+            ..
+        } = fresh_lifecycle_fixture(label);
+        let mut revocation = sample_artifact(V3Schema::Revocation, "supersession-revocation");
+        patch_lifecycle_scope(&mut revocation, &fixture.admission);
+        patch_lifecycle_volume(&mut revocation, &fixture.initial_volume);
+        patch_lifecycle_validity(&mut revocation);
+        revocation["activeMarkerDigest"] = Value::String(fixture.active_marker_digest.clone());
+        copy_receiver_identity(&mut revocation, &enrollment.payload);
+        revocation["receiverEnrollmentDigest"] = Value::String(digest(&enrollment.envelope));
+        revocation["processActivationDigest"] = Value::String(digest(&activation_envelope));
+        revocation["processActivationReceipt"] = activation_receipt.to_embedded_value();
+        revocation["reason"] = Value::String("ReplacementRequired".to_owned());
+        revocation["sequence"] = Value::String("1".to_owned());
+        revocation["priorRevocationDigest"] = Value::String(ZERO_SHA256.to_owned());
+        revocation["quiescenceEvidence"]["processActivationDigest"] =
+            revocation["processActivationDigest"].clone();
+        revocation["quiescenceEvidence"]["revocationReason"] = revocation["reason"].clone();
+        let mut quiescence_preimage = revocation["quiescenceEvidence"].clone();
+        quiescence_preimage
+            .as_object_mut()
+            .unwrap()
+            .remove("quiescenceEvidenceSha256");
+        revocation["quiescenceEvidence"]["quiescenceEvidenceSha256"] = Value::String(
+            domain_digest(
+                "cortexkit-chaos-aimock-quiescence-evidence/v1",
+                &quiescence_preimage,
+            )
+            .unwrap(),
+        );
+        revocation["finalAdmissionHeadDigest"] = Value::String(fixture.admission.clone());
+        revocation["priorAuthorityReceipt"] = freshness_receipt.to_embedded_value();
+        let revocation_envelope = dual_envelope(
+            V3Schema::Revocation,
+            "Revocation",
+            "cortexkit-chaos-aimock-revocation/v1",
+            &revocation,
+            (&fixture.runner, &fixture.runner_signing),
+            (&fixture.host, &fixture.host_signing),
+        );
+        let revocation_receipt = fixture
+            .adapter
+            .append_host_lifecycle_envelope(AuthorityRecordKind::Revocation, &revocation_envelope)
+            .unwrap();
+        fixture.adapter.lifecycle = replay_authority_lifecycle(
+            fixture
+                .adapter
+                .journals
+                .replay(AUTHORITY_JOURNAL_ID)
+                .unwrap(),
+            &fixture.adapter.roots,
+        )
+        .unwrap();
+        assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Revoked);
+
+        RevokedLifecycleFixture {
+            fixture,
+            enrollment,
+            activation_envelope,
+            activation_receipt,
+            revocation_envelope,
+            revocation_receipt,
+        }
+    }
+
+    fn receiver_supersession_envelope(
+        revoked: &RevokedLifecycleFixture,
+        ead_admission: Value,
+        seed: &str,
+    ) -> Vec<u8> {
+        let mut supersession = sample_artifact(V3Schema::ReceiverSupersession, seed);
+        let fixture = &revoked.fixture;
+        let activation =
+            signed_lifecycle_payload(&revoked.activation_envelope, V3Schema::ProcessActivation)
+                .unwrap();
+        let (_, replayed_revocation_receipt, replayed_revocation) = fixture
+            .adapter
+            .lifecycle
+            .revocation
+            .as_ref()
+            .expect("the revoked fixture retains its replayed revocation");
+        assert_eq!(replayed_revocation_receipt, &revoked.revocation_receipt);
+
+        patch_lifecycle_scope(&mut supersession, &fixture.admission);
+        patch_lifecycle_volume(&mut supersession, &fixture.initial_volume);
+        patch_lifecycle_validity(&mut supersession);
+        supersession["activeMarkerDigest"] = Value::String(fixture.active_marker_digest.clone());
+        supersession["oldReceiverEnrollmentDigest"] =
+            Value::String(digest(&revoked.enrollment.envelope));
+        supersession["oldReceiverEnrollmentReceipt"] =
+            revoked.enrollment.receipt.to_embedded_value();
+        supersession["oldProcessActivationDigest"] =
+            Value::String(digest(&revoked.activation_envelope));
+        supersession["oldProcessActivationReceipt"] =
+            revoked.activation_receipt.to_embedded_value();
+        set_canonical_test_bytes(
+            &mut supersession["oldRevocationEnvelopeBytes"],
+            &revoked.revocation_envelope,
+        );
+        supersession["oldRevocationDigest"] = Value::String(digest(&revoked.revocation_envelope));
+        supersession["oldRevocationReceipt"] = revoked.revocation_receipt.to_embedded_value();
+        supersession["finalOldAuthorityHead"] = revoked.revocation_receipt.to_embedded_value();
+        supersession["finalOldAdmissionHeadDigest"] =
+            replayed_revocation["finalAdmissionHeadDigest"].clone();
+        supersession["oldBunProcess"] = activation["bunProcess"].clone();
+        supersession["oldSidecarProcess"] = activation["sidecarProcess"].clone();
+        supersession["oldBunDeath"]["process"] = supersession["oldBunProcess"].clone();
+        supersession["oldSidecarDeath"]["process"] = supersession["oldSidecarProcess"].clone();
+        supersession["receiverLockRelease"]["oldOwnerProcess"] =
+            supersession["oldSidecarProcess"].clone();
+        supersession["receiverLockRelease"]["lockDevice"] =
+            fixture.adapter.hardening.held_receiver_lock_evidence["lockDevice"].clone();
+        supersession["receiverLockRelease"]["lockInode"] =
+            fixture.adapter.hardening.held_receiver_lock_evidence["lockInode"].clone();
+        supersession["newSidecarProcess"] = fixture.adapter.hardening.sidecar_process.clone();
+        supersession["newConnectionChallengeBase64"] = Value::String(BASE64.encode([0_u8; 32]));
+        supersession["eadAdmission"] = ead_admission;
+        supersession["priorAuthorityReceipt"] = revoked.revocation_receipt.to_embedded_value();
+
+        dual_envelope(
+            V3Schema::ReceiverSupersession,
+            "ReceiverSupersession",
+            "cortexkit-chaos-aimock-receiver-supersession/v1",
+            &supersession,
+            (&fixture.runner, &fixture.runner_signing),
+            (&fixture.host, &fixture.host_signing),
+        )
     }
 
     fn bound_artifact(
@@ -34395,6 +34584,114 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         );
     }
 
+    fn assert_receiver_supersession_ead_rejection(vector_name: &str) {
+        let mut revoked =
+            revoked_lifecycle_fixture(&format!("receiver-supersession-ead-{vector_name}"));
+        let mut ead_admission = revoked.fixture.ead_admission.clone();
+        let (expected_code, expected_detail) = match vector_name {
+            "campaign-anchor-mismatch" => {
+                ead_admission["campaignId"] = Value::String("other-campaign".to_owned());
+                (
+                    RunnerLifecycleAdmissionRejectionCode::SupersessionEadAnchorMismatch,
+                    SUPERSESSION_EAD_ANCHOR_MISMATCH,
+                )
+            }
+            "admission-anchor-mismatch" => {
+                ead_admission["admissionHeadSha256"] = Value::String("b".repeat(64));
+                (
+                    RunnerLifecycleAdmissionRejectionCode::SupersessionEadAnchorMismatch,
+                    SUPERSESSION_EAD_ANCHOR_MISMATCH,
+                )
+            }
+            "well-formed-campaign-decision-impostor" => {
+                set_canonical_test_bytes(
+                    &mut ead_admission["eadDecision"],
+                    b"different internally valid EAD decision",
+                );
+                ead_admission["eadDecisionSha256"] = ead_admission["eadDecision"]["sha256"].clone();
+                (
+                    RunnerLifecycleAdmissionRejectionCode::SupersessionEadDecisionMismatch,
+                    SUPERSESSION_EAD_DECISION_MISMATCH,
+                )
+            }
+            _ => unreachable!(),
+        };
+        let envelope = receiver_supersession_envelope(&revoked, ead_admission, vector_name);
+        let rejection = revoked
+            .fixture
+            .adapter
+            .append_host_lifecycle_envelope(AuthorityRecordKind::ReceiverSuperseded, &envelope)
+            .map_err(lifecycle_record_admission_rejection)
+            .expect_err("a named supersession EAD refusal vector must reject");
+        assert_eq!(rejection.code, expected_code, "{vector_name}");
+        assert_eq!(rejection.detail, expected_detail, "{vector_name}");
+        assert_eq!(
+            revoked.fixture.adapter.lifecycle.phase,
+            LifecyclePhase::Revoked,
+            "{vector_name}: rejection must precede the supersession Store effect",
+        );
+        assert_eq!(
+            revoked
+                .fixture
+                .adapter
+                .journals
+                .replay(AUTHORITY_JOURNAL_ID)
+                .unwrap()
+                .latest_receipt(),
+            Some(&revoked.revocation_receipt),
+            "{vector_name}: rejection must leave revocation as the durable authority head",
+        );
+    }
+
+    #[test]
+    fn receiver_supersession_ead_campaign_anchor_mismatch_is_refused_by_name() {
+        assert_receiver_supersession_ead_rejection("campaign-anchor-mismatch");
+    }
+
+    #[test]
+    fn receiver_supersession_ead_admission_anchor_mismatch_is_refused_by_name() {
+        assert_receiver_supersession_ead_rejection("admission-anchor-mismatch");
+    }
+
+    #[test]
+    fn receiver_supersession_well_formed_ead_decision_impostor_is_refused_by_name() {
+        assert_receiver_supersession_ead_rejection("well-formed-campaign-decision-impostor");
+    }
+
+    #[test]
+    fn receiver_supersession_exact_campaign_ead_binding_is_accepted() {
+        let mut revoked = revoked_lifecycle_fixture("receiver-supersession-ead-positive-control");
+        let campaign_ead = revoked.fixture.ead_admission.clone();
+        let envelope = receiver_supersession_envelope(
+            &revoked,
+            campaign_ead.clone(),
+            "campaign-binding-positive-control",
+        );
+        revoked
+            .fixture
+            .adapter
+            .append_host_lifecycle_envelope(AuthorityRecordKind::ReceiverSuperseded, &envelope)
+            .expect("the exact campaign EAD binding must pass supersession admission");
+        assert_eq!(
+            revoked.fixture.adapter.lifecycle.phase,
+            LifecyclePhase::Superseded,
+        );
+        assert_eq!(
+            field(
+                revoked
+                    .fixture
+                    .adapter
+                    .lifecycle
+                    .current_start_payload
+                    .as_ref()
+                    .expect("accepted supersession becomes the current lifecycle start"),
+                "eadAdmission",
+            )
+            .unwrap(),
+            &campaign_ead,
+        );
+    }
+
     #[test]
     fn runner_lifecycle_round_trip_walks_empty_to_fresh_and_accepts_a_second_freshness_head() {
         let mut fixture = lifecycle_adapter_fixture("runner-lifecycle-empty-to-fresh");
@@ -35256,6 +35553,8 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             RunnerLifecycleAdmissionRejectionCode::PayloadLimitExceeded,
             RunnerLifecycleAdmissionRejectionCode::EmbeddedVolumeEnvelopeMalformed,
             RunnerLifecycleAdmissionRejectionCode::VolumePayloadAnchorMismatchQuarantined,
+            RunnerLifecycleAdmissionRejectionCode::SupersessionEadAnchorMismatch,
+            RunnerLifecycleAdmissionRejectionCode::SupersessionEadDecisionMismatch,
             RunnerLifecycleAdmissionRejectionCode::LifecycleRecordRejected,
             RunnerLifecycleAdmissionRejectionCode::VolumeHeadWrongSigner,
             RunnerLifecycleAdmissionRejectionCode::VolumeHeadDigestOrReceiptMismatch,
