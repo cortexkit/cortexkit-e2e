@@ -46,8 +46,43 @@ function resolvedSubcClientVersion(): string {
   return (parsed as { version: string }).version;
 }
 
+/** Wire-v2 floor: below this, handle-based routes did not exist. */
+const MINIMUM_WIRE_V2_SUBC_CLIENT = [0, 5, 0] as const;
+
+/** True when `version` is at or above the wire-v2 floor. */
+function atOrAboveWireV2Floor(version: string): boolean {
+  const parts = version.split(".").map((piece) => Number.parseInt(piece, 10));
+  if (parts.length !== 3 || !parts.every((piece) => Number.isInteger(piece))) {
+    throw new Error(`unparseable subc-client version: ${version}`);
+  }
+  const [major, minor, patch] = parts as [number, number, number];
+  const [floorMajor, floorMinor, floorPatch] = MINIMUM_WIRE_V2_SUBC_CLIENT;
+  if (major !== floorMajor) return major > floorMajor;
+  if (minor !== floorMinor) return minor > floorMinor;
+  return patch >= floorPatch;
+}
+
 test("resolved sibling subc-client is wire-v2 and exposes handle-based routes", () => {
-  expect(resolvedSubcClientVersion()).toBe("0.5.0");
+  // A FLOOR RATHER THAN AN EXACT PIN, and the difference is the point. This suite
+  // resolves subc-client through a file: dependency on the subconscious checkout, and
+  // the E2E job deliberately floats every sibling to its default branch -- so an exact
+  // pin declares the fleet broken every time subconscious cuts a release, which is the
+  // precise friction floating exists to remove. It also has to be hand-edited to clear,
+  // which makes it a transcription that agrees with its source only when it was typed.
+  //
+  // What the pin was PROXYING for is wire-v2, and that is a STRUCTURAL property the
+  // assertions below check directly: RouteHandle carries channel and epoch, and the
+  // three route entry points take it. Those are compile-time assertions, so a
+  // regression fails tsc rather than waiting for this file to run. Verified by
+  // mutation: changing epoch to a string type fails typecheck by name.
+  //
+  // The floor stays because a version going BACKWARDS below wire-v2 is a real event
+  // this suite should refuse by name, rather than as a confusing import failure.
+  const resolved = resolvedSubcClientVersion();
+  expect(
+    atOrAboveWireV2Floor(resolved),
+    `subc-client ${resolved} is below the wire-v2 floor ${MINIMUM_WIRE_V2_SUBC_CLIENT.join(".")}`,
+  ).toBe(true);
   for (const method of ROUTE_API_METHODS) expect(typeof SubcClient.prototype[method]).toBe("function");
   expect(ROUTE_HANDLE_TYPE_ASSERTIONS).toEqual([true, true, true, true]);
 });
