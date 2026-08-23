@@ -1,0 +1,55 @@
+name: Alarm permission probe
+
+# TEMPORARY. Delete once the nightly alarm's permission fix is proven.
+#
+# The nightly alarm job fails with:
+#   GraphQL: Resource not accessible by integration (repository.defaultBranchRef)
+# The hypothesis is that its `permissions:` block lists only `issues: write`, and an
+# explicit block sets every unlisted scope to `none`, so gh cannot read repository
+# metadata. This probe runs the alarm's own read-path commands under two permission
+# sets so the difference is measured rather than asserted:
+#   control   -- issues: write only          -> must FAIL, proving the probe can fail
+#   treatment -- plus contents: read         -> must PASS, proving the fix is the cause
+# Both jobs use `gh label create --force`, which is idempotent, and a read-only issue
+# list. Neither files an issue.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  control-issues-write-only:
+    name: Control (issues write only) — expected to FAIL
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    permissions:
+      issues: write
+    steps:
+      - name: Run the alarm's gh commands
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          echo "--- gh label create --force ---"
+          gh label create nightly-failure --force \
+            --color B60205 --description "Nightly cross-module E2E failed against sibling default branches"
+          echo "--- gh issue list ---"
+          gh issue list --label nightly-failure --state open --limit 1 --json number --jq '.[0].number // empty'
+
+  treatment-with-contents-read:
+    name: Treatment (plus contents read) — expected to PASS
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    permissions:
+      issues: write
+      contents: read
+    steps:
+      - name: Run the alarm's gh commands
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          echo "--- gh label create --force ---"
+          gh label create nightly-failure --force \
+            --color B60205 --description "Nightly cross-module E2E failed against sibling default branches"
+          echo "--- gh issue list ---"
+          gh issue list --label nightly-failure --state open --limit 1 --json number --jq '.[0].number // empty'
