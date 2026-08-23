@@ -77,16 +77,12 @@ function gated(body: () => void): void {
 
 gated(() => {
   let rig: Rig;
-  // A data home DELIBERATELY OUTSIDE the rig's XDG_DATA_HOME. This is what makes the
-  // storage test below able to fail: see its comment.
-  let astrocyteDataHome: string;
 
   beforeAll(async () => {
-    astrocyteDataHome = mkdtempSync(join(tmpdir(), "cke2e-astrocyte-home-"));
     rig = await Rig.start({
       tag: "astrocyte-contract",
       modules: [
-        { moduleId: MODULE_ID, program: ASTROCYTE_BIN, env: { ASTROCYTE_DATA_DIR: astrocyteDataHome } },
+        { moduleId: MODULE_ID, program: ASTROCYTE_BIN },
         { moduleId: CONTROL_MODULE_ID, program: ENGRAM_BIN },
       ],
     });
@@ -99,10 +95,6 @@ gated(() => {
     await settleCleanup([
       async () => {
         if (rig) await rig.stop();
-      },
-      async () => {
-        // After the rig, so the module is dead before its data home is removed.
-        if (astrocyteDataHome) rmSync(astrocyteDataHome, { recursive: true, force: true });
       },
     ]);
   });
@@ -141,35 +133,37 @@ gated(() => {
     }
   }, { timeout: 30_000 });
 
-  test("opens the store its own environment selects, not the one the daemon would assign", async () => {
-    // THE SHAPE OF THIS ASSERTION IS THE POINT, and it is deliberately not the shape used
-    // by the engram/insula/prefrontal suites.
+  test("materialises exactly one store segment, never the doubled path", async () => {
+    // WHAT THIS CAN AND CANNOT PROVE, because the answer changed under us and the previous
+    // version of this test asserted a capability astrocyte no longer has.
     //
-    // Those modules take their store path from the id they claimed via the daemon's
-    // HELLO_ACK storage descriptor, so "a store landed under MODULE_ID" proves the
-    // descriptor arrived and was keyed correctly. Astrocyte does not consume that
-    // descriptor at all: open_state() (main.rs:108-127) resolves a data home from
-    // ASTROCYTE_DATA_DIR, falling back to XDG_DATA_HOME, and keys the path to its
-    // COMPILED DEFAULT id.
+    // It used to point ASTROCYTE_DATA_DIR at a directory the daemon would never choose, so
+    // that the store's location distinguished "astrocyte read its own variable" from
+    // "astrocyte agreed with the shared convention". Astrocyte has since REMOVED that
+    // override while fixing a real production defect: assembling a data home at the call
+    // site produced a DOUBLED path, `<home>/cortexkit/astrocyte/cortexkit/astrocyte`, and
+    // the fix moved both halves into module_store_path so nothing at a two-argument call
+    // site can confuse a module directory with a data home. Their source says it outright:
+    // "Rigs relocate the whole tree via XDG_DATA_HOME; there is no per-module override."
     //
-    // So asserting a store under the daemon-shaped path would be VACUOUS HERE: the rig
-    // sets XDG_DATA_HOME, astrocyte would fall back to it, and the store would land in
-    // exactly the asserted place -- by astrocyte agreeing with the convention rather than
-    // by reading anything the daemon sent. The test would pass against a module that had
-    // never received a descriptor at all.
+    // SO THE DESCRIPTOR QUESTION IS NOW UNPROVABLE FROM HERE, and saying so is the point.
+    // Astrocyte still opens its store before connecting and still keys it to its COMPILED
+    // DEFAULT id, which equals its configured id -- and the daemon would assign the same
+    // path. Module and daemon now agree BY CONSTRUCTION, so no observation of where the
+    // store lands can separate consumption from coincidence. Do not restore an assertion
+    // that claims otherwise.
     //
-    // Pointing ASTROCYTE_DATA_DIR somewhere the daemon would never choose separates the
-    // two: if the store appears under the rig's XDG data home, astrocyte ignored its own
-    // variable; if it appears under the override, the variable is what selected it. The
-    // engram control proves the daemon-shaped path is reachable in this rig at all, so a
-    // store's ABSENCE there is evidence rather than an artefact of nothing being
-    // materialised yet.
+    // WHAT REMAINS FALSIFIABLE IS WORTH KEEPING: the doubled path is a defect that reached
+    // production once, and its signature is visible from out here. The engram control
+    // proves the shared root is materialised in this rig at all, so astrocyte's absence
+    // from it would be evidence rather than an artefact of nothing having been written yet.
     const daemonShaped = join(rig.dir, "data", "cortexkit");
     const controlStore = join(daemonShaped, CONTROL_MODULE_ID, "store.db");
-    const overrideStore = join(astrocyteDataHome, "cortexkit", MODULE_ID, "store.db");
+    const astrocyteStore = join(daemonShaped, MODULE_ID, "store.db");
+    const doubledStore = join(daemonShaped, MODULE_ID, "cortexkit", MODULE_ID, "store.db");
 
     const deadline = Date.now() + 15_000;
-    while ((!existsSync(controlStore) || !existsSync(overrideStore)) && Date.now() < deadline) {
+    while ((!existsSync(controlStore) || !existsSync(astrocyteStore)) && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
 
@@ -177,7 +171,7 @@ gated(() => {
     expect(existsSync(controlStore), `control store missing; daemon-shaped dir holds: ${daemonSide.join(", ")}`).toBe(
       true,
     );
-    expect(existsSync(overrideStore), `no store at the override path ${overrideStore}`).toBe(true);
-    expect(daemonSide, `astrocyte materialised a store under the daemon-shaped path`).not.toContain(MODULE_ID);
+    expect(existsSync(astrocyteStore), `no store at ${astrocyteStore}; dir holds: ${daemonSide.join(", ")}`).toBe(true);
+    expect(existsSync(doubledStore), `astrocyte re-materialised the doubled path at ${doubledStore}`).toBe(false);
   }, { timeout: 30_000 });
 });
