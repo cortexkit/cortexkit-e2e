@@ -7,7 +7,6 @@ pub mod aimock_v3;
 #[allow(dead_code)]
 mod aimock_v3_authority;
 pub mod aimock_v3_transport;
-mod sidecar_exit;
 
 /// Production sidecar entry. The authority module stays private so its reachability remains measurable.
 pub fn run_sidecar() -> Result<(), String> {

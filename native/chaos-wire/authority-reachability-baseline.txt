@@ -1,10 +1,10 @@
 # Live dead-symbol baseline for the private v3 authority module.
 #
 # `run_sidecar` acquires the receiver lock and opens the session-anchor Store before reading authority
-# anchors. It verifies the provisioner-issued sidecar signing key, then selects explicit genesis only
-# when receiver.lock was durably created for the first connection; every established connection loads
-# and verifies the retained anchor. It constructs the challenge from that selected start and binds a
-# transport channel to the corresponding genesis/retained frame-sequence mode. The wired channel
+# anchors. It verifies the provisioner-issued sidecar signing key, selects explicit genesis only when
+# receiver.lock was durably created for the first connection, and loads the retained anchor on every
+# established connection. It constructs the challenge from that selected start and binds a transport
+# channel to the corresponding genesis/retained frame-sequence mode. The wired channel
 # sends that challenge, collects refusal evidence before the terminal refusal transition, or collects
 # an accepted epoch through its manifest. It keeps runner-supplied ledger evidence separate from the
 # sidecar-opened ledger paths. `canonical_bytes`, `decode`, `field`, `object`, and `text` leave the dead
@@ -20,10 +20,11 @@
 # replay join. Runner lifecycle admission now verifies and persists VolumeEnrollmentHead,
 # ProcessActivation, and FreshnessHead through Fresh; admit_volume_enrollment_head,
 # admit_process_activation, admit_freshness_head, and their durable-effect verifiers are reachable but
-# postdate the frozen 116-symbol universe. The production driver now compiles and executes the
-# genesis recovery plan through AuthorityReady, then revalidates AuthorityUse before retaining the
-# context for open-ended lifecycle dispatch. AuthorityUse and use_authority leave the dead set:
-# 0 dead / 116 reachable.
+# postdate the frozen 116-symbol universe. The production driver now compiles and executes genesis and
+# replacement recovery plans through AuthorityReady, then revalidates AuthorityUse before retaining
+# the context for open-ended lifecycle dispatch. Replacement admission retains live Revocation
+# evidence and clears old lifecycle state when the new receiver enrolls, matching replay. This slice
+# starts and ends at 0 dead / 116 reachable; no tracked authority symbol leaves the dead set.
 #
 # scripts/probes/verify-authority-reachability-baseline.ts temporarily removes the module allowance,
 # runs the compiler, derives diagnostics for aimock_v3_authority.rs, and compares the tracked dead set
@@ -152,9 +153,9 @@
 
 # Recovery compiler dead-symbol baseline.
 #
-# The production genesis driver reaches the anchored compiler entry, leaving only eleven metadata arms
-# unused: the test-only unanchored blocker and fields whose blocked/classification detail is not read
-# by the production success-or-error projection. This exact set replaces clippy's presence-only
+# The production genesis and replacement drivers reach the anchored compiler entry, leaving only
+# eleven metadata arms unused: the test-only unanchored blocker and fields whose blocked/classification
+# detail is not read by the production success-or-error projection. This exact set replaces clippy's presence-only
 # warning and still fails on drift in either direction.
 #
 recovery_compiler::COMPILER_BLOCKER_CODES

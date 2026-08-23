@@ -298,8 +298,11 @@ struct CurrentAuthorityFacts {
     process_activation_digest: String,
     ead_admission: Value,
     current_start_kind: String,
+    current_start_payload: Value,
     current_start_envelope: Vec<u8>,
     current_start_receipt: StoreAppendReceipt,
+    prior_revocation_envelope: Option<Vec<u8>>,
+    prior_revocation_receipt: Option<StoreAppendReceipt>,
     enrollment_envelope: Vec<u8>,
     enrollment_receipt: StoreAppendReceipt,
     volume_envelope: Vec<u8>,
@@ -778,8 +781,15 @@ fn current_authority_facts(frames: &[ParsedFrame]) -> Result<CurrentAuthorityFac
             .cloned()
             .ok_or_else(|| error("freshness lacks eadAdmission"))?,
         current_start_kind: current_start.kind.clone(),
+        current_start_payload: current_start.inner.clone(),
         current_start_envelope: current_start.encoded.clone(),
         current_start_receipt: current_start.receipt.clone(),
+        prior_revocation_envelope: (current_start.kind == "ReceiverSuperseded")
+            .then(|| find_prior("Revocation").map(|record| record.encoded.clone()))
+            .transpose()?,
+        prior_revocation_receipt: (current_start.kind == "ReceiverSuperseded")
+            .then(|| find_prior("Revocation").map(|record| record.receipt.clone()))
+            .transpose()?,
         enrollment_envelope: enrollment.encoded.clone(),
         enrollment_receipt: enrollment.receipt.clone(),
         volume_envelope: volume.encoded.clone(),
@@ -998,6 +1008,164 @@ fn assert_plan_identity_bindings(
     Ok(())
 }
 
+fn complete_authority_prerequisite_seal_is_proven(
+    plan: &ParsedFrame,
+    seal: &AuthorityRecordObservation,
+    authority_predecessor: &ParsedFrame,
+    plan_rows: &[Value],
+    prerequisite_vector: &[Value],
+    completion_frames: &[&ParsedFrame],
+    inventory_frames: &[&ParsedFrame],
+) -> Result<bool, WireError> {
+    let expected_tags: &[&str] = match (
+        seal.inner["oldReceiverEnrollmentDigest"].is_null(),
+        seal.inner["oldProcessActivationDigest"].is_null(),
+    ) {
+        (true, true) => &[
+            "SignedVolumeHeadAcknowledgement",
+            "NoPriorEnrollmentProof",
+            "NewReceiverEnrollment",
+            "NewProcessActivation",
+            "CurrentFreshnessHead",
+            "CurrentAdmissionHead",
+            "CurrentVolumeEnrollment",
+        ],
+        (false, false) => &[
+            "SignedVolumeHeadAcknowledgement",
+            "ReceiverSuperseded",
+            "OldActivationRevocation",
+            "OldSidecarDeath",
+            "OldBunDeath",
+            "ReceiverLockRelease",
+            "NewReceiverEnrollment",
+            "NewProcessActivation",
+            "CurrentFreshnessHead",
+            "CurrentAdmissionHead",
+            "CurrentVolumeEnrollment",
+        ],
+        _ => {
+            return Err(error(
+                "recovery seal old authority digest nullability drift",
+            ));
+        }
+    };
+    if plan_rows.len() != expected_tags.len()
+        || prerequisite_vector.len() != expected_tags.len()
+        || completion_frames.len() != expected_tags.len()
+        || plan.value.get("preRecoveryAuthorityHead")
+            != Some(&head_for_receipt(&authority_predecessor.receipt))
+        || seal.inner.get("finalEpisodesHead") != plan.value.get("preRecoveryEpisodesHead")
+        || seal.inner.get("finalCommandsHead") != plan.value.get("preRecoveryCommandsHead")
+        || [
+            "preRecoveryImmutableBundlesInventory",
+            "preRecoveryIngressBodiesInventory",
+            "preRecoveryHandlerClosuresInventory",
+            "preRecoveryEpisodeBoundariesInventory",
+        ]
+        .into_iter()
+        .any(|field| {
+            plan.value
+                .get(field)
+                .and_then(|value| value.get("itemCount"))
+                .and_then(Value::as_str)
+                != Some("0")
+        })
+    {
+        return Ok(false);
+    }
+
+    let exact_disposition = json!({
+        "schemaVersion": NESTED_SCHEMA,
+        "tag": "AuthorityPrerequisiteVerifiedExistingExact",
+        "kind": "ReconcileAuthorityPrerequisite",
+    });
+    for (((row, entry), completion), expected_tag) in plan_rows
+        .iter()
+        .zip(prerequisite_vector)
+        .zip(completion_frames)
+        .zip(expected_tags)
+    {
+        let target = row
+            .get("targetIdentity")
+            .ok_or_else(|| error("sealed authority prerequisite row lacks targetIdentity"))?;
+        let prerequisite = target
+            .get("prerequisite")
+            .ok_or_else(|| error("sealed authority prerequisite target lacks prerequisite"))?;
+        let result = completion
+            .value
+            .get("result")
+            .ok_or_else(|| error("sealed authority prerequisite completion lacks result"))?;
+        if row.get("kind").and_then(Value::as_str) != Some("ReconcileAuthorityPrerequisite")
+            || text(prerequisite, "tag")? != *expected_tag
+            || entry.get("prerequisite") != Some(prerequisite)
+            || entry.get("authorityReceipt") != target.get("authorityPriorReceipt")
+            || !entry.get("evidenceReceipt").is_some_and(Value::is_null)
+            || entry.get("disposition").and_then(Value::as_str) != Some("VerifiedExistingExact")
+            || target
+                .get("appendExpectation")
+                .is_none_or(|value| !value.is_null())
+            || row.get("intendedLegalDisposition") != Some(&exact_disposition)
+            || [
+                "expectedPriorReceipt",
+                "plannedDependency",
+                "expectedHead",
+                "observedTargetBytesSha256",
+            ]
+            .into_iter()
+            .any(|field| row.get(field).is_none_or(|value| !value.is_null()))
+            || text(result, "tag")? != "NoOp"
+            || result.get("intendedDisposition") != Some(&exact_disposition)
+            || ["priorTargetReceipt", "priorTargetDigest", "priorTargetHead"]
+                .into_iter()
+                .any(|field| result.get(field).is_none_or(|value| !value.is_null()))
+            || text(result, "proofReason")? != "AlreadyAtExactDisposition"
+        {
+            return Ok(false);
+        }
+    }
+
+    let final_completion = completion_frames
+        .last()
+        .ok_or_else(|| error("sealed authority prerequisite completion vector is empty"))?;
+    let empty_items = Value::Array(Vec::new());
+    let empty_items_digest = domain_digest_u32(
+        "cortexkit-chaos-aimock-recovery-inventory-items/v1",
+        &empty_items,
+    );
+    for (index, inventory) in inventory_frames.iter().enumerate() {
+        let audit_receipt = if index == 0 {
+            &final_completion.receipt
+        } else {
+            &inventory_frames[index - 1].receipt
+        };
+        let source_heads = json!({
+            "schemaVersion": NESTED_SCHEMA,
+            "tag": "SourceJournalPrefixHeads",
+            "authority": receipt_value(&authority_predecessor.receipt),
+            "episodes": null,
+            "commands": null,
+            "audit": receipt_value(audit_receipt),
+        });
+        if inventory.value.get("items") != Some(&empty_items)
+            || inventory.value.get("itemCount").and_then(Value::as_str) != Some("0")
+            || inventory
+                .value
+                .get("totalByteLength")
+                .and_then(Value::as_str)
+                != Some("0")
+            || inventory
+                .value
+                .get("itemVectorDigest")
+                .and_then(Value::as_str)
+                != Some(empty_items_digest.as_str())
+            || inventory.value.get("sourceJournalPrefixHeads") != Some(&source_heads)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn sealed_plan_receipts(
     frames: &BTreeMap<String, Vec<ParsedFrame>>,
     plans: &BTreeMap<String, ParsedFrame>,
@@ -1197,20 +1365,33 @@ fn sealed_plan_receipts(
                 .and_then(Value::as_str)
                 == Some("CurrentAdmissionHead")
         });
-        let semantics = if !frames[EPISODE_JOURNAL_ID].is_empty()
-            || !frames[COMMAND_JOURNAL_ID].is_empty()
-            || !summaries_are_empty
-            || plan_rows.len() != 1
-            || plan_rows[0].get("kind").and_then(Value::as_str)
-                != Some("ReconcileAuthorityPrerequisite")
-            || !prerequisites_are_current_admission_only
-        {
-            SealSemanticValidation::NotImplemented
-        } else {
+        let complete_authority_prerequisites = complete_authority_prerequisite_seal_is_proven(
+            plan,
+            &record,
+            authority_predecessor,
+            plan_rows,
+            prerequisite_vector,
+            &completion_frames,
+            &inventory_frames,
+        )?;
+        let current_admission_only = frames[EPISODE_JOURNAL_ID].is_empty()
+            && frames[COMMAND_JOURNAL_ID].is_empty()
+            && summaries_are_empty
+            && plan_rows.len() == 1
+            && plan_rows[0].get("kind").and_then(Value::as_str)
+                == Some("ReconcileAuthorityPrerequisite")
+            && prerequisites_are_current_admission_only;
+        let semantics = if complete_authority_prerequisites || current_admission_only {
             SealSemanticValidation::Proven
+        } else {
+            SealSemanticValidation::NotImplemented
         };
         if semantics == SealSemanticValidation::NotImplemented {
             blocked_plan_ids.insert(plan_id.clone());
+            continue;
+        }
+        if complete_authority_prerequisites {
+            sealed_plan_receipts.insert(key);
             continue;
         }
 
@@ -2537,39 +2718,60 @@ fn current_admission_candidate(
     current_authority_candidate(facts, prerequisite, &facts.freshness_receipt)
 }
 
+fn bound_receiver_supersession_component(
+    facts: &CurrentAuthorityFacts,
+    selector: &str,
+) -> Result<Value, WireError> {
+    let field_name = match selector {
+        "OldSidecarDeath" => "oldSidecarDeath",
+        "OldBunDeath" => "oldBunDeath",
+        "ReceiverLockRelease" => "receiverLockRelease",
+        _ => return Err(error("unknown receiver supersession component selector")),
+    };
+    let component = facts
+        .current_start_payload
+        .get(field_name)
+        .ok_or_else(|| error(format!("receiver supersession lacks {field_name}")))?;
+    Ok(json!({
+        "schemaVersion": NESTED_SCHEMA,
+        "tag": "BoundReceiverSupersessionComponent",
+        "supersessionBytes": canonical_bytes_value(&facts.current_start_envelope),
+        "supersessionSha256": sha256(&facts.current_start_envelope),
+        "supersessionReceipt": receipt_value(&facts.current_start_receipt),
+        "componentSelector": selector,
+        "componentSha256": sha256(&canonical(component)),
+    }))
+}
+
 fn current_authority_candidates(
     facts: &CurrentAuthorityFacts,
     volume_enrollment_head_digest: &str,
 ) -> Result<Vec<CurrentRepairCandidate>, WireError> {
-    if facts.current_start_kind != "NoPriorEnrollment" {
-        return Err(error(
-            "CurrentStatePlanningNotImplemented: receiver rotation prerequisite transcription is unavailable",
-        ));
-    }
-    let prerequisites = vec![
-        (
-            prerequisite_value(
-                facts,
-                "SignedVolumeHeadAcknowledgement",
-                volume_enrollment_head_digest,
-                Map::from_iter([
-                    (
-                        "signedVolumeHeadBytes".to_owned(),
-                        canonical_bytes_value(&facts.volume_envelope),
-                    ),
-                    (
-                        "signedVolumeHeadSha256".to_owned(),
-                        Value::String(sha256(&facts.volume_envelope)),
-                    ),
-                    (
-                        "authorityReceipt".to_owned(),
-                        receipt_value(&facts.volume_receipt),
-                    ),
-                ]),
-            ),
-            &facts.volume_receipt,
+    let mut prerequisites = vec![(
+        prerequisite_value(
+            facts,
+            "SignedVolumeHeadAcknowledgement",
+            volume_enrollment_head_digest,
+            Map::from_iter([
+                (
+                    "signedVolumeHeadBytes".to_owned(),
+                    canonical_bytes_value(&facts.volume_envelope),
+                ),
+                (
+                    "signedVolumeHeadSha256".to_owned(),
+                    Value::String(sha256(&facts.volume_envelope)),
+                ),
+                (
+                    "authorityReceipt".to_owned(),
+                    receipt_value(&facts.volume_receipt),
+                ),
+            ]),
         ),
-        (
+        &facts.volume_receipt,
+    )];
+
+    match facts.current_start_kind.as_str() {
+        "NoPriorEnrollment" => prerequisites.push((
             prerequisite_value(
                 facts,
                 "NoPriorEnrollmentProof",
@@ -2590,7 +2792,102 @@ fn current_authority_candidates(
                 ]),
             ),
             &facts.current_start_receipt,
-        ),
+        )),
+        "ReceiverSuperseded" => {
+            let revocation_envelope = facts
+                .prior_revocation_envelope
+                .as_ref()
+                .ok_or_else(|| error("receiver supersession lacks its prior Revocation bytes"))?;
+            let revocation_receipt = facts
+                .prior_revocation_receipt
+                .as_ref()
+                .ok_or_else(|| error("receiver supersession lacks its prior Revocation receipt"))?;
+            prerequisites.extend([
+                (
+                    prerequisite_value(
+                        facts,
+                        "ReceiverSuperseded",
+                        volume_enrollment_head_digest,
+                        Map::from_iter([
+                            (
+                                "supersessionBytes".to_owned(),
+                                canonical_bytes_value(&facts.current_start_envelope),
+                            ),
+                            (
+                                "supersessionSha256".to_owned(),
+                                Value::String(sha256(&facts.current_start_envelope)),
+                            ),
+                            (
+                                "authorityReceipt".to_owned(),
+                                receipt_value(&facts.current_start_receipt),
+                            ),
+                        ]),
+                    ),
+                    &facts.current_start_receipt,
+                ),
+                (
+                    prerequisite_value(
+                        facts,
+                        "OldActivationRevocation",
+                        volume_enrollment_head_digest,
+                        Map::from_iter([(
+                            "revocation".to_owned(),
+                            bound_artifact(
+                                "ActivationRevocation",
+                                V3Schema::Revocation,
+                                revocation_envelope,
+                                revocation_receipt,
+                            ),
+                        )]),
+                    ),
+                    revocation_receipt,
+                ),
+                (
+                    prerequisite_value(
+                        facts,
+                        "OldSidecarDeath",
+                        volume_enrollment_head_digest,
+                        Map::from_iter([(
+                            "component".to_owned(),
+                            bound_receiver_supersession_component(facts, "OldSidecarDeath")?,
+                        )]),
+                    ),
+                    &facts.current_start_receipt,
+                ),
+                (
+                    prerequisite_value(
+                        facts,
+                        "OldBunDeath",
+                        volume_enrollment_head_digest,
+                        Map::from_iter([(
+                            "component".to_owned(),
+                            bound_receiver_supersession_component(facts, "OldBunDeath")?,
+                        )]),
+                    ),
+                    &facts.current_start_receipt,
+                ),
+                (
+                    prerequisite_value(
+                        facts,
+                        "ReceiverLockRelease",
+                        volume_enrollment_head_digest,
+                        Map::from_iter([(
+                            "component".to_owned(),
+                            bound_receiver_supersession_component(facts, "ReceiverLockRelease")?,
+                        )]),
+                    ),
+                    &facts.current_start_receipt,
+                ),
+            ]);
+        }
+        _ => {
+            return Err(error(
+                "CurrentStatePlanningNotImplemented: current lifecycle start prerequisite transcription is unavailable",
+            ));
+        }
+    }
+
+    prerequisites.extend([
         (
             prerequisite_value(
                 facts,
@@ -2683,7 +2980,8 @@ fn current_authority_candidates(
             ),
             &facts.volume_receipt,
         ),
-    ];
+    ]);
+
     Ok(prerequisites
         .into_iter()
         .map(|(prerequisite, receipt)| current_authority_candidate(facts, prerequisite, receipt))
