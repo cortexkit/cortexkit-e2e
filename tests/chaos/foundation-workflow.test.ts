@@ -474,8 +474,15 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // Without `needs` the job races the gates instead of reacting to them.
   expect(alarm.needs).toEqual(["ship-gate", "synapse-fixture-cache-hit"]);
   // A job-level permissions block REPLACES the defaults, so anything unlisted becomes
-  // none. issues: write is what the labels and issues endpoints require, and is enough.
+  // none. This comment used to end "and issues: write is enough". It was wrong, and it
+  // was wrong for six consecutive nights: `gh issue create` resolves the default branch
+  // to look for issue templates, so under issues:write alone the alarm died on
+  // "GraphQL: Resource not accessible by integration (repository.defaultBranchRef)"
+  // before filing anything, and nobody saw it because the only job that reports a failed
+  // nightly was the failing job. Both scopes are pinned because dropping either one
+  // restores that silence.
   expect(record(alarm.permissions, "nightly-alarm permissions").issues).toBe("write");
+  expect(record(alarm.permissions, "nightly-alarm permissions").contents).toBe("read");
   const alarmStep = record((alarm.steps as Record<string, unknown>[])[0], "alarm step");
   // The job has no checkout by design, so gh has no git remote to infer the repository
   // from and exits before reaching the API without this. Pinned because the failure is

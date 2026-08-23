@@ -632,7 +632,20 @@ jobs:
     if: failure() && github.event_name == 'schedule'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     permissions:
+      # contents: read is required, not defensive. An explicit permissions block sets every
+      # unlisted scope to none, and `gh issue create` resolves the repository's default
+      # branch to look for issue templates -- so with issues:write alone it dies on
+      # "GraphQL: Resource not accessible by integration (repository.defaultBranchRef)"
+      # before filing anything. That is not a hypothesis: a two-arm probe ran this job's
+      # own gh commands under both permission sets, and the control reproduced that exact
+      # error while the treatment filed the issue (run 32624139345).
+      #
+      # Note which command fails. `gh label create` and `gh issue list` both SUCCEED under
+      # issues:write alone -- an earlier probe arm proved it -- so the failure only ever
+      # appears on the branch that files a new issue. An alarm that had an open issue to
+      # comment on would have kept working, and the break would have surfaced later still.
       issues: write
+      contents: read
     steps:
       - name: File an issue naming the run
         env:
