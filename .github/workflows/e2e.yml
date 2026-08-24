@@ -545,6 +545,7 @@ jobs:
           SYNAPSE_BIN: ${{ github.workspace }}/synapse/target/release/ck-synapse
           SYNAPSE_LLAMA_WORKER_BIN: ${{ github.workspace }}/synapse/target/release/ck-synapse-worker-llama
           CALLOSUM_BIN: ${{ github.workspace }}/callosum/target/debug/ck-callosum
+          FUSIFORM_BIN: ${{ github.workspace }}/fusiform/target/debug/ck-fusiform
           AFT_BIN: ${{ github.workspace }}/cortexkit-e2e/aft-bin
         run: bun run test
 

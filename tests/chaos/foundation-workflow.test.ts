@@ -524,6 +524,26 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
     (step) => /^Build /.test(String(step.name)) && !String(step.name).includes("subc TypeScript"),
   );
   expect(siblingBuilds.length).toBe(12);
+
+  // THE FOUR-WAY REQUIREMENT, DERIVED RATHER THAN TRANSCRIBED. The per-module assertions
+  // below name specific modules, which means they prove nothing about a module ADDED later:
+  // a new build step breaks none of them. That is exactly how fusiform shipped with a
+  // checkout and a build and NO env override, and the gap surfaced only as a red CI run --
+  // invisible locally, where the resolver falls back to a sibling-checkout path that exists
+  // on a developer machine and not on a runner.
+  //
+  // So this iterates the build steps THEMSELVES and demands the other three parts for each,
+  // which makes the check grow with the workflow instead of with someone's memory.
+  for (const build of siblingBuilds) {
+    const dir = String(record(build, `${String(build.name)} step`)["working-directory"]);
+    expect(dir, `${String(build.name)} has no working-directory to locate its checkout`).toBeTruthy();
+    const hasCheckout = checkouts.some((step) => record(step.with, `${String(step.name)} inputs`).path === dir);
+    expect(hasCheckout, `build "${String(build.name)}" has no matching checkout at path ${dir}`).toBe(true);
+    // Any override pointing into this checkout's target dir will do; which binaries a
+    // repository produces is the per-module assertions' business, not this one's.
+    const overridden = Object.values(suiteEnv).some((value) => String(value).includes(`/${dir}/target/`));
+    expect(overridden, `build "${String(build.name)}" produces a binary no *_BIN override points at`).toBe(true);
+  }
   for (const build of siblingBuilds) {
     expect(build["continue-on-error"]).toBe(true);
     // The report reads each build's outcome by id, so a build without one is invisible to it.
