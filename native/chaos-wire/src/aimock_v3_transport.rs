@@ -34,6 +34,11 @@ const BOOTSTRAP_V2_AGGREGATE_CONNECTION_LIMIT: usize = 24 * 1024 * 1024;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const BOOTSTRAP_V2_FRAME_METADATA_LIMIT: usize = 971;
 const BOOTSTRAP_V2_CHALLENGE_PAYLOAD_LIMIT: usize = 32 * 1024;
+// Non-Linux only: the accounting that reads these bounds is reachable on macOS solely from the
+// test-only channel, so a non-test macOS lib build has no consumer. Scoped with cfg_attr rather
+// than a bare allow deliberately -- on Linux, where the code actually runs, dead-code detection
+// for these stays LIVE, so a bound that stopped being enforced would still be caught.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const BOOTSTRAP_V2_MIN_CONNECTION_INBOUND_FRAMES: usize = 46;
 // Bootstrap-inbound by derivation, not connection-inbound by scope: regate L582 derives this
 // bound term by term from bootstrap artifacts only (epoch frames, the accepted handshake response
@@ -41,6 +46,7 @@ const BOOTSTRAP_V2_MIN_CONNECTION_INBOUND_FRAMES: usize = 46;
 // agree today only because this channel ends at its terminal manifest and rejects successors, so
 // post-bootstrap lifecycle frames never reach it. They are outside this bound and must not be
 // counted against it.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES: usize = 71;
 const BOOTSTRAP_V2_PREDECESSOR_FRAME_KIND: &str = "PredecessorCarrier";
 const BOOTSTRAP_V2_POST_APPEND_ACCEPTANCE_FRAME_KIND: &str = "PostAppendAcceptanceCarrier";
@@ -686,7 +692,7 @@ impl BootstrapV2ConnectionBudget {
 }
 
 /// Owns bootstrap-v2 connection accounting without changing the v1 transport budget or frame caps.
-#[allow(dead_code)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Debug)]
 struct BootstrapV2ConnectionAccounting {
     budget: BootstrapV2ConnectionBudget,
@@ -701,6 +707,7 @@ fn bootstrap_v2_lifecycle_transport_available(state: BootstrapV2ConnectionState)
     state == BootstrapV2ConnectionState::Complete
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 impl BootstrapV2ConnectionAccounting {
     fn new(replay_mode: BootstrapV2ReplayMode) -> Self {
         Self {
