@@ -37,6 +37,28 @@ function privateSourceAccessAllowed(eventName: string, privileged: boolean): boo
   return eventName === "workflow_dispatch" && privileged === true;
 }
 
+// Repositories the fleet manifest lists that this gate deliberately does not check out.
+// EVERY ENTRY IS A DECISION WITH A COST, so each carries the reason and what would reverse it.
+// The map exists so the divergence is stated rather than invisible: before it, six supervised
+// modules were missing from this workflow and nothing in the repository said so -- fusiform
+// among them, which then broke the agentic loop the moment an unrelated failure stopped
+// masking it.
+const FLEET_REPOS_NOT_CHECKED_OUT: Record<string, string> = {
+  cerebellum:
+    "No suite here drives it and nothing resolves its binary, so building it would only prove it " +
+    "compiles -- which its own CI does. Add it when a suite needs it, as fusiform was added.",
+  entorhinal:
+    "Same: undriven here. Its lock staleness -- which once hid an uncompilable tree -- is covered " +
+    "by subconscious's fleet lock checker, which runs where the deployed state lives.",
+  wernicke:
+    "Same: undriven here, no consumer in this harness.",
+  plexus:
+    "BLOCKED, not merely undriven. Its manifests pin dependencies by ABSOLUTE path into a " +
+    "developer home directory, and cargo resolves manifest paths BEFORE applying .cargo/config " +
+    "[paths] or [patch] overrides, so only a symlink at that exact path works. Adding it needs " +
+    "the sudo-mkdir+symlink step its own CI uses, or a manifest change upstream.",
+};
+
 function git(root: string, ...args: string[]) {
   return Bun.spawnSync(["git", "-C", root, ...args]);
 }
@@ -892,4 +914,69 @@ test("invokes the reviewed authenticated AFT acquisition outside the private App
   expect(JSON.stringify(acquisition)).not.toContain("steps.app-token.outputs.token");
   expect(JSON.stringify(e2e)).not.toContain("gh release download");
   expect(readFileSync(".github/workflows/e2e.yml", "utf8")).not.toContain("latest");
+});
+
+// THE DENOMINATOR FOR THIS GATE'S CHECKOUT SET LIVES OUTSIDE THIS REPOSITORY, and that is the
+// point. A list of repositories checked against itself proves no-duplicates and no-shrinkage; it
+// is structurally incapable of proving COMPLETENESS, because completeness is a claim about the
+// fleet and the list is a claim about the list. subconscious publishes docs/fleet-manifest.json
+// as the machine-readable roster -- every supervised module with its repo and how its binary is
+// acquired, plus the build-only dependencies that are not modules at all.
+//
+// Reading it from the sibling checkout rather than vendoring a copy is deliberate: a vendored
+// roster is a transcription, and a transcription agrees with its source only at the moment it was
+// typed. The cost is that a fleet change can redden this gate, which is the intended behaviour of
+// a suite that floats every sibling.
+test("the checkout set is answerable to the fleet manifest", () => {
+  const manifestPath = join(import.meta.dir, "..", "..", "..", "subconscious", "docs", "fleet-manifest.json");
+  // An absent manifest means this check COULD NOT RUN, which is not the same as passing. Skipping
+  // here would make the one assertion that measures completeness vanish on exactly the machine
+  // where the sibling is missing.
+  expect(existsSync(manifestPath), `fleet manifest not found at ${manifestPath}; check out subconscious`).toBe(true);
+  const manifest = record(JSON.parse(readFileSync(manifestPath, "utf8")), "fleet manifest");
+  const modules = record(manifest.modules, "fleet manifest modules");
+  const buildDependencies = record(manifest.build_dependencies ?? {}, "fleet manifest build_dependencies");
+
+  // Both sections, because the modules alone are not the whole requirement: commons is nobody's
+  // supervised module and every Rust sibling path-depends on it, so deriving from modules only
+  // would drop it and break every build.
+  const expected = new Set<string>();
+  for (const [id, row] of Object.entries(modules)) {
+    const entry = record(row, `fleet manifest module ${id}`);
+    if (entry.acquisition !== "source") continue;
+    expected.add(String(entry.repo).replace(/^cortexkit\//, ""));
+  }
+  for (const [id, row] of Object.entries(buildDependencies)) {
+    expected.add(String(record(row, `fleet manifest build dependency ${id}`).repo ?? id).replace(/^cortexkit\//, ""));
+  }
+  // A manifest that parsed but yielded nothing would make every assertion below vacuously true.
+  expect(expected.size, "fleet manifest produced no source repositories").toBeGreaterThan(10);
+
+  const e2e = workflow(join(import.meta.dir, "..", "..", ".github", "workflows", "e2e.yml"));
+  const jobs = record(e2e.jobs, "e2e jobs");
+  const shipGate = record(jobs["ship-gate"], "ship-gate job");
+  const actual = new Set<string>();
+  for (const step of shipGate.steps as Record<string, unknown>[]) {
+    const repository = record(step.with ?? {}, `${String(step.name)} inputs`).repository;
+    if (typeof repository === "string") actual.add(repository.replace(/^cortexkit\//, ""));
+  }
+  expect(actual.size, "no checkouts parsed from e2e.yml").toBeGreaterThan(10);
+
+  // Direction 1: nothing the fleet lists may be silently absent. An omission must be a recorded
+  // decision carrying its reason, never a gap.
+  const unexplained = [...expected].filter((repo) => !actual.has(repo) && !(repo in FLEET_REPOS_NOT_CHECKED_OUT));
+  expect(unexplained, `fleet repositories neither checked out nor explained: ${unexplained.join(", ")}`).toEqual([]);
+
+  // Direction 2: an exclusion for a repository we DO check out is a stale reason that will mislead
+  // whoever reads it next, and an exclusion naming a repository the fleet does not list is a
+  // phantom. Both are the map drifting from the thing it describes.
+  const contradicted = Object.keys(FLEET_REPOS_NOT_CHECKED_OUT).filter((repo) => actual.has(repo));
+  expect(contradicted, `excluded but checked out anyway: ${contradicted.join(", ")}`).toEqual([]);
+  const phantom = Object.keys(FLEET_REPOS_NOT_CHECKED_OUT).filter((repo) => !expected.has(repo));
+  expect(phantom, `excluded repositories the fleet manifest does not list: ${phantom.join(", ")}`).toEqual([]);
+
+  // Direction 3: a checkout the fleet does not list at all. Not necessarily wrong -- but it means
+  // this gate builds something the fleet roster has no row for, which is worth failing over.
+  const unlisted = [...actual].filter((repo) => !expected.has(repo));
+  expect(unlisted, `checked out but absent from the fleet manifest: ${unlisted.join(", ")}`).toEqual([]);
 });
