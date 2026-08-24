@@ -65,12 +65,16 @@ const ASTROCYTE_TARGET = join(homedir(), "Work/Projects/CortexKit/astrocyte/targ
 const PREFRONTAL_TARGET = join(homedir(), "Work/Projects/CortexKit/prefrontal/target/debug");
 const THALAMUS_TARGET = join(homedir(), "Work/Projects/CortexKit/thalamus/target/debug");
 const CLAUSTRUM_TARGET = join(homedir(), "Work/Projects/CortexKit/claustrum/target/debug");
+// Broca fetches its model catalog from fusiform and fails the run when that module is
+// absent, so fusiform is a dependency of the agentic loop rather than a leg of its own.
+const FUSIFORM_TARGET = join(homedir(), "Work/Projects/CortexKit/fusiform/target/debug");
 const DEFAULT_CALLOSUM = join(CALLOSUM_TARGET, "ck-callosum");
 const DEFAULT_ENGRAM = join(ENGRAM_TARGET, "ck-engram");
 const DEFAULT_INSULA = join(INSULA_TARGET, "ck-insula");
 const DEFAULT_ASTROCYTE = join(ASTROCYTE_TARGET, "ck-astrocyte");
 const DEFAULT_THALAMUS = join(THALAMUS_TARGET, "ck-thalamus");
 const DEFAULT_CLAUSTRUM = join(CLAUSTRUM_TARGET, "ck-claustrum");
+const DEFAULT_FUSIFORM = join(FUSIFORM_TARGET, "ck-fusiform");
 const DEFAULT_PREFRONTAL_CORE = join(PREFRONTAL_TARGET, "ck-prefrontal-core");
 const DEFAULT_PREFRONTAL_ROUTING = join(PREFRONTAL_TARGET, "ck-prefrontal-routing");
 const SYNAPSE_TARGET = join(homedir(), "Work/Projects/CortexKit/synapse/target/release");
@@ -254,6 +258,11 @@ export function engramBin(): string {
 /** The astrocyte module path, selected by ASTROCYTE_BIN when set and then pinned. */
 export function astrocyteBin(): string {
   return pin(process.env.ASTROCYTE_BIN ?? DEFAULT_ASTROCYTE, "ck-astrocyte");
+}
+
+/** The fusiform module path, selected by FUSIFORM_BIN when set and then pinned. */
+export function fusiformBin(): string {
+  return pin(process.env.FUSIFORM_BIN ?? DEFAULT_FUSIFORM, "ck-fusiform");
 }
 
 /** The insula quota module path, selected by INSULA_BIN when set and then pinned. */

@@ -24,17 +24,24 @@ import { join } from "node:path";
 
 import { Rig } from "../src/rig.js";
 import { startReadToolMock, type AimockHandle } from "../src/aimock-server.js";
-import { aftBin, brocaContract } from "../src/bin.js";
+import { aftBin, brocaContract, fusiformBin } from "../src/bin.js";
 import { settleCleanup } from './helpers/cleanup.js';
 import { requiredBinsAvailable } from './helpers/required-bins.js';
 
 const AFT_BIN = aftBin();
 const RUNNER = brocaContract();
 const RUNNER_BIN = RUNNER.runBin;
+// Broca resolves its model catalog through fusiform before the loop starts, and a run
+// whose catalog fetch fails exits 1 rather than degrading -- so fusiform is a hard
+// dependency of this suite, not an optional participant. It is listed here so a missing
+// binary fails by name in CI instead of surfacing as `unknown_module 'fusiform'` from
+// inside broca, which reads as a broca defect.
+const FUSIFORM_BIN = fusiformBin();
 const available = requiredBinsAvailable(
   "m2",
-  [["aft", AFT_BIN], [RUNNER.runBinaryName, RUNNER_BIN]],
-  "Build them: (cd aft && cargo build --bin aft) and (cd broca && cargo build -p broca-run --bins).",
+  [["aft", AFT_BIN], [RUNNER.runBinaryName, RUNNER_BIN], ["ck-fusiform", FUSIFORM_BIN]],
+  "Build them: (cd aft && cargo build --bin aft), (cd broca && cargo build -p broca-run --bins) and " +
+    "(cd fusiform && cargo build --locked -p fusiform-module --bins).",
 );
 
 interface JsonEvent {
@@ -80,7 +87,15 @@ describe.if(available)("M2: agentic loop through real subc + real AFT", () => {
     nonce = `M2-LOOP-${process.pid}-${Date.now()}`;
     writeFileSync(join(projectRoot, "hello.txt"), `${nonce}\n`);
 
-    rig = await Rig.start({ tag: "m2", modules: [{ moduleId: "aft", program: AFT_BIN }] });
+    rig = await Rig.start({
+      tag: "m2",
+      modules: [
+        { moduleId: "aft", program: AFT_BIN },
+        // Supervised because broca asks subc for it by module id; without it the daemon
+        // answers unknown_module and the loop never reaches its first turn.
+        { moduleId: "fusiform", program: FUSIFORM_BIN },
+      ],
+    });
     mock = await startReadToolMock({ filePath: "hello.txt" });
 
     result = await runRunner([

@@ -92,7 +92,7 @@ jobs:
           client-id: ${{ vars.CK_CI_APP_CLIENT_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
           owner: cortexkit
-          repositories: subconscious,broca,synapse,callosum,engram,insula,prefrontal,thalamus,claustrum,astrocyte
+          repositories: subconscious,broca,synapse,callosum,engram,insula,prefrontal,thalamus,claustrum,astrocyte,fusiform
 
       # The sibling repos are checked out at the workspace root because the cargo
       # path-deps resolve that way: Broca's subc path-deps ../../../subconscious
@@ -218,6 +218,20 @@ jobs:
         with:
           repository: cortexkit/claustrum
           path: claustrum
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
+
+      # fusiform is here as a DEPENDENCY OF THE AGENTIC LOOP, not for a leg of its own.
+      # Broca resolves its model catalog through fusiform before the first turn and exits 1
+      # when the daemon answers unknown_module, so m2 cannot run without it supervised.
+      # It was also one of the modules the fleet manifest showed us never building at all;
+      # a module with no consumer is unfalsified rather than verified, and this one proved
+      # it by breaking a suite the moment the sibling lock wave stopped masking the failure.
+      - name: Checkout fusiform
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          repository: cortexkit/fusiform
+          path: fusiform
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
@@ -378,6 +392,12 @@ jobs:
         working-directory: claustrum
         run: cargo build --locked -p credentials-module --bins
 
+      - name: Build fusiform
+        id: build-fusiform
+        continue-on-error: true
+        working-directory: fusiform
+        run: cargo build --locked -p fusiform-module --bins
+
       - name: Build Magic Context module
         id: build-magic-context
         continue-on-error: true
@@ -422,6 +442,7 @@ jobs:
             callosum=${{ steps.build-callosum.outcome }}
             claustrum=${{ steps.build-claustrum.outcome }}
             magic-context=${{ steps.build-magic-context.outcome }}
+            fusiform=${{ steps.build-fusiform.outcome }}
         run: |
           set -euo pipefail
           # A LOOP OVER AN EMPTY LIST AGREES WITH EVERY CLAIM MADE ABOUT IT. Without this
@@ -430,7 +451,7 @@ jobs:
           # zero times, leave `failed` empty, print that every build succeeded and exit 0.
           # A digest check that examined nothing reads exactly like one that passed, so the
           # count is asserted before any verdict is derived from it.
-          expected=11
+          expected=12
           seen="$(printf '%s\n' $OUTCOMES | grep -c '=' || true)"
           if [ "$seen" -ne "$expected" ]; then
             echo "Expected $expected build outcomes, saw $seen: this check did not run, which is not the same as passing."

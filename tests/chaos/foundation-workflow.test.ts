@@ -348,18 +348,27 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // reads as the repository not existing rather than as a scope gap. Widening it
   // beyond what the job checks out is the other direction worth catching.
   const appToken = steps.find((step) => step.id === "app-token");
+  // Every private sibling the workflow checks out must appear here, because the minted
+  // token can only reach repositories named in this list. A checkout added without its
+  // entry fails on permissions rather than on anything to do with the code under test.
   expect(record(appToken?.with, "app-token inputs").repositories).toBe(
-    "subconscious,broca,synapse,callosum,engram,insula,prefrontal,thalamus,claustrum,astrocyte",
+    "subconscious,broca,synapse,callosum,engram,insula,prefrontal,thalamus,claustrum,astrocyte,fusiform",
   );
 
   const siblingCheckouts = checkouts.filter((step) => record(step.with, `${String(step.name)} inputs`).repository !== undefined);
   // The count is load-bearing alongside the per-checkout assertion below: that
   // assertion proves every checkout present floats, and cannot notice one that was
   // added, because such a step simply is not in the list it iterates.
-  // The twelve sibling repositories expected to have checkout steps: subconscious, broca,
+  // The thirteen sibling repositories expected to have checkout steps: subconscious, broca,
   // magic-context, synapse, commons, callosum, engram, insula, prefrontal, thalamus,
-  // claustrum, and astrocyte.
-  expect(siblingCheckouts).toHaveLength(12);
+  // claustrum, astrocyte, and fusiform.
+  //
+  // fusiform is the first entry here that is NOT a leg of its own: broca resolves its model
+  // catalog through it and exits 1 when the daemon answers unknown_module, so m2 needs it
+  // supervised. It was also one of the six modules the fleet manifest showed this gate never
+  // building at all, and it broke a suite the moment the sibling lock wave stopped masking
+  // the failure -- a module with no consumer is unfalsified rather than verified.
+  expect(siblingCheckouts).toHaveLength(13);
   for (const checkout of siblingCheckouts) {
     const inputs = record(checkout.with, `${String(checkout.name)} inputs`);
     // No ref at all: actions/checkout then takes the repository's default branch.
@@ -500,15 +509,21 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   expect(alarmRun).toContain("gh issue create");
 
   // Sibling builds attempt ALL repositories rather than stopping at the first failure,
-  // so one broken sibling still reports the other nine. Every clause is load-bearing:
+  // so one broken sibling still reports the rest. Every clause is load-bearing:
   // without continue-on-error the run learns one repository per fix cycle; without the
   // report step it goes GREEN with broken siblings, which is worse than the fail-fast it
   // replaced; and the report must sit between the builds and the suite so a broken build
   // never reaches the tests.
+  //
+  // This count must move with the aggregator's own `expected=` floor in e2e.yml. They are
+  // deliberately two separate numbers over the same population, derived by different means
+  // -- this one counts build STEPS in the parsed workflow, that one counts OUTCOME PAIRS at
+  // runtime -- so a build added without its outcome entry, or an entry without its build,
+  // fails here rather than silently shrinking what the report examines.
   const siblingBuilds = steps.filter(
     (step) => /^Build /.test(String(step.name)) && !String(step.name).includes("subc TypeScript"),
   );
-  expect(siblingBuilds.length).toBe(11);
+  expect(siblingBuilds.length).toBe(12);
   for (const build of siblingBuilds) {
     expect(build["continue-on-error"]).toBe(true);
     // The report reads each build's outcome by id, so a build without one is invisible to it.
