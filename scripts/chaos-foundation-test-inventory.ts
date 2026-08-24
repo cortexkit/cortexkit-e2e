@@ -6,6 +6,8 @@
 export const foundationExcludedTests: Readonly<Record<string, string>> = {
   "tests/chaos/local-c03.linux.test.ts":
     "drives a real ck-subc rig with built sibling binaries, which the secret-free foundation job has no access to",
+  "tests/chaos/fleet-manifest-coverage.test.ts":
+    "reads subconscious's docs/fleet-manifest.json from the sibling checkout, which the secret-free foundation job has no access to; it runs in the cross-module gate, where every sibling is present",
 };
 
 export const foundationTestInventory = [
