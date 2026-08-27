@@ -1152,6 +1152,78 @@ fn blocked(result: RecoveryCompilerResult) -> CompilerBlockedResult {
     }
 }
 
+/// Every payload a blocked compile computes must reach the error its consumer returns.
+///
+/// WITHOUT THIS TEST THE DIAGNOSTICS ARE UNFALSIFIABLE. The blocked arm previously formatted the
+/// blocker list alone and discarded four computed payloads, and nothing noticed -- no test asserted
+/// the error's contents, so the drop was invisible to every gate. Restoring them without pinning
+/// them would leave the next silent drop equally invisible.
+///
+/// The assertions name each payload separately rather than matching one whole string, so a change
+/// that drops exactly one of them fails by naming that one instead of producing a diff nobody
+/// reads.
+#[test]
+fn blocked_compile_description_carries_every_computed_payload() {
+    let blocked = CompilerBlockedResult {
+        blockers: vec![CompilerBlocker::CurrentStatePlanningNotImplemented {
+            journal_id: "journal-7".to_owned(),
+        }],
+        // Left EMPTY deliberately. Building an OrderedHistoricalFrontier needs several
+        // StoreAppendReceipts and no fixture exists for one, so the cost of populating it here
+        // would exceed what it proves -- and what it would prove is already covered: the exact-set
+        // dead-code baseline fails if repair_index or target_identity stops being read. This arm
+        // instead pins the empty rendering, so the field is still shown to reach the string.
+        compiled_frontiers: Vec::new(),
+        blocked_frontiers: vec![CompilerBlockedOnExternalAbsenceProof {
+            historical_plan_id: "plan-2".to_owned(),
+            historical_repair_id: "repair-3".to_owned(),
+            historical_kind: "CopyOnly".to_owned(),
+            reason: "external absence proof unavailable",
+        }],
+        current_repairs: vec![CurrentRepairCandidate {
+            kind: "ReconcileIncompleteRecoveryArtifact",
+            target_identity: json!({"identity": "current-target"}),
+            intended_disposition: json!({"disposition": "Reconciled"}),
+            plan_bindings: json!({}),
+        }],
+        observation: AtomicObservationSummary {
+            heads: BTreeMap::from([
+                ("head-a".to_owned(), json!(1)),
+                ("head-b".to_owned(), json!(2)),
+            ]),
+        },
+    };
+
+    let described = describe_blocked_compile(&blocked);
+
+    // The stable code, which is what a log filter matches on.
+    assert!(
+        described.contains("CurrentStatePlanningNotImplemented"),
+        "blocker code missing: {described}",
+    );
+    // The blocked frontier's identity AND its reason -- the reason is the difference between
+    // naming the failure and explaining it.
+    assert!(
+        described.contains("plan-2/repair-3/CopyOnly: external absence proof unavailable"),
+        "blocked frontier reason missing: {described}",
+    );
+    // The compiled-frontier section is present even when empty, so a reader can tell "none
+    // compiled" from "the section was dropped".
+    assert!(
+        described.contains("compiled frontiers []"),
+        "compiled frontier section missing: {described}",
+    );
+    assert!(
+        described.contains("current-target"),
+        "current repair target missing: {described}",
+    );
+    // The observation is summarised by count rather than dumped; two heads must read as two.
+    assert!(
+        described.contains("observed heads 2"),
+        "observation head count missing: {described}",
+    );
+}
+
 #[test]
 fn compiler_blocker_code_emitter_audit_is_complete() {
     let source = include_str!("aimock_v3_recovery_compiler.rs");

@@ -229,6 +229,11 @@ impl SchemaValidTestInputIssuer {
 
 #[derive(Debug, Eq, PartialEq)]
 enum CompilerBlocker {
+    /// Constructed only by the `#[cfg(test)]` unanchored compiler, so a production build reports
+    /// it as never constructed. That is correct and load-bearing rather than an oversight: the
+    /// unanchored entry point exists to be unreachable from production, and gating the variant to
+    /// match would split the enum between build configurations and force `code()` to carry the
+    /// same split for no gain.
     UnanchoredTestOnly,
     SealSemanticValidationNotImplemented {
         plan_id: String,
@@ -243,6 +248,19 @@ enum CompilerBlocker {
     },
 }
 
+/// The blocker code vocabulary, TEST-ONLY BY CONSTRUCTION rather than by neglect.
+///
+/// This looks like a transcription of the match arms in `code()` below, and I deleted it once for
+/// exactly that reason before the build corrected me. It is the opposite: it is the fixed point
+/// that `compiler_blocker_code_emitter_audit_is_complete` compares `code()` against in both
+/// directions, and the same test requires every entry to have a production emitter in this file.
+/// A vocabulary checked against its producer cannot drift from it; a vocabulary with no such check
+/// is the thing worth deleting, and telling them apart requires reading the consumer rather than
+/// the declaration.
+///
+/// `#[cfg(test)]` because its only consumer is that audit. Without the gate a production build
+/// reports it as dead, which is true of that build and misleading about the symbol.
+#[cfg(test)]
 const COMPILER_BLOCKER_CODES: [&str; 4] = [
     "UnanchoredTestOnly",
     "SealSemanticValidationNotImplemented",
@@ -276,6 +294,61 @@ struct CompilerBlockedResult {
     blocked_frontiers: Vec<CompilerBlockedOnExternalAbsenceProof>,
     current_repairs: Vec<CurrentRepairCandidate>,
     observation: AtomicObservationSummary,
+}
+
+/// Renders every payload a blocked compile produced, for the error its single consumer returns.
+///
+/// EXTRACTED SO IT CAN BE TESTED. Inline in the match arm this was unreachable from any test, and
+/// nothing asserted the error's contents -- so a change that silently dropped the diagnostics again
+/// would have passed every gate. The rendering is the whole value of the blocked path, since the
+/// state it describes is rare and hard to reproduce, so it needs a consumer a test can call.
+///
+/// Stable `code()` identifiers come first, before the Debug rendering: a code survives any change
+/// to a variant's fields and is what an operator or log filter matches on, while Debug carries the
+/// particulars. Emitting Debug alone is what left the code vocabulary with no production reader.
+fn describe_blocked_compile(blocked: &CompilerBlockedResult) -> String {
+    let codes = blocked
+        .blockers
+        .iter()
+        .map(CompilerBlocker::code)
+        .collect::<Vec<_>>()
+        .join(",");
+    let blocked_detail = blocked
+        .blocked_frontiers
+        .iter()
+        .map(|frontier| {
+            format!(
+                "{}/{}/{}: {}",
+                frontier.historical_plan_id,
+                frontier.historical_repair_id,
+                frontier.historical_kind,
+                frontier.reason
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let compiled_detail = blocked
+        .compiled_frontiers
+        .iter()
+        .map(|frontier| format!("{}:{}", frontier.repair_index, frontier.target_identity))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let current_detail = blocked
+        .current_repairs
+        .iter()
+        .map(|repair| repair.target_identity.to_string())
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!(
+        "RecoveryCompilerBlocked [{}]: {:?}; blocked frontiers [{}]; compiled frontiers [{}]; \
+         current repairs [{}]; observed heads {}",
+        codes,
+        blocked.blockers,
+        blocked_detail,
+        compiled_detail,
+        current_detail,
+        blocked.observation.heads.len()
+    )
 }
 
 enum RecoveryCompilerResult {
@@ -3421,10 +3494,7 @@ pub fn compile_recovery_from_verified_store_replay(
 ) -> Result<RecoveryPlan, WireError> {
     match compile_anchored_recovery(anchor, journals, directories, roots)? {
         RecoveryCompilerResult::Success(plan) => Ok(plan),
-        RecoveryCompilerResult::Blocked(blocked) => Err(error(format!(
-            "RecoveryCompilerBlocked: {:?}",
-            blocked.blockers
-        ))),
+        RecoveryCompilerResult::Blocked(blocked) => Err(error(describe_blocked_compile(&blocked))),
     }
 }
 

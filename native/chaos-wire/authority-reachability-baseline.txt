@@ -158,14 +158,4 @@
 # detail is not read by the production success-or-error projection. This exact set replaces clippy's presence-only
 # warning and still fails on drift in either direction.
 #
-recovery_compiler::COMPILER_BLOCKER_CODES
 recovery_compiler::UnanchoredTestOnly
-recovery_compiler::blocked_frontiers
-recovery_compiler::compiled_frontiers
-recovery_compiler::current_repairs
-recovery_compiler::code
-recovery_compiler::heads
-recovery_compiler::observation
-recovery_compiler::reason
-recovery_compiler::repair_index
-recovery_compiler::target_identity
