@@ -101,3 +101,41 @@ test("the checkout set is answerable to the fleet manifest", () => {
   const unlisted = [...actual].filter((repo) => !expected.has(repo));
   expect(unlisted, `checked out but absent from the fleet manifest: ${unlisted.join(", ")}`).toEqual([]);
 });
+
+// WHY A VOCABULARY CHECK EARNS ITS KEEP HERE, and it is not tidiness about a string field.
+//
+// Lock refresh is becoming opt-in per repository, so from the next wave onward a count of stale
+// siblings SUMS TWO POPULATIONS WITH OPPOSITE MEANINGS: repositories where the refresh mechanism
+// ran and failed to keep up, and repositories where no mechanism exists at all. A metric that
+// cannot separate "the treatment failed" from "the subject was untreated" scores nothing -- and it
+// fails in the direction that DISCREDITS A MECHANISM THAT IS ACTUALLY WORKING, because the
+// untreated majority drifts while the treated set converges and the sum still rises.
+//
+// The split is only sound if the field is TOTAL. One row with the field missing, or carrying a
+// value outside the vocabulary, silently lands in neither bucket -- so the denominators stop
+// summing to the population and every ratio derived from them is quietly wrong. Assign every
+// member and confirm the remainder is empty, or do not report a split at all.
+test("every fleet module declares a lock-refresh tier from the closed vocabulary", () => {
+  const manifestPath = join(import.meta.dir, "..", "..", "..", "subconscious", "docs", "fleet-manifest.json");
+  expect(existsSync(manifestPath), `fleet manifest not found at ${manifestPath}; check out subconscious`).toBe(true);
+  const manifest = record(JSON.parse(readFileSync(manifestPath, "utf8")), "fleet manifest");
+  const modules = record(manifest.modules, "fleet manifest modules");
+
+  const tiers = new Set(["manual", "auto"]);
+  const rows = Object.entries(modules);
+  // A manifest that parsed but yielded no rows would make the loop below vacuously true.
+  expect(rows.length, "fleet manifest declares no modules").toBeGreaterThan(10);
+
+  const offenders = rows
+    .filter(([, row]) => !tiers.has(String(record(row, "module row").lock_refresh)))
+    .map(([id, row]) => `${id}=${String(record(row, "module row").lock_refresh)}`);
+  expect(offenders, `modules with no legal lock_refresh tier: ${offenders.join(", ")}`).toEqual([]);
+
+  // NO SEPARATE "THE TIERS PARTITION THE POPULATION" ASSERTION, deliberately. I wrote one and
+  // removed it: with `offenders` empty, every row already carries manual or auto, so the sum of
+  // the two buckets equals the row count BY CONSTRUCTION and the assertion could never fail. A
+  // check that cannot fail is worse than no check, because it reads as coverage -- and adding a
+  // vacuous one to a test whose whole subject is metric soundness would be the joke telling
+  // itself. The vocabulary check above IS the partition proof; a third tier appearing without
+  // this gate being taught about it lands in `offenders` and fails there, by name.
+});
