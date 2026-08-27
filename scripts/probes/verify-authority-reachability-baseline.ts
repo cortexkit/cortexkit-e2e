@@ -213,9 +213,26 @@ if (
   );
 }
 
+// STATE THE SCOPE BESIDE THE NUMBER, because the two halves of this probe are NOT equally
+// strong and the difference is invisible from a bare count.
+//
+// The recovery-compiler half is exact-set over EVERY dead symbol rustc reports in that file:
+// a newly-dead symbol fails, in both directions. The authority half is filtered to a tracked
+// universe of named authority-chain symbols, so a dead symbol OUTSIDE that list is not
+// tracked at all -- and there are currently ~75 of them in the authority file, mostly `code`
+// and `detail` fields on rejection structs that are carried as diagnostic payload rather than
+// read programmatically. Tracking those would be churn, so the filtering is deliberate.
+//
+// What was NOT deliberate is how the old line read. "0 dead, 116 reachable" was quoted in a
+// delivery artifact as evidence the authority module had no dead code; it means only that
+// none of 116 NAMED symbols is dead, while rustc reports 86 dead items across the two files.
+// An enumeration has to carry its key next to its result or the number travels without it.
 console.log(
   [
-    `authority reachability baseline matches: ${actualTrackedAuthorityDead.size} dead, ${expectedReachable.size} reachable`,
-    `recovery compiler dead baseline matches: ${recoveryCompilerDead.size} dead`,
+    `authority reachability baseline matches: ${actualTrackedAuthorityDead.size} dead, ` +
+      `${expectedReachable.size} reachable, across ${trackedAuthorityUniverse.size} TRACKED ` +
+      `authority-chain symbols (dead items outside this set are not tracked)`,
+    `recovery compiler dead baseline matches: ${recoveryCompilerDead.size} dead ` +
+      `(exact set over every dead symbol in that file, both directions)`,
   ].join("\n"),
 );
