@@ -22,6 +22,7 @@ import {
   retrieveVerifiedGitHubRelease,
   validateActiveCampaignMarkerBytes,
   verifyReleaseManifest,
+  verifySandboxProbeResults,
   type ArtifactMetadataSnapshot,
   type CampaignAdmissionBindings,
   type GitHubReleaseEvidence,
@@ -55,6 +56,15 @@ CONTENT.valuesDescriptor = Buffer.from(JSON.stringify({ schemaVersion: "chaos.he
 function temporaryRoot(): string { const path = mkdtempSync(join(tmpdir(), "chaos-provenance-")); roots.push(path); return path; }
 function sha256(bytes: Uint8Array | string): string { return createHash("sha256").update(bytes).digest("hex"); }
 function jsonBytes(value: unknown): Buffer { return Buffer.from(`${JSON.stringify(value)}\n`); }
+function linuxAmd64Elf(): Buffer {
+  const elf = Buffer.alloc(120);
+  elf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0], 0);
+  elf.writeUInt16LE(2, 16); elf.writeUInt16LE(0x3e, 18); elf.writeUInt32LE(1, 20);
+  elf.writeBigUInt64LE(64n, 32); elf.writeUInt16LE(64, 52); elf.writeUInt16LE(56, 54); elf.writeUInt16LE(1, 56);
+  elf.writeUInt32LE(1, 64); elf.writeUInt32LE(5, 68); elf.writeBigUInt64LE(0n, 72);
+  elf.writeBigUInt64LE(0x400000n, 80); elf.writeBigUInt64LE(120n, 96); elf.writeBigUInt64LE(120n, 104); elf.writeBigUInt64LE(4096n, 112);
+  return elf;
+}
 function signingKey() { return createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from(SEED, "hex")]), format: "der", type: "pkcs8" }); }
 
 const BROCA_OUTPUTS = { "ck-broca": "ck-broca 0.3.0", "broca-run": "broca-run 0.3.0", "broca-session": "broca-session 0.3.0" } as const;
@@ -163,6 +173,48 @@ function fixture(memberOverrides: Record<string, Uint8Array> = {}): Fixture {
   const manifest = { schemaVersion: "chaos.release-manifest/v1", runtimeImagePolicySha256: sha256(policyBytes), runtimeImage: { repository: "ghcr.io/cortexkit/runtime", platform: "linux/amd64", manifestDigest: `sha256:${"9".repeat(64)}`, configDigest: `sha256:${"a".repeat(64)}`, layerDigests: [`sha256:${"b".repeat(64)}`] }, pauseImage: { repository: "registry.k8s.io/pause", platform: "linux/amd64", manifestDigest: `sha256:${"c".repeat(64)}`, configDigest: `sha256:${"d".repeat(64)}`, layerDigests: [`sha256:${"e".repeat(64)}`] }, sourceLockSha256: sha256(sourceLockBytes), checkoutRecordSha256: sha256(checkoutBytes), brocaProvenanceSha256: sha256(BROCA_BYTES), artifactsSha256: sha256(artifactBytes), chartSha256: policy.contentDigests.chartSha256, valuesVariants: policy.contentDigests.valuesVariants, valuesDescriptors: policy.contentDigests.valuesDescriptors, capabilitySha256: policy.contentDigests.capabilitySha256, scenarioSha256: policy.contentDigests.scenarioSha256, workloadSha256: policy.contentDigests.workloadSha256, hostWitnessBundleSha256: policy.contentDigests.hostWitnessBundleSha256, producer: { repository: policy.release.repository, workflowPath: policy.release.workflowPath, workflowBlobSha256: policy.release.workflowBlobSha256, headSha: HEAD, headRef: policy.release.allowedHeadRefs[0], runId: 42, runAttempt: 1 } };
   const manifestBytes = jsonBytes(manifest); const members: Record<string, Uint8Array> = { [policy.archiveMembers.runtimePolicy]: policyBytes, [policy.archiveMembers.releaseManifest]: manifestBytes, [policy.archiveMembers.sourceLock]: sourceLockBytes, [policy.archiveMembers.checkoutProvenance]: checkoutBytes, [policy.archiveMembers.brocaProvenance]: BROCA_BYTES, [policy.archiveMembers.artifacts]: artifactBytes, [policy.archiveMembers.chart]: CONTENT.chart, [policy.archiveMembers.valuesVariants.deterministic!]: CONTENT.values, [policy.archiveMembers.valuesDescriptors.deterministic!]: CONTENT.valuesDescriptor, [policy.archiveMembers.capability]: CONTENT.capability, [policy.archiveMembers.scenario]: CONTENT.scenario, ...Object.fromEntries(Object.entries(policy.archiveMembers.scenarioTemplates).map(([id, path]) => [path, CONTENT.scenarioTemplates[id]!])), [policy.archiveMembers.workload]: CONTENT.workload, [policy.archiveMembers.workloadCommands["fixture-workload"]!]: CONTENT.workloadCommand, [policy.archiveMembers.hostWitnessBundle]: CONTENT.hostWitness, ...memberOverrides };
   const archive = storedZip(Object.entries(members).map(([name, bytes]) => ({ name, bytes }))); return { policy, policyBytes, checkoutBytes, sourceLockBytes, artifactBytes, manifestBytes, archive, evidence: evidence(archive, policy) };
+}
+
+interface BinaryCompilerFixture {
+  root: string;
+  policy: RuntimeImagePolicy;
+  policyBytes: Buffer;
+  sourceLockBytes: Buffer;
+  measurements: Record<string, unknown>;
+  probeResults: { schemaVersion: string; results: Array<{ id: string; sha256: string; argv: ["--version"]; output: string }> };
+}
+
+function binaryCompilerFixture(): BinaryCompilerFixture {
+  const root = temporaryRoot();
+  mkdirSync(join(root, "bin"), { recursive: true });
+  const elf = linuxAmd64Elf();
+  const runtimeArtifacts = sourceBuiltPolicyArtifacts().filter((artifact) => artifact.id in BROCA_OUTPUTS);
+  for (const artifact of runtimeArtifacts) {
+    writeFileSync(join(root, artifact.runtimeRelativePath), elf);
+    chmodSync(join(root, artifact.runtimeRelativePath), 0o755);
+  }
+  const policy = runtimePolicy(runtimeArtifacts);
+  const policyBytes = jsonBytes(policy);
+  const sourceLockBytes = jsonBytes(sourceLock(policyBytes, policy, Buffer.from("checkout-record")));
+  const measurements = {
+    schemaVersion: "chaos.artifact-measurements/v1",
+    runtimeImagePolicySha256: sha256(policyBytes),
+    recipeSha256: policy.recipeSha256,
+    platform: policy.platform,
+    artifacts: runtimeArtifacts.map((artifact) => ({
+      id: artifact.id,
+      kind: artifact.kind,
+      stagingPath: artifact.runtimeRelativePath,
+      runtimeRelativePath: artifact.runtimeRelativePath,
+      mode: 0o755,
+      join: { ...artifact.join, probe: { argv: ["--version"], timeoutMs: artifact.probe!.timeoutMs } },
+    })),
+  };
+  const probeResults = {
+    schemaVersion: "chaos.sandbox-probe-results/v1",
+    results: runtimeArtifacts.map((artifact) => ({ id: artifact.id, sha256: sha256(elf), argv: ["--version"] as ["--version"], output: artifact.probe!.expectedOutput })),
+  };
+  return { root, policy, policyBytes, sourceLockBytes, measurements, probeResults };
 }
 
 function minimalNetworkBytes(): { input: Buffer; allowlist: Buffer; forbidden: Buffer } {
@@ -396,6 +448,80 @@ describe("runtime artifact measurement", () => {
 });
 
 describe("artifact compiler and campaign admission", () => {
+  test("compiles binary artifacts through re-derived sandbox probe digests", () => {
+    const item = binaryCompilerFixture();
+    const verifiedProbes = verifySandboxProbeResults(jsonBytes(item.probeResults), item.policyBytes, item.root);
+    const manifest = compileArtifactManifest(item.measurements, item.policyBytes, item.sourceLockBytes, BROCA_BYTES, verifiedProbes, item.root);
+    expect(verifiedProbes.size).toBe(Object.keys(BROCA_OUTPUTS).length);
+    expect(manifest.artifacts.map((artifact) => ({ id: artifact.id, sha256: artifact.sha256, output: (artifact.probe as Record<string, unknown> | undefined)?.measuredOutput }))).toEqual(
+      Object.entries(BROCA_OUTPUTS).map(([id, output]) => ({ id, sha256: sha256(linuxAmd64Elf()), output })).sort((left, right) => left.id.localeCompare(right.id)),
+    );
+
+    const policyPath = join(item.root, "runtime-image-policy.yaml");
+    const sourceLockPath = join(item.root, "source-lock.json");
+    const measurementsPath = join(item.root, "artifact-measurements.yaml");
+    const probesPath = join(item.root, "sandbox-probe-results.json");
+    const outputPath = join(item.root, "artifacts.json");
+    writeFileSync(policyPath, item.policyBytes);
+    writeFileSync(sourceLockPath, item.sourceLockBytes);
+    writeFileSync(measurementsPath, stringifyYaml(item.measurements));
+    writeFileSync(probesPath, jsonBytes(item.probeResults));
+    const cli = Bun.spawnSync(["bun", "scripts/compile-chaos-manifest.ts", policyPath, sourceLockPath, measurementsPath, probesPath, outputPath]);
+    expect({ exitCode: cli.exitCode, stderr: cli.stderr.toString() }).toEqual({ exitCode: 0, stderr: "" });
+    expect(JSON.parse(readFileSync(outputPath, "utf8"))).toEqual(manifest);
+  });
+
+  test("refuses a probe digest that does not match staged binary bytes", () => {
+    const item = binaryCompilerFixture();
+    item.probeResults.results[0]!.sha256 = "f".repeat(64);
+    expect(() => verifySandboxProbeResults(jsonBytes(item.probeResults), item.policyBytes, item.root))
+      .toThrow(`sandbox probe result ${item.probeResults.results[0]!.id} digest does not match re-derived staged bytes`);
+  });
+
+  test("refuses a verified probe token when the compiler measures different staged bytes", () => {
+    const item = binaryCompilerFixture();
+    const verifiedProbes = verifySandboxProbeResults(jsonBytes(item.probeResults), item.policyBytes, item.root);
+    const differentElf = linuxAmd64Elf();
+    differentElf[9] = 1;
+    writeFileSync(join(item.root, "bin/different"), differentElf);
+    chmodSync(join(item.root, "bin/different"), 0o755);
+    const firstMeasurement = (item.measurements.artifacts as Array<Record<string, unknown>>)[0]!;
+    firstMeasurement.stagingPath = "bin/different";
+    expect(() => compileArtifactManifest(item.measurements, item.policyBytes, item.sourceLockBytes, BROCA_BYTES, verifiedProbes, item.root))
+      .toThrow(`artifact ${String(firstMeasurement.id)} requires protected sandbox probe authority`);
+  });
+
+  test("refuses a probe record for an artifact absent from reviewed policy", () => {
+    const item = binaryCompilerFixture();
+    item.probeResults.results.push({ id: "absent-binary", sha256: sha256(linuxAmd64Elf()), argv: ["--version"], output: "absent 1.0.0" });
+    expect(() => verifySandboxProbeResults(jsonBytes(item.probeResults), item.policyBytes, item.root))
+      .toThrow("sandbox probe result absent-binary is not a reviewed binary artifact");
+  });
+
+  test("probe minter runs the reviewed binary with exact argv and records staged bytes", () => {
+    const root = temporaryRoot();
+    mkdirSync(join(root, "bin"), { recursive: true });
+    const scriptBytes = Buffer.from("#!/bin/sh\n[ \"$#\" -eq 1 ] && [ \"$1\" = \"--version\" ] || exit 19\nprintf 'fixture 0.1.0\\n'\n");
+    writeFileSync(join(root, "bin/fixture"), scriptBytes);
+    chmodSync(join(root, "bin/fixture"), 0o755);
+    const source = SOURCE_PROVENANCE.repositories.find((pin) => pin.repository === "https://github.com/cortexkit/broca")!;
+    const policy = runtimePolicy([{
+      id: "fixture", kind: "source-built-binary", runtimeRelativePath: "bin/fixture", maxBytes: 1024,
+      probe: { argv: ["--version"], timeoutMs: 2000, expectedOutput: "fixture 0.1.0" },
+      join: { sourceRepository: source.repository, sourceHeadSha: source.headSha, commandSha256: HASH, profile: "release", target: "x86_64-unknown-linux-gnu", compiler: "rustc 1.96.0", elfMachine: "x86-64" },
+    }]);
+    const policyPath = join(root, "runtime-image-policy.yaml");
+    const outputPath = join(root, "sandbox-probe-results.json");
+    writeFileSync(policyPath, stringifyYaml(policy));
+    const minterPath = join(process.cwd(), "scripts/mint-chaos-sandbox-probes.ts");
+    const minter = Bun.spawnSync(["bun", minterPath, policyPath, outputPath], { cwd: root });
+    expect({ exitCode: minter.exitCode, stderr: minter.stderr.toString() }).toEqual({ exitCode: 0, stderr: "" });
+    expect(JSON.parse(readFileSync(outputPath, "utf8"))).toEqual({
+      schemaVersion: "chaos.sandbox-probe-results/v1",
+      results: [{ id: "fixture", sha256: sha256(scriptBytes), argv: ["--version"], output: "fixture 0.1.0" }],
+    });
+  });
+
   test("compares every immutable artifact metadata field deterministically", () => {
     const metadata: ArtifactMetadataSnapshot = { dev: 1n, ino: 2n, size: 4096n, mtimeNs: 3n, ctimeNs: 4n, modePermissions: 0o755n, nlink: 1n, blocks: 8n, sparse: false };
     expect(() => assertArtifactMetadataStable(metadata, { ...metadata }, "fixture", "during test")).not.toThrow();
@@ -469,7 +595,7 @@ describe("artifact compiler and campaign admission", () => {
      `, "isolated bounded artifact mutation", { PROVENANCE_MODULE: provenanceModuleUrl, TARGET_PATH: binary, MAX_BYTES: String(policy.runtimeArtifacts[0]!.maxBytes) });
      expect(mutation.targetFd).toBeGreaterThan(0); expect(mutation.targetReadCalls).toBeGreaterThan(0); expect(mutation.mutationObserved).toBe(true); expect(mutation.error).toEqual(expect.any(String)); expect(mutation.error as string).toMatch(/^artifact fixture (content has a short read|metadata changed during bounded inspection: .+)$/);
     writeFileSync(binary, elf); chmodSync(binary, 0o755);
-    const yamlMeasurements = join(directory, "measurements.yaml"); const sandboxResults = join(directory, "sandbox-results.json"); writeFileSync(yamlMeasurements, stringifyYaml(measurements)); writeFileSync(sandboxResults, "{}\n"); const cli = Bun.spawnSync(["bun", "scripts/compile-chaos-manifest.ts", join(directory, "policy.json"), join(directory, "source-lock.json"), yamlMeasurements, sandboxResults, join(directory, "artifacts.json")]); expect(cli.exitCode).not.toBe(0); expect(cli.stderr.toString()).toContain("protected Linux sandbox");
+    const yamlMeasurements = join(directory, "measurements.yaml"); const sandboxResults = join(directory, "sandbox-results.json"); const policyPath = join(directory, "policy.json"); const sourceLockPath = join(directory, "source-lock.json"); writeFileSync(policyPath, policyBytes); writeFileSync(sourceLockPath, lockBytes); writeFileSync(yamlMeasurements, stringifyYaml(measurements)); writeFileSync(sandboxResults, "{}\n"); const cli = Bun.spawnSync(["bun", "scripts/compile-chaos-manifest.ts", policyPath, sourceLockPath, yamlMeasurements, sandboxResults, join(directory, "artifacts.json")]); expect(cli.exitCode).not.toBe(0); expect(cli.stderr.toString()).toContain("sandbox probe results");
     const wrongLock = JSON.parse(new TextDecoder().decode(lockBytes)) as Record<string, unknown>; (wrongLock.repositories as Array<Record<string, unknown>>).find((repository) => repository.repository === joinPolicy.sourceRepository)!.headSha = "d".repeat(40); expect(() => compileArtifactManifest(measurements, policyBytes, jsonBytes(wrongLock), BROCA_BYTES, new Map(), directory)).toThrow("reviewed source pin");
     const wrongProvenance = JSON.parse(new TextDecoder().decode(lockBytes)) as Record<string, unknown>; ((wrongProvenance.sourceProvenance as Record<string, unknown>).repositories as Array<Record<string, unknown>>)[1]!.headSha = "f".repeat(40); expect(() => compileArtifactManifest(measurements, policyBytes, jsonBytes(wrongProvenance), BROCA_BYTES, new Map(), directory)).toThrow("reviewed source pin");
     const script = join(directory, "script"); writeFileSync(script, "#!/bin/sh\n"); chmodSync(script, 0o755); (measurements.artifacts[0] as Record<string, unknown>).stagingPath = script; expect(() => compileArtifactManifest(measurements, policyBytes, lockBytes, BROCA_BYTES, new Map(), directory)).toThrow("ELF header");

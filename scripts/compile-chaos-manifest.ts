@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
+import { compileArtifactManifest, verifySandboxProbeResults } from "../src/chaos/provenance.js";
 import { parseVersionedText } from "../src/chaos/schema.js";
 
 const policyPath = process.argv[2];
@@ -12,7 +13,13 @@ const outputPath = process.argv[6];
 if (policyPath === undefined || sourceLockPath === undefined || measurementsPath === undefined || sandboxResultsPath === undefined || outputPath === undefined || process.argv.length !== 7) {
   throw new Error("usage: bun scripts/compile-chaos-manifest.ts <runtime-image-policy.yaml> <source-lock.json> <artifact-measurements.yaml> <sandbox-probe-results.json> <artifacts.json>");
 }
+
 const absoluteMeasurements = resolve(measurementsPath);
+const stagingRoot = dirname(absoluteMeasurements);
+const policyBytes = readFileSync(resolve(policyPath));
+const sourceLockBytes = readFileSync(resolve(sourceLockPath));
 const measurements = parseVersionedText(readFileSync(absoluteMeasurements, "utf8"), "chaos.artifact-measurements/v1");
-void measurements; void policyPath; void sourceLockPath; void sandboxResultsPath; void outputPath; void dirname;
-throw new Error("artifact manifest finalization requires protected Linux sandbox probe authority and is unavailable in this foundation slice");
+const sandboxProbeResults = verifySandboxProbeResults(readFileSync(resolve(sandboxResultsPath)), policyBytes, stagingRoot);
+const brocaProvenanceBytes = readFileSync(resolve(import.meta.dir, "../chaos/broca-provenance.yaml"));
+const manifest = compileArtifactManifest(measurements, policyBytes, sourceLockBytes, brocaProvenanceBytes, sandboxProbeResults, stagingRoot);
+writeFileSync(resolve(outputPath), `${JSON.stringify(manifest, null, 2)}\n`);

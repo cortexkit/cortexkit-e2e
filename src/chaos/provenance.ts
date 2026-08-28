@@ -255,7 +255,64 @@ function verifyBrocaArtifactContract(
 const VERIFIED_SANDBOX_PROBE = Symbol("verified-sandbox-probe");
 export interface VerifiedSandboxProbeResult { readonly [VERIFIED_SANDBOX_PROBE]: true }
 const verifiedSandboxProbes = new WeakMap<object, { artifactId: string; artifactSha256: string; output: string; argv: readonly ["--version"] }>();
-export function loadVerifiedSandboxProbeResult(_nativeSandboxProof: never): VerifiedSandboxProbeResult { throw new Error("artifact probe finalization is unavailable until protected Linux sandbox verification exists"); }
+const MAX_SANDBOX_PROBE_RESULTS_BYTES = 1024 * 1024;
+
+interface SandboxProbeResultRecord {
+  id: string;
+  sha256: string;
+  argv: ["--version"];
+  output: string;
+}
+
+export function verifySandboxProbeResults(
+  probeResultsBytes: Uint8Array,
+  policyBytes: Uint8Array,
+  stagingRoot = process.cwd(),
+): ReadonlyMap<string, VerifiedSandboxProbeResult> {
+  if (probeResultsBytes.byteLength > MAX_SANDBOX_PROBE_RESULTS_BYTES) throw new Error("sandbox probe results exceed the verification input limit");
+
+  let policyText: string;
+  try {
+    policyText = new TextDecoder("utf-8", { fatal: true }).decode(policyBytes);
+  } catch {
+    throw new Error("runtime policy is not valid UTF-8");
+  }
+  const policy = parseVersionedText(policyText, "chaos.runtime-image-policy/v1") as unknown as RuntimeImagePolicy;
+
+  let value: unknown;
+  try {
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(probeResultsBytes)) as unknown;
+  } catch (error) {
+    throw new Error(`sandbox probe results are malformed JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("sandbox probe results must be an object");
+  const document = value as Record<string, unknown>;
+  if (canonicalJson(Object.keys(document).sort()) !== canonicalJson(["results", "schemaVersion"])) throw new Error("sandbox probe results contain unexpected or missing fields");
+  if (document.schemaVersion !== "chaos.sandbox-probe-results/v1" || !Array.isArray(document.results)) throw new Error("sandbox probe results must use chaos.sandbox-probe-results/v1");
+
+  const reviewedBinaries = new Map(policy.runtimeArtifacts.filter((artifact) => artifact.kind !== "model").map((artifact) => [artifact.id, artifact]));
+  const verified = new Map<string, VerifiedSandboxProbeResult>();
+  for (const candidate of document.results) {
+    if (candidate === null || typeof candidate !== "object" || Array.isArray(candidate)) throw new Error("sandbox probe result must be an object");
+    const record = candidate as unknown as SandboxProbeResultRecord;
+    if (canonicalJson(Object.keys(candidate).sort()) !== canonicalJson(["argv", "id", "output", "sha256"])) throw new Error("sandbox probe result contains unexpected or missing fields");
+    if (typeof record.id !== "string" || !SHA256_PATTERN.test(record.sha256) || !Array.isArray(record.argv) || record.argv.length !== 1 || record.argv[0] !== "--version" || typeof record.output !== "string") {
+      throw new Error("sandbox probe result has invalid id, digest, argv, or output");
+    }
+    if (verified.has(record.id)) throw new Error(`sandbox probe results contain duplicate artifact ${record.id}`);
+    const reviewed = reviewedBinaries.get(record.id);
+    if (reviewed === undefined || reviewed.probe === null) throw new Error(`sandbox probe result ${record.id} is not a reviewed binary artifact`);
+    const path = resolveRuntimeArtifact(stagingRoot, reviewed.runtimeRelativePath, record.id);
+    const inspection = inspectUntrustedBoundedArtifact(path, record.id, reviewed.maxBytes, true);
+    const digestMatches = record.sha256 === inspection.sha256;
+    if (!digestMatches) throw new Error(`sandbox probe result ${record.id} digest does not match re-derived staged bytes`);
+    const token = Object.freeze({ [VERIFIED_SANDBOX_PROBE]: true as const });
+    verifiedSandboxProbes.set(token, { artifactId: record.id, artifactSha256: inspection.sha256, output: record.output, argv: Object.freeze(["--version"] as const) });
+    verified.set(record.id, token);
+  }
+  if (verified.size !== reviewedBinaries.size) throw new Error("sandbox probe results must exactly cover reviewed binary artifacts");
+  return verified;
+}
 
 function readExactAt(fd: number, length: number, position: number, id: string, label: string): Buffer {
   const bytes = Buffer.allocUnsafe(length);
