@@ -37,6 +37,39 @@ function privateSourceAccessAllowed(eventName: string, privileged: boolean): boo
   return eventName === "workflow_dispatch" && privileged === true;
 }
 
+// The foundation bridge must stay reachable, and the privileged half must stay narrow. These are
+// two different properties and they are easy to collapse into one by accident.
+//
+// The bridge previously ran on workflow_dispatch ONLY. Push skipped it, schedule skipped it, this
+// repository lands directly on master rather than through pull requests, and dispatch itself became
+// unavailable when the gh shim stopped classifying `workflow run` -- so the only CI path to the Rust
+// workspace gates, the reachability probe and the foundation inventory was closed on every side at
+// once. That is invisible from a green run list, because a job that never starts reports nothing.
+//
+// Widening it is safe only because chaos-foundation.yml's private-source-access job carries its OWN
+// workflow_dispatch check. This test pins both halves: the bridge admits push to master, and the
+// inner guard still exists. Deleting the inner guard while trusting this condition would extend
+// private-source checkout to every push, which is the failure this pair exists to prevent.
+test("the foundation bridge runs on master pushes while private-source access stays dispatch-only", () => {
+  const e2e = workflow(".github/workflows/e2e.yml");
+  const bridge = record(record(e2e.jobs, "e2e jobs")["chaos-foundation"], "chaos-foundation bridge");
+  const condition = String(bridge.if);
+  expect(condition).toContain("github.event_name == 'push'");
+  expect(condition).toContain("refs/heads/master");
+  expect(condition).toContain("github.event_name == 'workflow_dispatch'");
+
+  const foundation = workflow(".github/workflows/chaos-foundation.yml");
+  const privileged = record(record(foundation.jobs, "foundation jobs")["private-source-access"], "privileged job");
+  const privilegedCondition = String(privileged.if);
+  expect(privilegedCondition).toContain("workflow_dispatch");
+  expect(privilegedCondition).toContain("privileged");
+
+  // The secret-free job must carry NO condition: it is what a push run exists to execute, and a
+  // condition added there would silently restore the closed-on-every-side state this fixed.
+  const validation = record(record(foundation.jobs, "foundation jobs").validation, "validation job");
+  expect(validation.if, "the secret-free validation job must run unconditionally").toBeUndefined();
+});
+
 
 function git(root: string, ...args: string[]) {
   return Bun.spawnSync(["git", "-C", root, ...args]);
@@ -282,6 +315,13 @@ test("uses an exact privileged reusable bridge without manual source inputs", ()
     { name: "direct dispatch default", eventName: "workflow_dispatch", privileged: true, allowed: true },
     { name: "called manual dispatch through the E2E bridge", eventName: "workflow_dispatch", privileged: true, allowed: true },
     { name: "called manual dispatch without privilege", eventName: "workflow_dispatch", privileged: false, allowed: false },
+    // THE CASE THE BRIDGE WIDENING MADE REACHABLE, and the reason that widening is safe. The
+    // bridge passes privileged: true on EVERY invocation, including master pushes, so the input
+    // alone no longer distinguishes a manual run from an automatic one. Only the event name does.
+    // If this row ever flips to allowed, private-source checkout has silently extended to every
+    // push -- the precise regression the inner job's own condition exists to prevent.
+    { name: "master push through the bridge carrying privileged: true", eventName: "push", privileged: true, allowed: false },
+    { name: "nightly schedule through the bridge", eventName: "schedule", privileged: true, allowed: false },
   ];
   for (const accessCase of privateAccessCases) expect(privateSourceAccessAllowed(accessCase.eventName, accessCase.privileged), accessCase.name).toBe(accessCase.allowed);
 
@@ -302,7 +342,15 @@ test("uses an exact privileged reusable bridge without manual source inputs", ()
 
   const e2e = workflow(".github/workflows/e2e.yml");
   const bridge = record(record(e2e.jobs, "E2E jobs")["chaos-foundation"], "E2E chaos foundation bridge");
-  expect(bridge).toMatchObject({ if: "${{ github.event_name == 'workflow_dispatch' }}", uses: "./.github/workflows/chaos-foundation.yml", secrets: "inherit" });
+  // The bridge admits master pushes as well as dispatch, because dispatch alone left the Rust
+  // workspace gates and the reachability probe with no reachable trigger at all. The exact string
+  // is pinned rather than pattern-matched so a narrowing back to dispatch-only fails here instead
+  // of quietly closing the gate again.
+  expect(bridge).toMatchObject({
+    if: "${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/master') }}",
+    uses: "./.github/workflows/chaos-foundation.yml",
+    secrets: "inherit",
+  });
   const bridgeInputs = record(bridge.with, "E2E chaos foundation inputs");
   expect(bridgeInputs.privileged).toBe(true);
   expect(privateSourceAccessAllowed("workflow_dispatch", bridgeInputs.privileged === true)).toBe(true);

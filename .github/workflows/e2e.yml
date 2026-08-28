@@ -710,7 +710,20 @@ jobs:
 
   chaos-foundation:
     name: Chaos foundation
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    # RUNS ON PUSH TO MASTER AS WELL AS DISPATCH, because dispatch alone left it with no reachable
+    # trigger. This bridge is the only thing that runs the Rust workspace gates, the reachability
+    # baseline probe and the foundation Bun inventory; push and schedule both skipped it, this
+    # repository lands work directly on master rather than through pull requests, and manual
+    # dispatch became unavailable when the gh shim stopped classifying `workflow run`. A gate whose
+    # every trigger is closed is not a gate, and the work it covers -- native/chaos-wire and the
+    # probes -- is exactly the code with no other CI path.
+    #
+    # SAFE BECAUSE THE PRIVILEGED HALF SELF-GATES, and that is the load-bearing detail rather than
+    # this condition: chaos-foundation.yml's private-source-access job carries its own
+    # `workflow_dispatch && inputs.privileged` check, so a push run executes the secret-free
+    # validation job and the immutable private-source checkout skips itself. Removing the inner
+    # condition and relying on this one would silently widen private-source access to every push.
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/master') }}
     uses: ./.github/workflows/chaos-foundation.yml
     with:
       privileged: true
