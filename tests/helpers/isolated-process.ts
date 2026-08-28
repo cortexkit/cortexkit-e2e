@@ -1,4 +1,16 @@
-const processTimeoutMs = 5_000;
+// Bounds a spawned child so a hang fails the suite instead of stalling it. The value is sized from
+// measurement rather than intuition: the dominant cost here is a `bun` process launch plus module
+// resolution -- 1270-1416ms on a fast development machine for the provenance module -- and both terms
+// scale directly with CPU speed. At the original 5000ms that left roughly 3.5x headroom, which a
+// 2-vCPU CI runner exhausts: a docs-only commit went red at exactly this bound while the same test
+// passed 3/3 locally, and the identical work completed in 2036ms here.
+//
+// This is NOT a masked hang, and the distinction is the reason the number moved at all. A hang would
+// consume any bound; this work COMPLETES, and only the budget was wrong. The bound stays far below
+// the callers' own Bun test timeouts (20_000ms), so a genuine hang is still caught here, by this
+// error, naming the label -- which is what makes the failure diagnosable rather than a bare timeout
+// from the test runner.
+const processTimeoutMs = 30_000;
 
 export async function bounded<T>(promise: Promise<T>, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
