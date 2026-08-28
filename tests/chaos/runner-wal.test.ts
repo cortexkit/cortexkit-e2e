@@ -306,3 +306,68 @@ describe("runner WAL decoder and single-run summarizer", () => {
     ]))).toThrow("fence regressed from 11 to 9");
   });
 });
+
+// Broca writes a second frame kind into the same stream: a fixed 16-byte session lineage identity
+// marked with version 2, added upstream by broca 424f88d6. The floating cross-module gate caught it
+// as `unsupported WAL framing version 2` after broca moved, which is the decoder failing CLOSED and
+// therefore correct -- but it made every C03 run unreadable.
+//
+// These pin the two halves that matter. The frame must be SKIPPED rather than decoded as a record,
+// because version 2 selects a frame SHAPE and not a format revision: bumping FRAMING_VERSION to 2
+// would have made the error disappear while decoding every lineage frame as a record and every
+// record as an unknown version. And skipping must not mean trusting -- an unvalidated skip is a hole
+// whose entry condition an attacker chooses by setting one byte.
+function lineageFrame(id: Buffer, seq = 0n, fence = 0n, declaredLen = id.length): Buffer {
+  const header = Buffer.alloc(53);
+  header.writeUInt32LE(declaredLen, 0);
+  header[4] = 2;
+  header.writeBigUInt64LE(seq, 5);
+  header.writeBigUInt64LE(fence, 13);
+  const digest = createHash("sha256")
+    .update(Buffer.from([2]))
+    .update(header.subarray(5, 13))
+    .update(header.subarray(13, 21))
+    .update(id)
+    .digest();
+  digest.copy(header, 21);
+  return Buffer.concat([header, id]);
+}
+
+describe("broca lineage frames", () => {
+  const lineageId = Buffer.alloc(16, 0xab);
+
+  test("a lineage frame is skipped without consuming a record sequence number", () => {
+    // Interleaved deliberately: upstream writes it on every append, so it can precede, follow or
+    // sit between records. If it consumed a sequence number the contiguity check would reject the
+    // records that follow it, which is the failure this ordering would expose.
+    const wal = Buffer.concat([
+      lineageFrame(lineageId),
+      frame(1n, 7n, { type: "run_started", run_id: "run-1" }),
+      lineageFrame(lineageId),
+      frame(2n, 7n, { type: "model_step_finished", run_id: "run-1" }),
+    ]);
+    const decoded = decodeRunnerWal(wal);
+    expect(decoded.map((entry) => entry.seq)).toEqual([1n, 2n]);
+    expect(decoded.map((entry) => (entry.record as { type: string }).type)).toEqual([
+      "run_started",
+      "model_step_finished",
+    ]);
+  });
+
+  test("a lineage frame with a forged digest is rejected", () => {
+    const wal = lineageFrame(lineageId);
+    wal[25] = wal[25]! ^ 0xff;
+    expect(() => decodeRunnerWal(wal)).toThrow(/lineage digest mismatch/);
+  });
+
+  test("a lineage frame claiming a record sequence number is rejected", () => {
+    // seq and fence are zero BY CONSTRUCTION upstream. A frame carrying nonzero values is either
+    // corruption or an attempt to influence the sequence checks from a frame that skips them.
+    expect(() => decodeRunnerWal(lineageFrame(lineageId, 4n, 0n))).toThrow(/expected 0\/0/);
+    expect(() => decodeRunnerWal(lineageFrame(lineageId, 0n, 9n))).toThrow(/expected 0\/0/);
+  });
+
+  test("a lineage frame of the wrong length is rejected", () => {
+    expect(() => decodeRunnerWal(lineageFrame(Buffer.alloc(24, 0xab)))).toThrow(/expected 16/);
+  });
+});

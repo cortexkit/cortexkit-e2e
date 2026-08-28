@@ -4,6 +4,17 @@ import { type JsonRecord } from "./durable.js";
 
 const HEADER_LEN = 53;
 const FRAMING_VERSION = 1;
+// Broca writes a SECOND frame kind into the same stream, added by broca 424f88d6 "add durable
+// session lineage identity". It is NOT a bump of the record framing: FRAMING_VERSION is still 1
+// upstream, and version 2 marks a distinct fixed-shape frame carrying a 16-byte WalLineageId that
+// consumes no record sequence number (broca crates/broca-wal/src/framing.rs, LINEAGE_FRAMING_VERSION
+// and encode_lineage).
+//
+// THE OBVIOUS FIX WAS THE WRONG ONE. The failure reads "unsupported WAL framing version 2", which
+// invites bumping FRAMING_VERSION to 2 -- and that would decode every lineage frame as a record and
+// every record as an unknown version. The version byte here selects a frame SHAPE, not a revision.
+const LINEAGE_FRAMING_VERSION = 2;
+const LINEAGE_PAYLOAD_LEN = 16;
 export const MAX_RUNNER_WAL_BYTES = 64 * 1024 * 1024;
 export const MAX_RUNNER_WAL_FRAMES = 10_000;
 export const MAX_RUNNER_WAL_PAYLOAD_BYTES = 8 * 1024 * 1024;
@@ -65,6 +76,38 @@ export function decodeRunnerWal(bytes: Buffer): DecodedWalRecord[] {
       throw new Error(`WAL payload length ${length} exceeds ${MAX_RUNNER_WAL_PAYLOAD_BYTES}`);
     }
     const version = bytes[offset + 4]!;
+    if (version === LINEAGE_FRAMING_VERSION) {
+      // Skipped rather than returned: a lineage frame carries session identity, not a run record,
+      // and it deliberately holds seq 0 and fence 0 so it consumes no sequence number. It must
+      // therefore be handled BEFORE the contiguity and fence checks below, which those zeroes would
+      // otherwise trip.
+      //
+      // Skipped is not the same as unvalidated. Its shape is fixed by construction upstream, so
+      // every field is checked and its digest is verified with version 2 as the first hashed byte --
+      // hashing 1 here would silently accept a forged frame. A skip that validates nothing is a hole
+      // an attacker picks the version byte to reach.
+      if (length !== LINEAGE_PAYLOAD_LEN) {
+        throw new Error(`WAL lineage frame at byte ${offset} has payload length ${length}, expected ${LINEAGE_PAYLOAD_LEN}`);
+      }
+      const lineageSeq = readU64Le(bytes, offset + 5);
+      const lineageFence = readU64Le(bytes, offset + 13);
+      if (lineageSeq !== 0n || lineageFence !== 0n) {
+        throw new Error(`WAL lineage frame at byte ${offset} carries seq ${lineageSeq} fence ${lineageFence}, expected 0/0`);
+      }
+      const lineageTotal = HEADER_LEN + length;
+      if (bytes.length - offset < lineageTotal) throw new Error(`torn WAL lineage frame at byte ${offset}`);
+      const lineageDigest = createHash("sha256")
+        .update(Buffer.from([version]))
+        .update(bytes.subarray(offset + 5, offset + 13))
+        .update(bytes.subarray(offset + 13, offset + 21))
+        .update(bytes.subarray(offset + HEADER_LEN, offset + lineageTotal))
+        .digest();
+      if (!lineageDigest.equals(bytes.subarray(offset + 21, offset + 53))) {
+        throw new Error(`WAL lineage digest mismatch at byte ${offset}`);
+      }
+      offset += lineageTotal;
+      continue;
+    }
     if (version !== FRAMING_VERSION) throw new Error(`unsupported WAL framing version ${version}`);
     const seq = readU64Le(bytes, offset + 5);
     const fence = readU64Le(bytes, offset + 13);
