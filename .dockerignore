@@ -1,0 +1,10 @@
+.git
+.cortexkit
+.env
+.env.*
+*.key
+*.log
+*.pem
+aft-bin
+artifacts
+target
