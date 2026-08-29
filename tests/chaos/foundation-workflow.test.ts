@@ -702,8 +702,8 @@ test("canonical foundation gate has the exact secret-free inventory and required
   expect(packageJson.scripts["chaos:generate-aimock-v3-schemas"]).toBe("bun scripts/generate-chaos-aimock-v3-schemas.ts");
   expect(packageJson.scripts["chaos:generate-aimock-v3-corpus"]).toBe("cargo run --quiet --locked -p chaos-wire --features aimock-v3-corpus --bin generate_aimock_v3_fixture");
   for (const source of ["native/chaos-wire/src/aimock_v3.rs", "native/chaos-wire/src/bin/generate_aimock_v3_fixture.rs", "native/chaos-wire/aimock-v3-schema-catalog.json", "src/chaos/aimock-authority-v3.ts", "src/chaos/aimock-v3-schema-registry.generated.ts"]) expect(existsSync(source), source).toBeTrue();
-  expect(foundationTestInventory).toHaveLength(34);
-  expect(new Set(foundationTestInventory).size).toBe(34);
+  expect(foundationTestInventory).toHaveLength(35);
+  expect(new Set(foundationTestInventory).size).toBe(35);
 
   // The counts above prove the list has not shrunk; they cannot prove it is complete,
   // because the denominator comes from the list itself. Completeness is a claim about the
@@ -726,7 +726,7 @@ test("canonical foundation gate has the exact secret-free inventory and required
   expect(foundationTestInventory[3]).toBe(f2SchemaTest);
   expect(foundationTestInventory[4]).toBe(frameMaterializerTest);
   const priorFoundationInventory = foundationTestInventory.filter((file) => file !== f0NormativeTest && file !== f1GenerationTest && file !== f2SchemaTest && file !== frameMaterializerTest);
-  expect(priorFoundationInventory).toHaveLength(30);
+  expect(priorFoundationInventory).toHaveLength(31);
   const priorFoundationSet = new Set<string>(priorFoundationInventory);
   expect([...new Set(foundationTestInventory)].filter((file) => !priorFoundationSet.has(file))).toEqual([f0NormativeTest, f1GenerationTest, f2SchemaTest, frameMaterializerTest]);
   for (const file of foundationTestInventory) {
@@ -738,6 +738,7 @@ test("canonical foundation gate has the exact secret-free inventory and required
     "tests/chaos/aimock-bootstrap-v2-generation.test.ts",
     "tests/chaos/aimock-bootstrap-v2-frame-materializer.test.ts",
     "tests/chaos/aft-release-acquisition.test.ts",
+    "tests/chaos/runtime-image-build.test.ts",
     "tests/chaos/checkout-provenance.test.ts",
     "tests/chaos/foundation-workflow.test.ts",
     "tests/chaos/aimock-authority-v2.test.ts",
@@ -754,7 +755,7 @@ test("canonical foundation gate has the exact secret-free inventory and required
 
   const runnerSource = readFileSync("scripts/run-chaos-foundation-bun-tests.ts", "utf8");
   expect(runnerSource).toContain('import { foundationExcludedTests, foundationTestInventory } from "./chaos-foundation-test-inventory.js"');
-  expect(runnerSource).toContain("const FOUNDATION_TEST_COUNT = 34;");
+  expect(runnerSource).toContain("const FOUNDATION_TEST_COUNT = 35;");
   expect(runnerSource).toContain("validateInventoryCoversDirectory();");
   expect(runnerSource).toContain('import { runBunTestFilesInSeparateProcesses } from "./run-bun-test-files.js"');
   expect(runnerSource).toContain('runBunTestFilesInSeparateProcesses(foundationTestInventory, "Foundation Bun test")');
@@ -808,6 +809,7 @@ test("canonical foundation gate has the exact secret-free inventory and required
   expect(validation["runs-on"]).toBe("blacksmith-2vcpu-ubuntu-2404");
   expect(record(validation.env, "validation environment")).toEqual({
     CKE2E_CHAOS_FOUNDATION_LINUX: "required",
+    CKE2E_REQUIRE_DOCKER: "required",
   });
   const canonicalStep = (validation.steps as Array<Record<string, unknown>>).find(
     (step) => step.name === "Run canonical foundation gate",

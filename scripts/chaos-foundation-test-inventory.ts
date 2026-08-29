@@ -25,6 +25,7 @@ export const foundationTestInventory = [
   "tests/chaos/aimock-legacy.test.ts",
   "tests/chaos/aft-release-acquisition.test.ts",
   "tests/chaos/provenance.test.ts",
+  "tests/chaos/runtime-image-build.test.ts",
   "tests/chaos/github-release-provenance.test.ts",
   "tests/chaos/reviewed-source-pins.test.ts",
   "tests/chaos/reviewed-toolchain-pins.test.ts",

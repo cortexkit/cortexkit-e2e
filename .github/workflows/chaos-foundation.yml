@@ -35,6 +35,7 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     env:
       CKE2E_CHAOS_FOUNDATION_LINUX: required
+      CKE2E_REQUIRE_DOCKER: required
     steps:
       - name: Checkout cortexkit-e2e
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1

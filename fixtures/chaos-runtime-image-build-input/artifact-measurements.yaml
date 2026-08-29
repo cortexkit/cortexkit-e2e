@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "chaos.artifact-measurements/v1",
+  "runtimeImagePolicySha256": "ef96afc5e01a168eef147e8ae3ca252cfcbaee6e646d0ea83d8166a0b8921f7d",
+  "recipeSha256": "8dd95813de6f084bfec8788ff13efc5147c662e7142aca11f52c95ea0d7e4f77",
+  "platform": "linux/amd64",
+  "artifacts": [
+    {
+      "id": "ck-broca",
+      "kind": "released-binary",
+      "stagingPath": "opt/cortexkit/bin/ck-broca",
+      "runtimeRelativePath": "opt/cortexkit/bin/ck-broca",
+      "mode": 493,
+      "join": {
+        "releaseAssetId": 1,
+        "releaseAssetUrl": "https://fixtures.invalid/chaos-runtime-image/ck-broca",
+        "releaseAssetSha256": "c1bf24a9a87f5d5a92d86c1e6f8289e2b5a451a77848a95d4916e16626cf1ebe",
+        "target": "x86_64-unknown-linux-gnu",
+        "elfMachine": "x86-64",
+        "probe": {
+          "argv": [
+            "--version"
+          ],
+          "timeoutMs": 2000
+        }
+      }
+    },
+    {
+      "id": "broca-run",
+      "kind": "released-binary",
+      "stagingPath": "opt/cortexkit/bin/broca-run",
+      "runtimeRelativePath": "opt/cortexkit/bin/broca-run",
+      "mode": 493,
+      "join": {
+        "releaseAssetId": 2,
+        "releaseAssetUrl": "https://fixtures.invalid/chaos-runtime-image/broca-run",
+        "releaseAssetSha256": "163b0b79c7427f28098f6292ecff3e7bf8c21af860dc92f1979ea2d92ab2fc65",
+        "target": "x86_64-unknown-linux-gnu",
+        "elfMachine": "x86-64",
+        "probe": {
+          "argv": [
+            "--version"
+          ],
+          "timeoutMs": 2000
+        }
+      }
+    },
+    {
+      "id": "broca-session",
+      "kind": "released-binary",
+      "stagingPath": "opt/cortexkit/bin/broca-session",
+      "runtimeRelativePath": "opt/cortexkit/bin/broca-session",
+      "mode": 493,
+      "join": {
+        "releaseAssetId": 3,
+        "releaseAssetUrl": "https://fixtures.invalid/chaos-runtime-image/broca-session",
+        "releaseAssetSha256": "e26758f9416ee0f64720465eec5cf41e948e70a8d5a6cd7944776820e3d27ed8",
+        "target": "x86_64-unknown-linux-gnu",
+        "elfMachine": "x86-64",
+        "probe": {
+          "argv": [
+            "--version"
+          ],
+          "timeoutMs": 2000
+        }
+      }
+    }
+  ]
+}

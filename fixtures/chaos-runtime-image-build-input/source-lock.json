@@ -1,0 +1,86 @@
+{
+  "schemaVersion": "chaos.source-lock/v1",
+  "runtimeImagePolicySha256": "ef96afc5e01a168eef147e8ae3ca252cfcbaee6e646d0ea83d8166a0b8921f7d",
+  "recipeSha256": "8dd95813de6f084bfec8788ff13efc5147c662e7142aca11f52c95ea0d7e4f77",
+  "checkoutRecordSha256": "9999999999999999999999999999999999999999999999999999999999999999",
+  "sourceProvenance": {
+    "schemaVersion": "chaos.reviewed-source-pins/v1",
+    "repositories": [
+      {
+        "repository": "https://github.com/cortexkit/subconscious",
+        "headSha": "bc84e46661622fd2cbca35678567bc6620097e94"
+      },
+      {
+        "repository": "https://github.com/cortexkit/broca",
+        "headSha": "5595cb4916838f60d6d5aabf1320f71097c0e801",
+        "tag": "v0.3.0"
+      },
+      {
+        "repository": "https://github.com/cortexkit/synapse",
+        "headSha": "5f58df48cdd7ccfecde3d0bb7a6288231dcf220e"
+      },
+      {
+        "repository": "https://github.com/cortexkit/callosum",
+        "headSha": "489c1e7b83828759bb35c442da9e57536fdd2e9d"
+      },
+      {
+        "repository": "https://github.com/cortexkit/commons",
+        "headSha": "16aed47fde0f12deac3340bd140fbbbe6fd3bd0d"
+      },
+      {
+        "repository": "https://github.com/cortexkit/magic-context",
+        "headSha": "a0da9ada094c360f9ab42a8afa320a1388b80566"
+      }
+    ]
+  },
+  "repositories": [
+    {
+      "repository": "https://github.com/cortexkit/cortexkit-e2e",
+      "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "treeSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "clean": true
+    },
+    {
+      "repository": "https://github.com/cortexkit/subconscious",
+      "headSha": "bc84e46661622fd2cbca35678567bc6620097e94",
+      "treeSha": "cccccccccccccccccccccccccccccccccccccccc",
+      "clean": true
+    },
+    {
+      "repository": "https://github.com/cortexkit/broca",
+      "headSha": "5595cb4916838f60d6d5aabf1320f71097c0e801",
+      "treeSha": "cccccccccccccccccccccccccccccccccccccccc",
+      "tag": "v0.3.0",
+      "tagCommitSha": "5595cb4916838f60d6d5aabf1320f71097c0e801",
+      "clean": true
+    },
+    {
+      "repository": "https://github.com/cortexkit/synapse",
+      "headSha": "5f58df48cdd7ccfecde3d0bb7a6288231dcf220e",
+      "treeSha": "cccccccccccccccccccccccccccccccccccccccc",
+      "clean": true
+    },
+    {
+      "repository": "https://github.com/cortexkit/callosum",
+      "headSha": "489c1e7b83828759bb35c442da9e57536fdd2e9d",
+      "treeSha": "cccccccccccccccccccccccccccccccccccccccc",
+      "clean": true
+    },
+    {
+      "repository": "https://github.com/cortexkit/commons",
+      "headSha": "16aed47fde0f12deac3340bd140fbbbe6fd3bd0d",
+      "treeSha": "cccccccccccccccccccccccccccccccccccccccc",
+      "clean": true
+    },
+    {
+      "repository": "https://github.com/cortexkit/magic-context",
+      "headSha": "a0da9ada094c360f9ab42a8afa320a1388b80566",
+      "treeSha": "cccccccccccccccccccccccccccccccccccccccc",
+      "clean": true
+    }
+  ],
+  "toolchains": {
+    "bun": "1.3.14",
+    "fixtureAssembler": "x86-64-syscall-v1"
+  }
+}
