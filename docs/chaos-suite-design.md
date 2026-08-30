@@ -314,6 +314,7 @@ The fixed local paths and channels are:
 | `/var/lib/cortexkit/chaos-aimock/aimock-authority.v1.jsonl` | sole sidecar-owned authority stream for enrollment, activation, volume-head acknowledgments, supersession/revocation, recovery seals/readiness receipts, and public-key facts |
 | `/run/cortexkit-chaos/runner-authority.sock` | fixed hostPath-mounted runner `SOCK_STREAM` socket, mounted only in the sidecar |
 | `/run/cortexkit/chaos-aimock/authority.sock` | fixed sidecar-to-Bun `SOCK_STREAM` socket on the shared `authority-run` emptyDir |
+| `/run/cortexkit/chaos-aimock/authority-probe.sock` | fixed sidecar-served `SOCK_STREAM` probe socket on the same emptyDir; see 6.0.2 |
 
 There are no caller-selected paths, keyrings, signers, clocks, configuration inputs, or authority verdicts. At exec, the inherited-FD gate runs before key generation, marker reads, Store reads, or authority replay; fixed non-secret diagnostics may use only the reviewed standard descriptors. The sidecar never receives a secret through arguments, environment, files, or Bun-owned descriptors. Socket ownership and mode are fixed by reviewed policy. Connection-local UID/GID checks are only a local access check; signed activation and host-witness/runner records bind the code identity and host. No peer credential is a trusted-code root.
 
@@ -1324,6 +1325,26 @@ the bytes were written and what is true when the answer is given.
 and restarted never becomes ready. Liveness is red only when the socket refuses connection or times out.
 Both arms are chart-level obligations, not implementation details: a deliberately-unready sidecar must show
 readiness red with liveness green, and a killed sidecar must show both red.
+
+**The endpoint is a dedicated probe socket, `/run/cortexkit/chaos-aimock/authority-probe.sock`, and not
+either existing socket.** Overloading the Bun authority socket was rejected because it serves one
+authenticated peer at a known uid: adding a second uid's traffic every two seconds turns the
+peer-credential check from a security property into an obstacle that someone eventually weakens "for the
+probe", which is how a narrow surface widens. Adding a status verb to the authority protocol was rejected
+from the other side — a formally gated wire contract growing a verb for kubelet's convenience prices probe
+plumbing into every future gate review.
+
+The probe socket is **served by the same process from the same in-memory lifecycle state**: it is a second
+window onto one state, never a second state. Its protocol is **request-less** — the probe connects, the
+sidecar writes one line (the readiness verdict and the lifecycle phase name) and closes. **Connection is
+the question**, so there is no message vocabulary to version and nothing a malformed client can inject,
+and the liveness arm falls out for free: connect-refused or timeout is dead, anything served is alive. It
+inherits the ruled socket topology, `65532:65531` mode `0660`, with the probe already running inside that
+ownership per the chart's `runAsUser`. It is **not an authority client anywhere** — no lease, no lock, no
+journal touch — held to the same zero-callers-into-Store discipline as the probe paths themselves. Its
+distinct name exists so the stale-node sweep can cover it; whatever performs that sweep must match
+`authority-probe.sock` explicitly if its matcher is name-anchored rather than directory-wide, since a
+surviving probe socket from a dead sidecar would answer as ALIVE.
 
 **Argv is a closed vocabulary: exactly `readiness` and `liveness`, with anything else refusing loudly to
 stderr and exiting 64.** The defect this replaces generalises beyond the two subcommands — an entrypoint
