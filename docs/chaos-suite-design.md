@@ -1296,6 +1296,40 @@ The build recipe invokes the probe minter and the manifest compiler consumes its
 
 Until the minter exists, no caller can construct a probe token, so `compileArtifactManifest` refuses every binary artifact and **its success path for binaries is unreachable from any test** — today every test supplies an empty map and asserts the refusal. That is a coverage property, not merely a missing feature: a suite whose cases all share one expected outcome cannot distinguish a correct implementation from a constant function returning that outcome. The minter is therefore what makes the compiler's main path falsifiable, and the first artifact it must produce is a passing case that fails when the compiler's digest join is broken.
 
+#### 6.0.2 Sidecar probe contract
+
+The chart execs `chaos-aimock-authority readiness` every two seconds and `chaos-aimock-authority liveness`
+every five, and the design had said nothing about either, which is what licensed the chart to invent two
+subcommands the binary does not implement. As shipped, `main` ignores argv entirely and runs the sidecar,
+so **a readiness probe would start a second sidecar every two seconds**, each contending for the receiver
+lock. The contract is therefore fixed here rather than inferred from the yaml.
+
+**Both probes are clients of the authority socket and touch the Store on no path.** This is not a
+preference for the cheaper implementation: a probe against a process holding an exclusive fcntl+flock pair
+is where a plausible implementation does damage, because closing any descriptor for that inode drops every
+fcntl lock the process holds on it, so a probe that merely opened the lock file would **drop the live
+sidecar's lock while reporting healthy**. Connecting to the socket the sidecar already serves concurrently
+is the only probe shape whose safety does not depend on its author remembering that rule — it is
+side-effect-free by construction rather than by care. Re-deriving readiness by reading the authority head
+from disk is rejected for the same class of reason: it needs no new protocol but would report ready for a
+sidecar that had died holding a fresh head.
+
+**The readiness reply is served from the sidecar's live in-memory lifecycle state and is never re-derived
+from Store bytes on the reply path.** When the serving loop answers from state it already holds, the
+verdict and its freshness are the same fact; any re-read reintroduces the gap between what was true when
+the bytes were written and what is true when the answer is given.
+
+**Liveness and readiness fail independently, and the distinction is the point.** A socket that answers
+`not ready` is ALIVE — liveness green, readiness red — because an unready-but-alive sidecar that is killed
+and restarted never becomes ready. Liveness is red only when the socket refuses connection or times out.
+Both arms are chart-level obligations, not implementation details: a deliberately-unready sidecar must show
+readiness red with liveness green, and a killed sidecar must show both red.
+
+**Argv is a closed vocabulary: exactly `readiness` and `liveness`, with anything else refusing loudly to
+stderr and exiting 64.** The defect this replaces generalises beyond the two subcommands — an entrypoint
+that ignores argv converts every probe misconfiguration into a lock-contending process, so a typo in a
+probe command must fail as a probe rather than silently succeed as a second sidecar.
+
 ### 6.1 Acyclic artifact chain
 
 Below the authenticated GitHub run/artifact root, the baked/release/runtime chain has seven typed artifacts with distinct producers and authority:
