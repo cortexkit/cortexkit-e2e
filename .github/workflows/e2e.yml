@@ -528,6 +528,10 @@ jobs:
         working-directory: cortexkit-e2e
         env:
           CKE2E_REQUIRE_BINS: "1"
+          # CKE2E_REQUIRE_DOCKER does the same for the runtime image build test, which lives
+          # here rather than in the foundation gate: that job symlinks node_modules for
+          # dependency isolation and BuildKit cannot checksum a symlinked context directory.
+          CKE2E_REQUIRE_DOCKER: "1"
           SUBC_CORE_BIN: ${{ github.workspace }}/subconscious/target/debug/ck-subc
           CK_BIN: ${{ github.workspace }}/subconscious/target/debug/ck
           SUBC_MCP_BIN: ${{ github.workspace }}/subconscious/target/debug/ck-subc-mcp

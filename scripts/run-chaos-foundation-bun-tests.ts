@@ -3,7 +3,7 @@ import { readdirSync, statSync } from "node:fs";
 import { foundationExcludedTests, foundationTestInventory } from "./chaos-foundation-test-inventory.js";
 import { runBunTestFilesInSeparateProcesses } from "./run-bun-test-files.js";
 
-const FOUNDATION_TEST_COUNT = 35;
+const FOUNDATION_TEST_COUNT = 34;
 const FOUNDATION_TEST_ROOT = "tests/chaos";
 const foundationTestPathPattern = /^tests\/chaos\/[^/]+\.test\.ts$/;
 
