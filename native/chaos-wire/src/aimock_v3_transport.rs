@@ -14,6 +14,7 @@ use crate::aimock_v3::{StoreAppendReceipt, V3CapClass};
 pub const RUNNER_AUTHORITY_SOCKET: &str = "/run/cortexkit-chaos/runner-authority.sock";
 pub const BUN_AUTHORITY_DIRECTORY: &str = "/run/cortexkit/chaos-aimock";
 pub const BUN_AUTHORITY_SOCKET: &str = "/run/cortexkit/chaos-aimock/authority.sock";
+pub const AUTHORITY_PROBE_SOCKET: &str = "/run/cortexkit/chaos-aimock/authority-probe.sock";
 pub const SIDECAR_UID: u32 = 65_532;
 pub const SIDECAR_GID: u32 = 65_532;
 pub const BUN_UID: u32 = 65_531;
@@ -142,6 +143,7 @@ impl Error for TransportError {}
 pub struct HardenedProcess {
     runner_channel_available: bool,
     bun_listener_available: bool,
+    probe_listener_available: bool,
     stale_cleanup_available: bool,
 }
 
@@ -159,6 +161,14 @@ impl HardenedProcess {
             return Err(TransportError::CapabilityConsumed);
         }
         self.bun_listener_available = false;
+        Ok(())
+    }
+
+    fn consume_probe_listener(&mut self) -> Result<(), TransportError> {
+        if !self.probe_listener_available {
+            return Err(TransportError::CapabilityConsumed);
+        }
+        self.probe_listener_available = false;
         Ok(())
     }
 
@@ -194,6 +204,8 @@ pub struct VerifiedTransportSession {
 enum StaleSocketName {
     Pending,
     Authority,
+    ProbePending,
+    Probe,
 }
 
 /// Construction requires verified directory and socket identities plus the fixed socket name, so cleanup cannot target a different node.
@@ -231,12 +243,15 @@ pub fn harden_process_entry() -> Result<HardenedProcess, TransportError> {
     Ok(HardenedProcess {
         runner_channel_available: true,
         bun_listener_available: true,
+        probe_listener_available: true,
         stale_cleanup_available: true,
     })
 }
 
 #[cfg(target_os = "linux")]
 pub(crate) use platform::BootstrapV2FrameChannel;
+#[cfg(target_os = "linux")]
+pub(crate) use platform::SecureProbeListener;
 #[cfg(target_os = "linux")]
 pub use platform::{AuthenticatedUnixSession, SecureBunListener, UnixFrameTransport};
 
@@ -254,6 +269,14 @@ pub fn bind_bun_authority_socket(
 ) -> Result<SecureBunListener, TransportError> {
     hardened.consume_bun_listener()?;
     platform::bind_bun_authority_socket()
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn bind_authority_probe_socket(
+    hardened: &mut HardenedProcess,
+) -> Result<SecureProbeListener, TransportError> {
+    hardened.consume_probe_listener()?;
+    platform::bind_authority_probe_socket()
 }
 
 #[cfg(target_os = "linux")]
@@ -532,6 +555,11 @@ pub struct SecureBunListener {
 }
 
 #[cfg(not(target_os = "linux"))]
+pub(crate) struct SecureProbeListener {
+    _private: (),
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn connect_runner_channel(
     hardened: &mut HardenedProcess,
 ) -> Result<UnixFrameTransport, TransportError> {
@@ -544,6 +572,14 @@ pub fn bind_bun_authority_socket(
     hardened: &mut HardenedProcess,
 ) -> Result<SecureBunListener, TransportError> {
     hardened.consume_bun_listener()?;
+    Err(TransportError::UnsupportedPlatform)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn bind_authority_probe_socket(
+    hardened: &mut HardenedProcess,
+) -> Result<SecureProbeListener, TransportError> {
+    hardened.consume_probe_listener()?;
     Err(TransportError::UnsupportedPlatform)
 }
 
@@ -1414,6 +1450,39 @@ mod platform {
             peer_uid: BUN_UID,
             peer_gid: BUN_GID,
         };
+
+        const PROBE: Self = Self {
+            directory_uid: SIDECAR_UID,
+            directory_gid: BUN_GID,
+            socket_uid: SIDECAR_UID,
+            socket_gid: BUN_GID,
+            peer_uid: SIDECAR_UID,
+            peer_gid: SIDECAR_GID,
+        };
+    }
+
+    #[derive(Clone, Copy)]
+    enum SocketEndpoint {
+        BunAuthority,
+        AuthorityProbe,
+    }
+
+    impl SocketEndpoint {
+        fn pending_name(self) -> CString {
+            CString::new(match self {
+                Self::BunAuthority => "authority.sock.pending",
+                Self::AuthorityProbe => "authority-probe.sock.pending",
+            })
+            .expect("fixed pending socket name contains no NUL")
+        }
+
+        fn published_name(self) -> CString {
+            CString::new(match self {
+                Self::BunAuthority => "authority.sock",
+                Self::AuthorityProbe => "authority-probe.sock",
+            })
+            .expect("fixed published socket name contains no NUL")
+        }
     }
 
     #[derive(Clone, Copy)]
@@ -1876,15 +1945,36 @@ mod platform {
 
     impl SecureBunListener {
         pub fn accept(&self) -> Result<UnixFrameTransport, TransportError> {
-            let fd = accept_cloexec(self.listener.as_raw_fd())?;
-            let stream = UnixStream::from(fd);
-            let peer = peer_credentials(stream.as_raw_fd())?;
-            if let Err(error) = verify_peer_credentials(peer, self.lease.policy) {
-                let _ = stream.shutdown(std::net::Shutdown::Both);
-                return Err(error);
-            }
-            UnixFrameTransport::from_stream(stream)
+            UnixFrameTransport::from_stream(accept_verified_peer(
+                &self.listener,
+                self.lease.policy,
+            )?)
         }
+    }
+
+    pub(crate) struct SecureProbeListener {
+        listener: UnixListener,
+        lease: SocketLease,
+    }
+
+    impl SecureProbeListener {
+        pub(crate) fn accept(&self) -> Result<UnixStream, TransportError> {
+            accept_verified_peer(&self.listener, self.lease.policy)
+        }
+    }
+
+    fn accept_verified_peer(
+        listener: &UnixListener,
+        policy: SocketPolicy,
+    ) -> Result<UnixStream, TransportError> {
+        let fd = accept_cloexec(listener.as_raw_fd())?;
+        let stream = UnixStream::from(fd);
+        let peer = peer_credentials(stream.as_raw_fd())?;
+        if let Err(error) = verify_peer_credentials(peer, policy) {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            return Err(error);
+        }
+        Ok(stream)
     }
 
     struct SocketLease {
@@ -2014,6 +2104,12 @@ mod platform {
         bind_secure_listener(Path::new(BUN_AUTHORITY_DIRECTORY), SocketPolicy::PRODUCTION)
     }
 
+    pub(super) fn bind_authority_probe_socket() -> Result<SecureProbeListener, TransportError> {
+        verify_process_hardening()?;
+        verify_sidecar_ids()?;
+        bind_secure_probe_listener(Path::new(BUN_AUTHORITY_DIRECTORY), SocketPolicy::PROBE)
+    }
+
     pub(super) fn cleanup_verified_stale_bun_socket(
         verified: VerifiedStaleSocketCleanup,
     ) -> Result<(), TransportError> {
@@ -2073,11 +2169,10 @@ mod platform {
             return Err(TransportError::SocketPolicy);
         }
         let name = match stale_name {
-            StaleSocketName::Pending => CString::new("authority.sock.pending")
-                .expect("fixed pending socket name contains no NUL"),
-            StaleSocketName::Authority => {
-                CString::new("authority.sock").expect("fixed socket name contains no NUL")
-            }
+            StaleSocketName::Pending => SocketEndpoint::BunAuthority.pending_name(),
+            StaleSocketName::Authority => SocketEndpoint::BunAuthority.published_name(),
+            StaleSocketName::ProbePending => SocketEndpoint::AuthorityProbe.pending_name(),
+            StaleSocketName::Probe => SocketEndpoint::AuthorityProbe.published_name(),
         };
         let created_node = open_socket_node(directory.as_raw_fd(), &name)?;
         let held = fstat(created_node.as_raw_fd()).map_err(|_| TransportError::SocketPolicy)?;
@@ -2091,8 +2186,10 @@ mod platform {
         {
             return Err(TransportError::SocketPolicy);
         }
-        if matches!(stale_name, StaleSocketName::Authority)
-            && socket_accepts_connections(directory.as_raw_fd(), &name)?
+        if matches!(
+            stale_name,
+            StaleSocketName::Authority | StaleSocketName::Probe
+        ) && socket_accepts_connections(directory.as_raw_fd(), &name)?
         {
             return Err(TransportError::SocketPolicy);
         }
@@ -2122,6 +2219,42 @@ mod platform {
         policy: SocketPolicy,
         failure: Option<PostBindFailure>,
     ) -> Result<SecureBunListener, TransportError> {
+        let (listener, lease) = bind_secure_listener_endpoint_inner(
+            directory_path,
+            policy,
+            SocketEndpoint::BunAuthority,
+            failure,
+        )?;
+        Ok(SecureBunListener { listener, lease })
+    }
+
+    fn bind_secure_probe_listener(
+        directory_path: &Path,
+        policy: SocketPolicy,
+    ) -> Result<SecureProbeListener, TransportError> {
+        bind_secure_probe_listener_inner(directory_path, policy, None)
+    }
+
+    fn bind_secure_probe_listener_inner(
+        directory_path: &Path,
+        policy: SocketPolicy,
+        failure: Option<PostBindFailure>,
+    ) -> Result<SecureProbeListener, TransportError> {
+        let (listener, lease) = bind_secure_listener_endpoint_inner(
+            directory_path,
+            policy,
+            SocketEndpoint::AuthorityProbe,
+            failure,
+        )?;
+        Ok(SecureProbeListener { listener, lease })
+    }
+
+    fn bind_secure_listener_endpoint_inner(
+        directory_path: &Path,
+        policy: SocketPolicy,
+        endpoint: SocketEndpoint,
+        failure: Option<PostBindFailure>,
+    ) -> Result<(UnixListener, SocketLease), TransportError> {
         let directory = open_directory(directory_path)?;
         verify_directory(
             directory.as_raw_fd(),
@@ -2129,10 +2262,8 @@ mod platform {
             policy.directory_gid,
             AUTHORITY_DIRECTORY_BIRTH_MODE,
         )?;
-        let pending_name = CString::new("authority.sock.pending")
-            .expect("fixed pending socket name contains no NUL");
-        let published_name =
-            CString::new("authority.sock").expect("fixed socket name contains no NUL");
+        let pending_name = endpoint.pending_name();
+        let published_name = endpoint.published_name();
         if stat_at(directory.as_raw_fd(), &pending_name).is_ok()
             || stat_at(directory.as_raw_fd(), &published_name).is_ok()
         {
@@ -2220,7 +2351,7 @@ mod platform {
         start_listening(listener.as_raw_fd())?;
 
         let lease = guard.into_lease(policy);
-        Ok(SecureBunListener { listener, lease })
+        Ok((listener, lease))
     }
 
     fn fail_post_bind(
@@ -3866,6 +3997,7 @@ mod platform {
             let mut hardened = HardenedProcess {
                 runner_channel_available: true,
                 bun_listener_available: true,
+                probe_listener_available: true,
                 stale_cleanup_available: true,
             };
             assert_eq!(hardened.consume_runner_channel(), Ok(()));
@@ -3876,6 +4008,11 @@ mod platform {
             assert_eq!(hardened.consume_bun_listener(), Ok(()));
             assert_eq!(
                 hardened.consume_bun_listener(),
+                Err(TransportError::CapabilityConsumed)
+            );
+            assert_eq!(hardened.consume_probe_listener(), Ok(()));
+            assert_eq!(
+                hardened.consume_probe_listener(),
                 Err(TransportError::CapabilityConsumed)
             );
             assert_eq!(hardened.consume_stale_cleanup(), Ok(()));
@@ -4019,6 +4156,23 @@ mod platform {
                     UnixStream::connect(directory.join("authority.sock"))
                         .expect("Bun-group connect");
                 }
+                "probe-sidecar" => {
+                    set_umask_for_test(0);
+                    set_ids_for_test(SIDECAR_UID, SIDECAR_GID);
+                    set_dumpable_zero().expect("sidecar dumpability");
+                    set_core_limit_zero().expect("sidecar core limit");
+                    set_permanent_umask();
+                    let listener = bind_secure_probe_listener(&directory, SocketPolicy::PROBE)
+                        .expect("secure production probe bind");
+                    println!("SOCKET_READY");
+                    std::io::stdout().flush().expect("flush readiness");
+                    listener.accept().expect("same-sidecar-uid probe peer");
+                }
+                "probe-client" => {
+                    set_ids_for_test(SIDECAR_UID, SIDECAR_GID);
+                    UnixStream::connect(directory.join("authority-probe.sock"))
+                        .expect("same-sidecar-uid probe connect");
+                }
                 "birth-negative" => {
                     set_umask_for_test(0);
                     let result = bind_secure_listener(&directory, current_policy());
@@ -4115,6 +4269,28 @@ mod platform {
                         .expect("clean published crash residue");
                     assert_no_socket_nodes(&directory);
 
+                    for (failure, stale_name) in [
+                        (
+                            PostBindFailure::IdentityUnavailable,
+                            StaleSocketName::ProbePending,
+                        ),
+                        (PostBindFailure::CrashAfterRename, StaleSocketName::Probe),
+                    ] {
+                        std::fs::set_permissions(
+                            &directory,
+                            Permissions::from_mode(AUTHORITY_DIRECTORY_BIRTH_MODE),
+                        )
+                        .expect("rearm probe crash residue");
+                        assert!(matches!(
+                            bind_secure_probe_listener_inner(&directory, policy, Some(failure)),
+                            Err(TransportError::SocketCleanupQuarantine)
+                        ));
+                        let token = stale_socket_token_for_test(&directory, stale_name);
+                        cleanup_verified_stale_socket(&directory, policy, token)
+                            .expect("clean explicit probe crash residue");
+                        assert_no_socket_nodes(&directory);
+                    }
+
                     std::fs::set_permissions(
                         &directory,
                         Permissions::from_mode(AUTHORITY_DIRECTORY_BIRTH_MODE),
@@ -4165,6 +4341,7 @@ mod platform {
                     let mut hardened = HardenedProcess {
                         runner_channel_available: true,
                         bun_listener_available: true,
+                        probe_listener_available: true,
                         stale_cleanup_available: true,
                     };
                     assert_eq!(hardened.consume_stale_cleanup(), Ok(()));
@@ -4258,6 +4435,71 @@ mod platform {
             assert!(!directory.join("authority.sock").exists());
             std::fs::remove_dir(&directory).expect("remove authority directory");
             std::fs::remove_dir(root).expect("remove socket test root");
+        }
+
+        #[test]
+        fn secure_probe_socket_birth_peer_and_cleanup_are_exact() {
+            if effective_uid() != 0 {
+                eprintln!("skipped: exact probe UID/GID transition requires root");
+                return;
+            }
+            let _guard = socket_exec_lock()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let root = temporary_directory("production-probe-socket");
+            let directory = root.join("authority-run");
+            std::fs::create_dir(&directory).expect("create authority directory");
+            chown_for_test(&directory, SIDECAR_UID, BUN_GID);
+            std::fs::set_permissions(
+                &directory,
+                Permissions::from_mode(AUTHORITY_DIRECTORY_BIRTH_MODE),
+            )
+            .expect("set transitional mode");
+
+            let mut sidecar = secure_socket_command("probe-sidecar", &directory)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .expect("spawn probe sidecar helper");
+            wait_for_named_socket_birth(&mut sidecar, &directory, "authority-probe.sock");
+
+            let socket_metadata = std::fs::symlink_metadata(directory.join("authority-probe.sock"))
+                .expect("probe socket metadata");
+            assert!(socket_metadata.file_type().is_socket());
+            assert_eq!(socket_metadata.uid(), SIDECAR_UID);
+            assert_eq!(socket_metadata.gid(), BUN_GID);
+            assert_eq!(socket_metadata.mode() & 0o7777, AUTHORITY_SOCKET_MODE);
+
+            let mut client = secure_socket_command("probe-client", &directory)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("run probe client helper");
+            let client_status = wait_child_bounded(&mut client, Duration::from_secs(2));
+            if !client_status.success() {
+                sidecar.kill().expect("kill failed probe sidecar helper");
+                let _ = sidecar.wait();
+                let output = client
+                    .wait_with_output()
+                    .expect("failed probe client output");
+                panic!(
+                    "probe client helper failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            let sidecar_status = wait_child_bounded(&mut sidecar, Duration::from_secs(2));
+            let output = sidecar
+                .wait_with_output()
+                .expect("wait probe sidecar helper");
+            assert_eq!(output.status, sidecar_status);
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(!directory.join("authority-probe.sock").exists());
+            std::fs::remove_dir(&directory).expect("remove authority directory");
+            std::fs::remove_dir(root).expect("remove probe socket test root");
         }
 
         #[test]
@@ -4546,9 +4788,17 @@ mod platform {
         }
 
         fn wait_for_socket_birth(child: &mut std::process::Child, directory: &Path) {
+            wait_for_named_socket_birth(child, directory, "authority.sock");
+        }
+
+        fn wait_for_named_socket_birth(
+            child: &mut std::process::Child,
+            directory: &Path,
+            socket_name: &str,
+        ) {
             let deadline = Instant::now() + Duration::from_secs(2);
             loop {
-                if directory.join("authority.sock").exists() {
+                if directory.join(socket_name).exists() {
                     return;
                 }
                 if let Some(status) = child.try_wait().expect("poll sidecar before birth") {
@@ -4583,6 +4833,8 @@ mod platform {
         fn assert_no_socket_nodes(directory: &Path) {
             assert!(!directory.join("authority.sock.pending").exists());
             assert!(!directory.join("authority.sock").exists());
+            assert!(!directory.join("authority-probe.sock.pending").exists());
+            assert!(!directory.join("authority-probe.sock").exists());
         }
 
         fn stale_socket_token_for_test(
@@ -4594,6 +4846,8 @@ mod platform {
             let socket_name = match name {
                 StaleSocketName::Pending => "authority.sock.pending",
                 StaleSocketName::Authority => "authority.sock",
+                StaleSocketName::ProbePending => "authority-probe.sock.pending",
+                StaleSocketName::Probe => "authority-probe.sock",
             };
             let socket_metadata = std::fs::symlink_metadata(directory.join(socket_name))
                 .expect("stale socket metadata");

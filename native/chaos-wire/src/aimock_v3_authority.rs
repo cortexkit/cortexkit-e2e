@@ -56,6 +56,9 @@ use crate::aimock_v3::{
     parse_v3_artifact_for_parity, verify_dual_signer_envelope_against_supplied_keys,
     verify_single_signer_envelope_against_supplied_keys,
 };
+use crate::authority_probe::{
+    AuthorityLifecyclePhase as LifecyclePhase, LiveAuthorityLifecyclePhase,
+};
 use crate::{WireError, canonical_value};
 
 const STORE_ROOT: &str = "/var/lib/cortexkit/chaos-aimock";
@@ -20984,21 +20987,6 @@ fn parse_authority_record(
     })
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum LifecyclePhase {
-    Empty,
-    GenesisProof,
-    Superseded,
-    Enrolled,
-    ReplayAttested,
-    VolumeAcknowledged,
-    Activated,
-    Fresh,
-    RecoverySealed,
-    Ready,
-    Revoked,
-}
-
 impl LifecyclePhase {
     fn transition(self, kind: AuthorityRecordKind) -> Result<Self, WireError> {
         match (self, kind) {
@@ -21024,7 +21012,11 @@ impl LifecyclePhase {
             }
             (Self::RecoverySealed, AuthorityRecordKind::AuthorityReadiness) => Ok(Self::Ready),
             (
-                Self::Activated | Self::Fresh | Self::RecoverySealed | Self::Ready,
+                Self::Activated
+                | Self::Fresh
+                | Self::RecoverySealed
+                | Self::Ready
+                | Self::AuthorityReady,
                 AuthorityRecordKind::Revocation,
             ) => Ok(Self::Revoked),
             _ => Err(failure("authority lifecycle record order is illegal")),
@@ -21040,7 +21032,7 @@ struct VerifiedStoreReplayHeadReceipt {
 }
 
 struct ReplayedLifecycle {
-    phase: LifecyclePhase,
+    phase: LiveAuthorityLifecyclePhase,
     current_start: Option<AuthorityRecordKind>,
     current_start_payload: Option<Value>,
     receiver_key: Option<TrustedBootstrapKey>,
@@ -21056,9 +21048,10 @@ struct ReplayedLifecycle {
 }
 
 impl ReplayedLifecycle {
-    fn empty() -> Self {
+    fn empty(phase: LiveAuthorityLifecyclePhase) -> Self {
+        phase.set(LifecyclePhase::Empty);
         Self {
-            phase: LifecyclePhase::Empty,
+            phase,
             current_start: None,
             current_start_payload: None,
             receiver_key: None,
@@ -21097,8 +21090,9 @@ fn receiver_key_from_enrollment(inner: &Value) -> Result<TrustedBootstrapKey, Wi
 fn replay_authority_lifecycle(
     replay: &JournalReplay,
     roots: &VerifiedAuthorityAnchors,
+    phase: LiveAuthorityLifecyclePhase,
 ) -> Result<ReplayedLifecycle, WireError> {
-    let mut lifecycle = ReplayedLifecycle::empty();
+    let mut lifecycle = ReplayedLifecycle::empty(phase);
     let mut previous: Option<&StoreAppendReceipt> = None;
     for frame in &replay.frames {
         if frame.schema != V3Schema::AuthorityRecord {
@@ -21136,7 +21130,8 @@ fn replay_authority_lifecycle(
                 _ => {}
             }
         }
-        lifecycle.phase = lifecycle.phase.transition(parsed.kind)?;
+        let next_phase = lifecycle.phase.get().transition(parsed.kind)?;
+        lifecycle.phase.set(next_phase);
         match parsed.kind {
             AuthorityRecordKind::NoPriorEnrollment | AuthorityRecordKind::ReceiverSuperseded => {
                 lifecycle.current_start = Some(parsed.kind);
@@ -23602,6 +23597,14 @@ struct AuthorityContext {
 
 impl AuthorityContext {
     fn assert_current(&self) -> Result<(), WireError> {
+        self.assert_current_at_phase(LifecyclePhase::AuthorityReady)
+    }
+
+    fn assert_current_before_authority_ready(&self) -> Result<(), WireError> {
+        self.assert_current_at_phase(LifecyclePhase::Ready)
+    }
+
+    fn assert_current_at_phase(&self, expected_phase: LifecyclePhase) -> Result<(), WireError> {
         self.store_root.assert_live()?;
         self.receiver_lock.assert_identity_and_locks_held()?;
         verify_hardening_capability_evidence(
@@ -23618,7 +23621,7 @@ impl AuthorityContext {
             .as_ref()
             .ok_or_else(|| failure("authority context has no retained readiness cut"))?;
         readiness_validity.assert_live(self.clock.as_ref())?;
-        if self.revoked || self.lifecycle.revoked || self.lifecycle.phase != LifecyclePhase::Ready {
+        if self.revoked || self.lifecycle.revoked || self.lifecycle.phase.get() != expected_phase {
             return Err(failure(
                 "authority context is not at the live readiness phase",
             ));
@@ -24375,6 +24378,22 @@ impl AuthorityLifecycleAdapter {
         clock: Box<dyn TrustedMonotonicClock + Send + Sync>,
         pre_bootstrap: PreBootstrapReceiverStore,
     ) -> Result<Self, WireError> {
+        Self::bootstrap_with_store_and_phase(
+            roots,
+            hardening,
+            clock,
+            pre_bootstrap,
+            LiveAuthorityLifecyclePhase::new(LifecyclePhase::Empty),
+        )
+    }
+
+    fn bootstrap_with_store_and_phase(
+        roots: VerifiedAuthorityAnchors,
+        hardening: InheritedFdProcessHardeningProof,
+        clock: Box<dyn TrustedMonotonicClock + Send + Sync>,
+        pre_bootstrap: PreBootstrapReceiverStore,
+        phase: LiveAuthorityLifecyclePhase,
+    ) -> Result<Self, WireError> {
         let PreBootstrapReceiverStore {
             store_root,
             receiver_lock,
@@ -24392,7 +24411,8 @@ impl AuthorityLifecycleAdapter {
         let directories = FixedDirectoryCapabilities::open(&store_root, owner)?;
         directories.assert_live()?;
         let journals = StoreJournals::open(&store_root)?;
-        let lifecycle = replay_authority_lifecycle(journals.replay(AUTHORITY_JOURNAL_ID)?, &roots)?;
+        let lifecycle =
+            replay_authority_lifecycle(journals.replay(AUTHORITY_JOURNAL_ID)?, &roots, phase)?;
         if let Some((_, _, validity)) = lifecycle.readiness.as_ref() {
             validity.assert_live(clock.as_ref())?;
         }
@@ -24459,7 +24479,7 @@ impl AuthorityLifecycleAdapter {
     fn begin_receiver_enrollment(&mut self) -> Result<EnrollmentPublicMaterial, WireError> {
         self.assert_runtime_capabilities()?;
         if !matches!(
-            self.lifecycle.phase,
+            self.lifecycle.phase.get(),
             LifecyclePhase::GenesisProof | LifecyclePhase::Superseded
         ) {
             return Err(failure("receiver enrollment is not the next lifecycle cut"));
@@ -24481,7 +24501,7 @@ impl AuthorityLifecycleAdapter {
         channel: &mut crate::aimock_v3_transport::PostBootstrapRunnerChannel,
     ) -> Result<Vec<u8>, ReceiverKeyPublicationRejection> {
         if !matches!(
-            self.lifecycle.phase,
+            self.lifecycle.phase.get(),
             LifecyclePhase::GenesisProof | LifecyclePhase::Superseded
         ) {
             let code = if self.lifecycle.enrollment.is_some() {
@@ -24558,7 +24578,7 @@ impl AuthorityLifecycleAdapter {
     ) -> Result<(), RunnerLifecycleAdmissionRejection> {
         self.assert_runtime_capabilities()
             .map_err(lifecycle_record_admission_rejection)?;
-        if self.lifecycle.phase != LifecyclePhase::ReplayAttested {
+        if self.lifecycle.phase.get() != LifecyclePhase::ReplayAttested {
             return Err(runner_lifecycle_rejection(
                 RunnerLifecycleAdmissionRejectionCode::VolumeHeadPhaseIllegalArrival,
                 "VolumeEnrollmentHead is admissible only after Store replay attestation",
@@ -24704,7 +24724,7 @@ impl AuthorityLifecycleAdapter {
     ) -> Result<(), RunnerLifecycleAdmissionRejection> {
         self.assert_runtime_capabilities()
             .map_err(lifecycle_record_admission_rejection)?;
-        if self.lifecycle.phase != LifecyclePhase::VolumeAcknowledged {
+        if self.lifecycle.phase.get() != LifecyclePhase::VolumeAcknowledged {
             return Err(runner_lifecycle_rejection(
                 RunnerLifecycleAdmissionRejectionCode::ProcessActivationPhaseIllegalArrival,
                 "ProcessActivation is admissible only after the runner volume acknowledgement",
@@ -24898,7 +24918,7 @@ impl AuthorityLifecycleAdapter {
         self.assert_runtime_capabilities()
             .map_err(lifecycle_record_admission_rejection)?;
         if !matches!(
-            self.lifecycle.phase,
+            self.lifecycle.phase.get(),
             LifecyclePhase::Activated | LifecyclePhase::Fresh
         ) {
             return Err(runner_lifecycle_rejection(
@@ -25111,7 +25131,7 @@ impl AuthorityLifecycleAdapter {
     pub(super) fn mint_store_replay_head_receipt(
         &mut self,
     ) -> Result<StoreAppendReceipt, WireError> {
-        if self.lifecycle.phase != LifecyclePhase::Enrolled {
+        if self.lifecycle.phase.get() != LifecyclePhase::Enrolled {
             return Err(store_replay_head_mint_rejection(
                 StoreReplayHeadMintRejectionCode::EnrollmentBindingMismatch,
                 "the lifecycle is not at the enrolled cut",
@@ -25475,7 +25495,7 @@ impl AuthorityLifecycleAdapter {
         wrapper_bytes: &[u8],
     ) -> Result<StoreAppendReceipt, WireError> {
         self.assert_runtime_capabilities()?;
-        let expected_phase = self.lifecycle.phase.transition(kind)?;
+        let expected_phase = self.lifecycle.phase.get().transition(kind)?;
         let expected_prior = self.current_authority_receipt_value()?;
         let wrapper = parse_v3_artifact_for_parity(wrapper_bytes, V3Schema::AuthorityRecord)?;
         let wrapped_prior = field(&wrapper, "priorAuthorityReceipt")?;
@@ -25506,7 +25526,7 @@ impl AuthorityLifecycleAdapter {
             wrapper_bytes,
             V3Schema::AuthorityRecord,
         )?;
-        self.lifecycle.phase = expected_phase;
+        self.lifecycle.phase.set(expected_phase);
         match kind {
             AuthorityRecordKind::NoPriorEnrollment | AuthorityRecordKind::ReceiverSuperseded => {
                 self.lifecycle.current_start = Some(kind);
@@ -25574,7 +25594,7 @@ impl AuthorityLifecycleAdapter {
 
     fn compile_and_append_recovery(&mut self) -> Result<(), WireError> {
         self.assert_runtime_capabilities()?;
-        if self.lifecycle.phase != LifecyclePhase::Fresh {
+        if self.lifecycle.phase.get() != LifecyclePhase::Fresh {
             return Err(failure(
                 "recovery cannot begin before a current freshness head",
             ));
@@ -26184,7 +26204,7 @@ impl AuthorityLifecycleAdapter {
     fn finish_readiness(mut self, payload: &[u8]) -> Result<AuthorityReady, WireError> {
         self.receiver_lock.assert_identity_and_locks_held()?;
         self.directories.assert_live()?;
-        if self.lifecycle.phase != LifecyclePhase::RecoverySealed {
+        if self.lifecycle.phase.get() != LifecyclePhase::RecoverySealed {
             return Err(failure(
                 "AuthorityReady cannot exist before the recovery seal",
             ));
@@ -26272,7 +26292,8 @@ impl AuthorityLifecycleAdapter {
             validity,
             revoked: false,
         };
-        context.assert_current()?;
+        context.assert_current_before_authority_ready()?;
+        context.lifecycle.phase.set(LifecyclePhase::AuthorityReady);
         Ok(AuthorityReady { context })
     }
 
@@ -26409,7 +26430,7 @@ fn drive_runner_lifecycle_events(
 ) -> Result<(), RunnerLifecycleAdmissionRejection> {
     let mut expected_sequence = 1_u64;
     loop {
-        if adapter.lifecycle.phase == LifecyclePhase::Fresh {
+        if adapter.lifecycle.phase.get() == LifecyclePhase::Fresh {
             let ready = match adapter.lifecycle.current_start {
                 Some(
                     AuthorityRecordKind::NoPriorEnrollment
@@ -27272,7 +27293,7 @@ fn verify_receiver_supersession_durable_effect(
     lifecycle: &ReplayedLifecycle,
     journals: &StoreJournals,
 ) -> Result<(), WireError> {
-    if lifecycle.phase != LifecyclePhase::Revoked {
+    if lifecycle.phase.get() != LifecyclePhase::Revoked {
         return Err(failure(
             "receiver supersession requires a completely replayed revoked authority",
         ));
@@ -31026,7 +31047,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             .find("read_local_provisioning_anchor_before_promotion()")
             .expect("production sidecar reads provisioning anchors");
         let runner_channel_store = wiring
-            .find("acquire_runner_channel_inputs(&local_marker, &pre_bootstrap, &signing_key)")
+            .find("} = acquire_runner_channel_inputs(")
             .expect("runner-channel acquisition receives the locked pre-bootstrap Store");
         assert!(acquisition < first_anchor);
         assert!(acquisition < runner_channel_store);
@@ -31507,6 +31528,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
                 .replay(AUTHORITY_JOURNAL_ID)
                 .unwrap(),
             &fixture.adapter.roots,
+            LiveAuthorityLifecyclePhase::new(LifecyclePhase::Empty),
         )
         .unwrap();
         assert_eq!(fixture.adapter.lifecycle.phase, LifecyclePhase::Revoked);
@@ -32835,13 +32857,19 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     fn finish_readiness_is_the_only_path_to_a_revalidated_authority_ready() {
         let mut fresh = fresh_lifecycle_fixture("finish-readiness-only-constructor");
         let seal_receipt = complete_recovery_seal(&mut fresh);
+        let probe_phase = fresh.fixture.adapter.lifecycle.phase.clone();
+        assert_eq!(probe_phase, LifecyclePhase::RecoverySealed);
         let readiness = readiness_payload(&fresh, &seal_receipt);
         let ready = fresh
             .fixture
             .adapter
             .finish_readiness(&canonical(&readiness))
             .unwrap();
-        assert_eq!(ready.context.lifecycle.phase, LifecyclePhase::Ready);
+        assert_eq!(
+            ready.context.lifecycle.phase,
+            LifecyclePhase::AuthorityReady
+        );
+        assert_eq!(probe_phase, LifecyclePhase::AuthorityReady);
         let authority = ready.use_authority().unwrap();
         assert_eq!(
             authority.receiver_enrollment_digest(),
@@ -34543,8 +34571,12 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         let revocation_envelope = writer.join().unwrap();
         let replay = authority_journal_replay_from_path(&root)
             .expect("the production driver authority journal remains replayable");
-        let projected = replay_authority_lifecycle(&replay, &roots)
-            .expect("the production driver journal has a valid lifecycle projection");
+        let projected = replay_authority_lifecycle(
+            &replay,
+            &roots,
+            LiveAuthorityLifecyclePhase::new(LifecyclePhase::Empty),
+        )
+        .expect("the production driver journal has a valid lifecycle projection");
         assert_eq!(projected.phase, LifecyclePhase::Revoked);
         let (retained_envelope, retained_receipt, retained_payload) = projected
             .revocation
@@ -34674,8 +34706,12 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         let first_readiness_receipt = first_writer.join().unwrap();
         let replay = authority_journal_replay_from_path(&root)
             .expect("the revoked authority journal remains replayable");
-        let projected = replay_authority_lifecycle(&replay, &roots)
-            .expect("the revoked authority lifecycle replays");
+        let projected = replay_authority_lifecycle(
+            &replay,
+            &roots,
+            LiveAuthorityLifecyclePhase::new(LifecyclePhase::Empty),
+        )
+        .expect("the revoked authority lifecycle replays");
         assert_eq!(projected.phase, LifecyclePhase::Revoked);
         let (revocation_envelope, revocation_receipt, revocation_payload) = projected
             .revocation
@@ -34999,8 +35035,12 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             text(&replay.frames.last().unwrap().value, "recordKind").unwrap(),
             "AuthorityReadiness",
         );
-        let projected = replay_authority_lifecycle(&replay, &roots)
-            .expect("the replacement readiness lifecycle replays");
+        let projected = replay_authority_lifecycle(
+            &replay,
+            &roots,
+            LiveAuthorityLifecyclePhase::new(LifecyclePhase::Empty),
+        )
+        .expect("the replacement readiness lifecycle replays");
         assert_eq!(projected.phase, LifecyclePhase::Ready);
         assert_eq!(
             projected.current_start,
@@ -35556,7 +35596,11 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             "volume-prior-digest-violation",
         );
 
-        fixture.adapter.lifecycle.phase = LifecyclePhase::Enrolled;
+        fixture
+            .adapter
+            .lifecycle
+            .phase
+            .set(LifecyclePhase::Enrolled);
         assert_runner_arrival_rejection(
             &mut fixture.adapter,
             "VolumeEnrollmentHead",
@@ -35674,7 +35718,11 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             "activation-prior-receipt-mismatch",
         );
 
-        fixture.adapter.lifecycle.phase = LifecyclePhase::ReplayAttested;
+        fixture
+            .adapter
+            .lifecycle
+            .phase
+            .set(LifecyclePhase::ReplayAttested);
         assert_runner_arrival_rejection(
             &mut fixture.adapter,
             "ProcessActivation",
@@ -35787,7 +35835,11 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             "freshness-prior-digest-violation",
         );
 
-        fixture.adapter.lifecycle.phase = LifecyclePhase::VolumeAcknowledged;
+        fixture
+            .adapter
+            .lifecycle
+            .phase
+            .set(LifecyclePhase::VolumeAcknowledged);
         assert_runner_arrival_rejection(
             &mut fixture.adapter,
             "FreshnessHead",
@@ -36532,7 +36584,11 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         );
 
         assert_error_contains(
-            replay_authority_lifecycle(&journal.replay(), &roots),
+            replay_authority_lifecycle(
+                &journal.replay(),
+                &roots,
+                LiveAuthorityLifecyclePhase::new(LifecyclePhase::Empty),
+            ),
             "SPKI digest mismatch",
         );
     }
@@ -36563,7 +36619,11 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         );
 
         assert_error_contains(
-            replay_authority_lifecycle(&journal.replay(), &roots),
+            replay_authority_lifecycle(
+                &journal.replay(),
+                &roots,
+                LiveAuthorityLifecyclePhase::new(LifecyclePhase::Empty),
+            ),
             "supplied key",
         );
     }
@@ -36591,7 +36651,11 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         );
 
         assert_error_contains(
-            replay_authority_lifecycle(&journal.replay(), &roots),
+            replay_authority_lifecycle(
+                &journal.replay(),
+                &roots,
+                LiveAuthorityLifecyclePhase::new(LifecyclePhase::Empty),
+            ),
             "wrapper does not name its immediate prior receipt",
         );
     }
@@ -36632,7 +36696,11 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         );
 
         assert_error_contains(
-            replay_authority_lifecycle(&journal.replay(), &roots),
+            replay_authority_lifecycle(
+                &journal.replay(),
+                &roots,
+                LiveAuthorityLifecyclePhase::new(LifecyclePhase::Empty),
+            ),
             "inner prior receipt is not immediate",
         );
     }
@@ -36654,7 +36722,11 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         );
 
         assert_error_contains(
-            replay_authority_lifecycle(&journal.replay(), &roots),
+            replay_authority_lifecycle(
+                &journal.replay(),
+                &roots,
+                LiveAuthorityLifecyclePhase::new(LifecyclePhase::Empty),
+            ),
             "first authority record is not canonical genesis",
         );
     }
@@ -36668,7 +36740,11 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         append_genesis(&mut journal, &keys, prior.to_embedded_value());
 
         assert_error_contains(
-            replay_authority_lifecycle(&journal.replay(), &roots),
+            replay_authority_lifecycle(
+                &journal.replay(),
+                &roots,
+                LiveAuthorityLifecyclePhase::new(LifecyclePhase::Empty),
+            ),
             "first authority wrapper has a synthetic prior receipt",
         );
     }
@@ -36694,8 +36770,12 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             enrollment_receipt.to_embedded_value(),
             "legal-replay",
         );
-        let lifecycle = replay_authority_lifecycle(&legal.replay(), &roots)
-            .expect("legal lifecycle prefix must replay");
+        let lifecycle = replay_authority_lifecycle(
+            &legal.replay(),
+            &roots,
+            LiveAuthorityLifecyclePhase::new(LifecyclePhase::Empty),
+        )
+        .expect("legal lifecycle prefix must replay");
         assert_eq!(lifecycle.phase, LifecyclePhase::ReplayAttested);
 
         let mut illegal = TestAuthorityJournal::open("illegal-phase-transition");
@@ -36717,7 +36797,11 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             "second-enrollment",
         );
         assert_error_contains(
-            replay_authority_lifecycle(&illegal.replay(), &roots),
+            replay_authority_lifecycle(
+                &illegal.replay(),
+                &roots,
+                LiveAuthorityLifecyclePhase::new(LifecyclePhase::Empty),
+            ),
             "record order is illegal",
         );
     }
@@ -37819,7 +37903,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             expires_at: 100,
         };
         let lifecycle = ReplayedLifecycle {
-            phase: LifecyclePhase::Ready,
+            phase: LiveAuthorityLifecyclePhase::new(LifecyclePhase::AuthorityReady),
             current_start: None,
             current_start_payload: None,
             receiver_key: Some(receiver_public),

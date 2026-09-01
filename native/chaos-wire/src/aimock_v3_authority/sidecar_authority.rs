@@ -30,8 +30,11 @@ use sha2::{Digest, Sha256};
 use crate::aimock_v3_transport::RUNNER_AUTHORITY_SOCKET;
 use crate::aimock_v3_transport::{
     BootstrapV2FrameChannel, BootstrapV2IngressKind, BootstrapV2PredecessorArm,
-    BootstrapV2TransportRejection, UnixFrameTransport, connect_runner_channel,
-    harden_process_entry,
+    BootstrapV2TransportRejection, HardenedProcess, UnixFrameTransport,
+    bind_authority_probe_socket, connect_runner_channel, harden_process_entry,
+};
+use crate::authority_probe::{
+    AuthorityLifecyclePhase, LiveAuthorityLifecyclePhase, spawn_probe_server,
 };
 
 use super::sidecar_bootstrap_exchange::{
@@ -839,6 +842,8 @@ pub(crate) enum SidecarAuthorityRejection {
     SessionAnchor(SidecarSessionAnchorRejection),
     ReceiverStore(crate::WireError),
     RunnerTransport(crate::aimock_v3_transport::TransportError),
+    ProbeTransport(crate::aimock_v3_transport::TransportError),
+    ProbeServer(String),
     RunnerChannel(RunnerChannelRejection),
     BootstrapTransport(BootstrapV2TransportRejection),
     LifecycleAdmission(RunnerLifecycleAdmissionRejection),
@@ -893,6 +898,8 @@ impl Display for SidecarAuthorityRejection {
                 write!(formatter, "pre-bootstrap receiver Store rejected: {error}")
             }
             Self::RunnerTransport(error) => write!(formatter, "runner transport rejected: {error}"),
+            Self::ProbeTransport(error) => write!(formatter, "probe transport rejected: {error}"),
+            Self::ProbeServer(error) => write!(formatter, "probe server rejected: {error}"),
             Self::RunnerChannel(error) => write!(
                 formatter,
                 "runner channel rejected with {:?}: {}",
@@ -912,6 +919,20 @@ pub(crate) fn run_sidecar() -> Result<(), String> {
 }
 
 fn run_sidecar_inner() -> Result<(), SidecarAuthorityRejection> {
+    let mut hardened =
+        harden_process_entry().map_err(SidecarAuthorityRejection::RunnerTransport)?;
+    let lifecycle_phase = LiveAuthorityLifecyclePhase::new(AuthorityLifecyclePhase::Empty);
+    let probe_listener = bind_authority_probe_socket(&mut hardened)
+        .map_err(SidecarAuthorityRejection::ProbeTransport)?;
+    let _probe_server = spawn_probe_server(probe_listener, lifecycle_phase.clone())
+        .map_err(SidecarAuthorityRejection::ProbeServer)?;
+    run_sidecar_authority(&mut hardened, lifecycle_phase)
+}
+
+fn run_sidecar_authority(
+    hardened: &mut HardenedProcess,
+    lifecycle_phase: LiveAuthorityLifecyclePhase,
+) -> Result<(), SidecarAuthorityRejection> {
     let pre_bootstrap = PreBootstrapReceiverStore::acquire(
         Path::new(STORE_ROOT),
         RequiredStoreOwner {
@@ -946,7 +967,7 @@ fn run_sidecar_inner() -> Result<(), SidecarAuthorityRejection> {
         response_post_append_carrier,
         accepted: _,
         post_bootstrap_channel,
-    } = acquire_runner_channel_inputs(&local_marker, &pre_bootstrap, &signing_key)?;
+    } = acquire_runner_channel_inputs(&local_marker, &pre_bootstrap, &signing_key, hardened)?;
     let runner_evidence = RunnerBootstrapPublicEvidence {
         session_records: &session_records,
         session_observed_head: &session_observed_head,
@@ -972,11 +993,12 @@ fn run_sidecar_inner() -> Result<(), SidecarAuthorityRejection> {
         &pre_bootstrap.receiver_lock,
     )
     .map_err(SidecarAuthorityRejection::ReceiverStore)?;
-    let adapter = AuthorityLifecycleAdapter::bootstrap_with_store(
+    let adapter = AuthorityLifecycleAdapter::bootstrap_with_store_and_phase(
         roots,
         hardening,
         Box::new(LinuxBoottimeClock),
         pre_bootstrap,
+        lifecycle_phase,
     )
     .map_err(SidecarAuthorityRejection::ReceiverStore)?;
     let channel = post_bootstrap_channel.ok_or(SidecarAuthorityRejection::AcceptedEpochMissing)?;
@@ -1502,15 +1524,14 @@ fn acquire_runner_channel_inputs(
     local_marker: &VerifiedLocalActiveCampaignMarker,
     pre_bootstrap: &PreBootstrapReceiverStore,
     signing_key: &VerifiedSidecarSigningKey,
+    hardened: &mut HardenedProcess,
 ) -> Result<RunnerChannelInputs, SidecarAuthorityRejection> {
     let replay_start = pre_bootstrap
         .select_session_anchor_replay_start(local_marker, &signing_key.session_anchor_authority())
         .map_err(SidecarAuthorityRejection::SessionAnchor)?;
     let replay_mode = replay_start.bootstrap_v2_replay_mode();
-    let mut hardened =
-        harden_process_entry().map_err(SidecarAuthorityRejection::RunnerTransport)?;
-    let transport = connect_runner_channel(&mut hardened)
-        .map_err(SidecarAuthorityRejection::RunnerTransport)?;
+    let transport =
+        connect_runner_channel(hardened).map_err(SidecarAuthorityRejection::RunnerTransport)?;
     let mut observation_source =
         ProductionSidecarLocalObservationSource::from_transport(&transport);
     let challenge = emit_sidecar_bootstrap_challenge(

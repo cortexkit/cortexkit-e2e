@@ -1,10 +1,13 @@
 # Live dead-symbol baseline for the private v3 authority module.
 #
-# `run_sidecar` acquires the receiver lock and opens the session-anchor Store before reading authority
-# anchors. It verifies the provisioner-issued sidecar signing key, selects explicit genesis only when
-# receiver.lock was durably created for the first connection, and loads the retained anchor on every
-# established connection. It constructs the challenge from that selected start and binds a transport
-# channel to the corresponding genesis/retained frame-sequence mode. The wired channel
+# `run_sidecar` first hardens the single-threaded process, binds the dedicated probe socket, and gives
+# its server the lifecycle's shared `LiveAuthorityLifecyclePhase`; only the no-argument sidecar path
+# then acquires the receiver lock and opens the session-anchor Store. Probe replies therefore read the
+# same atomic lifecycle phase while probe clients remain in a Store-free module. The sidecar verifies
+# the provisioner-issued signing key, selects explicit genesis only when receiver.lock was durably
+# created for the first connection, and loads the retained anchor on every established connection. It
+# constructs the challenge from that selected start and binds a transport channel to the corresponding
+# genesis/retained frame-sequence mode. The wired channel
 # sends that challenge, collects refusal evidence before the terminal refusal transition, or collects
 # an accepted epoch through its manifest. It keeps runner-supplied ledger evidence separate from the
 # sidecar-opened ledger paths. `canonical_bytes`, `decode`, `field`, `object`, and `text` leave the dead
@@ -23,8 +26,11 @@
 # postdate the frozen 116-symbol universe. The production driver now compiles and executes genesis and
 # replacement recovery plans through AuthorityReady, then revalidates AuthorityUse before retaining
 # the context for open-ended lifecycle dispatch. Replacement admission retains live Revocation
-# evidence and clears old lifecycle state when the new receiver enrolls, matching replay. This slice
-# starts and ends at 0 dead / 116 reachable; no tracked authority symbol leaves the dead set.
+# evidence and clears old lifecycle state when the new receiver enrolls, matching replay. The probe
+# slice starts and ends at 0 dead / 116 reachable, so no pre-existing tracked authority symbol can
+# leave an already-empty dead set. `LiveAuthorityLifecyclePhase::{new,get,set}` and the probe reply
+# path are introduced with production callers and therefore enter the repository live rather than
+# departing from the frozen dead-symbol set.
 #
 # scripts/probes/verify-authority-reachability-baseline.ts temporarily removes the module allowance,
 # runs the compiler, derives diagnostics for aimock_v3_authority.rs, and compares the tracked dead set

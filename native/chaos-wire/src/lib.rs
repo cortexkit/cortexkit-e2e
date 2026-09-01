@@ -7,10 +7,138 @@ pub mod aimock_v3;
 #[allow(dead_code)]
 mod aimock_v3_authority;
 pub mod aimock_v3_transport;
+mod authority_probe;
 
 /// Production sidecar entry. The authority module stays private so its reachability remains measurable.
 pub fn run_sidecar() -> Result<(), String> {
     aimock_v3_authority::run_sidecar()
+}
+
+#[derive(Debug)]
+pub struct AuthorityCliError {
+    message: String,
+    exit_code: i32,
+}
+
+impl AuthorityCliError {
+    pub fn exit_code(&self) -> i32 {
+        self.exit_code
+    }
+}
+
+impl std::fmt::Display for AuthorityCliError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for AuthorityCliError {}
+
+#[derive(Clone, Copy)]
+enum AuthorityCommand {
+    Sidecar,
+    Probe(authority_probe::AuthorityProbeKind),
+}
+
+/// Dispatches the authority process's closed command vocabulary.
+pub fn run_authority_cli(
+    arguments: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Result<(), AuthorityCliError> {
+    run_authority_cli_with(
+        arguments.into_iter().collect(),
+        run_sidecar,
+        authority_probe::run_probe,
+    )
+}
+
+fn run_authority_cli_with<Sidecar, Probe>(
+    arguments: Vec<std::ffi::OsString>,
+    sidecar: Sidecar,
+    probe: Probe,
+) -> Result<(), AuthorityCliError>
+where
+    Sidecar: FnOnce() -> Result<(), String>,
+    Probe: FnOnce(authority_probe::AuthorityProbeKind) -> Result<(), String>,
+{
+    let accepted = arguments.is_empty()
+        || (arguments.len() == 1
+            && matches!(arguments[0].to_str(), Some("readiness" | "liveness")));
+    if !accepted {
+        return Err(AuthorityCliError {
+            message: format!(
+                "unknown chaos-aimock-authority arguments {arguments:?}; expected no arguments, readiness, or liveness"
+            ),
+            exit_code: 64,
+        });
+    }
+
+    let command = match arguments.first().and_then(|argument| argument.to_str()) {
+        Some("readiness") => {
+            AuthorityCommand::Probe(authority_probe::AuthorityProbeKind::Readiness)
+        }
+        Some("liveness") => AuthorityCommand::Probe(authority_probe::AuthorityProbeKind::Liveness),
+        None | Some(_) => AuthorityCommand::Sidecar,
+    };
+    let result = match command {
+        AuthorityCommand::Sidecar => sidecar(),
+        AuthorityCommand::Probe(kind) => probe(kind),
+    };
+    result.map_err(|message| AuthorityCliError {
+        message,
+        exit_code: 1,
+    })
+}
+
+#[cfg(test)]
+mod authority_cli_tests {
+    use std::cell::Cell;
+    use std::ffi::OsString;
+
+    use super::*;
+
+    #[test]
+    fn unknown_argv_exits_64_without_starting_a_second_sidecar() {
+        let sidecar_calls = Cell::new(0_u32);
+        let probe_calls = Cell::new(0_u32);
+        let result = run_authority_cli_with(
+            vec![OsString::from("readness")],
+            || {
+                sidecar_calls.set(sidecar_calls.get() + 1);
+                Ok(())
+            },
+            |_| {
+                probe_calls.set(probe_calls.get() + 1);
+                Ok(())
+            },
+        );
+
+        let error = result.expect_err("unknown argv must be rejected");
+        assert_eq!(error.exit_code(), 64);
+        assert_eq!(sidecar_calls.get(), 0);
+        assert_eq!(probe_calls.get(), 0);
+    }
+
+    #[test]
+    fn binary_forwards_argv_to_closed_dispatch_instead_of_starting_sidecar() {
+        let entrypoint = include_str!("bin/chaos_aimock_authority.rs");
+        assert!(entrypoint.contains("chaos_wire::run_authority_cli(std::env::args_os().skip(1))"));
+        assert!(!entrypoint.contains("chaos_wire::run_sidecar()"));
+    }
+
+    #[test]
+    fn empty_argv_is_the_only_sidecar_dispatch() {
+        let sidecar_calls = Cell::new(0_u32);
+        run_authority_cli_with(
+            Vec::new(),
+            || {
+                sidecar_calls.set(sidecar_calls.get() + 1);
+                Ok(())
+            },
+            |_| panic!("empty argv must not dispatch a probe"),
+        )
+        .expect("empty argv dispatches the sidecar");
+        assert_eq!(sidecar_calls.get(), 1);
+    }
 }
 
 use std::collections::{BTreeMap, HashMap};
