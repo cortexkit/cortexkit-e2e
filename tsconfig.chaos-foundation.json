@@ -59,6 +59,7 @@
     "tests/chaos/preflight.test.ts",
     "tests/chaos/provenance.test.ts",
     "tests/chaos/runtime-image-build.test.ts",
+    "tests/chaos/authority-image-build.test.ts",
     "tests/chaos/reviewed-source-pins.test.ts",
     "tests/chaos/reviewed-toolchain-pins.test.ts",
     "tests/chaos/runner-wal.test.ts",

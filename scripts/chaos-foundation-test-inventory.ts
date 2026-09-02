@@ -8,6 +8,8 @@ export const foundationExcludedTests: Readonly<Record<string, string>> = {
     "drives a real ck-subc rig with built sibling binaries, which the secret-free foundation job has no access to",
   "tests/chaos/runtime-image-build.test.ts":
     "docker build cannot resolve the node_modules COPY paths in this job: the foundation job replaces node_modules with a symlink to .github/chaos-foundation/node_modules for dependency isolation, and BuildKit refuses to checksum a symlinked context directory (failed to calculate checksum of ref). The cross-module gate discovers this file by directory scan and runs it there against a real node_modules, so it stays gated; CKE2E_REQUIRE_DOCKER is set on that job so its absence fails loudly rather than skipping",
+  "tests/chaos/authority-image-build.test.ts":
+    "docker build of the repository context cannot run in this job: the foundation job replaces node_modules with a symlink to .github/chaos-foundation/node_modules for dependency isolation, and BuildKit refuses to checksum a symlinked context directory (failed to calculate checksum of ref). The cross-module gate discovers this file by directory scan and runs it there against a real node_modules, so it stays gated; CKE2E_REQUIRE_DOCKER is set on that job so its absence fails loudly rather than skipping",
   "tests/chaos/fleet-manifest-coverage.test.ts":
     "reads subconscious's docs/fleet-manifest.json from the sibling checkout, which the secret-free foundation job has no access to; it runs in the cross-module gate, where every sibling is present",
 };

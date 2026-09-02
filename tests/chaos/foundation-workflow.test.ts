@@ -814,10 +814,10 @@ test("canonical foundation gate has the exact secret-free inventory and required
   const foundation = workflow(".github/workflows/chaos-foundation.yml");
   const validation = record(record(foundation.jobs, "foundation jobs").validation, "validation job");
   expect(validation["runs-on"]).toBe("blacksmith-2vcpu-ubuntu-2404");
-  // The runtime image build test is deliberately NOT gated here: this job symlinks
-  // node_modules to .github/chaos-foundation/node_modules for dependency isolation, and
-  // BuildKit cannot checksum a symlinked context directory, so every docker build in this
-  // job dies on "failed to calculate checksum of ref". It runs in the cross-module gate
+  // The runtime and authority image build tests are deliberately NOT gated here: this job
+  // symlinks node_modules to .github/chaos-foundation/node_modules for dependency isolation,
+  // and BuildKit cannot checksum a symlinked context directory, so every docker build in this
+  // job dies on "failed to calculate checksum of ref". They run in the cross-module gate
   // instead, which has a real node_modules and sets CKE2E_REQUIRE_DOCKER itself.
   expect(record(validation.env, "validation environment")).toEqual({
     CKE2E_CHAOS_FOUNDATION_LINUX: "required",
