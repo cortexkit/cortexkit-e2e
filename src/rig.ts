@@ -209,6 +209,13 @@ export class Rig {
       JSON.stringify({ version: 1, storage: { backend: "sqlite" }, modules }, null, 2),
     );
 
+    // "subc-connection.json" is COPIED from the daemon rather than read from it: the rig must know
+    // where to wait BEFORE the daemon exists, so there is nothing to ask. Re-derived 2026-09-07
+    // against subc-core bootstrap.rs:38 and bin/ck.rs:41, which both declare CONNECTION_FILE_NAME
+    // with this exact value. Re-derive it if daemon startup begins failing at waitForConnectionFile:
+    // a rename surfaces as "daemon exited before publishing connection file", which reads as a
+    // daemon startup fault rather than as this constant having gone stale. The directory is NOT
+    // borrowed -- the rig sets XDG_RUNTIME_DIR itself, so only the filename is a copied fact.
     const connectionFile = join(runtimeDir, "subc-connection.json");
     const startupLease = await acquireRigStartupLease();
     let child: ChildProcess;
