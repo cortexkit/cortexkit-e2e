@@ -1,6 +1,6 @@
 // Progress is not registration: observe the fact from our supervised Broca run
 // in Astrocyte's durable store without sending Astrocyte any request.
-// This proves unattended ingestion of data from a specific run, not pricing.
+// Ingestion and pricing are independent assertions about the same produced run.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { LLMock } from "@copilotkit/aimock";
@@ -9,7 +9,8 @@ import {
   buildFrame, buildFlags, encodeFrame, FrameType, Priority,
 } from "@cortexkit/subc-client";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { astrocyteBin, binExists, brocaContract, fusiformBin } from "../src/bin.js";
@@ -71,6 +72,7 @@ async function eventually(label: string, check: () => boolean | Promise<boolean>
 gated(() => {
   let mock: LLMock;
   let baseUrl: string;
+  let home: string;
   let rig: Rig | undefined;
   let starting: Promise<Rig> | undefined;
   let configurationChecked = false;
@@ -80,6 +82,11 @@ gated(() => {
   let producing: Promise<string> | undefined;
 
   beforeAll(async () => {
+    expect(process.env.BROCA_PROVIDER_BASE_URL, "production-shaped billing requires BROCA_PROVIDER_BASE_URL to be absent").toBeUndefined();
+    home = mkdtempSync(join(tmpdir(), "cke2e-astrocyte-home-"));
+    const authDir = join(home, ".local", "share", "opencode");
+    mkdirSync(authDir, { recursive: true });
+    writeFileSync(join(authDir, "auth.json"), JSON.stringify({ openai: { type: "api", key: "e2e-not-a-real-key" } }));
     mock = new LLMock({ port: 0, logLevel: "silent" });
     // No tool calls are needed for metering; aimock is the only fake peer.
     mock.on({ hasToolResult: false }, { content: "Astrocyte progress witness." });
@@ -91,10 +98,15 @@ gated(() => {
       tag: "astrocyte-progress",
       modules: [
         { moduleId: "astrocyte", program: ASTROCYTE_BIN },
-        { moduleId: "broca", program: BROCA.moduleBin, env: { [BROCA.providerBaseUrlEnv]: baseUrl } },
+        { moduleId: "broca", program: BROCA.moduleBin, env: { HOME: home, BROCA_AUTH_SOURCE: "opencode" } },
         { moduleId: "fusiform", program: FUSIFORM_BIN },
       ],
       beforeStart: ({ configHome, connectionFile }) => {
+        const brocaDir = join(configHome, "cortexkit", "broca");
+        mkdirSync(brocaDir, { recursive: true });
+        // Redirect OpenAI HTTP requests to aimock without replacing the catalog
+        // provider or API-key auth. BROCA_PROVIDER_BASE_URL would disable billing.
+        writeFileSync(join(brocaDir, "broca.jsonc"), JSON.stringify({ providers: { openai: { base_url: baseUrl } } }));
         const configPath = join(configHome, "cortexkit", "astrocyte.jsonc");
         // These five fields match the closed production decoder in Astrocyte's
         // crates/astrocyte-module/src/config.rs at 553edb1d5999de730b4c271bf00b37511a1c1fc2.
@@ -228,6 +240,7 @@ gated(() => {
       () => { store?.close(); client?.close(); },
       () => mock?.stop(),
       () => rig?.stop(),
+      () => { if (home) rmSync(home, { recursive: true, force: true }); },
     ]);
   });
 
@@ -262,15 +275,60 @@ gated(() => {
     });
   }, 120_000);
 
-  // Pricing is deliberately unproven here. Broca 4b3f7c5e629770f20f5b6a8e74814ec47b84a958,
-  // crates/broca-module-serve/src/main.rs:1425-1435, returns AuthMode::None,
-  // selection=None and method=None whenever BROCA_PROVIDER_BASE_URL is set.
-  // The same predicate strips cache policy at main.rs:1638: a local provider has
-  // no account or cache to protect. This is deliberately billing- and cache-free.
-  // There is no production-shaped alternative today: non-default provider hosts
-  // require a compile-time include_str! pin in broca-catalog/data/overlay.json,
-  // not a per-request wire field or a production runtime override.
-  // On this fixture path usage_event.charge_basis is 'unknown' and priced_charge
-  // carries unpriced_reason='charge_basis_unknown'. A resolvable fusiform rate
-  // cannot supply the missing billing identity; ingestion does not prove pricing.
+  // DeepSeek cannot witness pricing: rate_time_banded is correct, not a defect,
+  // because fusiform serves no band declaration for its UTC-dependent rates.
+  test("pricing: the produced metered API fact acquires input and output prices autonomously", async () => {
+    const id = await producedRun();
+    const db = await database();
+    const snapshot = await catalog();
+    const rates = snapshot.models[MODEL_KEY];
+    type Fact = { event_id: string; auth_selection: string | null; charge_basis: string; account_ref: string | null };
+    let facts: Fact[] = [];
+    await eventually(`pricing fact arrival for run ${id}`, () => {
+      facts = db.query<Fact, [string, string, string]>(`
+        SELECT event_id, auth_selection, charge_basis, account_ref FROM usage_event
+        WHERE producer='broca' AND run_ref=? AND provider=? AND model=?
+      `).all(id, MODEL.provider, MODEL.model);
+      return facts.length > 0;
+    });
+    for (const fact of facts) {
+      expect(fact.auth_selection, "broca opencode auth selection hop").toBe("apikey:openai");
+      expect(fact.charge_basis, "broca API-key charge-basis routing hop").toBe("metered_api");
+      expect(fact.account_ref, "ordinary API key has no vault account reference").toBeNull();
+      for (const role of ["input", "output"]) {
+        type Charge = { outcome: string; unpriced_reason: string | null; charge_nanos: number | null; currency: string | null; resolved_at_ms: number | null; quantity_units: number | null; quantity_exponent: number | null; role: string };
+        let charge: Charge | null = null;
+        await eventually(`astrocyte charge arrival for ${fact.event_id} ${role}`, () => {
+          charge = db.query<Charge, [string, string]>(`
+            SELECT c.outcome, c.unpriced_reason, c.charge_nanos, c.currency, c.resolved_at_ms,
+              m.quantity_units, m.quantity_exponent, m.role
+            FROM priced_charge c JOIN measurement m
+              ON m.event_id=c.event_id AND m.role=c.role AND m.unit=c.unit
+            WHERE c.event_id=? AND c.role=? AND c.unit='token'
+            ORDER BY c.pricing_generation DESC LIMIT 1
+          `).get(fact.event_id, role);
+          return charge !== null;
+        });
+        const observed = charge! as Charge;
+        const rate = rates?.[`rate.${observed.role}`] as { state: string; units: number; exponent: number } | undefined;
+        const detail = `astrocyte pricing ${observed.role}: unpriced_reason=${JSON.stringify(observed.unpriced_reason)}; resolved_at_ms=${observed.resolved_at_ms}; catalog.get=${JSON.stringify(snapshot)}`;
+        // A charge is meaningful only against a priced rate. Include its resolution
+        // time above so a stale catalog seed can be distinguished from bad arithmetic.
+        expect(rate?.state, detail).toBe("priced");
+        expect(observed.outcome, detail).toBe("priced");
+        expect(observed.resolved_at_ms, detail).toBeGreaterThan(0);
+        expect(observed.unpriced_reason, detail).toBeNull();
+        expect(observed.currency, detail).toBe("USD");
+        expect(observed.charge_nanos, detail).toBeGreaterThan(0);
+        expect(observed.quantity_units, detail).toBeGreaterThan(0);
+        expect(observed.quantity_exponent, detail).not.toBeNull();
+        // Fusiform quotes USD per million tokens; rates use a positive decimal
+        // scale, while measurement exponents scale the token quantity directly.
+        const expectedNanos = observed.quantity_units! * 10 ** observed.quantity_exponent!
+          * rate!.units * 10 ** (9 - rate!.exponent) / 1_000_000;
+        expect(Number.isSafeInteger(expectedNanos), `fixture requires an exact nanos result: ${detail}`).toBe(true);
+        expect(observed.charge_nanos, detail).toBe(expectedNanos);
+      }
+    }
+  }, 120_000);
 });
