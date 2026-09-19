@@ -1,0 +1,276 @@
+// Progress is not registration: observe the fact from our supervised Broca run
+// in Astrocyte's durable store without sending Astrocyte any request.
+// This proves unattended ingestion of data from a specific run, not pricing.
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { LLMock } from "@copilotkit/aimock";
+import {
+  SubcClient, SubcSocket, authenticateClient, readConnectionFile,
+  buildFrame, buildFlags, encodeFrame, FrameType, Priority,
+} from "@cortexkit/subc-client";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { astrocyteBin, binExists, brocaContract, fusiformBin } from "../src/bin.js";
+import { Rig, subcCoreBin } from "../src/rig.js";
+import { unwrapRunnerResult } from "../src/chaos/runner-wire.js";
+import { settleCleanup } from "./helpers/cleanup.js";
+
+const ASTROCYTE_BIN = astrocyteBin();
+const BROCA = brocaContract();
+const FUSIFORM_BIN = fusiformBin();
+const dependencies = [
+  ["ck-astrocyte", ASTROCYTE_BIN],
+  ["ck-broca", BROCA.moduleBin],
+  ["ck-fusiform", FUSIFORM_BIN],
+  ["ck-subc", subcCoreBin()],
+] as const;
+const missing = dependencies.filter(([, path]) => !binExists(path));
+const requireDependencies = !!process.env.CKE2E_REQUIRE_BINS || process.env.CI === "true" || process.env.CI === "1";
+
+function gated(body: () => void): void {
+  const title = "Astrocyte autonomous progress";
+  if (missing.length === 0) {
+    describe(title, body);
+    return;
+  }
+  const details = missing.map(([name, path]) => `${name} @ ${path}`).join(", ");
+  if (requireDependencies) {
+    describe(title, () => {
+      test("required dependencies are available", () => {
+        throw new Error(`[astrocyte-progress] required dependencies missing: ${details}. ` +
+          "Build astrocyte-module, broca-module-serve, fusiform-module and subc-core with cargo build --locked --bins.");
+      });
+    });
+    return;
+  }
+  console.warn(`[astrocyte-progress] skipping locally: ${details}`);
+  describe.skip(title, body);
+}
+
+type Catalog = { models: Record<string, Record<string, unknown>> };
+const MODEL = { provider: "openai", model: "gpt-4o-mini" };
+const MODEL_KEY = `${MODEL.provider}/${MODEL.model}`;
+const pause = () => new Promise((resolve) => setTimeout(resolve, 100));
+
+async function eventually(label: string, check: () => boolean | Promise<boolean>): Promise<void> {
+  const deadline = Date.now() + 30_000;
+  let detail = "condition remained false";
+  do {
+    try {
+      if (await check()) return;
+    } catch (error) {
+      detail = String(error);
+    }
+    await pause();
+  } while (Date.now() < deadline);
+  throw new Error(`${label}: timed out after 30000ms; ${detail}`);
+}
+
+gated(() => {
+  let mock: LLMock;
+  let baseUrl: string;
+  let rig: Rig | undefined;
+  let starting: Promise<Rig> | undefined;
+  let configurationChecked = false;
+  let client: SubcClient | undefined;
+  let store: Database | undefined;
+  let runId: string | undefined;
+  let producing: Promise<string> | undefined;
+
+  beforeAll(async () => {
+    mock = new LLMock({ port: 0, logLevel: "silent" });
+    // No tool calls are needed for metering; aimock is the only fake peer.
+    mock.on({ hasToolResult: false }, { content: "Astrocyte progress witness." });
+    baseUrl = `${await mock.start()}/v1`;
+  });
+
+  function ensureRig(): Promise<Rig> {
+    return starting ??= Rig.start({
+      tag: "astrocyte-progress",
+      modules: [
+        { moduleId: "astrocyte", program: ASTROCYTE_BIN },
+        { moduleId: "broca", program: BROCA.moduleBin, env: { [BROCA.providerBaseUrlEnv]: baseUrl } },
+        { moduleId: "fusiform", program: FUSIFORM_BIN },
+      ],
+      beforeStart: ({ configHome, connectionFile }) => {
+        const configPath = join(configHome, "cortexkit", "astrocyte.jsonc");
+        // These five fields match the closed production decoder in Astrocyte's
+        // crates/astrocyte-module/src/config.rs at 553edb1d5999de730b4c271bf00b37511a1c1fc2.
+        // All producers are reached through the same daemon, not direct sockets.
+        const bytes = JSON.stringify({
+          poll_interval_secs: 1,
+          qta_connection_file: null,
+          broca_connection_file: connectionFile,
+          thalamus_connection_file: connectionFile,
+          fusiform_connection_file: connectionFile,
+        });
+        writeFileSync(configPath, bytes);
+        // --check-config intentionally accepts an absent file as empty config.
+        // The byte guard proves seeding; the production decoder proves validity.
+        expect(existsSync(configPath), "configuration seed file is absent").toBe(true);
+        expect(readFileSync(configPath, "utf8"), "configuration seed bytes differ").toBe(bytes);
+        const checked = spawnSync(ASTROCYTE_BIN, ["--check-config", configPath], { encoding: "utf8", timeout: 10_000 });
+        expect(checked.status, `astrocyte --check-config rejected configuration: ${checked.stderr} ${checked.error ?? ""}`).toBe(0);
+        expect(checked.stdout, "--check-config must decode bytes, not report intentional empty").toBe("");
+        configurationChecked = true;
+      },
+    }).then((started) => {
+      rig = started;
+      expect(configurationChecked, "pre-start configuration callback did not run").toBe(true);
+      return started;
+    });
+  }
+
+  async function consumer(): Promise<SubcClient> {
+    const started = await ensureRig();
+    return client ??= await SubcClient.connect({
+      connectionFile: started.connectionFile,
+      identity: { project_root: started.dir, harness: "runner", session: "astrocyte-progress" },
+    });
+  }
+
+  async function catalog(): Promise<Catalog> {
+    const connected = await consumer();
+    let result: Catalog | undefined;
+    await eventually("fusiform catalog precondition (module and catalog must be reachable)", async () => {
+      const modules = await connected.catalogList();
+      expect(modules.map((entry) => entry.module_id), "fusiform is absent from daemon catalog").toContain("fusiform");
+      const route = await connected.routeOpen({ kind: "tool_provider", module_id: "fusiform" }, {
+        project_root: rig!.dir, harness: "runner", session: "astrocyte-catalog",
+      });
+      try {
+        result = await connected.request(route, { name: "catalog.get", arguments: { provider_id: MODEL.provider } }) as Catalog;
+        expect(Object.keys(result.models).length, "fusiform returned an empty catalog").toBeGreaterThan(0);
+        return true;
+      } finally {
+        await connected.closeRoute(route);
+      }
+    });
+    return result!;
+  }
+
+  async function ratePrecondition(): Promise<void> {
+    const snapshot = await catalog();
+    const model = snapshot.models[MODEL_KEY];
+    expect(model, `rate precondition: ${MODEL_KEY} is absent from fusiform`).toBeDefined();
+    for (const role of ["input", "output"]) {
+      const rate = model![`rate.${role}`] as { state?: string; units?: number; currency?: string } | undefined;
+      expect(rate?.state, `rate precondition: ${MODEL_KEY} rate.${role} is not priced: ${JSON.stringify(rate)}`).toBe("priced");
+      expect(rate?.units, `rate precondition: ${MODEL_KEY} rate.${role} has no positive amount`).toBeGreaterThan(0);
+      expect(rate?.currency, `rate precondition: ${MODEL_KEY} rate.${role} currency`).toBe("USD");
+    }
+  }
+
+  async function admissionReadiness(): Promise<void> {
+    const started = await ensureRig();
+    await eventually("broca catalog admission readiness precondition", async () => {
+      // The TS managed-call API opens data-plane routes; health.check is a
+      // channel-zero operation relayed by the daemon's supervisor instead.
+      const connection = await readConnectionFile(started.connectionFile);
+      const endpoint = connection.endpoints[0]!;
+      const deadline = Date.now() + 5_000;
+      const socket = await SubcSocket.connect(endpoint.host, endpoint.port, deadline);
+      try {
+        await authenticateClient(socket, connection, deadline);
+        await socket.write(encodeFrame(buildFrame(
+          FrameType.Request, buildFlags(false, Priority.Passive, false), 0, 0, 1n,
+          Buffer.from(JSON.stringify({ op: "supervisor.health_probe", module_id: "broca" })),
+        )), deadline);
+        const frame = await socket.readFrame(deadline, deadline);
+        const reply = JSON.parse(Buffer.from(frame.body).toString()) as {
+          op: string; module_id: string;
+          metrics?: { catalog_source?: string; catalog_age_ms?: number; catalog_refusals?: number };
+        };
+        expect(frame.header.ty, `broca health probe failed: ${JSON.stringify(reply)}`).toBe(FrameType.Response);
+        expect(frame.header.corr).toBe(1n);
+        expect(reply.op).toBe("supervisor.health_probe");
+        expect(reply.module_id).toBe("broca");
+        const metrics = reply.metrics;
+        // A disk-loaded last-known-good catalog also reports source=fusiform.
+        // Require an age under one minute, well inside the 30-minute production
+        // poll interval: age uses fusiform's resolved_at_ms, not Broca's load time.
+        // Three refusals degrade health too slowly to prove fresh admission alone.
+        expect(metrics?.catalog_source, "broca readiness: catalog source").toBe("fusiform");
+        expect(metrics?.catalog_age_ms, "broca readiness: catalog age must be nonnegative").toBeGreaterThanOrEqual(0);
+        expect(metrics?.catalog_age_ms, "broca readiness: fusiform catalog is older than one minute").toBeLessThan(60_000);
+        expect(metrics?.catalog_refusals, "broca readiness: repeated catalog refusals").toBeLessThan(3);
+        return true;
+      } finally {
+        socket.close();
+      }
+    });
+  }
+
+  async function producedRun(): Promise<string> {
+    return producing ??= (async () => {
+      await ratePrecondition();
+      await admissionReadiness();
+      const response = unwrapRunnerResult<{ run_id: string }>(await (await consumer()).call("broca", "session.send", {
+        send_id: "astrocyte-progress-send", prompt: "Report the progress witness.", model: MODEL, tools: [],
+      }, { timeoutMs: 30_000 }));
+      expect(response.run_id, "supervised session.send must return its run identity").toBeString();
+      expect(response.run_id.length).toBeGreaterThan(0);
+      runId = response.run_id;
+      await eventually("aimock must serve the supervised run", () => mock.journal.getAll().some((entry) => entry.path.includes("/chat/completions")));
+      return runId;
+    })();
+  }
+
+  async function database(): Promise<Database> {
+    await ensureRig();
+    return store ??= new Database(join(rig!.dir, "data", "cortexkit", "astrocyte", "store.db"), { readonly: true });
+  }
+
+  afterAll(async () => {
+    await settleCleanup([
+      () => { store?.close(); client?.close(); },
+      () => mock?.stop(),
+      () => rig?.stop(),
+    ]);
+  });
+
+  test("configuration seed bytes pass the production decoder before daemon startup", async () => {
+    await ensureRig();
+  }, 60_000);
+
+  test("precondition: fusiform is up and its catalog is reachable", async () => {
+    await catalog();
+  }, 60_000);
+
+  test("precondition: aimock model input and output rates are resolvable", async () => {
+    await ratePrecondition();
+  }, 60_000);
+
+  test("precondition: broca catalog admission is ready", async () => {
+    await admissionReadiness();
+  }, 60_000);
+
+  test("progress: autonomous drain commits the produced run and advances its durable cursor", async () => {
+    const id = await producedRun();
+    const db = await database();
+    // Empty export pages can commit ordinal zero before any run. Neither a
+    // non-NULL cursor nor registration proves that the loop touched our data.
+    await eventually(`autonomous drain progress for run ${id}`, () => {
+      const row = db.query<{ count: number }, [string, string, string]>(`
+        SELECT count(*) AS count FROM usage_event e JOIN source_runtime s ON s.source_key=e.producer
+        WHERE e.producer='broca' AND e.run_ref=? AND e.provider=? AND e.model=?
+          AND s.lineage IS NOT NULL AND s.consumed_ordinal > 0 AND s.high_water_ordinal >= s.consumed_ordinal
+      `).get(id, MODEL.provider, MODEL.model);
+      return (row?.count ?? 0) > 0;
+    });
+  }, 120_000);
+
+  // Pricing is deliberately unproven here. Broca 4b3f7c5e629770f20f5b6a8e74814ec47b84a958,
+  // crates/broca-module-serve/src/main.rs:1425-1435, returns AuthMode::None,
+  // selection=None and method=None whenever BROCA_PROVIDER_BASE_URL is set.
+  // The same predicate strips cache policy at main.rs:1638: a local provider has
+  // no account or cache to protect. This is deliberately billing- and cache-free.
+  // There is no production-shaped alternative today: non-default provider hosts
+  // require a compile-time include_str! pin in broca-catalog/data/overlay.json,
+  // not a per-request wire field or a production runtime override.
+  // On this fixture path usage_event.charge_basis is 'unknown' and priced_charge
+  // carries unpriced_reason='charge_basis_unknown'. A resolvable fusiform rate
+  // cannot supply the missing billing identity; ingestion does not prove pricing.
+});

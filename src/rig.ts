@@ -58,6 +58,18 @@ export interface RigOptions {
   port?: number;
   /** Keep the isolated rig directory when startup fails so a conformance specimen can capture it. */
   preserveOnFailure?: boolean;
+  /**
+   * Seed module configuration after the rig creates its isolated XDG tree, but
+   * before the daemon starts. The rig wipes this tree on startup, so callers
+   * cannot safely seed it before start(). Rejection aborts startup.
+   */
+  beforeStart?: (paths: {
+    configHome: string;
+    runtimeDir: string;
+    dataHome: string;
+    cacheHome: string;
+    connectionFile: string;
+  }) => void | Promise<void>;
 }
 
 interface RigStartupLease {
@@ -217,6 +229,12 @@ export class Rig {
     // daemon startup fault rather than as this constant having gone stale. The directory is NOT
     // borrowed -- the rig sets XDG_RUNTIME_DIR itself, so only the filename is a copied fact.
     const connectionFile = join(runtimeDir, "subc-connection.json");
+    try {
+      await opts.beforeStart?.({ configHome, runtimeDir, dataHome, cacheHome, connectionFile });
+    } catch (error) {
+      if (!opts.preserveOnFailure) rmSync(dir, { recursive: true, force: true });
+      throw error;
+    }
     const startupLease = await acquireRigStartupLease();
     let child: ChildProcess;
     try {
