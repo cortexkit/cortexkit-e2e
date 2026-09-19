@@ -1,0 +1,131 @@
+// Consequence coverage: a module connection carrying many routes keeps serving
+// when one client fails. This catches the class if the fence isolating a client's
+// failure from the shared module transport is removed wholesale. It will NOT catch
+// the late-bind-ack regression fixed by subc-core 0.17.16: a module's delayed route
+// acknowledgement arriving after a client is marked closing but before its output
+// sink closes.
+// A disconnect never enters the fleeting closing-client/still-open-sink state
+// created by forwarding.escalate_client_delivery_failure inside the daemon.
+// The failure here is SIGKILL of a separate client process, not graceful close.
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { SubcClient } from "@cortexkit/subc-client";
+import { binExists, fusiformBin } from "../src/bin.js";
+import { Rig, subcCoreBin } from "../src/rig.js";
+import { settleCleanup } from "./helpers/cleanup.js";
+
+const FUSIFORM_BIN = fusiformBin();
+const dependencies = [["ck-fusiform", FUSIFORM_BIN], ["ck-subc", subcCoreBin()]] as const;
+const missing = dependencies.filter(([, path]) => !binExists(path));
+const requireDependencies = !!process.env.CKE2E_REQUIRE_BINS || process.env.CI === "true" || process.env.CI === "1";
+
+function gated(body: () => void): void {
+  const title = "Shared module connection client failure isolation";
+  if (missing.length === 0) {
+    describe(title, body);
+  } else if (requireDependencies) {
+    describe(title, () => {
+      test("required dependencies are available", () => {
+        throw new Error(`Required binaries missing: ${missing.map(([name, path]) => `${name} @ ${path}`).join(", ")}. Build fusiform-module and subc-core with cargo build --locked --bins.`);
+      });
+    });
+  } else {
+    console.warn(`[module-client-failure] skipping locally: ${missing.map(([name]) => name).join(", ")}`);
+    describe.skip(title, body);
+  }
+}
+
+// The child holds two real routes until killed. Its readiness line follows real
+// requests, so killing a process that never connected cannot satisfy the setup.
+const victimProgram = `
+import { SubcClient } from "@cortexkit/subc-client";
+const client = await SubcClient.connect({ connectionFile: process.env.FAILURE_CONNECTION });
+const routes = [];
+for (let i = 0; i < 2; i++) {
+  const route = await client.routeOpen({ kind: "tool_provider", module_id: "fusiform" }, {
+    project_root: process.env.FAILURE_ROOT, harness: "runner", session: "victim-" + i,
+  });
+  routes.push(route);
+  const result = await client.request(route, { name: "catalog.get", arguments: { provider_id: "openai" } });
+  if (!result.models || Object.keys(result.models).length === 0) throw new Error("victim catalog is empty");
+}
+console.log("two-routes-ready");
+setInterval(() => {}, 1000);
+`;
+
+gated(() => {
+  let rig: Rig | undefined;
+  beforeAll(async () => {
+    // Exactly one supervised Fusiform instance owns all eight routes. No mock
+    // module or second instance can answer on behalf of a broken connection.
+    rig = await Rig.start({ tag: "module-client-failure", modules: [{ moduleId: "fusiform", program: FUSIFORM_BIN }] });
+  }, 30_000);
+  afterAll(async () => {
+    await settleCleanup([() => rig?.stop()]);
+  });
+
+  test("existing routes on three surviving clients serve real calls after a fourth client is SIGKILLed", async () => {
+    const started = rig!;
+    const survivors: Array<{ client: SubcClient; routes: Array<Awaited<ReturnType<SubcClient["routeOpen"]>>> }> = [];
+    let victim: ReturnType<typeof Bun.spawn> | undefined;
+    try {
+      for (let c = 0; c < 3; c++) {
+        const client = await SubcClient.connect({ connectionFile: started.connectionFile });
+        const routes: Array<Awaited<ReturnType<SubcClient["routeOpen"]>>> = [];
+        survivors.push({ client, routes });
+        for (let r = 0; r < 2; r++) {
+          routes.push(await client.routeOpen({ kind: "tool_provider", module_id: "fusiform" }, {
+            project_root: started.dir, harness: "runner", session: `survivor-${c}-${r}`,
+          }));
+        }
+      }
+      async function readCatalogs(): Promise<void> {
+        for (const { client, routes } of survivors) {
+          for (const route of routes) {
+            const result = await client.request(route, { name: "catalog.get", arguments: { provider_id: "openai" } }, { timeoutMs: 5_000 }) as { models: Record<string, unknown> };
+            expect(Object.keys(result.models).length, "real catalog.get on an existing survivor route must return models").toBeGreaterThan(0);
+          }
+        }
+      }
+      await readCatalogs();
+      victim = Bun.spawn([process.execPath, "--eval", victimProgram], {
+        cwd: process.cwd(), env: { ...process.env, FAILURE_CONNECTION: started.connectionFile, FAILURE_ROOT: started.dir },
+        stdout: "pipe", stderr: "pipe",
+      });
+      const reader = (victim.stdout as ReadableStream<Uint8Array>).getReader();
+      let ready = "";
+      const deadline = Date.now() + 10_000;
+      while (!ready.includes("two-routes-ready\n")) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const chunk = await Promise.race([
+            reader.read(),
+            new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`victim readiness timed out: ${ready}`)), Math.max(0, deadline - Date.now())); }),
+          ]);
+          if (chunk.done) throw new Error(`victim exited before readiness: ${await new Response(victim.stderr as ReadableStream<Uint8Array>).text()}`);
+          ready += new TextDecoder().decode(chunk.value);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      reader.releaseLock();
+      victim.kill("SIGKILL");
+      await victim.exited;
+      expect(victim.signalCode).toBe("SIGKILL");
+      // Allow disconnect cleanup to run, then repeatedly exercise the original
+      // handles. No reconnect, rebind, managed-call retry or catalog health probe
+      // can mask loss of the shared module connection. This is a bounded witness,
+      // not an external acknowledgement of the daemon's internal closing state.
+      await Bun.sleep(1_000);
+      for (let round = 0; round < 3; round++) {
+        await readCatalogs();
+        await Bun.sleep(100);
+      }
+    } finally {
+      await settleCleanup([
+        async () => { if (victim) { victim.kill("SIGKILL"); await victim.exited; } },
+        ...survivors.map(({ client }) => () => client.close()),
+      ]);
+    }
+  }, 30_000);
+});
