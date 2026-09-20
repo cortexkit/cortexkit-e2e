@@ -68,12 +68,32 @@ jobs:
           .github/chaos-foundation/node_modules/.bin/tsc --noEmit -p tsconfig.chaos-foundation.json
           bun run test:chaos:foundation
 
+      # Runs on push as well as pull_request, and the push arm is the one that matters here:
+      # this repository lands changes by direct push to master, so a pull_request-only gate
+      # meant platform pin changes in our OWN commits were never verified -- the arm only ever
+      # fired for outside contributors. A condition true solely on a path nobody takes presents
+      # as a step that never starts, which reads exactly like one that keeps passing.
+      #
+      # When invoked through workflow_call, github.event_name is the CALLER's event, so an
+      # e2e.yml run triggered by a master push reports 'push' here and carries event.before.
       - name: Detect platform pin changes
         id: platform-change
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: |
+          # An absent or all-zero base (a newly created ref) leaves us unable to tell whether the
+          # pins moved. Verify rather than skip: an unknown answer must not be spent as a 'no'.
+          if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
+            echo "base sha unavailable ('$BASE_SHA'); verifying pins rather than assuming unchanged"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            echo "base sha $BASE_SHA not present in this checkout; verifying pins rather than assuming unchanged"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if ! git diff --quiet "$BASE_SHA" HEAD -- chaos/platform-versions.yaml src/chaos/schema/platform-dependencies.v1.schema.json; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi

@@ -80,6 +80,36 @@ function git(root: string, ...args: string[]) {
 // cold check cannot finish inside a per-test budget. Running it after `cargo test` costs nothing
 // because the crate is already built. This test guards that placement -- the probe's own drift
 // detection is worthless if the workflow stops invoking it.
+// The platform-pin detector was gated on `pull_request` alone, and this repository lands by
+// direct push to master -- so pin changes in our own commits were never verified and the arm
+// only ever fired for outside contributors. The failure is invisible on a run summary: a step
+// whose condition excludes the only path anyone takes never starts, and a step that never
+// starts looks exactly like one that keeps passing. This pins BOTH events so narrowing it back
+// to either one alone fails by name.
+test("the platform pin detector fires on push, not only on pull_request", () => {
+  const foundation = workflow(join(import.meta.dir, "../../.github/workflows/chaos-foundation.yml"));
+  const validation = record(record(foundation.jobs, "foundation jobs").validation, "validation job");
+  const steps = validation.steps as Array<Record<string, unknown>>;
+
+  const detector = steps.find((step) => String(step.name ?? "") === "Detect platform pin changes");
+  expect(detector, "the platform pin detector step must exist").toBeDefined();
+
+  const condition = String(record(detector!, "detector step").if ?? "");
+  expect(condition, "the detector must fire on push -- this repo lands by direct push").toContain(
+    "github.event_name == 'push'",
+  );
+  expect(condition, "the detector must still fire on pull_request for contributor branches").toContain(
+    "github.event_name == 'pull_request'",
+  );
+
+  // An unknown base must verify rather than skip: the detector's own answer is the input to the
+  // k3s verification gate, so spending an unknown as a 'no' silently disables that gate.
+  const body = String(record(detector!, "detector step").run ?? "");
+  expect(body, "an absent or unresolvable base sha must set changed=true rather than skip").toContain(
+    "verifying pins rather than assuming unchanged",
+  );
+});
+
 test("the foundation job checks authority reachability after the crate is built", () => {
   const foundation = workflow(join(import.meta.dir, "../../.github/workflows/chaos-foundation.yml"));
   const validation = record(record(foundation.jobs, "foundation jobs").validation, "validation job");
