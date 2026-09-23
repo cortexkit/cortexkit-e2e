@@ -114,13 +114,19 @@ mod init {
         /// A directory sits under a stale node name; it is never recursed into or removed.
         StaleNodeIsDirectory(&'static str),
         StaleNodeSurvived(&'static str),
-        FinalStateMismatch { uid: u32, gid: u32, mode: u32 },
+        FinalStateMismatch {
+            uid: u32,
+            gid: u32,
+            mode: u32,
+        },
     }
 
     impl Display for InitError {
         fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
             match self {
-                Self::PathNotNormalized => write!(formatter, "authority-run path is not normalized"),
+                Self::PathNotNormalized => {
+                    write!(formatter, "authority-run path is not normalized")
+                }
                 Self::OpenComponent(errno) => write!(
                     formatter,
                     "could not open an authority-run path component without following symlinks (errno {errno:?})"
@@ -132,7 +138,10 @@ mod init {
                 Self::NotADirectory => write!(formatter, "authority-run path is not a directory"),
                 Self::Syscall(step, errno) => write!(formatter, "{step} failed (errno {errno:?})"),
                 Self::StaleNodeIsDirectory(name) => {
-                    write!(formatter, "refusing to sweep directory at stale node name {name}")
+                    write!(
+                        formatter,
+                        "refusing to sweep directory at stale node name {name}"
+                    )
                 }
                 Self::StaleNodeSurvived(name) => {
                     write!(formatter, "stale node {name} still exists after unlink")
@@ -160,11 +169,14 @@ mod init {
     }
 
     /// Prepares `directory` as `target` owner with mode `02750` and removes every stale sidecar
-    /// node, operating only through a descriptor opened without following any symlink.
+    /// node, operating only through descriptors reached without following any symlink.
     pub(crate) fn prepare(directory: &Path, target: Owner) -> Result<(), InitError> {
-        let descriptor = open_directory_without_symlinks(directory)?;
-        let fd = descriptor.as_raw_fd();
-        if fstat(fd)?.st_mode & libc::S_IFMT != libc::S_IFDIR {
+        // An `O_PATH` descriptor needs no read permission on the directory itself. That matters
+        // on a Pod restart: the directory is then `65532:65531` mode `0750`, which root without
+        // `CAP_DAC_OVERRIDE` cannot open for reading until it has taken ownership back.
+        let located = open_directory_without_symlinks(directory)?;
+        let located_metadata = fstat(located.as_raw_fd())?;
+        if located_metadata.st_mode & libc::S_IFMT != libc::S_IFDIR {
             return Err(InitError::NotADirectory);
         }
 
@@ -173,7 +185,17 @@ mod init {
             uid: unsafe { libc::geteuid() },
             gid: unsafe { libc::getegid() },
         };
-        fchown(fd, operator)?;
+        chown_located(located.as_raw_fd(), operator)?;
+
+        // Now that this process owns the directory, reopen that same inode for reading through
+        // the located descriptor ("." names the directory itself, so no path is re-resolved).
+        let descriptor = reopen_for_reading(located.as_raw_fd())?;
+        let fd = descriptor.as_raw_fd();
+        let opened = fstat(fd)?;
+        if opened.st_dev != located_metadata.st_dev || opened.st_ino != located_metadata.st_ino {
+            return Err(InitError::PathEscaped);
+        }
+
         fchmod(fd, AUTHORITY_DIRECTORY_BIRTH_MODE)?;
         sweep_stale_nodes(fd)?;
         fchown(fd, target)?;
@@ -219,8 +241,8 @@ mod init {
         Ok(())
     }
 
-    /// Opens an absolute, normalized path one component at a time with `O_NOFOLLOW`, so any
-    /// symlinked ancestor or final component is refused rather than resolved. The opened
+    /// Opens an absolute, normalized path one component at a time with `O_PATH | O_NOFOLLOW`,
+    /// so any symlinked ancestor or final component is refused rather than resolved. The opened
     /// descriptor's kernel-reported path must then equal the input exactly, the same
     /// lexical-plus-resolved containment rule `src/chaos/provenance.ts` applies to artifacts.
     fn open_directory_without_symlinks(path: &Path) -> Result<OwnedFd, InitError> {
@@ -244,7 +266,7 @@ mod init {
         let raw = unsafe {
             libc::open(
                 root.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
             )
         };
         if raw < 0 {
@@ -259,7 +281,7 @@ mod init {
                 libc::openat(
                     current.as_raw_fd(),
                     c_name.as_ptr(),
-                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
                 )
             };
             if raw < 0 {
@@ -273,6 +295,45 @@ mod init {
             return Err(InitError::PathEscaped);
         }
         Ok(current)
+    }
+
+    fn reopen_for_reading(located: RawFd) -> Result<OwnedFd, InitError> {
+        let dot = CString::new(".").expect("dot contains no NUL");
+        // SAFETY: `located` is an open directory descriptor and `dot` is NUL-terminated.
+        let raw = unsafe {
+            libc::openat(
+                located,
+                dot.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if raw < 0 {
+            return Err(InitError::Syscall(
+                "reopen authority-run directory",
+                last_errno(),
+            ));
+        }
+        // SAFETY: `raw` is a freshly opened descriptor owned by nobody else.
+        Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+    }
+
+    /// `fchown` rejects `O_PATH` descriptors; `fchownat` with an empty path and `AT_EMPTY_PATH`
+    /// changes the inode the descriptor refers to.
+    fn chown_located(located: RawFd, owner: Owner) -> Result<(), InitError> {
+        // SAFETY: `located` is an open descriptor and the empty path is NUL-terminated.
+        if unsafe {
+            libc::fchownat(
+                located,
+                c"".as_ptr(),
+                owner.uid,
+                owner.gid,
+                libc::AT_EMPTY_PATH,
+            )
+        } != 0
+        {
+            return Err(InitError::Syscall("fchownat reclaim", last_errno()));
+        }
+        Ok(())
     }
 
     fn component_cstring(name: &OsStr) -> Result<CString, InitError> {
@@ -419,7 +480,11 @@ mod tests {
 
         let metadata = fs::symlink_metadata(&run).expect("stat prepared dir");
         assert!(metadata.is_dir());
-        assert_eq!(metadata.mode() & 0o7777, 0o2750, "exact mode including setgid");
+        assert_eq!(
+            metadata.mode() & 0o7777,
+            0o2750,
+            "exact mode including setgid"
+        );
         assert_ne!(metadata.mode() & 0o2000, 0, "setgid bit set");
         assert_eq!(metadata.uid(), target.uid);
         assert_eq!(metadata.gid(), target.gid);
@@ -514,7 +579,10 @@ mod tests {
 
         prepare(&run, current_owner()).expect("prepare");
 
-        assert_eq!(fs::read(run.join("authority.sock.bak")).expect("kept"), b"keep");
+        assert_eq!(
+            fs::read(run.join("authority.sock.bak")).expect("kept"),
+            b"keep"
+        );
     }
 
     #[test]
@@ -533,7 +601,10 @@ mod tests {
             fs::symlink_metadata(&real).expect("stat").mode() & 0o7777,
             0o755
         );
-        assert!(!absent(&real.join("authority.sock")), "no sweep through a symlink");
+        assert!(
+            !absent(&real.join("authority.sock")),
+            "no sweep through a symlink"
+        );
     }
 
     #[test]
@@ -599,8 +670,14 @@ mod tests {
         );
         // The sidecar's pending names are private to its transport module; they are the
         // published names with a `.pending` suffix.
-        assert_eq!(STALE_NODE_NAMES[1], format!("{}.pending", STALE_NODE_NAMES[0]));
-        assert_eq!(STALE_NODE_NAMES[3], format!("{}.pending", STALE_NODE_NAMES[2]));
+        assert_eq!(
+            STALE_NODE_NAMES[1],
+            format!("{}.pending", STALE_NODE_NAMES[0])
+        );
+        assert_eq!(
+            STALE_NODE_NAMES[3],
+            format!("{}.pending", STALE_NODE_NAMES[2])
+        );
         for name in STALE_NODE_NAMES {
             assert!(!name.contains('/') && !name.is_empty() && name != "." && name != "..");
         }
