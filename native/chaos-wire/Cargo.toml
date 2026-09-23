@@ -12,6 +12,11 @@ test = false
 bench = false
 
 [[bin]]
+name = "cortexkit-authority-run-init"
+path = "src/bin/cortexkit_authority_run_init.rs"
+bench = false
+
+[[bin]]
 name = "aimock_v3_transport_process_helper"
 path = "src/bin/aimock_v3_transport_process_helper.rs"
 required-features = ["aimock-v3-transport-test-helper"]
