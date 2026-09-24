@@ -1351,6 +1351,429 @@ stderr and exiting 64.** The defect this replaces generalises beyond the two sub
 that ignores argv converts every probe misconfiguration into a lock-contending process, so a typo in a
 probe command must fail as a probe rather than silently succeed as a second sidecar.
 
+#### 6.0.3 Bun listener component contract (draft for ruling)
+
+The chart defines the `bun-listener` container and the design defines its interfaces, but nothing yet says
+what the program does. This subsection specifies the component so it can be reviewed and then built. It is
+a draft: parts of it cannot be settled until the design's own contradictions below are ruled on, and it
+does not resolve any of them.
+
+**How to read this subsection.** Every statement carries exactly one label:
+
+- **[INHERITED Lnnn]** restates something the design or chart already says, with the line cited.
+- **[NEW Dn]** is a decision this subsection proposes and that needs a ruling. The alternatives considered and
+  the reason for the choice are given with it.
+- **[OPEN On]** is blocked on a contradiction or gap in the design. Candidates are listed, and where there is a
+  lean it is labelled as a lean. No side is chosen.
+
+Citation base: `Lnnn` is a line of this file at commit `9752f42` (before this subsection was inserted; lines
+after 1352 have since shifted by this subsection's length). `chart Lnn` is a line of
+`charts/chaos-aimock/templates/chaos-aimock.yaml` at the same commit. `compiler Lnnn` is a line of
+`src/chaos/network-compiler.ts` at the same commit.
+
+##### 6.0.3.0 Open items needing a ruling
+
+| ID | Question | Lines in conflict or silent | Blocked until ruled |
+| --- | --- | --- | --- |
+| O1 | How does Bun establish its authority session? Specifically: how does it obtain and present the `ProcessActivation` bytes and challenge, and how does it learn `authoritySessionId` and the current head digests every request must carry? | L119, L299 vs. L327, L373, L597, L880; silent on the channel (L383 delivers activation to the sidecar via the runner) | lifecycle phase `Authenticating` (6.0.3.2); therefore every forwarded operation in 6.0.3.6-6.0.3.7 and the `Serving` readiness state |
+| O2 | Where does Bun's 7445 mTLS private key and certificate come from? | L2385, L2429, L2451 vs. L303, L299, chart L48, chart L166-170 | binding 7445 (6.0.3.5); 7445 control (6.0.3.7); therefore readiness, which requires 7445 to be bound |
+| O3 | Which peers may connect to 7445: the controller only, or also the external runner? | L2451 vs. compiler L154-155 | the client-identity rule in 6.0.3.5 |
+| O4 | How does Bun obtain the Broca client-side observer evidence that `CompleteDelivery` requires? | L465, L476, L889 require the evidence; no line defines a channel | sending `CompleteDelivery` (6.0.3.6 step 7), so no episode can reach `Delivered` through the listener |
+| O5 | What is the 7445 wire protocol? | L2451 and L2528 describe only its role; no schema, framing or cap is defined for 7445 itself | the 7445 framing in 6.0.3.7 (the set of operations it may trigger, NEW D15, is independent of this ruling) |
+| O6 | How long may Bun wait for `AuthorityReady` before kubelet restarts it, and what happens to an activation signed for the killed process? | chart L158-165 (startup budget 30 × 2 s) and L731 (activation binds `bunProcess` host PID/start and container start); no line bounds the sidecar's time to `AuthorityReady` | nothing in the listener itself; it is a chart and lifecycle ruling |
+
+**O1: Bun session establishment.** The two sides, verbatim:
+
+- L299: "Bun connects only after `AuthorityReady`, echoes the fresh challenge, and presents the exact
+  host-witness-signed `ProcessActivation` bytes plus its digest." L119 says the same: "the sidecar accepts
+  only a host-witness-signed `ProcessActivation` plus a fresh connection challenge".
+- L373: "The Bun socket exposes seven Bun operations, all bounded, versioned, request-ID-bearing, canonical,
+  and path/FD-free." L597: "exactly the seven request/response pairs in the operation table above, plus the
+  separately listed runner-channel frames". L880: "Every recognized Bun request begins, in order, with its
+  exact schemaVersion, `operation` literal, `requestId:PositiveU64`, `authoritySessionId:Hex32`,
+  `receiverEnrollmentDigest:Sha256`, `processActivationDigest:Sha256`, `freshnessHeadDigest:Sha256`,
+  `admissionHeadDigest:Sha256`, `volumeEnrollmentHeadDigest:Sha256`". L327: "After bind, an unrecognized type
+  or a recognized type carrying any other schema is rejected by the same absence before operation-specific
+  parsing or side effects."
+
+None of the seven operations (L460-466, L884-890) is a handshake. Every request already needs an
+`authoritySessionId` and a current `freshnessHeadDigest`, and no response hands them out (`InspectSuccess`,
+L896, carries neither). The activation reaches the sidecar as a runner-channel frame (L383), not from Bun, and
+it binds Bun's own host PID/start (L731), which Bun cannot observe from inside its PID namespace (L119). So
+the handshake L299 requires has no wire, and Bun has no defined source for the bytes it must present.
+Candidates:
+
+- (a) Add an eighth Bun operation, a session-open frame, in which the sidecar sends the challenge and session
+  ID and Bun echoes them. Cost: amends the closed seven-operation wire (L373, L597, L880) and the
+  `SUBCONSCIOUS-aimock-operation-wire` gate (L911). It still leaves open where Bun gets the activation bytes.
+- (b) The sidecar sends the activation bytes it received from the runner (L383) to Bun, and Bun echoes them.
+  Cost: the echo then proves only that Bun can read the socket, not a separate trust root, so L299's
+  "presents" becomes circular. It also needs a session-open frame, as in (a).
+- (c) Drop the Bun-side presentation. The sidecar binds the session to the activation it already verified
+  (L383), using `SO_PEERCRED` UID/GID as the connection-local check (L299), and reports the session ID and
+  digests in a session-open response. Cost: rewrites L299/L119, and still needs an eighth operation or a
+  widened `Inspect` response (L896).
+
+Lean (not a decision): (c). The activation is already verified under the lock before `AuthorityReady` (L383,
+L772), so an echo from an untrusted client (L293) adds no authority. Whatever is ruled, one new frame is
+unavoidable, because nothing in the current seven delivers a session ID.
+
+**O2: 7445 credential source.** Verbatim: L2429 "`chaos-aimock-control` | ClusterIP | exact chaos-aimock Pod |
+`7445/TCP` mTLS"; L2385 "The runner provisions campaign mTLS identities". Against: L303 "Bun receives only
+that directory, never the Store, marker, runner socket, campaign journals, or receiver lock"; chart L166-170
+gives Bun exactly one mount, `authority-run`, `readOnly: true`; chart L48 annotates its contents
+`unix-socket-only`; L299 "Neither handshake carries a path, FD, keyring object, private key, boolean verdict,
+or new root." No admissible channel remains for a TLS private key. Candidates:
+
+- (a) A Secret volume mounted only in Bun. Cost: amends L303 and the chart. It also puts a key on a mount,
+  which the executor design deliberately avoids (L1397).
+- (b) The runner sends the key to the sidecar, which forwards it to Bun over `authority.sock`. Cost:
+  contradicts L299 (no private key in a handshake) and makes the sidecar carry a secret it does not use.
+- (c) A host-witness unseal gate like the executor's (L1397). Cost: a new, heavyweight mechanism for a
+  non-authoritative bridge (L2404).
+- (d) Bun generates its key pair in memory and gets its public key certified through a signed record
+  (runner or host-witness), in the same way activation is signed. Cost: needs a certification channel, which
+  is the same missing channel as O1.
+- (e) Terminate 7445 in the Rust sidecar. Cost: contradicts L293 ("not ... a full Rust HTTP listener") in
+  spirit, moves a network port to a container the chart gives no ports (chart L171-220), and gives the
+  sidecar network syscalls.
+
+Lean (not a decision): (d). The private key never leaves Bun's memory. It should be ruled together with O1,
+because both need the same Bun-to-signer byte path.
+
+**O3: 7445 peer set.** L2451: "| all / all | chaos-aimock | ingress | exact controller Pod | `7445/TCP` mTLS |
+bounded episode-control forwarding; runner authority/freshness uses only the fixed host `SOCK_STREAM` socket
+|". Compiler L155 also admits `runner-aimock-control-7445` ingress from the `external-runner` host prefix,
+and L154 adds the matching runner egress. L2322 ("permits only the enrolled runner cgroup to declared control
+Services") can be read either way. Candidates: (a) controller only, and the compiler rows are removed; (b)
+controller and runner, and L2451 is amended. What it changes: the set of client identities accepted in
+6.0.3.5, and whether the external runner scripts responses over 7445 directly or only through the
+controller.
+No lean: the network graph is admission-bound (L2468), so this is a network-contract ruling.
+
+**O4: observer evidence.** L465: "Listener reports exact response digest/status plus independent
+received-byte evidence digest from the client-side Broca WAL/observer". L476: "The listener must also return
+independent client-side received-byte evidence, such as a Broca WAL/observer digest". L889 makes
+`observerEvidenceBytesBase64` a required `CompleteDelivery` field. Bun runs on the server side of the
+provider connection and no line gives it a path to Broca. Candidates:
+
+- (a) The controller relays the observation to Bun over 7445. Cost: adds a message to the undefined 7445
+  protocol (O5).
+- (b) The party that holds the observation submits it to the sidecar directly, and `CompleteDelivery`
+  carries only Bun's write/flush observation. Cost: amends L889 and adds a sidecar ingress.
+- (c) Bun waits after writing the response, and `CompleteDelivery` is sent when the evidence arrives on
+  7445. This is (a) plus a hold state in the listener.
+
+Lean (not a decision): (a)/(c). 7445 is the only authenticated inbound channel Bun has.
+
+**O5: 7445 wire.** The design gives 7445 a role and nothing else: L2451 "bounded episode-control
+forwarding"; L2528 "the Bun listener forwards bounded raw wire components"; L2385 "mTLS is transport
+authentication, not action authority". Candidates:
+
+- (a) The same 8-byte big-endian length prefix and canonical JSON framing as the Unix sockets (L301). Each
+  frame carries a Bun-operation body without the session header; Bun adds the header (L880) and relays the
+  response unchanged. Caps are inherited from the operation table (L460-462).
+- (b) HTTP/2 with one endpoint per operation. Cost: a second framing with its own caps, and the full
+  canonicalization discipline has to be restated for it.
+- (c) Raw pass-through of complete sidecar frames, with Bun rewriting only `requestId`. Cost: the
+  controller would have to know the session header, which is O1's missing data.
+
+Lean (not a decision): (a). It reuses one framing state machine and one cap registry.
+
+**O6: startup budget.** Chart L158-165 gives the startup probe `periodSeconds: 2` and `failureThreshold: 30`,
+so Bun is restarted after about 60 s without readiness. L731 binds the activation to
+`bunProcess:LifecycleProcessIdentity` (host PID/start, container start, L681). A restart after the
+activation was signed invalidates it. Under L369 and L119, recovering from that needs a new pair after the
+revocation barrier. No line bounds how long replay and recovery may take before `AuthorityReady`. The
+ruling needed is the startup budget and the order of "Bun started" and "activation signed".
+
+##### 6.0.3.1 Role and trust boundary
+
+- **[INHERITED L293]** Bun is "an untrusted bounded protocol client, provider-data listener, and delivery
+  observer". The Rust sidecar owns the receiver key and Store. **[INHERITED L2404]** "Bun mTLS/provider
+  listeners are bounded non-authoritative bridges; no Kubernetes authority". **[INHERITED L2528]** "the Bun
+  listener forwards bounded raw wire components and reports non-authoritative delivery observations".
+- **[INHERITED L111, L216, L2493, L2528]** This component is not the existing `src/aimock-module.ts` or
+  `src/aimock-server.ts` stateless wrappers, which stay for ordinary E2E tests. **[INHERITED L2493, L915-917]**
+  It is not the local C03 prototype `src/chaos/aimock.ts` or the separate `chaos-aimock-c03-local` binary,
+  and it may not link or configure either.
+- **[INHERITED L295, L303, L119]** Bun mounts only `authority-run` at `/run/cortexkit/chaos-aimock`, has no
+  Store, PVC, `receiver.lock`, marker or runner socket, and can connect to `authority.sock` but cannot create,
+  unlink or replace any entry there. **[INHERITED chart L166-170]** That mount is `readOnly: true` (chart
+  L169). **[INHERITED chart L131-142, L295]** It runs as `runAsNonRoot: true`, `runAsUser: 65531`, `runAsGroup:
+  65531`, `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true` (chart L136), `capabilities.drop:
+  [ALL]`, seccomp Localhost `cortexkit-chaos-aimock-bun.json`. **[INHERITED chart L127]** Its image is
+  `images.bun.repository@images.bun.digest`. **[INHERITED chart L130]** Its command is
+  `/usr/local/bin/chaos-aimock-listener`. **[INHERITED chart L143-149]** It declares ports `control` 7445/TCP
+  and `data` 8080/TCP.
+- **[INHERITED L323]** Bun "sends bounded opaque bytes and receives bounded opaque results; it never
+  supplies a parsed authority object, keyring, signer, clock, path, or verdict." **[INHERITED L476]** It
+  cannot ask the sidecar for a cryptographic primitive or an arbitrary journal mutation.
+- **[INHERITED L289]** It writes no delivery byte before the sidecar has appended and fsynced
+  `DeliveryStarted`. **[INHERITED L472, L476]** The response script comes only from `BeginDeliverySuccess`;
+  Bun supplies no script, digest, length, status or content type.
+- **[INHERITED L476]** A compromised Bun can still write arbitrary network bytes. Those bytes fail evidence
+  and campaign admission because they lack the sidecar receipt and joins. `CompleteDelivery` is
+  non-authoritative.
+- Bun may **not**, on its own authority: decide or report an episode terminal state; attest client death
+  (**[INHERITED L385]** that is a host-witness-signed runner-channel frame); reconnect a lost authority
+  session in-process (**[INHERITED L369]**); parse or validate a command bundle's authority content
+  (**[INHERITED L323, L813]**); or answer a provider request with bytes the sidecar did not approve (see NEW
+  D12).
+- **[NEW D19] No configuration input.** Ports, the authority socket path, the probe socket name and all limits
+  are compiled constants. The binary reads no flags beyond NEW D4 and no configuration environment variables.
+  Alternative: env or flag configuration, rejected because it recreates the "caller-selected configuration
+  inputs" L319 forbids for the sidecar, on the untrusted side. Note: the sidecar's inherited-FD gate (L297)
+  is **not** carried over. A Bun runtime opens its own descriptors before user code runs, so an exact
+  `0,1,2` allowlist cannot hold at JS entry. Whether Bun needs an equivalent gate is left unruled.
+
+##### 6.0.3.2 Lifecycle phases
+
+The phase names below are **[NEW D2]**. The in-memory phase is the single source of the readiness verdict
+(6.0.3.3).
+
+1. `Starting`. Argv is checked (NEW D4). Then the probe socket is bound **first**, before any other socket
+   (**[NEW D7]**), so that readiness answers `not-ready Starting` rather than connection-refused throughout
+   startup. Connection-refused would read as a dead process.
+2. `AwaitingAuthority`. Bun connects to `/run/cortexkit/chaos-aimock/authority.sock` (**[INHERITED L316]**).
+   **[INHERITED L772]** The sidecar binds that socket only after its readiness receipt permits
+   `AuthorityReady`, so `ENOENT` or `ECONNREFUSED` means "sidecar not ready", not an error. **[NEW D8]** Bun
+   retries on a fixed 250 ms interval with no attempt cap. The startup probe budget (chart L158-165) is the
+   only bound, and what happens at that bound is O6. Alternative: exponential backoff with a cap, rejected
+   because a cap would make Bun exit on its own clock, which is a second, uncoordinated deadline next to the
+   chart's.
+3. `Authenticating`. **Blocked on O1.** Inherited constraints any ruling must keep: **[INHERITED L299]**
+   `SO_PEERCRED` is only a UID/GID check and never identity. **[INHERITED L880]** Request IDs start at 1 and
+   increase by exactly one per connection. **[INHERITED L301]** Every frame has an 8-byte big-endian length
+   prefix, canonical JSON, the per-class caps, a 16 MiB aggregate per connection and a 5 s progress deadline.
+4. `Binding`. After an authenticated session exists, Bun binds 8080, then 7445 (7445 is blocked on O2).
+   **[NEW D7]** No provider or control socket is bound before the session exists. Alternative: bind at
+   start and refuse or hold requests, rejected because **[INHERITED L772]** only the readiness receipt
+   permits "listener admission", and a bound port accepts TCP connections before any authority exists.
+5. `Serving`. The only ready phase (6.0.3.3).
+6. `Draining` (SIGTERM). **[NEW D18]** Bun stops accepting, lets in-flight response writes finish within
+   `terminationGracePeriodSeconds: 30` (**[INHERITED chart L99]**), sends `CloseClient{ProtocolShutdown}`
+   (**[INHERITED L466, L890]**: closes the connection only and is never an abort), and exits 0. Held requests
+   with no delivery are closed with zero bytes. Their terminal is the sidecar's (for example
+   `Abandoned{ServiceShutdownBeforeDelivery}`, L869), never Bun's. Alternative: exit immediately, rejected
+   because it turns every orderly rollout into client-lost ambiguity for writes already under way.
+7. `Failed`. Entered on authority-session loss: EOF, socket error, the sidecar closing it, or a malformed
+   sidecar response. **[INHERITED L369]** "Bun or sidecar session loss does not reconnect in-process".
+   **[INHERITED L371, L771]** The sidecar itself closes the Bun socket on runner loss or revocation.
+   **[INHERITED L369]** A sidecar restart rotates the receiver incarnation, which the activation binds
+   (**[INHERITED L299]**), so an old session can never be resumed. **[NEW D6]** Bun marks itself not-ready,
+   closes every 8080 and 7445 connection without writing further bytes, and exits (code in NEW D5). The
+   restarted container returns to `AwaitingAuthority`, and **[INHERITED L119]** "Replacement follows the
+   persisted revocation/quiescence barrier before a new pair is admitted". Alternative: stay alive and wait
+   for a new sidecar, rejected because the new pair needs a new Bun activation bound to a Bun process
+   (L731), and a long-lived process whose session died cannot be told apart from one that never had one.
+
+##### 6.0.3.3 Readiness
+
+**Predicate. [NEW D2]** Ready if and only if the in-memory phase is `Serving`. That requires, transitively, a
+sidecar at `AuthorityReady` (L772), an authenticated session (O1) and both ports bound (7445 is O2). This
+is consistent with the Pod annotation `readiness-contract: authority-response-authorityready-exact-recovery-receipt`
+(**[INHERITED chart L56]**). **[NEW D2, by analogy to INHERITED L1318-1321]** The verdict is served from
+the live in-memory phase and never re-derived on the reply path: no sidecar round trip, no `Inspect`. The
+phase leaves `Serving` synchronously when the authority connection fails, before Bun exits.
+
+**Probes. [INHERITED chart L150-165]** A readiness probe (`periodSeconds: 2`, `timeoutSeconds: 2`,
+`failureThreshold: 3`) and a startup probe (`failureThreshold: 30`), both exec
+`/usr/local/bin/chaos-aimock-listener readiness`. There is **no liveness probe** (the container spec, chart
+L126-170, has none). **[INHERITED L2433]** All harness probes are `exec`, so kubelet probe traffic creates
+no network lane.
+
+**Endpoint. [NEW D1]** The endpoint is an abstract-namespace Unix `SOCK_STREAM` socket named
+`\0cortexkit-chaos-aimock-listener-probe`. The 6.0.2 mechanism, a filesystem socket on `authority-run`, is
+unavailable: the mount is `readOnly: true` (chart L169), Bun may not create entries there (L303), and the
+root filesystem is read-only (chart L136). Candidates considered:
+
+- (a) **Abstract Unix socket. Chosen.** It needs no writable path, no mount and no chart change. It vanishes
+  when the process dies, so a stale node cannot answer as alive: the stale-sweep hazard 6.0.2 had to
+  handle (L1345-1347) does not exist. It is not a TCP/UDP port, so it adds no row to the port-listener graph.
+  Its weakness: abstract names are scoped to the network namespace, which the whole Pod shares, so the
+  sidecar (UID 65532) could connect to it or squat on it. Mitigation: a two-way `SO_PEERCRED` check. The
+  listener serves only a peer with UID 65531, and the probe client accepts only a server with UID 65531, so
+  a squatter's answer is rejected rather than trusted. This uses `SO_PEERCRED` only as the connection-local
+  UID check it is allowed to be (L299). If the host/Pod listener inventory (L2468) also enumerates Unix
+  sockets, this name must be declared there.
+- (b) Loopback TCP. Rejected. It is equally Pod-wide but has no filesystem or credential gate unless one is
+  added. It is a new port listener that preflight blocks as "unexpected" (L2468) unless the listener set
+  (compiler L10) and the forbidden-complement file grow. Port numbers can also collide.
+- (c) A filesystem socket on `authority-run`. Impossible: `readOnly: true` (chart L169), and L303.
+- (d) A new Bun-only writable `emptyDir`. Rejected. It needs a chart change and a second writable mount, and
+  it brings back the stale-node sweep.
+- (e) Probe 7445 or 8080. Rejected; see the next paragraph.
+- (f) Probe the sidecar (`authority-probe.sock` or `Inspect`). Rejected. It measures the sidecar, not the
+  listener, and `Inspect` needs a session the probe process does not have (O1).
+- (g) Inspect the process via `/proc` from the probe. Rejected. It can prove the process exists, not its
+  phase.
+
+**Does 6.0.2's rejection of overloading existing endpoints apply here?** Yes, more strongly. 6.0.2 gave two
+reasons (L1329-1335). The first was that the probe's traffic would erode a peer-credential check. On 7445 the
+probe would need an mTLS client certificate, and no credential source exists even for the listener (O2). The
+alternative, a loopback exemption, is exactly the "weakened for the probe" widening 6.0.2 warns about. The
+second was that a gated wire would grow a verb. On 8080 every accepted request becomes `ProviderIngress`,
+which durably spools a body and appends an audit fact (L285, L874). A probe there would write Store bytes
+every 2 s, breaking the zero-Store-effect discipline 6.0.2 sets for probes (L1343-1344). Carving out a
+health path instead adds a verb to the provider data plane that C15N measures (L1883).
+
+**Protocol. [NEW D3, adopting INHERITED L1337-1341]** The probe is request-less. It connects, and the
+listener writes one line (`ready Serving` or `not-ready <Phase>`, at most 64 bytes) and closes. The probe
+subcommand connects with a 1 s timeout (below `timeoutSeconds: 2`) and exits 0 only on `ready`. It exits 1
+on `not-ready`, connection refused, timeout, a peer-UID mismatch or a malformed line.
+
+##### 6.0.3.4 Entrypoint argv
+
+**[NEW D4]** The vocabulary is closed. `argc == 1` (the chart's command, chart L130) serves.
+`argv[1] == "readiness"` with `argc == 2` runs the probe client of NEW D3 (chart L153-154, L161-162).
+Anything else, including `liveness`, prints one fixed line to stderr and exits 64. `liveness` is excluded
+because the chart defines no Bun liveness probe; a verb nothing calls is untested surface, and adding one is
+a chart and design change. Alternative: accept `liveness` to mirror the sidecar (L1349). Rejected for that
+reason.
+
+**Why an argv-ignoring entrypoint is dangerous. [INHERITED L1349-1352, applied to Bun]** Every probe
+execution would start a second full listener in the same container: every 2 s for readiness and for
+startup. That second process would race the first for the 7445 and 8080 binds before the first reaches
+`Binding`. It would connect to `authority.sock` as a second client. And a probe typo would "succeed" as a
+running process instead of failing as a probe. The probe path must therefore bind nothing but its client
+socket and connect to nothing but the abstract probe name.
+
+##### 6.0.3.5 mTLS on 7445
+
+- **[INHERITED L2429, L2451]** 7445 is mTLS. **[INHERITED L2385]** "mTLS is transport authentication, not action
+  authority". The sidecar verifies every signed control artifact regardless of which transport peer
+  delivered it (**[INHERITED L321, L886]**). **[INHERITED L1393]** The runner creates the campaign CA.
+- **Certificate source: OPEN O2.** Which client identities are accepted: **OPEN O3.**
+- **[NEW D17] Verification policy** (applies whatever O2 and O3 rule). TLS 1.3 only. Both sides present
+  certificates. The server requires a client certificate chaining to the campaign CA with the role or roles O3
+  admits. A missing, expired, wrong-CA or wrong-role certificate fails the TLS handshake with an alert and the
+  connection is closed. Zero bytes are forwarded to the sidecar and no sidecar frame is sent. A failed
+  handshake is not reported to the sidecar, because it is not an authority event. Alternative: accept any
+  campaign-CA certificate and rely on the sidecar's signature checks. Rejected: L2451 names an exact peer,
+  and letting other campaign identities hold a forwarding lane widens the admitted graph (L2468).
+
+##### 6.0.3.6 8080 provider request handling
+
+- **[INHERITED L2430]** 8080 is plain HTTP. **[INHERITED L2452]** Ingress comes only from admitted
+  cortexkit-stack Pods, in the aimock-eligible network classes.
+- **[NEW D10]** HTTP/1.1, one request per connection: the response carries `Connection: close`. Alternative:
+  keep-alive, rejected because client-connection death is what separates `ClientLostAfterDeliveryStarted`
+  from other causes (L287, L876), and a shared connection makes one request's loss look like another's.
+- **Limits. [INHERITED L872, L887]** Method from `GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS`; `rawTarget` 1-8192
+  bytes, origin-form, no control/NUL; header name at most 128 bytes (lower-case token), value at most 8 KiB,
+  sorted header vector at most 64 KiB; body at most 4 MiB decoded; `ProviderIngress` frame at most 6 MiB.
+  **[INHERITED L874]** "Over-4-MiB input is rejected/connection-closed by transport before file creation or
+  Store bytes and cannot produce an ingress identity/outcome."
+- **[NEW D11] Local rejection.** Bun rejects locally only what the `ProviderIngress` schema cannot represent,
+  and never forwards it: body over 4 MiB, target outside 1-8192 bytes, header outside its caps, a method
+  outside the enum, or malformed HTTP/1.1. The body cap is enforced **before the body is read**: a declared
+  `Content-Length` above 4 MiB is refused immediately, and a chunked body is counted as it streams and cut
+  at 4 MiB + 1. Everything the schema can represent is forwarded, and the sidecar decides whether it is
+  `Rejected` (`InvalidMethod`, `InvalidTarget`, `HeaderPolicyRejected`, ...; L874). Alternative: pre-filter in
+  Bun, rejected because a request judged invalid in Bun would leave no audit fact, which L285 requires for
+  every ingress.
+- **Flow.**
+  1. Read the head and the bounded body, and compute `bodySha256` and `bodyByteLength`.
+  2. Send `ProviderIngress` (**[INHERITED L887]**) and wait for `ProviderIngressResult` (**[INHERITED
+     L900]**).
+  3. `Unmatched` or `Rejected`: go to NEW D12.
+  4. `Matched`: the episode is now `Held` (**[INHERITED L269]**). Bun keeps the client connection open.
+     **[NEW D20]** There is no listener-side hold timeout. The hold ends when the sidecar's state changes or
+     the client disconnects. On client disconnect Bun sends nothing to the sidecar, because
+     client-death authority is the host-witness-signed `ClientDeathAttested` (**[INHERITED L385]**).
+     Alternative: a Bun timeout, rejected because it would be a Bun-owned terminal decision.
+  5. Learning of release or abort: **[NEW D14]** After relaying each `AcceptControlCommand` response from 7445,
+     Bun issues `Inspect` (**[INHERITED L884, L896]**; read-only) and, for each held request, compares
+     `state`/`latestEpisodeReceipt`. `ReleaseAuthorized` leads to step 6. `Aborted` or any other terminal
+     leads to NEW D12. No polling: every control command reaches the sidecar through Bun (the Unix socket is
+     the sole Bun/sidecar data channel, **[INHERITED L295]**), so each state change that can release a hold
+     follows a response Bun has just relayed. Alternative: periodic `Inspect` polling, rejected as redundant
+     load with a detection delay equal to the polling interval.
+  6. `BeginDelivery` (**[INHERITED L464, L888]**) with `authorizedPriorReceipt` equal to the
+     `ReleaseAuthorized` receipt (**[INHERITED L865]**). `BeginDeliverySuccess` (**[INHERITED L901]**)
+     returns the script bytes, status and content type. **[INHERITED L464]** The sidecar has already fsynced
+     `DeliveryStarted`. **[NEW D13]** Bun writes the status line, then exactly `Content-Type`,
+     `Content-Length` and `Connection: close`, then the script bytes. Alternative: pass extra headers,
+     rejected because the script identity carries only status and content type (L468), so any other header
+     would be unapproved bytes.
+  7. Bun builds `DeliveryWriteResult` (**[INHERITED L876]**: `bytesWritten` over the script bytes,
+     `flushOutcome`, `actualResponseSha256`, `nativeEvidenceProducer:"BunDeliveryObserver"`, evidence at
+     most 64 KiB) and sends `CompleteDelivery` (**[INHERITED L889]**). **Blocked on O4**: the required
+     Broca observer evidence has no source. Until O4 is ruled, the listener can build
+     `DeliveryWriteResult` but cannot complete the operation.
+  8. Reply to the caller: the approved script bytes (step 6), or nothing (NEW D12).
+- **[NEW D12] Non-delivery outcomes close the client connection with zero response bytes.** This covers
+  every outcome after a sidecar frame has been sent that is not step 6: `Unmatched`, `Rejected`,
+  `OperationError`, `Aborted`, `Abandoned` and session loss. **[INHERITED L289]** No delivery byte may
+  precede `DeliveryStarted`, and **[INHERITED L476]** bytes the sidecar did not approve carry no receipt and
+  fail evidence admission. So after the sidecar is involved, the only bytes Bun ever writes are an approved
+  script. Alternative: a fixed bodiless `503` for unmatched requests, rejected because it would be an
+  unaudited response that the byte-honesty checker (`BYT`, 12.9) would have to special-case. Cost: provider
+  clients see a connection-level failure, not an HTTP status.
+- **[NEW D9] One outstanding request on the authority connection.** Requests are serialized. Alternative:
+  pipelining, rejected because the design does not say responses may arrive out of order (L892 requires
+  only `requestId` equality), and pipelined 6 MiB and 16 MiB frames can overflow the 16 MiB per-connection
+  aggregate (**[INHERITED L341]**), which closes the connection. Cost: a 16 MiB `AcceptControlCommand`
+  delays provider ingress while it runs.
+
+##### 6.0.3.7 7445 control
+
+- **[INHERITED L468, L813]** "The accepted Arm T0 command bundle is the sole source of response-script
+  bytes". `responseScriptBytesBase64` is opaque `ControllerSignedArm/HttpResponseBodyBytes`. **[INHERITED
+  L793, L795-803]** The action identity is controller-signed, and `ArmControlRequest` carries the matcher bytes.
+  So a test scripts a response by having a signed `ArmLatch` command bundle, which carries both the matcher
+  and the response script, submitted through 7445. `ReleaseLatch` and `AbortLatch` go the same way. Whether
+  the submitter is the controller only or also the runner is O3.
+- **[NEW D15] 7445 may trigger exactly `Inspect`, `LookupDuplicate` and `AcceptControlCommand`.** The
+  command bundle bytes are forwarded unparsed (**[INHERITED L323]**), and the sidecar's response is
+  relayed byte-for-byte, including `OperationError` (**[INHERITED L905]**). `ProviderIngress`,
+  `BeginDelivery` and `CompleteDelivery` are never triggered from 7445: their inputs must come from Bun's
+  own 8080 observation. `CloseClient` is Bun-internal. Alternative: forward any of the seven, rejected
+  because a 7445 peer could then fabricate provider ingress or delivery.
+- **Framing: OPEN O5.** Caps any ruling must keep: **[INHERITED L462, L886]** `AcceptControlCommand` request
+  at most 16 MiB; **[INHERITED L335]** command bundle at most 10 MiB; **[INHERITED L334]** control request
+  at most 1 MiB; **[INHERITED L460-461]** `Inspect` 64 KiB and `LookupDuplicate` 128 KiB requests.
+  **[NEW D16]** Bun enforces the per-operation request cap on 7445 input **before allocating the payload**,
+  as the sidecar does on its own sockets (L301). An oversize declared length closes the 7445 connection
+  without forwarding. Alternative: rely on the sidecar's cap, rejected because Bun would have to buffer up
+  to 16 MiB of unauthenticated-content bytes before learning they are refused.
+
+##### 6.0.3.8 Failure modes
+
+Observable behaviour and code for each case. Codes are **[NEW D5]** and follow sysexits: 0 clean drain, 64
+usage, 69 authority unavailable or lost, 76 protocol violation from the sidecar, 70 internal error.
+Alternative: a single nonzero code, rejected because a restart loop caused by sidecar loss must be
+distinguishable in the logs from a Bun bug.
+
+| Condition | Observable behaviour | Exit / response |
+| --- | --- | --- |
+| Unknown argv | fixed stderr line, nothing bound | exit 64 (NEW D4) |
+| 8080 declared body over 4 MiB | refused before the body is read; no sidecar frame, no Store bytes (L874) | `413`, bodiless, then close (NEW D11) |
+| 8080 streamed body passes 4 MiB | cut at 4 MiB + 1; no sidecar frame | connection closed, no response bytes (NEW D11) |
+| 8080 target or header over cap, method outside enum, malformed HTTP | no sidecar frame | `414` / `431` / `501` / `400`, bodiless, then close (NEW D11) |
+| 8080 request that is representable but rejected or unmatched by the sidecar | audit fact appended by the sidecar (L874) | connection closed, zero response bytes (NEW D12) |
+| Sidecar not ready (`authority.sock` absent or refusing) | phase `AwaitingAuthority`; 8080 and 7445 not bound, so clients get TCP connection-refused; Service has no ready endpoint | probe exit 1; startup budget then applies (O6) |
+| Sidecar gone mid-run (EOF or error on `authority.sock`, sidecar closes per L371 or L771) | not-ready immediately; all 8080 and 7445 connections closed with no further bytes; probe socket vanishes | process exit 69 (NEW D5, D6); kubelet restarts the container |
+| Sidecar sends a malformed, oversize or out-of-order response | treated as session loss | process exit 76 (NEW D5) |
+| Sidecar returns `OperationError` (L905) | 7445: relayed unchanged (NEW D15). 8080: client closed with zero bytes (NEW D12) | none |
+| Malformed 7445 frame (zero or oversize length, non-canonical, unknown operation, operation outside NEW D15) | 7445 connection closed, nothing forwarded, as the sidecar does for the same faults (L905) | connection close; framing details wait on O5 |
+| 7445 bad TLS peer | TLS handshake alert, close, nothing forwarded | connection close (NEW D17) |
+| SIGTERM | drain (NEW D18) | exit 0 |
+
+##### 6.0.3.9 Out of scope
+
+- Everything the sidecar decides: authority, Store, replay, recovery, terminal states, client death,
+  supersession (5.5.3, 5.5.5).
+- Choosing a side on O1-O6.
+- Bun's seccomp profile contents. The profile must allow at least `socket`, `bind`, `listen`, `accept4` and
+  `connect` for `AF_UNIX` and `AF_INET`. Seccomp cannot filter on the `sockaddr` contents, so NEW D1 adds no
+  syscall beyond those the TCP ports already need.
+- The image, Dockerfile and build recipe (section 6); implementation code and tests.
+- NetworkPolicy and the network compiler (section 17), except where O3 must be ruled there.
+- A Bun liveness probe (NEW D4 excludes the verb).
+- The existing stateless wrappers and the local C03 service (L111, L216, L915-917, L2493).
+
 ### 6.1 Acyclic artifact chain
 
 Below the authenticated GitHub run/artifact root, the baked/release/runtime chain has seven typed artifacts with distinct producers and authority:
