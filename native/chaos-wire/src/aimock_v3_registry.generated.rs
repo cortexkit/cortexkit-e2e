@@ -12,6 +12,7 @@ pub const CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS: &[(&str, &str, &str)] = &[
     ("historicalIntendedDisposition", "cortexkit-chaos-historical-intended-disposition/v1", "U64BE"),
     ("preRecoveryInventoryVector", "cortexkit-chaos-aimock-pre-recovery-inventory-vector/v1", "U64BE"),
     ("preRecoveryInventoryRoot", "cortexkit-chaos-aimock-pre-recovery-inventory-root/v1", "U64BE"),
+    ("serviceShutdown", "cortexkit-chaos-aimock-service-shutdown/v1", "U32BE"),
 ];
 pub const RECOVERY_PLAN_IDENTITY_FIELDS: &[&str] = &[
     "campaignId",

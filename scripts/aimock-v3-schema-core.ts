@@ -66,6 +66,11 @@ export const AIMOCK_V3_DOMAIN_SEPARATIONS = [
     value: "cortexkit-chaos-aimock-pre-recovery-inventory-root/v1",
     lengthEncoding: "U64BE",
   },
+  {
+    id: "serviceShutdown",
+    value: "cortexkit-chaos-aimock-service-shutdown/v1",
+    lengthEncoding: "U32BE",
+  },
 ] as const;
 export const RECOVERY_KINDS = [
   "ReconcileOrphanTemporary",

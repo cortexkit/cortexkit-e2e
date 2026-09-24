@@ -202,6 +202,11 @@ export const CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS = [
     "id": "preRecoveryInventoryRoot",
     "value": "cortexkit-chaos-aimock-pre-recovery-inventory-root/v1",
     "lengthEncoding": "U64BE"
+  },
+  {
+    "id": "serviceShutdown",
+    "value": "cortexkit-chaos-aimock-service-shutdown/v1",
+    "lengthEncoding": "U32BE"
   }
 ] as const;
 export type ChaosAimockV3DomainSeparationId = typeof CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS[number]["id"];
