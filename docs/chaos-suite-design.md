@@ -116,7 +116,7 @@ The campaign topology contains:
 9. A pinned optional Chaos Mesh chart dependency for dedicated clusters. An existing cluster-wide installation can be selected instead.
 10. Digest-named immutable campaign-provenance, executor-key-binding, executor-epoch, calibration, scenario-enablement, and container-epoch admission ConfigMaps created only by the external runner. Every in-cluster service account is denied create, update, patch, and delete for those objects.
 
-The chaos-aimock Pod's host and container bindings are independently admitted. In the host namespace, the runner socket peer and host-witness enrollment bind runner PID and start/executable, machine/boot/Node identity, host cgroup, campaign, and admission head. In the Bun and sidecar namespaces, the sidecar accepts only a host-witness-signed `ProcessActivation` plus a fresh connection challenge; that activation binds campaign, boot ID, Pod UID, container start, host PID and start, executable digest, receiver incarnation, and current freshness/head. `SO_PEERCRED` contributes only connection-local UID/GID, and its PID may be unmapped or zero; it is never identity or authority. No hostPath, state PVC, receiver lock, or runner socket is visible to Bun. Replacement follows the persisted revocation/quiescence barrier before a new pair is admitted.
+The chaos-aimock Pod's host and container bindings are independently admitted. In the host namespace, the runner socket peer and host-witness enrollment bind runner PID and start/executable, machine/boot/Node identity, host cgroup, campaign, and admission head. In the Bun and sidecar namespaces, the sidecar accepts a Bun session only through the Bun session-setup exchange defined in section 5.5.3. By then it has verified the host-witness-signed `ProcessActivation` received on the runner channel, which records campaign, boot ID, Pod UID, container start, host PID and start, executable digest, receiver incarnation, and current freshness/head for the Bun process; the connecting peer echoes a fresh per-connection challenge and names that activation by its digest. The session therefore proves liveness (the fresh echo), binding to that specific verified activation, and connection-local identity through the socket's fixed ownership and mode. It does not prove that the connecting process is the process the activation records, and no exact-process binding is claimed. `SO_PEERCRED` contributes only connection-local UID/GID, and its PID may be unmapped or zero; it is never identity or authority. No hostPath, state PVC, receiver lock, or runner socket is visible to Bun. Replacement follows the persisted revocation/quiescence barrier before a new pair is admitted.
 `host-witness` is deliberately not a DaemonSet or Kubernetes service account. On SSH-controlled nodes the runner matches the presented host key to runner-owned inventory; local host control matches its inventory-bound machine identity directly. In both cases it reads root-owned machine ID/boot ID and matches them plus containerd's Kubernetes Node UID to the selected Node before enrollment. It then takes the exact binary from the authenticated release bundle, verifies the policy-declared hash, installs it at root-owned `/usr/local/libexec/cortexkit-chaos/host-witness`, and launches it through authenticated SSH or local root host control. That verified host identity, host-control channel, and root access to the local containerd socket are trust anchors. The runner provisions a fresh per-campaign signing key and mTLS certificate and records a runner-authenticated enrollment binding campaign and release raw-byte digests, SSH inventory identity, machine ID, Node UID, boot ID, binary hash, process PID and start time, key fingerprint, and monotonically increasing validity epoch. `host-witness` directly queries containerd, opens container rootfs files and host `/proc`/cgroups itself, hashes bytes, observes CRI identities and death, owns process/cgroup freeze cuts, and signs the raw observations. In-cluster agents may supply target hints or activation evidence but cannot sign provenance, CRI identity, death, or admission facts.
 
 A host-witness key expires at campaign end and cannot cross a boot ID. The runner owns an append-only, runner-signed monotonic `admission-head` ledger. Each scope records the highest `(campaign, witnessValidityEpoch, rootGeneration, revocationSequence)` plus exact witness, container, and admission identities. Direct long-lived mTLS freshness streams run from the external runner to host-witness and to control-plane receivers outside the target universe pod: controller and effect-executor over their fixed mTLS lanes; chaos-aimock receives its runner freshness bytes through the fixed host `SOCK_STREAM` socket into the authority sidecar. Each durably stores its highest head and accepts work only when the request and capability equal that head and an unexpired short lease received directly on its stream. The authenticated capability manifest fixes the freshness TTL, renewal cadence, maximum stream gap, and spawn-lease TTL; there are no runtime tuning overrides. Lease liveness uses only receiver-local monotonic elapsed time.
@@ -282,7 +282,7 @@ The single `Aborted` terminal payload has `additionalProperties:false` and requi
 
 `Matched` and `HandlerEntered` are immutable attempt facts, not episode states. The first exact match performs one atomic `Armed -> Held` transition with request identity and attempt ordinal. C03, C06, and C10 use one 1-based episode per PID generation. Enrolled host-witness death proof for the bound PID and start time before `DeliveryStarted` closes the handler and terminalizes that episode as `Abandoned{ClientLostBeforeDelivery}` before the next episode can arm. C03, C06, and C10 require this enrolled proof; C12 uses it only to close the old attempt. A TCP reset, HTTP close, socket EOF, controller claim, or timeout alone authorizes no transition.
 
-Every provider ingress first durably spools its raw body and appends its audit fact, then performs matching or rejection. The ingress record contains monotonic ingress ordinal and episode-stream position, method, raw target, policy-selected normalized headers, path-free preopened-directory entry identity, size, digest, provider-request-identity digest, and matcher outcome. An unmatched ordinary request is rejected without creating an episode; any protocol error bytes are fixed receiver error output, not a response script and never enter delivery evidence. An action-like request with no matching armed episode is rejected without creating a synthetic episode. Once `Held` locks an identity, drift in body, target, headers, or identity digest is rejected without an episode transition.
+Every provider ingress first durably spools its raw body and appends its audit fact, then performs matching or rejection. The ingress record contains monotonic ingress ordinal and episode-stream position, method, raw target, policy-selected normalized headers, path-free preopened-directory entry identity, size, digest, provider-request-identity digest, and matcher outcome. An unmatched ordinary request is rejected without creating an episode; any protocol error bytes are fixed receiver error output, not a response script and never enter delivery evidence. An action-like request with no matching armed episode is rejected without creating a synthetic episode. Once `Held` locks an identity, drift in body, target, headers, or identity digest is rejected without an episode transition. The fixed receiver error output is exact: `Unmatched` gets `HTTP/1.1 404 Not Found` and ingress `Rejected` gets `HTTP/1.1 400 Bad Request`, each with exactly the headers `Content-Type: text/plain`, `Content-Length`, and `Connection: close`, and the body `chaos-aimock: Unmatched` or `chaos-aimock: Rejected` followed by one LF. Once an episode exists, no byte is written before the `DeliveryStarted` watermark, so an episode that ends without delivery closes its client connection with zero bytes.
 
 C12 preserves the locked request identity and unconsumed script across old-attempt death. Only after a fresh signed `ReleaseLatch` compare-and-sets the exact `Held` receipt to `ReleaseAuthorized` and the sidecar verifies the signed `chaos.aimock-client-replacement-eligibility/v1` chain may one exact-digest replacement establish handler attempt 2 and append its dedicated `DeliveryStarted` fact before any response byte. Conformance observes the intermediate `Held` episode and rejects stale-prior-receipt, stale-freshness, duplicate-different-bytes, and pre-release replacement attempts. Every other replacement or digest is rejected without transition. Death after `DeliveryStarted` is `DeliveryAmbiguous{ClientLostAfterDeliveryStarted}` and never permits replacement delivery. A chaos-aimock crash while this episode is `Held`, or after `ReleaseAuthorized` but before `DeliveryStarted`, follows recovery to `Abandoned{CrashRecoveredBeforeDelivery}` with no replacement delivery.
 
@@ -296,11 +296,11 @@ The production `chaos-aimock` Pod has exactly two application containers: the pr
 
 At process entry, before key generation, marker access, authority reads, or Store replay, the sidecar enumerates `/proc/self/fd` and allows only reviewed diagnostics `0`, `1`, and `2`, each verified against the fixed logging policy. Any other inherited regular file, memfd, socket, pipe, directory, or unknown descriptor is a hard activation failure: the sidecar closes it, emits no authority decision, and does not bind either socket. The sidecar opens the runner socket, marker, Store, lock, authority journal, and every later file itself with `CLOEXEC` (and `O_NOFOLLOW` where a path is used). The conformance launcher injects a secret memfd and a socketpair before exec; the proof requires rejection before key generation, enrollment, Store/marker read, `AuthorityReady`, or Bun-socket bind, with no secret bytes or inherited descriptor retained.
 
-The host-side and container-side handshakes are separate but join the same existing trust roots. Before any key generation or authority-journal read, the sidecar performs the inherited-FD gate defined below and then the host runner presents a versioned pre-lock session hello over `/run/cortexkit-chaos/runner-authority.sock`. The host runner observes its own host PID and start/executable; the hello binds that observation together with host machine ID, boot ID, Node UID, host-witness enrollment, campaign, admission head, and a fresh connection challenge. The host-witness-signed binding proves the runner's host cgroup and selected host; no socket peer PID claim replaces it. Bun connects only after `AuthorityReady`, echoes the fresh challenge, and presents the exact host-witness-signed `ProcessActivation` bytes plus its digest. The host runner/host-witness observes Bun's host PID and start rather than relying on its namespace PID, and that activation binds campaign, boot ID, Pod UID, container start, receiver incarnation, host PID and start, executable digest, and current freshness/head. The sidecar verifies the full signed chain, challenge, campaign, boot ID, Pod UID, container start, host PID and start, executable digest, and freshness before accepting the Bun session. `SO_PEERCRED` is checked only for connection-local UID/GID; its PID can be unmapped or zero and is never authority. Neither handshake carries a path, FD, keyring object, private key, boolean verdict, or new root.
+The host-side and container-side handshakes are separate but join the same existing trust roots. Before any key generation or authority-journal read, the sidecar performs the inherited-FD gate defined below and then the host runner presents a versioned pre-lock session hello over `/run/cortexkit-chaos/runner-authority.sock`. The host runner observes its own host PID and start/executable; the hello binds that observation together with host machine ID, boot ID, Node UID, host-witness enrollment, campaign, admission head, and a fresh connection challenge. The host-witness-signed binding proves the runner's host cgroup and selected host; no socket peer PID claim replaces it. Bun connects only after `AuthorityReady` and runs the Bun session-setup exchange: the sidecar issues a fresh per-connection challenge, and Bun echoes it and presents the `processActivationDigest` of its activation, not the activation bytes. The exact host-witness-signed `ProcessActivation` bytes reach the sidecar only over the runner channel, admissible at `VolumeAcknowledged`. The host runner/host-witness observes Bun's host PID and start rather than relying on its namespace PID, and that activation records campaign, boot ID, Pod UID, container start, receiver incarnation, host PID and start, executable digest, and current freshness/head. The sidecar verifies the activation's full signed chain, campaign, boot ID, Pod UID, container start, host PID and start, executable digest, and freshness before `AuthorityReady`. At session setup it accepts the session only if the echoed challenge is the one it issued on this connection, the presented digest equals the live verified activation's digest, and the peer's connection-local UID/GID is Bun's fixed `65531:65531`, the only non-owner identity the socket's `65532:65531` mode-`0660` ownership admits. The session proves exactly liveness, binding to that verified activation, and connection-local identity; it does not prove that the connecting process is the activated Bun process, and no exact-process binding is claimed. `SO_PEERCRED` is checked only for connection-local UID/GID; its PID can be unmapped or zero and is never authority. Neither handshake carries a path, FD, keyring object, private key, boolean verdict, or new root.
 
 Every read on both Unix `SOCK_STREAM` sockets goes through one `recvmsg` state machine; there is no `recv`/`read` bypass. It rejects ancillary data: `msg_controllen != 0`, `MSG_CTRUNC`, `SCM_RIGHTS`, and `SCM_CREDENTIALS` are all fatal protocol errors. Connections use a fixed 64-bit big-endian total-frame-length prefix followed by one canonical versioned UTF-8 JSON frame. The state machine handles transport fragmentation and coalescing, allocates only after the declared length is nonzero and within the applicable bound, and processes no application frame until all declared bytes arrive. It rejects zero or oversize lengths, truncated EOF, trailing bytes after the canonical JSON within the declared frame, duplicate or unknown JSON fields, noncanonical UTF-8 JSON, compression, and duplicate or out-of-order request IDs. Request IDs are strictly increasing per authenticated connection. Frames contain no file descriptors or path fields. Bootstrap/session/control-setup frames are at most 1 MiB; command frames are at most 16 MiB; provider/delivery frames are at or below the inclusive 6 MiB maximum; one bootstrap epoch is at most 16 MiB. Each connection has at most 16 MiB of aggregate payload buffered across both directions plus its 8-byte prefix, and a fixed 5-second deadline starts before reading the prefix or allocating payload and resets only on forward progress; no unbounded allocation occurs before length validation. `SO_PEERCRED` is retained only as a UID/GID connection check and never binds a PID. The runner channel supplies exact public bytes, never a path or authority decision; all such bytes remain untrusted until the sidecar independently verifies them against the fixed active marker, full signatures, transitive release joins, host-witness enrollment, and compiled/reviewed policy.
 
-The chart pins the security context and mount ownership rather than accepting values. Before creating the chaos-aimock Pod, the external runner provisions the sidecar Store PVC with owner `65532:65532`, directory mode `0750`, and journal/file mode `0640`, then records a host-witness-signed ownership/inode/mode attestation. No root Store init or `fsGroup` mechanism is used. The sidecar opens the PVC only after independently checking that attestation and refuses activation on any ownership, mode, inode, or mount mismatch. The dedicated `authority-run-init` is pinned to the reviewed static binary `cortexkit-authority-run-init@sha256:<release-artifact-digest>`; the release manifest records that immutable digest and its review. The reviewed OCI image configuration has an empty `Env` list, and the admitted Pod manifest forbids both `env` and `envFrom` on this init container. The binary has the fixed authority-run path `/run/cortexkit/chaos-aimock`, UID/GID `65532:65531`, mode `0750`, and operation in compiled constants. Its container securityContext is exact: `runAsUser: 0`, `runAsGroup: 0`, `runAsNonRoot: false`, `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, `capabilities.drop: [ALL]`, then `capabilities.add: [CHOWN]`, and `automountServiceAccountToken: false`. It has no Store, marker, runner-socket, Secret, projected token, service-account-token, or any other mount; only the `authority-run` emptyDir is mounted. The fixed command contains only the binary path: the binary requires `argc == 1` and admits no caller arguments. It treats unavoidable OCI runtime environment bytes as untrusted: it reads none, clears the environment immediately on entry before any filesystem mutation, and derives every security input solely from compiled constants. Conformance varies those runtime-environment bytes and proves identical behavior with no environment read. The init container uses the third reviewed Localhost basename `cortexkit-chaos-aimock-init.json`, with the same architecture-specific staging, admission digest, and runtime-conformance checks. That runtime profile must allow the one initial OCI `execve` used to enter the static init binary. At the first instruction boundary supported by the binary, before any filesystem mutation, it sets `PR_SET_NO_NEW_PRIVS` and installs a second `SECCOMP_FILTER_FLAG_TSYNC` filter across all threads. The second filter denies `socket`, `connect`, `accept`, `accept4`, `send`, `sendto`, `sendmsg`, `recv`, `recvfrom`, `recvmsg`, all `mount`/`umount*`, `ptrace`, `process_vm_*`, `keyctl`/`add_key`/`request_key`, and subsequent `execve`/`execveat`. Its only post-filter allowlist is the exact fixed-directory metadata/file operations (`openat2`/`openat` constrained to the compiled path, `fstat`/`newfstatat`, `fchown`, `fchmod`, `close`), fixed diagnostic `write` on reviewed descriptors, and the loader/runtime, seccomp-install, signal, memory, and `exit`/`exit_group` calls required to perform that one operation. No container-specific NetworkPolicy is part of this guarantee: the seccomp deny list and absence of network syscalls enforce no network. The one-shot binary opens the mounted directory, verifies its mount/path identity, `fchown`s `65532:65531`, `fchmod`s `0750`, emits only fixed diagnostics, and exits. The runner proves the init container terminated successfully before Bun/sidecar start, credentials, listener bind, or admission. The fixed marker is a read-only `type: File` hostPath owned `root:65532`, mode `0640`, and opened with `O_NOFOLLOW`; the runner socket hostPath is read-only to the Pod, owned `root:65532`, mode `0660`, and mounted only in the sidecar. The `authority-run` emptyDir is the only shared writable mount: its directory is `65532:65531` mode `0750`, and only the sidecar may create or unlink entries. Bun receives only that directory, never the Store, marker, runner socket, campaign journals, or receiver lock. Conformance proves Bun's group can connect to the sidecar-created `0660` socket but cannot create, unlink, or replace any directory entry. It also injects attempted init command arguments, manifest `env`/`envFrom`, varied unavoidable OCI runtime-environment bytes, alternate file/path mounts, Secret/SA-token mounts, and network/socket inputs; the admitted manifest rejects the extra environment fields, the binary clears runtime environment bytes without reading them and uses only compiled security inputs, its seccomp filter denies all network and post-start exec paths, and the attempts cannot alter the compiled path or permissions. The harness proves `authority-run-init` exits successfully before either application container starts, before credentials, before listener bind, and before admission. The chart records these numeric IDs, modes, mount flags, init restrictions, seccomp allow/deny set, and ownership checks in topology evidence.
+The chart pins the security context and mount ownership rather than accepting values. Before creating the chaos-aimock Pod, the external runner provisions the sidecar Store PVC with owner `65532:65532`, directory mode `0750`, and journal/file mode `0640`, then records a host-witness-signed ownership/inode/mode attestation. No root Store init or `fsGroup` mechanism is used. The sidecar opens the PVC only after independently checking that attestation and refuses activation on any ownership, mode, inode, or mount mismatch. The dedicated `authority-run-init` is pinned to the reviewed static binary `cortexkit-authority-run-init@sha256:<release-artifact-digest>`; the release manifest records that immutable digest and its review. The reviewed OCI image configuration has an empty `Env` list, and the admitted Pod manifest forbids both `env` and `envFrom` on this init container. The binary has the fixed authority-run path `/run/cortexkit/chaos-aimock`, UID/GID `65532:65531`, mode `0750`, and operation in compiled constants. Its container securityContext is exact: `runAsUser: 0`, `runAsGroup: 0`, `runAsNonRoot: false`, `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, `capabilities.drop: [ALL]`, then `capabilities.add: [CHOWN]`, and `automountServiceAccountToken: false`. It has no Store, marker, runner-socket, Secret, projected token, service-account-token, or any other mount; only the `authority-run` emptyDir is mounted. The fixed command contains only the binary path: the binary requires `argc == 1` and admits no caller arguments. It treats unavoidable OCI runtime environment bytes as untrusted: it reads none, clears the environment immediately on entry before any filesystem mutation, and derives every security input solely from compiled constants. Conformance varies those runtime-environment bytes and proves identical behavior with no environment read. The init container uses the third reviewed Localhost basename `cortexkit-chaos-aimock-init.json`, with the same architecture-specific staging, admission digest, and runtime-conformance checks. That runtime profile must allow the one initial OCI `execve` used to enter the static init binary. At the first instruction boundary supported by the binary, before any filesystem mutation, it sets `PR_SET_NO_NEW_PRIVS` and installs a second `SECCOMP_FILTER_FLAG_TSYNC` filter across all threads. The second filter denies `socket`, `connect`, `accept`, `accept4`, `send`, `sendto`, `sendmsg`, `recv`, `recvfrom`, `recvmsg`, all `mount`/`umount*`, `ptrace`, `process_vm_*`, `keyctl`/`add_key`/`request_key`, and subsequent `execve`/`execveat`. Its only post-filter allowlist is the exact fixed-directory metadata/file operations (`openat2`/`openat` constrained to the compiled path, `fstat`/`newfstatat`, `fchown`, `fchmod`, `close`), fixed diagnostic `write` on reviewed descriptors, and the loader/runtime, seccomp-install, signal, memory, and `exit`/`exit_group` calls required to perform that one operation. No container-specific NetworkPolicy is part of this guarantee: the seccomp deny list and absence of network syscalls enforce no network. The one-shot binary opens the mounted directory, verifies its mount/path identity, `fchown`s `65532:65531`, `fchmod`s `0750`, emits only fixed diagnostics, and exits. The runner proves the init container terminated successfully before Bun/sidecar start, credentials, listener bind, or admission. The fixed marker is a read-only `type: File` hostPath owned `root:65532`, mode `0640`, and opened with `O_NOFOLLOW`; the runner socket hostPath is read-only to the Pod, owned `root:65532`, mode `0660`, and mounted only in the sidecar. The `authority-run` emptyDir is the only shared writable mount: its directory is `65532:65531` mode `0750`, and only the sidecar may create or unlink entries. Bun receives only that directory and its own read-only 7445 TLS Secret volume, never the Store, marker, runner socket, campaign journals, or receiver lock. The Secret is consistent with that rule because it is the listener's own transport credential, not authority state: the runner provisions it as the listener's campaign mTLS identity, it is mounted read-only in the Bun container only and outside `/run/cortexkit/chaos-aimock`, and the sidecar never mounts or receives it. Conformance proves Bun's group can connect to the sidecar-created `0660` socket but cannot create, unlink, or replace any directory entry. It also injects attempted init command arguments, manifest `env`/`envFrom`, varied unavoidable OCI runtime-environment bytes, alternate file/path mounts, Secret/SA-token mounts, and network/socket inputs; the admitted manifest rejects the extra environment fields, the binary clears runtime environment bytes without reading them and uses only compiled security inputs, its seccomp filter denies all network and post-start exec paths, and the attempts cannot alter the compiled path or permissions. The harness proves `authority-run-init` exits successfully before either application container starts, before credentials, before listener bind, and before admission. The chart records these numeric IDs, modes, mount flags, init restrictions, seccomp allow/deny set, and ownership checks in topology evidence.
 
 The fixed local paths and channels are:
 
@@ -324,7 +324,7 @@ The cryptographic API boundary is structural. TypeScript and any Rust API that a
 
 Production Rust exposes authority operations only as methods on an opaque private `AuthorityContext`. Neither the context nor any member keyring, signer, clock, path, boolean verdict, token brand, or `Validated*` authority value is public or caller-constructible. The sole private constructor uses compiled fixed paths and policy, opens the fixed marker itself inside the sidecar, independently verifies the exact streamed public bytes, acquires `receiver.lock` and replays the Store heads, verifies signed enrollment and activation, and reads the native live clock. It rechecks all context predicates at every operation and again immediately before signing. No offline/parity result can enter this constructor or any method receiver.
 
-Production dispatch is a closed mapping from each operation or runner-frame type to exactly one expected schema constant and one exact parser. The compiled dispatcher has no generic versioned-document route, fallback parser, blacklist, substring test, or caller-selected schema. Its startup self-check proves the complete closed mapping contains only the schemas listed below before key generation, Store open or mutation, or either socket bind; an unknown or v2 entry fails by absence. After bind, an unrecognized type or a recognized type carrying any other schema is rejected by the same absence before operation-specific parsing or side effects.
+Production dispatch is a closed mapping from each operation, runner-frame, or Bun session-setup frame type to exactly one expected schema constant and one exact parser. The compiled dispatcher has no generic versioned-document route, fallback parser, blacklist, substring test, or caller-selected schema. Its startup self-check proves the complete closed mapping contains only the schemas listed below before key generation, Store open or mutation, or either socket bind; an unknown or v2 entry fails by absence. After bind, an unrecognized type or a recognized type carrying any other schema is rejected by the same absence before operation-specific parsing or side effects.
 
 The following cap registry is exhaustive. Every limit is inclusive over the exact decoded or encoded bytes named. Wire-frame and decoded-artifact caps reject `limit + 1` before allocating or parsing the bounded artifact. The embedded pre-recovery inventory sum is checked only after the outer 1 MiB recovery-plan frame has been bounded and its canonical JSON and schema have parsed, but before plan authority or append. The physical-inventory content-scan aggregate is checked before each file read. Each rejection preserves its typed cap error and occurs before authority, signature-dependent mutation, or Store mutation.
 
@@ -340,7 +340,7 @@ The following cap registry is exhaustive. Every limit is inclusive over the exac
 | each provider-ingress or delivery request/response frame | 6 MiB, with each raw provider body or response script independently limited to 4 MiB |
 | aggregate payload buffered per authenticated connection across both directions | 16 MiB, plus only the current 8-byte length prefix |
 
-The smaller exact `Inspect`, duplicate, completion, and close limits in the operation table remain mandatory. One bootstrap epoch remains 16 MiB inclusive. There is no default 16 MiB cap or other fallback for an unclassified schema: absence from this registry is rejection. TypeScript parity and production Rust share a generated limit corpus with exact-boundary acceptance and `+1` rejection for every table row, but only Rust enforces production authority.
+The smaller exact `Inspect`, duplicate, completion, and close limits in the operation table remain mandatory. One bootstrap epoch remains 16 MiB inclusive. There is no default 16 MiB cap or other fallback for an unclassified schema: absence from this registry is rejection. TypeScript parity and production Rust share a generated limit corpus with exact-boundary acceptance and `+1` rejection for every table row, but only Rust enforces production authority. Each frame on the Bun listener's 7445 control port (section 6.0.3) is bounded by the request or response cap of the Bun operation it carries in the operation table, and each 7445 connection by the per-connection aggregate row above; 7445 adds no other cap class.
 
 The following generated domain-separation registry is the complete non-signature aimock-v3 semantic digest family. Each row hashes `UTF8(domain) || 0x00 || encodedLength(C(value)) || C(value)` with SHA-256, where `encodedLength` is exactly the listed unsigned big-endian encoding. TypeScript and Rust semantic validators select both the domain and framing by row ID; callers cannot supply either value.
 
@@ -368,9 +368,9 @@ Receiver key generation occurs only inside the sidecar. The lifecycle schema ros
 
 The authority journal retains the exact received public campaign/admission bytes, signed volume-enrollment heads, public keys, signed ReceiverEnrollment and supersession envelopes plus their digests, host-witness enrollment chain, freshness/admission-head records, challenge/activation responses, recovery seals and their subsequent readiness receipts, and public enrollment facts for the full PVC and campaign-evidence retention period, including superseded and revoked enrollments. These exact bytes and frame digests permit offline verification after rotation; compaction may only archive exact hash-chained bytes with all evidence joins intact. A sidecar restart rotates receiver key, incarnation, enrollment, and freshness. A host reboot or new campaign cannot sign for an old receiver. Bun or sidecar session loss does not reconnect in-process: after external revocation/death/lock-release proof, the new sidecar performs its pre-lock handshake, acquires the lock, fully replays old authority and Store, alone persists signed `ReceiverSuperseded`, and only then enrolls and activates its new session.
 
-If the runner socket closes, errors, or loses its authenticated session, the sidecar immediately closes the Bun authority socket and public admission, records the loss, and enters poisoned shutdown. It cannot continue on cached activation/freshness, open a replacement channel, or reconnect to a caller-selected socket. The fixed diagnostic sink may report the shutdown but cannot keep admission open.
+If the runner socket closes, errors, or loses its authenticated session, the sidecar immediately closes the Bun authority socket and public admission, records the loss, and enters poisoned shutdown. It cannot continue on cached activation/freshness, open a replacement channel, or reconnect to a caller-selected socket. The fixed diagnostic sink may report the shutdown but cannot keep admission open. Orderly shutdown is sidecar-led. On SIGTERM the sidecar stops admitting new episodes and, under `receiver.lock`, appends and fsyncs a shutdown terminal for every non-terminal episode: `Abandoned{ServiceShutdownBeforeDelivery}` before the `DeliveryStarted` watermark and `DeliveryAmbiguous{ServiceShutdownAfterDeliveryStarted}` after it. The sidecar alone produces the `shutdownEvidenceSha256` each carries; the content of that evidence is not yet defined (section 6.0.3, O13), and until it is, these shutdown terminals cannot be appended and shutdown falls back to recovery. Only after those terminals are durable does the sidecar close the Bun authority socket. Bun, on its own SIGTERM, stops accepting new provider and control connections but keeps held client connections open until that socket close, so no client connection is closed before its episode's terminal is durable; a socket close while Bun is draining is a clean stop. If a `CompleteDelivery` arrives after the sidecar has made a shutdown terminal durable for that episode, the sidecar appends nothing and answers `CompleteDeliveryResult` carrying that existing terminal's state, cause, and receipt. Episodes the sidecar cannot terminalize within the Pod's termination grace period are handled by recovery as after a crash.
 
-The Bun socket exposes seven Bun operations, all bounded, versioned, request-ID-bearing, canonical, and path/FD-free. Every Bun operation rechecks receiver/campaign identity, live process activation, and freshness; no response leaks records across campaigns or receiver incarnations. The runner socket additionally carries asynchronous authority/event frames; these are not Bun operations and do not increase the command operation count.
+The Bun socket exposes seven Bun operations, all bounded, versioned, request-ID-bearing, canonical, and path/FD-free. Every Bun operation rechecks receiver/campaign identity, live process activation, and freshness; no response leaks records across campaigns or receiver incarnations. The runner socket additionally carries asynchronous authority/event frames; these are not Bun operations and do not increase the command operation count. Before request 1, each Bun connection runs the Bun session-setup exchange, which, like the runner-channel frames, is not a Bun operation and does not increase the operation count. It has exactly three frames, each `additionalProperties:false`, at most 1 MiB under the bootstrap/session/control-setup frame class, and framed like every other frame on the socket: `chaos.aimock-bun-session-challenge/v1` (sidecar to Bun: `schemaVersion`, `tag:"BunSessionChallenge"`, `challenge:Hex32`), `chaos.aimock-bun-session-hello/v1` (Bun to sidecar: `schemaVersion`, `tag:"BunSessionHello"`, `challenge:Hex32` echoing the issued value, `processActivationDigest:Sha256`), and `chaos.aimock-bun-session-established/v1` (sidecar to Bun: `schemaVersion`, `tag:"BunSessionEstablished"`, `authoritySessionId:Hex32`, `receiverEnrollmentDigest:Sha256`, `processActivationDigest:Sha256`, `freshnessHeadDigest:Sha256`, `admissionHeadDigest:Sha256`, `volumeEnrollmentHeadDigest:Sha256`). The sidecar mints `authoritySessionId` fresh for each connection. A wrong or reused challenge, a digest other than the live verified activation's, a UID/GID mismatch, or any other frame before `BunSessionEstablished` closes the connection with no authority response.
 
 | Runner-channel frame | Schema | Exact encoded maximum | Durable effect |
 | --- | --- | --- | --- |
@@ -462,7 +462,7 @@ No replacement field is nullable. The standard `SingleSignerEnvelope` wraps exac
 | `AcceptControlCommand` | `chaos.aimock-accept-control-command/v1` / `chaos.aimock-accept-control-command-response/v1` | 16 MiB / 16 MiB / 1 MiB | Arm/Release/Abort signed raw components; validates authority, freshness, prior state, then executes P0 through T3 below. Command frames have the 16 MiB cap to carry the reviewed 1 MiB request body and 10 MiB command bundle plus bounded canonical/base64 overhead. | Exact stored `resultBytesBase64` bytes and v3 attestation, exact persisted preparation-abandonment result bytes, or durable rejection. |
 | `ProviderIngress` | `chaos.aimock-provider-ingress/v1` / `chaos.aimock-provider-ingress-response/v1` | 6 MiB / 6 MiB / 4 MiB | Bounded request metadata/body; sidecar spools ingress and applies matching, `HandlerEntered`, and `Held` facts under the lock. | Exact admitted script identity or bounded rejection/hold result. |
 | `BeginDelivery` | `chaos.aimock-begin-delivery/v1` / `chaos.aimock-begin-delivery-response/v1` | 6 MiB / 6 MiB / 4 MiB | Requires the exact Held/ReleaseAuthorized/replacement cut; sidecar appends and fsyncs `DeliveryStarted` before returning approved script bytes. | Approved exact script bytes only after the delivery watermark. |
-| `CompleteDelivery` | `chaos.aimock-complete-delivery/v1` / `chaos.aimock-complete-delivery-response/v1` | 256 KiB / 64 KiB / 0 | Listener reports exact response digest/status plus independent received-byte evidence digest from the client-side Broca WAL/observer; the observation is non-authoritative but must join the approved script and `DeliveryStarted` watermark before the sidecar appends the legal terminal fact. | Exact terminal result or durable ambiguity/rejection. |
+| `CompleteDelivery` | `chaos.aimock-complete-delivery/v1` / `chaos.aimock-complete-delivery-response/v1` | 256 KiB / 64 KiB / 0 | Listener reports exact response digest/status and its own write/flush observation, which is non-authoritative. The independent client-side Broca received-byte evidence reaches the sidecar separately, as a host-witness-signed runner event, and must join the approved script and `DeliveryStarted` watermark before the sidecar appends `Delivered`. | Exact terminal result or durable ambiguity/rejection. |
 | `CloseClient` | `chaos.aimock-close-client/v1` / `chaos.aimock-close-client-response/v1` | 64 KiB / 64 KiB / 0 | Closes this connection only; no state mutation and never an abort. | Close acknowledgement. |
 
 The accepted Arm T0 command bundle is the sole source of response-script bytes. `ArmT0PublicationReceipt` is an opaque native content receipt created only after write-all to the content-addressed temporary file, file fsync, exact same-descriptor reread, stable file identity/length/mode/link metadata, atomic no-replace publication, parent-directory fsync, safe-descriptor reopen, and exact byte equality; it binds file identity, parent-directory identity, canonical byte length, `commandBundleSha256`, and completion of both fsync cuts. The Store retains the exact canonical T0 bytes and this completed receipt, and the accepted Arm T1 payload binds the complete prior receipt without embedding the receipt into the T0 file itself. Normatively, `armCommandBundleSha256 = H(exact canonical chaos.aimock-command-bundle/v3 bytes of the episode's accepted ArmLatch T0 bundle)`. Its immutable descriptor is required and exact: `responseScriptSha256` is `H(raw response-script bytes)`, `responseScriptByteLength` is the decoded byte count as canonical decimal u64, `responseStatus` is the integer HTTP status in `100..599`, and `responseContentType` is the canonical lowercase ASCII type/subtype with no parameters, whitespace, obs-fold, or duplicate syntax. At `ArmLatch`, under `receiver.lock`, the sidecar opens `command-bundles/sha256/<commandBundleSha256>.json` relative to a preopened fixed directory with `openat2` resolution constraints and `O_NOFOLLOW`, requires the file identity to equal `ArmT0PublicationReceipt`, rereads exact canonical bytes, recomputes their digest and descriptor, and requires `commandBundleSha256 = armCommandBundleSha256` before T1. The pointer is computed by the sidecar and is absent from caller-controlled request fields.
@@ -473,7 +473,7 @@ Under `receiver.lock`, at every ReleaseLatch, AbortLatch, provider ingress, deli
 
 `AcceptControlCommand` with signed `AbortLatch` follows the same P0-T3 contract into `AbortAuthorized`. While delivery has not started, under `receiver.lock` the sidecar reopens and verifies the prior Armed T0 bundle, then appends and fsyncs exactly one terminal `Aborted` episode frame with the required embedded `completeAuthorizedAbortProof`; only after that single terminal fsync may it close a live handler and later append `EpisodeBoundary` before T4 response release. A stale abort after `DeliveryStarted` is rejected or yields the existing ambiguous disposition. `CloseClient`, runner shutdown, process shutdown, or an unterminalized `AbortAuthorized` can never authorize or imply successful abort completion; recovery of the latter uses `Abandoned{CrashRecoveredBeforeAbortTerminal}`.
 
-Every mutating operation is composite and reducer-constrained. There is no generic `ApplyEvent`, `Sign`, `Hash`, or `Append`; Bun cannot ask the sidecar to perform a cryptographic primitive or arbitrary journal mutation. The sidecar withholds any signed or approved script until `DeliveryStarted` is durable. A compromised Bun can still write arbitrary network bytes through its HTTP listener; this split listener cannot physically prevent those bytes. Such bytes lack the sidecar receipt, approved-script digest, terminal joins, and exact evidence required for campaign promotion and therefore fail evidence/campaign admission. The listener must also return independent client-side received-byte evidence, such as a Broca WAL/observer digest, joined to the sidecar's `DeliveryStarted` record, approved script digest, exact response digest/status, and reported completion. `CompleteDelivery` alone is a non-authoritative observation and can never prove delivery or promotion. If physical prevention becomes a threat requirement, the HTTP listener must move into Rust.
+Every mutating operation is composite and reducer-constrained. There is no generic `ApplyEvent`, `Sign`, `Hash`, or `Append`; Bun cannot ask the sidecar to perform a cryptographic primitive or arbitrary journal mutation. The sidecar withholds any signed or approved script until `DeliveryStarted` is durable. A compromised Bun can still write arbitrary network bytes through its HTTP listener; this split listener cannot physically prevent those bytes. Such bytes lack the sidecar receipt, approved-script digest, terminal joins, and exact evidence required for campaign promotion and therefore fail evidence/campaign admission. Delivery also requires independent client-side received-byte evidence: host-witness reads the Broca WAL, signs the observation, and delivers it on the runner channel, where it is joined to the sidecar's `DeliveryStarted` record, approved script digest, exact response digest/status, and reported completion. `CompleteDelivery` alone is a non-authoritative observation and can never prove delivery or promotion. If physical prevention becomes a threat requirement, the HTTP listener must move into Rust.
 
 The production wire is a clean v3 cutover. The current strict v2 command and receiver-attestation schemas do not contain the four new authority digests or the response-script/T1 joins, so v2 is not extended in place. The exact accepted-command schemas are `chaos.aimock-command-record/v3` and `chaos.aimock-receiver-attestation/v3`; no production parser, fixture, journal reader, or configuration accepts a v2 command or receiver-attestation document after native cutover. The local C03 vocabulary is a separate local schema and may retain legacy names only inside its isolated local binary.
 
@@ -594,7 +594,7 @@ This roster is exhaustive for the v3 command-authority family, not for every rec
 | durable recovery audit | `chaos.aimock-recovery-plan/v1`, `chaos.aimock-repair-intent/v1`, `chaos.aimock-repair-completion/v1`, `chaos.aimock-recovery-inventory/v1` (all sidecar-owned in `aimock-audit.v3.jsonl` under `receiver.lock`) |
 | episode terminal/closure payloads | v3 `Aborted`, `Abandoned`, `DeliveryAmbiguous`, handler closure/death, and `EpisodeBoundary`; `completeAuthorizedAbortProof` exists only embedded in the one `Aborted` terminal and there is no separate completion schema |
 | signed witness/freshness protocol | `chaos.host-witness/v1`, `chaos.aimock-witness/v3`, `chaos.aimock-freshness-lease/v3` |
-| Bun/runner operations | exactly the seven request/response pairs in the operation table above, plus the separately listed runner-channel frames |
+| Bun/runner operations | exactly the seven request/response pairs in the operation table above, plus the separately listed runner-channel frames and the three Bun session-setup frames (not operations) |
 
 Those authority/bootstrap and operation schemas are not command-authority family members. Local C03 schemas are a third, structurally separate family.
 
@@ -850,7 +850,7 @@ Every episode/audit object in this subsection has `additionalProperties:false`, 
 | `ClientReplacementEligibility` | exact `ClientReplacementEligibility` ordered table in section 5.5.3, expanded in place | standard host-witness SingleSignerEnvelope; only C12; no nonce/ordinal; ReleaseAuthorized required before delivery |
 | `EpisodeBoundary` | prefix, `terminalState:TerminalState`, `terminalCause:TerminalCause`, `terminalReceipt:StoreAppendReceipt`, `closureOrDeathReceipts:StoreAppendReceipt[]`, `closureReceiptVectorDigest:Sha256`, `closureReceiptCount:U64`, `retainedSummarySha256:Sha256` | receipts sorted by attempt, exactly one per entered attempt, terminal first, boundary last, one boundary per episode |
 
-Every `EpisodeFactPrefix.priorJournal.storeAppendReceipt` is the exact immediate prior episode-journal transition anchor: Matched→Armed, HandlerEntered→its Matched receipt, Held→its materialized HandlerEntered receipt, HandlerClosed→its terminal receipt, DeliveryStarted→its Held/ReleaseAuthorized receipt, ResponseFlushed→DeliveryStarted, Delivered→ResponseFlushed, Aborted→AbortAuthorized, each Abandoned/DeliveryAmbiguous arm→the cause table's stated current receipt, and EpisodeBoundary→its terminal receipt. The prefix state equals that receipt payload's state; no unrelated valid receipt is accepted. Repeated joins are exact canonical equality: HandlerEntered's outer `matchedReceipt` equals its plan identity's receipt; Held's provider digest equals its materialized plan identity; HandlerClosed's handler/terminal/reason equals `HandlerClosureProof`; DeliveryStarted's provider/attempt equals its materialized handler identity; ResponseFlushed uses the write result unchanged, and Delivered's `deliveryStartedReceipt` equals the one inside its prior ResponseFlushed receipt payload. Any disagreement rejects before append.
+Every `EpisodeFactPrefix.priorJournal.storeAppendReceipt` is the exact immediate prior episode-journal transition anchor: Matched→Armed, HandlerEntered→its Matched receipt, Held→its materialized HandlerEntered receipt, HandlerClosed→its terminal receipt, DeliveryStarted→its ReleaseAuthorized receipt (for attempt 1 and the C12 replacement alike; `Held` appears only as a replacement eligibility's own prior-state binding), ResponseFlushed→DeliveryStarted, Delivered→ResponseFlushed, Aborted→AbortAuthorized, each Abandoned/DeliveryAmbiguous arm→the cause table's stated current receipt, and EpisodeBoundary→its terminal receipt. The prefix state equals that receipt payload's state; no unrelated valid receipt is accepted. Repeated joins are exact canonical equality: HandlerEntered's outer `matchedReceipt` equals its plan identity's receipt; Held's provider digest equals its materialized plan identity; HandlerClosed's handler/terminal/reason equals `HandlerClosureProof`; DeliveryStarted's provider/attempt equals its materialized handler identity; ResponseFlushed uses the write result unchanged, and Delivered's `deliveryStartedReceipt` equals the one inside its prior ResponseFlushed receipt payload. Any disagreement rejects before append.
 
 `HandlerClosureProof` has exactly `schemaVersion:"chaos.aimock-handler-closure-proof/v1"`, `tag:"HandlerClosureProof"`, `handlerAttemptIdentity:HandlerAttemptIdentity`, `terminalReceipt:StoreAppendReceipt`, `closureReason:HandlerClosureReason` from the HandlerClosed enum, `producer:"AuthoritySidecarNative"`, `nativeCloseOutcome:NativeCloseOutcome` from enum `Closed`, `AlreadyClosed`, or `PeerGone`, and `proofSha256:Sha256`; the proof digest uses domain `cortexkit-chaos-aimock-handler-closure-proof/v1` over all preceding canonical fields and contains no HandlerClosed receipt/preview/digest.
 
@@ -862,22 +862,22 @@ The remaining state payloads are closed:
 
 | State payload | Exact additional fields and cause/evidence union | State/order rule |
 | --- | --- | --- |
-| `DeliveryStarted` | `EpisodeFactPrefix`, `attempt:Attempt`, `handlerAttemptIdentity:HandlerAttemptIdentity`, `providerRequestIdentitySha256:Sha256`, `deliveryRequestSha256:Sha256`, `authorizedPriorReceipt:StoreAppendReceipt` (exact Held replacement or ReleaseAuthorized), `watermarkId:Hex32` | append/fsync immediately before any response side effect |
+| `DeliveryStarted` | `EpisodeFactPrefix`, `attempt:Attempt`, `handlerAttemptIdentity:HandlerAttemptIdentity`, `providerRequestIdentitySha256:Sha256`, `deliveryRequestSha256:Sha256`, `authorizedPriorReceipt:StoreAppendReceipt` (the exact ReleaseAuthorized receipt, for attempt 1 and the C12 replacement attempt alike; `Held` appears only as a replacement eligibility's own prior-state binding), `watermarkId:Hex32` | append/fsync immediately before any response side effect |
 | `ResponseFlushed` | `EpisodeFactPrefix`, `deliveryWriteResult:DeliveryWriteResult` with outcome Complete | exact length/digest equals approved script; no separate opaque evidence field |
-| `Delivered` | `EpisodeFactPrefix`, `terminalState:"Delivered"`, `cause:"ResponseFlushed"`, `responseFlushedReceipt:StoreAppendReceipt`, `deliveryStartedReceipt:StoreAppendReceipt`, `observerEvidenceProducer:"BrocaDeliveryObserver"`, `observerEvidenceType:"chaos.aimock-broca-delivery-observation/v1"`, `observerEvidenceBytesBase64:CanonicalBase64`, `observerEvidenceSha256:Sha256`, `diagnosticDetail:string or null` | both receipts prior; detail ≤512 bytes; observer decoded ≤64 KiB; exact bytes/flush/observer joins |
+| `Delivered` | `EpisodeFactPrefix`, `terminalState:"Delivered"`, `cause:"ResponseFlushed"`, `responseFlushedReceipt:StoreAppendReceipt`, `deliveryStartedReceipt:StoreAppendReceipt`, `observerEvidenceProducer:"BrocaDeliveryObserver"`, `observerEvidenceType:"chaos.aimock-broca-delivery-observation/v1"`, `observerEvidenceBytesBase64:CanonicalBase64`, `observerEvidenceSha256:Sha256`, `diagnosticDetail:string or null` | both receipts prior; detail ≤512 bytes; observer decoded ≤64 KiB; exact bytes/flush/observer joins; the observer bytes come from the host-witness-signed Broca observation on the runner channel, never from Bun |
 | `Aborted` | `EpisodeFactPrefix` with prior `AbortAuthorized`, `terminalState:"Aborted"`, `cause:"SignedAbortBeforeDelivery"`, `diagnosticDetail:string or null`, `completeAuthorizedAbortProof:CompleteAuthorizedAbortProof` | `NoHandlerArmed` and `ExactHandlerAttempt` exactly as section 5.5.2; no delivery-start receipt; one fsynced terminal only |
 | `Abandoned` | `EpisodeFactPrefix`, `terminalState:"Abandoned"`, `cause:AbandonedCause`, `diagnosticDetail:string or null`, `causeEvidence:AbandonedCauseEvidence` | cause/evidence tags: `UpstreamFailedBeforeDelivery{upstreamFailureSha256:Sha256}`, `ClientLostBeforeDelivery{clientDeathReceipt:StoreAppendReceipt}`, `ServiceShutdownBeforeDelivery{shutdownEvidenceSha256:Sha256}`, `CrashRecoveredBeforeDelivery{oldWriterEvidence:OldWriterEvidence}`, `CrashRecoveredBeforeAbortTerminal{abortAuthorizedReceipt:StoreAppendReceipt,abortHandlerIdentity:AbortHandlerIdentity,oldWriterEvidence:OldWriterEvidence}`, or `AuthorityRevokedBeforeDelivery{revocationReceipt:StoreAppendReceipt}`; no other pairing |
 | `DeliveryAmbiguous` | `EpisodeFactPrefix` with prior DeliveryStarted, `terminalState:"DeliveryAmbiguous"`, `cause:DeliveryAmbiguousCause`, `diagnosticDetail:string or null`, `deliveryStartedReceipt:StoreAppendReceipt`, `causeEvidence:DeliveryAmbiguousCauseEvidence` | exact tags: `UpstreamFailedAfterDeliveryStarted{upstreamFailureSha256:Sha256}`, `ClientLostAfterDeliveryStarted{clientDeathReceipt:StoreAppendReceipt}`, `ServiceShutdownAfterDeliveryStarted{shutdownEvidenceSha256:Sha256}`, `CrashRecoveredAfterDeliveryStarted{oldWriterEvidence:OldWriterEvidence}`, or `AuthorityRevokedAfterDeliveryStarted{revocationReceipt:StoreAppendReceipt}` |
 
 `IngressBodyIdentity` has exactly `schemaVersion:"chaos.aimock-provider-evidence/v1"`, `tag:"IngressBodyIdentity"`, `ingressOrdinal:PositiveU64`, `bodyEntry:DirectoryEntryIdentity` under `IngressBodyDirectory`, `contentIdentity:ContentIdentity`, and `sameDescriptorRereadSha256:Sha256`; entry name is `<ordinal>-<digest>.bin`, file role is `ImmutableIngressBody`, and bytes are bounded/read/fsynced before reference. `ProviderHeader` has exactly `schemaVersion:"chaos.aimock-provider-evidence/v1"`, `tag:"ProviderHeader"`, `name:string` as lower-case RFC token (≤128 bytes) and `value:string` as canonical unfolded UTF-8 (≤8 KiB); vector sorted by `(name,value)` is ≤64 KiB with no duplicate name except reviewed comma-joinable headers. `ProviderRequestIdentity` has exactly `schemaVersion:"chaos.aimock-provider-evidence/v1"`, `tag:"ProviderRequestIdentity"`, `method:ProviderMethod` from enum `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, or `OPTIONS`, `rawTarget:string` (1-8192 bytes, origin-form, no control/NUL), `normalizedHeaders:ProviderHeader[]`, `bodyIdentity:IngressBodyIdentity`, and `providerRequestIdentitySha256:Sha256`; letting `Q=C({method,rawTarget,normalizedHeaders,bodyIdentity})`, `providerRequestIdentitySha256=H(UTF8("cortexkit-chaos-aimock-provider-request/v1") || 0x00 || U32BE(len(Q)) || Q)`. Body decoded cap is 4 MiB.
 
-`IngressAuditReference` has exactly `schemaVersion:"chaos.aimock-ingress-audit-reference/v1"`, `tag:"IngressAuditReference"`, `LifecycleScope`, `ingressOrdinal:PositiveU64`, `providerRequestIdentity:ProviderRequestIdentity`, `bodyFileFsyncReceipt:FileFsyncReceipt`, `bodyDirectoryFsyncReceipt:DirectoryFsyncReceipt`, `bodyContentSha256:Sha256`, `bodyByteLength:U64`, `priorAuditReceipt:StoreAppendReceipt or null`, `priorAuditHead:JournalHeadBinding`, `episodeReferenceReceipt:null`, and `matcherOutcome:MatcherOutcome`; both fsync receipts cover the exact body/entry, share native operation/activation, use sequences 1 then 2, and precede append. Body length/digest equal ProviderRequestIdentity and are at most 4 MiB. Prior audit receipt is null only with the exact proved audit genesis head, otherwise complete and strictly prior. `matcherOutcome` is exactly `Matched{tag:"Matched",actionId:Id,episode:PositiveInteger,matcherSha256:Sha256}`, `Unmatched{tag:"Unmatched",reason:"NoArmedMatcher"}`, or `Rejected{tag:"Rejected",reason:IngressRejectionReason}` where reason is `InvalidMethod`, `InvalidTarget`, `HeaderPolicyRejected`, `BodyIdentityMismatch`, or `LockedProviderIdentityConflict`. Over-4-MiB input is rejected/connection-closed by transport before file creation or Store bytes and cannot produce an ingress identity/outcome. `IngressEpisodeReference` has exactly `schemaVersion:"chaos.aimock-ingress-episode-reference/v1"`, `tag:"IngressEpisodeReference"`, `LifecycleScope`, `ingressOrdinal:PositiveU64`, `providerRequestIdentitySha256:Sha256`, `auditReceipt:StoreAppendReceipt`, `matchedOrHeldReceipt:StoreAppendReceipt`, and no body bytes; it follows the episode receipt. Contradictory bytes never get a reference and use recovery quarantine.
+`IngressAuditReference` has exactly `schemaVersion:"chaos.aimock-ingress-audit-reference/v1"`, `tag:"IngressAuditReference"`, `LifecycleScope`, `ingressOrdinal:PositiveU64`, `providerRequestIdentity:ProviderRequestIdentity`, `bodyFileFsyncReceipt:FileFsyncReceipt`, `bodyDirectoryFsyncReceipt:DirectoryFsyncReceipt`, `bodyContentSha256:Sha256`, `bodyByteLength:U64`, `priorAuditReceipt:StoreAppendReceipt or null`, `priorAuditHead:JournalHeadBinding`, `episodeReferenceReceipt:null`, and `matcherOutcome:MatcherOutcome`; both fsync receipts cover the exact body/entry, share native operation/activation, use sequences 1 then 2, and precede append. Body length/digest equal ProviderRequestIdentity and are at most 4 MiB. Prior audit receipt is null only with the exact proved audit genesis head, otherwise complete and strictly prior. `matcherOutcome` is exactly `Matched{tag:"Matched",actionId:Id,episode:PositiveInteger,matcherSha256:Sha256}`, `Unmatched{tag:"Unmatched",reason:"NoArmedMatcher"}`, or `Rejected{tag:"Rejected",reason:IngressRejectionReason}` where reason is `InvalidMethod`, `InvalidTarget`, `HeaderPolicyRejected`, `BodyIdentityMismatch`, or `LockedProviderIdentityConflict`. Over-4-MiB input is rejected/connection-closed by transport before file creation or Store bytes and cannot produce an ingress identity/outcome. The same holds for every request whose method, target, headers, trailers, or body cannot be represented in `ProviderRequestIdentity`: it is rejected by transport before any Store bytes and produces no ingress identity or outcome. One further transport rejection is a deliberate choice rather than a representation limit: ambiguous body framing (both `Content-Length` and `Transfer-Encoding`, repeated or invalid `Content-Length`, or a transfer coding other than `chunked`) is rejected before any Store bytes for request-smuggling safety (RFC 9112 section 6.3). Section 6.0.3 enumerates the exact transport-rejection set. `InvalidMethod` applies only to policy rejection of a member of the `ProviderMethod` enum; a non-enum method is a transport rejection. `IngressEpisodeReference` has exactly `schemaVersion:"chaos.aimock-ingress-episode-reference/v1"`, `tag:"IngressEpisodeReference"`, `LifecycleScope`, `ingressOrdinal:PositiveU64`, `providerRequestIdentitySha256:Sha256`, `auditReceipt:StoreAppendReceipt`, `matchedOrHeldReceipt:StoreAppendReceipt`, and no body bytes; it follows the episode receipt. Contradictory bytes never get a reference and use recovery quarantine.
 
 `DeliveryRequest` has exactly `schemaVersion:"chaos.aimock-delivery-evidence/v1"`, `tag:"DeliveryRequest"`, `LifecycleScope`, `actionId:Id`, `episode:PositiveInteger`, `attempt:Attempt`, `handlerAttemptIdentity:HandlerAttemptIdentity`, `providerRequestIdentitySha256:Sha256`, `authorizedPriorReceipt:StoreAppendReceipt`, `armT0PublicationReceipt:ArmT0PublicationReceipt`, `armCommandBundleSha256:Sha256`, `ResponseScriptIdentity`, `requestId:PositiveU64`, and `deliveryRequestSha256:Sha256`; letting `D=C(all preceding fields)`, `deliveryRequestSha256=H(UTF8("cortexkit-chaos-aimock-delivery-request/v1") || 0x00 || U32BE(len(D)) || D)`, and it contains no response bytes. `DeliveryWriteResult` has exactly `schemaVersion:"chaos.aimock-delivery-evidence/v1"`, `tag:"DeliveryWriteResult"`, `deliveryStartedReceipt:StoreAppendReceipt`, `watermarkId:Hex32`, `ResponseScriptIdentity`, `bytesWritten:U64`, `flushOutcome:FlushOutcome` from enum `Complete`, `WriteFailed`, `FlushFailed`, or `ConnectionLost`, `actualResponseSha256:Sha256 or null`, `nativeEvidenceProducer:"BunDeliveryObserver"`, `nativeEvidenceType:"chaos.aimock-bun-write-flush-observation/v1"`, `nativeEvidenceBytesBase64:CanonicalBase64`, and `nativeEvidenceSha256:Sha256`; evidence decoded cap is 64 KiB and is opaque Bun-produced observation, never parsed as authority. `Complete` requires bytesWritten equal expected response length and digest equal expected response digest. Non-Complete with zero bytes requires null digest; non-Complete with positive partial/full bytes requires non-null digest of exactly those bytes, with partial strictly below expected length. After DeliveryStarted, Complete maps only to `Delivered{ResponseFlushed}`; WriteFailed or FlushFailed maps only to `DeliveryAmbiguous{UpstreamFailedAfterDeliveryStarted}` with `upstreamFailureSha256=nativeEvidenceSha256`; ConnectionLost maps only to `DeliveryAmbiguous{ClientLostAfterDeliveryStarted}` with exact client-loss evidence. Post-start revocation maps only to AuthorityRevoked with its receipt, sidecar crash only to CrashRecovered with old-writer evidence, and shutdown only to ServiceShutdown with shutdown evidence. No post-start failure returns OperationError, retry/redelivery, or another cause; missing required evidence keeps recovery unsealed. `PostStartCauseEvidence` is an `additionalProperties:false` union under the delivery-evidence schema: `ResponseComplete{tag,deliveryWriteResultSha256}`, `UpstreamWriteFailure{tag,deliveryWriteResultSha256}`, `ClientLoss{tag,clientDeathReceipt:StoreAppendReceipt}`, `AuthorityRevoked{tag,revocationReceipt:StoreAppendReceipt}`, or `ServiceShutdown{tag,shutdownEvidenceSha256:Sha256}`; `deliveryWriteResultSha256=H(C(DeliveryWriteResult))`; its arm must match the mapping above. Crash recovery does not use CompleteDelivery and derives only the recovery old-writer arm.
 
 ##### 5.5.3.10 Exact transport and operation family
 
-Both sockets use the framing/cap rules in section 5.5.3. Every recognized Bun request begins, in order, with its exact schemaVersion, `operation` literal, `requestId:PositiveU64`, `authoritySessionId:Hex32`, `receiverEnrollmentDigest:Sha256`, `processActivationDigest:Sha256`, `freshnessHeadDigest:Sha256`, `admissionHeadDigest:Sha256`, `volumeEnrollmentHeadDigest:Sha256`, and then only the typed fields in this table. Request IDs begin at 1, increase by exactly one on the authenticated connection, are never replayed across a new session, and duplicate/out-of-order/gap/overflow closes the connection before operation parsing or side effects.
+Both sockets use the framing/cap rules in section 5.5.3. Every recognized Bun request begins, in order, with its exact schemaVersion, `operation` literal, `requestId:PositiveU64`, `authoritySessionId:Hex32`, `receiverEnrollmentDigest:Sha256`, `processActivationDigest:Sha256`, `freshnessHeadDigest:Sha256`, `admissionHeadDigest:Sha256`, `volumeEnrollmentHeadDigest:Sha256`, and then only the typed fields in this table. Request IDs begin at 1, increase by exactly one on the authenticated connection, are never replayed across a new session, and duplicate/out-of-order/gap/overflow closes the connection before operation parsing or side effects. `authoritySessionId` and the five digests are those the sidecar returned in `BunSessionEstablished` (section 5.5.3); the session ID is unique per connection and never reused.
 
 | Operation / request schema | Exact additional request fields | Exact cap and authority recheck |
 | --- | --- | --- |
@@ -886,25 +886,25 @@ Both sockets use the framing/cap rules in section 5.5.3. Every recognized Bun re
 | `AcceptControlCommand` / `chaos.aimock-accept-control-command/v1` | `commandBundleBase64:CanonicalBase64`, `commandBundleSha256:Sha256` | 16 MiB; full action/control/witness/freshness/private-context verification and P0-T3 |
 | `ProviderIngress` / `chaos.aimock-provider-ingress/v1` | `method:ProviderMethod`, `rawTarget:string` (1-8192 bytes), `normalizedHeaders:ProviderHeader[]`, `bodyBytesBase64:CanonicalBase64`, `bodyByteLength:U64`, `bodySha256:Sha256` | 6 MiB frame/4 MiB body; +1 closes/rejects with zero file/Store bytes; current lifecycle and ingress ordering |
 | `BeginDelivery` / `chaos.aimock-begin-delivery/v1` | `actionId:Id`, `episode:PositiveInteger`, `attempt:Attempt`, `handlerId:Id`, `clientBindingId:Id`, `providerRequestIdentitySha256:Sha256`, `authorizedPriorReceipt:StoreAppendReceipt`, `replacementEligibilityReceipt:StoreAppendReceipt or null` | 6 MiB; replacement receipt non-null only attempt 2; exact Arm safe reopen before watermark |
-| `CompleteDelivery` / `chaos.aimock-complete-delivery/v1` | `actionId:Id`, `episode:PositiveInteger`, `attempt:Attempt`, `deliveryStartedReceipt:StoreAppendReceipt`, `watermarkId:Hex32`, `deliveryWriteResult:DeliveryWriteResult`, `postStartCauseEvidence:PostStartCauseEvidence`, `observerEvidenceProducer:"BrocaDeliveryObserver"`, `observerEvidenceType:"chaos.aimock-broca-delivery-observation/v1"`, `observerEvidenceBytesBase64:CanonicalBase64`, `observerEvidenceSha256:Sha256` | 256 KiB request, each observer evidence ≤64 KiB decoded; current lifecycle plus response/observer joins; observation alone non-authoritative |
+| `CompleteDelivery` / `chaos.aimock-complete-delivery/v1` | `actionId:Id`, `episode:PositiveInteger`, `attempt:Attempt`, `deliveryStartedReceipt:StoreAppendReceipt`, `watermarkId:Hex32`, `deliveryWriteResult:DeliveryWriteResult`, `postStartCauseEvidence:PostStartCauseEvidence` | 256 KiB request; current lifecycle plus response joins; the Broca observer evidence arrives on the runner channel, not in this request; the Bun observation alone is non-authoritative |
 | `CloseClient` / `chaos.aimock-close-client/v1` | `closeReason:CloseReason` from enum `ClientRequested` or `ProtocolShutdown` | 64 KiB; authenticated session only; no state mutation/abort |
 
 The exact response schema literals in operation order are `chaos.aimock-inspect-response/v1`, `chaos.aimock-lookup-duplicate-response/v1`, `chaos.aimock-accept-control-command-response/v1`, `chaos.aimock-provider-ingress-response/v1`, `chaos.aimock-begin-delivery-response/v1`, `chaos.aimock-complete-delivery-response/v1`, and `chaos.aimock-close-client-response/v1`. Every response has exactly `schemaVersion:SchemaId`, `operation:Operation` equal to request, `requestId:PositiveU64`, `authoritySessionId:Hex32`, and `result:OperationResult` as exactly one success arm in the table or the `OperationError` arm defined immediately after it; every outer/arm has `additionalProperties:false`.
 
 | Result tag | Exact additional fields and null/cap rule |
 | --- | --- |
-| `InspectSuccess` | `state:EpisodeState` from exact `PriorEpisodeCut.episodeState` enum, `episode:PositiveInteger or null`, `attemptCount:U64`, `authorityReadinessReceipt:StoreAppendReceipt`, `latestEpisodeReceipt:StoreAppendReceipt or null`; episode/receipt null iff NoEpisode |
+| `InspectSuccess` | `state:EpisodeState` from exact `PriorEpisodeCut.episodeState` enum, `episode:PositiveInteger or null`, `attemptCount:U64`, `authorityReadinessReceipt:StoreAppendReceipt`, `latestEpisodeReceipt:StoreAppendReceipt or null`, `releaseAuthorizedReceipt:StoreAppendReceipt or null`, `replacementEligibilityReceipt:StoreAppendReceipt or null`; episode/receipt null iff NoEpisode; `releaseAuthorizedReceipt` is the episode's `ReleaseAuthorized` (T1 `CommandApplied`) receipt and is null until a release is durable; `replacementEligibilityReceipt` is the episode's `ClientReplacementEligibility` receipt and is null unless one is durable |
 | `DuplicateFound` | `resultDiscriminator:ResultDiscriminator` from enum `Accepted`, `Rejected`, or `PreparationAbandoned`, `resultBytesBase64:CanonicalBase64`, `resultByteLength:U64`, `resultSha256:Sha256`, `resultStatus:ResultStatus` matching discriminator, `receiverAttestationBase64:CanonicalBase64 or null`, `receiverAttestationSha256:Sha256 or null`, `resultReceipt:StoreAppendReceipt`; result ≤1 MiB, attestation ≤1 MiB and non-null only Accepted; receipt is exact T3 for Accepted, matching audit receipt otherwise |
 | `DuplicateNotFound` | `nonce:Hex32`; no receipt/result bytes |
 | `AcceptCommandResult` | `resultDiscriminator:ResultDiscriminator` from enum `Accepted`, `Rejected`, or `PreparationAbandoned`, `resultBytesBase64:CanonicalBase64`, `resultByteLength:U64`, `resultSha256:Sha256`, `resultStatus:ResultStatus` matching discriminator, `receiverAttestationBase64:CanonicalBase64 or null`, `receiverAttestationSha256:Sha256 or null`, `resultReceipt:StoreAppendReceipt`; ≤1 MiB each, attestation non-null only Accepted, T3 receipt iff Accepted and matching audit receipt otherwise |
 | `ProviderIngressResult` | `ingressOrdinal:PositiveU64`, `providerRequestIdentitySha256:Sha256`, `matcherOutcome:MatcherOutcome`, `auditReceipt:StoreAppendReceipt`, `episodeReceipt:StoreAppendReceipt or null`; episode receipt non-null only Matched and equals Held/result episode receipt |
 | `BeginDeliverySuccess` | `deliveryStartedReceipt:StoreAppendReceipt`, `watermarkId:Hex32`, `responseScriptBytesBase64:CanonicalBase64`, `responseScriptSha256:Sha256`, `responseScriptByteLength:U64`, `responseStatus:ResponseStatus`, `responseContentType:ResponseContentType`; script ≤4 MiB and receipt strictly prior |
-| `CompleteDeliveryResult` | `terminalState:TerminalState` from enum `Delivered` or `DeliveryAmbiguous`, `terminalCause:TerminalCause`, exactly `ResponseFlushed` for Delivered or one of `UpstreamFailedAfterDeliveryStarted`, `ClientLostAfterDeliveryStarted`, `ServiceShutdownAfterDeliveryStarted`, `CrashRecoveredAfterDeliveryStarted`, `AuthorityRevokedAfterDeliveryStarted` exactly for DeliveryAmbiguous, `resultReceipt:StoreAppendReceipt`; state/cause exactly match `postStartCauseEvidence`, and receipt identifies that terminal payload |
+| `CompleteDeliveryResult` | `terminalState:TerminalState` from enum `Delivered` or `DeliveryAmbiguous`, `terminalCause:TerminalCause`, exactly `ResponseFlushed` for Delivered or one of `UpstreamFailedAfterDeliveryStarted`, `ClientLostAfterDeliveryStarted`, `ServiceShutdownAfterDeliveryStarted`, `CrashRecoveredAfterDeliveryStarted`, `AuthorityRevokedAfterDeliveryStarted` exactly for DeliveryAmbiguous, `resultReceipt:StoreAppendReceipt`; state/cause exactly match `postStartCauseEvidence`, and receipt identifies that terminal payload, except when a shutdown terminal for the episode was already durable (section 5.5.3 shutdown contract): then the result repeats that terminal and nothing is appended |
 | `CloseClientAcknowledged` | `closed:true`; no receipt or state mutation |
 
 Recognized-request failure is exactly `OperationError` with `tag:"OperationError"`, `code:OperationErrorCode` from the six-code enum below, `message:string` equal to that code's fixed ASCII literal (≤32 bytes), `conflictSha256:Sha256 or null`, and `retryable:false`, with all fields present and `additionalProperties:false`. The fixed `(code,message)` pairs are `AuthorityUnavailable/"authority unavailable"`, `FreshnessExpired/"freshness expired"`, `AdmissionMismatch/"admission mismatch"`, `PriorStateConflict/"prior state conflict"`, `NonceConflict/"nonce conflict"`, or `Corruption/"corruption detected"`; conflict digest is non-null only for NonceConflict/Corruption. The allowed error-code matrix is closed: Inspect=`AuthorityUnavailable|FreshnessExpired|AdmissionMismatch|Corruption`; LookupDuplicate=`AuthorityUnavailable|FreshnessExpired|AdmissionMismatch|Corruption`; AcceptControlCommand=all six; ProviderIngress=`AuthorityUnavailable|FreshnessExpired|AdmissionMismatch|PriorStateConflict|Corruption`; BeginDelivery=same five; CompleteDelivery permits those five only before a DeliveryStarted receipt exists and permits no OperationError afterward; CloseClient=`AuthorityUnavailable|Corruption`. Any code outside the operation's set closes the connection as corruption. There is no caller message, stack, path, generic code, or data object. Unknown operation/schema before a recognized parser, malformed length/canonical JSON, duplicate key, zero/gapped/replayed request ID, ancillary data, aggregate-buffer overflow, timeout, or truncated EOF emits no authority response and closes the connection. Per-connection aggregate buffered payload remains 16 MiB plus one 8-byte prefix.
 
-Runner events on the established runner channel use `chaos.aimock-runner-event/v1`, an `additionalProperties:false` closed union with exactly `schemaVersion:"chaos.aimock-runner-event/v1"`, `eventKind:RunnerEventKind` from the nine-literal enum below, `sequence:PositiveU64`, `payloadEncoding:PayloadEncoding` from enum `CanonicalPayload`, `SingleSignerEnvelope`, or `DualSignerEnvelope`, `payloadSchemaVersion:SchemaId`, `payloadTag:Id` equal to the mapped literal, `payloadBytesBase64:CanonicalBase64`, `payloadByteLength:U64`, and `payloadSha256:Sha256`; no field is nullable, sequence begins at 1 with no gaps, each payload is at most 1 MiB, decoded length/digest agree, and bytes are exactly the selected encoding whose inner schema/tag verifies. The exhaustive `(eventKind,encoding,innerSchema,innerTag)` mapping is FreshnessHead/SingleSignerEnvelope/`chaos.aimock-freshness-head/v1`/FreshnessHead; Revocation/DualSignerEnvelope/`chaos.aimock-revocation/v1`/Revocation; VolumeEnrollmentHead/SingleSignerEnvelope/`chaos.aimock-volume-enrollment-head/v1`/VolumeEnrollmentHead; ReceiverSupersession/DualSignerEnvelope/`chaos.aimock-receiver-supersession/v1`/ReceiverSupersession; ClientDeathAttested/CanonicalPayload/`chaos.aimock-client-death-attested/v1`/ClientDeathAttested; ClientReplacementEligibility/SingleSignerEnvelope/`chaos.aimock-client-replacement-eligibility/v1`/ClientReplacementEligibility; GenesisNoPriorEnrollment/DualSignerEnvelope/`chaos.aimock-no-prior-enrollment/v1`/NoPriorEnrollment; ReceiverEnrollment/SingleSignerEnvelope/`chaos.aimock-receiver-enrollment/v1`/ReceiverEnrollment; or ProcessActivation/SingleSignerEnvelope/`chaos.aimock-process-activation/v1`/ProcessActivation. ClientDeathAttested remains CanonicalPayload only because its exact tagged outer payload embeds and verifies `ClientDeathEnvelopeSigned`; replacement carries no embedded signer and therefore must be the mapped standard SingleSignerEnvelope. Each target schema is the exact table in this design; unknown/unsigned/wrong-encoding/mismatch closes the runner session and public admission before Store effect. Membership in this union is a predicate, not a count: a record belongs if it is consumed by the sidecar’s lifecycle machinery, signed by a non-sidecar authority, and delivered over the runner channel. It excludes `StoreReplayHeadReceipt` and `StoreReplayHeadAttestation`, which the sidecar signs with its own receiver key and therefore cannot be delivered to it, and the bootstrap and readiness records, which ride the bootstrap exchange or follow the recovery seal. Section 5.5.3.7 is normative for the lifecycle family’s ENCODING; this union is membership by DELIVERY, and the two sets differ for those reasons alone. Consumption by the lifecycle machinery does not imply driving a phase transition: seven members appear in the lifecycle transition arms, while `ClientDeathAttested` and `ClientReplacementEligibility` are consumed by the episode and command machinery for C12 replacement. The member count is not a count of phase-driving records. Stating the predicate is what turns the next missing member from a walk-blocking discovery into a check: members found by absence are found three times, members found by construction once. The union is bounded by the CHANNEL, not by readiness: it opens once the sidecar owns `receiver.lock` and the runner session is established, and its members are consumed across the whole phase walk rather than after it — `ReceiverSupersession` and `GenesisNoPriorEnrollment` at `Empty`, `VolumeEnrollmentHead` at `ReplayAttested`, `FreshnessHead` at `Activated`/`Fresh`, `ReceiverEnrollment` at `GenesisProof`/`Superseded`, and `ProcessActivation` at `VolumeAcknowledged`. A separate pre-readiness exchange for the genesis arm was considered and refused: genesis and supersession are the two arms of one mutually exclusive decision (section 5.5.5), and splitting one decision across two channels would mint two emission paths for a single fact. The lifecycle stream is open-ended by construction: it has no terminal state, its sequence begins at 1 with no stated end, freshness heads recur for the campaign’s life, and section 5.5.3 bounds it by connection liveness rather than by count. Its bounds are therefore per-event and liveness-scoped; an aggregate frame-count bound would impose termination on an open stream and would be wrong in kind. There is no generic runner event or payload; parser/source admission is blocked by `SUBCONSCIOUS-aimock-runner-transport` until every mapping/order/cap mutation passes.
+Runner events on the established runner channel use `chaos.aimock-runner-event/v1`, an `additionalProperties:false` closed union with exactly `schemaVersion:"chaos.aimock-runner-event/v1"`, `eventKind:RunnerEventKind` from the nine-literal enum below, `sequence:PositiveU64`, `payloadEncoding:PayloadEncoding` from enum `CanonicalPayload`, `SingleSignerEnvelope`, or `DualSignerEnvelope`, `payloadSchemaVersion:SchemaId`, `payloadTag:Id` equal to the mapped literal, `payloadBytesBase64:CanonicalBase64`, `payloadByteLength:U64`, and `payloadSha256:Sha256`; no field is nullable, sequence begins at 1 with no gaps, each payload is at most 1 MiB, decoded length/digest agree, and bytes are exactly the selected encoding whose inner schema/tag verifies. The exhaustive `(eventKind,encoding,innerSchema,innerTag)` mapping is FreshnessHead/SingleSignerEnvelope/`chaos.aimock-freshness-head/v1`/FreshnessHead; Revocation/DualSignerEnvelope/`chaos.aimock-revocation/v1`/Revocation; VolumeEnrollmentHead/SingleSignerEnvelope/`chaos.aimock-volume-enrollment-head/v1`/VolumeEnrollmentHead; ReceiverSupersession/DualSignerEnvelope/`chaos.aimock-receiver-supersession/v1`/ReceiverSupersession; ClientDeathAttested/CanonicalPayload/`chaos.aimock-client-death-attested/v1`/ClientDeathAttested; ClientReplacementEligibility/SingleSignerEnvelope/`chaos.aimock-client-replacement-eligibility/v1`/ClientReplacementEligibility; GenesisNoPriorEnrollment/DualSignerEnvelope/`chaos.aimock-no-prior-enrollment/v1`/NoPriorEnrollment; ReceiverEnrollment/SingleSignerEnvelope/`chaos.aimock-receiver-enrollment/v1`/ReceiverEnrollment; or ProcessActivation/SingleSignerEnvelope/`chaos.aimock-process-activation/v1`/ProcessActivation. ClientDeathAttested remains CanonicalPayload only because its exact tagged outer payload embeds and verifies `ClientDeathEnvelopeSigned`; replacement carries no embedded signer and therefore must be the mapped standard SingleSignerEnvelope. Each target schema is the exact table in this design; unknown/unsigned/wrong-encoding/mismatch closes the runner session and public admission before Store effect. Membership in this union is a predicate, not a count: a record belongs if it is consumed by the sidecar’s lifecycle machinery, signed by a non-sidecar authority, and delivered over the runner channel. It excludes `StoreReplayHeadReceipt` and `StoreReplayHeadAttestation`, which the sidecar signs with its own receiver key and therefore cannot be delivered to it, and the bootstrap and readiness records, which ride the bootstrap exchange or follow the recovery seal. Section 5.5.3.7 is normative for the lifecycle family’s ENCODING; this union is membership by DELIVERY, and the two sets differ for those reasons alone. Consumption by the lifecycle machinery does not imply driving a phase transition: seven members appear in the lifecycle transition arms, while `ClientDeathAttested` and `ClientReplacementEligibility` are consumed by the episode and command machinery for C12 replacement. The member count is not a count of phase-driving records. Stating the predicate is what turns the next missing member from a walk-blocking discovery into a check: members found by absence are found three times, members found by construction once. The union is bounded by the CHANNEL, not by readiness: it opens once the sidecar owns `receiver.lock` and the runner session is established, and its members are consumed across the whole phase walk rather than after it — `ReceiverSupersession` and `GenesisNoPriorEnrollment` at `Empty`, `VolumeEnrollmentHead` at `ReplayAttested`, `FreshnessHead` at `Activated`/`Fresh`, `ReceiverEnrollment` at `GenesisProof`/`Superseded`, and `ProcessActivation` at `VolumeAcknowledged`. A separate pre-readiness exchange for the genesis arm was considered and refused: genesis and supersession are the two arms of one mutually exclusive decision (section 5.5.5), and splitting one decision across two channels would mint two emission paths for a single fact. The lifecycle stream is open-ended by construction: it has no terminal state, its sequence begins at 1 with no stated end, freshness heads recur for the campaign’s life, and section 5.5.3 bounds it by connection liveness rather than by count. Its bounds are therefore per-event and liveness-scoped; an aggregate frame-count bound would impose termination on an open stream and would be wrong in kind. There is no generic runner event or payload; parser/source admission is blocked by `SUBCONSCIOUS-aimock-runner-transport` until every mapping/order/cap mutation passes. A tenth member, `BrocaDeliveryObservation` (a host-witness `SingleSignerEnvelope` carrying the Broca received-byte observation that `Delivered` requires), is ruled (section 6.0.3) but not yet admitted: its inner payload schema and the WAL freeze-cut timing are open (section 6.0.3, O14). Until then the enum stays at nine, and `Delivered` cannot be appended from live traffic.
 
 All action, transaction, episode/provider, lifecycle/recovery, bootstrap/record/event, operation request/response, success/error, and offline-only supplied-key types are mandatory corpus entries. Shipped production encoders emit every production journal/wire type; supplied-key results and normalized projections are explicitly test/offline-only and have compile-time no-conversion boundaries. The corpus mutates every field, cap exact/+1, duplicate key, missing/extra key, wrong tag/schema/kind/operation/payloadEncoding, signer/preimage, request order, receipt/head/dependency/recipe, vector/cardinality, null arm, cause/state pair, digest/bytes, repeated authority/volume/provider identity, empty-head cut, and every crash/order cut. A generated schema-noun sweep visits every field ending `Receipt`, `Preview`, `Bytes`, `Evidence`, or `Vector`, requires an exact type and temporal producer, decodes every declared encoded inner value recursively, and rejects own-current/future append shapes at any depth. A separate exact-field-declaration sweep parses every normative ordered-field table/list and rejects any bare comma/semicolon/slash-group identifier without `fieldName:ExactType`, except the declared in-place component expansions `LifecycleScope`, `LifecycleReceiverIdentity`, `LifecycleVolumeIdentity`, `LifecycleValidity`, `LifecycleHeadVector`, `ActionAuthorityJoin`, `PriorEpisodeCut`, `ResponseScriptIdentity`, `EpisodeFactPrefix`, `CommandArmResponse`, `FourAuthorityDigests`, `AuthenticatedArtifactDigests`, `PreparedCommandArtifacts`, `AuthenticatedControlBytes`, and `CommandCoreV3`; suffixes such as `Sha256`, `Base64`, or `Receipt` never infer a type.
 
@@ -1351,663 +1351,319 @@ stderr and exiting 64.** The defect this replaces generalises beyond the two sub
 that ignores argv converts every probe misconfiguration into a lock-contending process, so a typo in a
 probe command must fail as a probe rather than silently succeed as a second sidecar.
 
-#### 6.0.3 Bun listener component contract (draft for ruling)
+#### 6.0.3 Bun listener component contract
 
-The chart defines the `bun-listener` container and the design defines its interfaces, but nothing yet says
-what the program does. This subsection specifies the component so it can be reviewed and then built. It is
-a draft: parts of it cannot be settled until the design's own contradictions and gaps below are ruled on,
-and it resolves none of them.
+The chart defines the `bun-listener` container and the design defines its interfaces. This subsection
+specifies what the program does. Every open question from the draft has been ruled except the pieces in
+6.0.3.0's OPEN table, which could not be decided from existing design facts.
 
 **How to read this subsection.** Every statement carries exactly one label:
 
 - **[INHERITED Lnnn]** restates something the design or chart already says, with the line cited.
-- **[NEW Dn]** is a decision this subsection proposes and that needs a ruling. The alternatives considered and
-  the reason for the choice are given with it.
-- **[OPEN On]** is blocked on a contradiction or gap in the design. Candidates are listed with their costs, and
-  where there is a lean it is labelled as a lean. No side is chosen.
+- **[RULED On]** records a ruling on a former open item. The ruling's design-text amendments are in the cited
+  lines outside this subsection.
+- **[NEW Dn]** is a component decision taken in this subsection, with the alternatives and the reason.
+- **[OPEN On]** is still open, with its owner and the reason it could not be decided.
 
-**Numbering.** The NEW decisions are numbered D1-D20 with gaps. D10, D12 and D13 were promoted to OPEN O7
-(the 8080 wire contract), D11 to OPEN O11 (which malformed traffic leaves no audit fact), and D18 to OPEN O12
-(shutdown coordination). Their earlier proposals survive as candidates inside those items. No decision is
-missing: the remaining NEW decisions are D1-D9, D14-D17, D19 and D20.
+**Numbering.** The NEW decisions are D1-D9, D14-D17, D19 and D20. D10, D12 and D13 became O7; D11 became O11;
+D18 became O12. All three items are now RULED, so no decision is missing.
 
 Citation base: a bare `Lnnn` is a line of this file as it stands with this subsection in place. Chart lines
-are cited as `charts/chaos-aimock/templates/chaos-aimock.yaml` Lnn, and compiler lines as
+are cited as `charts/chaos-aimock/templates/chaos-aimock.yaml` Lnnn, and compiler lines as
 `src/chaos/network-compiler.ts` Lnnn.
 
-##### 6.0.3.0 Open items needing a ruling
+##### 6.0.3.0 Rulings and remaining open items
 
-| ID | Question | Lines in conflict or silent | Blocked until ruled |
-| --- | --- | --- | --- |
-| O1 | How does Bun establish its authority session: how does it obtain and present the `ProcessActivation` bytes and challenge? | L119, L299 vs. L327, L373, L597, L880; L383 and L907 deliver activation to the sidecar over the runner channel, and no line gives Bun a route to it | lifecycle phase `Authenticating` (6.0.3.2); therefore every forwarded operation (6.0.3.6-6.0.3.7) and the `Serving` readiness state |
-| O2 | Where does Bun's 7445 mTLS private key and certificate come from? | L3043, L3087, L3109 vs. L303, L299, `charts/chaos-aimock/templates/chaos-aimock.yaml` L48 and L166-170 | binding 7445 (6.0.3.5), NEW D17, 7445 control (6.0.3.7); therefore readiness |
-| O3 | Which peers may connect to 7445: the controller only, or also the external runner? | L3109 vs. `src/chaos/network-compiler.ts` L154-155 | the client-identity rule of NEW D17 |
-| O4 | How is the Broca client-side observer evidence that `CompleteDelivery` requires obtained? | L465, L476, L889 require it; no line defines a channel to Bun | sending `CompleteDelivery` (6.0.3.6 step 7), so no episode reaches `Delivered` through the listener |
-| O5 | What is the 7445 wire protocol? | L3109 and L3186 describe only its role; no schema, framing or cap is defined for 7445 | 7445 framing (6.0.3.7); the operation set, NEW D15, does not depend on it |
-| O6 | What bounds Bun's wait for `AuthorityReady`, and what happens to an activation signed for a Bun process kubelet then restarts? | `charts/chaos-aimock/templates/chaos-aimock.yaml` L158-165 (startup budget 30 x 2 s) vs. L731 and L681 (activation binds `bunProcess` host PID/start and container start) and L369; no line bounds the sidecar's time to `AuthorityReady` | a chart and lifecycle ruling; NEW D8's retry is bounded only through this ruling |
-| O7 | What is the 8080 HTTP wire contract: HTTP version, connection reuse, read deadlines, exact response headers, and what bytes (if any) a caller gets when there is no approved delivery? | L3088 says only "`8080/TCP` HTTP"; L872 and L887 define the forwarded fields, not the HTTP surface; L289 and L476 constrain delivery bytes only | 6.0.3.6 connection handling and every reply to a provider caller; formerly D10, D12, D13 |
-| O8 | Where does `authoritySessionId` come from? | L880 requires it on every request; no line defines who mints it or how Bun learns it; `InspectSuccess` (L896) does not carry it | every Bun request; ruled together with O1 |
-| O9 | How does Bun obtain `replacementEligibilityReceipt` for attempt-2 `BeginDelivery`? | L888 requires it for attempt 2; it arrives on the runner channel (L386, L907); none of the seven responses (L892-903) exposes it | C12 attempt-2 delivery |
-| O10 | Which receipt is `BeginDelivery`'s `authorizedPriorReceipt`, and from which response does Bun take it? | L888, L865 ("exact Held replacement or ReleaseAuthorized"), L271, L287, L896, L900 | 6.0.3.6 steps 5-6, therefore every delivery |
-| O11 | Which malformed provider requests may Bun reject locally, leaving no audit fact? (formerly D11) | L285 ("Every provider ingress first durably spools its raw body and appends its audit fact") and L874 (audited `InvalidMethod`, `InvalidTarget`, `HeaderPolicyRejected`) vs. L887 (enum-typed `method`, bounded `rawTarget`); the only unaudited carve-out the design grants is over-4-MiB input (L874) | 6.0.3.6 local rejection, and what the audit stream (and so the checkers) can see |
-| O12 | How does a SIGTERM drain end open handlers and cut writes, and in what order? (formerly D18) | L289 and L272-273 (terminal durable before the handler is closed) and L876 (`ServiceShutdown` needs `shutdownEvidenceSha256`, whose source is undefined) vs. `charts/chaos-aimock/templates/chaos-aimock.yaml` L99 (30 s grace) and L371 (the sidecar may close the Bun socket first) | the `Draining` phase (6.0.3.2) and exit code 0 vs. 69 on rollout |
+**RULED** (owner rulings: O1, O2, O8; parent rulings: the rest):
+
+| ID | Decision | Justifying line(s) |
+| --- | --- | --- |
+| O1 | Bun session setup is a separate, non-operation exchange on `authority.sock`: the sidecar issues a fresh per-connection challenge, Bun echoes it with the `processActivationDigest` (not the bytes), and the sidecar answers with the session ID and current digests. The proven properties are liveness, binding to the verified activation, and connection-local identity. **Exact-process binding is not claimed.** | L119, L299, L327, L373, L597 (amended); the activation bytes already reach the sidecar on the runner channel (L383, L907) |
+| O2 | Bun's 7445 certificate and key come from a runner-provisioned Kubernetes Secret mounted read-only into `bun-listener` only, as its own volume outside `authority-run`. The sidecar never mounts it. | L303 (amended); `charts/chaos-aimock/templates/chaos-aimock.yaml` L169-176, L241-247; runner provisions mTLS identities (L2699) |
+| O3 | 7445 admits the controller only. The compiler's two runner rows are removed; the design table is unchanged. | L2765; `src/chaos/network-compiler.ts` L154 (controller ingress, the only 7445 ingress row) |
+| O4 | Host-witness reads Broca's WAL directly, signs the observation, and delivers it to the sidecar as a new runner-event member. `CompleteDelivery` no longer carries observer fields. | L120 (host-witness authority over running containers); L465, L476, L867, L889, L907 (amended). L1709 is only a stopped-rootfs precedent |
+| O5 | 7445 uses the same 8-byte length-prefixed canonical-JSON framing and size discipline as the Unix sockets: one framing, one cap set. | L301; L343 (amended with the 7445 cap rule) |
+| O6 | The `bun-listener` startup probe is removed; only the readiness probe remains, and NEW D8 makes waiting indefinitely an intended property. | `charts/chaos-aimock/templates/chaos-aimock.yaml` L150-163; L731, L369 |
+| O7 | 8080 is HTTP/1.1, one request per connection, with a closed response header set (`Content-Type`, `Content-Length`, `Connection`). Episode-less outcomes get the fixed receiver error output; once an episode exists, a caller whose episode ends undelivered gets zero bytes. One request per connection is a simplification, not a necessity. | L285 (amended with the exact bytes); L233 |
+| O8 | The sidecar mints `authoritySessionId` per connection and returns it in `BunSessionEstablished` with the five digests every request repeats. | L373, L880 (amended) |
+| O9 | `InspectSuccess` gains `releaseAuthorizedReceipt` and `replacementEligibilityReceipt`, both nullable. | L896 (amended); `src/chaos/schema/aimock-inspect-response.v1.schema.json` |
+| O10 | `authorizedPriorReceipt` is the `ReleaseAuthorized` (T1 `CommandApplied`) receipt for both attempts. | L270-271, L287; L853, L865 (amended) |
+| O11 | Requests that `ProviderRequestIdentity` cannot represent are transport rejections with no audit fact (a consequence, not a choice). Ambiguous body framing is the one deliberate transport rejection. | L874 (amended); L872, L887 |
+| O12 | Shutdown is sidecar-led: the sidecar makes a shutdown terminal durable for every open episode before closing the Bun socket, Bun keeps held clients open until then, and a late `CompleteDelivery` gets the existing terminal. | L371, L902 (amended); L272-273, L289 |
+
+**OPEN** (could not be decided from existing design facts):
+
+| ID | Question | Owner | Why it is open | Blocks |
+| --- | --- | --- | --- | --- |
+| O13 | What is the content of the `shutdownEvidenceSha256` that the sidecar puts in shutdown terminals? | parent | The field is required (L227, L869, L870, L876) but no line defines the evidence object it hashes. The ruling fixes only its producer (the sidecar, L371). | appending shutdown terminals, so O12 falls back to recovery until ruled (L371) |
+| O14 | What is the `BrocaDeliveryObservation` inner payload schema, and what is the WAL freeze-cut timing (which WAL, when it is frozen, read and released relative to `DeliveryStarted` and the flush)? | parent | Only the type name `chaos.aimock-broca-delivery-observation/v1` and a 64 KiB decoded bound exist (L867); no field list, WAL location or cut rule is defined. L120 gives host-witness freeze-cut ownership but not a timing. | admitting the runner-event member (L907), its cap row, and therefore `Delivered` from live traffic |
+| O15 | How does Bun learn new head digests after session setup? | parent | `BunSessionEstablished` returns the digests current at setup (L373). Freshness heads advance by sequence (L732), and every request must repeat the current `freshnessHeadDigest` (L880). No frame refreshes them, and no rule says whether a stale digest ends the session. | long-lived sessions beyond one freshness head |
+| O16 | How does Bun complete a delivery whose client connection was lost after `DeliveryStarted`? | parent | `ConnectionLost` needs a `ClientLoss{clientDeathReceipt}` arm (L876, L889). Bun cannot mint that receipt, and no response returns it (L892-903). The sidecar can terminalize from `ClientDeathAttested` (L287, L385), but the design does not say what a later `CompleteDelivery` then receives; the L902 exception covers only shutdown terminals. | `CompleteDelivery` after client loss (NEW D20) |
+| O17 | How long may Bun wait for an HTTP request head and body on 8080? | parent | L301's 5 s progress deadline covers only the Unix-socket frames; no line bounds 8080 reads. | slow-client handling on 8080 |
+| O18 | Where does Bun obtain the `processActivationDigest` it presents in `BunSessionHello`? | owner (follows from O1) | The ruling has Bun present the digest (L299, L373), but the activation reaches only the sidecar, over the runner channel (L383, L907). Bun has no runner channel, hostPath or writable mount (L119, L303), and no frame before `BunSessionHello` carries the digest. If the sidecar sent it in `BunSessionChallenge`, the echo would prove only socket use, which may be all the owner's goal needs; that is the owner's call. | `Authenticating` (6.0.3.2 step 3), therefore every forwarded operation |
 
 **Settled during review: L383 is a runner-channel frame.** The row sits in the table headed "Runner-channel
-frame" (L375). L373 says those frames "are not Bun operations", and L907 lists
-`ProcessActivation/SingleSignerEnvelope` as a member of the runner-event union. Activation therefore reaches
-the sidecar from the runner, before readiness, and never from Bun.
-
-**O1: Bun session establishment.** The two sides, verbatim:
-
-- L299: "Bun connects only after `AuthorityReady`, echoes the fresh challenge, and presents the exact
-  host-witness-signed `ProcessActivation` bytes plus its digest." L119: "the sidecar accepts only a
-  host-witness-signed `ProcessActivation` plus a fresh connection challenge".
-- L373: "The Bun socket exposes seven Bun operations, all bounded, versioned, request-ID-bearing, canonical,
-  and path/FD-free." L597: "exactly the seven request/response pairs in the operation table above, plus the
-  separately listed runner-channel frames". L880: "Every recognized Bun request begins, in order, with its
-  exact schemaVersion, `operation` literal, `requestId:PositiveU64`, `authoritySessionId:Hex32`,
-  `receiverEnrollmentDigest:Sha256`, `processActivationDigest:Sha256`, `freshnessHeadDigest:Sha256`,
-  `admissionHeadDigest:Sha256`, `volumeEnrollmentHeadDigest:Sha256`". L327: "After bind, an unrecognized type
-  or a recognized type carrying any other schema is rejected by the same absence before operation-specific
-  parsing or side effects."
-
-None of the seven operations (L460-466, L884-890) is a handshake. Every request already presupposes a
-session ID and current head digests (L880), so no operation can bootstrap them; `Inspect` cannot, because it
-carries the same prefix. The activation binds Bun's own host PID/start (L731), which Bun cannot observe
-from inside its PID namespace (L119), and it reaches the sidecar from the runner (see "Settled" above).
-Candidates:
-
-- (a) Add an eighth Bun operation for session setup. Cost: amends the closed seven-operation wire (L373,
-  L597, L880, the L892 response list, the L905 error matrix, the L617 corpus wording) and the
-  `SUBCONSCIOUS-aimock-operation-wire` gate (L911). L880's uniform prefix and L373's per-operation activation
-  recheck cannot apply to the frame that creates the session, so it needs an exemption. It also runs against
-  6.0.2's reasoning that a gated wire should not grow verbs (L1333-1335).
-- (b) The sidecar pushes the activation bytes it received from the runner to Bun, and Bun echoes them.
-  Objection: `SO_PEERCRED` PID "can be unmapped or zero and is never authority" (L299; L119), so the echo
-  proves only that the peer can read the socket, and L299's "presents" becomes circular.
-- (c) Drop Bun's presentation entirely. The sidecar binds the session to the activation it already verified
-  (L383), with `SO_PEERCRED` UID/GID as the only connection-local check. Objection: L119 forbids treating a
-  peer credential as identity, and nothing then ties this connection to the activated process.
-- (d) A **non-operation, separately classified session-setup exchange** on the existing `authority.sock`,
-  keeping seven application operations. Precedents: L373 already classifies runner-channel frames as "not
-  Bun operations" that "do not increase the command operation count", and L301 already has a
-  "Bootstrap/session/control-setup" frame class capped at 1 MiB. Costs common to both sub-variants: new
-  schema constants in the L327 closed mapping and its startup self-check; a row in the L329-341 cap
-  registry (absence is rejection, L343); a row in the family table ending at L597; one sentence at L373/L880
-  saying the exchange precedes `requestId` 1. The reviewers split on how the activation bytes are handled,
-  and both sub-variants are recorded without choosing:
-  - (d1) The exact activation bytes reach Bun by **host-witness one-shot local delivery**, on the pattern
-    L124 uses for in-pod components ("accept only one-shot local deliveries from the enrolled
-    host-witness, bound to its current head and the exact receiver incarnation"). Bun then presents bytes,
-    digest and challenge echo as L299 requires, and L119/L299 stay unedited. Objection: Bun has no hostPath,
-    runner socket or writable mount (L119, L295; `charts/chaos-aimock/templates/chaos-aimock.yaml`
-    L166-170), so this needs a new, ruled Bun-side ingress for host-witness, plus corpus and gate entries.
-    The order of challenge issuance on the Bun connection relative to host-witness signing (L731 binds the
-    challenge) must also be fixed.
-  - (d2) Bun presents **only the activation digest plus the challenge echo**. The sidecar already holds the
-    exact signed bytes from the runner channel (L383, L907), so presenting them again adds no authority.
-    The exchange would be a server banner carrying `authoritySessionId` and the current head digests (see
-    O8), then a client echo. Objection: it rewords L119 and L299 ("presents the exact ... bytes" becomes
-    "presents the activation digest"), which changes the connection-binding contract. And because
-    `SO_PEERCRED` PID is unmapped (L119), the digest-plus-echo binds the connection only as strongly as
-    possession of the socket.
-
-- (e) **Host-witness-attested ephemeral Bun key with proof of possession** (a reviewer's candidate). Bun
-  generates a key pair in memory; host-witness, which observes Bun's host PID/start (L299), attests the
-  public key inside or beside the activation; in the session-setup exchange Bun signs the sidecar's fresh
-  per-connection challenge with that key. This makes a digest-only presentation sound, because the proof is
-  something only the activated process holds, not something any socket user can echo. Cost: a key field in
-  the activation schema (L731), a signature step in the exchange, and host-witness attestation work. It
-  shares the Bun-to-signer path with O2 candidate (d).
-- (f) Make the PID mappable (`shareProcessNamespace` plus an NSpid field in the activation). **Foreclosed**:
-  the chart pins `shareProcessNamespace: false` (`charts/chaos-aimock/templates/chaos-aimock.yaml` L98,
-  annotated at L46) and the design requires it (L295).
-
-**The fork under (d1)/(d2)/(e).** The `SO_PEERCRED` objection does not discriminate between them: in every
-variant the peer PID is unmapped or zero and never authority (L119). What differs is what the connection
-proves. (d2) proves only that the peer can use the socket (UID/GID 65531 on the `0660` socket, L295) and
-answers a fresh challenge. (d1) adds possession of a delivered bearer artifact, which binds the connection
-to the activated process only if the delivery is exclusive to that process incarnation. It also has an
-ordering defect: L731 signs `challengeBase64` into the activation before Bun connects, so the signed
-challenge cannot be the fresh per-connection challenge L299 demands. (e) binds the connection to the
-activated process by construction. So the ruling is: must the session come from the exact activated
-process, or from any process allowed to use the socket?
-
-Lean (not a decision): (d), a non-operation exchange. No lean between (d1), (d2) and (e); the reviewers
-split.
-
-**O2: 7445 credential source.** Verbatim: L3087 "| `chaos-aimock-control` | ClusterIP | exact
-chaos-aimock Pod | `7445/TCP` mTLS | all |"; L3043 "The runner provisions campaign mTLS identities" and
-"mTLS is transport authentication, not action authority". Against: L303 "Bun receives only that directory,
-never the Store, marker, runner socket, campaign journals, or receiver lock";
-`charts/chaos-aimock/templates/chaos-aimock.yaml` L166-170 gives Bun exactly one mount, `authority-run`,
-`readOnly: true`; the same file's L48 annotates its contents `unix-socket-only`, and L90 sets
-`automountServiceAccountToken: false`; L299 "Neither handshake carries a path, FD, keyring object, private
-key, boolean verdict, or new root." No admissible channel remains for a TLS private key. Candidates:
-
-- (a) A read-only Secret volume mounted only in Bun. Cost: a chart change and edits to L303, L295 and L111
-  ("Bun has no ... mount"). It also puts a key on a mount, which the executor design deliberately avoids
-  (L2055).
-- (b) The runner sends the key to the sidecar, which forwards it to Bun over `authority.sock`. Cost:
-  contradicts L299 (no private key in a handshake), needs a new frame (see O1's costs), and makes the sidecar
-  carry a secret, against L293 ("not ... a generic signer").
-- (c) A host-witness unseal gate like the executor's (L2055). Cost: a new, heavyweight mechanism for a
-  non-authoritative bridge (L3062).
-- (d) Bun generates its key pair in memory and gets its public key certified through a signed record (runner
-  or host-witness), as activation is signed. Cost: needs a certification channel, which is the same missing
-  Bun-to-signer byte path as O1.
-- (e) Terminate 7445 in the Rust sidecar. Cost: runs against L293 ("not ... a full Rust HTTP listener"),
-  moves a network port to a container that has none (`charts/chaos-aimock/templates/chaos-aimock.yaml`
-  L171-220), and gives the sidecar network syscalls.
-
-Lean (not a decision): (d). The private key never leaves Bun's memory. It should be ruled together with O1.
-
-**O3: 7445 peer set.** L3109: "| all / all | chaos-aimock | ingress | exact controller Pod | `7445/TCP`
-mTLS | bounded episode-control forwarding; runner authority/freshness uses only the fixed host `SOCK_STREAM`
-socket |". L3101 gives only the controller the matching egress row. Against: `src/chaos/network-compiler.ts`
-L155 adds `runner-aimock-control-7445` ingress from the `external-runner` host prefix, L154 adds the matching
-runner egress, and L156 separately admits the controller (`controller-aimock-ingress-7445`). The compiler
-therefore admits both peers where the design admits one. L2980 ("permits only the enrolled runner cgroup to declared control Services")
-can be read either way. Candidates: (a) controller only, and the compiler rows are removed; (b) controller
-and runner, and L3109 is amended. What it changes: the client identities NEW D17 accepts, and whether the
-external runner scripts responses over 7445 directly or only through the controller. No lean: the network
-graph is admission-bound (L3126), so this is a network-contract ruling.
-
-**O4: observer evidence.** L465: "Listener reports exact response digest/status plus independent
-received-byte evidence digest from the client-side Broca WAL/observer". L476: "The listener must also return
-independent client-side received-byte evidence, such as a Broca WAL/observer digest". L889 makes
-`observerEvidenceBytesBase64` a required `CompleteDelivery` field. Bun runs on the server side of the
-provider connection, and no line gives it a path to Broca: none of the seven responses (L892-903) and none
-of the nine runner events (L907) carries the evidence. Candidates:
-
-- (a) The controller relays the observation to Bun over 7445. Cost: a message in the undefined 7445 protocol
-  (O5), and NEW D15 would have to admit it.
-- (b) Bun waits after writing the response and sends `CompleteDelivery` when the evidence arrives on 7445.
-  This is (a) plus a hold state in the listener.
-- (c) **Host-witness reads Broca's WAL directly and signs the observation**, delivered to the sidecar on the
-  runner channel as a new event kind. The authority for host-witness reading a **running** container is L120
-  (root host control, the containerd socket, and ownership of process/cgroup freeze cuts). L2053, which
-  has host-witness open "the stopped rootfs" during provenance preflight, is only a precedent for stopped
-  containers. `CompleteDelivery`'s observer fields move off the Bun request. Cost: a new L907 runner-event
-  member and cap row, an L889 field change, a new source for the observer fields of `Delivered` (L867),
-  and **required new work: a freeze-cut timing contract** naming the Broca WAL location and when the WAL is
-  frozen, hashed and released relative to `DeliveryStarted` and the response flush, so the observation is
-  a consistent cut. Signing product-data observations also widens host-witness's stated role. It keeps Bun
-  evidence-free (L293).
-- (d) The party that holds the observation submits it to the sidecar by some other ingress. Cost: amends
-  L889 and adds a sidecar ingress.
-
-No lean after review: (a)/(b) keep the product out of new host-witness work but depend on O5; (c) keeps Bun
-out of the evidence path but widens the runner channel.
-
-**O5: 7445 wire.** The design gives 7445 a role and nothing else: L3109 "bounded episode-control
-forwarding"; L3186 "the Bun listener forwards bounded raw wire components"; L3043 "mTLS is transport
-authentication, not action authority". Candidates:
-
-- (a) The same 8-byte big-endian length prefix and canonical JSON framing as the Unix sockets (L301). Each
-  frame carries a Bun-operation body without the session header; Bun adds the header (L880) and relays the
-  response unchanged. Caps are inherited from the operation table (L460-462).
-- (b) HTTP/2 with one endpoint per operation. Cost: a second framing with its own caps, and the full
-  canonicalization discipline restated for it.
-- (c) Raw pass-through of complete sidecar frames, with Bun rewriting only `requestId`. Cost: the controller
-  would need the session header, which is O8's missing data.
-
-Lean (not a decision): (a). It reuses one framing state machine and one cap registry.
-
-**O6: startup budget.** `charts/chaos-aimock/templates/chaos-aimock.yaml` L158-165 gives Bun a startup
-probe with `periodSeconds: 2` and `failureThreshold: 30`, so kubelet restarts Bun after about 60 s without
-readiness. L731 binds the activation to `bunProcess:LifecycleProcessIdentity` (host PID/start, container
-start; L681), L299 verifies those fields, and L369 says "Bun or sidecar session loss does not reconnect
-in-process" and requires the revocation and supersession path with a new sidecar. **Consequence: any kubelet
-restart of Bun (startup-probe expiry, or NEW D6's exit under the Deployment's restart policy) strands the
-activation bound to the old `bunProcess` and makes the restart a pair-replacement event.** No line bounds how
-long replay, attestation and runner acknowledgement take before `AuthorityReady` (L768, L772). Candidates:
-
-- (a) **Remove the `bun-listener` startup probe** and rely on the readiness probe
-  (`charts/chaos-aimock/templates/chaos-aimock.yaml` L150-157). A failing readiness probe only removes the
-  Pod from Service endpoints and never restarts the container; only startup and liveness probes do. Cost: one
-  chart edit. It does not change the consequence above for NEW D6's deliberate exit.
-- (b) Bound the sidecar's time to `AuthorityReady` in the design and size the startup budget to it. Cost:
-  that time depends on external freshness, replay and runner acknowledgement (L768), which the design does
-  not bound.
-- (c) Keep the budget and accept that a slow start becomes a pair replacement. Cost: a replacement livelock
-  whenever authority takes longer than about 60 s.
-
-Lean (not a decision): (a).
-
-**O7: 8080 HTTP wire contract.** L3088 gives only "`8080/TCP` HTTP" and L3110 "deterministic provider
-data only". L872 and L887 define the fields Bun forwards, not the HTTP surface callers see, and L289/L476
-constrain only delivery bytes. Every wire contract in this design is gated (L911), so the following, earlier
-drafted as NEW decisions, are open. Each is listed with the earlier proposal as a candidate, not a ruling:
-
-- **HTTP version and connection reuse** (formerly D10). Candidate: HTTP/1.1 only, one request per connection,
-  `Connection: close` on every response, because client-connection loss is what separates
-  `ClientLostAfterDeliveryStarted` from other causes (L287, L876) and a reused connection makes one request's
-  loss look like another's. Alternative: keep-alive, with loss attributed to the request in flight.
-- **Delivery response headers** (formerly D13). Candidate: status from the script, then exactly
-  `Content-Type`, `Content-Length` and `Connection: close`, because the script identity carries only status
-  and content type (L468), so any other header would be unapproved bytes. Alternative: a reviewed fixed
-  header set declared in the design.
-- **Reply when there is no approved delivery** (formerly D12). Candidate: close the client connection with
-  zero response bytes after any sidecar frame has been sent (`Unmatched`, `Rejected`, `OperationError`,
-  `Aborted`, `Abandoned`, session loss), because L289 forbids delivery bytes before `DeliveryStarted` and
-  L476 says unapproved bytes fail evidence admission. Alternative: a fixed bodiless status (for example
-  `503`). L285 supports the alternative for unmatched ordinary requests: "any protocol error bytes are fixed
-  receiver error output, not a response script and never enter delivery evidence", so such bytes need no
-  special case in the byte-honesty checker (`BYT`, section 12.9). That carve-out does not obviously cover
-  errors after a match. The reviewers did not settle this. Cost of the zero-byte candidate: provider clients
-  see a connection failure, not an HTTP status.
-- **Status bytes for locally rejected requests.** Which shapes are rejected is O11; the bytes written for
-  them are part of this item. Candidate: bodiless `400`/`413`/`414`/`431`/`501` as in O11's table, then close.
-- **Read deadlines.** No line bounds how long Bun waits for an HTTP request head or body. L301's 5 s deadline
-  covers only the Unix-socket frames.
-- **HTTP/1.0 and the reviewed comma-joinable header set.** L872 allows duplicate header names only for
-  "reviewed comma-joinable headers", and the design does not enumerate that set.
-- **Cases no candidate covers yet:** `HEAD` and no-body statuses, `Expect: 100-continue`, client pipelining,
-  and headers the HTTP runtime adds on its own. L233 makes every response header a delivery side effect
-  after the watermark, so runtime-added headers matter.
-
-**O8: `authoritySessionId` provenance.** The name occurs exactly twice in this design: L880 puts
-`authoritySessionId:Hex32` first after `requestId` in every Bun request, and L892 echoes it in every
-response. No line says who mints it, when, or how Bun learns it, and `InspectSuccess` (L896) does not carry
-it. If O5 (a) relays sidecar responses unchanged, the session ID also reaches the 7445 peer; the O5 ruling
-must say whether that is acceptable. Candidates: (a) minted by the sidecar and returned in the
-session-setup exchange of O1 (d); (b) derived by both sides from the activation and challenge; (c) minted by
-host-witness inside the activation. It is ruled together with O1: every O1 candidate needs one of these.
-
-**O9: attempt-2 `replacementEligibilityReceipt`.** The name occurs exactly once in this design, as a request
-field. L888: "`replacementEligibilityReceipt:StoreAppendReceipt or
-null` ... replacement receipt non-null only attempt 2". The eligibility record arrives on the runner
-channel (L386 "C12 attempt 2 only. Under `receiver.lock`, verify the host-witness signature"; L907
-`ClientReplacementEligibility/SingleSignerEnvelope`), and none of the seven responses (L892-903) returns its
-receipt. Candidates: (a) extend `InspectSuccess` with the latest eligibility receipt; (b) have the sidecar
-resolve it itself and drop the field from `BeginDelivery`; (c) deliver it to Bun with the attempt-2 client
-connection. Each amends a closed table (L896 or L888).
-
-**O10: `authorizedPriorReceipt` source.** L888 requires `authorizedPriorReceipt:StoreAppendReceipt`, and
-L865 describes it as "exact Held replacement or ReleaseAuthorized". The reviewers read the design three
-ways, recorded here without choosing:
-
-- (a) It is the `ReleaseAuthorized` episode receipt for **both** attempts. L271 and L287 route the C12
-  replacement through a fresh `ReleaseLatch` compare-and-set to `ReleaseAuthorized` before attempt 2, so
-  L865's "Held replacement" wording is loose, not a second source. The only Bun-visible source is then
-  `Inspect`'s `latestEpisodeReceipt` (L896) read after the relayed release succeeds.
-- (b) The receipts Bun already sees are enough: `ProviderIngressResult.episodeReceipt` (the `Held` receipt,
-  L900) and the `AcceptCommandResult` `resultReceipt` (L899).
-- (c) Neither is automatically the required receipt. `Inspect`'s latest receipt qualifies only with exact
-  state and episode checks and sidecar revalidation, and the `AcceptCommandResult` receipt is the T3
-  attestation receipt (L899), not an episode receipt.
-- (d) The `Held` receipt from `ProviderIngressResult` for attempt 1, and the `ReleaseAuthorized` receipt from
-  `Inspect` for attempt 2 (a later review's refinement, which would clarify L865 to "Held (attempt 1) or
-  ReleaseAuthorized (attempt 2)"). Against it: the transition table allows `DeliveryStarted` only from
-  `ReleaseAuthorized` (L270-271), including for a live held handler, so attempt 1 also passes through
-  `ReleaseAuthorized`.
-
-6.0.3.6 step 5 is written so that it holds under any of the four.
-
-**O11: local rejection policy (formerly D11).** Every ingress that reaches the sidecar is audited (L285), and
-L874 reserves audited reasons including `InvalidMethod`, `InvalidTarget` and `HeaderPolicyRejected`. The one
-unaudited transport rejection the design grants is over-4-MiB input (L874). Deciding which other malformed
-traffic Bun drops before the sidecar decides what the audit stream, and so every checker, can see. The
-reviewers split on whether that is a choice or a consequence: requests the L887 fields cannot represent
-cannot produce a `providerRequestIdentity`, so they cannot be audited in any case. Candidates:
-
-- (a) The fixed set below (the earlier D11, revised after review), enumerated in the design as an extension
-  of L874's carve-out.
-- (b) Widen L887 to raw method and target strings so that more shapes become auditable, shrinking the set.
-- (c) Reject locally only the over-4-MiB cases the design already names (R8, R9) and treat every other
-  shape as a design gap until L887 is widened.
-
-  | # | Shape rejected locally under (a) | Ground | Candidate reply (bytes are OPEN O7) |
-  | --- | --- | --- | --- |
-  | R1 | request line or header section that does not parse as HTTP/1.x | no `method`/`rawTarget`/header values exist | `400`, close |
-  | R2 | method token outside the seven-member `ProviderMethod` enum | L887 types `method` as that enum | `501`, close |
-  | R3 | request target longer than 8192 bytes | L887 bounds `rawTarget` to 1-8192 bytes | `414`, close |
-  | R4 | request target empty or not valid UTF-8 | a JSON string of 1+ bytes is required | `400`, close |
-  | R5 | header name over 128 bytes or not an RFC token; value over 8 KiB; sorted vector over 64 KiB | L872 caps on `ProviderHeader` | `431`, close |
-  | R6 | header value not valid UTF-8 | L872 requires UTF-8 values | `400`, close |
-  | R7 | *(withdrawn)* a repeated header name | duplicates **are** representable as two `ProviderHeader` entries, so they are forwarded and the sidecar decides (`HeaderPolicyRejected`, L874) against L872's comma-joinable rule | forwarded, not rejected |
-  | R8 | declared `Content-Length` over 4 MiB | L887/L874 body cap; refused before the body is read | `413`, close |
-  | R9 | chunked body exceeding 4 MiB while streaming | L874; cut at 4 MiB + 1 | close, no bytes |
-  | R10 | both `Content-Length` and `Transfer-Encoding`, repeated or invalid `Content-Length`, or a transfer coding other than `chunked` | **request-smuggling ambiguity** (RFC 9112 section 6.3): the length is often computable (for example from chunked framing), but a front end and Bun could disagree on where the body ends, so no single request identity can be trusted | `400`, close |
-  | R-T | chunked body carrying trailer fields | `ProviderIngress` has no trailer field (L887), so the trailers cannot be represented; dropping them silently would forward a request other than the one sent | `400`, close |
-
-  **L874 vs L887 under (a).** `InvalidTarget` stays reachable: a target in range that breaks L872's
-  "origin-form, no control/NUL" rule is representable, is forwarded, and is audited. `InvalidMethod` is
-  unreachable **for non-enum tokens**, because they cannot be encoded (R2). That does not show the sidecar
-  never rejects an enum member on policy grounds, so `InvalidMethod` may still be reachable that way. If the
-  design means non-enum methods to be audited, L887's `method` type must widen, which is candidate (b).
-
-**O12: shutdown coordination (formerly D18).** The earlier proposal was: on SIGTERM stop accepting, let
-in-flight writes finish within `terminationGracePeriodSeconds: 30`
-(`charts/chaos-aimock/templates/chaos-aimock.yaml` L99), send `CloseClient{ProtocolShutdown}` (L466, L890:
-never an abort), close held requests with zero bytes, and exit 0. Review found three holes:
-
-- **Held handlers.** Closing a held client connection before its episode has a durable terminal runs
-  against the rule that the terminal is durable before the handler closes (L272-273, L289). `CloseClient`
-  mutates nothing and cannot create that terminal.
-- **Writes cut at the deadline.** A write cut after `DeliveryStarted` can terminalize only as
-  `DeliveryAmbiguous{ServiceShutdownAfterDeliveryStarted}` with `shutdownEvidenceSha256` (L227, L870, L876).
-  L876 matches `flushOutcome` to cause, and no `flushOutcome` maps to `ServiceShutdown`. The design does not
-  say what the shutdown evidence is or who produces it, so Bun has no legal `CompleteDelivery` for such a
-  write. (This is not part of O4, which concerns Broca delivery evidence.)
-- **Race with the sidecar.** Both containers receive SIGTERM. If the sidecar closes `authority.sock` first
-  (L371), NEW D6 exits 69, not 0, and every rollout reads as a session loss.
-
-Candidates: (a) Bun sends `CompleteDelivery` with a `ServiceShutdown` arm before exit, once the design
-defines shutdown evidence; (b) Bun exits leaving post-start episodes to recovery, explicitly accepting
-unsealed recovery (L876 "missing required evidence keeps recovery unsealed"); (c) an ordered shutdown in which
-the sidecar terminalizes held and in-flight episodes before closing the Bun socket, and Bun treats a socket
-close while `Draining` as clean (exit 0). No lean; the reviewers did not settle it.
+frame" (L375). L373 says those frames are not Bun operations, and L907 maps `ProcessActivation` as a
+runner-event member.
 
 ##### 6.0.3.1 Role and trust boundary
 
 - **[INHERITED L293]** Bun is "an untrusted bounded protocol client, provider-data listener, and delivery
-  observer". The Rust sidecar owns the receiver key and Store. **[INHERITED L3062]** "Bun mTLS/provider
-  listeners are bounded non-authoritative bridges; no Kubernetes authority". **[INHERITED L3186]** "the Bun
+  observer". The Rust sidecar owns the receiver key and Store. **[INHERITED L2718]** "Bun mTLS/provider
+  listeners are bounded non-authoritative bridges; no Kubernetes authority". **[INHERITED L2842]** "the Bun
   listener forwards bounded raw wire components and reports non-authoritative delivery observations".
-- **[INHERITED L111, L216, L3151, L3186]** This component is not the existing `src/aimock-module.ts` or
-  `src/aimock-server.ts` stateless wrappers, which stay for ordinary E2E tests. **[INHERITED L3151,
-  L915-917]** It is not the local C03 prototype `src/chaos/aimock.ts` or the separate
-  `chaos-aimock-c03-local` binary, and it may not link or configure either.
-- **[INHERITED L295, L303, L119]** Bun mounts only `authority-run` at `/run/cortexkit/chaos-aimock`, has no
-  Store, PVC, `receiver.lock`, marker or runner socket, and can connect to `authority.sock` but cannot create,
-  unlink or replace any entry there. **[INHERITED `charts/chaos-aimock/templates/chaos-aimock.yaml`
-  L166-170]** That mount is `readOnly: true` (L169 of that file). **[INHERITED L295;
-  `charts/chaos-aimock/templates/chaos-aimock.yaml` L131-142]** Bun runs as `runAsNonRoot: true`,
-  `runAsUser: 65531`, `runAsGroup: 65531`, `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`
-  (L136 of that file), `capabilities.drop: [ALL]`, seccomp Localhost `cortexkit-chaos-aimock-bun.json`.
-  **[INHERITED `charts/chaos-aimock/templates/chaos-aimock.yaml` L127]** Its image is
-  `images.bun.repository@images.bun.digest`. **[INHERITED same file L130]** Its command is
-  `/usr/local/bin/chaos-aimock-listener`. **[INHERITED same file L143-149]** It declares ports `control`
+- **[INHERITED L111, L216, L2807, L2842]** This component is not the existing `src/aimock-module.ts` or
+  `src/aimock-server.ts` stateless wrappers. **[INHERITED L2807, L915-917]** It is not the local C03
+  prototype `src/chaos/aimock.ts` or the separate `chaos-aimock-c03-local` binary, and may not link or configure
+  either.
+- **[INHERITED L303, as amended by O2]** "Bun receives only that directory and its own read-only 7445 TLS Secret
+  volume, never the Store, marker, runner socket, campaign journals, or receiver lock." **[INHERITED L295,
+  L119]** Bun can connect to `authority.sock` but cannot create, unlink or replace any entry in
+  `authority-run`. **[INHERITED `charts/chaos-aimock/templates/chaos-aimock.yaml` L164-176]** The mounts are
+  `authority-run` at `/run/cortexkit/chaos-aimock` (`readOnly: true`, L167) and `listener-tls` at
+  `/etc/cortexkit/chaos-aimock-listener-tls` (`readOnly: true`, L175). **[INHERITED same file L131-142]** Bun
+  runs as `runAsNonRoot: true`, `runAsUser: 65531`, `runAsGroup: 65531`, `allowPrivilegeEscalation: false`,
+  `readOnlyRootFilesystem: true` (L136), `capabilities.drop: [ALL]`, seccomp Localhost
+  `cortexkit-chaos-aimock-bun.json`. **[INHERITED same file L127, L130, L143-149]** Image
+  `images.bun.repository@images.bun.digest`, command `/usr/local/bin/chaos-aimock-listener`, ports `control`
   7445/TCP and `data` 8080/TCP.
-- **[INHERITED L323]** Bun "sends bounded opaque bytes and receives bounded opaque results; it never
-  supplies a parsed authority object, keyring, signer, clock, path, or verdict." **[INHERITED L476]** It
-  cannot ask the sidecar for a cryptographic primitive or an arbitrary journal mutation.
-- **[INHERITED L289]** It writes no delivery byte before the sidecar has appended and fsynced
-  `DeliveryStarted`. **[INHERITED L472, L476]** The response script comes only from `BeginDeliverySuccess`;
-  Bun supplies no script, digest, length, status or content type.
-- **[INHERITED L476]** A compromised Bun can still write arbitrary network bytes. Those bytes fail evidence
-  and campaign admission because they lack the sidecar receipt and joins. `CompleteDelivery` is
-  non-authoritative.
+- **[INHERITED L323]** Bun "sends bounded opaque bytes and receives bounded opaque results; it never supplies a
+  parsed authority object, keyring, signer, clock, path, or verdict." **[INHERITED L476]** It cannot ask the
+  sidecar for a cryptographic primitive or an arbitrary journal mutation.
+- **[INHERITED L289, L233]** It writes no delivery byte before the sidecar has appended and fsynced
+  `DeliveryStarted`. **[INHERITED L472]** The response script comes only from `BeginDeliverySuccess`.
+- **[INHERITED L476]** A compromised Bun can still write arbitrary network bytes; they fail evidence admission.
+  **[INHERITED L465, L476, as amended by O4]** Bun is no longer in the client-side evidence path: host-witness
+  delivers the Broca observation.
 - Bun may **not**, on its own authority: decide an episode terminal state; attest client death
-  (**[INHERITED L385]** that is a host-witness-signed runner-channel frame, and **[INHERITED L283]** "A TCP
-  reset, HTTP close, socket EOF, controller claim, or timeout alone authorizes no transition"); reconnect a
-  lost authority session in-process (**[INHERITED L369]**); or parse or validate a command bundle's authority
-  content (**[INHERITED L323, L813]**).
-- **[NEW D19] No configuration input.** Ports, the authority socket path, the probe socket name and all limits
-  are compiled constants. The binary reads no flags beyond NEW D4 and no configuration environment variables.
-  Alternative: env or flag configuration, rejected because it recreates the "caller-selected configuration
-  inputs" L319 forbids for the sidecar, on the untrusted side. Note: the sidecar's inherited-FD gate (L297)
-  is **not** carried over. A Bun runtime opens its own descriptors before user code runs, so an exact
-  `0,1,2` allowlist cannot hold at JS entry. Whether Bun needs an equivalent gate is left unruled.
+  (**[INHERITED L385, L283]**); reconnect a lost session in-process (**[INHERITED L369]**); or parse a command
+  bundle's authority content (**[INHERITED L323, L813]**).
+- **[NEW D19] No configuration input.** Ports, the authority socket path, the probe socket name, the TLS
+  directory and all limits are compiled constants. The binary reads no flags beyond NEW D4 and no configuration
+  environment variables. Alternative: env or flag configuration, rejected because it recreates the
+  "caller-selected configuration inputs" L319 forbids for the sidecar, on the untrusted side. The sidecar's
+  inherited-FD gate (L297) is not carried over: a Bun runtime opens descriptors before user code runs.
 
 ##### 6.0.3.2 Lifecycle phases
 
-The phase names below are **[NEW D2]**. The in-memory phase is the single source of the readiness verdict
-(6.0.3.3).
+Phase names are **[NEW D2]**; the in-memory phase is the single source of the readiness verdict.
 
-1. `Starting`. Argv is checked (NEW D4). Then the probe socket is bound **first**, before any other socket
-   (**[NEW D7]**), so that readiness answers `not-ready Starting` rather than connection-refused throughout
-   startup.
+1. `Starting`. Argv is checked (NEW D4). The probe socket is bound first (**[NEW D7]**). The TLS material is
+   read from `/etc/cortexkit/chaos-aimock-listener-tls` (NEW D17); missing or invalid material exits 70 before
+   any other socket is bound.
 2. `AwaitingAuthority`. Bun connects to `/run/cortexkit/chaos-aimock/authority.sock` (**[INHERITED L316]**).
-   **[INHERITED L772]** The sidecar binds that socket only after its readiness receipt permits
-   `AuthorityReady`, so `ENOENT` or `ECONNREFUSED` means "sidecar not ready", not an error. **[NEW D8]** Bun
-   retries on a fixed 250 ms interval with no attempt cap. **The retry is bounded only through the O6
-   ruling**: under the current chart the startup probe ends it after about 60 s; if O6 removes the startup
-   probe, nothing in the listener bounds it and the wait lasts until the sidecar is ready or the Pod is
-   deleted. Alternative: exponential backoff with a cap, rejected because a cap would make Bun exit on its
-   own clock, a second deadline uncoordinated with whatever O6 rules.
-3. `Authenticating`. **Blocked on O1 and O8.** Inherited constraints any ruling must keep: **[INHERITED
-   L299]** `SO_PEERCRED` is only a UID/GID check and never identity. **[INHERITED L880]** Request IDs start at
-   1 and increase by exactly one per connection. **[INHERITED L301]** Every frame has an 8-byte big-endian
-   length prefix, canonical JSON, the per-class caps, a 16 MiB aggregate per connection and a 5 s progress
-   deadline.
-4. `Binding`. After an authenticated session exists, Bun binds 8080, then 7445 (7445 is blocked on O2).
-   **[NEW D7]** No provider or control socket is bound before the session exists. Alternative: bind at
-   start and refuse or hold requests, rejected because **[INHERITED L772]** only the readiness receipt
-   permits "listener admission", and a bound port accepts TCP connections before any authority exists.
-5. `Serving`. The only ready phase (6.0.3.3).
-6. `Draining` (SIGTERM). **Blocked on O12.** What is settled: Bun stops accepting new connections on
-   SIGTERM. **[INHERITED L466, L890]** `CloseClient` closes the connection only and is never an abort.
-   **[INHERITED `charts/chaos-aimock/templates/chaos-aimock.yaml` L99]** The grace period is 30 s. How held
-   and in-flight episodes end, in what order, and whether Bun exits 0 or 69 are O12.
-7. `Failed`. Entered on authority-session loss: EOF, socket error, the sidecar closing it, or a malformed
-   sidecar response. **[INHERITED L369]** "Bun or sidecar session loss does not reconnect in-process".
-   **[INHERITED L371, L771]** The sidecar itself closes the Bun socket on runner loss or revocation.
-   **[INHERITED L369]** A sidecar restart rotates the receiver incarnation, which the activation binds
-   (**[INHERITED L299]**), so an old session can never be resumed. **[NEW D6]** Bun marks itself not-ready,
-   closes every 8080 and 7445 connection without writing further bytes, and exits (code in NEW D5). The
-   restarted container returns to `AwaitingAuthority`, and **[INHERITED L119]** "Replacement follows the
-   persisted revocation/quiescence barrier before a new pair is admitted" (see O6's consequence).
-   Alternative: stay alive and wait for a new sidecar, rejected because the new pair needs a new Bun
-   activation bound to a Bun process (L731), and a long-lived process whose session died cannot be told
-   apart from one that never had one.
+   **[INHERITED L772]** The socket exists only after `AuthorityReady`, so `ENOENT` or `ECONNREFUSED` means "not
+   ready yet". **[NEW D8]** Bun retries every 250 ms with no attempt cap and no deadline. **With the startup
+   probe removed (RULED O6), waiting not-ready indefinitely is intended**: a slow sidecar leaves the Pod out of
+   Service endpoints (readiness red) but never restarts Bun, because a restart would strand the activation that
+   records this process (L731, L369). Only Pod deletion ends the wait. Alternative: a Bun-side deadline,
+   rejected because an exit would be that restart.
+3. `Authenticating`. **[INHERITED L373, L299, as amended by O1]** Bun reads `BunSessionChallenge`, sends
+   `BunSessionHello` (the echoed challenge and its `processActivationDigest`), and reads `BunSessionEstablished`
+   (`authoritySessionId` and the five current digests, **[RULED O8]**). **[INHERITED L880]** Request IDs then
+   start at 1. **[INHERITED L301]** Framing, per-class caps, the 16 MiB aggregate and the 5 s progress
+   deadline apply. Where Bun obtains the `processActivationDigest` it presents is **OPEN O18**.
+4. `Binding`. After `BunSessionEstablished`, Bun binds 8080, then 7445. **[NEW D7]** Nothing is bound before
+   the session exists, because **[INHERITED L772]** only the readiness receipt permits "listener admission".
+5. `Serving`. The only ready phase.
+6. `Draining` (SIGTERM). **[INHERITED L371, as amended by O12]** Bun stops accepting new 8080 and 7445
+   connections and keeps held client connections open. It continues relaying in-flight operations until the
+   sidecar, having made shutdown terminals durable, closes the authority socket. It then closes every
+   remaining client connection with zero bytes and exits 0. `CloseClient{ProtocolShutdown}`
+   (**[INHERITED L466, L890]**) is not needed and is never an abort. The grace period is 30 s
+   (**[INHERITED `charts/chaos-aimock/templates/chaos-aimock.yaml` L99]**). Until O13 is ruled, the sidecar
+   cannot append shutdown terminals (L371), so the drain ends at the grace period and recovery handles the
+   episodes.
+7. `Failed`. Authority-session loss outside `Draining` (EOF, socket error, sidecar close, malformed response).
+   **[INHERITED L369, L371, L771]** No in-process reconnect. **[NEW D6]** Bun marks itself not-ready, closes
+   every 8080 and 7445 connection without further bytes, and exits (NEW D5). **[INHERITED L119]** The restarted
+   container waits for a new pair to be admitted.
 
 ##### 6.0.3.3 Readiness
 
-**Predicate. [NEW D2]** Ready if and only if the in-memory phase is `Serving`. That requires, transitively, a
-sidecar at `AuthorityReady` (L772), an authenticated session (O1, O8) and both ports bound (7445 is O2). This
-is consistent with the Pod annotation `readiness-contract: authority-response-authorityready-exact-recovery-receipt`
+**Predicate. [NEW D2]** Ready iff the in-memory phase is `Serving`. That requires a sidecar at
+`AuthorityReady` (L772), an established session (L373) and both ports bound. It is consistent with the Pod
+annotation `readiness-contract: authority-response-authorityready-exact-recovery-receipt`
 (**[INHERITED `charts/chaos-aimock/templates/chaos-aimock.yaml` L56]**). **[NEW D2, by analogy to INHERITED
-L1318-1321]** The verdict is served from the live in-memory phase and never re-derived on the reply path: no
-sidecar round trip, no `Inspect`. The phase leaves `Serving` synchronously when the authority connection
-fails, before Bun exits.
+L1318-1321]** The verdict is served from the live phase with no sidecar round trip.
 
-**Probes. [INHERITED `charts/chaos-aimock/templates/chaos-aimock.yaml` L150-165]** A readiness probe
-(`periodSeconds: 2`, `timeoutSeconds: 2`, `failureThreshold: 3`) and a startup probe (`failureThreshold:
-30`; its future is O6), both exec `/usr/local/bin/chaos-aimock-listener readiness`. There is **no liveness
-probe** (the container spec, L126-170 of that file, has none). **[INHERITED L3091]** All harness probes
-are `exec`, so kubelet probe traffic creates no network lane.
+**Probes. [INHERITED `charts/chaos-aimock/templates/chaos-aimock.yaml` L150-163, as amended by O6]** Only a
+readiness probe (`periodSeconds: 2`, `timeoutSeconds: 2`, `failureThreshold: 3`) execs
+`/usr/local/bin/chaos-aimock-listener readiness`. There is no startup or liveness probe (comment at L158-163).
+**[INHERITED L2747]** Harness probes are `exec`.
 
-**Endpoint. [NEW D1]** The endpoint is an abstract-namespace Unix `SOCK_STREAM` socket named
-`\0cortexkit-chaos-aimock-listener-probe`. The 6.0.2 mechanism, a filesystem socket on `authority-run`, is
-unavailable: the mount is `readOnly: true` (`charts/chaos-aimock/templates/chaos-aimock.yaml` L169), Bun may
-not create entries there (L303), and the root filesystem is read-only (same file L136). Candidates
-considered:
+**Endpoint. [NEW D1]** An abstract-namespace Unix `SOCK_STREAM` socket named
+`\0cortexkit-chaos-aimock-listener-probe`. A filesystem socket is unavailable: `authority-run` is read-only for
+Bun (`charts/chaos-aimock/templates/chaos-aimock.yaml` L167, L303) and the root filesystem is read-only (L136).
+Abstract names are scoped to the Pod's shared network namespace, so the listener serves only a peer with UID
+65531 and the probe client accepts only a server with UID 65531 (the connection-local `SO_PEERCRED` check L299
+permits). The name vanishes with the process, so no stale node can answer as alive (unlike L1345-1347).
+Rejected alternatives: loopback TCP (an undeclared port listener that preflight blocks, L2782; Pod-wide with
+no credential gate); a new writable `emptyDir` (a second writable mount and a stale-node sweep); probing 7445 or
+8080 (the overloading 6.0.2 rejects at L1329-1335, and on 8080 each probe would append an audit fact, L285,
+L874); connecting to 8080 or reading `/proc/net/tcp` (cannot tell `Serving` from `Draining`); probing the
+sidecar (measures the wrong process). **Required follow-ups:** (1) declare the name in the preflight
+host/Pod listener inventory (L2782) and the fixed-channel table (L305-317); (2) confirm the reviewed
+`cortexkit-chaos-aimock-bun.json` profile allows `socket`, `bind`, `listen` and `accept4` on `AF_UNIX`, and that
+the Bun runtime can listen on an abstract name and read `SO_PEERCRED` without FFI; (3) **`EADDRINUSE`**: if the
+name is taken, Bun binds nothing else, prints one fixed stderr line and exits 70, never unlinking, renaming or
+running without a probe socket.
 
-- (a) **Abstract Unix socket. Chosen.** It needs no writable path, no mount and no chart change. It vanishes
-  when the process dies, so a stale node cannot answer as alive: the stale-sweep hazard 6.0.2 had to handle
-  (L1345-1347) does not exist. It is not a TCP/UDP port. Its weakness: abstract names are scoped to the
-  network namespace, which the whole Pod shares, so the sidecar (UID 65532) could connect to it or squat on
-  it. Mitigation: a two-way `SO_PEERCRED` check. The listener serves only a peer with UID 65531, and the
-  probe client accepts only a server with UID 65531, so a squatter's answer is rejected. This uses
-  `SO_PEERCRED` only as the connection-local UID check it is allowed to be (L299). Costs: the reviewed Bun
-  seccomp profile (L295) must allow `bind`/`listen`/`accept4` on `AF_UNIX`, and the preflight listener
-  inventory (L3126: "host/Pod listener inventory") must declare this name if it enumerates Unix sockets.
-  L295 says `authority-run` "exposes only" `authority.sock`; this socket is not on that mount.
-  **Required follow-ups for D1 to be admissible:** (1) declare the name
-  `cortexkit-chaos-aimock-listener-probe` in the preflight host/Pod listener inventory (L3126) and the
-  fixed-channel table (L305-317), because profile digests and listener sets are admission-pinned. (2) Confirm
-  that the reviewed `cortexkit-chaos-aimock-bun.json` profile allows `socket`, `bind`, `listen` and `accept4`
-  on `AF_UNIX`; the profile bytes are not in this repository. Also confirm that the Bun runtime can listen on
-  an abstract name and read `SO_PEERCRED` without FFI. (3) **`EADDRINUSE`:** if the bind in `Starting`
-  fails because the name is taken, Bun treats it as a squatter or a second listener, binds nothing else,
-  prints one fixed line to stderr and exits 70 (NEW D5). It never unlinks, retries under another name or
-  continues without a probe socket. The readiness probe then fails closed.
-- (b) Loopback TCP. Rejected. It is equally Pod-wide with no credential gate unless one is added, and it is a
-  new port listener that preflight blocks as "unexpected" (L3126) unless the listener set
-  (`src/chaos/network-compiler.ts` L10) and the forbidden-complement file grow.
-- (c) A filesystem socket on `authority-run`. Impossible: `readOnly: true` (`charts/chaos-aimock/templates/chaos-aimock.yaml` L169), and L303.
-- (d) A new Bun-only writable `emptyDir`. Rejected. It needs a chart change and a second writable mount, and
-  it brings back the stale-node sweep.
-- (e) An exec probe that only connects to 8080 (or a `tcpSocket` probe). No new listener, because under NEW
-  D7 8080 is bound only in `Binding` or later. Rejected: an unauthenticated connection touches the data port
-  every 2 s, and a bound port does not distinguish `Serving` from `Draining`. A `tcpSocket` probe also
-  breaks L3091's exec-only rule.
-- (f) The probe reads `/proc/net/tcp` for a LISTEN on 8080. No socket at all. Rejected: it cannot tell
-  `Serving` from `Draining` or `Binding`.
-- (g) Probe the sidecar (`authority-probe.sock` or `Inspect`). Rejected. It measures the sidecar, not the
-  listener, and `Inspect` needs a session the probe process does not have (O1, O8).
-- (h) Probe 7445 or 8080 with a request. Rejected; see the next paragraph.
-
-**Does 6.0.2's rejection of overloading existing endpoints apply here?** Yes, more strongly. 6.0.2 gave two
-reasons (L1329-1335). The first was that probe traffic would erode a peer-credential check. On 7445 the
-probe would need an mTLS client certificate, and no credential source exists even for the listener (O2). The
-alternative, a loopback exemption, is exactly the "weakened for the probe" widening 6.0.2 warns about. The
-second was that a gated wire would grow a verb. On 8080 every accepted request becomes `ProviderIngress`,
-which durably spools a body and appends an audit fact (L285, L874). A probe there would write Store bytes
-every 2 s, breaking the zero-Store-effect discipline 6.0.2 sets for probes (L1343-1344). Carving out a health
-path instead adds a verb to the provider data plane that C15N measures (L2541, L3128).
-
-**Protocol. [NEW D3, adopting INHERITED L1337-1341]** The probe is request-less. It connects, and the
-listener writes one line (`ready Serving` or `not-ready <Phase>`, at most 64 bytes) and closes. The probe
-subcommand connects with a 1 s timeout (below `timeoutSeconds: 2`) and exits 0 only on `ready`. It exits 1
-on `not-ready`, connection refused, timeout, a peer-UID mismatch or a malformed line.
+**Protocol. [NEW D3, adopting INHERITED L1337-1341]** Request-less: the listener writes one line (`ready
+Serving` or `not-ready <Phase>`, at most 64 bytes) and closes. The probe client uses a 1 s timeout and exits 0
+only on `ready`, 1 otherwise.
 
 ##### 6.0.3.4 Entrypoint argv
 
-**[NEW D4]** The vocabulary is closed. `argc == 1` (the chart's command,
-`charts/chaos-aimock/templates/chaos-aimock.yaml` L130) serves. `argv[1] == "readiness"` with `argc == 2`
-runs the probe client of NEW D3 (same file L153-154, L161-162). Anything else, including `liveness`, prints
-one fixed line to stderr and exits 64. `liveness` is excluded because the chart defines no Bun liveness
-probe; a verb nothing calls is untested surface, and adding one is a chart and design change. Alternative:
-accept `liveness` to mirror the sidecar (L1349), rejected for that reason.
-
-**Why an argv-ignoring entrypoint is dangerous. [INHERITED L1349-1352, applied to Bun]** Every probe
-execution would start a second full listener in the same container, every 2 s. That second process would
-race the first for the 7445 and 8080 binds before the first reaches `Binding`, connect to `authority.sock`
-as a second client, and turn a probe typo into a running process instead of a failed probe. The probe path
-therefore binds nothing but its client socket and connects to nothing but the abstract probe name.
+**[NEW D4]** Closed vocabulary. `argc == 1` (`charts/chaos-aimock/templates/chaos-aimock.yaml` L130) serves;
+`argv[1] == "readiness"` with `argc == 2` (same file L153-154) runs the probe client. Anything else, including
+`liveness`, prints one fixed stderr line and exits 64. **[INHERITED L1349-1352, applied to Bun]** An
+argv-ignoring entrypoint would start a second listener on every probe, racing the first for the 7445/8080
+binds and opening a second authority connection.
 
 ##### 6.0.3.5 mTLS on 7445
 
-- **[INHERITED L3087, L3109]** 7445 is mTLS. **[INHERITED L3043]** "mTLS is transport authentication, not
-  action authority". The sidecar verifies every signed control artifact whichever transport peer delivered
-  it (**[INHERITED L321, L886]**). **[INHERITED L2051]** The runner creates the campaign CA.
-- **Certificate source: OPEN O2.** Which client identities are accepted: **OPEN O3.**
-- **[NEW D17] Verification policy. Blocked by O2**: it presumes a server key and a campaign-CA trust anchor
-  whose source O2 has not ruled, and the accepted roles come from O3. Proposed policy once those exist:
-  TLS 1.3 only; both sides present certificates; the server requires a client certificate chaining to the
-  campaign CA with the role or roles O3 admits. A missing, expired, wrong-CA or wrong-role certificate fails
-  the TLS handshake with an alert and the connection is closed. Zero bytes are forwarded to the sidecar and
-  no sidecar frame is sent, because a failed handshake is not an authority event. Alternative: accept any
-  campaign-CA certificate and rely on the sidecar's signature checks. Rejected: L3109 names an exact peer,
-  and letting other campaign identities hold a forwarding lane widens the admitted graph (L3126).
+- **[INHERITED L2743, L2765]** 7445 is mTLS, and only the controller may connect (**[RULED O3]**).
+  **[INHERITED L2699]** "mTLS is transport authentication, not action authority"; the sidecar verifies every
+  signed artifact regardless (L321, L886). **[INHERITED L1707]** The runner creates the campaign CA.
+- **[RULED O2]** Certificate and key come from the runner-provisioned Secret at
+  `/etc/cortexkit/chaos-aimock-listener-tls` (L303; `charts/chaos-aimock/templates/chaos-aimock.yaml` L173-176,
+  L244-247).
+- **[NEW D17] Verification policy.** The Secret carries the standard `kubernetes.io/tls` entries `tls.crt` and
+  `tls.key`, plus `ca.crt` holding the campaign CA certificate; Bun reads them once in `Starting`. TLS 1.3 only.
+  The server presents `tls.crt` and requires a client certificate that chains to `ca.crt` and carries the
+  controller's campaign mTLS identity. A missing, expired, wrong-CA or non-controller certificate fails the
+  handshake with an alert, and the connection is closed with nothing forwarded. Alternative: accept any
+  campaign-CA certificate, rejected because L2765 names an exact peer and a wider accept set widens the
+  admitted graph (L2782). The exact identity field (SAN) the runner writes for the controller is fixed by the
+  runner's identity provisioning, not by this listener.
 
 ##### 6.0.3.6 8080 provider request handling
 
-- **[INHERITED L3088]** 8080 is plain HTTP. **[INHERITED L3110]** Ingress comes only from admitted
-  cortexkit-stack Pods, in the aimock-eligible network classes. HTTP version, connection reuse, read
-  deadlines and every byte written back to the caller are **OPEN O7**.
+- **[RULED O7]** HTTP/1.1 over plain TCP (**[INHERITED L2744]**), from admitted stack Pods only
+  (**[INHERITED L2766]**). One request per connection: every response carries `Connection: close`, and the
+  connection closes after one response. This is a simplification for loss attribution (L287, L876), not a
+  necessity. Response headers are exactly `Content-Type`, `Content-Length` and `Connection`. The parser and the
+  writer are raw HTTP/1.1, not the Bun runtime's `Request`/`Headers`/`Response` API: `Headers` comma-joins
+  repeated names, and a runtime writer adds headers (`Date`, `Server`, keep-alive) the closed set forbids.
 - **Limits. [INHERITED L872, L887]** Method from `GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS`; `rawTarget` 1-8192
-  bytes; header name at most 128 bytes (lower-case RFC token), value at most 8 KiB (canonical unfolded
-  UTF-8), sorted header vector at most 64 KiB; body at most 4 MiB decoded; `ProviderIngress` frame at most
-  6 MiB. **[INHERITED L874]** "Over-4-MiB input is rejected/connection-closed by transport before file
-  creation or Store bytes and cannot produce an ingress identity/outcome."
-- **Local rejection: OPEN O11.** Which malformed requests Bun rejects without forwarding (and so without an
-  audit fact) is a ruling. The candidate set, R1-R10 plus R-T, is listed under O11. Whatever the ruling,
-  the 8080 parser must be a raw HTTP/1.1 parser, not the Bun runtime's `Request`/`Headers` API. `Headers`
-  comma-joins repeated names, which would let the runtime, not the design, decide how duplicates reach the
-  sidecar.
+  bytes; header name at most 128 bytes, value at most 8 KiB, sorted vector at most 64 KiB; body at most 4 MiB
+  decoded; `ProviderIngress` frame at most 6 MiB.
+- **[RULED O11] Transport rejections** (no sidecar frame, no Store bytes, no audit fact; L874 as amended). All
+  rows except R10 are representation limits; R10 is the deliberate smuggling-safety rejection.
+
+  | # | Shape | Reply |
+  | --- | --- | --- |
+  | R1 | request line or header section not parseable as HTTP/1.1 | `400`, close |
+  | R2 | method outside the `ProviderMethod` enum | `501`, close |
+  | R3 | target longer than 8192 bytes | `414`, close |
+  | R4 | target empty or not valid UTF-8 | `400`, close |
+  | R5 | header name over 128 bytes or not an RFC token; value over 8 KiB; sorted vector over 64 KiB | `431`, close |
+  | R6 | header value not valid UTF-8 | `400`, close |
+  | R8 | declared `Content-Length` over 4 MiB, refused before the body is read | `413`, close |
+  | R9 | chunked body passing 4 MiB while streaming | close, no bytes |
+  | R10 | both `Content-Length` and `Transfer-Encoding`; repeated (even identical) or invalid `Content-Length`; a transfer coding other than `chunked` | `400`, close |
+  | R-T | chunked body carrying trailer fields (no field in L887) | `400`, close |
+
+  Each reply uses the closed header set with `Content-Length: 0` and no body. Repeated header names (the
+  withdrawn R7) are representable, so they are forwarded, and the sidecar decides (`HeaderPolicyRejected`).
+- **[RULED O7] Enumerated cases.**
+  - `HEAD`: in the enum, so forwarded and audited. HTTP/1.1 forbids a body in the response, so Bun writes the
+    status line and headers only; under L876 `Complete` needs `bytesWritten` equal to the script length, so
+    only an empty script can complete, and a non-empty script matched by `HEAD` cannot reach `Delivered`.
+  - No-body statuses (a script whose status is `1xx`, `204` or `304`): HTTP/1.1 forbids a response body, so the
+    same rule applies: only an empty script can complete. For `204` and `1xx`, `Content-Length` is omitted
+    (RFC 9110 section 8.6). A `1xx` status is not a valid final HTTP/1.1 response; the arm-time status range
+    (`100..599`, L468) is not narrowed by this listener.
+  - `Transfer-Encoding: chunked`: forwarded and audited; the body is de-chunked, and `bodyByteLength` and
+    `bodySha256` cover the decoded bytes. Any other coding, or chunked with trailers: transport rejection
+    (R10, R-T).
+  - `Expect: 100-continue`: the header is representable, so the request is forwarded and audited. Bun never
+    sends `100 Continue`, which would be a response byte before any sidecar decision; the client sends the
+    body after its own wait (RFC 9110 section 10.1.1).
+  - Pipelining: bytes after the first request on a connection are never parsed, forwarded or audited; the
+    connection closes after the one response. This is a transport rule of one-request-per-connection, not an
+    O11 representation limit.
+  - Duplicate `Content-Length`: transport rejection (R10), even when the values are identical.
+  - Runtime-added headers: none are written; the raw writer emits exactly the closed set.
+- **[RULED O7] Unanswered caller.** Episode-less outcomes (`Unmatched`, ingress `Rejected`) get the fixed
+  receiver error output defined in L285 (`404` or `400`, body `chaos-aimock: <outcome>` plus LF). Once an episode
+  exists (`Aborted`, `Abandoned`, session loss while held), the connection closes with zero bytes (L285, L233).
 - **Flow.**
-  1. Read the head and the bounded body, and compute `bodySha256` and `bodyByteLength`.
-  2. Send `ProviderIngress` (**[INHERITED L887]**) and wait for `ProviderIngressResult` (**[INHERITED
-     L900]**).
-  3. `Unmatched` or `Rejected`: reply per OPEN O7 (no approved delivery).
-  4. `Matched`: the episode is now `Held` (**[INHERITED L269]**). Bun keeps the client connection open.
-     **[NEW D20]** There is no listener-side hold timeout; the hold ends when the sidecar's state changes or
-     the client disconnects. **Before `DeliveryStarted`**, Bun reports a client disconnect to nobody:
-     **[INHERITED L283]** EOF or reset alone authorizes no transition, and client-death authority is the
-     host-witness-signed `ClientDeathAttested` (**[INHERITED L385]**). **After `DeliveryStarted`**, Bun
-     records `DeliveryWriteResult{flushOutcome: ConnectionLost}` (**[INHERITED L876]**) but **cannot
-     complete it on its own**. **[INHERITED L876]** `ConnectionLost` maps to
-     `DeliveryAmbiguous{ClientLostAfterDeliveryStarted}` only "with exact client-loss evidence", whose
-     `PostStartCauseEvidence` arm is `ClientLoss{clientDeathReceipt:StoreAppendReceipt}`, carried by
-     `CompleteDelivery` (L889). Bun cannot mint a `clientDeathReceipt` from an EOF, and no Bun response
-     returns one (`InspectSuccess`, L896, does not). So Bun keeps the write result, and the sidecar
-     terminalizes the episode itself from the runner channel's `ClientDeathAttested` (**[INHERITED L287,
-     L385]**). **Wire gap (reported, not ruled): L889 gives Bun no way to obtain the death receipt its
-     `ClientLoss` arm requires.** It is next to O4 but separate from it: O4 concerns Broca delivery evidence,
-     this concerns a death receipt. Alternative to the no-timeout rule: a Bun hold timeout, rejected because
-     it would be a Bun-owned terminal decision.
-  5. Learning of release or abort. **[NEW D14]** Bun issues `Inspect` (**[INHERITED L884, L896]**,
-     read-only) at two moments: **immediately after every `Matched` `ProviderIngressResult`**, and after
-     relaying each `AcceptControlCommand` response from 7445. Each time it compares `state` and
-     `latestEpisodeReceipt` for each held request. The observed state, not the event that caused the look,
-     is the trigger: a released episode leads to step 6, and `Aborted` or any other terminal ends the hold
-     with no approved delivery (O7). **Why both moments:** not every state change reaches the sidecar through
-     Bun. Runner-channel frames (`ClientDeathAttested`, revocation, `ClientReplacementEligibility`; L373-385,
-     L907) arrive without touching Bun. Counterexample for the Inspect-after-control-only rule (C12
-     attempt 2): attempt 1 dies and `ClientDeathAttested` arrives on the runner channel; a `ReleaseLatch`
-     relayed over 7445 makes the episode `ReleaseAuthorized` while Bun holds nothing; replacement eligibility
-     arrives on the runner channel; only then does the replacement request reach 8080 and match. With a look
-     only after control responses, Bun would hold it forever, waiting for a change that has already
-     happened. The look after `Matched` catches it. Remaining exposure: a runner-channel terminal that lands
-     while Bun holds a request and no control command follows (for example revocation) is seen only through
-     session loss (NEW D6) or client disconnect (D20). Alternative: periodic `Inspect` polling, rejected as
-     redundant load with a detection delay equal to the interval; it would, however, close that remaining
-     exposure. Which receipt this step hands to step 6 is **OPEN O10**; D14 fixes only when Bun looks.
-  6. `BeginDelivery` (**[INHERITED L464, L888]**) with `authorizedPriorReceipt` as ruled by **O10** and, for
-     attempt 2, `replacementEligibilityReceipt` as ruled by **O9**. `BeginDeliverySuccess` (**[INHERITED
-     L901]**) returns the script bytes, status and content type. **[INHERITED L464]** The sidecar has already
-     fsynced `DeliveryStarted`. The exact response bytes written are **OPEN O7**.
-  7. Bun builds `DeliveryWriteResult` (**[INHERITED L876]**: `bytesWritten` over the script bytes,
-     `flushOutcome`, `actualResponseSha256`, `nativeEvidenceProducer:"BunDeliveryObserver"`, evidence at
-     most 64 KiB) and sends `CompleteDelivery` (**[INHERITED L889]**). **Blocked on O4**: the required
-     Broca observer evidence has no source. Until O4 is ruled, the listener can build `DeliveryWriteResult`
-     but cannot complete the operation.
-- **[NEW D9] One outstanding request on the authority connection.** Requests are serialized. Alternative:
-  pipelining, rejected because the design does not say responses may arrive out of order (L892 requires only
-  `requestId` equality), and pipelined 6 MiB and 16 MiB frames can overflow the 16 MiB per-connection
-  aggregate (**[INHERITED L341]**), which closes the connection. Cost: a 16 MiB `AcceptControlCommand`
-  delays provider ingress while it runs.
+  1. Read the head and bounded body; compute `bodySha256` and `bodyByteLength`.
+  2. Send `ProviderIngress` (**[INHERITED L887]**) and wait for `ProviderIngressResult` (**[INHERITED L900]**).
+  3. `Unmatched` or `Rejected`: the fixed error output (L285).
+  4. `Matched`: the episode is `Held` (**[INHERITED L269]**); Bun keeps the connection open. **[NEW D20]** No
+     listener-side hold timeout. Before `DeliveryStarted`, a disconnect is reported to nobody (**[INHERITED
+     L283, L385]**). After `DeliveryStarted`, Bun records `DeliveryWriteResult{ConnectionLost}` (L876) but cannot
+     complete it without a death receipt; that gap is **OPEN O16**.
+  5. **[NEW D14]** Bun issues `Inspect` (**[INHERITED L884, L896]**) immediately after every `Matched`
+     `ProviderIngressResult` and after relaying each `AcceptControlCommand` response. The observed state is the
+     trigger. Runner-channel frames change state without passing through Bun (L373-385, L907). The C12 attempt-2
+     sequence shows why the look after `Matched` is needed: release and eligibility can both precede the
+     replacement request. A runner-channel terminal while a request is held and no control command follows is
+     seen only through session loss or disconnect.
+  6. `BeginDelivery` (**[INHERITED L464, L888]**) with `authorizedPriorReceipt` = `InspectSuccess.releaseAuthorizedReceipt`
+     (**[RULED O10, O9]**, L865, L896), and for attempt 2 `replacementEligibilityReceipt` =
+     `InspectSuccess.replacementEligibilityReceipt`. Bun sends `BeginDelivery` only when the first is non-null,
+     and for attempt 2 only when both are. `BeginDeliverySuccess` (**[INHERITED L901]**) returns the script;
+     Bun writes the status line, the closed header set and the script bytes.
+  7. Bun builds `DeliveryWriteResult` (**[INHERITED L876]**) and sends `CompleteDelivery` (L889 as amended: no
+     observer fields). `Delivered` additionally needs the host-witness Broca observation (**[RULED O4]**), whose
+     admission is **OPEN O14**.
+- **[NEW D9] One outstanding request on the authority connection.** The design does not allow out-of-order
+  responses (L892), and pipelined 6 MiB and 16 MiB frames can overflow the 16 MiB aggregate (**[INHERITED
+  L341]**). Cost: a 16 MiB `AcceptControlCommand` delays provider ingress while it runs.
 
 ##### 6.0.3.7 7445 control
 
-- **[INHERITED L468, L813]** "The accepted Arm T0 command bundle is the sole source of response-script
-  bytes". `responseScriptBytesBase64` is opaque `ControllerSignedArm/HttpResponseBodyBytes`. **[INHERITED
-  L793, L795-803]** The action identity is controller-signed, and `ArmControlRequest` carries the matcher
-  bytes. So a test scripts a response by having a signed `ArmLatch` command bundle, carrying both the
-  matcher and the response script, submitted through 7445. `ReleaseLatch` and `AbortLatch` go the same way.
-  Whether the submitter is the controller only or also the runner is O3.
-- **[NEW D15] 7445 may trigger exactly `Inspect`, `LookupDuplicate` and `AcceptControlCommand`.** The command
-  bundle bytes are forwarded unparsed (**[INHERITED L323]**), and the sidecar's response is relayed
-  byte-for-byte, including `OperationError` (**[INHERITED L905]**). `ProviderIngress`, `BeginDelivery` and
-  `CompleteDelivery` are never triggered from 7445: their inputs must come from Bun's own 8080 observation.
-  `CloseClient` is Bun-internal. Alternative: forward any of the seven, rejected because a 7445 peer could then
-  fabricate provider ingress or delivery. (O4 candidates (a)/(b) would require revisiting this.)
-- **Framing: OPEN O5.** Caps any ruling must keep: **[INHERITED L462, L886]** `AcceptControlCommand` request at
-  most 16 MiB; **[INHERITED L335]** command bundle at most 10 MiB; **[INHERITED L334]** control request at
-  most 1 MiB; **[INHERITED L460-461]** `Inspect` 64 KiB and `LookupDuplicate` 128 KiB requests. **[NEW D16]**
-  Bun enforces the per-operation request cap on 7445 input **before allocating the payload**, as the sidecar
-  does on its own sockets (L301). An oversize declared length closes the 7445 connection without forwarding.
-  Alternative: rely on the sidecar's cap, rejected because Bun would buffer up to 16 MiB of unverified bytes
-  before learning they are refused.
+- **[INHERITED L468, L813, L793, L795-803]** Responses are scripted by controller-signed `ArmLatch` command
+  bundles carrying matcher and script; `ReleaseLatch` and `AbortLatch` travel the same way.
+- **[RULED O5]** Frames use the same 8-byte big-endian length prefix and canonical JSON as the Unix sockets
+  (L301). Each frame carries one Bun-operation request body without the session header; Bun adds the header
+  (L880) and relays the sidecar's response unchanged. Caps (L343 as amended): the carried operation's request
+  and response caps from the operation table (L460-462, L884-886), and the 16 MiB per-connection aggregate
+  (L341). The responses relayed to the controller contain `authoritySessionId` (L892); that is acceptable because
+  the session ID is connection-scoped and gives no access to the Unix socket.
+- **[NEW D15]** 7445 may trigger exactly `Inspect`, `LookupDuplicate` and `AcceptControlCommand`. Bundles are
+  forwarded unparsed (**[INHERITED L323]**), and responses are relayed byte-for-byte, including `OperationError`
+  (**[INHERITED L905]**). Alternative: forward any of the seven, rejected because a 7445 peer could then
+  fabricate provider ingress or delivery.
+- **[NEW D16]** Bun enforces the carried operation's request cap before allocating the payload, as the sidecar
+  does (L301). An oversize length closes the 7445 connection with nothing forwarded.
 
 ##### 6.0.3.8 Failure modes
 
-Observable behaviour and code for each case. Process exit codes are **[NEW D5]** and follow sysexits: 0 clean
-drain, 64 usage, 69 authority unavailable or lost, 76 protocol violation from the sidecar, 70 internal error.
-Alternative: a single nonzero code, rejected because a restart caused by sidecar loss must be
-distinguishable in the logs from a Bun bug. Bytes written to provider callers are OPEN O7; the reply column
-gives the O7 candidates.
+Process exit codes are **[NEW D5]** (sysexits): 0 clean drain (including the socket close during `Draining`),
+64 usage, 69 authority unavailable or lost, 70 internal error (including missing TLS material and a taken probe
+name), 76 protocol violation from the sidecar. Alternative: a single nonzero code, rejected because sidecar
+loss must be distinguishable from a Bun bug.
 
 | Condition | Observable behaviour | Exit / reply |
 | --- | --- | --- |
-| Unknown argv | fixed stderr line, nothing bound | exit 64 (NEW D4) |
-| 8080 request in the O11 local-reject set (R1-R10, R-T; R7 withdrawn) | no sidecar frame, no Store bytes (L874 for the body cap) | per O11 table; bytes OPEN O7 |
-| 8080 request that is representable but rejected or unmatched by the sidecar | audit fact appended by the sidecar (L874) | no approved delivery; bytes OPEN O7 |
-| Sidecar not ready (`authority.sock` absent or refusing) | phase `AwaitingAuthority`; 8080 and 7445 not bound, so clients get TCP connection-refused; Service has no ready endpoint | probe exit 1; bound only as O6 rules (NEW D8) |
-| Sidecar gone mid-run (EOF or error on `authority.sock`, or the sidecar closes it per L371 or L771) | not-ready immediately; all 8080 and 7445 connections closed with no further bytes; probe socket vanishes | process exit 69 (NEW D5, D6); restart is a pair-replacement event (O6) |
-| Sidecar sends a malformed, oversize or out-of-order response | treated as session loss | process exit 76 (NEW D5) |
-| Sidecar returns `OperationError` (L905) | 7445: relayed unchanged (NEW D15); 8080: no approved delivery | none; 8080 bytes OPEN O7 |
-| Malformed 7445 frame (zero or oversize length, non-canonical, unknown operation, operation outside NEW D15) | 7445 connection closed, nothing forwarded, as the sidecar does for the same faults (L905) | connection close; framing waits on O5 |
-| 7445 bad TLS peer | TLS handshake alert, close, nothing forwarded | connection close (NEW D17, blocked by O2) |
-| SIGTERM | drain, blocked on O12 | exit 0 or 69, per O12 |
+| Unknown argv | fixed stderr line, nothing bound | exit 64 |
+| Probe name taken (`EADDRINUSE`) or TLS material missing/invalid | nothing else bound | exit 70 |
+| 8080 request in R1-R10, R-T | no sidecar frame, no Store bytes | per the O11 table |
+| 8080 request forwarded and `Unmatched` or `Rejected` | audit fact appended (L874) | fixed error output (L285) |
+| Episode ends without delivery | terminal recorded by the sidecar | zero bytes, close |
+| Sidecar not ready | `AwaitingAuthority`; ports not bound, so connection refused; not in Service endpoints | probe exit 1, indefinitely (NEW D8) |
+| Sidecar gone outside `Draining` | not-ready; all connections closed with no further bytes | exit 69; restart waits for a new pair |
+| Sidecar socket closed during `Draining` | remaining clients closed with zero bytes | exit 0 |
+| Malformed, oversize or out-of-order sidecar response, or a bad session-setup frame | treated as session loss | exit 76 |
+| Sidecar `OperationError` | 7445: relayed unchanged; 8080: episode-less fixed output or zero bytes, as above | none |
+| Malformed 7445 frame or operation outside NEW D15 | 7445 connection closed, nothing forwarded (as L905) | close |
+| 7445 bad TLS peer | TLS alert, close, nothing forwarded | close |
 
 ##### 6.0.3.9 Out of scope
 
 - Everything the sidecar decides: authority, Store, replay, recovery, terminal states, client death,
-  supersession (5.5.3, 5.5.5).
-- Choosing a side on O1-O12, and editing any design line those items cite.
-- Bun's seccomp profile contents, beyond noting that the profile must allow at least `socket`, `bind`,
-  `listen`, `accept4` and `connect` for `AF_UNIX` and `AF_INET`. Seccomp cannot filter on `sockaddr`
-  contents, so NEW D1 adds no syscall beyond those the TCP ports already need.
-- The image, Dockerfile and build recipe (section 6); implementation code and tests.
-- NetworkPolicy and the network compiler (section 17), except where O3 must be ruled there.
-- A Bun liveness probe (NEW D4 excludes the verb).
-- The existing stateless wrappers and the local C03 service (L111, L216, L915-917, L3151).
+  supersession (5.5.3, 5.5.5), including the sidecar half of the shutdown contract (L371).
+- O13-O18.
+- Generated schemas and corpus entries for the three session-setup frames (L373) and the future
+  `BrocaDeliveryObservation` member: required before the `SUBCONSCIOUS-aimock-operation-wire` and
+  `SUBCONSCIOUS-aimock-runner-transport` gates (L911), not produced by this subsection.
+- Bun's seccomp profile bytes (see NEW D1's follow-ups); the image, Dockerfile and build recipe (section 6).
+- The existing stateless wrappers and the local C03 service (L111, L216, L915-917, L2807).
 
 ### 6.1 Acyclic artifact chain
 

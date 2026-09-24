@@ -155,17 +155,23 @@ spec:
             periodSeconds: 2
             timeoutSeconds: 2
             failureThreshold: 3
-          startupProbe:
-            exec:
-              command:
-                - /usr/local/bin/chaos-aimock-listener
-                - readiness
-            periodSeconds: 2
-            timeoutSeconds: 2
-            failureThreshold: 30
+          # No startupProbe (and no livenessProbe) on purpose: a failing startup or liveness probe restarts the
+          # container, and a restarted listener is a new process. The signed ProcessActivation names the exact
+          # listener process in its bunProcess field (docs/chaos-suite-design.md 5.5.3.7), and session loss never
+          # reconnects in-process (5.5.3), so a restart would strand the activation and force a full pair
+          # replacement. A failing readinessProbe only removes the Pod from Service endpoints, so a slow sidecar
+          # start leaves the listener waiting rather than restarting.
           volumeMounts:
             - name: authority-run
               mountPath: /run/cortexkit/chaos-aimock
+              readOnly: true
+              mountPropagation: None
+            # The listener's own 7445 mTLS certificate and key, provisioned by the runner as a Secret. It is a
+            # separate volume outside /run/cortexkit/chaos-aimock (authority-run stays unix-socket-only) and is
+            # mounted in this container only: the Secret is transport credential, not authority state, and the
+            # authority sidecar never mounts it.
+            - name: listener-tls
+              mountPath: /etc/cortexkit/chaos-aimock-listener-tls
               readOnly: true
               mountPropagation: None
         - name: authority-sidecar
@@ -232,3 +238,10 @@ spec:
           hostPath:
             path: /run/cortexkit-chaos/runner-authority.sock
             type: Socket
+        # Read-only Secret volume for the bun-listener container only (see its volumeMounts). The mode is
+        # written in decimal: 292 is octal 0444. World-read is needed because no fsGroup is used and the
+        # listener runs as UID 65531; only the bun-listener container mounts the volume.
+        - name: listener-tls
+          secret:
+            secretName: {{ required "listener.tlsSecretName is required" .Values.listener.tlsSecretName }}
+            defaultMode: 292

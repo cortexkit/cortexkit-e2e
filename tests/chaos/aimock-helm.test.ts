@@ -42,6 +42,9 @@ const validValues: Values = {
     volumeEnrollmentHeadDigest: digest,
     activeMarkerDigest: digest,
   },
+  listener: {
+    tlsSecretName: "runner-provisioned-aimock-listener-tls",
+  },
   placement: {
     nodeName: "runner-node-01",
     nodeUid: uid,
@@ -276,10 +279,18 @@ function assertSecureTopology(documents: Manifest[]): void {
   const bunMounts = mounts(bun);
   const sidecarMounts = mounts(sidecar);
   const initMounts = mounts(init);
-  assert.deepEqual(bunMounts.map((mount) => mount.name), ["authority-run"]);
+  assert.deepEqual(bunMounts.map((mount) => mount.name), ["authority-run", "listener-tls"]);
   assert.deepEqual(sidecarMounts.map((mount) => mount.name).sort(), ["active-campaign", "aimock-store", "authority-run", "runner-authority"]);
   assert.deepEqual(initMounts.map((mount) => mount.name), ["authority-run"]);
   assert.equal(bunMounts[0]?.readOnly, true);
+  // The listener's own 7445 TLS Secret: read-only, outside authority-run (which stays unix-socket-only),
+  // and mounted by no other container.
+  const listenerTls = record(named(bunMounts, "listener-tls"), "listener TLS mount");
+  assert.equal(listenerTls.readOnly, true);
+  assert.equal(listenerTls.mountPath, "/etc/cortexkit/chaos-aimock-listener-tls");
+  assert.equal(String(listenerTls.mountPath).startsWith("/run/cortexkit/chaos-aimock"), false);
+  assert.equal(sidecarMounts.some((mount) => mount.name === "listener-tls"), false);
+  assert.equal(initMounts.some((mount) => mount.name === "listener-tls"), false);
   assert.equal(record(named(sidecarMounts, "authority-run"), "authority-run mount").readOnly, false);
   assert.equal(record(named(sidecarMounts, "active-campaign"), "marker mount").readOnly, true);
   assert.equal(record(named(sidecarMounts, "runner-authority"), "runner mount").readOnly, true);
@@ -288,7 +299,8 @@ function assertSecureTopology(documents: Manifest[]): void {
   assert.equal(record(named(sidecarMounts, "runner-authority"), "runner mount").mountPath, "/run/cortexkit-chaos/runner-authority.sock");
 
   const volumes = array(pod.volumes, "pod volumes").map((volume) => record(volume, "volume"));
-  assert.deepEqual(volumes.map((volume) => volume.name).sort(), ["active-campaign", "aimock-store", "authority-run", "runner-authority"]);
+  assert.deepEqual(volumes.map((volume) => volume.name).sort(), ["active-campaign", "aimock-store", "authority-run", "listener-tls", "runner-authority"]);
+  assert.deepEqual(record(named(volumes, "listener-tls"), "listener TLS volume").secret, { secretName: "runner-provisioned-aimock-listener-tls", defaultMode: 292 });
   assert.deepEqual(record(named(volumes, "authority-run"), "authority-run").emptyDir, {});
   assert.deepEqual(record(named(volumes, "aimock-store"), "store").persistentVolumeClaim, {
     claimName: "runner-provisioned-aimock-store",
@@ -304,14 +316,16 @@ function assertSecureTopology(documents: Manifest[]): void {
 
   const probes = [
     record(bun.readinessProbe, "Bun readiness"),
-    record(bun.startupProbe, "Bun startup"),
     record(sidecar.readinessProbe, "sidecar readiness"),
     record(sidecar.livenessProbe, "sidecar liveness"),
   ];
-  const [bunReadiness, bunStartup, sidecarReadiness, sidecarLiveness] = probes;
-  assert.ok(bunReadiness && bunStartup && sidecarReadiness && sidecarLiveness);
+  const [bunReadiness, sidecarReadiness, sidecarLiveness] = probes;
+  assert.ok(bunReadiness && sidecarReadiness && sidecarLiveness);
+  // The listener must have no probe that restarts it: a restarted listener is a new process, and the signed
+  // activation is bound to the exact listener process, so a restart forces a full pair replacement.
+  assert.equal(bun.startupProbe, undefined);
+  assert.equal(bun.livenessProbe, undefined);
   assert.deepEqual(array(record(bunReadiness.exec, "Bun readiness exec").command, "Bun readiness command"), ["/usr/local/bin/chaos-aimock-listener", "readiness"]);
-  assert.deepEqual(array(record(bunStartup.exec, "Bun startup exec").command, "Bun startup command"), ["/usr/local/bin/chaos-aimock-listener", "readiness"]);
   assert.deepEqual(array(record(sidecarReadiness.exec, "sidecar readiness exec").command, "sidecar readiness command"), ["/usr/local/bin/chaos-aimock-authority", "readiness"]);
   assert.deepEqual(array(record(sidecarLiveness.exec, "sidecar liveness exec").command, "sidecar liveness command"), ["/usr/local/bin/chaos-aimock-authority", "liveness"]);
   const annotations = podAnnotations;
@@ -417,6 +431,21 @@ test("hostile mutations cannot add files, policies, PVCs, or readiness bypasses"
     const pod = podSpec(only(copy, "Deployment"));
     const bun = named(array(pod.containers, "containers"), "bun-listener");
     array(bun.volumeMounts, "Bun mounts").push({ name: "aimock-store", mountPath: "/var/lib/cortexkit/chaos-aimock" });
+  });
+  rejectsMutation(documents, (copy) => {
+    const pod = podSpec(only(copy, "Deployment"));
+    const sidecar = named(array(pod.containers, "containers"), "authority-sidecar");
+    array(sidecar.volumeMounts, "sidecar mounts").push({ name: "listener-tls", mountPath: "/etc/cortexkit/chaos-aimock-listener-tls", readOnly: true });
+  });
+  rejectsMutation(documents, (copy) => {
+    const pod = podSpec(only(copy, "Deployment"));
+    const bun = named(array(pod.containers, "containers"), "bun-listener");
+    named(array(bun.volumeMounts, "Bun mounts"), "listener-tls").mountPath = "/run/cortexkit/chaos-aimock/tls";
+  });
+  rejectsMutation(documents, (copy) => {
+    const pod = podSpec(only(copy, "Deployment"));
+    const bun = named(array(pod.containers, "containers"), "bun-listener");
+    named(array(bun.volumeMounts, "Bun mounts"), "listener-tls").readOnly = false;
   });
   rejectsMutation(documents, (copy) => {
     const pod = podSpec(only(copy, "Deployment"));

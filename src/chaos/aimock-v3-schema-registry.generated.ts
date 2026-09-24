@@ -1712,17 +1712,6 @@ export const CHAOS_AIMOCK_V3_ENCODED_FIELD_OCCURRENCES = [
   },
   {
     "schemaVersion": "chaos.aimock-complete-delivery/v1",
-    "jsonPointer": "/properties/observerEvidenceBytesBase64",
-    "field": "observerEvidenceBytesBase64",
-    "classification": {
-      "kind": "opaque",
-      "maximumDecodedBytes": 65536,
-      "producer": "BrocaDeliveryObserver",
-      "evidenceTypeField": "observerEvidenceType"
-    }
-  },
-  {
-    "schemaVersion": "chaos.aimock-complete-delivery/v1",
     "jsonPointer": "/$defs/DeliveryWriteResult/properties/nativeEvidenceBytesBase64",
     "field": "nativeEvidenceBytesBase64",
     "classification": {

@@ -34,7 +34,9 @@ const routeKey = (row: Record<string, unknown>) => JSON.stringify(Object.fromEnt
 describe("closed network compiler", () => {
   test("renders every concrete global lane and treats stateful reply as metadata", () => {
     const source = input(); const compiled = compileNetworkContract(source, capabilities); const rows = compiled.allowlist.rows as Array<Record<string, unknown>>; const ids = rows.map((row) => row.id);
-    for (const id of ["runner-controller-7443", "controller-executor-7444", "controller-aimock-control-7445", "controller-host-witness-7446", "controller-api", "controller-dns-53-udp", "controller-dns-53-tcp", "runner-executor-7444", "controller-executor-ingress-7444", "stackA-executor-ingress-7444", "stackB-executor-ingress-7444", "executor-api", "runner-aimock-control-7445", "stackA-aimock-data-egress-8080", "stackB-aimock-data-ingress-8080"]) expect(ids).toContain(id);
+    for (const id of ["runner-controller-7443", "controller-executor-7444", "controller-aimock-control-7445", "controller-host-witness-7446", "controller-api", "controller-dns-53-udp", "controller-dns-53-tcp", "runner-executor-7444", "controller-executor-ingress-7444", "stackA-executor-ingress-7444", "stackB-executor-ingress-7444", "executor-api", "controller-aimock-ingress-7445", "stackA-aimock-data-egress-8080", "stackB-aimock-data-ingress-8080"]) expect(ids).toContain(id);
+    // The design admits only the controller on 7445; the external runner reaches chaos-aimock through the host runner socket instead.
+    for (const id of ["runner-aimock-control-7445", "runner-aimock-control-egress-7445"]) expect(ids).not.toContain(id);
     expect(compiled.allowlist).toMatchObject({ namespaceDenies: { podSelector: {}, allowRules: [] }, enforcement: { statefulReplies: true }, hostFirewall: { identityMatch: "cgroup-v2" } });
     expect(rows.some((row) => String(row.id).includes("stateful"))).toBe(false);
     const witnessLanes = rows.filter((row) => row.port === 7446 && ((row.subjectRole === "controller" && row.peerRole === "host-witness") || (row.subjectRole === "host-witness" && row.peerRole === "controller"))); expect(witnessLanes).toHaveLength(2); expect(witnessLanes.every((row) => row.policyRuleId === null)).toBeTrue();
@@ -127,8 +129,7 @@ describe("closed network compiler", () => {
       "stackA-dns-53-udp": ["cortexkit-stack-a", "coredns", "egress"], "stackA-dns-53-tcp": ["cortexkit-stack-a", "coredns", "egress"],
       "stackB-dns-53-udp": ["cortexkit-stack-b", "coredns", "egress"], "stackB-dns-53-tcp": ["cortexkit-stack-b", "coredns", "egress"],
       "executor-api": ["effect-executor", "api-server", "egress"],
-      "runner-aimock-control-egress-7445": ["external-runner", "chaos-aimock", "egress"],
-      "runner-aimock-control-7445": ["chaos-aimock", "external-runner", "ingress"], "controller-aimock-ingress-7445": ["chaos-aimock", "controller", "ingress"],
+      "controller-aimock-ingress-7445": ["chaos-aimock", "controller", "ingress"],
       "stackA-aimock-data-egress-8080": ["cortexkit-stack-a", "chaos-aimock", "egress"], "stackB-aimock-data-egress-8080": ["cortexkit-stack-b", "chaos-aimock", "egress"],
       "stackA-aimock-data-ingress-8080": ["chaos-aimock", "cortexkit-stack-a", "ingress"], "stackB-aimock-data-ingress-8080": ["chaos-aimock", "cortexkit-stack-b", "ingress"],
     };

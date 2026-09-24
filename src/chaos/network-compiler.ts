@@ -151,8 +151,6 @@ function compileRows(input: NetworkInput): NetworkRow[] {
     for (const protocol of ["UDP", "TCP"] as const) add(`${stackName}-dns-53-${protocol.toLowerCase()}`, roles[stackName], "egress", dnsPeer, 53, protocol);
   }
   add("executor-api", roles.effectExecutor, "egress", hostPeer("api-server", "api-endpoint", input.apiServer.hostPrefix, input.apiServer.hostPrefix), input.apiServer.port, "TCP");
-  add("runner-aimock-control-egress-7445", runner, "egress", servicePeer("chaos-aimock", input.services.aimockControl, input.roles.chaosAimock), 7445, "TCP", { policy: false, firewallRuleId: input.firewall.runnerExceptionsRuleId });
-  add("runner-aimock-control-7445", roles.chaosAimock, "ingress", hostPeer("external-runner", "host-prefix", input.runner.spkiSha256, input.runner.hostPrefix, input.runner), 7445, "TCP", { firewallRuleId: input.firewall.runnerExceptionsRuleId });
   add("controller-aimock-ingress-7445", roles.chaosAimock, "ingress", podPeer("controller", input.roles.controller), 7445, "TCP");
   if (input.services.aimockData !== undefined) for (const stackName of ["stackA", "stackB"] as const) {
     const stackRole = stackName === "stackA" ? "cortexkit-stack-a" : "cortexkit-stack-b";

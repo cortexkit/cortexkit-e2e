@@ -41,7 +41,9 @@
             "episode",
             "attemptCount",
             "authorityReadinessReceipt",
-            "latestEpisodeReceipt"
+            "latestEpisodeReceipt",
+            "releaseAuthorizedReceipt",
+            "replacementEligibilityReceipt"
           ],
           "properties": {
             "tag": {
@@ -83,6 +85,26 @@
               "$ref": "#/$defs/StoreAppendReceipt"
             },
             "latestEpisodeReceipt": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StoreAppendReceipt"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "releaseAuthorizedReceipt": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StoreAppendReceipt"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "replacementEligibilityReceipt": {
               "anyOf": [
                 {
                   "$ref": "#/$defs/StoreAppendReceipt"
