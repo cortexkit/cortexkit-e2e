@@ -28,6 +28,9 @@ storage:
   volumeEnrollmentHeadDigest: ""
   activeMarkerDigest: ""
 
+listener:
+  tlsSecretName: ""
+
 placement:
   nodeName: ""
   nodeUid: ""

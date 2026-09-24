@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "additionalProperties": false,
-  "required": ["images", "artifacts", "admission", "storage", "seccompProfiles", "placement"],
+  "required": ["images", "artifacts", "admission", "storage", "seccompProfiles", "placement", "listener"],
   "properties": {
     "images": {
       "type": "object",
@@ -65,6 +65,19 @@
         "provisioningRecordDigest": { "$ref": "#/definitions/digest" },
         "volumeEnrollmentHeadDigest": { "$ref": "#/definitions/digest" },
         "activeMarkerDigest": { "$ref": "#/definitions/digest" }
+      }
+    },
+    "listener": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tlsSecretName"],
+      "properties": {
+        "tlsSecretName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 253,
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+        }
       }
     },
     "placement": {

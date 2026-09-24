@@ -153,6 +153,7 @@ describe("pre-recovery inventory root preimages", () => {
       { id: "historicalIntendedDisposition", value: "cortexkit-chaos-historical-intended-disposition/v1", lengthEncoding: "U64BE" },
       { id: "preRecoveryInventoryVector", value: "cortexkit-chaos-aimock-pre-recovery-inventory-vector/v1", lengthEncoding: "U64BE" },
       { id: "preRecoveryInventoryRoot", value: "cortexkit-chaos-aimock-pre-recovery-inventory-root/v1", lengthEncoding: "U64BE" },
+      { id: "serviceShutdown", value: "cortexkit-chaos-aimock-service-shutdown/v1", lengthEncoding: "U32BE" },
     ] as const;
     expect(CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS).toEqual(expectedDomains);
     expect(catalog.domainSeparations).toEqual(expectedDomains);

@@ -202,6 +202,11 @@ export const CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS = [
     "id": "preRecoveryInventoryRoot",
     "value": "cortexkit-chaos-aimock-pre-recovery-inventory-root/v1",
     "lengthEncoding": "U64BE"
+  },
+  {
+    "id": "serviceShutdown",
+    "value": "cortexkit-chaos-aimock-service-shutdown/v1",
+    "lengthEncoding": "U32BE"
   }
 ] as const;
 export type ChaosAimockV3DomainSeparationId = typeof CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS[number]["id"];
@@ -1708,17 +1713,6 @@ export const CHAOS_AIMOCK_V3_ENCODED_FIELD_OCCURRENCES = [
     "classification": {
       "kind": "raw",
       "maximumDecodedBytes": 4194304
-    }
-  },
-  {
-    "schemaVersion": "chaos.aimock-complete-delivery/v1",
-    "jsonPointer": "/properties/observerEvidenceBytesBase64",
-    "field": "observerEvidenceBytesBase64",
-    "classification": {
-      "kind": "opaque",
-      "maximumDecodedBytes": 65536,
-      "producer": "BrocaDeliveryObserver",
-      "evidenceTypeField": "observerEvidenceType"
     }
   },
   {
