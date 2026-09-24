@@ -72,6 +72,31 @@ describe("runner WAL decoder and single-run summarizer", () => {
     });
   });
 
+  test("accepts Broca's per-attempt evidence record inside a settled run", () => {
+    // Copied verbatim from a production Broca WAL (broca v0.3.122), not typed by hand. Broca
+    // began writing one of these per transport attempt in that release, before the step's
+    // model_step_finished. C03 reads real Broca WALs, so a decoder or summarizer that rejected
+    // an unfamiliar record type would break on every WAL Broca writes from that release on.
+    const attemptRecord =
+      '{"type":"model_attempt_finished","step_id":1,"attempt":0,"request_body_len":535,' +
+      '"request_body_sha256":"0befd72024af63efa6ae4825f16bf95f5213669c1208c7ed0d4dcffa74406b6d",' +
+      '"http_status":200,"content_type":"text/event-stream; charset=utf-8","response_body_len":2647,' +
+      '"response_body_sha256":"4079a8d6d1839d108b38204989420f51f1e229b38f0bf627269f055eb3ff8a96",' +
+      '"outcome":"complete","ts_ms":1790283054891}';
+    const bytes = Buffer.concat([
+      frame(1n, 7n, { type: "run_started", run_id: "run-1" }),
+      framePayload(2n, 7n, Buffer.from(attemptRecord)),
+      frame(3n, 7n, { type: "model_step_finished", run_id: "run-1" }),
+      frame(4n, 7n, { type: "run_finished", reason: "completed" }),
+    ]);
+    expect(decodeRunnerWal(bytes)[1]?.record).toEqual(JSON.parse(attemptRecord));
+    expect(summarizeSingleRunWal(bytes, "run-1")).toMatchObject({
+      frameCount: 4,
+      runId: "run-1",
+      runFinishReasons: ["completed"],
+    });
+  });
+
   test("accepts a matching optional run_id on an additive run_finished record", () => {
     const bytes = Buffer.concat([
       frame(1n, 7n, { type: "run_started", run_id: "run-1" }),
