@@ -370,4 +370,17 @@ describe("broca lineage frames", () => {
   test("a lineage frame of the wrong length is rejected", () => {
     expect(() => decodeRunnerWal(lineageFrame(Buffer.alloc(24, 0xab)))).toThrow(/expected 16/);
   });
+
+  test("a file whose lineage frames name two different sessions is rejected", () => {
+    // Each frame here is individually valid (right length, zero seq/fence, correct digest), so only a
+    // comparison ACROSS frames can catch this. Broca refuses such a file as ConflictingLineageIds; a
+    // decoder that accepted it would splice two sessions' records into one run.
+    const otherId = Buffer.alloc(16, 0xcd);
+    const wal = Buffer.concat([
+      lineageFrame(lineageId),
+      frame(1n, 7n, { type: "run_started", run_id: "run-1" }),
+      lineageFrame(otherId),
+    ]);
+    expect(() => decodeRunnerWal(wal)).toThrow(/names lineage cdcd.*already named abab/);
+  });
 });

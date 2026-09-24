@@ -66,6 +66,10 @@ export function decodeRunnerWal(bytes: Buffer): DecodedWalRecord[] {
   let offset = 0;
   let expectedSeq = 1n;
   let previousFence: bigint | undefined;
+  // Broca writes a copy of the lineage frame after every record, so one file holds many of them.
+  // They must all name the same lineage: a file carrying two different ids mixes two sessions'
+  // histories, and broca itself refuses to open such a file (ConflictingLineageIds).
+  let lineageId: Buffer | undefined;
   while (offset < bytes.length) {
     if (records.length >= MAX_RUNNER_WAL_FRAMES) {
       throw new Error(`WAL frame count exceeds ${MAX_RUNNER_WAL_FRAMES}`);
@@ -104,6 +108,14 @@ export function decodeRunnerWal(bytes: Buffer): DecodedWalRecord[] {
         .digest();
       if (!lineageDigest.equals(bytes.subarray(offset + 21, offset + 53))) {
         throw new Error(`WAL lineage digest mismatch at byte ${offset}`);
+      }
+      const frameLineageId = bytes.subarray(offset + HEADER_LEN, offset + lineageTotal);
+      if (lineageId === undefined) {
+        lineageId = Buffer.from(frameLineageId);
+      } else if (!lineageId.equals(frameLineageId)) {
+        throw new Error(
+          `WAL lineage frame at byte ${offset} names lineage ${frameLineageId.toString("hex")}, but the file already named ${lineageId.toString("hex")}`,
+        );
       }
       offset += lineageTotal;
       continue;
