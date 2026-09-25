@@ -21007,6 +21007,8 @@ impl LifecyclePhase {
                 Ok(Self::Activated)
             }
             (Self::Activated | Self::Fresh, AuthorityRecordKind::FreshnessHead) => Ok(Self::Fresh),
+            (Self::Ready, AuthorityRecordKind::FreshnessHead) => Ok(Self::Ready),
+            (Self::AuthorityReady, AuthorityRecordKind::FreshnessHead) => Ok(Self::AuthorityReady),
             (Self::Fresh, AuthorityRecordKind::SafePrefixRecoveryCompleted) => {
                 Ok(Self::RecoverySealed)
             }
@@ -24919,11 +24921,11 @@ impl AuthorityLifecycleAdapter {
             .map_err(lifecycle_record_admission_rejection)?;
         if !matches!(
             self.lifecycle.phase.get(),
-            LifecyclePhase::Activated | LifecyclePhase::Fresh
+            LifecyclePhase::Activated | LifecyclePhase::Fresh | LifecyclePhase::AuthorityReady
         ) {
             return Err(runner_lifecycle_rejection(
                 RunnerLifecycleAdmissionRejectionCode::FreshnessHeadPhaseIllegalArrival,
-                "FreshnessHead is admissible only for an activated, unrevoked receiver",
+                "FreshnessHead requires an activated, unrevoked receiver",
             ));
         }
         let payload = self
@@ -27498,6 +27500,9 @@ fn verify_bootstrap_exactness(
 
 #[cfg(test)]
 mod tests {
+    mod freshness_driver_tests {
+        include!("aimock_v3_authority_tests.rs");
+    }
     use std::fs::Permissions;
     use std::io::{Read as _, Write as _};
     use std::num::NonZeroU32;
@@ -30771,7 +30776,13 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         }
     }
 
-    struct AdapterTestClock;
+    struct AdapterTestClock(std::sync::Arc<std::sync::atomic::AtomicU64>);
+
+    impl AdapterTestClock {
+        fn fixed() -> Self {
+            Self(std::sync::Arc::new(std::sync::atomic::AtomicU64::new(10)))
+        }
+    }
 
     impl TrustedMonotonicClock for AdapterTestClock {
         fn boot_id(&self) -> Result<String, WireError> {
@@ -30779,13 +30790,16 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         }
 
         fn now_boottime(&self) -> Result<u64, WireError> {
-            Ok(10)
+            Ok(self.0.load(std::sync::atomic::Ordering::SeqCst))
         }
     }
 
     struct AdapterFixture {
         _cleanup: TempStore,
         root: PathBuf,
+        // Connection tests can advance time without changing the production clock source.
+        #[allow(dead_code)]
+        clock_ticks: std::sync::Arc<std::sync::atomic::AtomicU64>,
         pre_bootstrap_lock_identity: (u64, u64),
         adapter: AuthorityLifecycleAdapter,
         runner_signing: SigningKey,
@@ -30966,16 +30980,19 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             held_receiver_lock_evidence: no_prior["heldLockProof"].clone(),
             store_mount_identity: no_prior["storeMountIdentity"].clone(),
         };
+        let clock = AdapterTestClock::fixed();
+        let clock_ticks = std::sync::Arc::clone(&clock.0);
         let adapter = AuthorityLifecycleAdapter::bootstrap_with_store(
             roots,
             hardening,
-            Box::new(AdapterTestClock),
+            Box::new(clock),
             pre_bootstrap,
         )
         .unwrap();
         AdapterFixture {
             _cleanup: cleanup,
             root: path,
+            clock_ticks,
             pre_bootstrap_lock_identity,
             adapter,
             runner_signing,
@@ -31298,16 +31315,37 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         (envelope, receipt)
     }
 
-    fn adapter_freshness_envelope(
-        fixture: &AdapterFixture,
+    struct FreshnessHeadMaterial {
+        admission: String,
+        active_marker_digest: String,
+        ead_admission: Value,
+        host: TrustedBootstrapKey,
+        host_signing: SigningKey,
+    }
+
+    fn freshness_head_material(fixture: &AdapterFixture) -> FreshnessHeadMaterial {
+        FreshnessHeadMaterial {
+            admission: fixture.admission.clone(),
+            active_marker_digest: fixture.active_marker_digest.clone(),
+            ead_admission: fixture.ead_admission.clone(),
+            host: fixture.host.clone(),
+            host_signing: fixture.host_signing.clone(),
+        }
+    }
+
+    fn freshness_envelope_with_window(
+        material: &FreshnessHeadMaterial,
         enrollment: &EnrollmentStep,
         activation_envelope: &[u8],
         activation_receipt: &StoreAppendReceipt,
+        prior_head: Option<&[u8]>,
+        prior_authority_receipt: Value,
+        expires_at: &str,
     ) -> Vec<u8> {
         let activation_payload =
             signed_lifecycle_payload(activation_envelope, V3Schema::ProcessActivation).unwrap();
-        let (sequence, prior_digest) = match fixture.adapter.lifecycle.freshness.as_ref() {
-            Some((prior_envelope, _, _)) => {
+        let (sequence, prior_digest) = match prior_head {
+            Some(prior_envelope) => {
                 let prior_payload =
                     signed_lifecycle_payload(prior_envelope, V3Schema::FreshnessHead).unwrap();
                 let prior_sequence = canonical_decimal(
@@ -31320,30 +31358,52 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             None => (1, ZERO_SHA256.to_owned()),
         };
         let mut freshness = sample_artifact(V3Schema::FreshnessHead, "freshness");
-        patch_lifecycle_scope(&mut freshness, &fixture.admission);
+        patch_lifecycle_scope(&mut freshness, &material.admission);
         patch_lifecycle_volume(
             &mut freshness,
             text(&activation_payload, "volumeEnrollmentHeadDigest").unwrap(),
         );
         patch_lifecycle_validity(&mut freshness);
+        freshness["expiresAt"] = Value::String(expires_at.to_owned());
         copy_receiver_identity(&mut freshness, &enrollment.payload);
-        freshness["activeMarkerDigest"] = Value::String(fixture.active_marker_digest.clone());
+        freshness["activeMarkerDigest"] = Value::String(material.active_marker_digest.clone());
         freshness["receiverEnrollmentDigest"] = Value::String(digest(&enrollment.envelope));
         freshness["processActivationDigest"] = Value::String(digest(activation_envelope));
         freshness["processActivationReceipt"] = activation_receipt.to_embedded_value();
-        freshness["eadAdmission"] = fixture.ead_admission.clone();
+        freshness["eadAdmission"] = material.ead_admission.clone();
         freshness["sequence"] = Value::String(sequence.to_string());
         freshness["priorFreshnessHeadDigest"] = Value::String(prior_digest);
-        freshness["priorAuthorityReceipt"] =
-            fixture.adapter.current_authority_receipt_value().unwrap();
+        freshness["priorAuthorityReceipt"] = prior_authority_receipt;
         single_envelope(
             V3Schema::FreshnessHead,
             "FreshnessHead",
             "host-witness",
             "cortexkit-chaos-freshness-head/v1",
             &freshness,
-            &fixture.host,
-            &fixture.host_signing,
+            &material.host,
+            &material.host_signing,
+        )
+    }
+
+    fn adapter_freshness_envelope(
+        fixture: &AdapterFixture,
+        enrollment: &EnrollmentStep,
+        activation_envelope: &[u8],
+        activation_receipt: &StoreAppendReceipt,
+    ) -> Vec<u8> {
+        freshness_envelope_with_window(
+            &freshness_head_material(fixture),
+            enrollment,
+            activation_envelope,
+            activation_receipt,
+            fixture
+                .adapter
+                .lifecycle
+                .freshness
+                .as_ref()
+                .map(|head| head.0.as_slice()),
+            fixture.adapter.current_authority_receipt_value().unwrap(),
+            "100",
         )
     }
 
@@ -34737,7 +34797,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         let replacement_adapter = AuthorityLifecycleAdapter::bootstrap_with_store(
             roots.clone(),
             replacement_hardening,
-            Box::new(AdapterTestClock),
+            Box::new(AdapterTestClock::fixed()),
             pre_bootstrap,
         )
         .expect("the replacement sidecar replays the revoked Store");
