@@ -8,7 +8,7 @@
 // sibling checkouts' target/debug. Missing binaries fail loud with the build
 // command, never a silent skip.
 
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +20,33 @@ import { subcCoreBin } from "./bin.js";
 export { subcCoreBin } from "./bin.js";
 
 const SUBCONSCIOUS = join(homedir(), "Work/Projects/CortexKit/subconscious");
+
+/** Signal a whole process group, treating an already-vanished group as done. */
+function signalGroup(processGroupId: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-processGroupId, signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+}
+
+/**
+ * Process groups led by the daemon's direct children, other than the daemon's own group.
+ * Each supervised module leads its own group, and anything a module spawns stays in it.
+ * `ps -o pid=,ppid=,pgid=` is POSIX, so this reads the same on macOS and Linux. A failed
+ * `ps` throws rather than returning an empty list: an empty list would read as "no modules"
+ * and silently leave them running.
+ */
+function moduleProcessGroups(daemonPid: number, daemonGroup: number): number[] {
+  const result = spawnSync("ps", ["-e", "-o", "pid=,ppid=,pgid="], { encoding: "utf8" });
+  if (result.status !== 0) throw new Error(`ps failed while collecting module process groups: ${result.stderr}`);
+  const groups = new Set<number>();
+  for (const line of result.stdout.trim().split("\n")) {
+    const [, ppid, pgid] = line.trim().split(/\s+/).map(Number);
+    if (ppid === daemonPid && pgid !== undefined && pgid !== daemonGroup) groups.add(pgid);
+  }
+  return [...groups];
+}
 
 /** A module to be supervised by the daemon, as one subc.jsonc entry. */
 export interface ModuleSpec {
@@ -188,11 +215,13 @@ export class Rig {
     const runtimeDir = join(dir, "runtime");
     const dataHome = join(dir, "data");
     const cacheHome = join(dir, "cache");
+    const home = join(dir, "home");
     const configPath = join(configHome, "cortexkit", "subc.jsonc");
     mkdirSync(join(configHome, "cortexkit"), { recursive: true });
     mkdirSync(runtimeDir, { recursive: true });
     mkdirSync(dataHome, { recursive: true });
     mkdirSync(cacheHome, { recursive: true });
+    mkdirSync(home, { recursive: true });
 
     const modules: Record<string, unknown> = {};
     for (const m of opts.modules) {
@@ -254,6 +283,18 @@ export class Rig {
         // test files each boot their own cold AFT, and a shared cache dir serializes
         // them on that lock — pushing the loser's route.bind past the 2s timeout.
         XDG_CACHE_HOME: cacheHome,
+        // Isolate HOME too. Modules that read other tools' files resolve them from HOME, not
+        // XDG: astrocyte's drain sources read ~/.codex, ~/.gemini and ~/.claude/projects.
+        // Inheriting the developer's HOME made the rig's astrocyte scan several GB of real
+        // harness logs on every drain (charge arrival took 23-43 s instead of ~2 s, failing
+        // a 30 s wait) and ingest the developer's real usage into the test store. A test
+        // that needs a seeded home still sets HOME in its module env, which wins.
+        HOME: home,
+        // rustup and cargo locate their toolchains from HOME by default, so keep them on the
+        // real ones: a module that launches a toolchain proxy (AFT's language servers)
+        // must still find it after HOME moves.
+        RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), ".rustup"),
+        CARGO_HOME: process.env.CARGO_HOME ?? join(homedir(), ".cargo"),
         SUBC_PORT: String(opts.port ?? 0),
         RUST_LOG: process.env.RUST_LOG ?? "info",
       },
@@ -386,28 +427,39 @@ export class Rig {
       await this.waitWithinDeadline(this.stderrClosed, deadline, "ck-subc spawn failure stderr did not close");
       return;
     }
+    // Since subconscious 4bc1d17e every supervised module leads its OWN process group, so
+    // killing the daemon's group no longer reaches modules. Most exit on their own when the
+    // daemon's connection closes, but a module (or a child it spawned) that ignores that EOF
+    // would outlive the rig. So: freeze the daemon so it cannot spawn or restart a module,
+    // record the process groups its children lead, then kill the daemon's group and every
+    // module group together, and wait until all of them are gone.
+    const groups: number[] = [];
     if (this.processGroupId !== undefined) {
-      try {
-        process.kill(-this.processGroupId, "SIGKILL");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-      }
+      signalGroup(this.processGroupId, "SIGSTOP");
+      groups.push(this.processGroupId, ...moduleProcessGroups(pid, this.processGroupId));
+      for (const group of groups) signalGroup(group, "SIGKILL");
     } else {
       this.child.kill("SIGKILL");
     }
 
     await this.waitWithinDeadline(this.processClosed, deadline, `ck-subc ${pid} did not exit`);
-    if (this.processGroupId !== undefined) {
-      while (this.processGroupExists(this.processGroupId)) {
+    for (const group of groups) {
+      while (this.processGroupExists(group)) {
         if (Date.now() >= deadline) {
-          throw new Error(
-            `ck-subc process group ${this.processGroupId} remained alive after teardown; rig retained at ${this.dir}`,
-          );
+          const owner = group === this.processGroupId ? "ck-subc" : "supervised module";
+          throw new Error(`${owner} process group ${group} remained alive after teardown; rig retained at ${this.dir}`);
         }
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
     }
     await this.waitWithinDeadline(this.stderrClosed, deadline, `ck-subc ${pid} stderr did not close`);
+  }
+
+  /** Every process group torn down with this rig: the daemon's first, then each module's. */
+  processGroups(): number[] {
+    const pid = this.child.pid;
+    if (pid === undefined || this.processGroupId === undefined) return [];
+    return [this.processGroupId, ...moduleProcessGroups(pid, this.processGroupId)];
   }
 
   private processGroupExists(processGroupId: number): boolean {

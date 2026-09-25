@@ -39,26 +39,47 @@ function processGroupMembers(processGroupId: number): number[] {
 }
 
 describe.if(available)("Rig teardown", () => {
-  test("returns only after the daemon and supervised child process group are gone", async () => {
+  test("returns only after the daemon and every module process group are gone, including a descendant that ignores EOF", async () => {
+    // The module is real AFT, started through a wrapper that first leaves a background
+    // `sleep` in the module's process group. AFT registers and exits when the daemon's
+    // connection closes, but the sleep never looks at that connection, so it survives the
+    // daemon unless teardown kills the module's group itself. That is the case the rig must
+    // cover now that subconscious runs each module in its own process group.
+    const root = mkdtempSync(join(tmpdir(), "cke2e-teardown-"));
+    const wrapper = join(root, "aft-with-straggler");
+    writeFileSync(wrapper, `#!/bin/sh\nsleep 600 &\nexec ${JSON.stringify(AFT)} "$@"\n`);
+    chmodSync(wrapper, 0o755);
     const rig = await Rig.start({
       tag: "teardown-proof",
-      modules: [{ moduleId: "aft", program: AFT }],
+      modules: [{ moduleId: "aft", program: wrapper }],
     });
     const pid = rig.daemonPid;
     const processGroupId = rig.processGroupId;
-    const members = processGroupId === undefined ? [pid] : processGroupMembers(processGroupId);
+    const groups = rig.processGroups();
+    const members = processGroupId === undefined ? [pid] : groups.flatMap(processGroupMembers);
     expect(members).toContain(pid);
-    if (processGroupId !== undefined) expect(members.filter((member) => member !== pid).length).toBeGreaterThan(0);
+    if (processGroupId !== undefined) {
+      // Upstream invariant this teardown depends on: the module leads a group of its own,
+      // separate from the daemon's, and the straggler lives in it alongside AFT.
+      const moduleGroups = groups.filter((group) => group !== processGroupId);
+      expect(moduleGroups).toHaveLength(1);
+      expect(processGroupMembers(moduleGroups[0]!).length).toBeGreaterThanOrEqual(2);
+    }
     let stopped = false;
     try {
       await rig.stop({ removeFiles: false });
       await rig.stop({ removeFiles: false });
       stopped = true;
       for (const member of members) expect(processExists(member)).toBe(false);
-      if (processGroupId !== undefined) expect(processExists(-processGroupId)).toBe(false);
+      for (const group of groups) expect(processExists(-group)).toBe(false);
       expect(existsSync(rig.dir)).toBe(true);
     } finally {
       if (stopped) rig.removeFiles();
+      // A failed assertion above must not leave the straggler running for ten minutes.
+      for (const member of members) {
+        if (processExists(member)) process.kill(member, "SIGKILL");
+      }
+      rmSync(root, { recursive: true, force: true });
     }
   }, 30_000);
 

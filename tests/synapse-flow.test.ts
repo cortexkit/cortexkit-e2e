@@ -2,7 +2,7 @@
 // real consumer -> real subc-core daemon -> supervised release ck-synapse.
 
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -747,22 +747,35 @@ gatedDescribe("Synapse singleton lease through real subc", BASE_DEPENDENCIES, ()
     let stopped = false;
     try {
       started = await startSynapse("synapse-singleton", root, {});
+      // Synapse reports the refusal only as a log line (it exits 1 and prints nothing), and
+      // its logger (commons cortexkit-log) writes segments under
+      // $XDG_DATA_HOME/cortexkit/synapse/logs/, not to stderr. This instance runs outside the
+      // rig, so give it its own data home: inheriting the test's environment wrote these
+      // warnings into the developer's real Synapse log.
+      const dataHome = join(root, "second-instance-data");
       const second = Bun.spawn([SYNAPSE_BIN, "--subc", started.rig.connectionFile], {
         env: {
           ...process.env,
+          XDG_DATA_HOME: dataHome,
           SUBC_MODULE_ID: "synapse",
           CORTEXKIT_LEASE_ROOT: join(root, "leases"),
           SYNAPSE_CONFIG_PATH: join(root, "synapse.jsonc"),
         },
         stdout: "ignore",
-        stderr: "pipe",
+        stderr: "ignore",
       });
       const timeout = setTimeout(() => second.kill(), 5_000);
-      const [exitCode, stderr] = await Promise.all([second.exited, new Response(second.stderr).text()]);
+      const exitCode = await second.exited;
       clearTimeout(timeout);
       expect(exitCode).toBe(1);
-      expect(stderr).toContain("synapse singleton lease held");
-      expect(stderr).toContain("module=synapse, scope=singleton");
+      const logDir = join(dataHome, "cortexkit", "synapse", "logs");
+      expect(existsSync(logDir), `synapse wrote no log segment under ${logDir}`).toBe(true);
+      const logText = readdirSync(logDir)
+        .map((name) => readFileSync(join(logDir, name), "utf8"))
+        .join("");
+      const refusal = logText.split("\n").find((line) => line.includes("synapse singleton lease held"));
+      expect(refusal, `no lease refusal in ${logDir}`).toBeDefined();
+      expect(refusal).toContain("module=synapse scope=singleton");
       completed = true;
     } finally {
       try {
