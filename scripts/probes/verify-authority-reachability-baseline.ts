@@ -10,6 +10,7 @@ const authoritySourceSuffix = "native/chaos-wire/src/aimock_v3_authority.rs";
 const recoveryCompilerSourceSuffix =
   "native/chaos-wire/src/aimock_v3_recovery_compiler.rs";
 const authorityPath = join(repositoryRoot, authoritySourceSuffix);
+const transportPath = join(repositoryRoot, "native/chaos-wire/src/aimock_v3_transport.rs");
 const libPath = join(repositoryRoot, "native/chaos-wire/src/lib.rs");
 const reachablePrefix = "# reachable ";
 const recoveryCompilerPrefix = "recovery_compiler::";
@@ -69,6 +70,29 @@ if (
   throw new Error(
     `authority baseline shape drifted: ${expectedAuthorityDead.size} dead + ${expectedReachable.size} reachable = ${trackedAuthorityUniverse.size} tracked`,
   );
+}
+
+// The test-only directory seam must not make a runtime-selected directory reachable in production.
+const transport = await Bun.file(transportPath).text();
+const platformBeforeTests = transport.split("    #[cfg(test)]\n    mod tests {")[0];
+if (platformBeforeTests === undefined || platformBeforeTests === transport) {
+  throw new Error("transport platform test boundary is missing");
+}
+const productionBind =
+  /pub\(super\) fn bind_bun_authority_socket\(\) -> Result<SecureBunListener, TransportError> \{\s*bind_bun_authority_socket_in\(Path::new\(BUN_AUTHORITY_DIRECTORY\)\)\s*\}/g;
+if ([...platformBeforeTests.matchAll(productionBind)].length !== 1) {
+  throw new Error("production bind must pass only the compiled-in directory");
+}
+const testEntry =
+  /#\[cfg\(test\)\]\s*fn bind_bun_authority_socket_in_test\(dir: &Path\) -> Result<SecureBunListener, TransportError> \{\s*bind_bun_authority_socket_in\(dir\)\s*\}/g;
+if ([...platformBeforeTests.matchAll(testEntry)].length !== 1) {
+  throw new Error("bind directory seam must remain cfg(test)-only");
+}
+const nonTestPlatform = platformBeforeTests.replace(testEntry, "");
+const callSites = [...nonTestPlatform.matchAll(/bind_bun_authority_socket_in\(/g)];
+// One declaration and one fixed-directory call; all test invocations are excluded above.
+if (callSites.length !== 2) {
+  throw new Error(`guard-bearing bind has ${callSites.length - 1} non-test call sites, expected one`);
 }
 
 const originalLibBytes = await Bun.file(libPath).bytes();

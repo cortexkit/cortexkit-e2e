@@ -1625,7 +1625,13 @@ mod platform {
             self.peer
         }
 
-        pub fn receive_frame(&mut self, class: V3CapClass) -> Result<Vec<u8>, TransportError> {
+        // The slice 2 Bun listener will consume this frame-read entry when it wires the
+        // authority socket; until then no production caller receives its frames.
+        #[allow(dead_code)]
+        pub(crate) fn receive_frame(
+            &mut self,
+            class: V3CapClass,
+        ) -> Result<Vec<u8>, TransportError> {
             let result = self.receive_frame_inner(class);
             if result.is_err() {
                 self.poison();
@@ -1692,6 +1698,10 @@ mod platform {
             self.receive_frame(class)
         }
 
+        // Frame-read fault inventory: malformed length prefix (zero/over-cap and short prefix),
+        // non-canonical JSON and duplicate object keys (validate_canonical_json), ancillary data
+        // (recvmsg_once), aggregate-buffer overflow (v1_connection_buffer_after), read timeout
+        // (wait_for_fd with read_deadline), and truncated EOF (receive_exact) are all enforced here.
         fn receive_frame_inner(&mut self, class: V3CapClass) -> Result<Vec<u8>, TransportError> {
             if self.closed {
                 return Err(TransportError::ConnectionClosed);
@@ -2099,9 +2109,20 @@ mod platform {
     }
 
     pub(super) fn bind_bun_authority_socket() -> Result<SecureBunListener, TransportError> {
+        bind_bun_authority_socket_in(Path::new(BUN_AUTHORITY_DIRECTORY))
+    }
+
+    // Only the fixed-directory production entry calls this outside tests; test directories
+    // exercise the very same guards without giving production a runtime path override.
+    fn bind_bun_authority_socket_in(dir: &Path) -> Result<SecureBunListener, TransportError> {
         verify_process_hardening()?;
         verify_sidecar_ids()?;
-        bind_secure_listener(Path::new(BUN_AUTHORITY_DIRECTORY), SocketPolicy::PRODUCTION)
+        bind_secure_listener(dir, SocketPolicy::PRODUCTION)
+    }
+
+    #[cfg(test)]
+    fn bind_bun_authority_socket_in_test(dir: &Path) -> Result<SecureBunListener, TransportError> {
+        bind_bun_authority_socket_in(dir)
     }
 
     pub(super) fn bind_authority_probe_socket() -> Result<SecureProbeListener, TransportError> {
@@ -4367,6 +4388,92 @@ mod platform {
                 }
                 other => panic!("unknown secure socket helper role {other}"),
             }
+        }
+
+        #[test]
+        fn bun_bind_shared_guards_refuse_unhardened_and_wrong_ids() {
+            if let Ok(role) = std::env::var("CKE2E_BIND_GUARD_ROLE") {
+                let directory = std::path::PathBuf::from(
+                    std::env::var("CKE2E_BIND_GUARD_DIRECTORY").expect("bind directory"),
+                );
+                set_umask_for_test(SIDECAR_UMASK);
+                set_ids_for_test(
+                    SIDECAR_UID,
+                    if role == "wrong-ids" {
+                        BUN_GID
+                    } else {
+                        SIDECAR_GID
+                    },
+                );
+                set_dumpable_zero().expect("child dumpability");
+                set_core_limit_zero().expect("child core limit");
+                if role == "unhardened" {
+                    assert_eq!(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0) }, 0);
+                }
+                let result = bind_bun_authority_socket_in_test(&directory);
+                let exit = match (role.as_str(), result) {
+                    ("positive", Ok(listener)) => {
+                        std::mem::forget(listener);
+                        0
+                    }
+                    ("unhardened", Err(TransportError::ProcessHardening)) => 71,
+                    ("wrong-ids", Err(TransportError::SocketPolicy)) => 72,
+                    (_, Ok(listener)) => {
+                        std::mem::forget(listener);
+                        90
+                    }
+                    _ => 91,
+                };
+                std::process::exit(exit);
+            }
+            if effective_uid() != 0 {
+                eprintln!("skipped: shared bind guard test requires root for sidecar IDs");
+                return;
+            }
+            let _guard = socket_exec_lock()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let root = temporary_directory("bind-guards");
+            std::fs::set_permissions(&root, Permissions::from_mode(0o755))
+                .expect("allow child to traverse test root");
+            for (role, expected_exit) in [("positive", 0), ("unhardened", 71), ("wrong-ids", 72)] {
+                let directory = root.join(role);
+                std::fs::create_dir(&directory).expect("create bind directory");
+                chown_for_test(&directory, SIDECAR_UID, BUN_GID);
+                std::fs::set_permissions(
+                    &directory,
+                    Permissions::from_mode(AUTHORITY_DIRECTORY_BIRTH_MODE),
+                )
+                .expect("set transitional mode");
+                let mut command =
+                    Command::new(std::env::current_exe().expect("unit test executable"));
+                let output = command
+                    .arg("--exact")
+                    .arg("aimock_v3_transport::platform::tests::bun_bind_shared_guards_refuse_unhardened_and_wrong_ids")
+                    .arg("--nocapture")
+                    .env("CKE2E_BIND_GUARD_ROLE", role)
+                    .env("CKE2E_BIND_GUARD_DIRECTORY", &directory)
+                    .output()
+                    .expect("run bind guard child");
+                assert_eq!(
+                    output.status.code(),
+                    Some(expected_exit),
+                    "{role}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let socket = directory.join("authority.sock");
+                if role == "positive" {
+                    let metadata = std::fs::symlink_metadata(&socket).expect("published socket");
+                    assert!(metadata.file_type().is_socket());
+                    assert_eq!((metadata.uid(), metadata.gid()), (65_532, 65_531));
+                    assert_eq!(metadata.mode() & 0o7777, 0o660);
+                    std::fs::remove_file(socket).expect("remove published socket");
+                } else {
+                    assert_no_socket_nodes(&directory);
+                }
+                std::fs::remove_dir(&directory).expect("remove bind directory");
+            }
+            std::fs::remove_dir(root).expect("remove bind test root");
         }
 
         #[test]
