@@ -83,6 +83,53 @@ const SYNAPSE_TARGET = join(homedir(), "Work/Projects/CortexKit/synapse/target/r
 const DEFAULT_SYNAPSE = join(SYNAPSE_TARGET, "ck-synapse");
 const DEFAULT_SYNAPSE_WORKER_LLAMA = join(SYNAPSE_TARGET, "ck-synapse-worker-llama");
 
+// Where the fleet places its released binaries on a developer machine. Locally the suite
+// prefers these over sibling target/ trees because every freshly linked executable costs
+// one macOS security assessment on its first run, and sibling builds mint dozens of them;
+// a placed binary is a stable, already-assessed file. CI never has this directory, so there
+// it falls through to the sibling build (CI also sets every *_BIN override explicitly),
+// which is what CI must test: the fleet as it is on default branches, before release.
+const PUBLISHED_BIN_DIR = join(homedir(), ".local/share/cortexkit/bin");
+
+export type SiblingBinSource = "published" | "source";
+
+/**
+ * Choose where a sibling binary comes from when its *_BIN override is unset.
+ * `mode` is CKE2E_BIN_SOURCE: unset prefers the published binary and falls back to the
+ * sibling build when none is placed; "source" forces the sibling build (to test an
+ * unreleased sibling change locally); "published" forces the placed binary and fails
+ * loudly downstream if it is missing. Any other value throws, so a typo cannot silently
+ * select the wrong source.
+ */
+export function resolveSiblingDefault(
+  sourcePath: string,
+  publishedName: string,
+  mode: string | undefined,
+  publishedDir: string = PUBLISHED_BIN_DIR,
+): { path: string; source: SiblingBinSource } {
+  if (mode !== undefined && mode !== "published" && mode !== "source") {
+    throw new Error(`CKE2E_BIN_SOURCE must be "published" or "source", got ${JSON.stringify(mode)}`);
+  }
+  if (mode === "source") return { path: sourcePath, source: "source" };
+  const published = join(publishedDir, publishedName);
+  if (mode === "published" || existsSync(published)) return { path: published, source: "published" };
+  return { path: sourcePath, source: "source" };
+}
+
+const announced = new Set<string>();
+
+// A local run against a published binary tests released code, which can lag sibling
+// master. Saying which source each binary came from keeps a failure against an older
+// release from being misread as a regression on master.
+function siblingDefault(sourcePath: string, publishedName: string): string {
+  const chosen = resolveSiblingDefault(sourcePath, publishedName, process.env.CKE2E_BIN_SOURCE);
+  if (!announced.has(publishedName)) {
+    announced.add(publishedName);
+    console.error(`cke2e: ${publishedName} from ${chosen.source} build ${chosen.path}`);
+  }
+  return chosen.path;
+}
+
 /**
  * Root of the shared snapshot cache. Under XDG_CACHE_HOME so a test that wants an
  * isolated cache can redirect it, and so it survives across processes -- which is
@@ -242,67 +289,67 @@ function pin(src: string, name: string): string {
 
 /** The ck-subc daemon path, selected by SUBC_CORE_BIN when set and then pinned. */
 export function subcCoreBin(): string {
-  return pin(process.env.SUBC_CORE_BIN ?? DEFAULT_SUBC_CORE, "ck-subc");
+  return pin(process.env.SUBC_CORE_BIN ?? siblingDefault(DEFAULT_SUBC_CORE, "ck-subc"), "ck-subc");
 }
 
 /** The operator CLI path, selected by CK_BIN when set and then pinned. */
 export function ckBin(): string {
-  return pin(process.env.CK_BIN ?? DEFAULT_CK, "ck");
+  return pin(process.env.CK_BIN ?? siblingDefault(DEFAULT_CK, "ck"), "ck");
 }
 
 /** The engram memory module path, selected by ENGRAM_BIN when set and then pinned. */
 export function engramBin(): string {
-  return pin(process.env.ENGRAM_BIN ?? DEFAULT_ENGRAM, "ck-engram");
+  return pin(process.env.ENGRAM_BIN ?? siblingDefault(DEFAULT_ENGRAM, "ck-engram"), "ck-engram");
 }
 
 /** The astrocyte module path, selected by ASTROCYTE_BIN when set and then pinned. */
 export function astrocyteBin(): string {
-  return pin(process.env.ASTROCYTE_BIN ?? DEFAULT_ASTROCYTE, "ck-astrocyte");
+  return pin(process.env.ASTROCYTE_BIN ?? siblingDefault(DEFAULT_ASTROCYTE, "ck-astrocyte"), "ck-astrocyte");
 }
 
 /** The fusiform module path, selected by FUSIFORM_BIN when set and then pinned. */
 export function fusiformBin(): string {
-  return pin(process.env.FUSIFORM_BIN ?? DEFAULT_FUSIFORM, "ck-fusiform");
+  return pin(process.env.FUSIFORM_BIN ?? siblingDefault(DEFAULT_FUSIFORM, "ck-fusiform"), "ck-fusiform");
 }
 
 /** The insula quota module path, selected by INSULA_BIN when set and then pinned. */
 export function insulaBin(): string {
-  return pin(process.env.INSULA_BIN ?? DEFAULT_INSULA, "ck-insula");
+  return pin(process.env.INSULA_BIN ?? siblingDefault(DEFAULT_INSULA, "ck-insula"), "ck-insula");
 }
 
 /** The thalamus proxy module path, selected by THALAMUS_BIN when set and then pinned. */
 export function thalamusBin(): string {
-  return pin(process.env.THALAMUS_BIN ?? DEFAULT_THALAMUS, "ck-thalamus");
+  return pin(process.env.THALAMUS_BIN ?? siblingDefault(DEFAULT_THALAMUS, "ck-thalamus"), "ck-thalamus");
 }
 
 /** The claustrum credential-vault module path, selected by CLAUSTRUM_BIN when set and then pinned. */
 export function claustrumBin(): string {
-  return pin(process.env.CLAUSTRUM_BIN ?? DEFAULT_CLAUSTRUM, "ck-claustrum");
+  return pin(process.env.CLAUSTRUM_BIN ?? siblingDefault(DEFAULT_CLAUSTRUM, "ck-claustrum"), "ck-claustrum");
 }
 
 /** The prefrontal core module path, selected by PREFRONTAL_CORE_BIN when set and then pinned. */
 export function prefrontalCoreBin(): string {
-  return pin(process.env.PREFRONTAL_CORE_BIN ?? DEFAULT_PREFRONTAL_CORE, "ck-prefrontal-core");
+  return pin(process.env.PREFRONTAL_CORE_BIN ?? siblingDefault(DEFAULT_PREFRONTAL_CORE, "ck-prefrontal-core"), "ck-prefrontal-core");
 }
 
 /** The prefrontal routing module path, selected by PREFRONTAL_ROUTING_BIN when set and then pinned. */
 export function prefrontalRoutingBin(): string {
-  return pin(process.env.PREFRONTAL_ROUTING_BIN ?? DEFAULT_PREFRONTAL_ROUTING, "ck-prefrontal-routing");
+  return pin(process.env.PREFRONTAL_ROUTING_BIN ?? siblingDefault(DEFAULT_PREFRONTAL_ROUTING, "ck-prefrontal-routing"), "ck-prefrontal-routing");
 }
 
 /** The MCP gateway module path, selected by SUBC_MCP_BIN when set and then pinned. */
 export function subcMcpBin(): string {
-  return pin(process.env.SUBC_MCP_BIN ?? DEFAULT_SUBC_MCP, "ck-subc-mcp");
+  return pin(process.env.SUBC_MCP_BIN ?? siblingDefault(DEFAULT_SUBC_MCP, "ck-subc-mcp"), "ck-subc-mcp");
 }
 
 /** The AFT path, selected by AFT_BIN when set and then pinned. */
 export function aftBin(): string {
-  return pin(process.env.AFT_BIN ?? DEFAULT_AFT, "aft");
+  return pin(process.env.AFT_BIN ?? siblingDefault(DEFAULT_AFT, "ck-aft"), "aft");
 }
 
 /** The callosum federation module path, selected by CALLOSUM_BIN when set and then pinned. */
 export function callosumBin(): string {
-  return pin(process.env.CALLOSUM_BIN ?? DEFAULT_CALLOSUM, "ck-callosum");
+  return pin(process.env.CALLOSUM_BIN ?? siblingDefault(DEFAULT_CALLOSUM, "ck-callosum"), "ck-callosum");
 }
 
 export interface BrocaContract {
@@ -330,9 +377,9 @@ export function brocaContract(): BrocaContract {
     runBinaryName: "broca-run",
     moduleBinaryName: "ck-broca",
     sessionBinaryName: "broca-session",
-    runBin: pin(process.env.BROCA_RUN_BIN ?? DEFAULT_BROCA_RUN, "broca-run"),
-    moduleBin: pin(process.env.BROCA_MODULE_BIN ?? DEFAULT_BROCA_MODULE, "ck-broca"),
-    sessionBin: pin(process.env.BROCA_SESSION_BIN ?? DEFAULT_BROCA_SESSION, "broca-session"),
+    runBin: pin(process.env.BROCA_RUN_BIN ?? siblingDefault(DEFAULT_BROCA_RUN, "broca-run"), "broca-run"),
+    moduleBin: pin(process.env.BROCA_MODULE_BIN ?? siblingDefault(DEFAULT_BROCA_MODULE, "ck-broca"), "ck-broca"),
+    sessionBin: pin(process.env.BROCA_SESSION_BIN ?? siblingDefault(DEFAULT_BROCA_SESSION, "broca-session"), "broca-session"),
     providerBaseUrlEnv: "BROCA_PROVIDER_BASE_URL",
     toolModuleEnv: "BROCA_TOOL_MODULE",
     transformModuleEnv: "BROCA_TRANSFORM_MODULE",
@@ -344,12 +391,12 @@ export function brocaContract(): BrocaContract {
 
 /** The ck-synapse path, selected by SYNAPSE_BIN when set and then pinned. */
 export function synapseBin(): string {
-  return pin(process.env.SYNAPSE_BIN ?? DEFAULT_SYNAPSE, "ck-synapse");
+  return pin(process.env.SYNAPSE_BIN ?? siblingDefault(DEFAULT_SYNAPSE, "ck-synapse"), "ck-synapse");
 }
 
 /** The llama worker path, selected by SYNAPSE_LLAMA_WORKER_BIN when set and then pinned. */
 export function synapseLlamaWorkerBin(): string {
-  return pin(process.env.SYNAPSE_LLAMA_WORKER_BIN ?? DEFAULT_SYNAPSE_WORKER_LLAMA, "ck-synapse-worker-llama");
+  return pin(process.env.SYNAPSE_LLAMA_WORKER_BIN ?? siblingDefault(DEFAULT_SYNAPSE_WORKER_LLAMA, "ck-synapse-worker-llama"), "ck-synapse-worker-llama");
 }
 
 /** Whether a resolved binary exists (for describe.if skip-gating). */

@@ -3,7 +3,7 @@ import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, rea
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
-import { aftBin, brocaContract, callosumBin, ckBin, pinCacheRoot, subcCoreBin, sweepPinCache, synapseBin, synapseLlamaWorkerBin } from "../src/bin.js";
+import { aftBin, brocaContract, callosumBin, ckBin, pinCacheRoot, resolveSiblingDefault, subcCoreBin, sweepPinCache, synapseBin, synapseLlamaWorkerBin } from "../src/bin.js";
 
 const roots: string[] = [];
 const overrides = [
@@ -228,4 +228,39 @@ test("pinning leaves no staging files behind", () => {
   expect(entries).toEqual(["ck-subc"]);
   expect(lstatSync(pinnedPath).nlink).toBe(1);
   expect(readdirSync(join(cache, "cortexkit", "cke2e-pinned"))).toHaveLength(1);
+});
+
+// Locally the suite prefers binaries the fleet has already placed, because each freshly
+// built executable costs a macOS security assessment on first run. These pin the choice
+// rule itself; the directory is passed in so the test never depends on this machine.
+test("a sibling binary resolves to the published build when one is placed, else the source build", () => {
+  const published = mkdtempSync(join(tmpdir(), "cke2e-published-"));
+  roots.push(published);
+  writeFileSync(join(published, "ck-engram"), "placed");
+  const source = "/nonexistent/engram/target/debug/ck-engram";
+
+  expect(resolveSiblingDefault(source, "ck-engram", undefined, published)).toEqual({
+    path: join(published, "ck-engram"),
+    source: "published",
+  });
+  // Nothing placed under that name: fall back to the sibling build rather than failing.
+  expect(resolveSiblingDefault(source, "ck-missing", undefined, published)).toEqual({ path: source, source: "source" });
+});
+
+test("CKE2E_BIN_SOURCE forces a source, and an unknown value is refused", () => {
+  const published = mkdtempSync(join(tmpdir(), "cke2e-published-"));
+  roots.push(published);
+  writeFileSync(join(published, "ck-engram"), "placed");
+  const source = "/nonexistent/engram/target/debug/ck-engram";
+
+  // "source" must win even when a published binary exists: it is how a developer tests an
+  // unreleased sibling change locally.
+  expect(resolveSiblingDefault(source, "ck-engram", "source", published)).toEqual({ path: source, source: "source" });
+  // With "published", keep the published path even when the file is missing, so the missing-binary
+  // check reports that named binary as unavailable instead of silently using a sibling build.
+  expect(resolveSiblingDefault(source, "ck-missing", "published", published)).toEqual({
+    path: join(published, "ck-missing"),
+    source: "published",
+  });
+  expect(() => resolveSiblingDefault(source, "ck-engram", "sourcee", published)).toThrow(/CKE2E_BIN_SOURCE/);
 });

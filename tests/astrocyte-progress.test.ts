@@ -108,14 +108,15 @@ gated(() => {
         // provider or API-key auth. BROCA_PROVIDER_BASE_URL would disable billing.
         writeFileSync(join(brocaDir, "broca.jsonc"), JSON.stringify({ providers: { openai: { base_url: baseUrl } } }));
         const configPath = join(configHome, "cortexkit", "astrocyte.jsonc");
-        // These five fields match the closed production decoder in Astrocyte's
-        // crates/astrocyte-module/src/config.rs at 553edb1d5999de730b4c271bf00b37511a1c1fc2.
+        // These four fields match the closed production decoder (`DecodedConfig`, which
+        // denies unknown fields) in Astrocyte's crates/astrocyte-module/src/config.rs at
+        // aa30efc. Astrocyte 4d092b1 retired thalamus_connection_file and now refuses it by
+        // name, so re-derive this list from that struct when --check-config rejects the seed.
         // All producers are reached through the same daemon, not direct sockets.
         const bytes = JSON.stringify({
           poll_interval_secs: 1,
           qta_connection_file: null,
           broca_connection_file: connectionFile,
-          thalamus_connection_file: connectionFile,
           fusiform_connection_file: connectionFile,
         });
         writeFileSync(configPath, bytes);
