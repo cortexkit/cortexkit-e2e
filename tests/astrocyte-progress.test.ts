@@ -108,16 +108,26 @@ gated(() => {
         // provider or API-key auth. BROCA_PROVIDER_BASE_URL would disable billing.
         writeFileSync(join(brocaDir, "broca.jsonc"), JSON.stringify({ providers: { openai: { base_url: baseUrl } } }));
         const configPath = join(configHome, "cortexkit", "astrocyte.jsonc");
-        // These four fields match the closed production decoder (`DecodedConfig`, which
-        // denies unknown fields) in Astrocyte's crates/astrocyte-module/src/config.rs at
-        // aa30efc. Astrocyte 4d092b1 retired thalamus_connection_file and now refuses it by
-        // name, so re-derive this list from that struct when --check-config rejects the seed.
+        // These five fields match the closed production decoder (`DecodedConfig`, which
+        // denies unknown fields and requires every member) in Astrocyte's
+        // crates/astrocyte-module/src/config.rs at 4a3ed07. Astrocyte 4d092b1 retired
+        // thalamus_connection_file and 482c0e7 made subscription_multiplier required, so
+        // re-derive this list from that struct whenever --check-config rejects the seed.
         // All producers are reached through the same daemon, not direct sockets.
         const bytes = JSON.stringify({
           poll_interval_secs: 1,
           qta_connection_file: null,
           broca_connection_file: connectionFile,
           fusiform_connection_file: connectionFile,
+          // Astrocyte's own empty form (NO_MULTIPLIER in its config tests): no subscription
+          // plans to derive a multiplier for. This suite prices a metered API fact, which the
+          // multiplier does not touch.
+          subscription_multiplier: {
+            api_twins: {},
+            reasoning_billed_as_output: [],
+            plan_price_overrides: {},
+            quota_providers: {},
+          },
         });
         writeFileSync(configPath, bytes);
         // --check-config intentionally accepts an absent file as empty config.
