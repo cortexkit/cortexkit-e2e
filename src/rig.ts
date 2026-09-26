@@ -9,7 +9,7 @@
 // command, never a silent skip.
 
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -46,6 +46,224 @@ function moduleProcessGroups(daemonPid: number, daemonGroup: number): number[] {
     if (ppid === daemonPid && pgid !== undefined && pgid !== daemonGroup) groups.add(pgid);
   }
   return [...groups];
+}
+
+/**
+ * Rig directories are `<tmpdir>/cke2e-<owner pid>-<tag>`. The reaper only ever looks at
+ * directories of exactly this shape, so it cannot wander into anything else under tmpdir.
+ */
+const RIG_DIR_PREFIX = "cke2e-";
+const RIG_DIR_PATTERN = /^cke2e-\d+-.+$/;
+const OWNER_FILE = "owner.json";
+
+/** A process identified by pid AND start time, because pids are reused. */
+export interface ProcessIdentity {
+  pid: number;
+  /** `ps -o lstart=` output, compared as an exact string. */
+  startTime: string;
+}
+
+/**
+ * Who started a rig and which daemon it launched, written to `<rigDir>/owner.json`.
+ * The daemon runs detached in its own process group and never exits on its own, so if the
+ * test process that owns a rig dies before `stop()`, the daemon and its modules keep
+ * running forever. This record is what lets a later `Rig.start` tell such an orphaned rig
+ * apart from a live rig of another concurrent test process.
+ */
+export interface RigOwnerRecord {
+  version: 1;
+  owner: ProcessIdentity;
+  daemon?: ProcessIdentity & { processGroup: number };
+}
+
+function pidExists(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ESRCH") return false;
+    if (code === "EPERM") return true;
+    throw error;
+  }
+}
+
+/**
+ * The start time of a running process, or undefined when no live process has this pid.
+ * A zombie counts as not running: it has exited and only waits for its parent to reap it,
+ * and `kill(pid, 0)` would otherwise report it as present with its old start time intact.
+ * A `ps` failure for a pid that does exist throws: reading it as "no process" would call a
+ * live owner dead and kill its rig.
+ */
+export function processStartTime(pid: number): string | undefined {
+  if (!Number.isInteger(pid) || pid <= 0 || !pidExists(pid)) return undefined;
+  // LC_ALL=C keeps the lstart text identical between the process that records it and the
+  // one that compares it, whatever locale each happened to inherit.
+  const result = spawnSync("ps", ["-o", "stat=,lstart=", "-p", String(pid)], {
+    encoding: "utf8",
+    env: { ...process.env, LC_ALL: "C" },
+  });
+  const line = result.stdout?.trim() ?? "";
+  if (result.status !== 0 || line === "") {
+    // ps exits non-zero with no output when the process vanished between the two checks.
+    if (!pidExists(pid)) return undefined;
+    throw new Error(`ps failed while reading the start time of pid ${pid}: ${result.stderr}`);
+  }
+  const match = /^(\S+)\s+(.+)$/.exec(line);
+  if (!match) throw new Error(`unparseable ps output for pid ${pid}: ${JSON.stringify(line)}`);
+  if (match[1]!.startsWith("Z")) return undefined;
+  return match[2]!.trim().replace(/\s+/g, " ");
+}
+
+/** A recorded process is alive only if its pid exists AND it started when the record says. */
+export function processIsAlive(identity: ProcessIdentity): boolean {
+  const startTime = processStartTime(identity.pid);
+  return startTime !== undefined && startTime === identity.startTime;
+}
+
+function currentIdentity(pid: number): ProcessIdentity {
+  const startTime = processStartTime(pid);
+  if (startTime === undefined) throw new Error(`cannot read the start time of live pid ${pid}`);
+  return { pid, startTime };
+}
+
+function parseOwnerRecord(text: string): RigOwnerRecord {
+  const value = JSON.parse(text) as Partial<RigOwnerRecord>;
+  const isIdentity = (candidate: unknown): candidate is ProcessIdentity =>
+    typeof candidate === "object" &&
+    candidate !== null &&
+    Number.isInteger((candidate as ProcessIdentity).pid) &&
+    typeof (candidate as ProcessIdentity).startTime === "string";
+  if (value.version !== 1 || !isIdentity(value.owner)) throw new Error("missing or malformed owner identity");
+  if (value.daemon !== undefined && (!isIdentity(value.daemon) || !Number.isInteger(value.daemon.processGroup))) {
+    throw new Error("malformed daemon identity");
+  }
+  return value as RigOwnerRecord;
+}
+
+interface ProcessRow {
+  pid: number;
+  pgid: number;
+  args: string;
+}
+
+/** Every process with its group and full command line. A failed `ps` throws, as above. */
+function listProcesses(): ProcessRow[] {
+  const result = spawnSync("ps", ["-e", "-o", "pid=,pgid=,args="], { encoding: "utf8" });
+  if (result.status !== 0) throw new Error(`ps failed while listing processes: ${result.stderr}`);
+  const rows: ProcessRow[] = [];
+  for (const line of result.stdout.split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+)\s?(.*)$/.exec(line);
+    if (match) rows.push({ pid: Number(match[1]), pgid: Number(match[2]), args: match[3] ?? "" });
+  }
+  return rows;
+}
+
+/**
+ * Whether a command line names a path inside `dir`. The match needs a path separator or a
+ * word boundary after the directory, so `cke2e-1-a` never matches a process of `cke2e-1-ab`.
+ */
+function commandLineMentions(args: string, dir: string): boolean {
+  return args.includes(`${dir}/`) || args.split(/\s+/).includes(dir);
+}
+
+function processGroupAlive(processGroupId: number): boolean {
+  return pidExists(-processGroupId);
+}
+
+export interface ReapedRig {
+  dir: string;
+  pids: number[];
+  groups: number[];
+}
+
+/**
+ * Kill the processes of every rig whose owning test process is dead.
+ *
+ * Only `cke2e-<pid>-<tag>` directories under `parent` that carry an `owner.json` are
+ * considered; a directory without one comes from an older harness and is left alone rather
+ * than guessed about. For a rig whose owner is dead this kills (1) the recorded daemon's
+ * process group and the groups its direct children lead, if that daemon is still the same
+ * process, and (2) the group of every process whose command line names a path in the rig
+ * directory. The second arm catches a module whose daemon already died: modules are started
+ * with `--subc <connection file>` and that file lives in the rig directory.
+ *
+ * Rig directories are never deleted: a retained directory is a deliberate failure specimen.
+ * Nothing whose owner is alive is touched, and neither is this process's own group.
+ */
+export async function reapOrphanedRigs(parent: string = tmpdir(), timeoutMs = 5_000): Promise<ReapedRig[]> {
+  const ownGroup = listProcesses().find((row) => row.pid === process.pid)?.pgid;
+  const reaped: ReapedRig[] = [];
+  for (const name of readdirSync(parent)) {
+    if (!name.startsWith(RIG_DIR_PREFIX) || !RIG_DIR_PATTERN.test(name)) continue;
+    const dir = join(parent, name);
+    const ownerPath = join(dir, OWNER_FILE);
+    if (!existsSync(ownerPath)) continue;
+    let record: RigOwnerRecord;
+    try {
+      record = parseOwnerRecord(readFileSync(ownerPath, "utf8"));
+    } catch (error) {
+      console.error(`[rig reaper] skipping ${dir}: unreadable ${OWNER_FILE}: ${(error as Error).message}`);
+      continue;
+    }
+    if (processIsAlive(record.owner)) continue;
+
+    const pids = new Set<number>();
+    const groups = new Set<number>();
+    const daemon = record.daemon;
+    if (daemon && processIsAlive(daemon)) {
+      // Freeze the daemon first so it cannot restart a module between listing its children
+      // and the kill, exactly as stop() does.
+      signalGroup(daemon.processGroup, "SIGSTOP");
+      pids.add(daemon.pid);
+      groups.add(daemon.processGroup);
+      for (const group of moduleProcessGroups(daemon.pid, daemon.processGroup)) groups.add(group);
+    }
+    // tmpdir() may be a symlink (macOS /var -> /private/var); a module could have been handed
+    // either spelling, so look for both.
+    const needles = new Set([dir]);
+    try {
+      needles.add(realpathSync(dir));
+    } catch {
+      // The directory existed a moment ago; if it vanished, the literal path still applies.
+    }
+    for (const row of listProcesses()) {
+      if (row.pid === process.pid) continue;
+      if ([...needles].some((needle) => commandLineMentions(row.args, needle))) {
+        pids.add(row.pid);
+        groups.add(row.pgid);
+      }
+    }
+    // Never signal init's group or the group this test process lives in.
+    for (const group of [...groups]) {
+      if (group <= 1 || group === ownGroup) groups.delete(group);
+    }
+    if (pids.size === 0 && groups.size === 0) continue;
+
+    for (const group of groups) signalGroup(group, "SIGKILL");
+    for (const pid of pids) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
+    }
+    const deadline = Date.now() + timeoutMs;
+    for (const group of groups) {
+      while (processGroupAlive(group)) {
+        if (Date.now() >= deadline) {
+          throw new Error(`orphaned rig process group ${group} remained alive after reaping ${dir}`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    }
+    const entry = { dir, pids: [...pids], groups: [...groups] };
+    console.error(
+      `[rig reaper] reaped orphaned rig ${dir} (owner pid ${record.owner.pid} dead): pids [${entry.pids.join(", ")}] groups [${entry.groups.join(", ")}]`,
+    );
+    reaped.push(entry);
+  }
+  return reaped;
 }
 
 /** A module to be supervised by the daemon, as one subc.jsonc entry. */
@@ -209,7 +427,11 @@ export class Rig {
       }
     }
 
-    const dir = join(tmpdir(), `cke2e-${process.pid}-${opts.tag}`);
+    // Before adding a daemon, kill those left behind by test processes that died without
+    // stopping their rigs; nothing else ever would.
+    await reapOrphanedRigs(tmpdir());
+
+    const dir = join(tmpdir(), `${RIG_DIR_PREFIX}${process.pid}-${opts.tag}`);
     rmSync(dir, { recursive: true, force: true });
     const configHome = join(dir, "config");
     const runtimeDir = join(dir, "runtime");
@@ -222,6 +444,10 @@ export class Rig {
     mkdirSync(dataHome, { recursive: true });
     mkdirSync(cacheHome, { recursive: true });
     mkdirSync(home, { recursive: true });
+    // Record the owner before any process exists, so no daemon is ever unaccounted for.
+    const ownerPath = join(dir, OWNER_FILE);
+    const ownerRecord: RigOwnerRecord = { version: 1, owner: currentIdentity(process.pid) };
+    writeFileSync(ownerPath, JSON.stringify(ownerRecord, null, 2));
 
     const modules: Record<string, unknown> = {};
     for (const m of opts.modules) {
@@ -330,6 +556,17 @@ export class Rig {
       child.pid,
     );
     try {
+      // Inside this try so a failure to record still stops the daemon it just spawned.
+      if (child.pid !== undefined) {
+        // The daemon can already have exited (an unexecutable binary fails asynchronously);
+        // then there is nothing to record and the wait below reports the failure.
+        const daemonStart = processStartTime(child.pid);
+        if (daemonStart !== undefined) {
+          // `detached: true` makes the daemon the leader of its own group, so its pid is its pgid.
+          ownerRecord.daemon = { pid: child.pid, startTime: daemonStart, processGroup: child.pid };
+          writeFileSync(ownerPath, JSON.stringify(ownerRecord, null, 2));
+        }
+      }
       await rig.waitForConnectionFile(10_000);
       // A supervised module HELLO-registers ASYNCHRONOUSLY after the daemon spawns
       // it, so the connection file existing does NOT mean the modules are routable
