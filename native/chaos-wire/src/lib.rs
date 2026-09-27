@@ -6,6 +6,8 @@ pub mod aimock_v3;
 /// when either exact set changes; remove the allowance once every definition is reachable.
 #[allow(dead_code)]
 mod aimock_v3_authority;
+mod aimock_v3_bun_session;
+mod aimock_v3_operations;
 #[cfg(test)]
 mod aimock_v3_testsupport;
 pub mod aimock_v3_transport;

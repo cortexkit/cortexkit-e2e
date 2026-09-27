@@ -680,3 +680,33 @@ describe("pre-recovery inventory root preimages", () => {
       ).toBe(historicalPlan[root]);
   });
 });
+
+function noEpisodeInspectResponseForSchemaTest() {
+  const version = "chaos.aimock-inspect-response/v1" as const;
+  const root = schema(version);
+  const value = fixSemantics(sample(root, root, "inspect-no-episode")) as Record<string, unknown>;
+  const result = value.result as Record<string, unknown>;
+  result.state = "NoEpisode";
+  result.episode = null;
+  result.attemptCount = "0";
+  result.latestEpisodeReceipt = null;
+  result.releaseAuthorizedReceipt = null;
+  result.replacementEligibilityReceipt = null;
+  result.handlerId = null;
+  result.clientBindingId = null;
+  return value;
+}
+
+test("InspectSuccess NoEpisode with both attempt identities null validates", () => {
+  expect(() => validateVersionedDocument(noEpisodeInspectResponseForSchemaTest(), "chaos.aimock-inspect-response/v1")).not.toThrow();
+});
+test("InspectSuccess missing handlerId is rejected", () => {
+  const value = noEpisodeInspectResponseForSchemaTest();
+  delete (value.result as Record<string, unknown>).handlerId;
+  expect(() => validateVersionedDocument(value, "chaos.aimock-inspect-response/v1")).toThrow();
+});
+test("InspectSuccess missing clientBindingId is rejected", () => {
+  const value = noEpisodeInspectResponseForSchemaTest();
+  delete (value.result as Record<string, unknown>).clientBindingId;
+  expect(() => validateVersionedDocument(value, "chaos.aimock-inspect-response/v1")).toThrow();
+});

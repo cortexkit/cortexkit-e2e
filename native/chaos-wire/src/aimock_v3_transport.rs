@@ -66,6 +66,11 @@ pub struct PeerCredentials {
 }
 
 impl PeerCredentials {
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn for_test(uid: u32, gid: u32) -> Self {
+        Self { uid, gid }
+    }
+
     pub fn uid(self) -> u32 {
         self.uid
     }
@@ -250,6 +255,8 @@ pub fn harden_process_entry() -> Result<HardenedProcess, TransportError> {
 
 #[cfg(target_os = "linux")]
 pub(crate) use platform::BootstrapV2FrameChannel;
+#[cfg(target_os = "linux")]
+pub(crate) use platform::PreSessionBunConnection;
 #[cfg(target_os = "linux")]
 pub(crate) use platform::SecureProbeListener;
 #[cfg(target_os = "linux")]
@@ -1625,9 +1632,6 @@ mod platform {
             self.peer
         }
 
-        // The slice 2 Bun listener will consume this frame-read entry when it wires the
-        // authority socket; until then no production caller receives its frames.
-        #[allow(dead_code)]
         pub(crate) fn receive_frame(
             &mut self,
             class: V3CapClass,
@@ -1657,9 +1661,9 @@ mod platform {
             mut self,
             verified: VerifiedTransportSession,
         ) -> Result<AuthenticatedUnixSession, TransportError> {
-            if self.peer != verified.expected_peer {
+            if let Err(error) = verify_expected_peer(self.peer, verified.expected_peer) {
                 self.poison();
-                return Err(TransportError::PeerCredentialPolicy);
+                return Err(error);
             }
             Ok(AuthenticatedUnixSession {
                 transport: self,
@@ -1948,17 +1952,101 @@ mod platform {
         }
     }
 
+    // The socket has been checked against the expected UID and GID before any setup bytes
+    // are written. Consuming this capability prevents a second peer policy from being selected.
+    pub(crate) struct PreSessionBunConnection {
+        transport: UnixFrameTransport,
+        expected_peer: PeerCredentials,
+    }
+
+    impl PreSessionBunConnection {
+        fn from_stream(
+            stream: UnixStream,
+            expected_peer: PeerCredentials,
+        ) -> Result<Self, TransportError> {
+            let mut transport = UnixFrameTransport::from_stream(stream)?;
+            if let Err(error) = verify_expected_peer(transport.peer, expected_peer) {
+                transport.poison();
+                return Err(error);
+            }
+            Ok(Self {
+                transport,
+                expected_peer,
+            })
+        }
+
+        #[cfg(test)]
+        pub(crate) fn from_test_stream(
+            stream: UnixStream,
+            expected_peer: PeerCredentials,
+        ) -> Result<Self, TransportError> {
+            Self::from_stream(stream, expected_peer)
+        }
+
+        pub(crate) fn shutdown_handle(&self) -> Result<UnixStream, TransportError> {
+            self.transport
+                .stream
+                .try_clone()
+                .map_err(|_| TransportError::Io)
+        }
+
+        pub(crate) fn receive_frame(&mut self) -> Result<Vec<u8>, TransportError> {
+            self.transport.receive_frame(V3CapClass::ControlRequest)
+        }
+
+        pub(crate) fn send_frame(&mut self, bytes: &[u8]) -> Result<(), TransportError> {
+            self.transport.send_frame(V3CapClass::ControlRequest, bytes)
+        }
+
+        pub(crate) fn establish(
+            self,
+            authority_session_id: [u8; 32],
+            snapshot: &crate::aimock_v3_authority::BunSessionSnapshot,
+        ) -> Result<AuthenticatedUnixSession, TransportError> {
+            let digests = snapshot.digests();
+            let decode = |value: &str| -> Result<[u8; 32], TransportError> {
+                hex::decode(value)
+                    .map_err(|_| TransportError::AuthenticationState)?
+                    .try_into()
+                    .map_err(|_| TransportError::AuthenticationState)
+            };
+            Ok(AuthenticatedUnixSession {
+                transport: self.transport,
+                bindings: VerifiedTransportSession {
+                    authority_session_id,
+                    receiver_enrollment_digest: decode(digests[0])?,
+                    process_activation_digest: decode(digests[1])?,
+                    freshness_head_digest: decode(digests[2])?,
+                    admission_head_digest: decode(digests[3])?,
+                    volume_enrollment_head_digest: decode(digests[4])?,
+                    expected_peer: self.expected_peer,
+                },
+                next_request_id: 1,
+                pending: None,
+            })
+        }
+    }
+
     pub struct SecureBunListener {
         listener: UnixListener,
         lease: SocketLease,
     }
 
     impl SecureBunListener {
+        pub(crate) fn accept_session(&self) -> Result<PreSessionBunConnection, TransportError> {
+            let fd = accept_cloexec(self.listener.as_raw_fd())?;
+            PreSessionBunConnection::from_stream(
+                UnixStream::from(fd),
+                PeerCredentials {
+                    uid: self.lease.policy.peer_uid,
+                    gid: self.lease.policy.peer_gid,
+                },
+            )
+        }
+
         pub fn accept(&self) -> Result<UnixFrameTransport, TransportError> {
-            UnixFrameTransport::from_stream(accept_verified_peer(
-                &self.listener,
-                self.lease.policy,
-            )?)
+            let session = self.accept_session()?;
+            Ok(session.transport)
         }
     }
 
@@ -2827,14 +2915,27 @@ mod platform {
         Ok(SendOutcome::Bytes(bytes))
     }
 
+    fn verify_expected_peer(
+        peer: PeerCredentials,
+        expected: PeerCredentials,
+    ) -> Result<(), TransportError> {
+        if peer != expected {
+            return Err(TransportError::PeerCredentialPolicy);
+        }
+        Ok(())
+    }
+
     fn verify_peer_credentials(
         peer: PeerCredentials,
         policy: SocketPolicy,
     ) -> Result<(), TransportError> {
-        if peer.uid != policy.peer_uid || peer.gid != policy.peer_gid {
-            return Err(TransportError::PeerCredentialPolicy);
-        }
-        Ok(())
+        verify_expected_peer(
+            peer,
+            PeerCredentials {
+                uid: policy.peer_uid,
+                gid: policy.peer_gid,
+            },
+        )
     }
 
     fn peer_credentials(descriptor: RawFd) -> Result<PeerCredentials, TransportError> {
@@ -3650,6 +3751,25 @@ mod platform {
                     session.receive_request(V3CapClass::Operation64, unreachable_parser),
                     Err(TransportError::ConnectionClosed)
                 );
+            }
+        }
+
+        #[test]
+        fn presession_peer_uid_and_gid_mismatches_close_before_challenge() {
+            for field in ["uid", "gid"] {
+                let (receiver, mut peer) = TestUnixStream::pair().expect("peer socketpair");
+                peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+                let mut expected = PeerCredentials::for_test(effective_uid(), effective_gid());
+                match field {
+                    "uid" => expected.uid = expected.uid.wrapping_add(1),
+                    "gid" => expected.gid = expected.gid.wrapping_add(1),
+                    _ => unreachable!(),
+                }
+                assert!(matches!(
+                    PreSessionBunConnection::from_test_stream(receiver, expected),
+                    Err(TransportError::PeerCredentialPolicy)
+                ));
+                assert_closed_without_response(&mut peer);
             }
         }
 
