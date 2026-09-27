@@ -26426,48 +26426,494 @@ fn admit_one_runner_lifecycle_event(
     admit_runner_lifecycle_event(channel, adapter, expected_sequence, event)
 }
 
+/// A verified session snapshot binds receiver enrollment, process activation and freshness
+/// to retained signed envelopes; admission and volume enrollment come from verified roots
+/// (docs/chaos-suite-design.md L374).
+pub(crate) struct BunSessionSnapshot {
+    receiver_enrollment_digest: String,
+    process_activation_digest: String,
+    freshness_head_digest: String,
+    admission_head_digest: String,
+    volume_enrollment_head_digest: String,
+    readiness_receipt: Value,
+}
+
+impl BunSessionSnapshot {
+    pub(crate) fn readiness_receipt(&self) -> &Value {
+        &self.readiness_receipt
+    }
+
+    pub(crate) fn digests(&self) -> [&str; 5] {
+        [
+            &self.receiver_enrollment_digest,
+            &self.process_activation_digest,
+            &self.freshness_head_digest,
+            &self.admission_head_digest,
+            &self.volume_enrollment_head_digest,
+        ]
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BunAuthorityError {
+    AuthorityUnavailable,
+    FreshnessExpired,
+    AdmissionMismatch,
+}
+
+// The adapter remains the sole receiver.lock holder. The cell serializes its runner and Bun
+// users; neither side holds it while reading a socket or waiting for a peer.
+pub(crate) struct SharedBunAuthority {
+    adapter: std::sync::Mutex<Option<AuthorityLifecycleAdapter>>,
+    poisoned: std::sync::atomic::AtomicBool,
+    #[cfg(target_os = "linux")]
+    bun_connections: std::sync::Mutex<Vec<(u64, std::os::unix::net::UnixStream)>>,
+    #[cfg(target_os = "linux")]
+    next_connection_id: std::sync::atomic::AtomicU64,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) struct BunConnectionLease {
+    authority: std::sync::Weak<SharedBunAuthority>,
+    id: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for BunConnectionLease {
+    fn drop(&mut self) {
+        if let Some(authority) = self.authority.upgrade() {
+            let mut streams = authority
+                .bun_connections
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(index) = streams.iter().position(|(id, _)| *id == self.id) {
+                let (_, stream) = streams.swap_remove(index);
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+        }
+    }
+}
+
+impl SharedBunAuthority {
+    fn new(adapter: AuthorityLifecycleAdapter) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            adapter: std::sync::Mutex::new(Some(adapter)),
+            poisoned: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            bun_connections: std::sync::Mutex::new(Vec::new()),
+            #[cfg(target_os = "linux")]
+            next_connection_id: std::sync::atomic::AtomicU64::new(0),
+        })
+    }
+
+    fn lock(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Option<AuthorityLifecycleAdapter>>, BunAuthorityError>
+    {
+        use std::sync::atomic::Ordering;
+        if self.poisoned.load(Ordering::Acquire) {
+            return Err(BunAuthorityError::AuthorityUnavailable);
+        }
+        let adapter = self.adapter.lock().map_err(|_| {
+            self.poison();
+            BunAuthorityError::AuthorityUnavailable
+        })?;
+        if self.poisoned.load(Ordering::Acquire) {
+            return Err(BunAuthorityError::AuthorityUnavailable);
+        }
+        Ok(adapter)
+    }
+
+    fn poison(&self) {
+        self.poisoned
+            .store(true, std::sync::atomic::Ordering::Release);
+        #[cfg(target_os = "linux")]
+        {
+            let mut streams = self
+                .bun_connections
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (_, stream) in streams.drain(..) {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn register_bun_connection(
+        self: &std::sync::Arc<Self>,
+        stream: std::os::unix::net::UnixStream,
+    ) -> Result<BunConnectionLease, BunAuthorityError> {
+        use std::sync::atomic::Ordering;
+        let id = self
+            .next_connection_id
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |id| id.checked_add(1))
+            .map_err(|_| BunAuthorityError::AuthorityUnavailable)?;
+        let mut streams = match self.bun_connections.lock() {
+            Ok(streams) => streams,
+            Err(poisoned) => {
+                drop(poisoned.into_inner());
+                self.poison();
+                return Err(BunAuthorityError::AuthorityUnavailable);
+            }
+        };
+        if self.poisoned.load(Ordering::Acquire) {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            return Err(BunAuthorityError::AuthorityUnavailable);
+        }
+        streams.push((id, stream));
+        Ok(BunConnectionLease {
+            authority: std::sync::Arc::downgrade(self),
+            id,
+        })
+    }
+
+    /// Session setup gets its five digests from adapter-verified state, not a caller-supplied prefix.
+    pub(crate) fn session_snapshot(&self) -> Result<BunSessionSnapshot, BunAuthorityError> {
+        let binding = self.lock()?;
+        let adapter = binding
+            .as_ref()
+            .ok_or(BunAuthorityError::AuthorityUnavailable)?;
+        adapter
+            .assert_runtime_capabilities()
+            .map_err(|_| BunAuthorityError::AuthorityUnavailable)?;
+        if adapter.lifecycle.phase.get() != LifecyclePhase::AuthorityReady {
+            return Err(BunAuthorityError::AuthorityUnavailable);
+        }
+        adapter
+            .lifecycle
+            .freshness
+            .as_ref()
+            .ok_or(BunAuthorityError::AuthorityUnavailable)?
+            .2
+            .assert_live(adapter.clock.as_ref())
+            .map_err(|_| BunAuthorityError::FreshnessExpired)?;
+        Self::snapshot_from_adapter(adapter)
+    }
+
+    fn snapshot_from_adapter(
+        adapter: &AuthorityLifecycleAdapter,
+    ) -> Result<BunSessionSnapshot, BunAuthorityError> {
+        let enrollment = adapter
+            .lifecycle
+            .enrollment
+            .as_ref()
+            .ok_or(BunAuthorityError::AuthorityUnavailable)?;
+        let activation = adapter
+            .lifecycle
+            .activation
+            .as_ref()
+            .ok_or(BunAuthorityError::AuthorityUnavailable)?;
+        let freshness = adapter
+            .lifecycle
+            .freshness
+            .as_ref()
+            .ok_or(BunAuthorityError::AuthorityUnavailable)?;
+        Ok(BunSessionSnapshot {
+            receiver_enrollment_digest: digest(&enrollment.0),
+            process_activation_digest: digest(&activation.0),
+            freshness_head_digest: digest(&freshness.0),
+            admission_head_digest: adapter.roots.admission_head_digest().to_owned(),
+            volume_enrollment_head_digest: adapter.roots.volume_enrollment_head_digest().to_owned(),
+            readiness_receipt: adapter
+                .lifecycle
+                .readiness
+                .as_ref()
+                .ok_or(BunAuthorityError::AuthorityUnavailable)?
+                .1
+                .to_embedded_value(),
+        })
+    }
+
+    /// The closure runs while the adapter holds its receiver lock. A newly admitted
+    /// freshness head may supersede readiness, so check its current expiry (docs/chaos-suite-design.md L771).
+    pub(crate) fn with_current_operation<T>(
+        &self,
+        operation: impl FnOnce(&BunSessionSnapshot, &mut BunOperationCapability<'_>) -> T,
+    ) -> Result<T, BunAuthorityError> {
+        let mut binding = self.lock()?;
+        let adapter = binding
+            .as_mut()
+            .ok_or(BunAuthorityError::AuthorityUnavailable)?;
+        adapter
+            .assert_runtime_capabilities()
+            .map_err(|_| BunAuthorityError::AuthorityUnavailable)?;
+        if adapter.lifecycle.phase.get() != LifecyclePhase::AuthorityReady
+            || adapter.lifecycle.revoked
+        {
+            return Err(BunAuthorityError::AuthorityUnavailable);
+        }
+        if adapter.lifecycle.activation.is_none() {
+            return Err(BunAuthorityError::AuthorityUnavailable);
+        }
+        let freshness = adapter
+            .lifecycle
+            .freshness
+            .as_ref()
+            .ok_or(BunAuthorityError::AuthorityUnavailable)?;
+        let freshness_payload = signed_lifecycle_payload(&freshness.0, V3Schema::FreshnessHead)
+            .map_err(|_| BunAuthorityError::AuthorityUnavailable)?;
+        if freshness_payload["admissionHeadDigest"] != adapter.roots.admission_head_digest() {
+            return Err(BunAuthorityError::AdmissionMismatch);
+        }
+        freshness
+            .2
+            .assert_live(adapter.clock.as_ref())
+            .map_err(|_| BunAuthorityError::FreshnessExpired)?;
+        let snapshot = Self::snapshot_from_adapter(adapter)?;
+        Ok(operation(
+            &snapshot,
+            &mut BunOperationCapability { adapter },
+        ))
+    }
+}
+
+/// A scoped operation capability: callers can request a checked no-episode effect but
+/// cannot obtain the adapter, its receiver.lock guard, or a writable journal handle.
+pub(crate) struct BunOperationCapability<'a> {
+    adapter: &'a mut AuthorityLifecycleAdapter,
+}
+
+impl BunOperationCapability<'_> {
+    pub(crate) fn unmatched_ingress(
+        &mut self,
+        request: &Value,
+        body: &[u8],
+    ) -> Result<Value, BunAuthorityError> {
+        self.write_unmatched_ingress(request, body)
+            .map_err(|_| BunAuthorityError::AuthorityUnavailable)
+    }
+
+    fn write_unmatched_ingress(
+        &mut self,
+        request: &Value,
+        body: &[u8],
+    ) -> Result<Value, WireError> {
+        if body.len() > 4 * 1024 * 1024 {
+            return Err(failure("ingress body exceeds the 4 MiB pre-write cap"));
+        }
+        let adapter = &mut self.adapter;
+        adapter.assert_runtime_capabilities()?;
+        let audit = adapter.journals.replay(AUDIT_JOURNAL_ID)?;
+        let ordinal = audit
+            .frames
+            .iter()
+            .filter_map(|frame| {
+                frame
+                    .value
+                    .get("ingressOrdinal")
+                    .and_then(Value::as_str)
+                    .and_then(|value| value.parse::<u64>().ok())
+            })
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| failure("ingress ordinal overflow"))?;
+        let prior_receipt = audit.latest_receipt().cloned();
+        let (device, inode) = adapter
+            .journals
+            .journal(AUDIT_JOURNAL_ID)?
+            .descriptor_identity();
+        let prior_head = json!({
+            "schemaVersion": "chaos.aimock-journal-head-binding/v1", "tag": "JournalHeadBinding",
+            "journalId": AUDIT_JOURNAL_ID,
+            "fileIdentity": {"device": device, "inode": inode},
+            "sequence": prior_receipt.as_ref().map_or("0", StoreAppendReceipt::sequence),
+            "endOffset": prior_receipt.as_ref().map_or("0", StoreAppendReceipt::end_offset),
+            "headDigest": prior_receipt.as_ref().map_or(ZERO_SHA256, StoreAppendReceipt::head_digest),
+        });
+        let body_digest = digest(body);
+        let entry_name = format!("{ordinal}-{body_digest}.bin");
+        let directory = &adapter.directories.ingress_bodies;
+        let pre = observe_directory_snapshot(directory, None)?;
+        let name = validate_entry_name(&entry_name)?;
+        let descriptor = unsafe {
+            libc::openat(
+                directory.descriptor.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o640,
+            )
+        };
+        if descriptor < 0 {
+            return Err(failure(format!(
+                "ingress body create failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        let mut file = unsafe { File::from_raw_fd(descriptor) };
+        file.write_all(body)
+            .map_err(|error| failure(format!("ingress body write failed: {error}")))?;
+        drop(file);
+        let mut native_id = [0_u8; 32];
+        getrandom::fill(&mut native_id)
+            .map_err(|error| failure(format!("ingress operation ID failed: {error}")))?;
+        let operation_id = hex::encode(native_id);
+        let plan = vec![
+            json!({"operationSequence":"1", "directoryRole":"IngressBodyDirectory", "entryName":entry_name,
+                "fileRole":"ImmutableIngressBody", "receiptTag":"FileFsyncReceipt"}),
+            json!({"operationSequence":"2", "directoryRole":"IngressBodyDirectory", "entryName":entry_name,
+                "receiptTag":"DirectoryFsyncReceipt"}),
+        ];
+        let snapshots = BTreeMap::from([("IngressBodyDirectory".to_owned(), pre)]);
+        let process_digest = digest(
+            &adapter
+                .lifecycle
+                .activation
+                .as_ref()
+                .ok_or_else(|| failure("ingress lost activation"))?
+                .0,
+        );
+        let receipts = execute_required_fsyncs(
+            &plan,
+            &adapter.directories,
+            &operation_id,
+            &process_digest,
+            "PublishNoReplace",
+            &snapshots,
+        )?;
+        let body_entry = observed_entry(directory, &entry_name, "ImmutableIngressBody")?;
+        let content_identity =
+            field(field(&body_entry, "fileIdentity")?, "contentIdentity")?.clone();
+        if text(&content_identity, "contentSha256")? != body_digest
+            || canonical_decimal(text(&content_identity, "byteLength")?, "byteLength")?
+                != body.len() as u64
+        {
+            return Err(failure("ingress body reread differs from request bytes"));
+        }
+        let body_identity = json!({
+            "schemaVersion": "chaos.aimock-provider-evidence/v1", "tag":"IngressBodyIdentity",
+            "ingressOrdinal":ordinal.to_string(), "bodyEntry":body_entry,
+            "contentIdentity":content_identity, "sameDescriptorRereadSha256":body_digest,
+        });
+        let mut provider = json!({
+            "schemaVersion":"chaos.aimock-provider-evidence/v1", "tag":"ProviderRequestIdentity",
+            "method":request["method"], "rawTarget":request["rawTarget"],
+            "normalizedHeaders":request["normalizedHeaders"], "bodyIdentity":body_identity,
+        });
+        let provider_digest = domain_digest(
+            "cortexkit-chaos-aimock-provider-request/v1",
+            &json!({"method":request["method"], "rawTarget":request["rawTarget"],
+                "normalizedHeaders":request["normalizedHeaders"], "bodyIdentity":body_identity}),
+        )?;
+        provider["providerRequestIdentitySha256"] = Value::String(provider_digest.clone());
+        let readiness = adapter
+            .lifecycle
+            .readiness
+            .as_ref()
+            .ok_or_else(|| failure("ingress lost readiness"))?;
+        let scope = signed_lifecycle_payload(&readiness.0, V3Schema::AuthorityReadiness)?;
+        let outcome = json!({"tag":"Unmatched", "reason":"NoArmedMatcher"});
+        let audit_record = json!({
+            "schemaVersion":"chaos.aimock-ingress-audit-reference/v1", "tag":"IngressAuditReference",
+            "campaignId":scope["campaignId"], "scenarioId":scope["scenarioId"],
+            "universe":scope["universe"], "activeMarkerDigest":scope["activeMarkerDigest"],
+            "admissionHeadDigest":adapter.roots.admission_head_digest(),
+            "ingressOrdinal":ordinal.to_string(), "providerRequestIdentity":provider,
+            "bodyFileFsyncReceipt":receipts[0], "bodyDirectoryFsyncReceipt":receipts[1],
+            "bodyContentSha256":body_digest, "bodyByteLength":body.len().to_string(),
+            "priorAuditReceipt":prior_receipt.as_ref().map(StoreAppendReceipt::to_embedded_value),
+            "priorAuditHead":prior_head, "episodeReferenceReceipt":null,
+            "matcherOutcome":outcome,
+        });
+        let audit_receipt = adapter.journals.append(
+            AUDIT_JOURNAL_ID,
+            canonical(&audit_record).as_slice(),
+            V3Schema::IngressAuditReference,
+        )?;
+        Ok(json!({
+            "tag":"ProviderIngressResult", "ingressOrdinal":ordinal.to_string(),
+            "providerRequestIdentitySha256":provider_digest, "matcherOutcome":outcome,
+            "auditReceipt":audit_receipt.to_embedded_value(), "episodeReceipt":null,
+        }))
+    }
+}
+
 fn drive_runner_lifecycle_events(
-    mut channel: crate::aimock_v3_transport::PostBootstrapRunnerChannel,
-    mut adapter: AuthorityLifecycleAdapter,
+    channel: crate::aimock_v3_transport::PostBootstrapRunnerChannel,
+    adapter: AuthorityLifecycleAdapter,
 ) -> Result<(), RunnerLifecycleAdmissionRejection> {
-    let mut expected_sequence = 1_u64;
-    loop {
-        if adapter.lifecycle.phase.get() == LifecyclePhase::Fresh {
-            let ready = match adapter.lifecycle.current_start {
-                Some(
-                    AuthorityRecordKind::NoPriorEnrollment
-                    | AuthorityRecordKind::ReceiverSuperseded,
-                ) => adapter.drive_recovery_to_readiness().map_err(|error| {
+    drive_runner_lifecycle_events_shared(channel, SharedBunAuthority::new(adapter))
+}
+
+fn drive_runner_lifecycle_events_shared(
+    mut channel: crate::aimock_v3_transport::PostBootstrapRunnerChannel,
+    shared: std::sync::Arc<SharedBunAuthority>,
+) -> Result<(), RunnerLifecycleAdmissionRejection> {
+    let result = (|| {
+        let mut expected_sequence = 1_u64;
+        loop {
+            {
+                let mut adapter = shared.adapter.lock().map_err(|_| {
                     runner_lifecycle_rejection(
-                        RunnerLifecycleAdmissionRejectionCode::ReadinessTransitionRejected,
-                        error.to_string(),
+                        RunnerLifecycleAdmissionRejectionCode::TransportFailure,
+                        "authority state lock poisoned",
                     )
-                })?,
-                _ => {
-                    return Err(runner_lifecycle_rejection(
-                        RunnerLifecycleAdmissionRejectionCode::ReadinessTransitionRejected,
-                        "fresh lifecycle has no recognized genesis or replacement start",
-                    ));
+                })?;
+                if adapter
+                    .as_ref()
+                    .expect("driver owns the adapter")
+                    .lifecycle
+                    .phase
+                    .get()
+                    == LifecyclePhase::Fresh
+                {
+                    let start = adapter
+                        .as_ref()
+                        .expect("driver owns the adapter")
+                        .lifecycle
+                        .current_start;
+                    let owned = adapter.take().expect("driver owns the adapter");
+                    let ready =
+                        match start {
+                            Some(
+                                AuthorityRecordKind::NoPriorEnrollment
+                                | AuthorityRecordKind::ReceiverSuperseded,
+                            ) => owned.drive_recovery_to_readiness().map_err(|error| {
+                                runner_lifecycle_rejection(
+                                RunnerLifecycleAdmissionRejectionCode::ReadinessTransitionRejected,
+                                error.to_string(),
+                            )
+                            })?,
+                            _ => return Err(runner_lifecycle_rejection(
+                                RunnerLifecycleAdmissionRejectionCode::ReadinessTransitionRejected,
+                                "fresh lifecycle has no recognized genesis or replacement start",
+                            )),
+                        };
+                    ready.use_authority().map_err(|error| {
+                        runner_lifecycle_rejection(
+                            RunnerLifecycleAdmissionRejectionCode::ReadinessTransitionRejected,
+                            error.to_string(),
+                        )
+                    })?;
+                    *adapter = Some(ready.into_lifecycle_adapter());
+                    continue;
                 }
-            };
-            ready.use_authority().map_err(|error| {
+            }
+            // No mutex guard survives the blocking runner-channel receive.
+            let frame = channel.receive_frame().map_err(|error| {
                 runner_lifecycle_rejection(
-                    RunnerLifecycleAdmissionRejectionCode::ReadinessTransitionRejected,
+                    RunnerLifecycleAdmissionRejectionCode::TransportFailure,
                     error.to_string(),
                 )
             })?;
-            adapter = ready.into_lifecycle_adapter();
-            continue;
+            let event = parse_runner_lifecycle_event(&frame, expected_sequence)?;
+            let mut adapter = shared.adapter.lock().map_err(|_| {
+                runner_lifecycle_rejection(
+                    RunnerLifecycleAdmissionRejectionCode::TransportFailure,
+                    "authority state lock poisoned",
+                )
+            })?;
+            admit_runner_lifecycle_event(
+                &mut channel,
+                adapter.as_mut().expect("driver owns the adapter"),
+                &mut expected_sequence,
+                event,
+            )?;
         }
-        let frame = channel.receive_frame().map_err(|error| {
-            runner_lifecycle_rejection(
-                RunnerLifecycleAdmissionRejectionCode::TransportFailure,
-                error.to_string(),
-            )
-        })?;
-        let event = parse_runner_lifecycle_event(&frame, expected_sequence)?;
-        admit_runner_lifecycle_event(&mut channel, &mut adapter, &mut expected_sequence, event)?;
-    }
+    })();
+    shared.poison();
+    result
 }
 
 fn verify_lifecycle_head_vector(

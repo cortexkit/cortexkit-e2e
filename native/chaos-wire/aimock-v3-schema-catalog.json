@@ -37839,7 +37839,9 @@
                   "authorityReadinessReceipt",
                   "latestEpisodeReceipt",
                   "releaseAuthorizedReceipt",
-                  "replacementEligibilityReceipt"
+                  "replacementEligibilityReceipt",
+                  "handlerId",
+                  "clientBindingId"
                 ],
                 "properties": {
                   "tag": {
@@ -37904,6 +37906,32 @@
                     "anyOf": [
                       {
                         "$ref": "#/$defs/StoreAppendReceipt"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "handlerId": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "clientBindingId": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+                        "minLength": 1,
+                        "maxLength": 256
                       },
                       {
                         "type": "null"
