@@ -431,12 +431,29 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // token can only reach repositories named in this list. A checkout added without its
   // entry fails on permissions rather than on anything to do with the code under test.
   expect(record(appToken?.with, "app-token inputs").repositories).toBe(
-    "broca,synapse,callosum,engram,insula,prefrontal,thalamus,claustrum,astrocyte,fusiform",
+    "broca,callosum,engram,prefrontal,thalamus,astrocyte,fusiform",
   );
-  // subconscious and commons are public, so their checkouts must NOT carry the token:
-  // a token they do not need would keep the App installation's access to them load-bearing,
-  // and that access is being narrowed now that nothing should rely on it.
-  for (const publicRepo of ["cortexkit/subconscious", "cortexkit/commons"]) {
+  // The scope must equal exactly the checkouts that pass the token, derived rather than
+  // transcribed: a tokened checkout missing from the scope fails as "repository not
+  // found", and a scope entry no checkout uses keeps the App's access load-bearing.
+  const tokenedRepos = checkouts
+    .map((step) => record(step.with, `${String(step.name)} inputs`))
+    .filter((inputs) => inputs.token !== undefined)
+    .map((inputs) => String(inputs.repository).replace(/^cortexkit\//, ""))
+    .sort();
+  expect(tokenedRepos).toEqual(String(record(appToken?.with, "app-token inputs").repositories).split(",").sort());
+  // These repositories are public (an unauthenticated GET /repos/cortexkit/<name> returns
+  // 200, checked 2026-09-28 against a nonexistent-repo control returning 404), so their
+  // checkouts must NOT carry the token: a token they do not need would keep the App
+  // installation's access to them load-bearing, and that access is being narrowed.
+  for (const publicRepo of [
+    "cortexkit/subconscious",
+    "cortexkit/commons",
+    "cortexkit/synapse",
+    "cortexkit/insula",
+    "cortexkit/claustrum",
+    "cortexkit/magic-context",
+  ]) {
     const checkout = checkouts.find((step) => record(step.with, `${String(step.name)} inputs`).repository === publicRepo);
     expect(checkout, `${publicRepo} checkout`).toBeDefined();
     expect(record(checkout?.with, `${publicRepo} checkout inputs`).token, `${publicRepo} must be checked out without the App token`).toBeUndefined();

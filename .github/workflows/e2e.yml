@@ -92,7 +92,7 @@ jobs:
           client-id: ${{ vars.CK_CI_APP_CLIENT_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
           owner: cortexkit
-          repositories: broca,synapse,callosum,engram,insula,prefrontal,thalamus,claustrum,astrocyte,fusiform
+          repositories: broca,callosum,engram,prefrontal,thalamus,astrocyte,fusiform
 
       # The sibling repos are checked out at the workspace root because the cargo
       # path-deps resolve that way: Broca's subc path-deps ../../../subconscious
@@ -146,7 +146,6 @@ jobs:
         with:
           repository: cortexkit/synapse
           path: synapse
-          token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
       # The callosum module. The repository and the [[bin]] were both renamed to
@@ -176,7 +175,6 @@ jobs:
         with:
           repository: cortexkit/insula
           path: insula
-          token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
       # astrocyte had no leg here until 2026-08-15, and its absence was not neutral: when a
@@ -217,7 +215,6 @@ jobs:
         with:
           repository: cortexkit/claustrum
           path: claustrum
-          token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
       # fusiform is here as a DEPENDENCY OF THE AGENTIC LOOP, not for a leg of its own.
