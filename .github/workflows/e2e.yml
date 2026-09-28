@@ -92,7 +92,7 @@ jobs:
           client-id: ${{ vars.CK_CI_APP_CLIENT_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
           owner: cortexkit
-          repositories: subconscious,broca,synapse,callosum,engram,insula,prefrontal,thalamus,claustrum,astrocyte,fusiform
+          repositories: broca,synapse,callosum,engram,insula,prefrontal,thalamus,claustrum,astrocyte,fusiform
 
       # The sibling repos are checked out at the workspace root because the cargo
       # path-deps resolve that way: Broca's subc path-deps ../../../subconscious
@@ -117,7 +117,6 @@ jobs:
         with:
           repository: cortexkit/subconscious
           path: subconscious
-          token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
       - name: Checkout commons

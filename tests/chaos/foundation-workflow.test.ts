@@ -431,8 +431,16 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // token can only reach repositories named in this list. A checkout added without its
   // entry fails on permissions rather than on anything to do with the code under test.
   expect(record(appToken?.with, "app-token inputs").repositories).toBe(
-    "subconscious,broca,synapse,callosum,engram,insula,prefrontal,thalamus,claustrum,astrocyte,fusiform",
+    "broca,synapse,callosum,engram,insula,prefrontal,thalamus,claustrum,astrocyte,fusiform",
   );
+  // subconscious and commons are public, so their checkouts must NOT carry the token:
+  // a token they do not need would keep the App installation's access to them load-bearing,
+  // and that access is being narrowed now that nothing should rely on it.
+  for (const publicRepo of ["cortexkit/subconscious", "cortexkit/commons"]) {
+    const checkout = checkouts.find((step) => record(step.with, `${String(step.name)} inputs`).repository === publicRepo);
+    expect(checkout, `${publicRepo} checkout`).toBeDefined();
+    expect(record(checkout?.with, `${publicRepo} checkout inputs`).token, `${publicRepo} must be checked out without the App token`).toBeUndefined();
+  }
 
   const siblingCheckouts = checkouts.filter((step) => record(step.with, `${String(step.name)} inputs`).repository !== undefined);
   // The count is load-bearing alongside the per-checkout assertion below: that
