@@ -108,11 +108,12 @@ gated(() => {
         // provider or API-key auth. BROCA_PROVIDER_BASE_URL would disable billing.
         writeFileSync(join(brocaDir, "broca.jsonc"), JSON.stringify({ providers: { openai: { base_url: baseUrl } } }));
         const configPath = join(configHome, "cortexkit", "astrocyte.jsonc");
-        // These five fields match the closed production decoder (`DecodedConfig`, which
+        // These six fields match the closed production decoder (`DecodedConfig`, which
         // denies unknown fields and requires every member) in Astrocyte's
-        // crates/astrocyte-module/src/config.rs at 4a3ed07. Astrocyte 4d092b1 retired
-        // thalamus_connection_file and 482c0e7 made subscription_multiplier required, so
-        // re-derive this list from that struct whenever --check-config rejects the seed.
+        // crates/astrocyte-module/src/config.rs. Astrocyte 4d092b1 retired
+        // thalamus_connection_file, 482c0e7 made subscription_multiplier required and
+        // c4bbfe0 made harness_ingest required, so re-derive this list from that struct
+        // whenever --check-config rejects the seed.
         // All producers are reached through the same daemon, not direct sockets.
         const bytes = JSON.stringify({
           poll_interval_secs: 1,
@@ -128,6 +129,9 @@ gated(() => {
             plan_price_overrides: {},
             quota_providers: {},
           },
+          // Every producer on, as in Astrocyte's docs/prod-config/astrocyte-v2.jsonc. BROCA
+          // must stay enabled: this suite asserts the drain picks up the run broca produced.
+          harness_ingest: { enabled: true, exclude: [] },
         });
         writeFileSync(configPath, bytes);
         // --check-config intentionally accepts an absent file as empty config.
