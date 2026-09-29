@@ -58,9 +58,12 @@ import { ChaosWorkloadDriver } from "../../src/chaos/workload.js";
 import { Rig, RigStartError } from "../../src/rig.js";
 
 interface SendOutcome {
-  state: "active" | "pending";
+  state: "active" | "pending" | "finished";
   run_id?: string;
   submission_id?: string;
+  // Present when state is "finished": the run's recorded finish reason. Broca documents
+  // it as an open string, so it is not narrowed to the values seen today.
+  reason?: string;
 }
 
 interface RunStatus {
@@ -740,8 +743,8 @@ describe.if(available)("local Linux chaos spike C03", () => {
       evidence.transition("Reconciling");
 
       const redrive = await workload.command<SendOutcome>("send", sendParams);
-      if (redrive.state !== "active" || redrive.run_id !== runId) {
-        throw new Error(`same-send replay did not return the original admission: ${JSON.stringify(redrive)}`);
+      if (redrive.state !== "finished" || redrive.reason !== "interrupted" || redrive.run_id !== runId) {
+        throw new Error(`same-send resend did not report the sealed run as finished/interrupted: ${JSON.stringify(redrive)}`);
       }
       const redriveRecords = DurableJournal.read(evidence.sourcePath("workload")).filter(
         (record) => record.kind === "CommandResult" && record.commandId === 3,
@@ -758,8 +761,8 @@ describe.if(available)("local Linux chaos spike C03", () => {
       );
       const interrupted = await workload.command<RunStatus>("run_status", { run_id: runId });
       expect(interrupted.state).toBe("interrupted");
-      // The replay echoes admission, not live status. Recovery seals the old run;
-      // only a fresh send may consume the next armed provider episode.
+      // The resend only reports the sealed run; recovery does not resume it, so only a
+      // fresh send may consume the next armed provider episode.
       const settledWal = await snapshotWal(specimenRoot, walJournal, stateRoot, runId, "post-heal");
       expect(settledWal.runFinishedCount).toBe(1);
       expect(settledWal.runFinishReasons).toEqual(["interrupted"]);

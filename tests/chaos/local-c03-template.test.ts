@@ -137,7 +137,9 @@ test("local C03 distinguishes replayed admission from Interrupted settlement and
   const spec = template();
   const clauses = (id: string) => spec.assertions.find((assertion) => assertion.id === id)?.predicate.all;
   for (const id of ["same-send-redrive", "same-send-redrive-hh"]) {
-    expect(clauses(id)).toContainEqual({ path: "result.state", op: "eq", value: "active" });
+    expect(clauses(id)).toContainEqual({ path: "result.state", op: "eq", value: "finished" });
+    expect(clauses(id)).toContainEqual({ path: "result.reason", op: "eq", value: "interrupted" });
+    expect(clauses(id)).not.toContainEqual({ path: "result.state", op: "eq", value: "active" });
     expect(clauses(id)).toContainEqual({ path: "result.run_id", op: "eq", value: { binding: "runId" } });
   }
   for (const id of ["run-terminal-set", "run-terminal-rec"]) {

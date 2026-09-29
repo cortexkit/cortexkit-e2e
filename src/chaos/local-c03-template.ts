@@ -134,20 +134,25 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       checkerId: "DUR",
       boundaryId: "workload-cut",
     }),
-    // Same-send replay echoes the original admission response, not live run status.
-    // run_status and the WAL independently prove Interrupted with exactly one seal.
+    // A same-send_id resend of the sealed run reports it finished, with its recorded
+    // reason, and executes nothing (broca 47d61ea6, v0.3.146). Brocas built before that
+    // commit echo the original admission as state "active" instead; that answer fails
+    // here by design, so rebuild broca rather than widening this to accept both.
+    // run_status and the WAL still prove Interrupted with exactly one seal, independently.
     assertion("same-send-redrive", "workload", [
       eq("kind", "CommandResult"),
       eq("commandId", 3),
       eq("op", "send"),
-      eq("result.state", "active"),
+      eq("result.state", "finished"),
+      eq("result.reason", "interrupted"),
       eq("result.run_id", { binding: "runId" }),
     ], { checkerId: "REC", reusable: true }),
     assertion("same-send-redrive-hh", "workload", [
       eq("kind", "CommandResult"),
       eq("commandId", 3),
       eq("op", "send"),
-      eq("result.state", "active"),
+      eq("result.state", "finished"),
+      eq("result.reason", "interrupted"),
       eq("result.run_id", { binding: "runId" }),
     ], { checkerId: "HH", reusable: true }),
     assertion("run-terminal-set", "workload", [
