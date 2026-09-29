@@ -133,6 +133,29 @@ test("local C03 template validates its ordering references and honest unknown-he
   }
 });
 
+test("local C03 distinguishes replayed admission from Interrupted settlement and fresh recovery", () => {
+  const spec = template();
+  const clauses = (id: string) => spec.assertions.find((assertion) => assertion.id === id)?.predicate.all;
+  for (const id of ["same-send-redrive", "same-send-redrive-hh"]) {
+    expect(clauses(id)).toContainEqual({ path: "result.state", op: "eq", value: "active" });
+    expect(clauses(id)).toContainEqual({ path: "result.run_id", op: "eq", value: { binding: "runId" } });
+  }
+  for (const id of ["run-terminal-set", "run-terminal-rec"]) {
+    expect(clauses(id)).toContainEqual({ path: "commandId", op: "eq", value: 4 });
+    expect(clauses(id)).toContainEqual({ path: "result.state", op: "eq", value: "interrupted" });
+  }
+  expect(clauses("post-wal")).toContainEqual({ path: "runFinishedCount", op: "eq", value: 1 });
+  expect(clauses("post-wal")).toContainEqual({ path: "runFinishReasons.0", op: "eq", value: "interrupted" });
+  expect(clauses("command-5-intent")).toContainEqual({ path: "params.send_id", op: "eq", value: "send-0-fresh" });
+  expect(clauses("fresh-send-result")).toContainEqual({ path: "commandId", op: "eq", value: 5 });
+  expect(clauses("fresh-run-terminal")).toContainEqual({ path: "commandId", op: "eq", value: 6 });
+  expect(clauses("fresh-run-terminal")).toContainEqual({ path: "result.state", op: "eq", value: "completed" });
+  expect(clauses("catalog-result")).toContainEqual({ path: "commandId", op: "eq", value: 7 });
+  for (const id of ["close-intent", "close-result"]) {
+    expect(clauses(id)).toContainEqual({ path: "commandId", op: "eq", value: 8 });
+  }
+});
+
 test("local C03 preflight classifies writer observations and rejects stale authority shapes", () => {
   const root = mkdtempSync(join(tmpdir(), "cke2e-local-c03-preflight-"));
   try {

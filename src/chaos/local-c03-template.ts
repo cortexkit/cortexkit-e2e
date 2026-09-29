@@ -94,7 +94,7 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
     ], { checkerId: "REC" }),
 
     assertion("driver-ready", "workload", [eq("kind", "DriverReady"), eq("pid", { binding: "workload.pid" })]),
-    ...[1, 2, 3, 4, 5].map((commandId) =>
+    ...[1, 2, 3, 4, 5, 6, 7].map((commandId) =>
       assertion(
         `command-${commandId}-intent`,
         "workload",
@@ -102,6 +102,7 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
           eq("kind", "CommandIntent"),
           eq("commandId", commandId),
           ...(commandId === 1 || commandId === 3 ? [eq("params.send_id", options.sendId)] : []),
+          ...(commandId === 5 ? [eq("params.send_id", `${options.sendId}-fresh`)] : []),
         ],
       ),
     ),
@@ -133,6 +134,8 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       checkerId: "DUR",
       boundaryId: "workload-cut",
     }),
+    // Same-send replay echoes the original admission response, not live run status.
+    // run_status and the WAL independently prove Interrupted with exactly one seal.
     assertion("same-send-redrive", "workload", [
       eq("kind", "CommandResult"),
       eq("commandId", 3),
@@ -151,17 +154,23 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       eq("kind", "CommandResult"),
       eq("commandId", 4),
       eq("op", "run_status"),
-      eq("result.state", "completed"),
+      eq("result.state", "interrupted"),
     ], { checkerId: "SET", reusable: true }),
     assertion("run-terminal-rec", "workload", [
       eq("kind", "CommandResult"),
       eq("commandId", 4),
       eq("op", "run_status"),
-      eq("result.state", "completed"),
+      eq("result.state", "interrupted"),
     ], { checkerId: "REC", reusable: true }),
-    assertion("catalog-result", "workload", [eq("kind", "CommandResult"), eq("commandId", 5), eq("op", "catalog")]),
-    assertion("close-intent", "workload", [eq("kind", "CommandIntent"), eq("commandId", 6), eq("op", "close")]),
-    assertion("close-result", "workload", [eq("kind", "CommandResult"), eq("commandId", 6), eq("op", "close")]),
+    assertion("fresh-send-result", "workload", [
+      eq("kind", "CommandResult"), eq("commandId", 5), eq("op", "send"), eq("result.state", "active"),
+    ], { checkerId: "REC" }),
+    assertion("fresh-run-terminal", "workload", [
+      eq("kind", "CommandResult"), eq("commandId", 6), eq("op", "run_status"), eq("result.state", "completed"),
+    ], { checkerId: "REC" }),
+    assertion("catalog-result", "workload", [eq("kind", "CommandResult"), eq("commandId", 7), eq("op", "catalog")]),
+    assertion("close-intent", "workload", [eq("kind", "CommandIntent"), eq("commandId", 8), eq("op", "close")]),
+    assertion("close-result", "workload", [eq("kind", "CommandResult"), eq("commandId", 8), eq("op", "close")]),
     assertion("driver-closed", "workload", [eq("kind", "DriverClosed")]),
     assertion("no-workload-errors", "workload", [eq("kind", "CommandError")], { exact: 0 }),
 
@@ -235,7 +244,7 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       eq("runFinishedCount", 1),
       gte("fenceTransitionCount", 1),
       eq("runIds.0", { binding: "runId" }),
-      eq("runFinishReasons.0", "completed"),
+      eq("runFinishReasons.0", "interrupted"),
     ], { checkerId: "SET" }),
 
     assertion("supervisor-baseline-class", "supervisor", [eq("kind", "SupervisorSnapshot"), eq("phase", "baseline")], {

@@ -29,7 +29,7 @@ import {
 } from "../../src/chaos/durable.js";
 import { ChaosEvidence } from "../../src/chaos/evidence.js";
 import { InjectionGuard } from "../../src/chaos/injection-guard.js";
-import { MAX_RUNNER_WAL_BYTES, summarizeSingleRunWal } from "../../src/chaos/runner-wal.js";
+import { decodeRunnerWal, MAX_RUNNER_WAL_BYTES, summarizeSingleRunWal } from "../../src/chaos/runner-wal.js";
 import {
   freezeProcessTree,
   isTerminalProcessState,
@@ -64,7 +64,7 @@ interface SendOutcome {
 }
 
 interface RunStatus {
-  state: "active" | "completed" | "unknown";
+  state: "active" | "completed" | "interrupted" | "unknown";
   run_id?: string;
   reason?: string;
 }
@@ -246,7 +246,7 @@ function recordRuntimeArtifact(
   });
 }
 
-async function startObserver(connectionFile: string, projectRoot: string, session: string): Promise<ObserverHandle> {
+async function startObserver(connectionFile: string, projectRoot: string, session: string, afterWalSeq: string): Promise<ObserverHandle> {
   const env = { ...process.env };
   delete env.SUBC_MODULE_ID;
   delete env.SUBC_LAUNCH_NONCE;
@@ -267,8 +267,8 @@ async function startObserver(connectionFile: string, projectRoot: string, sessio
       "--bind-timeout-ms",
       "30000",
       runner.observeVerb,
-      "--from",
-      "start",
+      "--from-cursor",
+      `${afterWalSeq}:0`,
       "--until-runs",
       "1",
     ],
@@ -741,7 +741,7 @@ describe.if(available)("local Linux chaos spike C03", () => {
 
       const redrive = await workload.command<SendOutcome>("send", sendParams);
       if (redrive.state !== "active" || redrive.run_id !== runId) {
-        throw new Error(`same-send redrive did not recover the same active run: ${JSON.stringify(redrive)}`);
+        throw new Error(`same-send replay did not return the original admission: ${JSON.stringify(redrive)}`);
       }
       const redriveRecords = DurableJournal.read(evidence.sourcePath("workload")).filter(
         (record) => record.kind === "CommandResult" && record.commandId === 3,
@@ -756,8 +756,30 @@ describe.if(available)("local Linux chaos spike C03", () => {
         "workload",
         redriveRecord,
       );
+      const interrupted = await workload.command<RunStatus>("run_status", { run_id: runId });
+      expect(interrupted.state).toBe("interrupted");
+      // The replay echoes admission, not live status. Recovery seals the old run;
+      // only a fresh send may consume the next armed provider episode.
+      const settledWal = await snapshotWal(specimenRoot, walJournal, stateRoot, runId, "post-heal");
+      expect(settledWal.runFinishedCount).toBe(1);
+      expect(settledWal.runFinishReasons).toEqual(["interrupted"]);
+      expect(mock.providerTraffic.records().filter((record) => record.kind === "RequestCaptured")).toHaveLength(1);
+      expect(mock.state(actionId, 1)).toMatchObject({ state: "Armed" });
+
+      const fresh = await workload.command<SendOutcome>("send", { ...sendParams, send_id: `${sendId}-fresh` });
+      expect(fresh.state).toBe("active");
+      expect(fresh.run_id).toBeDefined();
+      expect(fresh.run_id).not.toBe(runId);
       await mock.waitHeld(actionId, 1, 10_000);
-      observer = await startObserver(rig.connectionFile, projectRoot, session);
+      const freshRequests = mock.providerTraffic.records().filter((record) => record.kind === "RequestCaptured");
+      expect(freshRequests).toHaveLength(2);
+      expect(mock.state(actionId, 1)).toMatchObject({
+        requestPath: freshRequests[1]!.path,
+        requestDigest: freshRequests[1]!.sha256,
+      });
+      // Resume after the Interrupted event's WAL cursor: replaying from the start
+      // would stop the observer at the old run's seal before the fresh run finishes.
+      observer = await startObserver(rig.connectionFile, projectRoot, session, String(settledWal.lastSeq));
       registerKnownProcess(knownProcesses, allHandles, "observer", observer.handle);
       mock.release(actionId, 1);
       const observed = await observer.result;
@@ -779,7 +801,7 @@ describe.if(available)("local Linux chaos spike C03", () => {
         "runtime/observer-stderr.log",
       );
 
-      const terminal = await workload.command<RunStatus>("run_status", { run_id: runId });
+      const terminal = await workload.command<RunStatus>("run_status", { run_id: fresh.run_id });
       if (terminal.state !== "completed") throw new Error(`run did not settle completed: ${JSON.stringify(terminal)}`);
       await workload.command("catalog");
       const daemonPost = readProcessIdentity(rig.daemonPid);
@@ -798,7 +820,18 @@ describe.if(available)("local Linux chaos spike C03", () => {
         "process",
         targetPostRecord,
       );
-      await snapshotWal(specimenRoot, walJournal, stateRoot, runId, "post-heal");
+      // Re-read the live WAL after the fresh run so a later duplicate seal cannot
+      // hide behind the earlier single-run snapshot. Finish records inherit the
+      // most recent run_started ID rather than carrying their own run_id.
+      const finalRecords = decodeRunnerWal(readStableWalSnapshot(await waitForWal(stateRoot, 5_000)));
+      expect(finalRecords.filter(({ record }) => record.type === "run_started" && record.run_id === runId)).toHaveLength(1);
+      let currentRunId: unknown;
+      const oldRunFinishes = finalRecords.filter(({ record }) => {
+        if (record.type === "run_started") currentRunId = record.run_id;
+        return currentRunId === runId && record.type === "run_finished";
+      });
+      expect(oldRunFinishes).toHaveLength(1);
+      expect(oldRunFinishes[0]?.record.reason).toBe("interrupted");
 
       const toolResults = observed.events.filter((event) => event.event === "tool_result");
       expect(toolResults).toHaveLength(1);
