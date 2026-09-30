@@ -1913,6 +1913,35 @@ mod platform {
             Ok(parsed)
         }
 
+        // An established Bun session is open-ended: a listener with no provider traffic is idle, not
+        // dead. This reader is `receive_request` with one difference: the wait for the FIRST byte of
+        // the next request has no progress deadline (only readability or peer close ends it), exactly
+        // as in `receive_frame_tolerating_idle`. Once that byte arrives, `receive_request` reads the
+        // frame under the ordinary 5 s progress deadline and applies every request guard. Delegating,
+        // rather than copying its body, keeps one copy of the sequencing and binding guards.
+        pub fn receive_request_tolerating_idle<T>(
+            &mut self,
+            class: V3CapClass,
+            exact_parser: impl FnOnce(&[u8]) -> Result<T, WireError>,
+        ) -> Result<T, TransportError> {
+            if self.transport.closed {
+                return Err(TransportError::ConnectionClosed);
+            }
+            if self.pending.is_some() {
+                return Err(self.close_for_protocol(TransportError::AuthenticationState));
+            }
+            if let Err(error) =
+                wait_for_readable_without_deadline(self.transport.stream.as_raw_fd())
+            {
+                self.transport.poison();
+                return Err(error);
+            }
+            // Readability means the peer has committed bytes, so the progress deadline starts here
+            // rather than from the previous response.
+            self.transport.read_deadline.note_progress();
+            self.receive_request(class, exact_parser)
+        }
+
         pub fn send_response<T>(
             &mut self,
             class: V3CapClass,
