@@ -239,7 +239,7 @@ export class ChunkQueue {
 }
 
 // ---------------------------------------------------------------------------
-// AwaitingAuthority
+// Connecting to the authority socket
 
 /** Connect error codes that mean the sidecar has not created its socket yet. */
 const NOT_READY_CONNECT_CODES: ReadonlySet<string> = new Set(["ENOENT", "ECONNREFUSED"]);
@@ -270,7 +270,7 @@ export async function awaitAuthority(
 }
 
 // ---------------------------------------------------------------------------
-// Framing
+// Length-prefixed frames
 
 /** Prefixes `payload` with its length as an 8-byte big-endian integer. */
 export function frameBytes(payload: Uint8Array): Uint8Array {
@@ -399,7 +399,7 @@ export async function openAuthoritySession(channel: AuthorityChannel): Promise<A
 }
 
 // ---------------------------------------------------------------------------
-// Requests
+// ProviderIngress requests and responses
 
 /**
  * The complete framed ProviderIngress request: the nine session members

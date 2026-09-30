@@ -303,7 +303,8 @@ function recordingForward(outcome: IngressOutcome = { tag: "Unmatched" }): { for
 // ---------------------------------------------------------------------------
 
 describe("S2-U1 argv and exit codes", () => {
-  // The two measured process.argv shapes: a compiled binary and `bun main.ts`.
+  // The two process.argv shapes Bun produces, as observed on Linux: a
+  // `bun build --compile` binary and `bun main.ts`.
   const compiled = (args: string[]) => ["bun", "/$bunfs/root/chaos-aimock-listener", ...args];
   const interpreted = (args: string[]) => ["/usr/local/bin/bun", "/app/src/chaos/aimock/production/listener/main.ts", ...args];
 
