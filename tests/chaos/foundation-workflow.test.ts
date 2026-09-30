@@ -765,8 +765,8 @@ test("canonical foundation gate has the exact secret-free inventory and required
   // runner's guard is DELETED, which the other three cannot see because they would all still
   // pass over an unguarded runner. Deriving any of them from another would remove exactly the
   // independence that makes a drifting count fail somewhere.
-  expect(foundationTestInventory).toHaveLength(34);
-  expect(new Set(foundationTestInventory).size).toBe(34);
+  expect(foundationTestInventory).toHaveLength(36);
+  expect(new Set(foundationTestInventory).size).toBe(36);
 
   // The counts above prove the list has not shrunk; they cannot prove it is complete,
   // because the denominator comes from the list itself. Completeness is a claim about the
@@ -789,7 +789,7 @@ test("canonical foundation gate has the exact secret-free inventory and required
   expect(foundationTestInventory[3]).toBe(f2SchemaTest);
   expect(foundationTestInventory[4]).toBe(frameMaterializerTest);
   const priorFoundationInventory = foundationTestInventory.filter((file) => file !== f0NormativeTest && file !== f1GenerationTest && file !== f2SchemaTest && file !== frameMaterializerTest);
-  expect(priorFoundationInventory).toHaveLength(30);
+  expect(priorFoundationInventory).toHaveLength(32);
   const priorFoundationSet = new Set<string>(priorFoundationInventory);
   expect([...new Set(foundationTestInventory)].filter((file) => !priorFoundationSet.has(file))).toEqual([f0NormativeTest, f1GenerationTest, f2SchemaTest, frameMaterializerTest]);
   for (const file of foundationTestInventory) {
@@ -817,7 +817,7 @@ test("canonical foundation gate has the exact secret-free inventory and required
 
   const runnerSource = readFileSync("scripts/run-chaos-foundation-bun-tests.ts", "utf8");
   expect(runnerSource).toContain('import { foundationExcludedTests, foundationTestInventory } from "./chaos-foundation-test-inventory.js"');
-  expect(runnerSource).toContain("const FOUNDATION_TEST_COUNT = 34;");
+  expect(runnerSource).toContain("const FOUNDATION_TEST_COUNT = 36;");
   expect(runnerSource).toContain("validateInventoryCoversDirectory();");
   expect(runnerSource).toContain('import { runBunTestFilesInSeparateProcesses } from "./run-bun-test-files.js"');
   expect(runnerSource).toContain('runBunTestFilesInSeparateProcesses(foundationTestInventory, "Foundation Bun test")');

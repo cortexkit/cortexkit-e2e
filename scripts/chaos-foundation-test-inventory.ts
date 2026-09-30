@@ -51,4 +51,6 @@ export const foundationTestInventory = [
   "tests/chaos/aimock-recovery-schema.test.ts",
   "tests/chaos/foundation-test-runner.test.ts",
   "tests/chaos/bounded-network.test.ts",
+  "tests/chaos/aimock-listener-http-provider.test.ts",
+  "tests/chaos/aimock-listener-authority-client.test.ts",
 ] as const;
