@@ -663,6 +663,7 @@ fn assert_e1_answered(harness: &Harness) {
 // Lifecycle and readiness
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_not_ready_until_serving() {
     let mut harness = Harness::prepare("l1", Tls::Valid);
     harness.start_sidecar("l1", Authority::Never);
@@ -685,6 +686,7 @@ fn bun_listener_process_not_ready_until_serving() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_waits_for_a_delayed_sidecar() {
     let mut harness = Harness::prepare("l2", Tls::Valid);
     harness.start_sidecar("l2", Authority::Delayed);
@@ -697,6 +699,7 @@ fn bun_listener_process_waits_for_a_delayed_sidecar() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_idle_serving_keeps_its_session() {
     let mut harness = Harness::serving("l3");
     std::thread::sleep(Duration::from_secs(20));
@@ -706,6 +709,7 @@ fn bun_listener_process_idle_serving_keeps_its_session() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_rejects_unknown_arguments() {
     let _harness = Harness::prepare("l4", Tls::Valid);
     for args in [vec!["liveness"], vec!["readiness", "extra"], vec!["serve"]] {
@@ -731,26 +735,31 @@ fn tls_failure_row(label: &str, tls: Tls) {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_tls_missing_file_exits_70() {
     tls_failure_row("l5-missing", Tls::MissingKey);
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_tls_unreadable_file_exits_70() {
     tls_failure_row("l5-unreadable", Tls::UnreadableKey);
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_tls_unparsable_certificate_exits_70() {
     tls_failure_row("l5-unparsable", Tls::UnparsableCertificate);
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_tls_mismatched_key_exits_70() {
     tls_failure_row("l5-mismatched", Tls::MismatchedKey);
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_tls_expired_material_serves() {
     let mut harness = Harness::prepare("l5-expired", Tls::Expired);
     harness.start_sidecar("l5-expired", Authority::Serve);
@@ -759,6 +768,7 @@ fn bun_listener_process_tls_expired_material_serves() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_probe_name_is_bound_before_tls_is_read() {
     let mut harness = Harness::prepare("l6-taken", Tls::Empty);
     let holder = UnixListener::bind_addr(&probe_address()).unwrap();
@@ -769,6 +779,7 @@ fn bun_listener_process_probe_name_is_bound_before_tls_is_read() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_empty_tls_directory_exits_70_after_probe_bind() {
     let mut harness = Harness::prepare("l6-free", Tls::Empty);
     harness.spawn(&[]);
@@ -789,16 +800,19 @@ fn port_bind_failure_row(label: &str, held: u16) {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_control_port_taken_exits_70() {
     port_bind_failure_row("l7-7445", 7445);
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_provider_port_taken_exits_70() {
     port_bind_failure_row("l7-8080", 8080);
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_probe_refuses_a_root_client() {
     let harness = Harness::serving("l8-client");
     // A single readiness run can fail for reasons unrelated to the peer check (the probe is not
@@ -818,6 +832,7 @@ fn bun_listener_process_probe_refuses_a_root_client() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_probe_client_refuses_a_root_server() {
     let _harness = Harness::prepare("l8-server", Tls::Valid);
     let server = UnixListener::bind_addr(&probe_address()).unwrap();
@@ -851,6 +866,7 @@ fn bun_listener_process_probe_client_refuses_a_root_server() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_authority_loss_exits_69() {
     let mut harness = Harness::serving("l9");
     let mut client = connect(8080);
@@ -867,6 +883,7 @@ fn bun_listener_process_authority_loss_exits_69() {
 // SIGTERM
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_sigterm_in_serving_waits_for_the_authority_close() {
     let mut harness = Harness::serving("t1");
     harness.sigterm();
@@ -878,6 +895,7 @@ fn bun_listener_process_sigterm_in_serving_waits_for_the_authority_close() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_sigterm_completes_an_arriving_request() {
     let mut harness = Harness::serving("t2");
     let before = harness.store();
@@ -904,6 +922,7 @@ fn bun_listener_process_sigterm_completes_an_arriving_request() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_sigterm_does_not_restart_the_request_deadline() {
     let harness = Harness::serving("t3");
     let before = harness.store();
@@ -929,6 +948,7 @@ fn bun_listener_process_sigterm_does_not_restart_the_request_deadline() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_draining_keeps_the_request_deadline() {
     let mut harness = Harness::serving("t4");
     let before = harness.store();
@@ -951,6 +971,7 @@ fn bun_listener_process_draining_keeps_the_request_deadline() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_authority_close_ends_partial_requests_at_once() {
     let mut harness = Harness::serving("t5");
     let before = harness.store();
@@ -970,6 +991,7 @@ fn bun_listener_process_authority_close_ends_partial_requests_at_once() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_sigterm_closes_byteless_connections_at_once() {
     let harness = Harness::serving("t6");
     let before = harness.store();
@@ -985,6 +1007,7 @@ fn bun_listener_process_sigterm_closes_byteless_connections_at_once() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_sigterm_while_awaiting_authority_exits_at_once() {
     let mut harness = Harness::prepare("t7", Tls::Valid);
     harness.spawn(&[]);
@@ -996,6 +1019,7 @@ fn bun_listener_process_sigterm_while_awaiting_authority_exits_at_once() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_sigterm_while_authenticating_exits_at_once() {
     let mut harness = Harness::prepare("t8", Tls::Valid);
     harness.start_sidecar("t8", Authority::RawHold);
@@ -1024,6 +1048,7 @@ fn bun_listener_process_sigterm_while_authenticating_exits_at_once() {
 // Sequencing and ingress
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_sequential_requests_use_the_next_request_id() {
     let harness = Harness::serving("q1");
     let before = harness.store();
@@ -1034,6 +1059,7 @@ fn bun_listener_process_sequential_requests_use_the_next_request_id() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_concurrent_requests_each_get_their_answer() {
     let harness = Harness::serving("q2");
     let before = harness.store();
@@ -1067,12 +1093,14 @@ fn bun_listener_process_concurrent_requests_each_get_their_answer() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_forwards_exact_headers_and_body() {
     let harness = Harness::serving("e1");
     assert_e1_answered(&harness);
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_trims_optional_whitespace() {
     let harness = Harness::serving("e2");
     let before = harness.store();
@@ -1092,6 +1120,7 @@ fn bun_listener_process_trims_optional_whitespace() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_accumulates_a_split_head() {
     let harness = Harness::serving("e3");
     let before = harness.store();
@@ -1132,16 +1161,19 @@ fn chunked_row(label: &str, extension: &str) {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_dechunks_the_body() {
     chunked_row("e4", "");
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_ignores_chunk_extensions() {
     chunked_row("e4-ext", ";k=v");
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_head_gets_the_header_block_only() {
     let harness = Harness::serving("e5");
     let before = harness.store();
@@ -1153,6 +1185,7 @@ fn bun_listener_process_head_gets_the_header_block_only() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_never_sends_100_continue() {
     let harness = Harness::serving("e6");
     let before = harness.store();
@@ -1184,6 +1217,7 @@ fn bun_listener_process_never_sends_100_continue() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_ignores_pipelined_requests() {
     let harness = Harness::serving("e7");
     let before = harness.store();
@@ -1213,6 +1247,7 @@ fn rejection_row(label: &str, request: &[u8], expected: &[u8]) {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_rejects_a_malformed_request_line() {
     // Four request-line parts: a version check alone would not catch it.
     rejection_row(
@@ -1223,11 +1258,13 @@ fn bun_listener_process_rejects_a_malformed_request_line() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_rejects_http_1_0() {
     rejection_row("r1-http10", b"GET /v1 HTTP/1.0\r\nHost: h\r\n\r\n", &rejection("400 Bad Request"));
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_rejects_a_repeated_header() {
     rejection_row(
         "r1-dup",
@@ -1237,22 +1274,26 @@ fn bun_listener_process_rejects_a_repeated_header() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_rejects_trace() {
     rejection_row("r2-trace", b"TRACE /v1 HTTP/1.1\r\nHost: h\r\n\r\n", &rejection("501 Not Implemented"));
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_rejects_an_over_long_target() {
     let request = format!("GET /{} HTTP/1.1\r\nHost: h\r\n\r\n", "a".repeat(8192));
     rejection_row("r3-target", request.as_bytes(), &rejection("414 URI Too Long"));
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_rejects_a_non_utf8_target() {
     rejection_row("r4-utf8", b"GET /\xff HTTP/1.1\r\nHost: h\r\n\r\n", &rejection("400 Bad Request"));
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_rejects_an_over_long_header_name() {
     let request = format!("GET /v1 HTTP/1.1\r\nHost: h\r\n{}: v\r\n\r\n", "n".repeat(129));
     rejection_row(
@@ -1263,11 +1304,13 @@ fn bun_listener_process_rejects_an_over_long_header_name() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_rejects_a_non_utf8_header_value() {
     rejection_row("r6-utf8", b"GET /v1 HTTP/1.1\r\nHost: h\r\nX-A: \xff\r\n\r\n", &rejection("400 Bad Request"));
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_rejects_an_oversized_declared_body_before_reading_it() {
     rejection_row(
         "r8-declared",
@@ -1277,6 +1320,7 @@ fn bun_listener_process_rejects_an_oversized_declared_body_before_reading_it() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_closes_an_oversized_chunked_body() {
     let harness = Harness::serving("r9");
     let before = harness.store();
@@ -1304,6 +1348,7 @@ fn bun_listener_process_closes_an_oversized_chunked_body() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_rejects_content_length_with_transfer_encoding() {
     rejection_row(
         "r10",
@@ -1313,6 +1358,7 @@ fn bun_listener_process_rejects_content_length_with_transfer_encoding() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_rejects_chunked_trailers() {
     rejection_row(
         "r-trailer",
@@ -1322,6 +1368,7 @@ fn bun_listener_process_rejects_chunked_trailers() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_rejects_the_frame_budget_fixture() {
     let mut harness = Harness::serving("r11");
     let before = harness.store();
@@ -1353,6 +1400,7 @@ fn bun_listener_process_rejects_the_frame_budget_fixture() {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_closes_a_silent_partial_head() {
     let harness = Harness::serving("r-d21");
     let before = harness.store();
@@ -1388,11 +1436,13 @@ fn control_port_row(label: &str, payload: &[u8]) {
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_control_port_closes_without_bytes() {
     control_port_row("p1", &[0x5a; 64]);
 }
 
 #[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_control_port_does_not_forward_a_frame() {
     let frame = br#"{"operation":"Inspect","requestId":"1"}"#;
     let mut payload = (frame.len() as u64).to_be_bytes().to_vec();
