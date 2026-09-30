@@ -355,9 +355,9 @@ function parseHead(bytes: Uint8Array, headEnd: number): ParsedHead | Rejection {
   if (!METHODS.has(method)) return rejectWith(NOT_IMPLEMENTED);
 
   if (targetBytes.length > MAX_TARGET_BYTES) return rejectWith(URI_TOO_LONG);
-  if (targetBytes.length === 0) return rejectWith(BAD_REQUEST); // empty target
   const rawTarget = decodeUtf8(targetBytes);
   if (rawTarget === undefined) return rejectWith(BAD_REQUEST); // target not UTF-8
+  // Also rejects an empty target (R4 "empty"): it has no first byte, so no separate guard is needed.
   if (targetBytes[0] !== SLASH) return rejectWith(BAD_REQUEST); // not origin-form
   if (targetBytes.some(isTargetControlByte)) return rejectWith(BAD_REQUEST); // control byte in target
 
