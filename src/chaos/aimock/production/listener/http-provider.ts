@@ -515,18 +515,25 @@ function compareBytes(left: Uint8Array, right: Uint8Array): number {
   return left.length - right.length;
 }
 
-// The head holds no bare CR or LF by the time this runs, so every CR starts a CRLF.
+// Splits on CRLF pairs only. The head scanner has already refused any lone CR
+// or LF, so no other line break can be present.
 function splitCrlfLines(bytes: Uint8Array): Uint8Array[] {
   const lines: Uint8Array[] = [];
   let start = 0;
+  let search = 0;
   for (;;) {
-    const carriageReturn = bytes.indexOf(CR, start);
+    const carriageReturn = bytes.indexOf(CR, search);
     if (carriageReturn < 0) {
       lines.push(bytes.subarray(start));
       return lines;
     }
+    if (bytes[carriageReturn + 1] !== LF) {
+      search = carriageReturn + 1;
+      continue;
+    }
     lines.push(bytes.subarray(start, carriageReturn));
     start = carriageReturn + 2;
+    search = start;
   }
 }
 
