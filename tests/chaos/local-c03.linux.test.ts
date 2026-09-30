@@ -28,6 +28,7 @@ import {
   type JsonRecord,
 } from "../../src/chaos/durable.js";
 import { ChaosEvidence } from "../../src/chaos/evidence.js";
+import { stripSupervisedIdentity } from "../../src/supervised-identity.js";
 import { InjectionGuard } from "../../src/chaos/injection-guard.js";
 import { decodeRunnerWal, MAX_RUNNER_WAL_BYTES, summarizeSingleRunWal } from "../../src/chaos/runner-wal.js";
 import {
@@ -250,9 +251,7 @@ function recordRuntimeArtifact(
 }
 
 async function startObserver(connectionFile: string, projectRoot: string, session: string, afterWalSeq: string): Promise<ObserverHandle> {
-  const env = { ...process.env };
-  delete env.SUBC_MODULE_ID;
-  delete env.SUBC_LAUNCH_NONCE;
+  const env = stripSupervisedIdentity({ ...process.env });
   const child = spawn(
     runner.sessionBin,
     [

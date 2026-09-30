@@ -4,6 +4,7 @@ import { SubcClient } from "@cortexkit/subc-client";
 
 import { DurableJournal } from "../src/chaos/durable.js";
 import { unwrapRunnerResult } from "../src/chaos/runner-wire.js";
+import { stripSupervisedIdentity } from "../src/supervised-identity.js";
 
 interface Command {
   id: number;
@@ -22,8 +23,7 @@ function emit(value: unknown): void {
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
 
-delete process.env.SUBC_MODULE_ID;
-delete process.env.SUBC_LAUNCH_NONCE;
+stripSupervisedIdentity(process.env);
 
 const connectionFile = argument("--connection-file");
 const projectRoot = argument("--project-root");

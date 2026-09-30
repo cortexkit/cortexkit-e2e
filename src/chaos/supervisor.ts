@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 
+import { stripSupervisedIdentity } from "../supervised-identity.js";
 import { type DurableJournal } from "./durable.js";
 
 interface ModuleStatus {
@@ -21,9 +22,7 @@ interface ModuleStatus {
 }
 
 function readModuleStatus(ckPath: string, connectionFile: string, moduleId: string): ModuleStatus {
-  const env = { ...process.env };
-  delete env.SUBC_MODULE_ID;
-  delete env.SUBC_LAUNCH_NONCE;
+  const env = stripSupervisedIdentity({ ...process.env });
   const result = spawnSync(ckPath, ["--subc", connectionFile, "--json", "module", "status", moduleId], {
     env,
     encoding: "utf8",

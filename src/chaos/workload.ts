@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { stripSupervisedIdentity } from "../supervised-identity.js";
 
 import {
   isTerminalProcessState,
@@ -172,9 +173,7 @@ export class ChaosWorkloadDriver {
 
   static async start(options: ChaosWorkloadOptions): Promise<ChaosWorkloadDriver> {
     const script = fileURLToPath(new URL("../../scripts/chaos-workload.ts", import.meta.url));
-    const env = { ...process.env };
-    delete env.SUBC_MODULE_ID;
-    delete env.SUBC_LAUNCH_NONCE;
+    const env = stripSupervisedIdentity({ ...process.env });
     const child = spawn(
       process.execPath,
       [
