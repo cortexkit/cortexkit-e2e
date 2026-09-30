@@ -454,14 +454,20 @@ impl Drop for Harness {
             let _ = child.wait();
         }
         self.stop.store(true, AtomicOrdering::SeqCst);
-        if self.authority_created.load(AtomicOrdering::SeqCst) {
-            let _ = UnixStream::connect(AUTHORITY_SOCKET);
-        }
         if let Some(sidecar) = self.sidecar.as_ref() {
             sidecar.shared.poison();
         }
         if let Some(thread) = self.authority_thread.take() {
-            let _ = thread.join();
+            // The thread may create authority.sock after the stop flag is set (a delayed row that
+            // panics near 15 s), so keep waking its accept until it has returned.
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !thread.is_finished() && Instant::now() < deadline {
+                let _ = UnixStream::connect(AUTHORITY_SOCKET);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if thread.is_finished() {
+                let _ = thread.join();
+            }
         }
         let _ = std::fs::remove_file(AUTHORITY_SOCKET);
         let _ = std::fs::remove_dir_all(TLS_DIRECTORY);
@@ -795,9 +801,19 @@ fn bun_listener_process_provider_port_taken_exits_70() {
 #[test]
 fn bun_listener_process_probe_refuses_a_root_client() {
     let harness = Harness::serving("l8-client");
-    let output = readiness_as(0);
-    assert_eq!(output.status, Some(1));
-    assert!(!output.stdout.contains("ready Serving"), "{:?}", output.stdout);
+    // A single readiness run can fail for reasons unrelated to the peer check (the probe is not
+    // reliable per attempt), so every one of ten root runs must be refused.
+    for _ in 0..10 {
+        let output = readiness_as(0);
+        assert_eq!(
+            output.status,
+            Some(1),
+            "root readiness: {:?} / {:?}",
+            output.stdout,
+            output.stderr
+        );
+        assert!(!output.stdout.contains("ready Serving"), "{:?}", output.stdout);
+    }
     drop(harness);
 }
 
@@ -805,14 +821,31 @@ fn bun_listener_process_probe_refuses_a_root_client() {
 fn bun_listener_process_probe_client_refuses_a_root_server() {
     let _harness = Harness::prepare("l8-server", Tls::Valid);
     let server = UnixListener::bind_addr(&probe_address()).unwrap();
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let stop_server = stop.clone();
     let serving = std::thread::spawn(move || {
-        if let Ok((mut stream, _)) = server.accept() {
-            let _ = stream.write_all(b"ready Serving\n");
+        for stream in server.incoming() {
+            if stop_server.load(AtomicOrdering::SeqCst) {
+                return;
+            }
+            if let Ok(mut stream) = stream {
+                let _ = stream.write_all(b"ready Serving\n");
+            }
         }
     });
-    let output = readiness_as(LISTENER_ID);
-    assert_eq!(output.status, Some(1));
-    assert!(!output.stdout.contains("ready"), "{:?}", output.stdout);
+    // Ten runs, as in the root-client row: one refused run alone could be an unrelated failure.
+    for _ in 0..10 {
+        let output = readiness_as(LISTENER_ID);
+        assert_eq!(
+            output.status,
+            Some(1),
+            "readiness against a root server: {:?} / {:?}",
+            output.stdout,
+            output.stderr
+        );
+        assert!(!output.stdout.contains("ready"), "{:?}", output.stdout);
+    }
+    stop.store(true, AtomicOrdering::SeqCst);
     let _ = UnixStream::connect_addr(&probe_address());
     serving.join().unwrap();
 }
@@ -1347,8 +1380,10 @@ fn control_port_row(label: &str, payload: &[u8]) {
     let _ = client.write_all(payload);
     let reply = read_reply(&mut client, Duration::from_secs(5));
     assert_closed_without_bytes(&reply);
-    before.assert_zero_deltas();
+    // Checked after the readiness round trip, so a forward the 7445 bytes might have started has
+    // had time to reach the Store.
     harness.wait_ready();
+    before.assert_zero_deltas();
     assert_e1_answered(&harness);
 }
 

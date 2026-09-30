@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -225,6 +226,11 @@ const mutations: readonly Mutation[] = [
   { label: "E1 emit two-member header elements",
     edits: [edit(httpProvider, "      schemaVersion: PROVIDER_HEADER_SCHEMA_VERSION,\n      tag: PROVIDER_HEADER_TAG,\n")],
     expectedFailure: "bun_listener_process_forwards_exact_headers_and_body" },
+  { label: "E1 emit [name, value] header pairs",
+    edits: [edit(httpProvider,
+      "    normalizedHeaders: request.normalizedHeaders.map(([name, value]) => ({\n      schemaVersion: PROVIDER_HEADER_SCHEMA_VERSION,\n      tag: PROVIDER_HEADER_TAG,\n      name,\n      value,\n    })),",
+      "    normalizedHeaders: request.normalizedHeaders.map(([name, value]) => [name, value]),")],
+    expectedFailure: "bun_listener_process_forwards_exact_headers_and_body" },
   { label: "E1 omit framing headers",
     edits: [edit(httpProvider, "  const sorted = [...fields].sort(compareFields);",
       "  const sorted = [...fields].filter((field) => ![\"content-length\", \"transfer-encoding\", \"host\", \"expect\"].includes(field.name)).sort(compareFields);")],
@@ -315,7 +321,7 @@ const mutations: readonly Mutation[] = [
     expectedFailure: "bun_listener_process_control_port_closes_without_bytes" },
   { label: "P1 forward 7445 bytes",
     edits: [edit(main, "      sink.close();\n      return { receive() {}, peerClosed() {}, done: Promise.resolve() };",
-      "      sink.close();\n      return { receive(bytes) { void forward({ method: \"POST\", rawTarget: \"/\", normalizedHeaders: [], body: bytes }).catch(() => undefined); }, peerClosed() {}, done: Promise.resolve() };")],
+      "      return { receive(bytes) { void forward({ method: \"POST\", rawTarget: \"/\", normalizedHeaders: [], body: bytes }).catch(() => undefined); sink.close(); }, peerClosed() {}, done: Promise.resolve() };")],
     expectedFailure: "bun_listener_process_control_port_does_not_forward_a_frame" },
 ];
 
@@ -343,11 +349,18 @@ function buildListener(): void {
 }
 function run(name: string): { readonly started: boolean; readonly success: boolean; readonly failed: string[]; readonly output: string } {
   try {
+    // Under a Bun parent the test process inherits a 1,048,576 descriptor limit and Unix-socket
+    // stdio. In that environment the two probe peer-UID rows passed with their guard removed,
+    // while the same mutant binary run from a shell failed as expected; the cause was not
+    // isolated. Running cargo with the shell's descriptor limit and its output in a regular file
+    // keeps those rows falsifiable.
+    const logPath = join(baselineDirectory, "cargo-test.log");
     const child = Bun.spawnSync(
-      ["cargo", "test", "--locked", "-j", "2", "-p", "chaos-wire", "--lib", name, "--", "--test-threads=1"],
-      { cwd: root, env: process.env, stdout: "pipe", stderr: "pipe", timeout: 600_000 },
+      ["sh", "-c", 'log="$1"; shift; ulimit -n 20480 && exec "$@" > "$log" 2>&1', "sh", logPath,
+        "cargo", "test", "--locked", "-j", "2", "-p", "chaos-wire", "--lib", name, "--", "--test-threads=1"],
+      { cwd: root, env: process.env, stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 600_000 },
     );
-    const output = `${child.stdout.toString()}\n${child.stderr.toString()}`;
+    const output = readFileSync(logPath, "utf8");
     const failed = [...output.matchAll(/^test (.+) \.\.\. FAILED$/gm)].map(
       (match) => match[1]?.split("::").at(-1) ?? "",
     );
@@ -433,7 +446,7 @@ try {
         console.error(`${row.label}: mutated test could not start\n${tail(result.output)}`);
         verdict = 3;
       } else if (result.success || result.failed.length !== 1 || result.failed[0] !== row.expectedFailure) {
-        console.error(`${row.label}: SURVIVED or unexpected failures: ${result.failed.join(", ") || "none"}`);
+        console.error(`${row.label}: SURVIVED or unexpected failures: ${result.failed.join(", ") || "none"}\n${tail(result.output)}`);
         survivors.push(row.label);
         verdict = Math.max(verdict, 1);
       } else {
