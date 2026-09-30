@@ -274,8 +274,13 @@ export interface ModuleSpec {
   program: string;
   /** Extra args before the daemon-appended `--subc <file>`. */
   args?: string[];
-  /** Env injected into the spawned module process. */
-  env?: Record<string, string>;
+  /**
+   * Env injected into the spawned module process. A function receives the rig's isolated
+   * directories so an env value can contain one of their paths. A plain object cannot: the
+   * directories are chosen inside start(), after the spec is built, and the daemon config
+   * that carries this env is written before beforeStart runs.
+   */
+  env?: Record<string, string> | ((paths: RigPaths) => Record<string, string>);
   /**
    * Mark the module reserved, as production does for security-boundary modules.
    * The daemon then admits a HELLO claiming this id only from the process it
@@ -294,6 +299,15 @@ export interface ModuleSpec {
    * which is a wider surface than its own id.
    */
   reservedPrefixes?: string[];
+}
+
+/** The rig's isolated directories, as the daemon and every module see them. */
+export interface RigPaths {
+  configHome: string;
+  runtimeDir: string;
+  dataHome: string;
+  cacheHome: string;
+  home: string;
 }
 
 export interface RigOptions {
@@ -449,12 +463,13 @@ export class Rig {
     const ownerRecord: RigOwnerRecord = { version: 1, owner: currentIdentity(process.pid) };
     writeFileSync(ownerPath, JSON.stringify(ownerRecord, null, 2));
 
+    const paths: RigPaths = { configHome, runtimeDir, dataHome, cacheHome, home };
     const modules: Record<string, unknown> = {};
     for (const m of opts.modules) {
       modules[m.moduleId] = {
         program: m.program,
         args: m.args ?? [],
-        env: m.env ?? {},
+        env: typeof m.env === "function" ? m.env(paths) : (m.env ?? {}),
         enabled: true,
         // Both keys are serde-defaulted daemon-side, so writing them explicitly is
         // not required -- it keeps the generated config the same SHAPE as a

@@ -98,7 +98,20 @@ gated(() => {
       tag: "astrocyte-progress",
       modules: [
         { moduleId: "astrocyte", program: ASTROCYTE_BIN },
-        { moduleId: "broca", program: BROCA.moduleBin, env: { HOME: home, BROCA_AUTH_SOURCE: "opencode" } },
+        {
+          moduleId: "broca",
+          program: BROCA.moduleBin,
+          // Astrocyte reads broca's usage straight from broca's run index at
+          // <data home>/cortexkit/broca/run-index.db. Broca writes that index under
+          // BROCA_STATE_ROOT; without it, broca uses a directory beside the connection file,
+          // which Astrocyte never reads. Production sets BROCA_STATE_ROOT to exactly that
+          // data-home path in subc.jsonc, so the rig does too.
+          env: ({ dataHome }) => ({
+            HOME: home,
+            BROCA_AUTH_SOURCE: "opencode",
+            BROCA_STATE_ROOT: join(dataHome, "cortexkit", "broca"),
+          }),
+        },
         { moduleId: "fusiform", program: FUSIFORM_BIN },
       ],
       beforeStart: ({ configHome, connectionFile }) => {
@@ -108,17 +121,13 @@ gated(() => {
         // provider or API-key auth. BROCA_PROVIDER_BASE_URL would disable billing.
         writeFileSync(join(brocaDir, "broca.jsonc"), JSON.stringify({ providers: { openai: { base_url: baseUrl } } }));
         const configPath = join(configHome, "cortexkit", "astrocyte.jsonc");
-        // These six fields match the closed production decoder (`DecodedConfig`, which
-        // denies unknown fields and requires every member) in Astrocyte's
-        // crates/astrocyte-module/src/config.rs. Astrocyte 4d092b1 retired
-        // thalamus_connection_file, 482c0e7 made subscription_multiplier required and
-        // c4bbfe0 made harness_ingest required, so re-derive this list from that struct
-        // whenever --check-config rejects the seed.
-        // All producers are reached through the same daemon, not direct sockets.
+        // These five fields match Astrocyte's closed production decoder (`DecodedConfig` in
+        // crates/astrocyte-module/src/config.rs), which rejects unknown fields and requires
+        // every member. When --check-config rejects this seed, re-derive it from that struct.
+        // Fusiform is reached through the daemon; broca is read from its store file.
         const bytes = JSON.stringify({
           poll_interval_secs: 1,
           qta_connection_file: null,
-          broca_connection_file: connectionFile,
           fusiform_connection_file: connectionFile,
           // Astrocyte's own empty form (NO_MULTIPLIER in its config tests): no subscription
           // plans to derive a multiplier for. This suite prices a metered API fact, which the
@@ -275,11 +284,20 @@ gated(() => {
     await admissionReadiness();
   }, 60_000);
 
+  // Astrocyte treats a missing broca index as "no broca usage" and quietly drops broca's
+  // runtime row, so a path mismatch between the two would otherwise surface only as the
+  // drain test below timing out. This precondition fails naming the path Astrocyte reads.
+  test("precondition: broca's run index is at the path Astrocyte reads", async () => {
+    await producedRun();
+    const index = join(rig!.dir, "data", "cortexkit", "broca", "run-index.db");
+    expect(existsSync(index), `broca's run index is not at ${index}, where Astrocyte reads it`).toBe(true);
+  }, 60_000);
+
   test("progress: autonomous drain commits the produced run and advances its durable cursor", async () => {
     const id = await producedRun();
     const db = await database();
-    // Empty export pages can commit ordinal zero before any run. Neither a
-    // non-NULL cursor nor registration proves that the loop touched our data.
+    // A drain pass over an index with no new rows can still commit cursor ordinal zero.
+    // Neither a non-NULL cursor nor registration proves that the loop touched our data.
     await eventually(`autonomous drain progress for run ${id}`, () => {
       const row = db.query<{ count: number }, [string, string, string]>(`
         SELECT count(*) AS count FROM usage_event e JOIN source_runtime s ON s.source_key=e.producer
