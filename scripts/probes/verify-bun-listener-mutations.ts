@@ -144,8 +144,12 @@ const mutations: readonly Mutation[] = [
       "    return;")],
     expectedFailure: "bun_listener_process_control_port_taken_exits_70" },
   { label: "L8 drop the server-side SO_PEERCRED check",
-    edits: [edit(probe, "  if (socket.fd === undefined || peerUid(socket.fd) !== LISTENER_UID) {\n    socket.end();\n    return;\n  }\n")],
+    edits: [edit(probe, "  if (socket.fd === undefined || peerUid(socket.fd) !== LISTENER_UID) {\n    socket.end();\n    return false;\n  }\n")],
     expectedFailure: "bun_listener_process_probe_refuses_a_root_client" },
+  { label: "L8 close the probe connection straight after writing",
+    edits: [edit(probe, "  socket.write(statusLine(currentPhase()));\n  return true;",
+      "  socket.write(statusLine(currentPhase()));\n  socket.end();\n  return true;")],
+    expectedFailure: "bun_listener_process_probe_answers_every_attempt" },
   { label: "L8 drop the client-side UID check",
     edits: [edit(probe, "          if (fd === undefined || peerUid(fd) !== LISTENER_UID) {", "          if (false) {")],
     expectedFailure: "bun_listener_process_probe_client_refuses_a_root_server" },
@@ -357,14 +361,19 @@ function run(name: string): { readonly started: boolean; readonly success: boole
     const logPath = join(baselineDirectory, "cargo-test.log");
     const child = Bun.spawnSync(
       ["sh", "-c", 'log="$1"; shift; ulimit -n 20480 && exec "$@" > "$log" 2>&1', "sh", logPath,
-        "cargo", "test", "--locked", "-j", "2", "-p", "chaos-wire", "--lib", name, "--", "--test-threads=1"],
+        // --include-ignored: the real-listener rows are #[ignore] so plain `cargo test` skips
+        // them, and a skipped row would read here as a surviving mutant.
+        "cargo", "test", "--locked", "-j", "2", "-p", "chaos-wire", "--lib", name, "--", "--include-ignored", "--test-threads=1"],
       { cwd: root, env: process.env, stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 600_000 },
     );
     const output = readFileSync(logPath, "utf8");
     const failed = [...output.matchAll(/^test (.+) \.\.\. FAILED$/gm)].map(
       (match) => match[1]?.split("::").at(-1) ?? "",
     );
-    return { started: /running 1 test\b/.test(output), success: child.success, failed, output };
+    // "running 1 test" is printed for an ignored test too, so a row counts as started only when
+    // the test reports a result: an ignored or filtered-out test proves nothing either way.
+    const reported = new RegExp(`^test \\S*${name} \\.\\.\\. (ok|FAILED)$`, "m").test(output);
+    return { started: /running 1 test\b/.test(output) && reported, success: child.success, failed, output };
   } catch (error) {
     return { started: false, success: false, failed: [], output: String(error) };
   }

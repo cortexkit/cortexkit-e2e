@@ -154,6 +154,13 @@ fn run_listener_command(args: &[&str], uid: u32) -> Output {
     }
 }
 
+/// Whether the listener's abstract probe name is bound, from the kernel's socket table.
+fn probe_name_bound() -> bool {
+    let table = std::fs::read_to_string("/proc/net/unix").expect("harness fault: /proc/net/unix unreadable");
+    assert!(!table.is_empty(), "harness fault: /proc/net/unix is empty");
+    table.contains("@cortexkit-chaos-aimock-listener-probe")
+}
+
 fn readiness_as(uid: u32) -> Output {
     run_listener_command(&["readiness"], uid)
 }
@@ -357,14 +364,26 @@ impl Harness {
         std::fs::read_to_string(&self.stderr_path).unwrap()
     }
 
+    /// Polls readiness until `ready Serving`. The polling covers the listener's own startup
+    /// (binding the probe name, reaching the sidecar, authenticating); it does not excuse a
+    /// probe that fails to answer. Once the probe name is bound, every attempt must return a
+    /// status line, so a single `connect failed` answer from a live listener fails the row.
     fn wait_ready(&self) {
         let mut last = (None, String::new(), String::new());
         for _ in 0..40 {
+            let bound_before = probe_name_bound();
             let output = readiness_as(LISTENER_ID);
             if output.status == Some(0) {
                 assert_eq!(output.stdout, "ready Serving\n");
                 return;
             }
+            assert!(
+                !(bound_before && output.stderr == PROBE_CONNECT_FAILED_LINE),
+                "the probe name was bound but readiness got no answer: {:?} / {:?}; listener stderr {:?}",
+                output.stdout,
+                output.stderr,
+                self.stderr()
+            );
             last = (output.status, output.stdout, output.stderr);
             std::thread::sleep(Duration::from_millis(250));
         }
@@ -391,9 +410,7 @@ impl Harness {
         };
         let first = sample();
         std::thread::sleep(Duration::from_secs(1));
-        let probe_bound = std::fs::read_to_string("/proc/net/unix")
-            .map(|table| table.contains("@cortexkit-chaos-aimock-listener-probe"))
-            .unwrap_or(false);
+        let probe_bound = probe_name_bound();
         // A root client is refused by the probe server: an answering server closes at once, a
         // server that no longer accepts leaves the connection waiting.
         let root_probe = match UnixStream::connect_addr(&probe_address()) {
@@ -811,12 +828,29 @@ fn bun_listener_process_provider_port_taken_exits_70() {
     port_bind_failure_row("l7-8080", 8080);
 }
 
+// The kubelet acts on single readiness results, so a serving listener must answer every probe.
+// A server that closed straight after writing lost about two answers in three to a race with
+// the client's connect; this row fails on any one lost answer.
+#[test]
+#[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
+fn bun_listener_process_probe_answers_every_attempt() {
+    let harness = Harness::serving("l8-every");
+    for attempt in 1..=50 {
+        let output = readiness_as(LISTENER_ID);
+        assert_eq!(
+            (output.status, output.stdout.as_str(), output.stderr.as_str()),
+            (Some(0), "ready Serving\n", ""),
+            "readiness attempt {attempt} of 50"
+        );
+    }
+    drop(harness);
+}
+
 #[test]
 #[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
 fn bun_listener_process_probe_refuses_a_root_client() {
     let harness = Harness::serving("l8-client");
-    // A single readiness run can fail for reasons unrelated to the peer check (the probe is not
-    // reliable per attempt), so every one of ten root runs must be refused.
+    // Ten root runs, each of which must be refused.
     for _ in 0..10 {
         let output = readiness_as(0);
         assert_eq!(
