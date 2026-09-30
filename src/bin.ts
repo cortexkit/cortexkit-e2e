@@ -365,7 +365,13 @@ export interface BrocaContract {
   toolModuleEnv: "BROCA_TOOL_MODULE";
   transformModuleEnv: "BROCA_TRANSFORM_MODULE";
   idleTtlEnv: "BROCA_IDLE_TTL_MS";
-  stateDirName: "broca-state";
+  /**
+   * Where broca keeps its lease, WAL and run index. Production sets it to
+   * <data home>/cortexkit/broca, the path Astrocyte reads the run index from, so a
+   * rig that needs to find broca's state sets it explicitly rather than relying on
+   * broca's default.
+   */
+  stateRootEnv: "BROCA_STATE_ROOT";
   observeVerb: "subscribe";
 }
 
@@ -384,7 +390,7 @@ export function brocaContract(): BrocaContract {
     toolModuleEnv: "BROCA_TOOL_MODULE",
     transformModuleEnv: "BROCA_TRANSFORM_MODULE",
     idleTtlEnv: "BROCA_IDLE_TTL_MS",
-    stateDirName: "broca-state",
+    stateRootEnv: "BROCA_STATE_ROOT",
     observeVerb: "subscribe",
   };
 }

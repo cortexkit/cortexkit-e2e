@@ -31,7 +31,7 @@ describe("Broca contract", () => {
       toolModuleEnv: "BROCA_TOOL_MODULE",
       transformModuleEnv: "BROCA_TRANSFORM_MODULE",
       idleTtlEnv: "BROCA_IDLE_TTL_MS",
-      stateDirName: "broca-state",
+      stateRootEnv: "BROCA_STATE_ROOT",
       observeVerb: "subscribe",
     });
   });

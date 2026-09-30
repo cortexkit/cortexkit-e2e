@@ -56,7 +56,7 @@ import { runChaosPreflight } from "../../src/chaos/preflight.js";
 import { buildRunnerSendParams, type RunnerTool } from "../../src/chaos/runner-wire.js";
 import { waitForSupervisorLifecycle } from "../../src/chaos/supervisor.js";
 import { ChaosWorkloadDriver } from "../../src/chaos/workload.js";
-import { Rig, RigStartError } from "../../src/rig.js";
+import { Rig, RigStartError, type RigPaths } from "../../src/rig.js";
 
 interface SendOutcome {
   state: "active" | "pending" | "finished";
@@ -556,10 +556,14 @@ describe.if(available)("local Linux chaos spike C03", () => {
     try {
       mock = await ChaosAimock.start(specimenRoot, nonce, "chaos-input.txt");
       const tag = `chaos-${campaignId}`;
-      const runnerEnv: Record<string, string> = {
-        [runner.providerBaseUrlEnv]: mock.providerBaseUrl,
+      // Broca's state root is set explicitly, to production's <data home>/cortexkit/broca, so
+      // the WAL this test reads is at a path the test chose rather than at broca's default.
+      const providerBaseUrl = mock.providerBaseUrl;
+      const runnerEnv = ({ dataHome }: RigPaths): Record<string, string> => ({
+        [runner.providerBaseUrlEnv]: providerBaseUrl,
         [runner.toolModuleEnv]: "aft",
-      };
+        [runner.stateRootEnv]: join(dataHome, "cortexkit", "broca"),
+      });
       rig = await Rig.start({
         tag,
         preserveOnFailure: true,
@@ -582,12 +586,7 @@ describe.if(available)("local Linux chaos spike C03", () => {
       recordProcess(processJournal, "target-baseline", target.identity);
       recordProcess(processJournal, "neighbor-baseline", neighbor.identity);
 
-      const stateRoot = join(
-        rig.dir,
-        "runtime",
-        runner.stateDirName,
-        "wal",
-      );
+      const stateRoot = join(rig.dir, "data", "cortexkit", "broca", "wal");
       workload = await ChaosWorkloadDriver.start({
         connectionFile: rig.connectionFile,
         projectRoot,
