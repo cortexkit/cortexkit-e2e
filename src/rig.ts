@@ -327,6 +327,7 @@ export interface RigOptions {
     runtimeDir: string;
     dataHome: string;
     cacheHome: string;
+    home: string;
     connectionFile: string;
   }) => void | Promise<void>;
 }
@@ -500,7 +501,7 @@ export class Rig {
     // borrowed -- the rig sets XDG_RUNTIME_DIR itself, so only the filename is a copied fact.
     const connectionFile = join(runtimeDir, "subc-connection.json");
     try {
-      await opts.beforeStart?.({ configHome, runtimeDir, dataHome, cacheHome, connectionFile });
+      await opts.beforeStart?.({ configHome, runtimeDir, dataHome, cacheHome, home, connectionFile });
     } catch (error) {
       if (!opts.preserveOnFailure) rmSync(dir, { recursive: true, force: true });
       throw error;

@@ -415,6 +415,10 @@ jobs:
           cargo build --locked --release -p mc-module --bin ck-mc
           mc_version="$(target/release/ck-mc --version)"
           test "$mc_version" = "ck-mc 0.1.0"
+          # ck-mc refuses to start without a provisioned context.db, and the transform-spine
+          # suite provisions one per rig with magic-context's own CLI
+          # (`doctor store init`), which needs the workspace's dependencies installed.
+          bun install --frozen-lockfile
 
       # THIS STEP DOES TWO JOBS AND ONLY THE FIRST IS OBVIOUS. Do not simplify it away.
       #

@@ -25,7 +25,7 @@
 // not every sibling is built, it skips with a warning naming the command.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,10 +35,42 @@ import { startMultiTurnReadMock, type ModuleMockHandle } from "../src/aimock-mod
 import { aftBin, brocaContract } from "../src/bin.js";
 import { requiredBinsAvailable } from './helpers/required-bins.js';
 import { settleCleanup } from './helpers/cleanup.js';
+import { stripSupervisedIdentity } from "../src/supervised-identity.js";
 
 const MC_MODULE =
   process.env.MC_MODULE_BIN ??
   join(homedir(), "Work/Projects/CortexKit/magic-context/target/release/ck-mc");
+// The magic-context checkout: a `magic-context` directory next to this repository's root, which
+// is where both a local CortexKit workspace and CI's sibling checkouts put it. MC_CHECKOUT overrides.
+const MC_CHECKOUT = process.env.MC_CHECKOUT ?? join(import.meta.dir, "..", "..", "magic-context");
+
+/**
+ * Provisions magic-context's context.db in the rig's data home with magic-context's own
+ * CLI, as its operators do. ck-mc refuses to start without one (it no longer creates the
+ * store on first use), and the schema belongs to magic-context, so the harness does not
+ * build the file itself. Mirrors provision_context_store in magic-context's
+ * crates/mc-module/tests/real_daemon.rs.
+ */
+function provisionMagicContextStore(paths: { configHome: string; dataHome: string; home: string }): void {
+  const env = stripSupervisedIdentity({ ...process.env });
+  // Each of these points the CLI away from the rig's data home. `bun test` sets NODE_ENV=test
+  // for this process, and the CLI answers NODE_ENV=test by storing in a temporary directory.
+  delete env.MAGIC_CONTEXT_TEST_DATA_DIR;
+  delete env.MAGIC_CONTEXT_STORAGE_DIR;
+  delete env.NODE_ENV;
+  const result = spawnSync("bun", ["run", "packages/cli/src/index.ts", "doctor", "store", "init"], {
+    cwd: MC_CHECKOUT,
+    env: { ...env, HOME: paths.home, XDG_CONFIG_HOME: paths.configHome, XDG_DATA_HOME: paths.dataHome },
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  const store = join(paths.dataHome, "cortexkit", "magic-context", "context.db");
+  if (result.status !== 0 || !existsSync(store)) {
+    throw new Error(
+      `magic-context doctor store init did not provision ${store} (checkout ${MC_CHECKOUT}, exit ${result.status}): ${result.stdout}${result.stderr}${result.error ?? ""}`,
+    );
+  }
+}
 const RUNNER = brocaContract();
 const MODULE_SERVE = RUNNER.moduleBin;
 const RUNNER_SESSION = RUNNER.sessionBin;
@@ -137,6 +169,7 @@ describe.if(available)(`transform spine: ${RUNNER.moduleId} + magic-context over
     rig = await Rig.start({
       tag: "transform-spine",
       preserveOnFailure: true,
+      beforeStart: provisionMagicContextStore,
       modules: [
         { moduleId: "aft", program: AFT_BIN },
         { moduleId: "magic-context", program: MC_MODULE },
