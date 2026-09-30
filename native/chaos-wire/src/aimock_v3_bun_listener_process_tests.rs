@@ -369,9 +369,49 @@ impl Harness {
             std::thread::sleep(Duration::from_millis(250));
         }
         panic!(
-            "the listener did not report ready Serving within 40 retries; last probe {last:?}; listener stderr {:?}",
-            self.stderr()
+            "the listener did not report ready Serving within 40 retries; last probe {last:?}; listener stderr {:?}; {}",
+            self.stderr(),
+            self.process_state()
         );
+    }
+
+    /// Scheduler state and CPU ticks of the listener, sampled twice one second apart, for a
+    /// failure message: a busy listener shows growing ticks, a blocked one does not.
+    fn process_state(&self) -> String {
+        let Some(child) = self.child.as_ref() else {
+            return "no listener process".to_owned();
+        };
+        let sample = || {
+            std::fs::read_to_string(format!("/proc/{}/stat", child.id()))
+                .map(|stat| {
+                    let fields: Vec<&str> = stat.rsplit(')').next().unwrap_or("").split_whitespace().collect();
+                    format!("state {} utime {} stime {}", fields.first().unwrap_or(&"?"), fields.get(11).unwrap_or(&"?"), fields.get(12).unwrap_or(&"?"))
+                })
+                .unwrap_or_else(|error| format!("unreadable: {error}"))
+        };
+        let first = sample();
+        std::thread::sleep(Duration::from_secs(1));
+        let probe_bound = std::fs::read_to_string("/proc/net/unix")
+            .map(|table| table.contains("@cortexkit-chaos-aimock-listener-probe"))
+            .unwrap_or(false);
+        // A root client is refused by the probe server: an answering server closes at once, a
+        // server that no longer accepts leaves the connection waiting.
+        let root_probe = match UnixStream::connect_addr(&probe_address()) {
+            Ok(mut stream) => {
+                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let started = Instant::now();
+                let mut buffer = [0_u8; 64];
+                match stream.read(&mut buffer) {
+                    Ok(count) => format!("read {count} bytes after {:?}", started.elapsed()),
+                    Err(error) => format!("{:?} after {:?}", error.kind(), started.elapsed()),
+                }
+            }
+            Err(error) => format!("connect failed: {error}"),
+        };
+        format!(
+            "listener process {first} then {}; probe name bound: {probe_bound}; root probe connection: {root_probe}",
+            sample()
+        )
     }
 
     fn wait_authority_created(&self) {

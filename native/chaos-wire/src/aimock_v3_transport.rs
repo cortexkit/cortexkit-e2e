@@ -1936,8 +1936,8 @@ mod platform {
                 self.transport.poison();
                 return Err(error);
             }
-            // Readability means the peer has committed bytes, so the progress deadline starts here
-            // rather than from the previous response.
+            // The socket is readable, so the next request has started arriving: its progress
+            // deadline starts now, not at the last byte of the previous exchange.
             self.transport.read_deadline.note_progress();
             self.receive_request(class, exact_parser)
         }

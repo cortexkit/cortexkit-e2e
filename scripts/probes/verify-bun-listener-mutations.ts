@@ -21,6 +21,10 @@ const authority = join(root, "native/chaos-wire/src/aimock_v3_authority.rs");
 const transport = join(root, "native/chaos-wire/src/aimock_v3_transport.rs");
 const session = join(root, "native/chaos-wire/src/aimock_v3_bun_session.rs");
 const listenerBinary = "/usr/local/bin/chaos-aimock-listener";
+// The production image is x64. On an arm64 container the x64 binary runs only under emulation,
+// where the readiness probe's FFI peer check was seen to fail intermittently, so the matrix builds
+// for the container's own architecture.
+const bunTarget = process.arch === "arm64" ? "bun-linux-arm64" : "bun-linux-x64";
 
 interface Edit {
   readonly path: string;
@@ -48,7 +52,8 @@ const mustClose = "  const mustClose = () => gate.authorityClosed || (gate.drain
 const failedExit = "    closeAllClients();\n    exitWith(decision.code, decision.line);\n  });";
 
 const mutations: readonly Mutation[] = [
-  // Sidecar accept wiring and idle tolerance (bun_authority_accept_*).
+  // The sidecar binds authority.sock only after readiness and serves each connection; an idle
+  // Bun session survives while a started request stays bounded (bun_authority_accept_*).
   { label: "W1 bind at driver entry",
     edits: [edit(authority, "    let result = (|| {\n        let mut expected_sequence = 1_u64;\n",
       `${eagerFactory}    let result = (|| {\n        let mut expected_sequence = 1_u64;\n`)],
@@ -88,7 +93,8 @@ const mutations: readonly Mutation[] = [
       "                wait_for_readable_without_deadline(self.stream.as_raw_fd())?;\n                match recvmsg_once(self.stream.as_raw_fd(), &mut destination[filled..])? {")],
     expectedFailure: "bun_authority_accept_stalled_frame_closes_within_the_progress_deadline" },
 
-  // Lifecycle and readiness (bun_listener_process_*).
+  // Listener start-up order, the readiness probe, argv, TLS material and exit codes
+  // (bun_listener_process_*, driving the compiled listener).
   { label: "L1 bind 8080 before Established",
     edits: [edit(main, "  phase = \"AwaitingAuthority\";\n",
       "  Bun.listen({ hostname: BIND_HOSTNAME, port: PROVIDER_PORT, socket: { data() {} } });\n  phase = \"AwaitingAuthority\";\n")],
@@ -147,7 +153,7 @@ const mutations: readonly Mutation[] = [
       "    void awaitAuthority(() => connectUnixChannel(AUTHORITY_SOCKET_PATH), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));\n  });")],
     expectedFailure: "bun_listener_process_authority_loss_exits_69" },
 
-  // SIGTERM.
+  // Shutdown on SIGTERM: in-flight port-8080 requests, listen-socket closure, exit timing.
   { label: "T1 exit on SIGTERM without waiting",
     edits: [edit(main, "      case \"Serving\":\n        phase = \"Draining\";",
       "      case \"Serving\":\n        exitWith(EXIT_CODES.clean, \"\");\n        phase = \"Draining\";")],
@@ -194,7 +200,7 @@ const mutations: readonly Mutation[] = [
       "      case \"Authenticating\":\n      case \"Binding\":\n        break;")],
     expectedFailure: "bun_listener_process_sigterm_while_authenticating_exits_at_once" },
 
-  // Session sequencing.
+  // Authority-session request IDs, prefix digests and the session hello.
   { label: "Q1 request ID not incremented",
     edits: [edit(authorityClient, "    this.nextRequestId += 1;\n")],
     expectedFailure: "bun_listener_process_sequential_requests_use_the_next_request_id" },
@@ -209,7 +215,7 @@ const mutations: readonly Mutation[] = [
       "tag: \"BunSessionHello\", challenge: \"0\".repeat(64) }));")],
     expectedFailure: "bun_listener_process_sequential_requests_use_the_next_request_id" },
 
-  // Ingress bytes.
+  // The exact bytes of the port-8080 reply and of the request the sidecar audits.
   { label: "E1 add a Date header",
     edits: [edit(httpProvider, "Connection: close\\r\\n\\r\\n`;", "Connection: close\\r\\nDate: Thu, 01 Jan 2026 00:00:00 GMT\\r\\n\\r\\n`;")],
     expectedFailure: "bun_listener_process_forwards_exact_headers_and_body" },
@@ -252,7 +258,7 @@ const mutations: readonly Mutation[] = [
       "    const first = await answer(step.request, forward);\n    const all = buffer.view();\n    const rest = new RequestReader().advance(all.subarray(all.length / 2));\n    if (rest.tag === \"done\") await forward(rest.request);\n    return first;\n  }\n}")],
     expectedFailure: "bun_listener_process_ignores_pipelined_requests" },
 
-  // Rejections.
+  // Port-8080 requests refused before forwarding, with the exact rejection bytes.
   { label: "R1 malformed request line",
     edits: [edit(httpProvider, "  if (parts.length !== 3) return rejectWith(BAD_REQUEST); // malformed request line\n")],
     expectedFailure: "bun_listener_process_rejects_a_malformed_request_line" },
@@ -299,7 +305,7 @@ const mutations: readonly Mutation[] = [
     ],
     expectedFailure: "bun_listener_process_closes_a_silent_partial_head" },
 
-  // Interim 7445.
+  // Port 7445 until the controller relay exists: every connection closes with zero bytes.
   { label: "P1 never bind 7445",
     edits: [edit(main,
       "    listeners.push(\n      Bun.listen<SocketState>({\n        hostname: BIND_HOSTNAME,\n        port: CONTROL_PORT,\n        socket: handlers((sink) => ports.control(sink)) as never,\n      }),\n    );\n")],
@@ -330,7 +336,7 @@ function diffStat(originalPath: string, path: string): string {
 }
 function buildListener(): void {
   const child = Bun.spawnSync(
-    ["bun", "build", "--compile", "--target=bun-linux-x64", join(listenerDirectory, "main.ts"), "--outfile", listenerBinary],
+    ["bun", "build", "--compile", `--target=${bunTarget}`, join(listenerDirectory, "main.ts"), "--outfile", listenerBinary],
     { cwd: root, env: process.env, stdout: "pipe", stderr: "pipe" },
   );
   if (!child.success) throw new Error(`listener build failed\n${child.stdout.toString()}\n${child.stderr.toString()}`);
@@ -360,6 +366,23 @@ if (selected.length === 0) {
   console.error(`instrument error: no row matches ${filter}`);
   process.exit(3);
 }
+// BUN_LISTENER_MUTATION_CHECK_ONLY=1 checks every row's positive control (each pattern occurs
+// exactly once) without building, mutating or running anything; it is safe on any machine.
+if (process.env.BUN_LISTENER_MUTATION_CHECK_ONLY === "1") {
+  let broken = 0;
+  for (const row of selected) {
+    for (const entry of row.edits) {
+      const found = occurrences(await Bun.file(entry.path).text(), entry.pattern);
+      if (found !== 1) {
+        console.error(`${row.label}: pattern matches=${found} in ${entry.path}`);
+        broken += 1;
+      }
+    }
+  }
+  console.log(`${selected.length} rows checked, ${broken} broken positive controls`);
+  process.exit(broken === 0 ? 0 : 3);
+}
+
 let verdict = 0;
 const survivors: string[] = [];
 const greenBaselines = new Set<string>();
