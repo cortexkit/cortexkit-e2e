@@ -102,12 +102,12 @@ impl WiredDriver {
             let factory_shared = driver_shared.clone();
             let factory = move || {
                 calls.fetch_add(1, AtomicOrdering::SeqCst);
+                // Bound before the signal, so a test that connects on the signal finds the socket.
+                let listener = UnixListener::bind(&bind_path).expect("bind test authority socket");
                 // Taking the snapshot needs the adapter guard and AuthorityReady, so it succeeds
                 // only when the driver calls the factory after the transition with no guard held.
                 let _ = snapshot_sender.send(factory_shared.session_snapshot());
-                Ok(TestBunAcceptor {
-                    listener: UnixListener::bind(&bind_path).expect("bind test authority socket"),
-                })
+                Ok(TestBunAcceptor { listener })
             };
             let result = drive_runner_lifecycle_events_with_bun_acceptor(
                 post_bootstrap_test_channel(runner_server),
