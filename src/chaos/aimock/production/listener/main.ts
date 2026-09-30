@@ -61,10 +61,13 @@ export type Phase = "Starting" | "AwaitingAuthority" | "Authenticating" | "Bindi
 export type Command = "serve" | "probe" | "usage";
 
 /**
- * The execve arguments after argv[0]. Measured with Bun 1.4.2 on Linux: a
+ * The execve arguments after argv[0]. Observed with Bun 1.4.2 on Linux: a
  * `bun build --compile` binary sees ["bun", "/$bunfs/root/<name>", ...args]
  * and `bun main.ts` sees [<bun path>, <main.ts path>, ...args], so in both
- * shapes the user's arguments start at index 2.
+ * shapes the user's arguments start at index 2. This layout is observed Bun
+ * behaviour, not a documented guarantee; the S2-U1 tests in
+ * tests/chaos/aimock-listener-authority-client.test.ts pin both shapes, so a
+ * Bun change that moves the arguments fails loudly there.
  */
 export function userArguments(argv: readonly string[]): readonly string[] | undefined {
   if (argv.length < 2) return undefined;

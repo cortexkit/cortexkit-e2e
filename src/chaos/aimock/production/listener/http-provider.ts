@@ -9,6 +9,9 @@
 // The parser and writer are hand-rolled over bytes on purpose: Bun's
 // Request/Headers/Response types normalize, merge and add headers, and the
 // listener must control every byte it accepts and emits.
+//
+// The full rejection table, with the status each rule answers, is in
+// docs/chaos-bun-listener-campaign-spec.md, section C-HTTP.
 
 import { createHash } from "node:crypto";
 
@@ -217,23 +220,34 @@ function closeWithoutReply(): Rejection {
  * Estimated size in bytes of the canonical ProviderIngress frame for
  * `request`, compared once against MAX_CANONICAL_FRAME_BYTES.
  *
- * The frame has fifteen members. The six this module owns (method,
- * rawTarget, normalizedHeaders, bodyBytesBase64, bodyByteLength, bodySha256)
- * are measured; the other nine are covered by a fixed 700-byte reserve. Those
- * nine, with requestId at its 20-character maximum, serialize to at most
- * 50 + 29 + 34 + 87 + 93 + 92 + 88 + 88 + 95 = 656 bytes; one comma per
- * member plus the two braces make 667, rounded up to 700.
+ * The frame is one JSON object with fifteen members. Six are owned by this
+ * module (method, rawTarget, normalizedHeaders, bodyBytesBase64,
+ * bodyByteLength, bodySha256); the other nine are added by the authority
+ * client. The estimate is
  *
- * estimate = 700 + 5 + (sum of the six owned "key":value texts), where 5 is
- * the commas joining the six owned members, and each header element is
- * charged 98 + name + value bytes (one byte above its exact canonical 97)
- * plus one separating comma.
+ *   estimate = 700 + 5 + O + n
  *
- * The same integer is computed here as
- * utf8Length(canonicalJson(ownedSixMembers)) + n + 698: the canonical text
- * already contains the braces (2), the five commas and each element's exact
- * 97 + name + value bytes, so adding one byte per header (n) and 698 gives
- * 705 + the charged owned texts.
+ * where:
+ * - 700 is a fixed reserve for the nine members this module does not own,
+ *   the object's two braces and their commas. With requestId at its
+ *   20-character maximum those nine "key":value texts are at most
+ *   50 + 29 + 34 + 87 + 93 + 92 + 88 + 88 + 95 = 656 bytes; adding one comma
+ *   per member (9) and the two braces gives 656 + 11 = 667, rounded up to 700.
+ * - 5 is the commas joining the six owned members to each other.
+ * - O is the exact byte length of the six owned "key":value texts in
+ *   canonical JSON. Inside normalizedHeaders each ProviderHeader element
+ *   serializes to exactly 97 + name + value bytes, with one comma between
+ *   elements.
+ * - n is the number of headers: each header is charged one byte above its
+ *   exact size (98 + name + value instead of 97 + name + value).
+ *
+ * The code computes the same integer as
+ *
+ *   utf8Length(canonicalJson(ownedSixMembers)) + n + 698
+ *
+ * because the canonical text of the six-member object is exactly
+ * O + 5 (its commas) + 2 (its braces) = O + 7 bytes, and
+ * (O + 7) + n + 698 = 700 + 5 + O + n.
  */
 export function estimateCanonicalFrameBytes(request: IngressRequest): number {
   return estimateFromOwnedMembers(ownedMembers(request), request.normalizedHeaders.length);
@@ -357,8 +371,10 @@ function parseHead(bytes: Uint8Array, headEnd: number): ParsedHead | Rejection {
   if (targetBytes.length > MAX_TARGET_BYTES) return rejectWith(URI_TOO_LONG);
   const rawTarget = decodeUtf8(targetBytes);
   if (rawTarget === undefined) return rejectWith(BAD_REQUEST); // target not UTF-8
-  // Also rejects an empty target (R4 "empty"): it has no first byte, so no separate guard is needed.
-  if (targetBytes[0] !== SLASH) return rejectWith(BAD_REQUEST); // not origin-form
+  // The target must be origin-form, that is start with "/" (no absolute URL,
+  // no "*"). This also rejects an empty target with 400: it has no first
+  // byte, so no separate empty-target guard is needed.
+  if (targetBytes[0] !== SLASH) return rejectWith(BAD_REQUEST);
   if (targetBytes.some(isTargetControlByte)) return rejectWith(BAD_REQUEST); // control byte in target
 
   const fieldLineBytes = lines.slice(1);
@@ -385,14 +401,15 @@ function parseHead(bytes: Uint8Array, headEnd: number): ParsedHead | Rejection {
     fields.push({ name: asciiLower(latin1(nameBytes)), value, valueBytes });
     vectorBytes += nameBytes.length + valueBytes.length;
   }
-  if (vectorBytes > MAX_HEADER_VECTOR_BYTES) return rejectWith(HEADER_FIELDS_TOO_LARGE); // header vector
+  // The sum of every header's name bytes plus its OWS-trimmed value bytes.
+  if (vectorBytes > MAX_HEADER_VECTOR_BYTES) return rejectWith(HEADER_FIELDS_TOO_LARGE);
 
   // Framing checks run before the generic duplicate-name check.
   const lengthFields = fields.filter((field) => field.name === "content-length");
   const codingFields = fields.filter((field) => field.name === "transfer-encoding");
-  if (lengthFields.length > 0 && codingFields.length > 0) return rejectWith(BAD_REQUEST); // both CL and TE
+  if (lengthFields.length > 0 && codingFields.length > 0) return rejectWith(BAD_REQUEST); // both Content-Length and Transfer-Encoding
   for (const field of lengthFields) {
-    if (!PLAIN_DECIMAL.test(field.value)) return rejectWith(BAD_REQUEST); // CL not plain decimal
+    if (!PLAIN_DECIMAL.test(field.value)) return rejectWith(BAD_REQUEST); // Content-Length not plain decimal digits
   }
   for (const field of codingFields) {
     if (asciiLower(field.value) !== "chunked") return rejectWith(BAD_REQUEST); // coding other than chunked
@@ -455,7 +472,10 @@ class ChunkedBodyReader {
       this.position = lineFeed + 1;
 
       if (this.expecting === "trailer") {
-        if (line.length > 0) return rejectWith(BAD_REQUEST); // trailer field present
+        // A trailer is a header field sent after the body. The ProviderIngress
+        // frame has no place for it and the sidecar's header policy never sees
+        // it, so it is refused with 400 rather than silently dropped.
+        if (line.length > 0) return rejectWith(BAD_REQUEST);
         return { tag: "done", body: concatenate(this.parts) };
       }
 
@@ -463,7 +483,11 @@ class ChunkedBodyReader {
       if (match === null) return rejectWith(BAD_REQUEST); // chunk size not hex
       const digits = (match[1] ?? "").replace(/^0+/, "");
       const size = digits.length > MAX_BODY_DIGITS ? Number.POSITIVE_INFINITY : Number.parseInt(digits || "0", 16);
-      if (this.total + size > MAX_BODY_BYTES) return closeWithoutReply(); // chunked body past 4 MiB
+      // A chunked body whose decoded size passes 4 MiB is closed with no reply
+      // at all, not a 413: the body is not yet known to be complete, so the
+      // listener stops reading instead of answering a request it never received
+      // in full.
+      if (this.total + size > MAX_BODY_BYTES) return closeWithoutReply();
       this.total += size;
       if (size === 0) {
         this.expecting = "trailer";

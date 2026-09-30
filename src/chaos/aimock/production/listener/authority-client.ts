@@ -37,7 +37,10 @@ const INGRESS_OPERATION = "ProviderIngress";
 const LOWER_HEX_64 = /^[0-9a-f]{64}$/;
 
 // The five session digests the sidecar binds into the session and checks on
-// every request, in the order BunSessionEstablished lists them.
+// every request, in the order BunSessionEstablished lists them. That frame is
+// built by `serve_connection` in native/chaos-wire/src/aimock_v3_bun_session.rs;
+// the per-request check is `receive_request` in
+// native/chaos-wire/src/aimock_v3_transport.rs.
 const SESSION_DIGEST_MEMBERS = [
   "receiverEnrollmentDigest",
   "processActivationDigest",
@@ -56,6 +59,8 @@ const REJECTED_REASONS: ReadonlySet<string> = new Set([
 
 // Every OperationError code the sidecar defines, with the fixed message it
 // always sends for that code and whether the error carries a conflict digest.
+// The source of truth is `ERROR_RULES` and `error()` in
+// native/chaos-wire/src/aimock_v3_operations.rs.
 const OPERATION_ERRORS: ReadonlyMap<string, { message: string; hasConflict: boolean }> = new Map([
   ["AuthorityUnavailable", { message: "authority unavailable", hasConflict: false }],
   ["FreshnessExpired", { message: "freshness expired", hasConflict: false }],
