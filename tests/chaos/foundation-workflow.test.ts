@@ -725,7 +725,8 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   const magicContextBuild = steps.find((step) => step.name === "Build Magic Context module");
   expect(magicContextBuild).toMatchObject({
     "working-directory": "magic-context",
-    run: "cargo build --locked --release -p mc-module --bin ck-mc\nmc_version=\"$(target/release/ck-mc --version)\"\ntest \"$mc_version\" = \"ck-mc 0.1.0\"\n",
+    // bun install: the transform-spine suite provisions context.db with magic-context's CLI.
+    run: "cargo build --locked --release -p mc-module --bin ck-mc\nmc_version=\"$(target/release/ck-mc --version)\"\ntest \"$mc_version\" = \"ck-mc 0.1.0\"\nbun install --frozen-lockfile\n",
   });
 });
 
