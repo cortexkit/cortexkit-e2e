@@ -80,6 +80,7 @@
       "AdmittedReadOnly",
       "AdmittedWritable",
       "CampaignCa",
+      "Controller",
       "ExecutorAdmissionVerifier",
       "ExecutorGenerationKey",
       "Executable",
@@ -447,7 +448,9 @@
       "cortexkit-chaos-aimock-pre-lock-host-witness-hello/v2",
       "cortexkit-chaos-bootstrap-branch-witness-runner/v2",
       "cortexkit-chaos-bootstrap-branch-witness-host-witness/v2",
-      "cortexkit-chaos-admission-campaign-admitted/v2"
+      "cortexkit-chaos-admission-campaign-admitted/v2",
+      "cortexkit-chaos-bootstrap-roster-genesis-controller-pop/v2",
+      "cortexkit-chaos-bootstrap-roster-rotation-new-controller-pop/v2"
     ],
     "digest": [
       "cortexkit-chaos-aimock-sidecar-local-observation-digest/v2",
