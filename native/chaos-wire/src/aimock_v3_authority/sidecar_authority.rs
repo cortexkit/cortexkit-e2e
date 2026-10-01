@@ -1700,7 +1700,8 @@ mod runner_channel_tests {
 
     use super::super::{
         ActiveCampaignMarkerV1SchemaAttestation, ExplicitSessionGenesisWitness,
-        SessionAnchorReplayStart, SidecarSessionAnchorStoreIdentity, StrictExactJsonV2Attestation,
+        MarkerAdmissionSignerKey, MarkerCampaignCaKey, SessionAnchorReplayStart,
+        SidecarSessionAnchorStoreIdentity, StrictExactJsonV2Attestation,
     };
     use super::*;
     use crate::aimock_v3_authority::sidecar_bootstrap_exchange::{
@@ -1758,6 +1759,16 @@ mod runner_channel_tests {
             descriptor_observation: fixture["markerDescriptor"].clone(),
             strict_exact_json: StrictExactJsonV2Attestation,
             active_campaign_marker_v1_schema: ActiveCampaignMarkerV1SchemaAttestation,
+            // This marker has no bytes, so it names no keys; the code under test never reads them.
+            campaign_ca: MarkerCampaignCaKey {
+                spki_der_base64: String::new(),
+                spki_sha256: String::new(),
+            },
+            admission_signer: MarkerAdmissionSignerKey {
+                key_id: String::new(),
+                spki_der_base64: String::new(),
+                spki_sha256: String::new(),
+            },
         }
     }
 
@@ -2220,8 +2231,8 @@ mod local_observation_tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::super::{
-        ActiveCampaignMarkerV1SchemaAttestation, StrictExactJsonV2Attestation,
-        VerifiedLocalActiveCampaignMarker,
+        ActiveCampaignMarkerV1SchemaAttestation, MarkerAdmissionSignerKey, MarkerCampaignCaKey,
+        StrictExactJsonV2Attestation, VerifiedLocalActiveCampaignMarker,
     };
     use super::*;
     use crate::aimock_v3_authority::sidecar_bootstrap_exchange::{
@@ -2304,6 +2315,16 @@ mod local_observation_tests {
             }),
             strict_exact_json: StrictExactJsonV2Attestation,
             active_campaign_marker_v1_schema: ActiveCampaignMarkerV1SchemaAttestation,
+            // This marker has no bytes, so it names no keys; the code under test never reads them.
+            campaign_ca: MarkerCampaignCaKey {
+                spki_der_base64: String::new(),
+                spki_sha256: String::new(),
+            },
+            admission_signer: MarkerAdmissionSignerKey {
+                key_id: String::new(),
+                spki_der_base64: String::new(),
+                spki_sha256: String::new(),
+            },
         }
     }
 

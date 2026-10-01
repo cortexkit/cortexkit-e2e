@@ -7101,6 +7101,17 @@ mod verified_pre_marker_authority {
         "cortexkit-chaos-admission-fence-acquisition-runner/v2";
     const FENCE_ACQUISITION_HOST_WITNESS_SIGNATURE_DOMAIN: &str =
         "cortexkit-chaos-admission-fence-acquisition-host-witness/v2";
+    const CAMPAIGN_CA_CREATED_POP_SIGNATURE_DOMAIN: &str =
+        "cortexkit-chaos-admission-campaign-ca-created-pop/v2";
+    const ADMISSION_SIGNER_CREATED_CAMPAIGN_CA_SIGNATURE_DOMAIN: &str =
+        "cortexkit-chaos-admission-admission-signer-created-campaign-ca/v2";
+    const ADMISSION_SIGNER_CREATED_POP_SIGNATURE_DOMAIN: &str =
+        "cortexkit-chaos-admission-admission-signer-created-pop/v2";
+    const CAPABILITY_EVALUATED_SIGNATURE_DOMAIN: &str =
+        "cortexkit-chaos-admission-capability-evaluated/v2";
+    const NETWORK_COMPILED_SIGNATURE_DOMAIN: &str = "cortexkit-chaos-admission-network-compiled/v2";
+    const CAMPAIGN_DECLARED_SIGNATURE_DOMAIN: &str =
+        "cortexkit-chaos-admission-campaign-declared/v2";
     const ADMISSION_AUTHORITY_FILE_IDENTITY_DIGEST_DOMAIN: &str =
         "cortexkit-chaos-admission-authority-file-identity-digest/v2";
     const ADMISSION_AUTHORITY_HEAD_DIGEST_DOMAIN: &str =
@@ -7182,6 +7193,11 @@ mod verified_pre_marker_authority {
         PositionOrderMismatch,
         DeclaredLifecycleMismatch,
         BundleDigestMismatch,
+        MarkerRootedSignatureSetMismatch,
+        CampaignCaMarkerKeyMismatch,
+        CampaignCaSignatureInvalid,
+        AdmissionSignerMarkerKeyMismatch,
+        AdmissionSignerSignatureInvalid,
     }
 
     #[derive(Debug)]
@@ -8126,6 +8142,272 @@ mod verified_pre_marker_authority {
         ))
     }
 
+    /// Returns the record's signatures after checking that their count, order, and roles are exactly
+    /// the signature set its record kind requires.
+    fn marker_rooted_signature_set<'a>(
+        parsed: &'a ParsedAdmissionRecordRef,
+        roles: &[&str],
+    ) -> Result<&'a [Value], PreMarkerAuthorityBundleRejection> {
+        let kind = &parsed.reference.record_kind;
+        let signatures = parsed
+            .signed_frame
+            .get("signatures")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::MarkerRootedSignatureSetMismatch,
+                    format!("{kind} has no ordered signature set"),
+                )
+            })?;
+        if signatures.len() != roles.len()
+            || signatures.iter().zip(roles).any(|(signature, role)| {
+                signature.get("role").and_then(Value::as_str) != Some(role)
+            })
+        {
+            return Err(bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::MarkerRootedSignatureSetMismatch,
+                format!("{kind} requires exactly the ordered signature roles {roles:?}"),
+            ));
+        }
+        Ok(signatures)
+    }
+
+    fn verify_marker_rooted_signature(
+        signature: &Value,
+        key: &TrustedBootstrapKey,
+        domain: &str,
+        parsed: &ParsedAdmissionRecordRef,
+        code: PreMarkerAuthorityBundleRejectionCode,
+    ) -> Result<(), PreMarkerAuthorityBundleRejection> {
+        let kind = &parsed.reference.record_kind;
+        let preimage = fence_signature_preimage(domain, &parsed.signed_recipe)
+            .map_err(|error| bundle_rejection(code, error.detail))?;
+        verify_subject_signature_crypto(signature, key, &preimage).map_err(|error| {
+            bundle_rejection(
+                code,
+                format!(
+                    "{kind} {} signature does not verify under the local marker key: {}",
+                    key.role, error.detail
+                ),
+            )
+        })
+    }
+
+    /// Builds the CampaignCa verification key from the local marker's SPKI. The marker carries no
+    /// CampaignCa key ID or algorithm, so those come from the CampaignCaCreated recipe root, which
+    /// must name the marker's exact SPKI and digest. Building the key checks that the algorithm
+    /// actually describes that SPKI.
+    fn marker_campaign_ca_key(
+        recipe_root: &Value,
+        marker: &MarkerCampaignCaKey,
+    ) -> Result<TrustedBootstrapKey, PreMarkerAuthorityBundleRejection> {
+        let mismatch = |detail: &str| {
+            bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::CampaignCaMarkerKeyMismatch,
+                detail.to_owned(),
+            )
+        };
+        let text = |field: &str| recipe_root.get(field).and_then(Value::as_str);
+        if text("role") != Some("CampaignCa")
+            || text("spkiDerBase64") != Some(marker.spki_der_base64.as_str())
+            || text("spkiSha256") != Some(marker.spki_sha256.as_str())
+        {
+            return Err(mismatch(
+                "CampaignCaCreated recipe creates a CampaignCa other than the local marker's",
+            ));
+        }
+        let (Some(key_id), Some(algorithm)) = (text("keyId"), text("algorithm")) else {
+            return Err(mismatch(
+                "CampaignCaCreated recipe CampaignCa omits its key ID or algorithm",
+            ));
+        };
+        let spki_der = BASE64
+            .decode(&marker.spki_der_base64)
+            .map_err(|_| mismatch("local marker CampaignCa SPKI is not base64"))?;
+        trusted_bootstrap_key_from_parts(
+            "CampaignCa",
+            key_id,
+            &marker.spki_sha256,
+            algorithm,
+            spki_der,
+        )
+        .map_err(|rejection| {
+            mismatch(&format!(
+                "CampaignCaCreated algorithm does not describe the local marker CampaignCa SPKI: {rejection:?}"
+            ))
+        })
+    }
+
+    /// Builds the AdmissionSigner verification key entirely from the local marker. The regate fixes
+    /// the AdmissionSigner algorithm to Ed25519.
+    fn marker_admission_signer_key(
+        marker: &MarkerAdmissionSignerKey,
+    ) -> Result<TrustedBootstrapKey, PreMarkerAuthorityBundleRejection> {
+        let mismatch = |detail: String| {
+            bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::AdmissionSignerMarkerKeyMismatch,
+                detail,
+            )
+        };
+        let spki_der = BASE64
+            .decode(&marker.spki_der_base64)
+            .map_err(|_| mismatch("local marker AdmissionSigner SPKI is not base64".to_owned()))?;
+        trusted_bootstrap_key_from_parts(
+            "AdmissionSigner",
+            &marker.key_id,
+            &marker.spki_sha256,
+            "Ed25519",
+            spki_der,
+        )
+        .map_err(|rejection| {
+            mismatch(format!(
+                "local marker AdmissionSigner SPKI is not an Ed25519 key: {rejection:?}"
+            ))
+        })
+    }
+
+    /// One CapabilityEvaluated, NetworkCompiled, or CampaignDeclared record: its sole signature must
+    /// be by the local marker's AdmissionSigner and verify under that key.
+    fn verify_marker_admission_signer_record(
+        parsed: &ParsedAdmissionRecordRef,
+        admission_signer: &TrustedBootstrapKey,
+        domain: &str,
+    ) -> Result<(), PreMarkerAuthorityBundleRejection> {
+        let signatures = marker_rooted_signature_set(parsed, &["AdmissionSigner"])?;
+        if !authority_signature_joins_enrolled_key(&signatures[0], admission_signer) {
+            return Err(bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::AdmissionSignerMarkerKeyMismatch,
+                format!(
+                    "{} is not signed by the local marker AdmissionSigner",
+                    parsed.reference.record_kind
+                ),
+            ));
+        }
+        verify_marker_rooted_signature(
+            &signatures[0],
+            admission_signer,
+            domain,
+            parsed,
+            PreMarkerAuthorityBundleRejectionCode::AdmissionSignerSignatureInvalid,
+        )
+    }
+
+    /// Verifies positions 2 through 6 against the CampaignCa and AdmissionSigner that the
+    /// independently read local marker names, never against keys carried by the bundle.
+    ///
+    /// The Runner and HostWitness signatures on CampaignCaCreated belong to the provisioning-anchor
+    /// chain; this function checks only their place in the ordered signature set.
+    fn verify_marker_rooted_pre_marker_records(
+        records: &[ParsedAdmissionRecordRef],
+        marker: &VerifiedLocalActiveCampaignMarker,
+    ) -> Result<(), PreMarkerAuthorityBundleRejection> {
+        let [
+            _fence,
+            _host_lease,
+            campaign_ca_created,
+            admission_signer_created,
+            capability_evaluated,
+            network_compiled,
+            campaign_declared,
+        ] = records
+        else {
+            return Err(bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::MarkerRootedSignatureSetMismatch,
+                "marker-rooted verification requires exactly seven pre-marker records",
+            ));
+        };
+
+        // Position 2: the recipe must create exactly the marker CampaignCa, and the CampaignCa
+        // signature, which is that new key's proof of possession, must verify under the marker key.
+        let signatures = marker_rooted_signature_set(
+            campaign_ca_created,
+            &["Runner", "HostWitness", "CampaignCa"],
+        )?;
+        let campaign_ca = marker_campaign_ca_key(
+            campaign_ca_created
+                .signed_recipe
+                .get("campaignCa")
+                .unwrap_or(&Value::Null),
+            &marker.campaign_ca,
+        )?;
+        if !authority_signature_joins_enrolled_key(&signatures[2], &campaign_ca) {
+            return Err(bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::CampaignCaMarkerKeyMismatch,
+                "CampaignCaCreated CampaignCa signature is not by the local marker CampaignCa",
+            ));
+        }
+        verify_marker_rooted_signature(
+            &signatures[2],
+            &campaign_ca,
+            CAMPAIGN_CA_CREATED_POP_SIGNATURE_DOMAIN,
+            campaign_ca_created,
+            PreMarkerAuthorityBundleRejectionCode::CampaignCaSignatureInvalid,
+        )?;
+
+        // Position 3: the marker CampaignCa authorizes the record, the recipe must create exactly
+        // the marker AdmissionSigner, and that new key's proof of possession must verify.
+        let signatures = marker_rooted_signature_set(
+            admission_signer_created,
+            &["CampaignCa", "AdmissionSigner"],
+        )?;
+        if !authority_signature_joins_enrolled_key(&signatures[0], &campaign_ca) {
+            return Err(bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::CampaignCaMarkerKeyMismatch,
+                "AdmissionSignerCreated CampaignCa signature is not by the local marker CampaignCa",
+            ));
+        }
+        verify_marker_rooted_signature(
+            &signatures[0],
+            &campaign_ca,
+            ADMISSION_SIGNER_CREATED_CAMPAIGN_CA_SIGNATURE_DOMAIN,
+            admission_signer_created,
+            PreMarkerAuthorityBundleRejectionCode::CampaignCaSignatureInvalid,
+        )?;
+        let admission_signer = marker_admission_signer_key(&marker.admission_signer)?;
+        let new_signer = admission_signer_created
+            .signed_recipe
+            .get("admissionSigner")
+            .unwrap_or(&Value::Null);
+        if new_signer.get("role").and_then(Value::as_str) != Some("AdmissionSigner")
+            || !authority_signature_joins_enrolled_key(new_signer, &admission_signer)
+        {
+            return Err(bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::AdmissionSignerMarkerKeyMismatch,
+                "AdmissionSignerCreated recipe creates an AdmissionSigner other than the local marker's",
+            ));
+        }
+        if !authority_signature_joins_enrolled_key(&signatures[1], &admission_signer) {
+            return Err(bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::AdmissionSignerMarkerKeyMismatch,
+                "AdmissionSignerCreated proof of possession is not by the local marker AdmissionSigner",
+            ));
+        }
+        verify_marker_rooted_signature(
+            &signatures[1],
+            &admission_signer,
+            ADMISSION_SIGNER_CREATED_POP_SIGNATURE_DOMAIN,
+            admission_signer_created,
+            PreMarkerAuthorityBundleRejectionCode::AdmissionSignerSignatureInvalid,
+        )?;
+
+        // Positions 4, 5, and 6 are signed by the marker AdmissionSigner alone.
+        verify_marker_admission_signer_record(
+            capability_evaluated,
+            &admission_signer,
+            CAPABILITY_EVALUATED_SIGNATURE_DOMAIN,
+        )?;
+        verify_marker_admission_signer_record(
+            network_compiled,
+            &admission_signer,
+            NETWORK_COMPILED_SIGNATURE_DOMAIN,
+        )?;
+        verify_marker_admission_signer_record(
+            campaign_declared,
+            &admission_signer,
+            CAMPAIGN_DECLARED_SIGNATURE_DOMAIN,
+        )
+    }
+
     fn verify_pre_marker_authority_bundle_frame(
         frame: &AccumulatedBootstrapFrame,
         local_marker: &VerifiedLocalActiveCampaignMarker,
@@ -8348,6 +8630,8 @@ mod verified_pre_marker_authority {
                 ),
             ));
         }
+        verify_marker_rooted_pre_marker_records(&parsed_records, local_marker)
+            .map_err(PreMarkerAuthorityVerificationRejection::Bundle)?;
         let lifecycle_wrapper = bundle.get("declaredLifecycle").ok_or_else(|| {
             PreMarkerAuthorityVerificationRejection::Bundle(bundle_rejection(
                 PreMarkerAuthorityBundleRejectionCode::DeclaredLifecycleMismatch,
@@ -9841,6 +10125,27 @@ struct VerifiedLocalActiveCampaignMarker {
     descriptor_observation: Value,
     strict_exact_json: StrictExactJsonV2Attestation,
     active_campaign_marker_v1_schema: ActiveCampaignMarkerV1SchemaAttestation,
+    /// The current CampaignCa trust root, read from the same marker bytes.
+    campaign_ca: MarkerCampaignCaKey,
+    /// The current AdmissionSigner trust root, read from the same marker bytes.
+    admission_signer: MarkerAdmissionSignerKey,
+}
+
+/// The CampaignCa public key exactly as the local marker states it.
+///
+/// The marker v1 schema carries no key ID or algorithm for the CampaignCa, so its canonical SPKI
+/// encoding and that SPKI's SHA-256 are the whole binding. Any signature or roster root that claims
+/// to be the current CampaignCa must carry these exact two values.
+struct MarkerCampaignCaKey {
+    spki_der_base64: String,
+    spki_sha256: String,
+}
+
+/// The AdmissionSigner public key exactly as the local marker states it.
+struct MarkerAdmissionSignerKey {
+    key_id: String,
+    spki_der_base64: String,
+    spki_sha256: String,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -9860,6 +10165,7 @@ enum ActiveCampaignMarkerRejectionCode {
     DuplicateJsonKey,
     LoneSurrogate,
     SchemaViolation,
+    ControlKeySpkiDigestMismatch,
 }
 
 #[derive(Debug)]
@@ -10135,6 +10441,75 @@ fn assert_active_campaign_marker_schema(
     Ok(())
 }
 
+/// Reads one marker SPKI and checks that it is canonical base64 whose SHA-256 is the digest the
+/// marker states beside it. Callers then compare the canonical text, so text equality is byte
+/// equality.
+fn active_campaign_marker_spki(
+    value: &Value,
+    base64_field: &str,
+    sha256_field: &str,
+) -> Result<(String, String), ActiveCampaignMarkerRejection> {
+    let (Some(encoded), Some(spki_sha256)) = (
+        value.get(base64_field).and_then(Value::as_str),
+        value.get(sha256_field).and_then(Value::as_str),
+    ) else {
+        return Err(active_campaign_marker_rejection(
+            ActiveCampaignMarkerRejectionCode::SchemaViolation,
+            format!("active-campaign marker omits {base64_field} or {sha256_field}"),
+        ));
+    };
+    let spki_der = BASE64.decode(encoded).map_err(|_| {
+        active_campaign_marker_rejection(
+            ActiveCampaignMarkerRejectionCode::ControlKeySpkiDigestMismatch,
+            format!("active-campaign marker {base64_field} is not base64"),
+        )
+    })?;
+    if spki_der.is_empty()
+        || BASE64.encode(&spki_der) != encoded
+        || digest(&spki_der) != spki_sha256
+    {
+        return Err(active_campaign_marker_rejection(
+            ActiveCampaignMarkerRejectionCode::ControlKeySpkiDigestMismatch,
+            format!(
+                "active-campaign marker {sha256_field} is not the SHA-256 of canonical {base64_field}"
+            ),
+        ));
+    }
+    Ok((encoded.to_owned(), spki_sha256.to_owned()))
+}
+
+fn active_campaign_marker_control_keys(
+    value: &Value,
+) -> Result<(MarkerCampaignCaKey, MarkerAdmissionSignerKey), ActiveCampaignMarkerRejection> {
+    let (campaign_ca_spki, campaign_ca_sha256) =
+        active_campaign_marker_spki(value, "campaignCaSpkiBase64", "campaignCaSpkiSha256")?;
+    let (signer_spki, signer_sha256) = active_campaign_marker_spki(
+        value,
+        "admissionSignerSpkiBase64",
+        "admissionSignerSpkiSha256",
+    )?;
+    let key_id = value
+        .get("admissionSignerKeyId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            active_campaign_marker_rejection(
+                ActiveCampaignMarkerRejectionCode::SchemaViolation,
+                "active-campaign marker omits admissionSignerKeyId",
+            )
+        })?;
+    Ok((
+        MarkerCampaignCaKey {
+            spki_der_base64: campaign_ca_spki,
+            spki_sha256: campaign_ca_sha256,
+        },
+        MarkerAdmissionSignerKey {
+            key_id: key_id.to_owned(),
+            spki_der_base64: signer_spki,
+            spki_sha256: signer_sha256,
+        },
+    ))
+}
+
 // This reader intentionally stays separate from the provisioning-anchor reader. The marker has a
 // 1 MiB ExactSourceJson cap and one content read whose bytes define its digest; the anchor has an
 // 8 KiB CanonicalJson cap and two content reads. A shared policy/configuration helper would hide
@@ -10151,6 +10526,7 @@ fn verify_opened_local_active_campaign_marker(
     assert_active_campaign_marker_metadata_stable(&before, &after)?;
     let value = strict_active_campaign_marker_json(&exact_fixed_bytes)?;
     assert_active_campaign_marker_schema(&value)?;
+    let (campaign_ca, admission_signer) = active_campaign_marker_control_keys(&value)?;
     let active_marker_digest = digest(&exact_fixed_bytes);
     let descriptor_observation = active_campaign_marker_descriptor_observation(&before, &after);
     Ok(VerifiedLocalActiveCampaignMarker {
@@ -10159,6 +10535,8 @@ fn verify_opened_local_active_campaign_marker(
         descriptor_observation,
         strict_exact_json: StrictExactJsonV2Attestation,
         active_campaign_marker_v1_schema: ActiveCampaignMarkerV1SchemaAttestation,
+        campaign_ca,
+        admission_signer,
     })
 }
 
@@ -11644,6 +12022,8 @@ enum BootstrapTrustRosterRejectionCode {
     RecipeDigestMismatch,
     SignatureVerificationFailed,
     ForbiddenRosterPolicyEscape,
+    GenesisCampaignCaMarkerMismatch,
+    GenesisAdmissionSignerMarkerMismatch,
 }
 
 #[derive(Debug)]
@@ -14333,8 +14713,9 @@ fn verify_marker_ceremony_signature(
 fn verify_bootstrap_trust_roster_genesis(
     recipe: &Value,
     carrier_sha256: &str,
-    active_marker_digest: &str,
+    active_marker: &VerifiedLocalActiveCampaignMarker,
 ) -> Result<VerifiedBootstrapTrustRoster, BootstrapTrustRosterRejection> {
+    let active_marker_digest = active_marker.active_marker_digest.as_str();
     const FIELDS: &[&str] = &[
         "schemaVersion",
         "tag",
@@ -14511,7 +14892,28 @@ fn verify_bootstrap_trust_roster_genesis(
             &signed_recipe,
         )?,
     )?;
-
+    // The local marker names the current CampaignCa and AdmissionSigner. Without these two checks a
+    // genesis signed 2-of-2 by two other valid keys, carrying this marker's activeMarkerDigest,
+    // would found the roster on roots the marker never trusted. The marker has no CampaignCa key ID
+    // or algorithm, so the CampaignCa binding is its exact SPKI and digest; the parsed root has
+    // already checked that its algorithm describes that SPKI.
+    if campaign_ca.spki_der_base64 != active_marker.campaign_ca.spki_der_base64
+        || campaign_ca.spki_sha256 != active_marker.campaign_ca.spki_sha256
+    {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::GenesisCampaignCaMarkerMismatch,
+            "genesis campaignCa is not the CampaignCa named by the local marker",
+        ));
+    }
+    if admission_signer.key_id != active_marker.admission_signer.key_id
+        || admission_signer.spki_der_base64 != active_marker.admission_signer.spki_der_base64
+        || admission_signer.spki_sha256 != active_marker.admission_signer.spki_sha256
+    {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::GenesisAdmissionSignerMarkerMismatch,
+            "genesis admissionSigner is not the AdmissionSigner named by the local marker",
+        ));
+    }
     Ok(VerifiedBootstrapTrustRoster {
         roster_version: 1,
         active_marker_digest: active_marker_digest.to_owned(),
@@ -14788,7 +15190,7 @@ fn verify_bootstrap_trust_roster_sequence(
             verify_bootstrap_trust_roster_genesis(
                 &frame.payload,
                 &frame.payload_sha256,
-                active_marker_digest,
+                local_anchors.active_marker,
             )?
         } else {
             verify_bootstrap_trust_roster_rotation(
@@ -30064,7 +30466,21 @@ mod tests {
         })
     }
 
+    /// The CampaignCa every test marker names. Test bundles and roster genesis recipes sign with this
+    /// key wherever they claim to be the marker's CampaignCa.
+    fn active_campaign_marker_test_campaign_ca() -> SigningKey {
+        SigningKey::from_bytes(&[31; 32])
+    }
+
+    /// The AdmissionSigner every test marker names, with key ID `admission-signer-1`.
+    fn active_campaign_marker_test_admission_signer() -> SigningKey {
+        SigningKey::from_bytes(&[32; 32])
+    }
+
     fn active_campaign_marker_test_value(campaign_id: &str) -> Value {
+        let campaign_ca_spki = trust_roster_test_spki(&active_campaign_marker_test_campaign_ca());
+        let admission_signer_spki =
+            trust_roster_test_spki(&active_campaign_marker_test_admission_signer());
         json!({
             "schemaVersion": "chaos.active-campaign-marker/v1",
             "campaignId": campaign_id,
@@ -30075,11 +30491,11 @@ mod tests {
                 "exclusive": true,
                 "acquiredPosition": active_campaign_marker_test_position(2),
             },
-            "campaignCaSpkiBase64": "AQ==",
-            "campaignCaSpkiSha256": "1".repeat(64),
+            "campaignCaSpkiBase64": BASE64.encode(&campaign_ca_spki),
+            "campaignCaSpkiSha256": digest(&campaign_ca_spki),
             "admissionSignerKeyId": "admission-signer-1",
-            "admissionSignerSpkiBase64": "Ag==",
-            "admissionSignerSpkiSha256": "2".repeat(64),
+            "admissionSignerSpkiBase64": BASE64.encode(&admission_signer_spki),
+            "admissionSignerSpkiSha256": digest(&admission_signer_spki),
             "releaseManifestSha256": "3".repeat(64),
             "runtimeImagePolicySha256": "4".repeat(64),
             "releaseIdentity": {
@@ -39874,8 +40290,9 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     impl TrustRosterTestKeys {
         fn fixed() -> Self {
             Self {
-                old_campaign_ca: SigningKey::from_bytes(&[31; 32]),
-                old_admission_signer: SigningKey::from_bytes(&[32; 32]),
+                // Genesis roots are the keys the test marker names.
+                old_campaign_ca: active_campaign_marker_test_campaign_ca(),
+                old_admission_signer: active_campaign_marker_test_admission_signer(),
                 new_campaign_ca: SigningKey::from_bytes(&[33; 32]),
                 new_admission_signer: SigningKey::from_bytes(&[34; 32]),
                 marker_ceremony: SigningKey::from_bytes(&[35; 32]),
@@ -45397,9 +45814,186 @@ mod authority {
         )
     }
 
+    /// The keys that sign each marker-rooted slot of positions 2 through 6. `marker()` uses the keys
+    /// the test marker names everywhere; a falsifying vector swaps exactly one slot for a valid key
+    /// the attacker controls, so the record is still correctly signed by the key it names.
+    #[derive(Clone)]
+    struct PreMarkerTestSigners {
+        campaign_ca_root: SigningKey,
+        campaign_ca_pop: SigningKey,
+        signer_creation_campaign_ca: SigningKey,
+        admission_signer_root: SigningKey,
+        admission_signer_pop: SigningKey,
+        capability_evaluated: SigningKey,
+        network_compiled: SigningKey,
+        campaign_declared: SigningKey,
+    }
+
+    impl PreMarkerTestSigners {
+        fn marker() -> Self {
+            let campaign_ca = active_campaign_marker_test_campaign_ca();
+            let admission_signer = active_campaign_marker_test_admission_signer();
+            Self {
+                campaign_ca_root: campaign_ca.clone(),
+                campaign_ca_pop: campaign_ca.clone(),
+                signer_creation_campaign_ca: campaign_ca,
+                admission_signer_root: admission_signer.clone(),
+                admission_signer_pop: admission_signer.clone(),
+                capability_evaluated: admission_signer.clone(),
+                network_compiled: admission_signer.clone(),
+                campaign_declared: admission_signer,
+            }
+        }
+
+        /// A self-consistent chain rooted at a CampaignCa and AdmissionSigner the marker does not
+        /// name: every record is signed by exactly the key it claims.
+        fn attacker() -> Self {
+            let campaign_ca = pre_marker_test_attacker_campaign_ca();
+            let admission_signer = pre_marker_test_attacker_admission_signer();
+            Self {
+                campaign_ca_root: campaign_ca.clone(),
+                campaign_ca_pop: campaign_ca.clone(),
+                signer_creation_campaign_ca: campaign_ca,
+                admission_signer_root: admission_signer.clone(),
+                admission_signer_pop: admission_signer.clone(),
+                capability_evaluated: admission_signer.clone(),
+                network_compiled: admission_signer.clone(),
+                campaign_declared: admission_signer,
+            }
+        }
+    }
+
+    fn pre_marker_test_attacker_campaign_ca() -> SigningKey {
+        SigningKey::from_bytes(&[91; 32])
+    }
+
+    fn pre_marker_test_attacker_admission_signer() -> SigningKey {
+        SigningKey::from_bytes(&[92; 32])
+    }
+
+    fn pre_marker_test_campaign_ca_signature(
+        key: &SigningKey,
+        domain: &str,
+        recipe: &Value,
+    ) -> Value {
+        trust_roster_test_signature(
+            key,
+            &trust_roster_test_control_root(key, "CampaignCa", "campaign-ca-1"),
+            domain,
+            recipe,
+        )
+    }
+
+    fn pre_marker_test_admission_signer_signature(
+        key: &SigningKey,
+        domain: &str,
+        recipe: &Value,
+    ) -> Value {
+        trust_roster_test_signature(
+            key,
+            &trust_roster_test_control_root(key, "AdmissionSigner", "admission-signer-1"),
+            domain,
+            recipe,
+        )
+    }
+
+    /// Recipe and ordered signature set for one non-fence pre-marker record. HostLeaseAcquired is
+    /// left unsigned because the bundle verifier does not check its signatures. The Runner and
+    /// HostWitness signatures on CampaignCaCreated are real but likewise unchecked.
+    fn pre_marker_test_generic_record_parts(
+        host: &HostPromotionAuthorityTestFixture,
+        record_kind: &str,
+        intent: &Value,
+        signers: &PreMarkerTestSigners,
+    ) -> (Value, Vec<Value>) {
+        let mut recipe = json!({ "campaignPromotionIntentSha256": intent });
+        let signatures = match record_kind {
+            "CampaignCaCreated" => {
+                recipe["campaignCa"] = trust_roster_test_control_root(
+                    &signers.campaign_ca_root,
+                    "CampaignCa",
+                    "campaign-ca-1",
+                );
+                let preimage = |domain: &str| {
+                    let bytes = canonical(&recipe);
+                    let mut preimage = domain.as_bytes().to_vec();
+                    preimage.push(0);
+                    preimage.extend_from_slice(&u32::try_from(bytes.len()).unwrap().to_be_bytes());
+                    preimage.extend_from_slice(&bytes);
+                    preimage
+                };
+                vec![
+                    host.ledger.runner_key.signature_value(
+                        "Runner",
+                        &preimage("cortexkit-chaos-admission-campaign-ca-created-runner/v2"),
+                        0,
+                    ),
+                    host.ledger.host_witness_key.signature_value(
+                        "HostWitness",
+                        &preimage("cortexkit-chaos-admission-campaign-ca-created-host-witness/v2"),
+                        0,
+                    ),
+                    pre_marker_test_campaign_ca_signature(
+                        &signers.campaign_ca_pop,
+                        "cortexkit-chaos-admission-campaign-ca-created-pop/v2",
+                        &recipe,
+                    ),
+                ]
+            }
+            "AdmissionSignerCreated" => {
+                recipe["admissionSigner"] = trust_roster_test_control_root(
+                    &signers.admission_signer_root,
+                    "AdmissionSigner",
+                    "admission-signer-1",
+                );
+                vec![
+                    pre_marker_test_campaign_ca_signature(
+                        &signers.signer_creation_campaign_ca,
+                        "cortexkit-chaos-admission-admission-signer-created-campaign-ca/v2",
+                        &recipe,
+                    ),
+                    pre_marker_test_admission_signer_signature(
+                        &signers.admission_signer_pop,
+                        "cortexkit-chaos-admission-admission-signer-created-pop/v2",
+                        &recipe,
+                    ),
+                ]
+            }
+            "CapabilityEvaluated" => vec![pre_marker_test_admission_signer_signature(
+                &signers.capability_evaluated,
+                "cortexkit-chaos-admission-capability-evaluated/v2",
+                &recipe,
+            )],
+            "NetworkCompiled" => vec![pre_marker_test_admission_signer_signature(
+                &signers.network_compiled,
+                "cortexkit-chaos-admission-network-compiled/v2",
+                &recipe,
+            )],
+            "CampaignDeclared" => vec![pre_marker_test_admission_signer_signature(
+                &signers.campaign_declared,
+                "cortexkit-chaos-admission-campaign-declared/v2",
+                &recipe,
+            )],
+            _ => Vec::new(),
+        };
+        (recipe, signatures)
+    }
+
     fn pre_marker_test_bundle_value(
         host: &HostPromotionAuthorityTestFixture,
         marker_bytes: &[u8],
+    ) -> Value {
+        pre_marker_test_bundle_value_with_signers(
+            host,
+            marker_bytes,
+            &PreMarkerTestSigners::marker(),
+        )
+    }
+
+    fn pre_marker_test_bundle_value_with_signers(
+        host: &HostPromotionAuthorityTestFixture,
+        marker_bytes: &[u8],
+        signers: &PreMarkerTestSigners,
     ) -> Value {
         let marker: Value = serde_json::from_slice(marker_bytes).expect("test marker JSON");
         let authority_bytes = canonical(&host.ledger.authority);
@@ -45444,14 +46038,15 @@ mod authority {
         ];
         let mut records = Map::new();
         for (field_name, record_kind, recipe_schema, position) in &record_specs {
-            let recipe = json!({ "campaignPromotionIntentSha256": intent.clone() });
+            let (recipe, signatures) =
+                pre_marker_test_generic_record_parts(host, record_kind, &intent, signers);
             records.insert(
                 (*field_name).to_owned(),
                 pre_marker_test_record_ref(
                     record_kind,
                     recipe_schema,
                     &recipe,
-                    Vec::new(),
+                    signatures,
                     position,
                     false,
                 ),
@@ -45671,11 +46266,17 @@ mod authority {
             position: Value,
         ) {
             let intent = self.bundle["campaignPromotionIntentSha256"].clone();
+            let (recipe, signatures) = pre_marker_test_generic_record_parts(
+                &self.host,
+                record_kind,
+                &intent,
+                &PreMarkerTestSigners::marker(),
+            );
             let record = pre_marker_test_record_ref(
                 record_kind,
                 recipe_schema,
-                &json!({ "campaignPromotionIntentSha256": intent }),
-                Vec::new(),
+                &recipe,
+                signatures,
                 &position,
                 false,
             );
@@ -45857,6 +46458,208 @@ mod authority {
         assert_eq!(
             PreMarkerAuthorityTestFixture::new().verdict(),
             PreMarkerAuthorityTestVerdict::Accepted
+        );
+    }
+
+    fn pre_marker_test_fixture_with_signers(
+        signers: PreMarkerTestSigners,
+    ) -> PreMarkerAuthorityTestFixture {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        fixture.bundle = pre_marker_test_bundle_value_with_signers(
+            &fixture.host,
+            &fixture.marker_bytes,
+            &signers,
+        );
+        fixture
+    }
+
+    #[test]
+    fn pre_marker_marker_rooted_positive_control_accepts_the_marker_keys_through_the_signer_builder()
+     {
+        assert_eq!(
+            pre_marker_test_fixture_with_signers(PreMarkerTestSigners::marker()).verdict(),
+            PreMarkerAuthorityTestVerdict::Accepted
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_a_self_consistent_chain_rooted_at_keys_the_marker_does_not_name() {
+        // Every record is correctly signed by the key it names, and the marker digest, positions,
+        // and bundle digest are all correct; only the CampaignCa and AdmissionSigner are not the
+        // marker's. The same builder with the marker's keys is the positive control above.
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_with_signers(PreMarkerTestSigners::attacker()),
+            PreMarkerAuthorityBundleRejectionCode::CampaignCaMarkerKeyMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_campaign_ca_created_recipe_creating_another_campaign_ca() {
+        let mut signers = PreMarkerTestSigners::marker();
+        signers.campaign_ca_root = pre_marker_test_attacker_campaign_ca();
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_with_signers(signers),
+            PreMarkerAuthorityBundleRejectionCode::CampaignCaMarkerKeyMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_campaign_ca_created_pop_by_another_campaign_ca() {
+        let mut signers = PreMarkerTestSigners::marker();
+        signers.campaign_ca_pop = pre_marker_test_attacker_campaign_ca();
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_with_signers(signers),
+            PreMarkerAuthorityBundleRejectionCode::CampaignCaMarkerKeyMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_admission_signer_created_authorized_by_another_campaign_ca() {
+        let mut signers = PreMarkerTestSigners::marker();
+        signers.signer_creation_campaign_ca = pre_marker_test_attacker_campaign_ca();
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_with_signers(signers),
+            PreMarkerAuthorityBundleRejectionCode::CampaignCaMarkerKeyMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_admission_signer_created_recipe_creating_another_signer() {
+        let mut signers = PreMarkerTestSigners::marker();
+        signers.admission_signer_root = pre_marker_test_attacker_admission_signer();
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_with_signers(signers),
+            PreMarkerAuthorityBundleRejectionCode::AdmissionSignerMarkerKeyMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_admission_signer_created_pop_by_another_signer() {
+        let mut signers = PreMarkerTestSigners::marker();
+        signers.admission_signer_pop = pre_marker_test_attacker_admission_signer();
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_with_signers(signers),
+            PreMarkerAuthorityBundleRejectionCode::AdmissionSignerMarkerKeyMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_capability_evaluated_signed_by_another_signer() {
+        let mut signers = PreMarkerTestSigners::marker();
+        signers.capability_evaluated = pre_marker_test_attacker_admission_signer();
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_with_signers(signers),
+            PreMarkerAuthorityBundleRejectionCode::AdmissionSignerMarkerKeyMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_network_compiled_signed_by_another_signer() {
+        let mut signers = PreMarkerTestSigners::marker();
+        signers.network_compiled = pre_marker_test_attacker_admission_signer();
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_with_signers(signers),
+            PreMarkerAuthorityBundleRejectionCode::AdmissionSignerMarkerKeyMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_campaign_declared_signed_by_another_signer() {
+        let mut signers = PreMarkerTestSigners::marker();
+        signers.campaign_declared = pre_marker_test_attacker_admission_signer();
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_with_signers(signers),
+            PreMarkerAuthorityBundleRejectionCode::AdmissionSignerMarkerKeyMismatch,
+        );
+    }
+
+    /// Replaces the signature bytes in one signature slot of a non-fence record with a signature by
+    /// `forger`, keeping the slot's key metadata, so only the cryptographic check can refuse it.
+    fn pre_marker_test_forge_signature_bytes(
+        fixture: &mut PreMarkerAuthorityTestFixture,
+        field_name: &str,
+        record_kind: &str,
+        recipe_schema: &str,
+        slot: usize,
+        forger: &SigningKey,
+    ) {
+        let (recipe, mut signatures) = pre_marker_test_generic_record_parts(
+            &fixture.host,
+            record_kind,
+            &fixture.bundle["campaignPromotionIntentSha256"].clone(),
+            &PreMarkerTestSigners::marker(),
+        );
+        signatures[slot]["signatureBase64"] =
+            Value::String(BASE64.encode(forger.sign(b"not the record preimage").to_bytes()));
+        let position = fixture.bundle[field_name]["position"].clone();
+        fixture.bundle[field_name] = pre_marker_test_record_ref(
+            record_kind,
+            recipe_schema,
+            &recipe,
+            signatures,
+            &position,
+            false,
+        );
+        fixture.resign_bundle();
+    }
+
+    #[test]
+    fn pre_marker_rejects_campaign_ca_pop_whose_bytes_do_not_verify_under_the_marker_key() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        pre_marker_test_forge_signature_bytes(
+            &mut fixture,
+            "campaignCaCreated",
+            "CampaignCaCreated",
+            "chaos.campaign-ca-created-recipe/v2",
+            2,
+            &pre_marker_test_attacker_campaign_ca(),
+        );
+        assert_pre_marker_bundle_rejection(
+            &fixture,
+            PreMarkerAuthorityBundleRejectionCode::CampaignCaSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_campaign_declared_signature_whose_bytes_do_not_verify_under_the_marker_key()
+     {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        pre_marker_test_forge_signature_bytes(
+            &mut fixture,
+            "campaignDeclared",
+            "CampaignDeclared",
+            "chaos.campaign-declared-recipe/v2",
+            0,
+            &pre_marker_test_attacker_admission_signer(),
+        );
+        assert_pre_marker_bundle_rejection(
+            &fixture,
+            PreMarkerAuthorityBundleRejectionCode::AdmissionSignerSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_campaign_ca_created_without_its_runner_and_host_witness_signatures() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        let (recipe, signatures) = pre_marker_test_generic_record_parts(
+            &fixture.host,
+            "CampaignCaCreated",
+            &fixture.bundle["campaignPromotionIntentSha256"].clone(),
+            &PreMarkerTestSigners::marker(),
+        );
+        let position = fixture.bundle["campaignCaCreated"]["position"].clone();
+        fixture.bundle["campaignCaCreated"] = pre_marker_test_record_ref(
+            "CampaignCaCreated",
+            "chaos.campaign-ca-created-recipe/v2",
+            &recipe,
+            vec![signatures[2].clone()],
+            &position,
+            false,
+        );
+        fixture.resign_bundle();
+        assert_pre_marker_bundle_rejection(
+            &fixture,
+            PreMarkerAuthorityBundleRejectionCode::MarkerRootedSignatureSetMismatch,
         );
     }
 
@@ -46336,8 +47139,8 @@ mod authority {
     }
 
     #[test]
-    fn pre_marker_authority_rejection_code_emitter_audit_reports_thirty_two_emitters() {
-        const BUNDLE_CODES: [PreMarkerAuthorityBundleRejectionCode; 20] = [
+    fn pre_marker_authority_rejection_code_emitter_audit_reports_thirty_seven_emitters() {
+        const BUNDLE_CODES: [PreMarkerAuthorityBundleRejectionCode; 25] = [
             PreMarkerAuthorityBundleRejectionCode::FrameMissing,
             PreMarkerAuthorityBundleRejectionCode::FrameBindingMismatch,
             PreMarkerAuthorityBundleRejectionCode::SizeLimitExceeded,
@@ -46358,6 +47161,11 @@ mod authority {
             PreMarkerAuthorityBundleRejectionCode::PositionOrderMismatch,
             PreMarkerAuthorityBundleRejectionCode::DeclaredLifecycleMismatch,
             PreMarkerAuthorityBundleRejectionCode::BundleDigestMismatch,
+            PreMarkerAuthorityBundleRejectionCode::MarkerRootedSignatureSetMismatch,
+            PreMarkerAuthorityBundleRejectionCode::CampaignCaMarkerKeyMismatch,
+            PreMarkerAuthorityBundleRejectionCode::CampaignCaSignatureInvalid,
+            PreMarkerAuthorityBundleRejectionCode::AdmissionSignerMarkerKeyMismatch,
+            PreMarkerAuthorityBundleRejectionCode::AdmissionSignerSignatureInvalid,
         ];
         const FENCE_CODES: [VerifiedFenceRejectionCode; 12] = [
             VerifiedFenceRejectionCode::RecordReferenceMismatch,
@@ -46390,7 +47198,7 @@ mod authority {
                 "fence rejection {code:?} has no production emitter"
             );
         }
-        assert_eq!(BUNDLE_CODES.len() + FENCE_CODES.len(), 32);
+        assert_eq!(BUNDLE_CODES.len() + FENCE_CODES.len(), 37);
         assert_eq!(
             production_source
                 .matches("let verified_bundle = PreMarkerAuthorityBundleV2 {")
@@ -47402,7 +48210,7 @@ mod authority {
         assert_eq!(verified.exact_fixed_bytes, marker_bytes);
         assert_eq!(
             verified.active_marker_digest,
-            "39e3ebee89669cbbbcd779eee218592523975fa5ee589e740bc35f3dd1d7d2e5"
+            "2caff0642f9bb7ca1309fc25e0cab75197af8003236af1868b952be24f4b7fe2"
         );
     }
 
@@ -47416,11 +48224,11 @@ mod authority {
         let second = active_campaign_marker_test_local(&second_bytes);
         assert_eq!(
             first.active_marker_digest,
-            "e7fcdf0cf9271b45af594e22b8442b80c7536ebd1ef9e7a9bfea1d401d5c6543"
+            "b4605b9baae24a19a436a3f03999934ca4324d3d1cd10c5782932593134ffd6f"
         );
         assert_eq!(
             second.active_marker_digest,
-            "a3a8ad40042a4b97f66d7e71efcddb7f2daa6e8c4aa85db7ba5542a4e26461ac"
+            "268f85352b05bdd6f0a7755f8525afacc8590ec84a40820101de183e8fe9e0bf"
         );
         assert_eq!(first.exact_fixed_bytes, first_bytes);
         assert_eq!(second.exact_fixed_bytes, second_bytes);
@@ -47677,8 +48485,54 @@ mod authority {
     }
 
     #[test]
-    fn active_campaign_marker_rejection_code_emitter_audit_reports_fifteen_production_emitters() {
-        const ALL_CODES: [ActiveCampaignMarkerRejectionCode; 15] = [
+    fn active_campaign_marker_reader_keeps_the_marker_campaign_ca_and_admission_signer() {
+        let marker = active_campaign_marker_test_local(&active_campaign_marker_test_bytes(
+            "control-key-vector",
+        ));
+        let campaign_ca_spki = trust_roster_test_spki(&active_campaign_marker_test_campaign_ca());
+        let signer_spki = trust_roster_test_spki(&active_campaign_marker_test_admission_signer());
+        assert_eq!(
+            marker.campaign_ca.spki_der_base64,
+            BASE64.encode(&campaign_ca_spki)
+        );
+        assert_eq!(marker.campaign_ca.spki_sha256, digest(&campaign_ca_spki));
+        assert_eq!(marker.admission_signer.key_id, "admission-signer-1");
+        assert_eq!(
+            marker.admission_signer.spki_der_base64,
+            BASE64.encode(&signer_spki)
+        );
+        assert_eq!(marker.admission_signer.spki_sha256, digest(&signer_spki));
+    }
+
+    #[test]
+    fn active_campaign_marker_falsification_rejects_campaign_ca_spki_digest_drift() {
+        let mut value = active_campaign_marker_test_value("campaign-ca-digest-vector");
+        value["campaignCaSpkiSha256"] = Value::String("1".repeat(64));
+        let bytes = canonical(&value);
+        let (_temporary, path, owner) =
+            active_campaign_marker_test_file("marker-campaign-ca-digest", &bytes);
+        assert_active_campaign_marker_rejection(
+            read_active_campaign_marker_test_file(&path, owner),
+            ActiveCampaignMarkerRejectionCode::ControlKeySpkiDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn active_campaign_marker_falsification_rejects_admission_signer_spki_digest_drift() {
+        let mut value = active_campaign_marker_test_value("signer-digest-vector");
+        value["admissionSignerSpkiSha256"] = Value::String("2".repeat(64));
+        let bytes = canonical(&value);
+        let (_temporary, path, owner) =
+            active_campaign_marker_test_file("marker-signer-digest", &bytes);
+        assert_active_campaign_marker_rejection(
+            read_active_campaign_marker_test_file(&path, owner),
+            ActiveCampaignMarkerRejectionCode::ControlKeySpkiDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn active_campaign_marker_rejection_code_emitter_audit_reports_sixteen_production_emitters() {
+        const ALL_CODES: [ActiveCampaignMarkerRejectionCode; 16] = [
             ActiveCampaignMarkerRejectionCode::AlternatePath,
             ActiveCampaignMarkerRejectionCode::OpenFailed,
             ActiveCampaignMarkerRejectionCode::DescriptorNotReadOnly,
@@ -47694,6 +48548,7 @@ mod authority {
             ActiveCampaignMarkerRejectionCode::DuplicateJsonKey,
             ActiveCampaignMarkerRejectionCode::LoneSurrogate,
             ActiveCampaignMarkerRejectionCode::SchemaViolation,
+            ActiveCampaignMarkerRejectionCode::ControlKeySpkiDigestMismatch,
         ];
         let production_source = include_str!("aimock_v3_authority.rs")
             .split_once("#[cfg(test)]\nmod tests {")
@@ -47710,7 +48565,7 @@ mod authority {
             .filter(|line| !line.is_empty())
             .map(|line| line.trim_end_matches(','))
             .collect();
-        assert_eq!(declared.len(), 15, "declared rejection-code count drifted");
+        assert_eq!(declared.len(), 16, "declared rejection-code count drifted");
         for code in ALL_CODES {
             let code_name = format!("{code:?}");
             assert!(
@@ -48057,7 +48912,13 @@ mod authority {
     }
 
     fn trust_roster_test_fixture(with_rotation: bool) -> TrustRosterTestFixture {
-        let keys = TrustRosterTestKeys::fixed();
+        trust_roster_test_fixture_with_keys(TrustRosterTestKeys::fixed(), with_rotation)
+    }
+
+    fn trust_roster_test_fixture_with_keys(
+        keys: TrustRosterTestKeys,
+        with_rotation: bool,
+    ) -> TrustRosterTestFixture {
         let active_marker = trust_roster_test_marker();
         let active_marker_digest = active_marker.active_marker_digest.clone();
         let genesis_recipe = trust_roster_test_genesis_recipe(&keys, &active_marker_digest);
@@ -48892,7 +49753,19 @@ mod authority {
         campaign_signer: impl FnOnce(&[u8]) -> Vec<u8>,
     ) -> TrustRosterTestFixture {
         let keys = TrustRosterTestKeys::fixed();
-        let active_marker = trust_roster_test_marker();
+        // These fixtures exercise the CampaignCa algorithm paths, so the marker must name the
+        // CampaignCa under test. A root whose SPKI text and digest disagree cannot be written into a
+        // marker, and is refused before the marker comparison anyway, so it keeps the default marker.
+        let mut marker_value = active_campaign_marker_test_value("trust-roster-campaign");
+        let root_spki = campaign_root["spkiDerBase64"].as_str().unwrap_or_default();
+        if BASE64.decode(root_spki).is_ok_and(|spki| {
+            BASE64.encode(&spki) == root_spki
+                && Some(digest(&spki).as_str()) == campaign_root["spkiSha256"].as_str()
+        }) {
+            marker_value["campaignCaSpkiBase64"] = campaign_root["spkiDerBase64"].clone();
+            marker_value["campaignCaSpkiSha256"] = campaign_root["spkiSha256"].clone();
+        }
+        let active_marker = active_campaign_marker_test_local(&canonical(&marker_value));
         let active_marker_digest = active_marker.active_marker_digest.clone();
         let mut genesis_recipe = trust_roster_test_genesis_recipe(&keys, &active_marker_digest);
         trust_roster_test_install_campaign_root(
@@ -55203,8 +56076,55 @@ mod authority {
     }
 
     #[test]
-    fn trust_roster_rejection_code_emitter_audit_reports_twenty_five_production_emitters() {
-        const ALL_CODES: [BootstrapTrustRosterRejectionCode; 25] = [
+    fn trust_roster_genesis_positive_control_accepts_the_marker_campaign_ca_and_signer() {
+        assert_eq!(
+            trust_roster_test_fixture_with_keys(TrustRosterTestKeys::fixed(), false).verdict(),
+            BootstrapTrustRosterVerdict::Accepted
+        );
+    }
+
+    #[test]
+    fn trust_roster_genesis_rejects_a_campaign_ca_the_marker_does_not_name() {
+        let mut keys = TrustRosterTestKeys::fixed();
+        keys.old_campaign_ca = pre_marker_test_attacker_campaign_ca();
+        assert_eq!(
+            trust_roster_test_fixture_with_keys(keys, false).verdict(),
+            BootstrapTrustRosterVerdict::Rejected(
+                BootstrapTrustRosterRejectionCode::GenesisCampaignCaMarkerMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn trust_roster_genesis_rejects_an_admission_signer_the_marker_does_not_name() {
+        let mut keys = TrustRosterTestKeys::fixed();
+        keys.old_admission_signer = pre_marker_test_attacker_admission_signer();
+        assert_eq!(
+            trust_roster_test_fixture_with_keys(keys, false).verdict(),
+            BootstrapTrustRosterVerdict::Rejected(
+                BootstrapTrustRosterRejectionCode::GenesisAdmissionSignerMarkerMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn trust_roster_genesis_signed_two_of_two_by_two_other_keys_is_refused_by_name() {
+        // Both roots are valid keys that sign the genesis correctly, and activeMarkerDigest is the
+        // local marker's; only the marker's own CampaignCa and AdmissionSigner are absent.
+        let mut keys = TrustRosterTestKeys::fixed();
+        keys.old_campaign_ca = pre_marker_test_attacker_campaign_ca();
+        keys.old_admission_signer = pre_marker_test_attacker_admission_signer();
+        assert_eq!(
+            trust_roster_test_fixture_with_keys(keys, false).verdict(),
+            BootstrapTrustRosterVerdict::Rejected(
+                BootstrapTrustRosterRejectionCode::GenesisCampaignCaMarkerMismatch
+            )
+        );
+    }
+
+    #[test]
+    fn trust_roster_rejection_code_emitter_audit_reports_twenty_seven_production_emitters() {
+        const ALL_CODES: [BootstrapTrustRosterRejectionCode; 27] = [
             BootstrapTrustRosterRejectionCode::GenesisMarkerMismatch,
             BootstrapTrustRosterRejectionCode::GenesisRosterVersionMismatch,
             BootstrapTrustRosterRejectionCode::RosterPolicyMismatch,
@@ -55230,8 +56150,10 @@ mod authority {
             BootstrapTrustRosterRejectionCode::RecipeDigestMismatch,
             BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
             BootstrapTrustRosterRejectionCode::ForbiddenRosterPolicyEscape,
+            BootstrapTrustRosterRejectionCode::GenesisCampaignCaMarkerMismatch,
+            BootstrapTrustRosterRejectionCode::GenesisAdmissionSignerMarkerMismatch,
         ];
-        assert_eq!(ALL_CODES.len(), 25);
+        assert_eq!(ALL_CODES.len(), 27);
         let production_source = include_str!("aimock_v3_authority.rs")
             .split_once("#[cfg(test)]\n#[derive(Clone, Copy, Debug, Eq, PartialEq)]\nenum BootstrapTrustRosterVerdict")
             .expect("test verdict boundary follows production roster verifier")
@@ -55247,7 +56169,7 @@ mod authority {
             .filter(|line| !line.is_empty())
             .map(|line| line.trim_end_matches(','))
             .collect();
-        assert_eq!(declared.len(), 25, "declared rejection-code count drifted");
+        assert_eq!(declared.len(), 27, "declared rejection-code count drifted");
         for code in ALL_CODES {
             let code_name = format!("{code:?}");
             assert!(
