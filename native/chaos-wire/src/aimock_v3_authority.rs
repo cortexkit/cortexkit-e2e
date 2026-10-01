@@ -7725,8 +7725,9 @@ mod verified_pre_marker_authority {
             ));
         }
         let _ = verify_fence_schemas;
-        // The FenceAcquisition recipe is checked against its closed schema by `verify_fence`, which
-        // reports the fence's own rejection code. Every other pre-marker recipe is checked here.
+        // The FenceAcquisition recipe is checked against its closed schema by `verify_fence`, so a
+        // malformed fence recipe is reported as a fence rejection. The schema of every other
+        // pre-marker recipe is checked below, as a bundle rejection.
         let (expected_recipe_schema, recipe_schema_source) = match expected_kind {
             "FenceAcquisition" => ("chaos.fence-acquisition-recipe/v2", None),
             "HostLeaseAcquired" => (
@@ -46080,8 +46081,9 @@ mod authority {
     /// the attacker controls, so the record is still correctly signed by the key it names.
     #[derive(Clone)]
     struct PreMarkerTestSigners {
-        /// The provisioning-anchor slots of positions 1 and 2. `None` signs with the Runner or
-        /// HostWitness key the HostPromotionAuthority fixture enrolls.
+        /// The Runner and HostWitness signers of HostLeaseAcquired and CampaignCaCreated, the slots
+        /// the provisioning-anchor chain verifies. `None` signs with the Runner or HostWitness key
+        /// the HostPromotionAuthority fixture enrolls.
         host_lease_runner: Option<EnrollmentRecipeTestSubjectKey>,
         host_lease_host_witness: Option<EnrollmentRecipeTestSubjectKey>,
         campaign_ca_runner: Option<EnrollmentRecipeTestSubjectKey>,
@@ -47203,8 +47205,9 @@ mod authority {
         fixture
     }
 
-    /// A bundle whose `record_kind` recipe is edited before it is signed and every later record
-    /// binds the edited record, so the edit is the only difference from the positive control.
+    /// A bundle in which the recipe of the record named by the `record_kind` argument is edited
+    /// before it is signed, and every later record binds the edited record, so the edit is the only
+    /// difference from the positive control.
     fn pre_marker_test_fixture_with_recipe_edit(
         record_kind: &str,
         edit: impl Fn(&mut Value),
@@ -47220,7 +47223,8 @@ mod authority {
         )
     }
 
-    /// A bundle whose `record_kind` signature set is edited after signing.
+    /// A bundle in which the signature set of the record named by the `record_kind` argument is
+    /// edited after signing.
     fn pre_marker_test_fixture_with_signature_edit(
         record_kind: &str,
         edit: impl Fn(&mut Vec<Value>),
