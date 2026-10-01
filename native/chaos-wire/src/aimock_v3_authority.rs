@@ -7101,6 +7101,14 @@ mod verified_pre_marker_authority {
         "cortexkit-chaos-admission-fence-acquisition-runner/v2";
     const FENCE_ACQUISITION_HOST_WITNESS_SIGNATURE_DOMAIN: &str =
         "cortexkit-chaos-admission-fence-acquisition-host-witness/v2";
+    const HOST_LEASE_ACQUIRED_RUNNER_SIGNATURE_DOMAIN: &str =
+        "cortexkit-chaos-admission-host-lease-acquired-runner/v2";
+    const HOST_LEASE_ACQUIRED_HOST_WITNESS_SIGNATURE_DOMAIN: &str =
+        "cortexkit-chaos-admission-host-lease-acquired-host-witness/v2";
+    const CAMPAIGN_CA_CREATED_RUNNER_SIGNATURE_DOMAIN: &str =
+        "cortexkit-chaos-admission-campaign-ca-created-runner/v2";
+    const CAMPAIGN_CA_CREATED_HOST_WITNESS_SIGNATURE_DOMAIN: &str =
+        "cortexkit-chaos-admission-campaign-ca-created-host-witness/v2";
     const CAMPAIGN_CA_CREATED_POP_SIGNATURE_DOMAIN: &str =
         "cortexkit-chaos-admission-campaign-ca-created-pop/v2";
     const ADMISSION_SIGNER_CREATED_CAMPAIGN_CA_SIGNATURE_DOMAIN: &str =
@@ -7133,6 +7141,30 @@ mod verified_pre_marker_authority {
     const FENCE_ACQUISITION_RECIPE_SCHEMA: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../src/chaos/schema/aimock-bootstrap-v2/fence-acquisition-recipe.v2.schema.json"
+    ));
+    const HOST_LEASE_ACQUIRED_RECIPE_SCHEMA: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/chaos/schema/aimock-bootstrap-v2/host-lease-acquired-recipe.v2.schema.json"
+    ));
+    const CAMPAIGN_CA_CREATED_RECIPE_SCHEMA: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/chaos/schema/aimock-bootstrap-v2/campaign-ca-created-recipe.v2.schema.json"
+    ));
+    const ADMISSION_SIGNER_CREATED_RECIPE_SCHEMA: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/chaos/schema/aimock-bootstrap-v2/admission-signer-created-recipe.v2.schema.json"
+    ));
+    const CAPABILITY_EVALUATED_RECIPE_SCHEMA: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/chaos/schema/aimock-bootstrap-v2/capability-evaluated-recipe.v2.schema.json"
+    ));
+    const NETWORK_COMPILED_RECIPE_SCHEMA: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/chaos/schema/aimock-bootstrap-v2/network-compiled-recipe.v2.schema.json"
+    ));
+    const CAMPAIGN_DECLARED_RECIPE_SCHEMA: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/chaos/schema/aimock-bootstrap-v2/campaign-declared-recipe.v2.schema.json"
     ));
     const CAMPAIGN_LIFECYCLE_SCHEMA: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -7198,6 +7230,14 @@ mod verified_pre_marker_authority {
         CampaignCaSignatureInvalid,
         AdmissionSignerMarkerKeyMismatch,
         AdmissionSignerSignatureInvalid,
+        RecipeSchemaViolation,
+        AnchorRootedSignatureSetMismatch,
+        AnchorRootedSignatureKeyMismatch,
+        AnchorRootedSignatureInvalid,
+        HostPromotionAuthorityConvergenceMismatch,
+        ExclusiveLeaseConvergenceMismatch,
+        AdmissionAuthorityConvergenceMismatch,
+        ValidityConvergenceMismatch,
     }
 
     #[derive(Debug)]
@@ -7685,14 +7725,34 @@ mod verified_pre_marker_authority {
             ));
         }
         let _ = verify_fence_schemas;
-        let expected_recipe_schema = match expected_kind {
-            "FenceAcquisition" => "chaos.fence-acquisition-recipe/v2",
-            "HostLeaseAcquired" => "chaos.host-lease-acquired-recipe/v2",
-            "CampaignCaCreated" => "chaos.campaign-ca-created-recipe/v2",
-            "AdmissionSignerCreated" => "chaos.admission-signer-created-recipe/v2",
-            "CapabilityEvaluated" => "chaos.capability-evaluated-recipe/v2",
-            "NetworkCompiled" => "chaos.network-compiled-recipe/v2",
-            "CampaignDeclared" => "chaos.campaign-declared-recipe/v2",
+        // The FenceAcquisition recipe is checked against its closed schema by `verify_fence`, which
+        // reports the fence's own rejection code. Every other pre-marker recipe is checked here.
+        let (expected_recipe_schema, recipe_schema_source) = match expected_kind {
+            "FenceAcquisition" => ("chaos.fence-acquisition-recipe/v2", None),
+            "HostLeaseAcquired" => (
+                "chaos.host-lease-acquired-recipe/v2",
+                Some(HOST_LEASE_ACQUIRED_RECIPE_SCHEMA),
+            ),
+            "CampaignCaCreated" => (
+                "chaos.campaign-ca-created-recipe/v2",
+                Some(CAMPAIGN_CA_CREATED_RECIPE_SCHEMA),
+            ),
+            "AdmissionSignerCreated" => (
+                "chaos.admission-signer-created-recipe/v2",
+                Some(ADMISSION_SIGNER_CREATED_RECIPE_SCHEMA),
+            ),
+            "CapabilityEvaluated" => (
+                "chaos.capability-evaluated-recipe/v2",
+                Some(CAPABILITY_EVALUATED_RECIPE_SCHEMA),
+            ),
+            "NetworkCompiled" => (
+                "chaos.network-compiled-recipe/v2",
+                Some(NETWORK_COMPILED_RECIPE_SCHEMA),
+            ),
+            "CampaignDeclared" => (
+                "chaos.campaign-declared-recipe/v2",
+                Some(CAMPAIGN_DECLARED_RECIPE_SCHEMA),
+            ),
             _ => unreachable!("pre-marker record-kind list is closed"),
         };
         let signed_recipe = decode_canonical_bytes(
@@ -7706,6 +7766,14 @@ mod verified_pre_marker_authority {
             MAX_ADMISSION_RECIPE_BYTES,
             expected_kind,
         )?;
+        if let Some(schema_source) = recipe_schema_source {
+            assert_closed_schema(
+                &signed_recipe.value,
+                schema_source,
+                PreMarkerAuthorityBundleRejectionCode::RecipeSchemaViolation,
+                &format!("{expected_kind} recipe"),
+            )?;
+        }
         let record_sha256 = sha256_value(value, "recordSha256")?;
         Ok(ParsedAdmissionRecordRef {
             reference: AdmissionRecordRefV2 {
@@ -8148,16 +8216,27 @@ mod verified_pre_marker_authority {
         parsed: &'a ParsedAdmissionRecordRef,
         roles: &[&str],
     ) -> Result<&'a [Value], PreMarkerAuthorityBundleRejection> {
+        exact_signature_set(
+            parsed,
+            roles,
+            PreMarkerAuthorityBundleRejectionCode::MarkerRootedSignatureSetMismatch,
+        )
+    }
+
+    /// Returns the record's signatures after checking that their count, order, and roles are exactly
+    /// `roles`, rejecting any other set with `code`.
+    fn exact_signature_set<'a>(
+        parsed: &'a ParsedAdmissionRecordRef,
+        roles: &[&str],
+        code: PreMarkerAuthorityBundleRejectionCode,
+    ) -> Result<&'a [Value], PreMarkerAuthorityBundleRejection> {
         let kind = &parsed.reference.record_kind;
         let signatures = parsed
             .signed_frame
             .get("signatures")
             .and_then(Value::as_array)
             .ok_or_else(|| {
-                bundle_rejection(
-                    PreMarkerAuthorityBundleRejectionCode::MarkerRootedSignatureSetMismatch,
-                    format!("{kind} has no ordered signature set"),
-                )
+                bundle_rejection(code, format!("{kind} has no ordered signature set"))
             })?;
         if signatures.len() != roles.len()
             || signatures.iter().zip(roles).any(|(signature, role)| {
@@ -8165,7 +8244,7 @@ mod verified_pre_marker_authority {
             })
         {
             return Err(bundle_rejection(
-                PreMarkerAuthorityBundleRejectionCode::MarkerRootedSignatureSetMismatch,
+                code,
                 format!("{kind} requires exactly the ordered signature roles {roles:?}"),
             ));
         }
@@ -8296,7 +8375,8 @@ mod verified_pre_marker_authority {
     /// independently read local marker names, never against keys carried by the bundle.
     ///
     /// The Runner and HostWitness signatures on CampaignCaCreated belong to the provisioning-anchor
-    /// chain; this function checks only their place in the ordered signature set.
+    /// chain; this function checks only their place in the ordered signature set, and
+    /// `verify_anchor_rooted_pre_marker_records` verifies them.
     fn verify_marker_rooted_pre_marker_records(
         records: &[ParsedAdmissionRecordRef],
         marker: &VerifiedLocalActiveCampaignMarker,
@@ -8406,6 +8486,179 @@ mod verified_pre_marker_authority {
             &admission_signer,
             CAMPAIGN_DECLARED_SIGNATURE_DOMAIN,
         )
+    }
+
+    /// Verifies the leading Runner and HostWitness slots of a pre-marker record under the keys the
+    /// verified HostPromotionAuthority derives from its enrollment chains: the same keys that sign
+    /// FenceAcquisition, never keys carried by the record itself.
+    fn verify_anchor_rooted_signatures(
+        parsed: &ParsedAdmissionRecordRef,
+        signatures: &[Value],
+        authority: &VerifiedHostPromotionAuthoritySignatures,
+        domains: [&str; 2],
+    ) -> Result<(), PreMarkerAuthorityBundleRejection> {
+        let kind = &parsed.reference.record_kind;
+        let keys = [
+            &authority.ledger_chains.enrollment.runner_key,
+            &authority.ledger_chains.enrollment.host_witness_key,
+        ];
+        for ((signature, key), domain) in signatures.iter().zip(keys).zip(domains) {
+            if !authority_signature_joins_enrolled_key(signature, key) {
+                return Err(bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::AnchorRootedSignatureKeyMismatch,
+                    format!(
+                        "{kind} {} signature is not by the HostPromotionAuthority's enrolled key",
+                        key.role
+                    ),
+                ));
+            }
+            let preimage =
+                fence_signature_preimage(domain, &parsed.signed_recipe).map_err(|error| {
+                    bundle_rejection(
+                        PreMarkerAuthorityBundleRejectionCode::AnchorRootedSignatureInvalid,
+                        error.detail,
+                    )
+                })?;
+            verify_subject_signature_crypto(signature, key, &preimage).map_err(|error| {
+                bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::AnchorRootedSignatureInvalid,
+                    format!(
+                        "{kind} {} signature does not verify under the HostPromotionAuthority key: {}",
+                        key.role, error.detail
+                    ),
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Verifies the provisioning-anchor half of positions 1 and 2, then requires the anchor-rooted
+    /// and marker-rooted chains to converge on one authority.
+    ///
+    /// HostLeaseAcquired requires exactly `[Runner, HostWitness]`, and CampaignCaCreated begins with
+    /// the same two slots, both signed by the full HostPromotionAuthority's Runner and HostWitness.
+    /// The two chains must then name the same HostPromotionAuthority digest, the same exclusive host
+    /// lease, the same fence (whose holder and holder key `verify_fence` has already joined to the
+    /// authority's AdmissionAuthority subject and key), and the same validity window. The campaign
+    /// intent join is checked for every record when the records are parsed.
+    fn verify_anchor_rooted_pre_marker_records(
+        records: &[ParsedAdmissionRecordRef],
+        authority_value: &Value,
+        authority: &VerifiedHostPromotionAuthoritySignatures,
+    ) -> Result<(), PreMarkerAuthorityBundleRejection> {
+        let [
+            fence,
+            host_lease,
+            campaign_ca_created,
+            _admission_signer_created,
+            _capability_evaluated,
+            _network_compiled,
+            campaign_declared,
+        ] = records
+        else {
+            return Err(bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::AnchorRootedSignatureSetMismatch,
+                "anchor-rooted verification requires exactly seven pre-marker records",
+            ));
+        };
+
+        let signatures = exact_signature_set(
+            host_lease,
+            &["Runner", "HostWitness"],
+            PreMarkerAuthorityBundleRejectionCode::AnchorRootedSignatureSetMismatch,
+        )?;
+        verify_anchor_rooted_signatures(
+            host_lease,
+            signatures,
+            authority,
+            [
+                HOST_LEASE_ACQUIRED_RUNNER_SIGNATURE_DOMAIN,
+                HOST_LEASE_ACQUIRED_HOST_WITNESS_SIGNATURE_DOMAIN,
+            ],
+        )?;
+        let signatures = exact_signature_set(
+            campaign_ca_created,
+            &["Runner", "HostWitness", "CampaignCa"],
+            PreMarkerAuthorityBundleRejectionCode::AnchorRootedSignatureSetMismatch,
+        )?;
+        verify_anchor_rooted_signatures(
+            campaign_ca_created,
+            &signatures[..2],
+            authority,
+            [
+                CAMPAIGN_CA_CREATED_RUNNER_SIGNATURE_DOMAIN,
+                CAMPAIGN_CA_CREATED_HOST_WITNESS_SIGNATURE_DOMAIN,
+            ],
+        )?;
+
+        let recipe_text = |record: &ParsedAdmissionRecordRef, field: &str| {
+            record
+                .signed_recipe
+                .get(field)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        for record in [host_lease, campaign_ca_created] {
+            if recipe_text(record, "hostPromotionAuthoritySha256").as_deref()
+                != Some(authority.authority_digest.as_str())
+            {
+                return Err(bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::HostPromotionAuthorityConvergenceMismatch,
+                    format!(
+                        "{} recipe names a HostPromotionAuthority other than the verified one",
+                        record.reference.record_kind
+                    ),
+                ));
+            }
+        }
+
+        let authority_lease = authority_value.get("exclusiveHostLease");
+        if authority_lease.is_none() || host_lease.signed_recipe.get("hostLease") != authority_lease
+        {
+            return Err(bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::ExclusiveLeaseConvergenceMismatch,
+                "HostLeaseAcquired lease bytes differ from the HostPromotionAuthority exclusive lease",
+            ));
+        }
+        if recipe_text(campaign_ca_created, "hostLeaseRecordSha256")
+            != Some(hex::encode(host_lease.reference.record_sha256.0))
+        {
+            return Err(bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::ExclusiveLeaseConvergenceMismatch,
+                "CampaignCaCreated does not bind the bundle's HostLeaseAcquired record",
+            ));
+        }
+
+        let fence_record_sha256 = hex::encode(fence.reference.record_sha256.0);
+        for record in [host_lease, campaign_declared] {
+            if recipe_text(record, "fenceAuthorityRecordSha256").as_deref()
+                != Some(fence_record_sha256.as_str())
+            {
+                return Err(bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::AdmissionAuthorityConvergenceMismatch,
+                    format!(
+                        "{} recipe names a fence, and so an AdmissionAuthority, other than the bundle's",
+                        record.reference.record_kind
+                    ),
+                ));
+            }
+        }
+
+        let authority_validity = authority_value.get("validity");
+        for record in &records[1..] {
+            if authority_validity.is_none()
+                || record.signed_recipe.get("validity") != authority_validity
+            {
+                return Err(bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::ValidityConvergenceMismatch,
+                    format!(
+                        "{} recipe validity differs from the HostPromotionAuthority validity",
+                        record.reference.record_kind
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn verify_pre_marker_authority_bundle_frame(
@@ -8709,6 +8962,14 @@ mod verified_pre_marker_authority {
             clock,
         )
         .map_err(PreMarkerAuthorityVerificationRejection::Fence)?;
+        // Runs after `verify_fence`, so a fence that fails its own checks is reported by the fence
+        // code rather than as a convergence failure of the records that name it.
+        verify_anchor_rooted_pre_marker_records(
+            &parsed_records,
+            &host_authority_bytes.value,
+            &host_authority,
+        )
+        .map_err(PreMarkerAuthorityVerificationRejection::Bundle)?;
         let mut records = parsed_records.into_iter().map(|record| record.reference);
         let position_vector: [MarkerAuthorityPositionEntryV2; 7] = position_vector
             .iter()
@@ -45819,6 +46080,12 @@ mod authority {
     /// the attacker controls, so the record is still correctly signed by the key it names.
     #[derive(Clone)]
     struct PreMarkerTestSigners {
+        /// The provisioning-anchor slots of positions 1 and 2. `None` signs with the Runner or
+        /// HostWitness key the HostPromotionAuthority fixture enrolls.
+        host_lease_runner: Option<EnrollmentRecipeTestSubjectKey>,
+        host_lease_host_witness: Option<EnrollmentRecipeTestSubjectKey>,
+        campaign_ca_runner: Option<EnrollmentRecipeTestSubjectKey>,
+        campaign_ca_host_witness: Option<EnrollmentRecipeTestSubjectKey>,
         campaign_ca_root: SigningKey,
         campaign_ca_pop: SigningKey,
         signer_creation_campaign_ca: SigningKey,
@@ -45834,6 +46101,10 @@ mod authority {
             let campaign_ca = active_campaign_marker_test_campaign_ca();
             let admission_signer = active_campaign_marker_test_admission_signer();
             Self {
+                host_lease_runner: None,
+                host_lease_host_witness: None,
+                campaign_ca_runner: None,
+                campaign_ca_host_witness: None,
                 campaign_ca_root: campaign_ca.clone(),
                 campaign_ca_pop: campaign_ca.clone(),
                 signer_creation_campaign_ca: campaign_ca,
@@ -45851,6 +46122,10 @@ mod authority {
             let campaign_ca = pre_marker_test_attacker_campaign_ca();
             let admission_signer = pre_marker_test_attacker_admission_signer();
             Self {
+                host_lease_runner: None,
+                host_lease_host_witness: None,
+                campaign_ca_runner: None,
+                campaign_ca_host_witness: None,
                 campaign_ca_root: campaign_ca.clone(),
                 campaign_ca_pop: campaign_ca.clone(),
                 signer_creation_campaign_ca: campaign_ca,
@@ -45897,48 +46172,94 @@ mod authority {
         )
     }
 
-    /// Recipe and ordered signature set for one non-fence pre-marker record. HostLeaseAcquired is
-    /// left unsigned because the bundle verifier does not check its signatures. The Runner and
-    /// HostWitness signatures on CampaignCaCreated are real but likewise unchecked.
-    fn pre_marker_test_generic_record_parts(
+    /// The bundle field names of the seven pre-marker records, in position order.
+    const PRE_MARKER_TEST_RECORD_FIELDS: [&str; 7] = [
+        "fence",
+        "hostLeaseAcquired",
+        "campaignCaCreated",
+        "admissionSignerCreated",
+        "capabilityEvaluated",
+        "networkCompiled",
+        "campaignDeclared",
+    ];
+
+    /// What one recipe needs from the rest of the bundle: the campaign intent and ID every recipe
+    /// carries, and the digest of each earlier record, keyed by bundle field name.
+    fn pre_marker_test_links_from_bundle(bundle: &Value, marker_bytes: &[u8]) -> Value {
+        let marker: Value = serde_json::from_slice(marker_bytes).expect("test marker JSON");
+        let mut links = json!({
+            "campaignPromotionIntentSha256": bundle["campaignPromotionIntentSha256"],
+            "campaignId": marker["campaignId"],
+        });
+        for field_name in PRE_MARKER_TEST_RECORD_FIELDS {
+            links[field_name] = bundle[field_name]["recordSha256"].clone();
+        }
+        links
+    }
+
+    /// A complete recipe for one non-fence pre-marker record. It starts from the schema-valid sample
+    /// for its kind and fills every field the verifier joins: the campaign intent, the full
+    /// HostPromotionAuthority digest, exclusive lease, and validity, the created key, and the digest
+    /// of each earlier record that `links` already knows.
+    fn pre_marker_test_recipe(
         host: &HostPromotionAuthorityTestFixture,
         record_kind: &str,
-        intent: &Value,
+        links: &Value,
         signers: &PreMarkerTestSigners,
-    ) -> (Value, Vec<Value>) {
-        let mut recipe = json!({ "campaignPromotionIntentSha256": intent });
-        let signatures = match record_kind {
+    ) -> Value {
+        let sample = match record_kind {
+            "HostLeaseAcquired" => include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/chaos-wire/bootstrap-v2-schema/host-lease-acquired-recipe.v2.valid.json"
+            )),
+            "CampaignCaCreated" => include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/chaos-wire/bootstrap-v2-schema/campaign-ca-created-recipe.v2.valid.json"
+            )),
+            "AdmissionSignerCreated" => include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/chaos-wire/bootstrap-v2-schema/admission-signer-created-recipe.v2.valid.json"
+            )),
+            "CapabilityEvaluated" => include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/chaos-wire/bootstrap-v2-schema/capability-evaluated-recipe.v2.valid.json"
+            )),
+            "NetworkCompiled" => include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/chaos-wire/bootstrap-v2-schema/network-compiled-recipe.v2.valid.json"
+            )),
+            "CampaignDeclared" => include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/chaos-wire/bootstrap-v2-schema/campaign-declared-recipe.v2.valid.json"
+            )),
+            _ => panic!("{record_kind} is not a non-fence pre-marker record"),
+        };
+        let mut recipe: Value = serde_json::from_str(sample).expect("sample recipe JSON");
+        let authority = &host.ledger.authority;
+        recipe["campaignId"] = links["campaignId"].clone();
+        recipe["campaignPromotionIntentSha256"] = links["campaignPromotionIntentSha256"].clone();
+        recipe["validity"] = authority["validity"].clone();
+        let link = |recipe: &mut Value, recipe_field: &str, record_field: &str| {
+            if links[record_field].is_string() {
+                recipe[recipe_field] = links[record_field].clone();
+            }
+        };
+        match record_kind {
+            "HostLeaseAcquired" => {
+                recipe["hostPromotionAuthoritySha256"] =
+                    authority["hostPromotionAuthoritySha256"].clone();
+                recipe["hostLease"] = authority["exclusiveHostLease"].clone();
+                link(&mut recipe, "fenceAuthorityRecordSha256", "fence");
+            }
             "CampaignCaCreated" => {
+                recipe["hostPromotionAuthoritySha256"] =
+                    authority["hostPromotionAuthoritySha256"].clone();
                 recipe["campaignCa"] = trust_roster_test_control_root(
                     &signers.campaign_ca_root,
                     "CampaignCa",
                     "campaign-ca-1",
                 );
-                let preimage = |domain: &str| {
-                    let bytes = canonical(&recipe);
-                    let mut preimage = domain.as_bytes().to_vec();
-                    preimage.push(0);
-                    preimage.extend_from_slice(&u32::try_from(bytes.len()).unwrap().to_be_bytes());
-                    preimage.extend_from_slice(&bytes);
-                    preimage
-                };
-                vec![
-                    host.ledger.runner_key.signature_value(
-                        "Runner",
-                        &preimage("cortexkit-chaos-admission-campaign-ca-created-runner/v2"),
-                        0,
-                    ),
-                    host.ledger.host_witness_key.signature_value(
-                        "HostWitness",
-                        &preimage("cortexkit-chaos-admission-campaign-ca-created-host-witness/v2"),
-                        0,
-                    ),
-                    pre_marker_test_campaign_ca_signature(
-                        &signers.campaign_ca_pop,
-                        "cortexkit-chaos-admission-campaign-ca-created-pop/v2",
-                        &recipe,
-                    ),
-                ]
+                link(&mut recipe, "hostLeaseRecordSha256", "hostLeaseAcquired");
             }
             "AdmissionSignerCreated" => {
                 recipe["admissionSigner"] = trust_roster_test_control_root(
@@ -45946,36 +46267,141 @@ mod authority {
                     "AdmissionSigner",
                     "admission-signer-1",
                 );
-                vec![
-                    pre_marker_test_campaign_ca_signature(
-                        &signers.signer_creation_campaign_ca,
-                        "cortexkit-chaos-admission-admission-signer-created-campaign-ca/v2",
-                        &recipe,
-                    ),
-                    pre_marker_test_admission_signer_signature(
-                        &signers.admission_signer_pop,
-                        "cortexkit-chaos-admission-admission-signer-created-pop/v2",
-                        &recipe,
-                    ),
-                ]
+                link(&mut recipe, "campaignCaRecordSha256", "campaignCaCreated");
             }
+            "CapabilityEvaluated" => {
+                link(
+                    &mut recipe,
+                    "admissionSignerRecordSha256",
+                    "admissionSignerCreated",
+                );
+            }
+            "NetworkCompiled" => {
+                link(&mut recipe, "capabilityRecordSha256", "capabilityEvaluated");
+            }
+            "CampaignDeclared" => {
+                recipe["fencedExecutorTerm"] = Value::from(1);
+                link(&mut recipe, "fenceAuthorityRecordSha256", "fence");
+                link(&mut recipe, "hostLeaseRecordSha256", "hostLeaseAcquired");
+                link(&mut recipe, "campaignCaRecordSha256", "campaignCaCreated");
+                link(
+                    &mut recipe,
+                    "admissionSignerRecordSha256",
+                    "admissionSignerCreated",
+                );
+                link(&mut recipe, "capabilityRecordSha256", "capabilityEvaluated");
+                link(&mut recipe, "networkRecordSha256", "networkCompiled");
+            }
+            _ => unreachable!("record kind was matched above"),
+        }
+        recipe
+    }
+
+    fn pre_marker_test_signature_preimage(domain: &str, recipe: &Value) -> Vec<u8> {
+        let bytes = canonical(recipe);
+        let mut preimage = domain.as_bytes().to_vec();
+        preimage.push(0);
+        preimage.extend_from_slice(
+            &u32::try_from(bytes.len())
+                .expect("test preimage length")
+                .to_be_bytes(),
+        );
+        preimage.extend_from_slice(&bytes);
+        preimage
+    }
+
+    /// The ordered signature set one non-fence pre-marker record requires, each slot signed over
+    /// `recipe` by the key `signers` assigns to it.
+    fn pre_marker_test_record_signatures(
+        host: &HostPromotionAuthorityTestFixture,
+        record_kind: &str,
+        recipe: &Value,
+        signers: &PreMarkerTestSigners,
+    ) -> Vec<Value> {
+        let anchor_rooted = |runner: &Option<EnrollmentRecipeTestSubjectKey>,
+                             host_witness: &Option<EnrollmentRecipeTestSubjectKey>,
+                             runner_domain: &str,
+                             host_witness_domain: &str| {
+            vec![
+                runner
+                    .as_ref()
+                    .unwrap_or(&host.ledger.runner_key)
+                    .signature_value(
+                        "Runner",
+                        &pre_marker_test_signature_preimage(runner_domain, recipe),
+                        0,
+                    ),
+                host_witness
+                    .as_ref()
+                    .unwrap_or(&host.ledger.host_witness_key)
+                    .signature_value(
+                        "HostWitness",
+                        &pre_marker_test_signature_preimage(host_witness_domain, recipe),
+                        0,
+                    ),
+            ]
+        };
+        match record_kind {
+            "HostLeaseAcquired" => anchor_rooted(
+                &signers.host_lease_runner,
+                &signers.host_lease_host_witness,
+                "cortexkit-chaos-admission-host-lease-acquired-runner/v2",
+                "cortexkit-chaos-admission-host-lease-acquired-host-witness/v2",
+            ),
+            "CampaignCaCreated" => {
+                let mut signatures = anchor_rooted(
+                    &signers.campaign_ca_runner,
+                    &signers.campaign_ca_host_witness,
+                    "cortexkit-chaos-admission-campaign-ca-created-runner/v2",
+                    "cortexkit-chaos-admission-campaign-ca-created-host-witness/v2",
+                );
+                signatures.push(pre_marker_test_campaign_ca_signature(
+                    &signers.campaign_ca_pop,
+                    "cortexkit-chaos-admission-campaign-ca-created-pop/v2",
+                    recipe,
+                ));
+                signatures
+            }
+            "AdmissionSignerCreated" => vec![
+                pre_marker_test_campaign_ca_signature(
+                    &signers.signer_creation_campaign_ca,
+                    "cortexkit-chaos-admission-admission-signer-created-campaign-ca/v2",
+                    recipe,
+                ),
+                pre_marker_test_admission_signer_signature(
+                    &signers.admission_signer_pop,
+                    "cortexkit-chaos-admission-admission-signer-created-pop/v2",
+                    recipe,
+                ),
+            ],
             "CapabilityEvaluated" => vec![pre_marker_test_admission_signer_signature(
                 &signers.capability_evaluated,
                 "cortexkit-chaos-admission-capability-evaluated/v2",
-                &recipe,
+                recipe,
             )],
             "NetworkCompiled" => vec![pre_marker_test_admission_signer_signature(
                 &signers.network_compiled,
                 "cortexkit-chaos-admission-network-compiled/v2",
-                &recipe,
+                recipe,
             )],
             "CampaignDeclared" => vec![pre_marker_test_admission_signer_signature(
                 &signers.campaign_declared,
                 "cortexkit-chaos-admission-campaign-declared/v2",
-                &recipe,
+                recipe,
             )],
-            _ => Vec::new(),
-        };
+            _ => panic!("{record_kind} is not a non-fence pre-marker record"),
+        }
+    }
+
+    /// Complete recipe and ordered signature set for one non-fence pre-marker record.
+    fn pre_marker_test_generic_record_parts(
+        host: &HostPromotionAuthorityTestFixture,
+        record_kind: &str,
+        links: &Value,
+        signers: &PreMarkerTestSigners,
+    ) -> (Value, Vec<Value>) {
+        let recipe = pre_marker_test_recipe(host, record_kind, links, signers);
+        let signatures = pre_marker_test_record_signatures(host, record_kind, &recipe, signers);
         (recipe, signatures)
     }
 
@@ -45994,6 +46420,26 @@ mod authority {
         host: &HostPromotionAuthorityTestFixture,
         marker_bytes: &[u8],
         signers: &PreMarkerTestSigners,
+    ) -> Value {
+        pre_marker_test_bundle_value_tampered(
+            host,
+            marker_bytes,
+            signers,
+            &|_, _| {},
+            &|_, _, _| {},
+        )
+    }
+
+    /// Builds the bundle in position order so every recipe binds the real digest of each earlier
+    /// record. `recipe_hook` edits a recipe before it is signed, so the signatures still cover the
+    /// edited recipe; `signature_hook` edits the signed set afterwards. Later records bind whatever
+    /// record the hooks produced, so a vector differs from the positive control in one place only.
+    fn pre_marker_test_bundle_value_tampered(
+        host: &HostPromotionAuthorityTestFixture,
+        marker_bytes: &[u8],
+        signers: &PreMarkerTestSigners,
+        recipe_hook: &dyn Fn(&str, &mut Value),
+        signature_hook: &dyn Fn(&str, &Value, &mut Vec<Value>),
     ) -> Value {
         let marker: Value = serde_json::from_slice(marker_bytes).expect("test marker JSON");
         let authority_bytes = canonical(&host.ledger.authority);
@@ -46036,23 +46482,30 @@ mod authority {
                 marker["admissionPosition"].clone(),
             ),
         ];
+        let fence = pre_marker_test_fence_ref(host);
+        let mut links = json!({
+            "campaignPromotionIntentSha256": intent,
+            "campaignId": marker["campaignId"],
+            "fence": fence["recordSha256"],
+        });
         let mut records = Map::new();
         for (field_name, record_kind, recipe_schema, position) in &record_specs {
-            let (recipe, signatures) =
-                pre_marker_test_generic_record_parts(host, record_kind, &intent, signers);
-            records.insert(
-                (*field_name).to_owned(),
-                pre_marker_test_record_ref(
-                    record_kind,
-                    recipe_schema,
-                    &recipe,
-                    signatures,
-                    position,
-                    false,
-                ),
+            let mut recipe = pre_marker_test_recipe(host, record_kind, &links, signers);
+            recipe_hook(record_kind, &mut recipe);
+            let mut signatures =
+                pre_marker_test_record_signatures(host, record_kind, &recipe, signers);
+            signature_hook(record_kind, &recipe, &mut signatures);
+            let record = pre_marker_test_record_ref(
+                record_kind,
+                recipe_schema,
+                &recipe,
+                signatures,
+                position,
+                false,
             );
+            links[*field_name] = record["recordSha256"].clone();
+            records.insert((*field_name).to_owned(), record);
         }
-        let fence = pre_marker_test_fence_ref(host);
         let campaign_declared = &records["campaignDeclared"];
         let lifecycle = json!({
             "schemaVersion": "chaos.campaign-lifecycle/v1",
@@ -46265,11 +46718,11 @@ mod authority {
             recipe_schema: &str,
             position: Value,
         ) {
-            let intent = self.bundle["campaignPromotionIntentSha256"].clone();
+            let links = pre_marker_test_links_from_bundle(&self.bundle, &self.marker_bytes);
             let (recipe, signatures) = pre_marker_test_generic_record_parts(
                 &self.host,
                 record_kind,
-                &intent,
+                &links,
                 &PreMarkerTestSigners::marker(),
             );
             let record = pre_marker_test_record_ref(
@@ -46586,7 +47039,7 @@ mod authority {
         let (recipe, mut signatures) = pre_marker_test_generic_record_parts(
             &fixture.host,
             record_kind,
-            &fixture.bundle["campaignPromotionIntentSha256"].clone(),
+            &pre_marker_test_links_from_bundle(&fixture.bundle, &fixture.marker_bytes),
             &PreMarkerTestSigners::marker(),
         );
         signatures[slot]["signatureBase64"] =
@@ -46715,7 +47168,7 @@ mod authority {
         let (recipe, signatures) = pre_marker_test_generic_record_parts(
             &fixture.host,
             "CampaignCaCreated",
-            &fixture.bundle["campaignPromotionIntentSha256"].clone(),
+            &pre_marker_test_links_from_bundle(&fixture.bundle, &fixture.marker_bytes),
             &PreMarkerTestSigners::marker(),
         );
         let position = fixture.bundle["campaignCaCreated"]["position"].clone();
@@ -46732,6 +47185,318 @@ mod authority {
             &fixture,
             PreMarkerAuthorityBundleRejectionCode::MarkerRootedSignatureSetMismatch,
         );
+    }
+
+    fn pre_marker_test_fixture_tampered(
+        signers: PreMarkerTestSigners,
+        recipe_hook: &dyn Fn(&str, &mut Value),
+        signature_hook: &dyn Fn(&str, &Value, &mut Vec<Value>),
+    ) -> PreMarkerAuthorityTestFixture {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        fixture.bundle = pre_marker_test_bundle_value_tampered(
+            &fixture.host,
+            &fixture.marker_bytes,
+            &signers,
+            recipe_hook,
+            signature_hook,
+        );
+        fixture
+    }
+
+    /// A bundle whose `record_kind` recipe is edited before it is signed and every later record
+    /// binds the edited record, so the edit is the only difference from the positive control.
+    fn pre_marker_test_fixture_with_recipe_edit(
+        record_kind: &str,
+        edit: impl Fn(&mut Value),
+    ) -> PreMarkerAuthorityTestFixture {
+        pre_marker_test_fixture_tampered(
+            PreMarkerTestSigners::marker(),
+            &|kind, recipe| {
+                if kind == record_kind {
+                    edit(recipe);
+                }
+            },
+            &|_, _, _| {},
+        )
+    }
+
+    /// A bundle whose `record_kind` signature set is edited after signing.
+    fn pre_marker_test_fixture_with_signature_edit(
+        record_kind: &str,
+        edit: impl Fn(&mut Vec<Value>),
+    ) -> PreMarkerAuthorityTestFixture {
+        pre_marker_test_fixture_tampered(
+            PreMarkerTestSigners::marker(),
+            &|_, _| {},
+            &|kind, _, signatures| {
+                if kind == record_kind {
+                    edit(signatures);
+                }
+            },
+        )
+    }
+
+    /// A valid Ed25519 key that the HostPromotionAuthority fixture does not enroll as its Runner or
+    /// HostWitness.
+    fn pre_marker_test_unenrolled_anchor_key() -> EnrollmentRecipeTestSubjectKey {
+        EnrollmentRecipeTestSubjectKey::ed25519(94)
+    }
+
+    fn pre_marker_test_forge_slot(signatures: &mut [Value], slot: usize) {
+        signatures[slot]["signatureBase64"] = Value::String(
+            BASE64.encode(
+                SigningKey::from_bytes(&[95; 32])
+                    .sign(b"not the record preimage")
+                    .to_bytes(),
+            ),
+        );
+    }
+
+    #[test]
+    fn pre_marker_anchor_rooted_positive_control_accepts_complete_recipes_through_the_tampering_builder()
+     {
+        assert_eq!(
+            pre_marker_test_fixture_tampered(
+                PreMarkerTestSigners::marker(),
+                &|_, _| {},
+                &|_, _, _| {}
+            )
+            .verdict(),
+            PreMarkerAuthorityTestVerdict::Accepted
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_host_lease_acquired_runner_signature_by_an_unenrolled_key() {
+        let mut signers = PreMarkerTestSigners::marker();
+        signers.host_lease_runner = Some(pre_marker_test_unenrolled_anchor_key());
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_tampered(signers, &|_, _| {}, &|_, _, _| {}),
+            PreMarkerAuthorityBundleRejectionCode::AnchorRootedSignatureKeyMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_host_lease_acquired_host_witness_signature_by_an_unenrolled_key() {
+        let mut signers = PreMarkerTestSigners::marker();
+        signers.host_lease_host_witness = Some(pre_marker_test_unenrolled_anchor_key());
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_tampered(signers, &|_, _| {}, &|_, _, _| {}),
+            PreMarkerAuthorityBundleRejectionCode::AnchorRootedSignatureKeyMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_campaign_ca_created_runner_signature_by_an_unenrolled_key() {
+        let mut signers = PreMarkerTestSigners::marker();
+        signers.campaign_ca_runner = Some(pre_marker_test_unenrolled_anchor_key());
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_tampered(signers, &|_, _| {}, &|_, _, _| {}),
+            PreMarkerAuthorityBundleRejectionCode::AnchorRootedSignatureKeyMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_campaign_ca_created_host_witness_signature_by_an_unenrolled_key() {
+        let mut signers = PreMarkerTestSigners::marker();
+        signers.campaign_ca_host_witness = Some(pre_marker_test_unenrolled_anchor_key());
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_tampered(signers, &|_, _| {}, &|_, _, _| {}),
+            PreMarkerAuthorityBundleRejectionCode::AnchorRootedSignatureKeyMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_host_lease_acquired_without_its_host_witness_signature() {
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_with_signature_edit("HostLeaseAcquired", |signatures| {
+                signatures.pop();
+            }),
+            PreMarkerAuthorityBundleRejectionCode::AnchorRootedSignatureSetMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_host_lease_acquired_signatures_in_the_wrong_order() {
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_with_signature_edit("HostLeaseAcquired", |signatures| {
+                signatures.swap(0, 1);
+            }),
+            PreMarkerAuthorityBundleRejectionCode::AnchorRootedSignatureSetMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_host_lease_acquired_runner_signature_whose_bytes_do_not_verify() {
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_with_signature_edit("HostLeaseAcquired", |signatures| {
+                pre_marker_test_forge_slot(signatures, 0);
+            }),
+            PreMarkerAuthorityBundleRejectionCode::AnchorRootedSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_host_lease_acquired_host_witness_signature_whose_bytes_do_not_verify() {
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_with_signature_edit("HostLeaseAcquired", |signatures| {
+                pre_marker_test_forge_slot(signatures, 1);
+            }),
+            PreMarkerAuthorityBundleRejectionCode::AnchorRootedSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_campaign_ca_created_runner_signature_whose_bytes_do_not_verify() {
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_with_signature_edit("CampaignCaCreated", |signatures| {
+                pre_marker_test_forge_slot(signatures, 0);
+            }),
+            PreMarkerAuthorityBundleRejectionCode::AnchorRootedSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_campaign_ca_created_host_witness_signature_whose_bytes_do_not_verify() {
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_with_signature_edit("CampaignCaCreated", |signatures| {
+                pre_marker_test_forge_slot(signatures, 1);
+            }),
+            PreMarkerAuthorityBundleRejectionCode::AnchorRootedSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_host_lease_acquired_naming_another_host_promotion_authority() {
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_with_recipe_edit("HostLeaseAcquired", |recipe| {
+                recipe["hostPromotionAuthoritySha256"] = Value::String("e".repeat(64));
+            }),
+            PreMarkerAuthorityBundleRejectionCode::HostPromotionAuthorityConvergenceMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_campaign_ca_created_naming_another_host_promotion_authority() {
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_with_recipe_edit("CampaignCaCreated", |recipe| {
+                recipe["hostPromotionAuthoritySha256"] = Value::String("e".repeat(64));
+            }),
+            PreMarkerAuthorityBundleRejectionCode::HostPromotionAuthorityConvergenceMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_host_lease_acquired_lease_other_than_the_authority_exclusive_lease() {
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_with_recipe_edit("HostLeaseAcquired", |recipe| {
+                recipe["hostLease"]["sha256"] = Value::String("e".repeat(64));
+            }),
+            PreMarkerAuthorityBundleRejectionCode::ExclusiveLeaseConvergenceMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_campaign_ca_created_binding_another_host_lease_record() {
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_with_recipe_edit("CampaignCaCreated", |recipe| {
+                recipe["hostLeaseRecordSha256"] = Value::String("e".repeat(64));
+            }),
+            PreMarkerAuthorityBundleRejectionCode::ExclusiveLeaseConvergenceMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_host_lease_acquired_naming_another_fence() {
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_with_recipe_edit("HostLeaseAcquired", |recipe| {
+                recipe["fenceAuthorityRecordSha256"] = Value::String("e".repeat(64));
+            }),
+            PreMarkerAuthorityBundleRejectionCode::AdmissionAuthorityConvergenceMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_campaign_declared_naming_another_fence() {
+        assert_pre_marker_bundle_rejection(
+            &pre_marker_test_fixture_with_recipe_edit("CampaignDeclared", |recipe| {
+                recipe["fenceAuthorityRecordSha256"] = Value::String("e".repeat(64));
+            }),
+            PreMarkerAuthorityBundleRejectionCode::AdmissionAuthorityConvergenceMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_each_record_whose_validity_differs_from_the_authority() {
+        for record_kind in [
+            "HostLeaseAcquired",
+            "CampaignCaCreated",
+            "AdmissionSignerCreated",
+            "CapabilityEvaluated",
+            "NetworkCompiled",
+            "CampaignDeclared",
+        ] {
+            let fixture = pre_marker_test_fixture_with_recipe_edit(record_kind, |recipe| {
+                recipe["validity"]["notBeforeBoottime"] = Value::String("11".to_owned());
+            });
+            assert_eq!(
+                fixture.verdict(),
+                PreMarkerAuthorityTestVerdict::BundleRejected(
+                    PreMarkerAuthorityBundleRejectionCode::ValidityConvergenceMismatch
+                ),
+                "{record_kind} validity drift"
+            );
+        }
+    }
+
+    #[test]
+    fn pre_marker_rejects_each_recipe_missing_one_required_field() {
+        for record_kind in [
+            "HostLeaseAcquired",
+            "CampaignCaCreated",
+            "AdmissionSignerCreated",
+            "CapabilityEvaluated",
+            "NetworkCompiled",
+            "CampaignDeclared",
+        ] {
+            let fixture = pre_marker_test_fixture_with_recipe_edit(record_kind, |recipe| {
+                recipe
+                    .as_object_mut()
+                    .expect("recipe object")
+                    .remove("priorHead")
+                    .expect("recipe has priorHead");
+            });
+            assert_eq!(
+                fixture.verdict(),
+                PreMarkerAuthorityTestVerdict::BundleRejected(
+                    PreMarkerAuthorityBundleRejectionCode::RecipeSchemaViolation
+                ),
+                "{record_kind} recipe without priorHead"
+            );
+        }
+    }
+
+    #[test]
+    fn pre_marker_rejects_each_recipe_with_one_extra_field() {
+        for record_kind in [
+            "HostLeaseAcquired",
+            "CampaignCaCreated",
+            "AdmissionSignerCreated",
+            "CapabilityEvaluated",
+            "NetworkCompiled",
+            "CampaignDeclared",
+        ] {
+            let fixture = pre_marker_test_fixture_with_recipe_edit(record_kind, |recipe| {
+                recipe["unexpectedField"] = Value::Bool(true);
+            });
+            assert_eq!(
+                fixture.verdict(),
+                PreMarkerAuthorityTestVerdict::BundleRejected(
+                    PreMarkerAuthorityBundleRejectionCode::RecipeSchemaViolation
+                ),
+                "{record_kind} recipe with an extra field"
+            );
+        }
     }
 
     #[test]
@@ -47210,8 +47975,8 @@ mod authority {
     }
 
     #[test]
-    fn pre_marker_authority_rejection_code_emitter_audit_reports_thirty_seven_emitters() {
-        const BUNDLE_CODES: [PreMarkerAuthorityBundleRejectionCode; 25] = [
+    fn pre_marker_authority_rejection_code_emitter_audit_reports_forty_five_emitters() {
+        const BUNDLE_CODES: [PreMarkerAuthorityBundleRejectionCode; 33] = [
             PreMarkerAuthorityBundleRejectionCode::FrameMissing,
             PreMarkerAuthorityBundleRejectionCode::FrameBindingMismatch,
             PreMarkerAuthorityBundleRejectionCode::SizeLimitExceeded,
@@ -47237,6 +48002,14 @@ mod authority {
             PreMarkerAuthorityBundleRejectionCode::CampaignCaSignatureInvalid,
             PreMarkerAuthorityBundleRejectionCode::AdmissionSignerMarkerKeyMismatch,
             PreMarkerAuthorityBundleRejectionCode::AdmissionSignerSignatureInvalid,
+            PreMarkerAuthorityBundleRejectionCode::RecipeSchemaViolation,
+            PreMarkerAuthorityBundleRejectionCode::AnchorRootedSignatureSetMismatch,
+            PreMarkerAuthorityBundleRejectionCode::AnchorRootedSignatureKeyMismatch,
+            PreMarkerAuthorityBundleRejectionCode::AnchorRootedSignatureInvalid,
+            PreMarkerAuthorityBundleRejectionCode::HostPromotionAuthorityConvergenceMismatch,
+            PreMarkerAuthorityBundleRejectionCode::ExclusiveLeaseConvergenceMismatch,
+            PreMarkerAuthorityBundleRejectionCode::AdmissionAuthorityConvergenceMismatch,
+            PreMarkerAuthorityBundleRejectionCode::ValidityConvergenceMismatch,
         ];
         const FENCE_CODES: [VerifiedFenceRejectionCode; 12] = [
             VerifiedFenceRejectionCode::RecordReferenceMismatch,
@@ -47269,7 +48042,7 @@ mod authority {
                 "fence rejection {code:?} has no production emitter"
             );
         }
-        assert_eq!(BUNDLE_CODES.len() + FENCE_CODES.len(), 37);
+        assert_eq!(BUNDLE_CODES.len() + FENCE_CODES.len(), 45);
         assert_eq!(
             production_source
                 .matches("let verified_bundle = PreMarkerAuthorityBundleV2 {")
