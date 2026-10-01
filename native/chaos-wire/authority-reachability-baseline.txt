@@ -32,6 +32,14 @@
 # path are introduced with production callers and therefore enter the repository live rather than
 # departing from the frozen dead-symbol set.
 #
+# The Bun listener wiring replaces the production driver call with
+# `drive_runner_lifecycle_events_with_bun_acceptor`, which binds `authority.sock` through
+# `bind_bun_authority_socket` once AuthorityReady is reached and serves each accepted connection on
+# a dedicated thread (`BunSessionAcceptor`, `spawn_bun_accept_loop`, `run_bun_accept_loop`). These
+# enter live with that production caller. The former entries `drive_runner_lifecycle_events` and
+# `drive_runner_lifecycle_events_shared` keep their signatures under `#[cfg(test)]` for the existing
+# driver tests; neither is in the tracked universe, so the list below is unchanged.
+#
 # scripts/probes/verify-authority-reachability-baseline.ts temporarily removes the module allowance,
 # runs the compiler, derives diagnostics for aimock_v3_authority.rs, and compares the tracked dead set
 # below. The blanket allowance comes off when this list reaches zero.

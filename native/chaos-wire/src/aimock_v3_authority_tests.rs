@@ -558,7 +558,13 @@ fn established_fault(kind: &str) {
     match kind {
         "malformed-length" => peer.write_all(&0_u64.to_be_bytes()).unwrap(),
         "aggregate-buffer" => peer.write_all(&((crate::aimock_v3_transport::CONNECTION_BUFFER_LIMIT + 1) as u64).to_be_bytes()).unwrap(),
-        "timeout" => { peer.set_read_timeout(Some(std::time::Duration::from_secs(8))).unwrap(); },
+        "timeout" => {
+            // An idle peer before a request's first byte is tolerated (proven by the idle-session
+            // wiring and harness rows), so this arm starts a frame and stalls mid-frame instead.
+            peer.set_read_timeout(Some(std::time::Duration::from_secs(8))).unwrap();
+            peer.write_all(&(bytes.len() as u64).to_be_bytes()).unwrap();
+            peer.write_all(&bytes.as_bytes()[..bytes.len() / 2]).unwrap();
+        }
         "truncated-eof" => {
             peer.write_all(&((bytes.len() + 1) as u64).to_be_bytes()).unwrap();
             peer.write_all(bytes.as_bytes()).unwrap();

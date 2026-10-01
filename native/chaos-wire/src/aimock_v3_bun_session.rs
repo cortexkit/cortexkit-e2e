@@ -17,7 +17,6 @@ mod linux {
     const HELLO: &str = "chaos.aimock-bun-session-hello/v1";
     const ESTABLISHED: &str = "chaos.aimock-bun-session-established/v1";
 
-    #[allow(dead_code)] // The sidecar binary does not yet invoke its connected-socket handler.
     pub(crate) fn serve_connection(
         mut connection: PreSessionBunConnection,
         authority: &Arc<SharedBunAuthority>,
@@ -71,8 +70,10 @@ mod linux {
         loop {
             // The frame reader enforces canonical JSON, length, ancillary data and progress.
             // The exact parser below enforces the closed operation vocabulary before dispatch.
+            // An idle listener keeps its session: waiting for the next request has no deadline,
+            // while a request whose first byte has arrived must finish within the 5 s limit.
             let request: Value = authenticated
-                .receive_request(V3CapClass::CommandBundle, |bytes| {
+                .receive_request_tolerating_idle(V3CapClass::CommandBundle, |bytes| {
                     aimock_v3_operations::parse_request(bytes)
                 })?;
             let response = match aimock_v3_operations::dispatch(&request, authority) {
@@ -105,6 +106,4 @@ mod linux {
 }
 
 #[cfg(target_os = "linux")]
-#[allow(unused_imports)]
-// Crate-local connection handler is currently called by in-process tests.
 pub(crate) use linux::serve_connection;

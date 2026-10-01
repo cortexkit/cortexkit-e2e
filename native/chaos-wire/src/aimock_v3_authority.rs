@@ -26829,6 +26829,74 @@ impl BunOperationCapability<'_> {
     }
 }
 
+/// The source of Bun authority connections. Production implements it with the guarded
+/// `SecureBunListener`, whose accept derives the expected peer from its own lease policy; tests
+/// implement it over a temporary directory with test peer credentials. No peer policy crosses
+/// this seam.
+pub(crate) trait BunSessionAcceptor: Send + 'static {
+    #[cfg(target_os = "linux")]
+    fn accept_session(
+        &self,
+    ) -> Result<
+        crate::aimock_v3_transport::PreSessionBunConnection,
+        crate::aimock_v3_transport::TransportError,
+    >;
+}
+
+impl BunSessionAcceptor for crate::aimock_v3_transport::SecureBunListener {
+    #[cfg(target_os = "linux")]
+    fn accept_session(
+        &self,
+    ) -> Result<
+        crate::aimock_v3_transport::PreSessionBunConnection,
+        crate::aimock_v3_transport::TransportError,
+    > {
+        crate::aimock_v3_transport::SecureBunListener::accept_session(self)
+    }
+}
+
+// Serves Bun connections one at a time: the listener holds a single long-lived session and never
+// reconnects in-process, so a second concurrent session has no legitimate client. A connection the
+// acceptor refuses (for example a wrong peer UID) is already closed, and the loop accepts the next.
+#[cfg(target_os = "linux")]
+fn run_bun_accept_loop<A: BunSessionAcceptor>(
+    acceptor: &A,
+    shared: &std::sync::Arc<SharedBunAuthority>,
+) {
+    loop {
+        if shared.poisoned.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        let Ok(connection) = acceptor.accept_session() else {
+            continue;
+        };
+        let _ = crate::aimock_v3_bun_session::serve_connection(connection, shared);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_bun_accept_loop<A: BunSessionAcceptor>(
+    acceptor: A,
+    shared: std::sync::Arc<SharedBunAuthority>,
+) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("bun-authority-accept".to_owned())
+        .spawn(move || run_bun_accept_loop(&acceptor, &shared))
+        .map(|_| ())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn spawn_bun_accept_loop<A: BunSessionAcceptor>(
+    _acceptor: A,
+    _shared: std::sync::Arc<SharedBunAuthority>,
+) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "the Bun authority accept loop is available only on Linux",
+    ))
+}
+
+#[cfg(test)]
 fn drive_runner_lifecycle_events(
     channel: crate::aimock_v3_transport::PostBootstrapRunnerChannel,
     adapter: AuthorityLifecycleAdapter,
@@ -26836,14 +26904,41 @@ fn drive_runner_lifecycle_events(
     drive_runner_lifecycle_events_shared(channel, SharedBunAuthority::new(adapter))
 }
 
+#[cfg(test)]
 fn drive_runner_lifecycle_events_shared(
-    mut channel: crate::aimock_v3_transport::PostBootstrapRunnerChannel,
+    channel: crate::aimock_v3_transport::PostBootstrapRunnerChannel,
     shared: std::sync::Arc<SharedBunAuthority>,
 ) -> Result<(), RunnerLifecycleAdmissionRejection> {
+    drive_runner_lifecycle_events_with_bun_acceptor(
+        channel,
+        shared,
+        None::<
+            fn() -> Result<
+                crate::aimock_v3_transport::SecureBunListener,
+                crate::aimock_v3_transport::TransportError,
+            >,
+        >,
+    )
+}
+
+/// Runs the runner lifecycle stream. `bun_acceptor_factory` binds the Bun authority socket: the
+/// driver calls it exactly once, right after the lifecycle reaches `AuthorityReady` and after the
+/// adapter guard is released, then serves accepted connections on a dedicated thread. Nothing is
+/// bound before readiness (docs/chaos-suite-design.md L773), and a rejected readiness transition
+/// never binds.
+fn drive_runner_lifecycle_events_with_bun_acceptor<F, A>(
+    mut channel: crate::aimock_v3_transport::PostBootstrapRunnerChannel,
+    shared: std::sync::Arc<SharedBunAuthority>,
+    mut bun_acceptor_factory: Option<F>,
+) -> Result<(), RunnerLifecycleAdmissionRejection>
+where
+    F: FnOnce() -> Result<A, crate::aimock_v3_transport::TransportError>,
+    A: BunSessionAcceptor,
+{
     let result = (|| {
         let mut expected_sequence = 1_u64;
         loop {
-            {
+            let transitioned = {
                 let mut adapter = shared.adapter.lock().map_err(|_| {
                     runner_lifecycle_rejection(
                         RunnerLifecycleAdmissionRejectionCode::TransportFailure,
@@ -26887,8 +26982,31 @@ fn drive_runner_lifecycle_events_shared(
                         )
                     })?;
                     *adapter = Some(ready.into_lifecycle_adapter());
-                    continue;
+                    true
+                } else {
+                    false
                 }
+            };
+            if transitioned {
+                // The adapter guard is released at this point: the factory, and every Bun session
+                // it serves, takes that guard itself. A later return to `Fresh` does not bind again.
+                if let Some(factory) = bun_acceptor_factory.take() {
+                    let acceptor = factory().map_err(|error| {
+                        runner_lifecycle_rejection(
+                            RunnerLifecycleAdmissionRejectionCode::TransportFailure,
+                            format!("Bun authority socket bind failed: {error}"),
+                        )
+                    })?;
+                    spawn_bun_accept_loop(acceptor, std::sync::Arc::clone(&shared)).map_err(
+                        |error| {
+                            runner_lifecycle_rejection(
+                                RunnerLifecycleAdmissionRejectionCode::TransportFailure,
+                                format!("Bun authority accept thread failed to start: {error}"),
+                            )
+                        },
+                    )?;
+                }
+                continue;
             }
             // No mutex guard survives the blocking runner-channel receive.
             let frame = channel.receive_frame().map_err(|error| {
@@ -27948,6 +28066,14 @@ fn verify_bootstrap_exactness(
 mod tests {
     mod freshness_driver_tests {
         include!("aimock_v3_authority_tests.rs");
+    }
+    #[cfg(target_os = "linux")]
+    mod bun_wiring_tests {
+        include!("aimock_v3_bun_wiring_tests.rs");
+    }
+    #[cfg(target_os = "linux")]
+    mod bun_listener_process_tests {
+        include!("aimock_v3_bun_listener_process_tests.rs");
     }
     use std::fs::Permissions;
     use std::io::{Read as _, Write as _};

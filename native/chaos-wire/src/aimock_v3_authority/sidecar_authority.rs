@@ -31,7 +31,8 @@ use crate::aimock_v3_transport::RUNNER_AUTHORITY_SOCKET;
 use crate::aimock_v3_transport::{
     BootstrapV2FrameChannel, BootstrapV2IngressKind, BootstrapV2PredecessorArm,
     BootstrapV2TransportRejection, HardenedProcess, UnixFrameTransport,
-    bind_authority_probe_socket, connect_runner_channel, harden_process_entry,
+    bind_authority_probe_socket, bind_bun_authority_socket, connect_runner_channel,
+    harden_process_entry,
 };
 use crate::authority_probe::{
     AuthorityLifecyclePhase, LiveAuthorityLifecyclePhase, spawn_probe_server,
@@ -51,12 +52,13 @@ use super::{
     BootstrapVolumeHeadVectorRejection, InheritedFdProcessHardeningProof, LinuxBoottimeClock,
     ManifestMemberRejection, PreBootstrapReceiverStore, PreLockSessionHelloRejection,
     PreMarkerAuthorityVerificationRejection, ProvisioningAnchorRejection, RequiredStoreOwner,
-    RunnerLifecycleAdmissionRejection, SIDECAR_GID, SIDECAR_UID, STORE_ROOT,
+    RunnerLifecycleAdmissionRejection, SIDECAR_GID, SIDECAR_UID, STORE_ROOT, SharedBunAuthority,
     SidecarSessionAnchorRejection, SidecarSigningKeyRejection, TrustedMonotonicClock,
     VerifiedAuthorityAnchors, VerifiedLocalActiveCampaignMarker, VerifiedLocalProvisioningAnchor,
     VerifiedSidecarSigningKey, accumulate_bootstrap_epoch_frames, bootstrap_ead_signer_keys,
-    bootstrap_epoch_frame_class, canonical, canonical_bytes, digest, drive_runner_lifecycle_events,
-    field, object, project_verified_authority_anchors, project_verified_bootstrap_epoch,
+    bootstrap_epoch_frame_class, canonical, canonical_bytes, digest,
+    drive_runner_lifecycle_events_with_bun_acceptor, field, object,
+    project_verified_authority_anchors, project_verified_bootstrap_epoch,
     read_local_active_campaign_marker_before_bootstrap,
     read_local_provisioning_anchor_before_promotion,
     read_verified_sidecar_signing_key_before_bootstrap, sidecar_session_anchor_campaign_id,
@@ -1002,8 +1004,14 @@ fn run_sidecar_authority(
     )
     .map_err(SidecarAuthorityRejection::ReceiverStore)?;
     let channel = post_bootstrap_channel.ok_or(SidecarAuthorityRejection::AcceptedEpochMissing)?;
-    drive_runner_lifecycle_events(channel, adapter)
-        .map_err(SidecarAuthorityRejection::LifecycleAdmission)
+    // The Bun authority socket is bound only once the driver has reached AuthorityReady, through
+    // the hardened-process guard that permits exactly one Bun listener.
+    drive_runner_lifecycle_events_with_bun_acceptor(
+        channel,
+        SharedBunAuthority::new(adapter),
+        Some(|| bind_bun_authority_socket(hardened)),
+    )
+    .map_err(SidecarAuthorityRejection::LifecycleAdmission)
 }
 
 struct PendingAdmissionRecord {

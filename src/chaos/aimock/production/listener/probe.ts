@@ -24,6 +24,13 @@ export const PROBE_CLIENT_TIMEOUT_MS = 1000;
 /** Longest status line the server may write, terminator included. */
 export const MAX_STATUS_LINE_BYTES = 64;
 
+/**
+ * How long the server keeps an answered connection open waiting for the client to close
+ * first. The client closes as soon as it has the line, so this bounds only a client that
+ * never does.
+ */
+export const PROBE_SERVER_LINGER_MS = PROBE_CLIENT_TIMEOUT_MS;
+
 const SOL_SOCKET = 1;
 const SO_PEERCRED = 17;
 // struct ucred { pid_t pid; uid_t uid; gid_t gid; }
@@ -73,29 +80,58 @@ type ProbeSocket = { readonly fd?: number; write(bytes: string): number; end(): 
 
 /**
  * Binds the probe socket. Each accepted connection from LISTENER_UID gets the
- * status line for the phase `currentPhase` reports at that moment and is then
- * closed; a connection from any other UID is closed with nothing written.
- * Throws the bind error (EADDRINUSE when the name is taken).
+ * status line for the phase `currentPhase` reports at that moment; a connection
+ * from any other UID is closed with nothing written. Throws the bind error
+ * (EADDRINUSE when the name is taken).
+ *
+ * After writing, the server waits for the client to close before closing its own
+ * end, and closes anyway after PROBE_SERVER_LINGER_MS. Closing straight after the
+ * write loses the answer: when the server's close reaches a Bun client before
+ * `Bun.connect` has finished connecting, the client's connect rejects with
+ * "Failed to connect" and the line already in its receive buffer is never read.
+ * Measured on Linux with Bun 1.4.2: 35 of 50 probes failed that way against a
+ * live listener that had answered all 50.
  */
 export function bindProbeServer(currentPhase: () => string): { stop(): void } {
+  const lingering = new Map<object, ReturnType<typeof setTimeout>>();
+  const release = (socket: object) => {
+    const timer = lingering.get(socket);
+    if (timer !== undefined) clearTimeout(timer);
+    lingering.delete(socket);
+  };
   return Bun.listen({
     unix: PROBE_SOCKET_NAME,
     socket: {
       open(socket) {
-        answerProbe(socket as unknown as ProbeSocket, currentPhase);
+        if (!answerProbe(socket as unknown as ProbeSocket, currentPhase)) return;
+        lingering.set(
+          socket,
+          setTimeout(() => {
+            lingering.delete(socket);
+            socket.end();
+          }, PROBE_SERVER_LINGER_MS),
+        );
       },
       data() {},
+      end(socket) {
+        release(socket);
+        socket.end();
+      },
+      close(socket) {
+        release(socket);
+      },
     },
   });
 }
 
-function answerProbe(socket: ProbeSocket, currentPhase: () => string): void {
+/** Writes the status line if the peer is LISTENER_UID; otherwise closes. Returns whether it wrote. */
+function answerProbe(socket: ProbeSocket, currentPhase: () => string): boolean {
   if (socket.fd === undefined || peerUid(socket.fd) !== LISTENER_UID) {
     socket.end();
-    return;
+    return false;
   }
   socket.write(statusLine(currentPhase()));
-  socket.end();
+  return true;
 }
 
 export type ProbeResult = { exitCode: 0 | 1; stdout: string; stderr: string };
@@ -133,7 +169,8 @@ export async function runProbeClient(): Promise<ProbeResult> {
         },
         data(_socket, bytes) {
           received += Buffer.from(bytes).toString("latin1");
-          if (received.length > MAX_STATUS_LINE_BYTES) finish();
+          // Stop at the first complete line: the server waits for this side to close.
+          if (received.includes("\n") || received.length > MAX_STATUS_LINE_BYTES) finish();
         },
         end: () => finish(),
         close: () => finish(),
