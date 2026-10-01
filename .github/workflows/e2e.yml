@@ -92,7 +92,7 @@ jobs:
           client-id: ${{ vars.CK_CI_APP_CLIENT_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
           owner: cortexkit
-          repositories: broca,callosum,engram,prefrontal,thalamus,astrocyte,fusiform
+          repositories: broca,callosum,engram,prefrontal,thalamus,astrocyte
 
       # The sibling repos are checked out at the workspace root because the cargo
       # path-deps resolve that way: Broca's subc path-deps ../../../subconscious
@@ -228,7 +228,6 @@ jobs:
         with:
           repository: cortexkit/fusiform
           path: fusiform
-          token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
       # Floating checkouts move the diagnosis problem: a red run no longer identifies
@@ -318,22 +317,20 @@ jobs:
         run: cargo build --locked -p quota-module --bins
 
       # astrocyte's v2 pulls fusiform-protocol as a git+rev dependency, NOT a path dependency, so
-      # the sibling checkout at ../fusiform does not satisfy it -- cargo fetches it from GitHub and
-      # needs credentials. The lock records an ssh source id and is left untouched; the rewrite
-      # below sends BOTH url forms through the app token over https. Scoped to this step for the
-      # reason spelled out above the thalamus step: a global rewrite makes `git remote get-url`
-      # return the token-bearing form and breaks the checkout-provenance suite.
+      # the sibling checkout at ../fusiform does not satisfy it -- cargo fetches it from GitHub.
+      # The lock records an ssh source id and is left untouched; the runner has no SSH key, so the
+      # rewrite below sends the ssh form over plain https. fusiform is public, so no token is
+      # needed. Scoped to this step for the reason spelled out above the thalamus step: a global
+      # rewrite changes what `git remote get-url` returns and breaks the checkout-provenance suite.
       - name: Build astrocyte
         id: build-astrocyte
         continue-on-error: true
         working-directory: astrocyte
         env:
           CARGO_NET_GIT_FETCH_WITH_CLI: "true"
-          GIT_CONFIG_COUNT: "2"
-          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ steps.app-token.outputs.token }}@github.com/.insteadOf
-          GIT_CONFIG_VALUE_0: https://github.com/
-          GIT_CONFIG_KEY_1: url.https://x-access-token:${{ steps.app-token.outputs.token }}@github.com/.insteadOf
-          GIT_CONFIG_VALUE_1: ssh://git@github.com/
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: url.https://github.com/.insteadOf
+          GIT_CONFIG_VALUE_0: ssh://git@github.com/
         run: cargo build --locked -p astrocyte-module --bins
 
       - name: Build prefrontal

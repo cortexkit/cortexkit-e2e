@@ -460,7 +460,7 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // token can only reach repositories named in this list. A checkout added without its
   // entry fails on permissions rather than on anything to do with the code under test.
   expect(record(appToken?.with, "app-token inputs").repositories).toBe(
-    "broca,callosum,engram,prefrontal,thalamus,astrocyte,fusiform",
+    "broca,callosum,engram,prefrontal,thalamus,astrocyte",
   );
   // The scope must equal exactly the checkouts that pass the token, derived rather than
   // transcribed: a tokened checkout missing from the scope fails as "repository not
@@ -482,6 +482,7 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
     "cortexkit/insula",
     "cortexkit/claustrum",
     "cortexkit/magic-context",
+    "cortexkit/fusiform",
   ]) {
     const checkout = checkouts.find((step) => record(step.with, `${String(step.name)} inputs`).repository === publicRepo);
     expect(checkout, `${publicRepo} checkout`).toBeDefined();
